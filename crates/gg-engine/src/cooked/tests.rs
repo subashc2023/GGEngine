@@ -130,16 +130,28 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
             parent: Some(0),
             primitive: Some(0),
             light: None,
+            skin: None,
+        },
+        Part {
+            name: None,
+            transform: Transform::IDENTITY,
+            parent: Some(0),
+            primitive: Some(1),
+            light: None,
             skin: Some(0),
         },
     ];
-    // The same primitive again, of specular and glossiness. No part draws it.
+    // The same primitive again, skinned and of specular and glossiness.
     let mut glossy = primitive.clone();
     glossy.name = "square/1".to_owned();
     glossy.material.workflow = Workflow::SpecularGlossiness {
         specular: Vec3::new(0.5, 0.25, 0.125),
         glossiness: 0.625,
     };
+    let glossy_mesh = glossy.mesh.as_mut().expect("a mesh");
+    glossy_mesh.meshlets = Meshlets::default();
+    glossy_mesh.skin =
+        vec![SkinVertex::new([0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]); glossy_mesh.vertices.len()];
     let read = |image: &Vec<u8>| crate::image::read_ktx2(image.clone()).expect("a texture");
     let imported = Imported {
         parts,
@@ -321,6 +333,7 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
     // skin's two joints, it reads. Moved by a third, it's refused, like glTF's reader would do.
     let skinned = |joint| {
         move |imported: &mut Imported| {
+            imported.parts[1].skin = Some(0);
             let mesh = imported.primitives[0].mesh.as_mut().expect("a mesh");
             mesh.meshlets = Meshlets::default();
             let moved = SkinVertex::new([0, 1, joint, 0], [0.5, 0.25, 0.25, 0.0]);
@@ -334,8 +347,68 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
         imported.primitives[0].clone()
     });
     cases.push((
+        "a skinned part whose primitive has no skin weights",
+        edited(&|imported| imported.parts[1].skin = Some(0)),
+    ));
+    cases.push((
         "a vertex moved by a joint past its skin's",
         edited(&skinned(2)),
+    ));
+    cases.push((
+        "a clip of negative duration",
+        edited(&|imported| imported.clips[0].duration = -0.5),
+    ));
+    cases.push((
+        "a clip of NaN duration",
+        edited(&|imported| imported.clips[0].duration = f32::NAN),
+    ));
+    cases.push((
+        "a clip with a zero rotation keyframe",
+        edited(&|imported| {
+            // Cubic spline: index 1 (floats 4..8) is the first rotation value keyframe.
+            imported.clips[0].channels[0].values[4..8].copy_from_slice(&[0.0; 4]);
+        }),
+    ));
+    cases.push((
+        "a clip with a non-unit linear rotation keyframe",
+        edited(&|imported| {
+            imported.clips[0].channels.push(Channel {
+                part: 1,
+                path: Moved::Rotation,
+                interpolation: Interpolation::Linear,
+                times: vec![0.0],
+                values: vec![0.0, 0.0, 0.0, 2.0],
+            });
+        }),
+    ));
+    cases.push((
+        "a material with ior below 1",
+        edited(&|imported| imported.primitives[0].material.ior = 0.5),
+    ));
+    cases.push((
+        "a material with transmission above 1",
+        edited(&|imported| imported.primitives[0].material.transmission = 1.5),
+    ));
+    cases.push((
+        "a material with negative specular",
+        edited(&|imported| imported.primitives[0].material.specular = -0.1),
+    ));
+    cases.push((
+        "a material with negative alpha cutoff",
+        edited(&|imported| {
+            imported.primitives[0].material.alpha = AlphaMode::Mask { cutoff: -0.01 };
+        }),
+    ));
+    cases.push((
+        "a material with attenuation color outside 0 to 1",
+        edited(&|imported| {
+            imported.primitives[0]
+                .material
+                .volume
+                .as_mut()
+                .expect("volume")
+                .attenuation_color = Vec3::new(1.5, 0.5, 0.5);
+        }),
     ));
     cases.push((
         "a material sampling what it hasn't",
@@ -387,4 +460,23 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
             assert!(error.to_string().contains(past), "{case}: {error}");
         }
     }
+}
+
+/// Memory budget is enforced on every decoded section, including zero-image models with huge
+/// `ignored` counts.
+#[test]
+fn cooked_decode_enforces_memory_budget_without_images() {
+    let imported = Imported {
+        ignored: vec![String::new(); 1_000],
+        ..Imported::default()
+    };
+    let bytes = encode(&imported, &[]);
+    // Input is ~4 KiB, while `Vec<String>` alone needs 24 KiB on 64-bit targets.
+    let too_small = (bytes.len() + 1_000 * size_of::<String>() - 1) as u64;
+    let error = decode_within("bomb", Path::new("bomb.glb"), &bytes, too_small)
+        .expect_err("exceeds budget");
+    assert_eq!(error.code(), "asset.bad_model");
+    let exact = (bytes.len() + 1_000 * size_of::<String>()) as u64;
+    let read = decode_within("bomb", Path::new("bomb.glb"), &bytes, exact).expect("fits budget");
+    assert_eq!(read.ignored.len(), 1_000);
 }

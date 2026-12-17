@@ -98,17 +98,23 @@ pub enum Choice {
 
 /// Shows the save-first prompt, `title` and `text`, blocking clicks to the UI.
 ///
-/// Its buttons are Save (if `saves`), Don't Save and Cancel. Escape or a click outside also
-/// chooses Cancel. Returns this frame's choice.
-pub fn prompt(egui: &egui::Context, title: &str, text: &str, saves: bool) -> Option<Choice> {
+/// Its buttons are Save (disabled with hover text `why` when `no_save` is `Some(why)`), Don't
+/// Save and Cancel. Escape or a click outside also chooses Cancel. Returns this frame's choice.
+pub fn prompt(
+    egui: &egui::Context,
+    title: &str,
+    text: &str,
+    no_save: Option<&str>,
+) -> Option<Choice> {
     let shown = Modal::new(Id::unique("editor prompt")).show(egui, |ui| {
         ui.set_max_width(WIDTH);
         ui.heading(title);
         ui.label(text);
         let buttons = ui.horizontal(|ui| {
-            let save = ui.add_enabled(saves, Button::new("Save"));
-            let save =
-                save.on_disabled_hover_text("The game is restarting: none serves to save it");
+            let mut save = ui.add_enabled(no_save.is_none(), Button::new("Save"));
+            if let Some(why) = no_save {
+                save = save.on_disabled_hover_text(why);
+            }
             let buttons = [
                 (save, Choice::Save),
                 (ui.button("Don't Save"), Choice::DontSave),
@@ -275,7 +281,7 @@ mod tests {
             let mut shown = None;
             let mut output = ctx.run_ui(input, |ui| {
                 shown = Some(if prompting {
-                    prompt(ui.ctx(), "Save arena.ron?", "Or not", true) == Some(Choice::Cancel)
+                    prompt(ui.ctx(), "Save arena.ron?", "Or not", None) == Some(Choice::Cancel)
                 } else {
                     message.show(ui.ctx())
                 });

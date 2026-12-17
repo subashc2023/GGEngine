@@ -1182,7 +1182,13 @@ impl Stack {
     pub(crate) fn play(&mut self, cx: &mut Context, ticks: u64) {
         let _zone = gg_core::zone!();
         let copy = cx.world.clone();
-        let world = mem::replace(&mut cx.world, copy);
+        let mut world = mem::replace(&mut cx.world, copy);
+        if crate::rewind::release(&mut world) {
+            for rewind in world.query_mut::<&mut crate::Rewind>() {
+                rewind.kept = 0.0;
+                rewind.rewinding = false;
+            }
+        }
         let entities = world.entities(None).map_or(0, |entities| entities.len());
         let copied = cx.scene.authors.copied(world.serial(), cx.world.serial());
         cx.dev.edited = Some(Edited {
@@ -2328,4 +2334,86 @@ pub(super) fn short_name<L>() -> &'static str {
     let name = type_name::<L>();
     let name = name.split('<').next().unwrap_or(name);
     name.rsplit("::").next().unwrap_or(name)
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod rewind_tests {
+    use super::*;
+
+    /// `Stack::play` releases the held edited world's rewind ring and clears stale `Rewind`
+    /// counters so the playing copy reuses ring slots in place and `Stack::stop` reports empty.
+    #[test]
+    fn play_releases_edited_worlds_rewind_ring() {
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(1);
+        cx.world.spawn((crate::Rewind {
+            seconds: 4.0 * Tick::SECONDS,
+            ..crate::Rewind::default()
+        },));
+        cx.world.spawn((crate::Transform::IDENTITY,));
+        stack.attach(&mut cx).expect("attached");
+
+        for _ in 0..4 {
+            assert!(!crate::rewind::step_rewind(&mut cx.world));
+        }
+        let slots: Vec<*const World> = crate::rewind::copies(cx.world())
+            .map(std::ptr::from_ref)
+            .collect();
+        assert_eq!(slots.len(), 4);
+
+        // Rewind one tick so both `kept > 0.0` and `rewinding == true` before `Stack::play`.
+        let mut hold = vec![PlayerInput::Action {
+            player: 0,
+            action: "Rewind".into(),
+            value: gg_core::math::Vec2::X,
+        }];
+        cx.world.take_player_input(&mut hold);
+        assert!(crate::rewind::step_rewind(&mut cx.world));
+        cx.world.clear_player_input();
+        let before = cx.world.query::<&crate::Rewind>().next().expect("rewind");
+        assert!(before.rewinding);
+        assert!(before.kept > 0.0);
+
+        stack.play(&mut cx, 5);
+        let edited = cx.dev.edited.as_ref().expect("edited world held");
+        assert_eq!(
+            crate::rewind::copies(&edited.world).count(),
+            0,
+            "held edited world must release its rewind ring"
+        );
+        let edited_rewind = edited
+            .world
+            .query::<&crate::Rewind>()
+            .next()
+            .expect("rewind");
+        assert_eq!(edited_rewind.kept, 0.0);
+        assert!(!edited_rewind.rewinding);
+        assert_eq!(crate::rewind::shared(cx.world()), 0);
+
+        // Let go of the rewind action on the playing copy and step forward across all 4 slots.
+        let mut let_go = vec![PlayerInput::Action {
+            player: 0,
+            action: "Rewind".into(),
+            value: gg_core::math::Vec2::ZERO,
+        }];
+        cx.world.take_player_input(&mut let_go);
+        cx.world.clear_player_input();
+        for _ in 0..4 {
+            assert!(!crate::rewind::step_rewind(&mut cx.world));
+            assert_eq!(crate::rewind::shared(cx.world()), 0);
+        }
+        let after: Vec<*const World> = crate::rewind::copies(cx.world())
+            .map(std::ptr::from_ref)
+            .collect();
+        assert_eq!(
+            after, slots,
+            "playing world must reuse ring slots after `Stack::play`"
+        );
+
+        assert_eq!(stack.stop(&mut cx), Some(5));
+        assert_eq!(crate::rewind::copies(cx.world()).count(), 0);
+        let restored = cx.world.query::<&crate::Rewind>().next().expect("rewind");
+        assert_eq!(restored.kept, 0.0);
+        assert!(!restored.rewinding);
+    }
 }

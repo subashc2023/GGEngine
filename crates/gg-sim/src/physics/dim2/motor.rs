@@ -583,12 +583,25 @@ fn sign(x: f32) -> f32 {
     }
 }
 
+/// The lesser of `a` and `b`, normalizing zero to `+0.0`, because `f32::min`'s zeros' signs are
+/// the platform's.
+fn min_f32(a: f32, b: f32) -> f32 {
+    let picked = if a.is_nan() || b < a { b } else { a };
+    if picked == 0.0 { 0.0 } else { picked }
+}
+
+/// The greater of `a` and `b`, normalizing zero to `+0.0`, like [`min_f32`].
+fn max_f32(a: f32, b: f32) -> f32 {
+    let picked = if a.is_nan() || b > a { b } else { a };
+    if picked == 0.0 { 0.0 } else { picked }
+}
+
 /// `from` moved toward `to` by at most `by`.
 fn toward(from: f32, to: f32, by: f32) -> f32 {
     if from < to {
-        (from + by).min(to)
+        min_f32(from + by, to)
     } else {
-        (from - by).max(to)
+        max_f32(from - by, to)
     }
 }
 
@@ -627,7 +640,7 @@ fn plan(
         &mut state.since_land,
         &mut state.since_dash,
     ] {
-        *since = (*since + 1).min(SINCE_MOST);
+        *since = since.saturating_add(1).min(SINCE_MOST);
     }
     if grounded && !state.grounded {
         event("Landed", Vec2::new(v.x, -state.fall));
@@ -664,7 +677,7 @@ fn plan(
         };
         state.dashes_left -= 1;
         state.freeze = tuning.freeze;
-        state.dashing = tuning.dash + 1;
+        state.dashing = tuning.dash.saturating_add(1);
         state.dash_direction = direction;
         state.dash_from = at;
         state.since_dash = 0;
@@ -704,13 +717,13 @@ fn plan(
             // The dash ends at running speed at most, whichever way it went.
             state.dashing = 0;
             let speed = v.length();
-            if speed > tuning.run {
+            if speed > 0.0 && speed > tuning.run {
                 v *= tuning.run / speed;
             }
         }
         if state.rolling > 0 {
             v.x = state.facing * tuning.roll_speed;
-            state.invulnerable = tuning.roll - state.rolling < tuning.invulnerable;
+            state.invulnerable = tuning.roll.saturating_sub(state.rolling) < tuning.invulnerable;
             state.rolling -= 1;
         } else if state.lock > 0 {
             state.lock -= 1;
@@ -796,7 +809,7 @@ fn plan(
         if !grounded && v.y - falls < -most {
             // At its top speed down, it falls no faster; faster than that, it slows toward it.
             v.y = if v.y < -most {
-                (v.y + falls).min(-most)
+                min_f32(v.y + falls, -most)
             } else {
                 -most
             };
@@ -814,7 +827,7 @@ fn plan(
     if !grounded {
         state.coyote = state.coyote.saturating_sub(1);
         let falling = pull * gravity * Tick::SECONDS - v.y;
-        state.fall = state.fall.max(falling);
+        state.fall = max_f32(state.fall, falling);
     }
     state.buffer = state.buffer.saturating_sub(1);
     planned.state = state;
@@ -860,11 +873,16 @@ impl<'a> Probe<'a> {
             filter,
         );
         let shape = collider.shape();
+        let gap = 0.01 * shape.compute_local_aabb().extents().y;
         Some(Self {
             queries,
             shape,
             at: placed * on_body.unwrap_or(Pose::IDENTITY),
-            gap: 0.01 * shape.compute_local_aabb().extents().y,
+            gap: if gap > 0.0 && gap.is_finite() {
+                gap
+            } else {
+                0.0
+            },
         })
     }
 

@@ -227,9 +227,10 @@ impl UiInstance {
             return None;
         }
         let first = self.0.tree.nodes.is_empty();
-        self.0.catch_up(frame);
-        let mut changed = !first && self.0.tree.binds.seen != self.0.model.clock();
-        if changed {
+        let rebuilt = self.0.catch_up(frame);
+        let moved = self.0.tree.binds.seen != self.0.model.clock();
+        let mut changed = !first && (rebuilt || moved);
+        if !first && moved {
             tree::rebind(&mut self.0, frame);
             if self.0.stale {
                 self.0.rebuild(frame);
@@ -505,11 +506,15 @@ impl UiState {
     }
 
     /// Builds the tree if it's the first time, or if the library or a list changed since.
-    fn catch_up(&mut self, frame: &mut Frame<'_>) {
+    ///
+    /// Returns whether the tree was rebuilt.
+    fn catch_up(&mut self, frame: &mut Frame<'_>) -> bool {
         let changed = self.revision != frame.library.revision();
         if self.stale || changed || self.model.stale() {
             self.rebuild(frame);
+            return true;
         }
+        false
     }
 
     pub(crate) fn rebuild(&mut self, frame: &mut Frame<'_>) {
@@ -623,3 +628,83 @@ impl UiState {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod input_regression_tests {
+    use super::*;
+    use crate::testing::{Host, NoFiles, frame, library};
+
+    /// Removing the focused list item and sending `Confirm` before `update()` repairs focus to the
+    /// next item (`d`) and presses it instead of losing the press.
+    #[test]
+    fn input_after_list_removal_moves_focus_to_next_and_confirms() {
+        let library = library(
+            "data { items: [ { key: \"a\" }, { key: \"b\" }, { key: \"c\" }, { key: \"d\" } ] }
+             column {
+                 focus: group
+                 for one in items { button item }
+             }",
+        );
+        let file = library.file("test.ui").expect("loaded");
+        let mut ui = UiInstance::new(&library, file, "test");
+        let mut host = Host::default();
+        frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+        ui.focus("item:c").expect("item c");
+        frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+        assert_eq!(ui.focused().map(|name| &**name), Some("item:c"));
+
+        // Remove `c` via list mutation, then send `Confirm` before calling `update()`.
+        let mut list = ui.list("items");
+        for key in ["a", "b", "d"] {
+            list.item(key);
+        }
+        drop(list);
+
+        let pressed = frame(&library, &mut host, |frame| {
+            ui.input(
+                frame,
+                Input::Confirm {
+                    down: true,
+                    by: By::Key,
+                },
+            )
+        });
+        assert_eq!(pressed, Some(UiEvent::Pressed("item:d".into())));
+        assert_eq!(ui.focused().map(|name| &**name), Some("item:d"));
+    }
+
+    /// Opening a `trap` dialog via hot reload and sending `Confirm` before `update()` moves focus
+    /// into the trap instead of pressing the control behind it.
+    #[test]
+    fn input_after_trap_reload_moves_focus_into_trap() {
+        let mut library = library("button behind");
+        let file = library.file("test.ui").expect("loaded");
+        let mut ui = UiInstance::new(&library, file, "test");
+        let mut host = Host::default();
+        frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+        ui.focus("behind").expect("behind");
+        frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+        assert_eq!(ui.focused().map(|name| &**name), Some("behind"));
+
+        library
+            .load(
+                "test.ui",
+                "button behind
+                 column dialog { focus: group trap first ok; button ok }",
+                &mut NoFiles,
+            )
+            .expect("reloaded");
+
+        let pressed = frame(&library, &mut host, |frame| {
+            ui.input(
+                frame,
+                Input::Confirm {
+                    down: true,
+                    by: By::Key,
+                },
+            )
+        });
+        assert_eq!(pressed, Some(UiEvent::Pressed("ok".into())));
+        assert_eq!(ui.focused().map(|name| &**name), Some("ok"));
+    }
+}

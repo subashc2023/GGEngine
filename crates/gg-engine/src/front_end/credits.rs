@@ -77,6 +77,7 @@ impl Screen for Credits {
     /// Any button speeds them up, except the one that goes back.
     fn raw(&mut self, _here: &mut Here<'_>, event: &Event<'_>) -> Option<Go> {
         match *event {
+            Event::Focused(false) => self.held = false,
             Event::Key {
                 key: Key::Escape, ..
             }
@@ -307,5 +308,25 @@ mod tests {
         );
         bench.seconds(PAGE);
         assert_eq!(bench.page(), Some(Page::Menu));
+    }
+
+    /// Losing window focus while holding fast-forward clears the held state and restores normal
+    /// scroll speed.
+    #[test]
+    fn losing_focus_clears_held_fast_forward() {
+        let mut bench = rolling("credits-focus-lost", false);
+        let mut at = after(&mut bench, 0.2);
+        let mut goes = |bench: &mut Bench| {
+            let now = after(bench, 0.4);
+            now - std::mem::replace(&mut at, now)
+        };
+        let slow = goes(&mut bench);
+        let _ = bench.send(&Event::key(Key::Space, true, false));
+        let fast = goes(&mut bench);
+        assert!(fast > 5.0 * slow && slow > 0.0, "{slow} and {fast}");
+        // Focus lost without receiving key release must still clear `held`.
+        let _ = bench.send(&Event::Focused(false));
+        let resumed = goes(&mut bench);
+        assert!(resumed < 2.0 * slow, "{slow} and {resumed}");
     }
 }

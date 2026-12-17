@@ -130,6 +130,12 @@ impl Default for Kept {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Counts `Kept::clone_from` calls in tests to verify `copy_stale` skips an unchanged ring.
+    static COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl Clone for Kept {
     fn clone(&self) -> Self {
         Self {
@@ -148,6 +154,8 @@ impl Clone for Kept {
     /// SyncTest's) allocates nothing. Its measures stay its own: they walk afresh a world they
     /// didn't measure.
     fn clone_from(&mut self, source: &Self) {
+        #[cfg(test)]
+        COPIES.with(|copies| copies.set(copies.get() + 1));
         self.worlds.clone_from(&source.worlds);
         self.sizes.clone_from(&source.sizes);
         (self.start, self.len, self.held, self.slotted, self.most) = (
@@ -203,12 +211,7 @@ pub fn step_rewind(world: &mut World) -> bool {
     let Some((seconds, held)) =
         found.map(|rewind| (rewind.seconds, world.action_held_by_any(&rewind.action)))
     else {
-        if world
-            .resource::<Kept>()
-            .is_some_and(|kept| !kept.worlds.is_empty())
-        {
-            release(world);
-        }
+        release(world);
         return false;
     };
     let _zone = gg_core::zone!();
@@ -258,16 +261,57 @@ pub(crate) fn forget(world: &mut World) {
 /// Lets go of the ring that `world` shares with the world it was copied from, or that it kept for
 /// a `Rewind` that went ([`step_rewind`]).
 ///
-/// It's for copies that never tick, kept to read, send or reuse: lockstep's to compare and its
-/// spares, a server's to write states, and a client's of the server's world. Sharing none, they
-/// leave the ring to reuse its memory. The list's memory stays, so the next copy into `world`
-/// allocates nothing.
-pub(crate) fn release(world: &mut World) {
+/// Returns whether a non-empty ring was cleared. It's for copies that never tick, kept to read,
+/// send or reuse: lockstep's to compare and its spares, a server's to write states, a client's of
+/// the server's world, a held edited world, and a snapshot copy. Sharing none, they leave the ring
+/// to reuse its memory. The list's memory stays, so the next copy into `world` allocates nothing.
+/// When the ring is already empty, this returns `false` without marking `Kept` changed.
+pub(crate) fn release(world: &mut World) -> bool {
+    if world
+        .resource::<Kept>()
+        .is_none_or(|kept| kept.worlds.is_empty())
+    {
+        return false;
+    }
     if let Some(kept) = world.resource_mut::<Kept>() {
         kept.worlds.clear();
         kept.sizes.clear();
         (kept.start, kept.len, kept.held, kept.slotted) = (0, 0, 0, 0);
+        return true;
     }
+    false
+}
+
+/// Copies `from` into `to` for drawing without cloning `from`'s rewind ring.
+///
+/// Calls [`World::copy_to_draw`] while temporarily moving `from`'s non-empty ring vectors out in
+/// O(1), so `to` copies an empty `Kept` with zero `Arc` clones and zero heap allocations, then
+/// moves them back into `from`. When `from`'s ring is already empty or absent, `from`'s `Kept` is
+/// untouched so its change tick stays clean.
+pub(crate) fn copy_without_ring(to: &mut World, from: &mut World, drawn: Option<u64>) -> u64 {
+    let taken = if from
+        .resource::<Kept>()
+        .is_some_and(|kept| !kept.worlds.is_empty())
+    {
+        from.resource_mut::<Kept>().map(|kept| {
+            let worlds = mem::take(&mut kept.worlds);
+            let sizes = mem::take(&mut kept.sizes);
+            let meta = (kept.start, kept.len, kept.held, kept.slotted);
+            (kept.start, kept.len, kept.held, kept.slotted) = (0, 0, 0, 0);
+            (worlds, sizes, meta)
+        })
+    } else {
+        None
+    };
+    let tick = to.copy_to_draw(from, drawn);
+    if let Some((worlds, sizes, (start, len, held, slotted))) = taken
+        && let Some(kept) = from.resource_mut::<Kept>()
+    {
+        kept.worlds = worlds;
+        kept.sizes = sizes;
+        (kept.start, kept.len, kept.held, kept.slotted) = (start, len, held, slotted);
+    }
+    tick
 }
 
 /// What a copy of `world` holds, as a [`Rewind`]'s ring counts it, alike on every peer:
@@ -418,4 +462,106 @@ pub(crate) fn kept(world: &World) -> Vec<&World> {
     };
     let slots = (0..kept.len).map(|at| (kept.start + at) % kept.worlds.len());
     slots.map(|slot| &*kept.worlds[slot]).collect()
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    /// `release` drops shared ring clones when non-empty, and avoids bumping `Kept`'s change tick
+    /// when already empty so `copy_to_draw` (`Resources::copy_stale`) skips copying `Kept`.
+    #[test]
+    fn release_does_not_dirty_empty_ring() {
+        let mut world = World::seeded(1);
+        let entity = world.spawn((Rewind {
+            seconds: 2.0 * Tick::SECONDS,
+            ..Rewind::default()
+        },));
+        assert!(!step_rewind(&mut world));
+        assert!(!step_rewind(&mut world));
+        assert_eq!(copies(&world).count(), 2);
+
+        // Copying to draw shares the ring until `release` drops the stand-in's clones.
+        let mut copy = World::default();
+        let drawn = copy.copy_to_draw(&mut world, None);
+        assert_eq!(shared(&world), 2);
+        assert!(release(&mut copy));
+        assert!(!release(&mut copy));
+        assert_eq!(shared(&world), 0);
+        assert_eq!(copies(&copy).count(), 0);
+
+        // Once the ring is empty on both worlds, calling `release` must not dirty `Kept`.
+        world.despawn(entity).expect("alive");
+        assert!(!step_rewind(&mut world));
+        assert_eq!(copies(&world).count(), 0);
+        let drawn = copy.copy_to_draw(&mut world, Some(drawn));
+
+        COPIES.with(|c| c.set(0));
+        assert!(!release(&mut copy));
+        assert!(!release(&mut world));
+        copy.copy_to_draw(&mut world, Some(drawn));
+        assert_eq!(
+            COPIES.with(std::cell::Cell::get),
+            0,
+            "releasing an already-empty ring must not dirty `Kept` for `copy_stale`"
+        );
+    }
+
+    /// `copy_without_ring` copies world state for drawing without cloning or allocating `Kept`'s
+    /// ring vectors in `to`, and leaves `Kept`'s change tick untouched when the ring is empty.
+    #[test]
+    fn copy_without_ring_avoids_cloning_or_allocating_ring() {
+        let mut from = World::seeded(2);
+        let rewinder = from.spawn((Rewind {
+            seconds: 4.0 * Tick::SECONDS,
+            ..Rewind::default()
+        },));
+        let mover = from.spawn((crate::Transform::IDENTITY,));
+        for _ in 0..4 {
+            assert!(!step_rewind(&mut from));
+        }
+        let slots_before: Vec<*const World> = copies(&from).map(std::ptr::from_ref).collect();
+        let held_before = held(&from);
+        assert_eq!(slots_before.len(), 4);
+
+        let mut to = World::default();
+        let drawn = copy_without_ring(&mut to, &mut from, None);
+        assert_eq!(shared(&from), 0);
+        assert_eq!(held(&from), held_before);
+        let slots_after: Vec<*const World> = copies(&from).map(std::ptr::from_ref).collect();
+        assert_eq!(slots_after, slots_before);
+        let to_kept = to.resource::<Kept>().expect("empty Kept slot copied");
+        assert_eq!(to_kept.worlds.len(), 0);
+        assert_eq!(to_kept.worlds.capacity(), 0);
+        assert_eq!(to_kept.sizes.len(), 0);
+        assert_eq!(to_kept.sizes.capacity(), 0);
+
+        from.get_mut::<crate::Transform>(mover)
+            .expect("alive")
+            .translation
+            .x = 42.0;
+        let drawn = copy_without_ring(&mut to, &mut from, Some(drawn));
+        assert_eq!(
+            to.get::<crate::Transform>(mover)
+                .expect("alive")
+                .translation
+                .x,
+            42.0
+        );
+        assert_eq!(shared(&from), 0);
+        assert_eq!(to.resource::<Kept>().expect("kept").worlds.capacity(), 0);
+
+        // Once the ring is empty, `copy_without_ring` must not dirty `Kept`.
+        from.despawn(rewinder).expect("alive");
+        assert!(!step_rewind(&mut from));
+        assert_eq!(copies(&from).count(), 0);
+        let drawn = copy_without_ring(&mut to, &mut from, Some(drawn));
+        COPIES.with(|c| c.set(0));
+        copy_without_ring(&mut to, &mut from, Some(drawn));
+        assert_eq!(
+            COPIES.with(std::cell::Cell::get),
+            0,
+            "empty ring must not trigger `Kept::clone_from` in `copy_without_ring`"
+        );
+    }
 }

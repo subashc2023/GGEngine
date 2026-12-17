@@ -85,8 +85,10 @@ impl Flipbook {
             }
         };
         let cells = u64::from(self.columns.max(1)) * u64::from(self.rows.max(1));
-        let cell = (u64::from(self.first) + frame).min(cells - 1);
-        u32::try_from(cell).expect("within the sheet's cells, of u32s")
+        let cell = (u64::from(self.first) + frame)
+            .min(cells - 1)
+            .min(u64::from(u32::MAX));
+        u32::try_from(cell).expect("clamped to u32::MAX")
     }
 
     /// The shown cell's part of the sheet, top left then bottom right, as a [`Sprite`]'s `rect`.
@@ -278,5 +280,24 @@ mod tests {
         let rect = world.get::<Sprite>(entity).expect("a sprite").rect;
         // Cell 4 is past the sheet, so the sprite shows cell 3.
         assert_eq!(rect, [Vec2::new(1.0, 0.5), Vec2::new(0.5, 1.0)]);
+    }
+
+    /// Huge sheet dimensions and `first = u32::MAX` clamp cleanly to `u32::MAX` without panicking.
+    #[test]
+    fn huge_sheet_cells_clamp_to_u32_max() {
+        for columns in [65536, 65537] {
+            let flipbook = Flipbook {
+                columns,
+                rows: 65536,
+                first: u32::MAX,
+                frames: 2,
+                rate: 1.0,
+                time: 1.0,
+                ..Flipbook::default()
+            };
+            assert_eq!(flipbook.cell(), u32::MAX);
+            let rect = flipbook.rect();
+            assert!(rect[0].is_finite() && rect[1].is_finite());
+        }
     }
 }

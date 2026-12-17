@@ -72,15 +72,22 @@ impl Curve {
 /// A letter 48 texels an em takes about 0.15 ms. `None` for an outline that would take over a
 /// thousand times as long as any font's: a crafted one can cross itself at each of its points.
 pub fn cell(contours: &[Vec<Curve>], size: [u32; 2], range: f64) -> Option<Vec<[u8; 4]>> {
-    let size = size.map(|side| side as usize);
+    let size = [
+        usize::try_from(size[0]).ok()?,
+        usize::try_from(size[1]).ok()?,
+    ];
+    let texels = size[0].checked_mul(size[1])?;
+    let checks = texels.checked_mul(correct::CHECKS * correct::CHECKS)?;
     let mut work = Work(MOST_WORK);
+    work.take(texels)?;
+    work.take(checks)?;
     let contours = outline::flatten(contours)?;
     work.sweep(contours.iter().flatten(), size)?;
-    let inside = outline::fill(&contours, size, 1);
-    let checked = outline::fill(&contours, size, correct::CHECKS);
+    let inside = outline::fill(&contours, size, 1)?;
+    let checked = outline::fill(&contours, size, correct::CHECKS)?;
     let runs = field::runs(outline::union(contours, &mut work)?);
     work.sweep(runs.iter().flat_map(|run| &run.pieces), size)?;
-    work.take(runs.len() * size[0] * size[1])?;
+    work.take(runs.len().checked_mul(texels)?)?;
     let mut texels = field::texels(&runs, size, range, &inside);
     correct::correct(&mut texels, size, range, &runs, &checked);
     Some(texels)
@@ -109,8 +116,8 @@ impl Work {
         [width, height]: [usize; 2],
     ) -> Option<()> {
         for piece in pieces {
-            let rows = (piece.to.y - piece.from.y).abs() as usize + 16;
-            self.take(rows.min(height) * width)?;
+            let rows = ((piece.to.y - piece.from.y).abs() as usize).saturating_add(16);
+            self.take(rows.min(height).checked_mul(width)?)?;
         }
         Some(())
     }
@@ -118,3 +125,21 @@ impl Work {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    /// Oversized or overflowing cell dimensions return `None` before any allocation.
+    #[test]
+    fn oversized_cell_dimensions_return_none_without_allocating() {
+        assert_eq!(cell(&[], [u32::MAX, u32::MAX], 8.0), None);
+        assert_eq!(cell(&[], [100_000, 100_000], 8.0), None);
+        assert_eq!(cell(&[], [1, u32::MAX], 8.0), None);
+        assert_eq!(outline::fill(&[], [usize::MAX, 2], 1), None);
+        assert_eq!(
+            outline::fill(&[], [usize::MAX / 2, 1], correct::CHECKS),
+            None
+        );
+    }
+}

@@ -1,5 +1,7 @@
 //! Base64 as RFC 4648 has it: the standard alphabet, padded.
 
+use std::collections::TryReserveError;
+
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// `bytes` as padded base64.
@@ -25,22 +27,43 @@ pub fn encode_into(text: &mut String, bytes: &[u8]) {
     }
 }
 
-/// Decodes padded base64.
-///
-/// Returns `None` for a character outside the alphabet, whitespace included, or for padding
-/// missing or misplaced.
+/// Exact decoded byte length of padded base64 `text`, or `None` if its length or trailing
+/// padding isn't valid.
 #[must_use]
-pub fn decode(text: &str) -> Option<Vec<u8>> {
+pub fn decoded_len(text: &str) -> Option<usize> {
     let text = text.as_bytes();
     if !text.len().is_multiple_of(4) {
         return None;
     }
-    let quads = text.as_chunks::<4>().0;
-    let mut bytes = Vec::with_capacity(quads.len() * 3);
+    let Some(last) = text.last_chunk::<4>() else {
+        return Some(0);
+    };
+    let padding = last.iter().rev().take_while(|&&c| c == b'=').count();
+    if padding > 2 {
+        return None;
+    }
+    Some((text.len() / 4) * 3 - padding)
+}
+
+/// Decodes padded base64, reserving the output fallibly.
+///
+/// Returns `Ok(None)` for a character outside the alphabet, whitespace included, or for padding
+/// missing or misplaced.
+///
+/// # Errors
+///
+/// - Returns [`TryReserveError`] if reserving the output buffer fails.
+pub fn try_decode(text: &str) -> Result<Option<Vec<u8>>, TryReserveError> {
+    let Some(len) = decoded_len(text) else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len)?;
+    let quads = text.as_bytes().as_chunks::<4>().0;
     for (i, quad) in quads.iter().enumerate() {
         let padding = quad.iter().rev().take_while(|&&c| c == b'=').count();
         if padding > 2 || (padding > 0 && i + 1 < quads.len()) {
-            return None;
+            return Ok(None);
         }
         let mut bits = 0;
         for &c in &quad[..4 - padding] {
@@ -50,14 +73,23 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
                 b'0'..=b'9' => c - b'0' + 52,
                 b'+' => 62,
                 b'/' => 63,
-                _ => return None,
+                _ => return Ok(None),
             };
             bits = bits << 6 | u32::from(sextet);
         }
         let [_, decoded @ ..] = (bits << (6 * padding)).to_be_bytes();
         bytes.extend_from_slice(&decoded[..3 - padding]);
     }
-    Some(bytes)
+    Ok(Some(bytes))
+}
+
+/// Decodes padded base64.
+///
+/// Returns `None` for a character outside the alphabet, whitespace included, or for padding
+/// missing or misplaced.
+#[must_use]
+pub fn decode(text: &str) -> Option<Vec<u8>> {
+    try_decode(text).ok().flatten()
 }
 
 #[cfg(test)]
@@ -79,7 +111,13 @@ mod tests {
     fn the_rfcs_vectors_encode_and_decode() {
         for (bytes, text) in VECTORS {
             assert_eq!(encode(bytes.as_bytes()), text, "{bytes}");
+            assert_eq!(decoded_len(text), Some(bytes.len()), "{text}");
             assert_eq!(decode(text).as_deref(), Some(bytes.as_bytes()), "{text}");
+            assert_eq!(
+                try_decode(text).expect("fits").as_deref(),
+                Some(bytes.as_bytes()),
+                "{text}"
+            );
         }
         let mut text = "Zg==".to_owned();
         encode_into(&mut text, b"fo");

@@ -252,10 +252,17 @@ fn resolve(world: &mut World, resolving: &mut Resolving) {
             if hitbox.kind == HitboxKind::Attack && swing.is_none() {
                 *swing = Some(hitbox.swing);
             }
+            let bounds = hitbox.bounds(&placed, flipped);
+            if !bounds[0].is_finite()
+                || !bounds[1].is_finite()
+                || !(bounds[0].x < bounds[1].x && bounds[0].y < bounds[1].y)
+            {
+                continue;
+            }
             out.push(Out {
                 fighter,
                 hitbox: *hitbox,
-                bounds: hitbox.bounds(&placed, flipped),
+                bounds,
             });
         }
     }
@@ -296,8 +303,9 @@ fn resolve(world: &mut World, resolving: &mut Resolving) {
                     continue;
                 }
                 let ([a_min, a_max], [b_min, b_max]) = (attack.bounds, hurt.bounds);
-                let (min, max) = (a_min.max(b_min), a_max.min(b_max));
-                if min.x < max.x && min.y < max.y {
+                if a_min.x < b_max.x && b_min.x < a_max.x && a_min.y < b_max.y && b_min.y < a_max.y
+                {
+                    let (min, max) = (a_min.max(b_min), a_max.min(b_max));
                     hits.push(Hit {
                         attacker,
                         defender,

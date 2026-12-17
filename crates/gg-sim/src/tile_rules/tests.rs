@@ -102,3 +102,24 @@ fn steps_keep_their_rate() {
     step(&mut world);
     assert_eq!(world.get::<TileRules>(map).expect("rules").steps, 8);
 }
+
+/// A wide, sparse map whose dense grid exceeds [`MOST_TILES`] is skipped without expanding.
+#[test]
+fn wide_sparse_map_skips_dense_rule_expansion() {
+    let mut world = World::seeded(1);
+    let mut rows = vec![String::new(); 8192];
+    rows[0] = "w".repeat(8192);
+    let map = TileMap {
+        tiles: rows,
+        ..TileMap::default()
+    };
+    let rules = TileRules {
+        rules: vec![TileRule::change('w', "", '.')],
+        rate: 64.0,
+        ..TileRules::default()
+    };
+    let entity = world.spawn((map, rules));
+    step(&mut world);
+    assert_eq!(world.get::<TileRules>(entity).expect("rules").steps, 0);
+    assert!(tiles(&world, entity)[0].starts_with('w'));
+}

@@ -178,7 +178,11 @@ impl TickThread {
         mem::swap(&mut batch.ticking, ticking);
         let mut stand_in = self.stand_in.take().expect("the stand-in is back");
         if self.draws {
-            self.drawn = Some(stand_in.copy_to_draw(&mut cx.world, self.drawn));
+            self.drawn = Some(crate::rewind::copy_without_ring(
+                &mut stand_in,
+                &mut cx.world,
+                self.drawn,
+            ));
         }
         batch.away.lend(cx, stand_in);
         batch.first = first;
@@ -562,6 +566,73 @@ mod tests {
             joined.recv_timeout(DEADLINE),
             Ok(()),
             "dropping TickThread while tick ran deadlocked"
+        );
+    }
+
+    /// A windowed tick thread's drawn stand-in releases its rewind ring copies so the tick thread
+    /// sees `Arc::strong_count == 1` and reuses ring slots instead of allocating afresh every tick.
+    #[test]
+    fn stand_in_does_not_block_rewind_ring_slot_reuse() {
+        struct Rewinder;
+
+        impl Layer for Rewinder {
+            fn ticks(&mut self) -> Option<Ticks> {
+                Some(Ticks::each(|world, _| {
+                    if !crate::rewind::step_rewind(world) {
+                        for transform in world.query_mut::<&mut crate::Transform>() {
+                            transform.translation.x += 1.0;
+                        }
+                    }
+                }))
+            }
+        }
+
+        let mut stack = Stack::default();
+        stack.push_layer(Rewinder);
+        let mut cx = Context::seeded(1);
+        cx.world_mut().spawn((crate::Rewind {
+            seconds: 4.0 * Tick::SECONDS,
+            ..crate::Rewind::default()
+        },));
+        cx.world_mut().spawn((crate::Transform::IDENTITY,));
+        stack.attach(&mut cx).expect("attached");
+        stack.tick_away(true).expect("tick thread started");
+
+        let mut stepper = crate::main_loop::Stepper::default();
+        let mut run_one = |stack: &mut Stack, cx: &mut Context| {
+            stepper.step_batch(Tick::DT, |first, most| {
+                stack.run_ticks(cx, first, most, false, Instant::now(), 1.0)
+            });
+            // While the batch runs away, `cx.world()` is the drawn stand-in, which holds no ring.
+            assert_eq!(
+                crate::rewind::copies(cx.world()).count(),
+                0,
+                "stand-in must not retain rewind ring Arc clones"
+            );
+            stack.collect(cx, &mut stepper);
+        };
+
+        // Fill the 4-tick ring.
+        for _ in 0..4 {
+            run_one(&mut stack, &mut cx);
+        }
+        assert_eq!(crate::rewind::shared(cx.world()), 0);
+        let slots: Vec<*const World> = crate::rewind::copies(cx.world())
+            .map(std::ptr::from_ref)
+            .collect();
+        assert_eq!(slots.len(), 4);
+
+        // Next 4 ticks wrap around and must reuse every slot's `World` allocation in place.
+        for _ in 0..4 {
+            run_one(&mut stack, &mut cx);
+            assert_eq!(crate::rewind::shared(cx.world()), 0);
+        }
+        let after: Vec<*const World> = crate::rewind::copies(cx.world())
+            .map(std::ptr::from_ref)
+            .collect();
+        assert_eq!(
+            after, slots,
+            "ring slots must be reused in place across windowed frames"
         );
     }
 }

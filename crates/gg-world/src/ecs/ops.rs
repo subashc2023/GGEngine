@@ -433,30 +433,41 @@ impl World {
         ids
     }
 
+    /// Makes `component`'s exclusive field false on every entity outside `keeping` where an entity
+    /// in `keeping` holds it true.
+    ///
+    /// Does nothing if `component` has no exclusive field. Several true among `keeping` stay true.
+    pub(super) fn exclude_others_for(&mut self, component: ComponentId, keeping: &[Entity]) {
+        let Some(field) = self.components.exclusive(component) else {
+            return;
+        };
+        let name = self.components.name(component).to_owned();
+        let true_on = |world: &World, entity| {
+            matches!(world.get_field(entity, &name, field), Ok(Value::Bool(true)))
+        };
+        if !keeping.iter().any(|&entity| true_on(self, entity)) {
+            return;
+        }
+        let keeping: HashSet<Entity> = keeping.iter().copied().collect();
+        let holding = self.entities(Some(&name)).expect("registered");
+        let others: Vec<Entity> = holding
+            .filter(|other| !keeping.contains(other) && true_on(self, *other))
+            .collect();
+        for other in others {
+            let set = self.set_field(other, &name, field, &Value::Bool(false));
+            set.expect("a `bool` of a component it has");
+        }
+    }
+
     /// Makes an exclusive field false on every other entity where an entity of `loaded` holds it
     /// true.
     ///
     /// `loaded` is what a load just spawned. So a scene or prefab that code loads holding a
     /// primary camera takes the view. Several true among `loaded` stay true.
     pub(super) fn exclude_others(&mut self, loaded: &[Entity]) {
-        let exclusives: Vec<(ComponentId, &str)> = self.components.exclusives().collect();
-        for (id, field) in exclusives {
-            let name = self.components.name(id).to_owned();
-            let true_on = |world: &World, entity| {
-                matches!(world.get_field(entity, &name, field), Ok(Value::Bool(true)))
-            };
-            if !loaded.iter().any(|&entity| true_on(self, entity)) {
-                continue;
-            }
-            let loaded: HashSet<Entity> = loaded.iter().copied().collect();
-            let holding = self.entities(Some(&name)).expect("registered");
-            let others: Vec<Entity> = holding
-                .filter(|other| !loaded.contains(other) && true_on(self, *other))
-                .collect();
-            for other in others {
-                let set = self.set_field(other, &name, field, &Value::Bool(false));
-                set.expect("a `bool` of a component it has");
-            }
+        let exclusives: Vec<ComponentId> = self.components.exclusives().map(|(id, _)| id).collect();
+        for component in exclusives {
+            self.exclude_others_for(component, loaded);
         }
     }
 

@@ -431,7 +431,12 @@ impl Physics2D {
                 &rapier.colliders,
                 filter,
             );
-            let ball = Ball::new(f64::from(bullet.radius));
+            let radius = if bullet.radius > 0.0 && bullet.radius.is_finite() {
+                bullet.radius
+            } else {
+                0.0
+            };
+            let ball = Ball::new(f64::from(radius));
             let options = ShapeCastOptions {
                 max_time_of_impact: 1.0,
                 target_distance: 0.0,
@@ -442,7 +447,7 @@ impl Physics2D {
             let hit = queries.cast_shape(&start, vector(way), &ball, options);
             let struck = hit
                 .and_then(|(handle, hit)| Some((body_entity(rapier, handle)?, hit.time_of_impact)));
-            let swept = (from.as_vec2(), way, bullet.radius);
+            let swept = (from.as_vec2(), way, radius);
             let swarmer = (horde.as_deref())
                 .and_then(|horde| {
                     horde.sweep(swept, (bullet.membership, bullet.filter), bullet.owner)
@@ -554,7 +559,7 @@ fn volley(world: &World, entity: Entity, emitter: &BulletEmitter2D, shots: &mut 
     // A ring's bullets are a turn apart over its count. Otherwise the first and last are at the
     // spread's edges.
     let (first, apart) = if emitter.spread >= TAU {
-        (aim, emitter.spread / count as f32)
+        (aim, TAU / count as f32)
     } else if count == 1 {
         (aim, 0.0)
     } else {

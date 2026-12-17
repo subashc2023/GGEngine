@@ -22,6 +22,8 @@ pub(crate) struct Grid {
     min: Vec2,
     /// The cells' width, in units.
     pub(crate) size: f32,
+    /// The cells' width in `f64`, so extreme finite coordinates don't overflow `f32`.
+    cell_size: f64,
     /// Cells along X and along Z.
     width: u32,
     depth: u32,
@@ -56,25 +58,35 @@ impl Grid {
         self.starts.clear();
         self.ends.clear();
         if low.x.partial_cmp(&high.x).is_none_or(Ordering::is_gt) {
-            (self.width, self.depth, self.size) = (0, 0, 1.0);
+            (self.width, self.depth, self.size, self.cell_size) = (0, 0, 1.0, 1.0);
             self.starts.push(0);
             self.cells.resize(count, u32::MAX);
             return;
         }
-        let spread = high - low;
-        let most = CELLS_PER_AGENT * count as f32 + 16.0;
+        let spread = high.as_dvec2() - low.as_dvec2();
+        let most = f64::from(CELLS_PER_AGENT) * count as f64 + 16.0;
         let mut size = if size > 0.0 && size.is_finite() {
-            size
+            f64::from(size)
         } else {
             1.0
         };
-        let cells = |size: f32| (spread.x / size + 1.0) * (spread.y / size + 1.0);
+        let cells = |size: f64| (spread.x / size + 1.0) * (spread.y / size + 1.0);
         // Each doubling quarters the cells, so even a spread of 10^38 fits in some 128.
-        while cells(size).partial_cmp(&most).is_none_or(Ordering::is_gt) {
+        while spread.is_finite()
+            && size.is_finite()
+            && cells(size).partial_cmp(&most).is_none_or(Ordering::is_gt)
+        {
             size *= 2.0;
         }
+        if !spread.is_finite() || !size.is_finite() {
+            (self.width, self.depth, self.size, self.cell_size) = (0, 0, 1.0, 1.0);
+            self.starts.push(0);
+            self.cells.resize(count, u32::MAX);
+            return;
+        }
         self.min = low;
-        self.size = size;
+        self.cell_size = size;
+        self.size = size.min(f64::from(f32::MAX)) as f32;
         self.width = (spread.x / size) as u32 + 1;
         self.depth = (spread.y / size) as u32 + 1;
         let total = (self.width * self.depth) as usize;
@@ -105,9 +117,9 @@ impl Grid {
 
     /// The cell `at` is in, by its index, if it's finite and in the grid.
     fn cell_of(&self, at: Vec2) -> Option<u32> {
-        let x = ((at.x - self.min.x) / self.size).floor();
-        let z = ((at.y - self.min.y) / self.size).floor();
-        let inside = |at: f32, cells: u32| at >= 0.0 && at < cells as f32;
+        let x = ((f64::from(at.x) - f64::from(self.min.x)) / self.cell_size).floor();
+        let z = ((f64::from(at.y) - f64::from(self.min.y)) / self.cell_size).floor();
+        let inside = |at: f64, cells: u32| at >= 0.0 && at < f64::from(cells);
         (inside(x, self.width) && inside(z, self.depth)).then(|| z as u32 * self.width + x as u32)
     }
 
@@ -178,14 +190,15 @@ impl Grid {
         if self.width == 0 || !reach.is_finite() || !at.is_finite() {
             return;
         }
-        let low = ((at - reach - self.min) / self.size).floor();
-        let high = ((at + reach - self.min) / self.size).floor();
-        let (width, depth) = (self.width as f32, self.depth as f32);
+        let (min, at, reach) = (self.min.as_dvec2(), at.as_dvec2(), f64::from(reach));
+        let low = ((at - reach - min) / self.cell_size).floor();
+        let high = ((at + reach - min) / self.cell_size).floor();
+        let (width, depth) = (f64::from(self.width), f64::from(self.depth));
         if high.x < 0.0 || high.y < 0.0 || low.x >= width || low.y >= depth {
             return;
         }
-        // Clamped by comparisons, because `f32::max`'s zeros' signs are the platform's.
-        let clamp = |at: f32, cells: f32| {
+        // Clamped by comparisons, because `f64::max`'s zeros' signs are the platform's.
+        let clamp = |at: f64, cells: f64| {
             if at < 0.0 {
                 0
             } else if at >= cells {
@@ -281,5 +294,23 @@ mod tests {
         grid.around(Vec2::new(500.0, 0.0), 3.0, |_| none += 1);
         grid.around(Vec2::ZERO, f32::INFINITY, |_| none += 1);
         assert_eq!(none, 0);
+    }
+
+    /// Extreme finite coordinates whose `f32` difference overflows fill cleanly without looping.
+    #[test]
+    fn extreme_finite_coordinates_fill_without_looping() {
+        let places = [Vec2::new(-2.0e38, 0.0), Vec2::new(2.0e38, 0.0)];
+        let mut grid = Grid::default();
+        grid.fill(places.len(), |i| places[i], 1.0);
+        assert!(grid.width > 0 && grid.depth > 0);
+        assert!(grid.size.is_finite() && grid.size > 0.0);
+        let mut seen = [0u32; 2];
+        for (i, &at) in places.iter().enumerate() {
+            assert!(grid.ring(i, 0, |agent| seen[agent] += 1));
+            let mut found = Vec::new();
+            grid.around(at, 1.0, |agent| found.push(agent));
+            assert!(found.contains(&i), "agent {i} around {at}");
+        }
+        assert_eq!(seen, [1, 1]);
     }
 }

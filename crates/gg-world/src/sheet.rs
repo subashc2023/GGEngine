@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// The extension of a sheet's description.
 pub(crate) const EXTENSION: &str = "sheet";
 
+/// The most pixels a sheet or cell is across or down, matching Vulkan 1.4's texture limit.
+const MOST_SHEET: u32 = 8192;
+
 /// How a baked sheet's cells lie in it and stand where they're drawn: what the engine needs of a
 /// `.sheet`.
 ///
@@ -75,24 +78,34 @@ impl SheetCells {
 
     /// Cells across and down the sheet's grid.
     pub(crate) fn grid(&self) -> [u32; 2] {
-        let [width, height] = self.cell.map(|side| side + 2 * self.gutter);
-        let down = self.size[1] / height.max(1);
-        [
-            self.columns.min(self.size[0] / width.max(1)).max(1),
-            down.max(1),
-        ]
+        let gutter = u64::from(self.gutter) * 2;
+        let width = (u64::from(self.cell[0]) + gutter).max(1);
+        let height = (u64::from(self.cell[1]) + gutter).max(1);
+        let across = (u64::from(self.size[0]) / width)
+            .min(u64::from(self.columns))
+            .max(1);
+        let down = (u64::from(self.size[1]) / height).max(1);
+        [across as u32, down as u32]
     }
 
     /// The part of the sheet cell `cell` shows, inside its gutters, in texture coordinates. Past
     /// the sheet's last cell, its last.
     #[doc(hidden)]
     pub fn rect(&self, cell: u32) -> [Vec2; 2] {
-        let [columns, rows] = self.grid();
-        let cell = cell.min(columns * rows - 1);
-        let [width, height] = self.cell.map(|side| side + 2 * self.gutter);
-        let at = [cell % columns * width, cell / columns * height].map(|at| at + self.gutter);
-        let size = Vec2::new(self.size[0] as f32, self.size[1] as f32);
-        let least = Vec2::new(at[0] as f32, at[1] as f32);
+        let [columns, rows] = self.grid().map(u64::from);
+        let last = columns.saturating_mul(rows).saturating_sub(1);
+        let cell = u64::from(cell).min(last);
+        let gutter = u64::from(self.gutter);
+        let width = u64::from(self.cell[0]) + 2 * gutter;
+        let height = u64::from(self.cell[1]) + 2 * gutter;
+        let at_x = (cell % columns)
+            .saturating_mul(width)
+            .saturating_add(gutter);
+        let at_y = (cell / columns)
+            .saturating_mul(height)
+            .saturating_add(gutter);
+        let size = Vec2::new(self.size[0].max(1) as f32, self.size[1].max(1) as f32);
+        let least = Vec2::new(at_x as f32, at_y as f32);
         let most = least + Vec2::new(self.cell[0] as f32, self.cell[1] as f32);
         [least / size, most / size]
     }
@@ -109,7 +122,7 @@ impl SheetCells {
     pub fn floor(&self, cell: u32) -> [Vec2; 2] {
         let [least, most] = self.rect(cell);
         let [across, down] = self.tiles.map(|tiles| tiles.max(f32::EPSILON));
-        let [width, height] = self.cell.map(|side| side as f32);
+        let [width, height] = self.cell.map(|side| side.max(1) as f32);
         // The square's middle and half its side, as shares of the cell from its top left.
         let middle = Vec2::new(0.5 + self.pivot[0], 0.5 - self.pivot[1]);
         let half = Vec2::new(0.5 / across, 0.5 / down);
@@ -138,7 +151,7 @@ impl SheetCells {
 
     /// A description a package holds, as [`cooked`](Self::cooked) wrote it.
     ///
-    /// Fails with `asset.bad_sheet` for bytes that aren't one.
+    /// Fails with `asset.bad_sheet` for bytes that aren't a valid cooked sheet.
     #[doc(hidden)]
     pub fn from_cooked(name: &str, bytes: &[u8]) -> Result<Self> {
         let text = std::str::from_utf8(bytes).map_err(|error| {
@@ -149,14 +162,72 @@ impl SheetCells {
             .with_source(error)
             .with_about(crate::registry::about_asset(name))
         })?;
-        ron::from_str(text).map_err(|error| {
+        let cells: Self = ron::from_str(text).map_err(|error| {
             Error::new(
                 codes::ASSET_BAD_SHEET,
                 format!("sheet {name}'s cooking doesn't read"),
             )
             .with_source(error)
             .with_about(crate::registry::about_asset(name))
-        })
+        })?;
+        cells.validate(name)?;
+        Ok(cells)
+    }
+
+    fn validate(&self, name: &str) -> Result<()> {
+        let bad = |why: &str| {
+            Error::new(
+                codes::ASSET_BAD_SHEET,
+                format!("sheet {name}'s cooking is invalid: {why}"),
+            )
+            .with_about(crate::registry::about_asset(name))
+        };
+        if !self
+            .size
+            .iter()
+            .all(|&side| (1..=MOST_SHEET).contains(&side))
+        {
+            return Err(bad("size must be 1..=8192 pixels"));
+        }
+        if !self
+            .cell
+            .iter()
+            .all(|&side| (1..=MOST_SHEET).contains(&side))
+        {
+            return Err(bad("cell size must be 1..=8192 pixels"));
+        }
+        if self.columns == 0 {
+            return Err(bad("columns must be at least 1"));
+        }
+        let Some(double_gutter) = self.gutter.checked_mul(2) else {
+            return Err(bad("gutter overflows"));
+        };
+        let Some(width) = self.cell[0].checked_add(double_gutter) else {
+            return Err(bad("cell width with gutters overflows"));
+        };
+        let Some(height) = self.cell[1].checked_add(double_gutter) else {
+            return Err(bad("cell height with gutters overflows"));
+        };
+        if width > self.size[0] || height > self.size[1] {
+            return Err(bad("cell with gutters exceeds sheet size"));
+        }
+        let Some(row_width) = width.checked_mul(self.columns) else {
+            return Err(bad("columns width overflows"));
+        };
+        if row_width > self.size[0] {
+            return Err(bad("columns exceed sheet width"));
+        }
+        if !self
+            .tiles
+            .iter()
+            .all(|&side| side.is_finite() && side > 0.0)
+        {
+            return Err(bad("tiles must be finite and positive"));
+        }
+        if !self.pivot.into_iter().all(f32::is_finite) {
+            return Err(bad("pivot must be finite"));
+        }
+        Ok(())
     }
 }
 
@@ -239,5 +310,145 @@ mod tests {
         let path = Path::new("art/cliffs.png");
         assert_eq!(beside(path), Path::new("art/cliffs.sheet"));
         assert_eq!(map_of(path, "normal"), Path::new("art/cliffs.normal.png"));
+    }
+
+    #[test]
+    fn from_cooked_rejects_invalid_fields() {
+        let base = cliffs();
+        let bad_cases = [
+            (
+                "gutter overflow",
+                SheetCells {
+                    gutter: u32::MAX / 2 + 1,
+                    ..base.clone()
+                },
+            ),
+            (
+                "zero size",
+                SheetCells {
+                    size: [0, 0],
+                    ..base.clone()
+                },
+            ),
+            (
+                "oversize sheet",
+                SheetCells {
+                    size: [MOST_SHEET + 1, 128],
+                    ..base.clone()
+                },
+            ),
+            (
+                "zero cell",
+                SheetCells {
+                    cell: [0, 128],
+                    ..base.clone()
+                },
+            ),
+            (
+                "zero columns",
+                SheetCells {
+                    columns: 0,
+                    ..base.clone()
+                },
+            ),
+            (
+                "columns exceed width",
+                SheetCells {
+                    columns: 3,
+                    ..base.clone()
+                },
+            ),
+            (
+                "cell with gutters exceeds height",
+                SheetCells {
+                    size: [136, 130],
+                    ..base.clone()
+                },
+            ),
+            (
+                "NaN tiles",
+                SheetCells {
+                    tiles: [f32::NAN, 1.0],
+                    ..base.clone()
+                },
+            ),
+            (
+                "non-positive tiles",
+                SheetCells {
+                    tiles: [0.0, 1.0],
+                    ..base.clone()
+                },
+            ),
+            (
+                "infinite tiles",
+                SheetCells {
+                    tiles: [1.0, f32::INFINITY],
+                    ..base.clone()
+                },
+            ),
+            (
+                "NaN pivot",
+                SheetCells {
+                    pivot: [f32::NAN, 0.0],
+                    ..base.clone()
+                },
+            ),
+            (
+                "infinite pivot",
+                SheetCells {
+                    pivot: [0.0, f32::NEG_INFINITY],
+                    ..base.clone()
+                },
+            ),
+            (
+                "overflowed columns times rows",
+                SheetCells {
+                    size: [u32::MAX, u32::MAX],
+                    cell: [1, 1],
+                    gutter: 0,
+                    columns: u32::MAX,
+                    ..base
+                },
+            ),
+        ];
+        for (label, cells) in bad_cases {
+            let error = SheetCells::from_cooked("bad", &cells.cooked()).expect_err(label);
+            assert_eq!(error.code(), codes::ASSET_BAD_SHEET, "{label}: {error}");
+        }
+    }
+
+    #[test]
+    fn grid_and_rect_do_not_overflow() {
+        let base = cliffs();
+        let gutter_overflow = SheetCells {
+            gutter: u32::MAX / 2 + 1,
+            ..base.clone()
+        };
+        assert_eq!(gutter_overflow.grid(), [1, 1]);
+        let [least, most] = gutter_overflow.rect(0);
+        assert!(least.is_finite() && most.is_finite());
+
+        let zero_size = SheetCells {
+            size: [0, 0],
+            cell: [0, 0],
+            gutter: 0,
+            columns: 0,
+            ..base.clone()
+        };
+        assert_eq!(zero_size.grid(), [1, 1]);
+        assert_eq!(zero_size.rect(0), [Vec2::ZERO, Vec2::ZERO]);
+
+        let huge_grid = SheetCells {
+            size: [u32::MAX, u32::MAX],
+            cell: [1, 1],
+            gutter: 0,
+            columns: u32::MAX,
+            ..base
+        };
+        assert_eq!(huge_grid.grid(), [u32::MAX, u32::MAX]);
+        for cell in [0, 10, u32::MAX] {
+            let [least, most] = huge_grid.rect(cell);
+            assert!(least.is_finite() && most.is_finite(), "cell {cell}");
+        }
     }
 }

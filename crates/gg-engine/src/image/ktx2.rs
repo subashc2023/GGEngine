@@ -77,8 +77,13 @@ impl<'a> Ktx2<'a> {
         }
         check_size(size[0], size[1])?;
         let chain = mip_sizes(size[0], size[1]).count() as u32;
-        if count != 1 && compressed.is_none() {
-            return Err(format!("it has {count} levels of RGBA8, not 1"));
+        if count != 1 && matches!(compressed, None | Some(Compressed::Bc6h)) {
+            let what = if compressed.is_none() {
+                "RGBA8"
+            } else {
+                "BC6H"
+            };
+            return Err(format!("it has {count} levels of {what}, not 1"));
         }
         if count != 1 && count != chain {
             return Err(format!(
@@ -137,7 +142,7 @@ impl<'a> Ktx2<'a> {
 
     /// The levels' texels, the largest level first. The error says what's wrong with a level.
     pub(super) fn decoded(&self) -> Result<Image, String> {
-        let mut pixels = vec![0; self.levels.iter().map(|(_, len)| len).sum()];
+        let mut pixels = super::try_zeros(self.levels.iter().map(|(_, len)| len).sum())?;
         let mut rest = &mut pixels[..];
         for (i, &(data, len)) in self.levels.iter().enumerate() {
             let (level, smaller) = rest.split_at_mut(len);
@@ -220,6 +225,10 @@ mod tests {
             (word(7, 2), "2 levels"),
             (word(7, u32::MAX), "4294967295 levels"),
             (ktx2(RGBA8_SRGB, [2, 2], &rgba8, false), "2 levels of RGBA8"),
+            (
+                ktx2(Compressed::Bc6h.vulkan(), [5, 5], &levels, false),
+                "3 levels of BC6H",
+            ),
             (word(8, 1), "scheme 1"),
             (word(8, 3), "scheme 3"),
             (ktx2(BC7, [5, 5], &[blocks(3)], false), "not the 64"),

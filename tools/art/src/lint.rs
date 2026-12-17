@@ -90,23 +90,30 @@ fn split(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
         return Ok((bytes, &[]));
     }
     let word = |at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+        let end = at.checked_add(4)?;
+        Some(u32::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
     };
     if word(4) != Some(2) {
         return Err("is a GLB of a version other than 2".to_owned());
     }
     let mut at = 12;
     let (mut json, mut bin): (Option<&[u8]>, &[u8]) = (None, &[]);
-    while let (Some(length), Some(kind)) = (word(at), word(at + 4)) {
-        let start = at + 8;
-        let chunk = (bytes.get(start..start + length as usize))
+    while let (Some(length), Some(kind)) = (word(at), at.checked_add(4).and_then(word)) {
+        let start = at
+            .checked_add(8)
+            .ok_or_else(|| "has a chunk past its end".to_owned())?;
+        let end = start
+            .checked_add(length as usize)
+            .ok_or_else(|| "has a chunk past its end".to_owned())?;
+        let chunk = bytes
+            .get(start..end)
             .ok_or_else(|| "has a chunk past its end".to_owned())?;
         match &kind.to_le_bytes() {
             b"JSON" => json = Some(chunk),
             b"BIN\0" => bin = chunk,
             _ => {}
         }
-        at = start + length as usize;
+        at = end;
     }
     Ok((json.ok_or_else(|| "is a GLB without JSON".to_owned())?, bin))
 }
@@ -230,7 +237,8 @@ impl<'a> Linter<'a> {
             .list("bufferViews")
             .get(usize::try_from(image["bufferView"].as_u64()?).ok()?)?;
         let start = usize::try_from(view["byteOffset"].as_u64().unwrap_or(0)).ok()?;
-        let header = self.bin.get(start..start + 24)?;
+        let end = start.checked_add(24)?;
+        let header = self.bin.get(start..end)?;
         if !header.starts_with(b"\x89PNG\r\n\x1a\n") {
             return None;
         }
@@ -293,7 +301,8 @@ impl<'a> Linter<'a> {
                 let drawn = count(&primitive["indices"]).or(positions);
                 let mode = primitive["mode"].as_u64().unwrap_or(4);
                 if mode == 4 {
-                    triangles += drawn.and_then(|drawn| drawn["count"].as_u64()).unwrap_or(0) / 3;
+                    let added = drawn.and_then(|drawn| drawn["count"].as_u64()).unwrap_or(0) / 3;
+                    triangles = triangles.saturating_add(added);
                 }
                 if let Some(positions) = positions {
                     let corners = (positions["min"].as_array()).zip(positions["max"].as_array());
@@ -561,5 +570,44 @@ mod tests {
         let (read, bin) = split(&glb).expect("splits");
         assert_eq!(read, json);
         assert_eq!(bin, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn overflowing_byte_offset_chunk_length_and_triangle_counts_do_not_panic() {
+        // GLB chunk length of u32::MAX fails cleanly instead of overflowing.
+        let mut glb = b"glTF".to_vec();
+        glb.extend(2u32.to_le_bytes());
+        glb.extend(20u32.to_le_bytes());
+        glb.extend(u32::MAX.to_le_bytes());
+        glb.extend(b"JSON");
+        assert!(split(&glb).is_err());
+
+        // `byteOffset` of u64::MAX in an image's bufferView does not overflow `start + 24`.
+        let mut gltf = model(json!({"POSITION": 0, "NORMAL": 0}), json!({}));
+        gltf["bufferViews"] = json!([{"buffer": 0, "byteOffset": u64::MAX, "byteLength": 24}]);
+        gltf["images"] = json!([{"bufferView": 0, "mimeType": "image/png"}]);
+        let png = [
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+            0, 0, 0, 5, 0, 0, 0, 5,
+        ];
+        let lint = Linter::new(&gltf, &png).lint();
+        assert_eq!(found_codes(&lint), Vec::<&str>::new());
+
+        // Multiple primitives with huge counts saturate `triangles` instead of overflowing.
+        let mut huge = model(json!({"POSITION": 0, "NORMAL": 0}), json!({}));
+        huge["accessors"] = json!([
+            {"count": u64::MAX, "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5]}
+        ]);
+        huge["meshes"] = json!([{
+            "primitives": [
+                {"attributes": {"POSITION": 0, "NORMAL": 0}},
+                {"attributes": {"POSITION": 0, "NORMAL": 0}},
+                {"attributes": {"POSITION": 0, "NORMAL": 0}},
+                {"attributes": {"POSITION": 0, "NORMAL": 0}},
+            ]
+        }]);
+        let lint = linted(&huge);
+        assert_eq!(lint.triangles, u64::MAX);
+        assert_eq!(found_codes(&lint), [codes::LINT_TRIANGLES]);
     }
 }

@@ -882,11 +882,11 @@ impl Dock {
     /// Replaces the dock's layout with `layout` as the frame ends, numbering its nodes after the
     /// dock's.
     ///
-    /// From the next frame, this frame's panels show where `layout` says, except those it closes.
-    /// Panels it lacks are placed as the frame ends.
+    /// From the next frame, this frame's panels show where `layout` says, except those it closes
+    /// or hides. Panels it lacks are placed as the frame ends.
     fn switch(&mut self, layout: Layout) {
         self.layout.replace(layout);
-        let open = |panel: &&String| !self.layout.is_closed(panel);
+        let open = |panel: &&String| !self.layout.is_closed(panel) && !self.layout.is_hidden(panel);
         self.showing = self.knowing.iter().filter(open).cloned().collect();
         let held = |panel: &&String| self.layout.find(panel).is_some();
         self.new = (self.knowing.iter())
@@ -1751,6 +1751,38 @@ fn paint_hover(ctx: &Context, hover: &Hover) {
         painter.rect(target, 4.0, fill, stroke, StrokeKind::Inside);
         let icon = preview(target.shrink(7.0), zone, 0.5);
         painter.rect_filled(icon, 1.0, visuals.widgets.active.fg_stroke.color);
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    /// Switching to a layout with a hidden side keeps panels on that side out of `showing`, while
+    /// showing panels on visible sides and queuing panels absent from the layout as `new`.
+    #[test]
+    fn switch_excludes_panels_on_hidden_sides() {
+        let mut layout = Layout::new(None);
+        let place = Place::Main {
+            min: [0.0, 0.0],
+            size: [200.0, 200.0],
+        };
+        let a = layout.float("A".to_owned(), place);
+        assert!(layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
+        let b = layout.float("B".to_owned(), place);
+        assert!(layout.dock(b, CENTRAL, Zone::Side(Side::Right)));
+        layout.set_hidden(Side::Left, true);
+        assert!(layout.is_hidden("A"));
+        assert!(!layout.is_hidden("B"));
+
+        let mut dock = Dock::new(None, Chrome::Os, None, false, &[]);
+        dock.knowing = vec!["A".to_owned(), "B".to_owned(), "C".to_owned()];
+        dock.switch(layout);
+
+        assert!(!dock.showing.contains("A"), "hidden side panel excluded");
+        assert!(dock.showing.contains("B"), "visible side panel shown");
+        assert!(dock.showing.contains("C"), "absent panel shown");
+        assert_eq!(dock.new, vec!["C".to_owned()]);
     }
 }
 

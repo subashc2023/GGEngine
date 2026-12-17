@@ -47,6 +47,9 @@ use edit::Editor;
 /// The most nodes a tree has, and the most that leave at once.
 const MOST_NODES: usize = 65_536;
 
+/// Defense-in-depth step cap when walking a compiled expression tree.
+const MOST_EXPR_STEPS: usize = 8192;
+
 /// What binding keeps of a tree: which nodes read what.
 #[derive(Debug, Default)]
 pub(crate) struct Binds {
@@ -501,6 +504,21 @@ impl Reader<'_> {
         item: Option<u32>,
         visit: &mut dyn FnMut(u16, Option<(u16, u32)>),
     ) {
+        let mut left = MOST_EXPR_STEPS;
+        self.each_bounded(expr, item, &mut left, visit);
+    }
+
+    fn each_bounded(
+        &self,
+        expr: ExprId,
+        item: Option<u32>,
+        left: &mut usize,
+        visit: &mut dyn FnMut(u16, Option<(u16, u32)>),
+    ) {
+        if *left == 0 {
+            return;
+        }
+        *left -= 1;
         match self.template.expr(expr) {
             Expr::Const(_) | Expr::Key { .. } => {}
             Expr::Slot(slot) | Expr::Count(slot) => visit(*slot, None),
@@ -509,28 +527,42 @@ impl Reader<'_> {
             }
             Expr::Said(pieces) => {
                 for (piece, _) in self.template.pieces(pieces) {
-                    self.each(*piece, item, visit);
+                    if *left == 0 {
+                        break;
+                    }
+                    self.each_bounded(*piece, item, left, visit);
                 }
             }
-            Expr::Not(of) => self.each(*of, item, visit),
+            Expr::Not(of) => self.each_bounded(*of, item, left, visit),
             Expr::Test(_, a, b) => {
-                self.each(*a, item, visit);
-                self.each(*b, item, visit);
+                self.each_bounded(*a, item, left, visit);
+                self.each_bounded(*b, item, left, visit);
             }
         }
     }
 
     /// Whether `expr` reads the item of the `for` around it.
     fn reads_item(&self, expr: ExprId) -> bool {
+        let mut left = MOST_EXPR_STEPS;
+        self.reads_item_bounded(expr, &mut left)
+    }
+
+    fn reads_item_bounded(&self, expr: ExprId, left: &mut usize) -> bool {
+        if *left == 0 {
+            return false;
+        }
+        *left -= 1;
         match self.template.expr(expr) {
             Expr::Const(_) | Expr::Slot(_) | Expr::Count(_) => false,
             Expr::Field { .. } | Expr::Key { .. } => true,
             Expr::Said(pieces) => {
                 let mut pieces = self.template.pieces(pieces).iter();
-                pieces.any(|(piece, _)| self.reads_item(*piece))
+                pieces.any(|(piece, _)| self.reads_item_bounded(*piece, left))
             }
-            Expr::Not(of) => self.reads_item(*of),
-            Expr::Test(_, a, b) => self.reads_item(*a) || self.reads_item(*b),
+            Expr::Not(of) => self.reads_item_bounded(*of, left),
+            Expr::Test(_, a, b) => {
+                self.reads_item_bounded(*a, left) || self.reads_item_bounded(*b, left)
+            }
         }
     }
 

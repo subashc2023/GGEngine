@@ -260,12 +260,12 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         json!({"event": "built", "exe": exe, "build_ms": build_ms}),
         queued,
     ));
-    // Recipes rebuild as they're saved, beside the game.
-    if let Some(dir) = (manifest.as_deref()).and_then(Path::parent)
-        && dir.join(gg_art::recipe::FOLDER).is_dir()
-    {
-        crate::art::watch(dir.to_path_buf());
-    }
+    // Recipes rebuild as they're saved, beside the game. Dropped on exit to stop and join the
+    // watcher thread cleanly.
+    let _art_watch = (manifest.as_deref())
+        .and_then(Path::parent)
+        .filter(|dir| dir.join(gg_art::recipe::FOLDER).is_dir())
+        .map(|dir| crate::art::watch(dir.to_path_buf()));
     let dir = exe.parent().unwrap_or(Path::new(".")).to_owned();
     // A directory of its own, which the game's pruning of `snapshots` leaves alone.
     let snapshots = dir.join("snapshots").join("gg");
@@ -307,7 +307,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     });
     if closed
         .as_ref()
-        .is_some_and(|closed| closed.load(Ordering::Relaxed))
+        .is_some_and(|closed| closed.load(Ordering::Acquire))
     {
         event(&json!({"event": "closed", "why": CLOSED}));
         return Ok(true);
@@ -323,6 +323,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     }
     let mut supervisor = Supervisor {
         run,
+        args: run.args.clone(),
         peers,
         exe,
         dir,
@@ -413,7 +414,7 @@ fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<Fi
         };
         loop {
             let (now, looked) = (Instant::now(), runs::now_ms());
-            if closed.is_some_and(|closed| closed.load(Ordering::Relaxed)) {
+            if closed.is_some_and(|closed| closed.load(Ordering::Acquire)) {
                 return Ok(First::Closed);
             }
             if told.asked_to_quit() {
@@ -499,7 +500,7 @@ fn closes() -> Arc<AtomicBool> {
                 DISCARDED.store(true, Ordering::Relaxed);
             }
         }
-        setting.store(true, Ordering::Relaxed);
+        setting.store(true, Ordering::Release);
     });
     closed
 }
@@ -632,6 +633,9 @@ fn snapshot_name(package: &str, pid: u32, peer: usize) -> String {
 /// What `gg run` keeps across the game's restarts.
 struct Supervisor<'a> {
     run: &'a Run,
+    /// Game arguments passed to each launch; any initial `--restore` flags are stripped after the
+    /// first launch so `gg rebuild --fresh` and `Happened::Refused` start cleanly afresh.
+    args: Vec<String>,
     exe: PathBuf,
     peers: Vec<Peer>,
     /// Where the game writes its logs and session files.
@@ -749,7 +753,7 @@ impl Supervisor<'_> {
                     break;
                 }
             }
-            if (self.closed.as_ref()).is_some_and(|closed| closed.load(Ordering::Relaxed)) {
+            if (self.closed.as_ref()).is_some_and(|closed| closed.load(Ordering::Acquire)) {
                 event(&json!({"event": "closed", "why": CLOSED}));
                 happened = Some((0, Happened::Closed));
             } else if happened.is_none() && rebuilt {
@@ -963,10 +967,29 @@ impl Supervisor<'_> {
     fn start(&mut self, froms: Vec<Option<Snapshotted>>) -> Result<Vec<Game>, Failure> {
         let afresh = froms.iter().all(Option::is_none);
         let built = (self.patches.as_mut()).is_none_or(|patches| patches.starting(afresh));
-        let froms = froms.into_iter().enumerate();
-        froms
+        let games: Result<Vec<Game>, Failure> = froms
+            .into_iter()
+            .enumerate()
             .map(|(peer, from)| self.start_peer(peer, from, built))
-            .collect()
+            .collect();
+        let games = games?;
+        self.args = strip_restore(&self.args);
+        Ok(games)
+    }
+
+    /// The arguments passed to peer `peer` when launching from `from`, if any.
+    fn peer_args(&self, peer: usize, from: Option<&Snapshotted>) -> Vec<std::ffi::OsString> {
+        let mut args: Vec<std::ffi::OsString> = self
+            .args
+            .iter()
+            .chain(&self.peers[peer].args)
+            .map(std::ffi::OsString::from)
+            .collect();
+        if let Some(from) = from {
+            args.push(std::ffi::OsString::from("--restore"));
+            args.push(from.path.as_os_str().to_owned());
+        }
+        args
     }
 
     /// Starts peer `peer` from `from`, or afresh. Copies the executable if `built`, runs the copy
@@ -983,14 +1006,10 @@ impl Supervisor<'_> {
         }
         let mut command = Command::new(&them.copy);
         command
-            .args(&self.run.args)
-            .args(&them.args)
+            .args(self.peer_args(peer, from.as_ref()))
             .stdin(Stdio::piped())
             // gg's stdout is only JSON lines, so the game's own output goes to stderr.
             .stdout(io::stderr());
-        if let Some(from) = &from {
-            command.arg("--restore").arg(&from.path);
-        }
         let child = command.spawn().map_err(|error| failed(&them.copy, error))?;
         let pid = child.id();
         let restored =
@@ -1402,6 +1421,23 @@ impl Drop for Game {
         )]
         let _ = self.child.wait();
     }
+}
+
+/// `args` without `--restore <path>` or `--restore=<path>`, so restarts after the initial launch
+/// don't silently reload a snapshot passed on the command line.
+fn strip_restore(args: &[String]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--restore" {
+            iter.next();
+        } else if arg.starts_with("--restore=") {
+            continue;
+        } else {
+            kept.push(arg.clone());
+        }
+    }
+    kept
 }
 
 /// What happened to a game. [`next`] says what follows.
@@ -2352,6 +2388,7 @@ mod tests {
         let snapshot = dir.join("sandbox-1.snapshot");
         let mut supervisor = Supervisor {
             run: &run,
+            args: run.args.clone(),
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
@@ -2436,6 +2473,7 @@ mod tests {
             let run = run(args, 5);
             let supervisor = Supervisor {
                 run: &run,
+                args: run.args.clone(),
                 exe: dir.join("gg-sandbox"),
                 peers: vec![Peer {
                     args: Vec::new(),
@@ -2758,6 +2796,7 @@ mod tests {
         let run = run(&[], 5);
         let mut supervisor = Supervisor {
             run: &run,
+            args: run.args.clone(),
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
@@ -2921,5 +2960,121 @@ mod tests {
             json!({"event": "hung", "pid": 42, "seconds": 10, "log": null, "errors": [],
                    "stacks": "hung-42.txt", "waits": "it ended before its first snapshot"})
         );
+    }
+
+    /// `--restore` flags from the initial command line are stripped after the first launch so
+    /// `gg rebuild --fresh` and `Happened::Refused` start cleanly afresh without reloading a stale
+    /// snapshot.
+    #[test]
+    fn strip_restore_removes_initial_restore_flags_for_fresh_and_refused_restarts() {
+        let to_vec = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            strip_restore(&to_vec(&[
+                "--stopped",
+                "--restore",
+                "a.snapshot",
+                "--vsync",
+                "--restore=b.snapshot",
+                "--restored",
+                "--restore",
+            ])),
+            ["--stopped", "--vsync", "--restored"]
+        );
+
+        let dir = std::env::temp_dir().join(format!("gg-strip-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("a directory");
+        let run = run(
+            &[
+                "--stopped",
+                "--restore",
+                "stale.snapshot",
+                "--restore=older.snapshot",
+                "--vsync",
+            ],
+            5,
+        );
+        let mut supervisor = Supervisor {
+            run: &run,
+            args: run.args.clone(),
+            exe: dir.join("gg-sandbox"),
+            peers: vec![Peer {
+                args: vec!["--supervised".to_owned()],
+                copy: dir.join("gg-sandbox-running"),
+                snapshot: dir.join("sandbox-1.snapshot"),
+                latest: None,
+            }],
+            dir: dir.clone(),
+            serves: true,
+            restarts: true,
+            served: true,
+            scan_told: false,
+            failed: None,
+            patches: None,
+            closed: None,
+            told: None,
+            crash: None,
+            ended: Vec::new(),
+        };
+        let initial: Vec<String> = supervisor
+            .peer_args(0, None)
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            initial,
+            [
+                "--stopped",
+                "--restore",
+                "stale.snapshot",
+                "--restore=older.snapshot",
+                "--vsync",
+                "--supervised",
+            ]
+        );
+
+        // After the first launch strips `--restore`, fresh rebuilds and refused-snapshot restarts
+        // pass `from = None` and launch without any `--restore`.
+        supervisor.args = strip_restore(&supervisor.args);
+        let latest = Snapshotted {
+            path: dir.join("sandbox-1.snapshot"),
+            ticks: 10,
+            entities: 1,
+            bytes: 10,
+        };
+        for happened in [Happened::Rebuilt { fresh: true }, Happened::Refused] {
+            let Next::Start(from) = next(happened, Some(&latest), true) else {
+                panic!("expected fresh Start");
+            };
+            assert!(from.is_none());
+            let launched: Vec<String> = supervisor
+                .peer_args(0, from.as_ref())
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(launched, ["--stopped", "--vsync", "--supervised"]);
+        }
+
+        // A normal snapshot restart passes only the fresh snapshot's `--restore`.
+        let rebuilt = Happened::Rebuilt { fresh: false };
+        let Next::Start(from) = next(rebuilt, Some(&latest), true) else {
+            panic!("expected snapshot Start");
+        };
+        let launched: Vec<String> = supervisor
+            .peer_args(0, from.as_ref())
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            launched,
+            [
+                "--stopped",
+                "--vsync",
+                "--supervised",
+                "--restore",
+                latest.path.to_str().expect("UTF-8"),
+            ]
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -231,3 +231,17 @@ fn rings_of_lines_step_alike_in_copies_and_scenes() {
     loaded.load_scene(&scene).expect("loaded");
     assert_eq!(loaded.hash().content, world.hash().content);
 }
+
+/// Inserting one item into a huge belt reserves a small initial capacity rather than gigabytes.
+#[test]
+fn inserting_into_a_huge_belt_caps_initial_reservation() {
+    let mut belt = Belt {
+        length: u32::MAX,
+        spacing: 1,
+        ..Belt::default()
+    };
+    assert!(belt.insert(0, 7));
+    assert_eq!(belt.len(), 1);
+    let capacity = belt.items.capacity();
+    assert!(capacity <= 64, "capacity {capacity}");
+}

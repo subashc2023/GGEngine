@@ -134,22 +134,25 @@ pub(crate) fn read(
     let zone = gg_core::zone!();
     zone.text(path.display());
     let model = Model { name, path };
-    // Read as far as a GLB's header can say it reaches. A .gltf's JSON cut short doesn't parse.
-    let file = read_file(path, u32::MAX.into())
-        .map_err(|error| model.bad("can't be read").with_source(error))?;
-    let (json, bin) = container(model, &file)?;
-    // JSON may start with a byte-order mark.
-    let json = json.strip_prefix(b"\xef\xbb\xbf").unwrap_or(json);
-    let not_gltf = |error: serde_json::Error| model.bad("isn't glTF's JSON").with_source(error);
-    // Check the version first, because another version's fields may have other types.
-    let versioned: json::Versioned = serde_json::from_slice(json).map_err(not_gltf)?;
-    check_version(model, &versioned.asset)?;
     let mut memory = Memory {
         model,
         held: 0,
         most: memory,
     };
+    // Read at most a byte past the memory budget, capped at a GLB header's u32 length.
+    let file_cap = memory.most.saturating_add(1).min(u32::MAX.into());
+    let file =
+        read_file(path, file_cap).map_err(|error| model.bad("can't be read").with_source(error))?;
+    memory.hold_for(file.len(), "its file")?;
+    let (json, bin) = container(model, &file)?;
+    // JSON may start with a byte-order mark.
+    let json = json.strip_prefix(b"\xef\xbb\xbf").unwrap_or(json);
+    // Count parsed JSON size before serde_json touches it, including the version check.
     memory.hold_for(parsed_size(json), "its JSON parsed")?;
+    let not_gltf = |error: serde_json::Error| model.bad("isn't glTF's JSON").with_source(error);
+    // Check the version first, because another version's fields may have other types.
+    let versioned: json::Versioned = serde_json::from_slice(json).map_err(not_gltf)?;
+    check_version(model, &versioned.asset)?;
     let gltf: json::Gltf = serde_json::from_slice(json).map_err(not_gltf)?;
 
     let read = |extension: &&String| READ_EXTENSIONS.contains(&extension.as_str());

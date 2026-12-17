@@ -1350,11 +1350,12 @@ fn a_model_s_json_is_counted_before_it_is_parsed() {
             memory,
         )
     };
-    let error = read_with(counted as u64 - 1).expect_err("past the memory");
+    let need = (text.len() + counted) as u64;
+    let error = read_with(need - 1).expect_err("past the memory");
     assert_eq!(error.code(), "engine.unsupported_model", "{error}");
     let why = "MiB to read, of its JSON parsed";
     assert!(error.to_string().contains(why), "{error}");
-    let error = read_with(counted as u64).expect_err("no scene");
+    let error = read_with(need).expect_err("no scene");
     assert!(!error.to_string().contains(why), "{error}");
     // A string's comma and brace don't count as a value and an object.
     let quoted = parsed_size(br#"{"a \" ,{":1}"#);
@@ -1390,10 +1391,10 @@ fn a_buffers_file_is_read_no_further_than_its_byte_length_or_the_memory_left() {
     assert_eq!(error.code(), "asset.bad_model");
     let message = error.to_string();
     assert!(message.contains("short of its byteLength"), "{message}");
-    // With a byteLength past the memory left once the JSON is counted, a byte past that memory
-    // is read.
+    // With a byteLength past the memory left once the file and JSON are counted, a byte past that
+    // memory is read.
     let left = length / 2;
-    let memory = parsed_size(gltf.to_string().as_bytes()) as u64 + left;
+    let memory = (model.len() + parsed_size(gltf.to_string().as_bytes())) as u64 + left;
     let (read, asked) = read_with(&longer, memory);
     let error = read.expect_err("a buffer past the memory");
     assert_eq!(error.code(), "engine.unsupported_model");
@@ -1695,4 +1696,170 @@ fn what_reading_holds_on_the_way_counts_against_the_memory_it_may_take() {
         let error = read_with(held(&imported)).expect_err("past what it holds once read");
         assert_eq!(error.code(), "engine.unsupported_model", "{error}");
     }
+}
+
+/// Padded `data:` URI buffers (glTF 2.0 §5.3) load within the memory budget and truncate to
+/// `byteLength`.
+#[test]
+fn padded_data_uri_buffer_loads_and_truncates_to_byte_length() {
+    let (mut gltf, bin) = triangle();
+    let mut padded = bin.clone();
+    padded.extend_from_slice(&[0xAA; 4]);
+    assert_eq!(padded.len(), bin.len() + 4);
+    gltf["buffers"][0]["uri"] = json!(format!(
+        "data:application/octet-stream;base64,{}",
+        gg_core::base64::encode(&padded)
+    ));
+    let text = gltf.to_string();
+    let imported = read(
+        "m",
+        Path::new("m.gltf"),
+        |_, _| Ok(text.as_bytes().to_vec()),
+        MAX_MEMORY,
+    )
+    .expect("padded glTF 2.0 data URI buffer loads");
+    assert_eq!(imported.primitives.len(), 1);
+    assert_eq!(imported.images.len(), 1);
+
+    // A buffer view reaching into the trailing 4-byte padding is rejected because the decoded
+    // buffer was truncated to `byteLength`.
+    let mut past = gltf;
+    past["bufferViews"][0]["byteOffset"] = json!(bin.len() - 32);
+    let text = past.to_string();
+    let error = read(
+        "m",
+        Path::new("m.gltf"),
+        |_, _| Ok(text.as_bytes().to_vec()),
+        MAX_MEMORY,
+    )
+    .expect_err("view reading into truncated padding must fail");
+    assert_eq!(error.code(), "asset.bad_model", "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("buffer view 0 reads past buffer 0"),
+        "{error}"
+    );
+}
+
+/// Oversized `data:` URIs are rejected against remaining `memory` and `data_limit` before
+/// decoding.
+#[test]
+fn oversized_data_uri_is_rejected_before_decoding() {
+    let (mut gltf, bin) = triangle();
+    // Invalid base64 bytes (`!!!!`) prove rejection happens from `decoded_len` before `try_decode`.
+    let invalid_large = "!!!!".repeat(1_024);
+    gltf["buffers"][0]["byteLength"] = json!(3_072);
+    gltf["buffers"][0]["uri"] = json!(format!(
+        "data:application/octet-stream;base64,{invalid_large}"
+    ));
+    let text = gltf.to_string();
+    let budget = (text.len() + parsed_size(text.as_bytes())) as u64 + 100;
+    let error = read(
+        "m",
+        Path::new("m.gltf"),
+        |_, _| Ok(text.as_bytes().to_vec()),
+        budget,
+    )
+    .expect_err("buffer data URI past remaining memory");
+    assert_eq!(error.code(), "engine.unsupported_model", "{error}");
+    assert!(
+        error.to_string().contains("of buffer 0's data URI"),
+        "{error}"
+    );
+
+    // Oversized image `data:` URI exceeding remaining `memory` is rejected before decoding.
+    let (mut gltf, _) = triangle();
+    gltf["buffers"][0]["uri"] = json!(format!(
+        "data:application/octet-stream;base64,{}",
+        gg_core::base64::encode(&bin)
+    ));
+    gltf["images"][0] = json!({
+        "uri": format!("data:image/png;base64,{}", "!!!!".repeat(4_096))
+    });
+    let text = gltf.to_string();
+    let budget = (text.len() + parsed_size(text.as_bytes()) + bin.len()) as u64 + 4_096;
+    let error = read(
+        "m",
+        Path::new("m.gltf"),
+        |_, _| Ok(text.as_bytes().to_vec()),
+        budget,
+    )
+    .expect_err("image data URI past remaining memory");
+    assert_eq!(error.code(), "engine.unsupported_model", "{error}");
+    assert!(
+        error.to_string().contains("of image 0's data URI"),
+        "{error}"
+    );
+
+    // Oversized image `data:` URI exceeding `data_limit` (while within memory) is rejected before
+    // decoding.
+    let empty = json::Gltf::default();
+    let model = Model {
+        name: "m",
+        path: Path::new("m.gltf"),
+    };
+    let reader = Reader {
+        model,
+        read_file: |_: &Path, _: u64| Ok(Vec::new()),
+        gltf: &empty,
+        bin: None,
+        buffers: BTreeMap::new(),
+        floats: BTreeMap::new(),
+        indices: BTreeMap::new(),
+        meshes: BTreeMap::new(),
+        images: BTreeMap::new(),
+        holds: BTreeMap::new(),
+        parts_of: Vec::new(),
+        imported: Imported::default(),
+        memory: Memory {
+            model,
+            held: 0,
+            most: MAX_MEMORY,
+        },
+    };
+    let over_limit = format!("data:image/png;base64,{}", "!!!!".repeat(16));
+    let error = reader
+        .uri("image 0", &over_limit, 33, Some(32))
+        .expect_err("image data URI past data_limit");
+    assert_eq!(error.code(), "asset.bad_model", "{error}");
+    assert!(
+        error.to_string().contains("past the 32-byte limit"),
+        "{error}"
+    );
+}
+
+/// File length and parsed JSON size are enforced before `serde_json` parses `asset.version`.
+#[test]
+fn huge_pre_budget_asset_version_is_refused_before_parsing() {
+    let text = format!(r#"{{"asset":{{"version":"{}"}}}}"#, "2".repeat(10_000));
+    let bytes = text.as_bytes();
+    // Cap initial read to `budget + 1` and charge `file.len()`.
+    let asked = Cell::new(0u64);
+    let small = 512u64;
+    let error = read(
+        "m",
+        Path::new("m.gltf"),
+        |_, most| {
+            asked.set(most);
+            Ok(bytes[..bytes.len().min(most as usize)].to_vec())
+        },
+        small,
+    )
+    .expect_err("file exceeds budget");
+    assert_eq!(asked.get(), small + 1);
+    assert_eq!(error.code(), "engine.unsupported_model", "{error}");
+    assert!(error.to_string().contains("of its file"), "{error}");
+
+    // File fits, but `file.len() + parsed_size(json)` exceeds budget before `json::Versioned`.
+    let parsed_over = (bytes.len() + parsed_size(bytes) - 1) as u64;
+    let error = read(
+        "m",
+        Path::new("m.gltf"),
+        |_, most| Ok(bytes[..bytes.len().min(most as usize)].to_vec()),
+        parsed_over,
+    )
+    .expect_err("parsed JSON exceeds budget before version check");
+    assert_eq!(error.code(), "engine.unsupported_model", "{error}");
+    assert!(error.to_string().contains("of its JSON parsed"), "{error}");
 }

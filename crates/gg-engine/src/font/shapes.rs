@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::ops::Range;
+use std::panic::{self, AssertUnwindSafe};
 
 use gg_bidi::{Bidi, Class};
 use gg_core::math::Vec2;
@@ -395,8 +396,9 @@ impl Shaper<'_> {
             false => Direction::LeftToRight,
         };
         let features = face::features(script);
-        let (font, data, plan) = face.shaping(script, direction);
-        let shaper = data.shaper(&font).build();
+        let Some((font, data, plan)) = face.shaping(script, direction) else {
+            return 0.0;
+        };
         let mut unshaped = self.scratch.buffer.take().unwrap_or_default();
         unshaped.push_str(&line[bytes.clone()]);
         unshaped.set_pre_context(&line[..bytes.start]);
@@ -405,7 +407,13 @@ impl Shaper<'_> {
         unshaped.set_direction(direction);
         unshaped.set_script(script);
         let options = ShapeOptions::new().plan(Some(plan)).features(features);
-        let shaped = shaper.shape(unshaped, options);
+        let shaped = panic::catch_unwind(AssertUnwindSafe(|| {
+            let shaper = data.shaper(&font).build();
+            shaper.shape(unshaped, options)
+        }));
+        let Ok(shaped) = shaped else {
+            return 0.0;
+        };
         let mut width = 0.0;
         for (info, at) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
             let byte = bytes.start + info.cluster as usize;

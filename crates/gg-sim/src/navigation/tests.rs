@@ -1042,3 +1042,56 @@ fn volumes_too_large_are_refused_without_overflowing() {
     let mesh = bake::bake(&highest, &[surface]).expect("the most levels bake");
     assert_eq!(mesh.cells.len(), 4, "the floor at its top kept");
 }
+
+/// A sphere with a huge negative radius doesn't invert winding or overflow step height during bake.
+#[test]
+fn negative_sphere_and_deep_walkable_solid_do_not_overflow_bake() {
+    let mut world = World::default();
+    floor(&mut world, 10.0);
+    let body = RigidBody3D {
+        body_type: BodyType::Static,
+        ..RigidBody3D::default()
+    };
+    let sphere = SphereCollider3D {
+        radius: -1.0e9,
+        ..SphereCollider3D::default()
+    };
+    world.spawn((
+        Transform::from_translation(DVec3::new(0.0, -1.0e9, 0.0)),
+        body,
+        sphere,
+    ));
+    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    let mesh = baked(&mut world);
+    assert!(on(&mesh, Vec3::ZERO), "floor stays walkable");
+
+    // Also exercise `voxelize`'s step-height comparison directly when `walked` saturates to
+    // `i32::MIN`.
+    let settings = bake::Settings {
+        min: Vec3::ZERO,
+        max: Vec3::new(2.0, 4.0, 2.0),
+        cell_size: 0.5,
+        cell_height: 0.1,
+        radius: 0.0,
+        height: 2.0,
+        step_height: 0.3,
+        max_slope: FRAC_PI_4,
+    };
+    // A walkable face far below the grid (level -> `i32::MIN`) and an unwalkable face inside it.
+    let deep_walkable = [
+        Vec3::new(0.0, -1.0e9, 0.0),
+        Vec3::new(0.0, -1.0e9, 2.0),
+        Vec3::new(2.0, -1.0e9, 2.0),
+    ];
+    let inverted_top = [
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(2.0, 1.0, 2.0),
+        Vec3::new(0.0, 1.0, 2.0),
+    ];
+    let solid = bake::Shape {
+        triangles: vec![deep_walkable, inverted_top],
+        solid: true,
+    };
+    let mesh = bake::bake(&settings, &[solid]).expect("bakes without overflow");
+    assert!(mesh.cells.is_empty(), "deep walkable face ignored");
+}

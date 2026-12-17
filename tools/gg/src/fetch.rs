@@ -5,8 +5,8 @@
 //! the list gives no ID gets a fresh one.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, IsTerminal as _};
+use std::fs::{self, File};
+use std::io::{self, IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
@@ -93,16 +93,11 @@ fn fetch_with(
                 ))
             })?;
             print(&json!({"fetching": file.path, "file": place, "files": files}).to_string());
+            let mut part_guard = PartGuard(Some(&part));
             download(&file.url, &part)?;
-            let data = fs::read(&part)
+            let (got, bytes) = hash_file(&part)
                 .map_err(|error| failed(format!("can't read {}: {error}", part.display())))?;
-            let got = sha256(&data);
             if got != file.sha256 {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the mismatch is returned, and a file left behind is hashed again"
-                )]
-                let _ = fs::remove_file(&part);
                 return Err(failed(format!(
                     "{} came with the SHA-256 {got}, not the list's {}: the list's `from` \
                      names a folder pinned to what it holds, as a repository's at a commit, so \
@@ -113,9 +108,10 @@ fn fetch_with(
             fs::rename(&part, &at).map_err(|error| {
                 failed(format!("can't put {} in its place: {error}", at.display()))
             })?;
+            part_guard.disarm();
             checked.hashed(&at, got);
             fetched += 1;
-            json!({"fetched": file.path, "bytes": data.len()})
+            json!({"fetched": file.path, "bytes": bytes})
         };
         let meta = Meta::path(&at);
         let asset = at.starts_with(root) && AssetKind::of(&at).is_some();
@@ -152,6 +148,27 @@ fn fetch_with(
     Ok((fetched, kept))
 }
 
+/// Removes a `.part` file on drop unless [`disarm`](Self::disarm)ed after a rename succeeds.
+struct PartGuard<'a>(Option<&'a Path>);
+
+impl PartGuard<'_> {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PartGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(part) = self.0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the error is returned, and a missing part file needs no removal"
+            )]
+            let _ = fs::remove_file(part);
+        }
+    }
+}
+
 /// What `gg fetch` last found of each file it hashed.
 ///
 /// The record is the target directory's `gg/fetched.json`. It maps each path to the file's size,
@@ -183,12 +200,12 @@ impl Checked {
             let _ = fs::create_dir_all(parent);
         }
         let part = path.with_added_extension("part");
-        if fs::write(&part, text).is_ok() {
+        if fs::write(&part, text).is_ok() && fs::rename(&part, path).is_err() {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a lost record costs only a hash"
             )]
-            let _ = fs::rename(&part, path);
+            let _ = fs::remove_file(&part);
         }
     }
 
@@ -203,7 +220,7 @@ impl Checked {
         {
             return Some(sha256.clone());
         }
-        let hashed = sha256(&fs::read(at).ok()?);
+        let (hashed, _) = hash_file(at).ok()?;
         self.hashed(at, hashed.clone());
         Some(hashed)
     }
@@ -224,7 +241,50 @@ fn stamp(at: &Path) -> Option<(u64, u64)> {
     Some((metadata.len(), u64::try_from(time.as_nanos()).ok()?))
 }
 
-/// Writes `url` to file `to` with curl, following redirects.
+/// Streams the file at `path` into SHA-256 in 64 KiB chunks, returning its hex digest and size.
+fn hash_file(path: &Path) -> io::Result<(String, u64)> {
+    let mut file = File::open(path)?;
+    let mut hasher = gg_sha256::Hasher::new();
+    let mut buf = [0u8; 64 << 10];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+        total += read as u64;
+    }
+    Ok((gg_sha256::hex(&hasher.finalize()), total))
+}
+
+/// Builds the `curl` command fetching `url` into `to`, restricting protocols to HTTPS and
+/// disabling URL globbing.
+fn curl_command(url: &str, to: &Path, shown: bool) -> Command {
+    let mut command = Command::new("curl");
+    command
+        .args([
+            "--fail",
+            "--location",
+            "--show-error",
+            "--globoff",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+        ])
+        .arg(if shown { "--progress-bar" } else { "--silent" })
+        .arg("--output")
+        .arg(to)
+        .arg("--")
+        .arg(url);
+    if shown {
+        command.stderr(Stdio::inherit());
+    }
+    command
+}
+
+/// Writes `url` to file `to` with curl, following HTTPS redirects.
 ///
 /// On a terminal, curl draws a progress bar on stderr, and says there why it failed. Elsewhere it's
 /// silent, and its message joins the failure's.
@@ -233,16 +293,7 @@ fn stamp(at: &Path) -> Option<(u64, u64)> {
 /// fails.
 pub(crate) fn curl(url: &str, to: &Path) -> Result<(), Failure> {
     let shown = io::stderr().is_terminal();
-    let mut command = Command::new("curl");
-    command
-        .args(["--fail", "--location", "--show-error"])
-        .arg(if shown { "--progress-bar" } else { "--silent" })
-        .arg("--output")
-        .arg(to)
-        .arg(url);
-    if shown {
-        command.stderr(Stdio::inherit());
-    }
+    let mut command = curl_command(url, to, shown);
     let output = command.output().map_err(|error| {
         let message = format!("curl, which fetches the files, doesn't start: {error}");
         Failure::new(codes::GG_NO_CURL, message)
@@ -415,5 +466,71 @@ mod tests {
         assert_eq!(unrecorded, Ok((1, 0)), "hashed, it's fetched again");
         assert_eq!(fixed.as_deref().ok(), Some(&b"right"[..]));
         assert_eq!(read.0, checked.0);
+    }
+
+    #[test]
+    fn curl_command_hardens_protocols_and_globbing() {
+        let url = "https://example.com/[1].bin";
+        let to = Path::new("out.part");
+        let cmd = curl_command(url, to, false);
+        let args: Vec<&str> = cmd
+            .get_args()
+            .map(|arg| arg.to_str().expect("UTF-8"))
+            .collect();
+        assert!(args.contains(&"--globoff"), "{args:?}");
+        assert!(
+            args.windows(2).any(|pair| pair == ["--proto", "=https"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--proto-redir", "=https"]),
+            "{args:?}"
+        );
+        assert_eq!(&args[args.len() - 2..], ["--", url]);
+    }
+
+    #[test]
+    fn part_file_is_removed_on_download_and_rename_errors() {
+        let dir = std::env::temp_dir().join(format!("gg-fetch-part-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let data = b"payload";
+        let text = format!(
+            "[\n    (\n        from: \"https://example.com/p\",\n        into: \"p\",\n        \
+             files: {{\n            \"f.bin\": \"{}\",\n        }},\n    ),\n]\n",
+            sha256(data)
+        );
+        let list = Fetch::parse(&text).expect("a list");
+        let at = dir.join("p").join("f.bin");
+        let part = at.with_added_extension("part");
+
+        // 1. Download writes partial data then errors: `.part` is removed.
+        let partial_fail = |_: &str, to: &Path| {
+            fs::write(to, b"partial").expect("wrote part");
+            Err(Failure::new(codes::GG_FETCH, "network reset"))
+        };
+        let err = fetch_with(
+            &list,
+            &dir,
+            &dir,
+            &mut Checked::default(),
+            partial_fail,
+            |_| {},
+        )
+        .expect_err("download fails");
+        assert_eq!(err.code, codes::GG_FETCH.as_str());
+        assert!(!part.exists(), "part removed after download failure");
+
+        // 2. Rename fails because target path is a non-empty directory: `.part` is removed.
+        fs::create_dir_all(at.join("blocker")).expect("blocking dir");
+        let write_ok = |_: &str, to: &Path| {
+            fs::write(to, data).map_err(|error| Failure::new(codes::GG_FETCH, error.to_string()))
+        };
+        let err = fetch_with(&list, &dir, &dir, &mut Checked::default(), write_ok, |_| {})
+            .expect_err("rename fails");
+        assert_eq!(err.code, codes::GG_FETCH.as_str());
+        assert!(!part.exists(), "part removed after rename failure");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

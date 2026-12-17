@@ -127,3 +127,21 @@ fn marking_clips_at_the_edges() {
     mark(&mut states, 3, Vec2::new(1.0, -1.0), f32::INFINITY);
     assert_eq!(states, [UNSEEN; 6]);
 }
+
+/// A wide, sparse map whose dense grid exceeds [`MOST_TILES`] is skipped without expanding.
+#[test]
+fn wide_sparse_map_skips_dense_fog_expansion() {
+    let mut world = World::seeded(1);
+    let mut tiles = vec![String::new(); 8192];
+    tiles[0] = ".".repeat(8192);
+    let map = TileMap {
+        tiles,
+        legend: vec![Tile::new('.', 0)],
+        ..TileMap::default()
+    };
+    let entity = world.spawn((at(0.0, 0.0), map, FogOfWar::default()));
+    world.spawn((at(0.5, -0.5), Sight::default()));
+    explore(&mut world);
+    let fog = world.get::<FogOfWar>(entity).expect("fogged");
+    assert!(fog.explored.is_empty());
+}

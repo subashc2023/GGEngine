@@ -553,7 +553,7 @@ fn voxelize(
         let walked = grid.level_of(extent.walked);
         let walks = extent.walked > f32::NEG_INFINITY
             && extent.high <= grid.top
-            && i32::from(max) - walked <= i32::from(step_height);
+            && i64::from(max) - i64::from(walked) <= i64::from(step_height);
         let (x, z) = (x0 as usize + i % across, z0 as usize + i / across);
         field.add(z * width + x, min, max, walks, step_height);
     }

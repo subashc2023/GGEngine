@@ -295,7 +295,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                     let room =
                         (self.memory.most.saturating_sub(self.memory.held)).saturating_add(1);
                     let most = buffer.byte_length.min(room);
-                    Cow::Owned(self.uri(&format!("buffer {index}"), uri, most)?)
+                    Cow::Owned(self.uri(&format!("buffer {index}"), uri, most, None)?)
                 }
                 (None, Some(bin)) if index == 0 => Cow::Borrowed(bin),
                 (None, _) => {
@@ -331,7 +331,17 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
 
     /// Reads the bytes `what`'s `uri` names: a data URI's, or up to `most` of a file's in the
     /// model's folder.
-    pub(super) fn uri(&self, what: &str, uri: &str, most: u64) -> Result<Vec<u8>> {
+    ///
+    /// For a `data:` URI, decoded size is checked against the remaining memory budget before
+    /// decoding, and against `data_limit` if given. Buffers pass `None` to allow glTF 2.0 §5.3
+    /// padded data URIs (truncating after decoding); images pass `Some(image::MAX_FILE)`.
+    pub(super) fn uri(
+        &self,
+        what: &str,
+        uri: &str,
+        most: u64,
+        data_limit: Option<u64>,
+    ) -> Result<Vec<u8>> {
         let model = self.model;
         if uri
             .get(..5)
@@ -341,7 +351,30 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             if !header.ends_with(";base64") {
                 return Err(model.bad(format!("{what}'s data URI isn't base64")));
             }
-            return gg_core::base64::decode(data)
+            let decoded_len = gg_core::base64::decoded_len(data)
+                .ok_or_else(|| model.bad(format!("{what}'s data URI isn't valid base64")))?;
+            let decoded_u64 = decoded_len as u64;
+            let remaining = self.memory.most.saturating_sub(self.memory.held);
+            if decoded_u64 > remaining {
+                return Err(model.unsupported(format!(
+                    "takes more than {} MiB to read, of {what}'s data URI",
+                    self.memory.most >> 20
+                )));
+            }
+            if let Some(limit) = data_limit
+                && decoded_u64 > limit
+            {
+                return Err(model.bad(format!(
+                    "{what}'s data URI is {decoded_u64} bytes, past the {limit}-byte limit"
+                )));
+            }
+            return gg_core::base64::try_decode(data)
+                .map_err(|_| {
+                    model.unsupported(format!(
+                        "needs {decoded_u64} bytes to decode {what}'s data URI, more than memory \
+                         holds"
+                    ))
+                })?
                 .ok_or_else(|| model.bad(format!("{what}'s data URI isn't valid base64")));
         }
         let path = percent_decode(uri).ok_or_else(|| {

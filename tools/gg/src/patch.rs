@@ -944,15 +944,16 @@ impl Patches {
                 libs.extend(lib.map(|lib| (pid, PathBuf::from(lib))));
                 match table {
                     Ok(table) => tables.push((pid, session, table, snapshot(at))),
-                    Err(failure) => {
-                        failed = Some(failure);
+                    Err(error) => {
+                        failed = Some(error);
                         break;
                     }
                 }
             }
             let built = start.elapsed();
             let outcomes = match failed {
-                Some(failure) => vec![(None, Outcome::Failed(failure))],
+                Some(dx::PatchError::Compile(failure)) => vec![(None, Outcome::Failed(failure))],
+                Some(dx::PatchError::Rebuild(why)) => vec![(None, Outcome::NeedsRebuild(why))],
                 // dx built what the files held when it read them. A later save may differ.
                 None if sources.scan(inputs.as_ref()) != looked => {
                     vec![(None, Outcome::Superseded)]
@@ -1231,6 +1232,10 @@ impl Patches {
                         }
                         // Only a restart in place is held.
                         Outcome::Superseded | Outcome::Held => {}
+                        Outcome::NeedsRebuild(why) => {
+                            let file = files.first().cloned().unwrap_or_default();
+                            self.rebuild(&file, &why);
+                        }
                         Outcome::Unreadable => {
                             let file = unreadable.clone().unwrap_or_default();
                             self.rebuild(&file, "an edit gg can't read, which rustc builds");
@@ -1421,6 +1426,7 @@ impl Patches {
             }
             Outcome::Superseded => {}
             Outcome::Held => self.hold(pid, files),
+            Outcome::NeedsRebuild(why) => self.rebuild(&restart.file, &why),
             Outcome::Unreadable => {
                 self.rebuild(&restart.file, "an edit gg can't read, which rustc builds");
             }
@@ -1567,6 +1573,9 @@ enum Outcome {
     /// since.
     Applied(Patched, Duration, Vec<Box<RawValue>>),
     Failed(Failure),
+    /// Building the patch was refused for a reason a rebuild fixes, such as TLS or link/stub
+    /// refusal. Holds why.
+    NeedsRebuild(String),
     /// The sources changed as the patch built. The patch is dropped, and the sources are looked at
     /// again.
     Superseded,
@@ -4089,5 +4098,144 @@ mod tests {
         let (was, now) = (hashes(&["a.rs", "b.rs"]), hashes(&["a.rs", "c.rs"]));
         let changed = changed(&was, &now);
         assert_eq!(changed, [PathBuf::from("b.rs"), PathBuf::from("c.rs")]);
+    }
+
+    /// A non-rustc patch refusal (`Outcome::NeedsRebuild`) triggers a full rebuild for both plain
+    /// patches and in-place restarts, while a compile error (`Outcome::Failed`) stays
+    /// `patch_failed` / `restart_failed`.
+    #[test]
+    fn patch_refusal_triggers_rebuild_while_rustc_error_stays_patch_failed() {
+        let root = std::env::temp_dir().join(format!("gg-patch-refusal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("game/src")).expect("a directory");
+        let main = root.join("game/src/main.rs");
+        fs::write(&main, "fn main() {}\n").expect("written");
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let mut patches = cargo_patches(&root, sources);
+        let session = Session {
+            app: "Game".to_owned(),
+            pid: 7,
+            address: "127.0.0.1:4000".parse().expect("an address"),
+            token: "t".to_owned(),
+            log: None,
+            engine: "0.1.0 debug".to_owned(),
+            aslr_reference: 26064,
+            player: None,
+            project: None,
+            protocol: Some(gg_api::PROTOCOL),
+            hot: true,
+            cold: None,
+        };
+        let serving = [Process {
+            pid: 7,
+            session: Some(&session),
+            waiting: None,
+        }];
+        let land_patch = |patches: &mut Patches, outcome: Outcome, restart: Option<Restarting>| {
+            patches.job = Some(Job::Patch {
+                pids: vec![7],
+                files: vec![main.clone()],
+                hashes: Hashes::new(),
+                unreadable: None,
+                prints: None,
+                ran: Ran::new(),
+                restart: restart.map(Box::new),
+                thread: thread::spawn(move || Patching {
+                    libs: Vec::new(),
+                    built: Duration::ZERO,
+                    outcomes: vec![(None, outcome)],
+                }),
+            });
+            while !patches.job.as_ref().is_some_and(Job::done) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!patches.land(&serving));
+        };
+
+        // 1. Plain patch `NeedsRebuild` -> starts rebuild, not `patch_failed`.
+        land_patch(
+            &mut patches,
+            Outcome::NeedsRebuild("patch references TLS symbol".to_owned()),
+            None,
+        );
+        let state = patches.state(&serving);
+        assert_eq!(state.phase, "rebuilding");
+        assert!(
+            state
+                .why
+                .as_deref()
+                .is_some_and(|why| why.contains("patch references TLS symbol")),
+            "{:?}",
+            state.why
+        );
+        assert!(patches.failed.is_none());
+        assert!(patches.reloads.is_empty());
+        patches.finish();
+
+        // 2. Plain patch rustc compile failure -> `patch_failed`, no rebuild started.
+        patches.failed = None;
+        land_patch(
+            &mut patches,
+            Outcome::Failed(Failure::new(codes::GG_BUILD, "error[E0308]")),
+            None,
+        );
+        assert!(patches.job.is_none(), "no rebuild started on compile error");
+        assert!(patches.failed.is_some());
+        assert_eq!(
+            patches.reloads.last().map(|event| &event["event"]),
+            Some(&json!("patch_failed"))
+        );
+
+        // 3. Restart-in-place `NeedsRebuild` -> starts rebuild.
+        patches.failed = None;
+        let baseline = patches.baseline.clone();
+        let restarting = || Restarting {
+            file: main.clone(),
+            why: "a type changed".to_owned(),
+            layout: baseline.clone(),
+            since: SystemTime::now(),
+        };
+        land_patch(
+            &mut patches,
+            Outcome::NeedsRebuild("stub refused".to_owned()),
+            Some(restarting()),
+        );
+        let state = patches.state(&serving);
+        assert_eq!(state.phase, "rebuilding");
+        assert!(
+            state
+                .why
+                .as_deref()
+                .is_some_and(|why| why.contains("stub refused")),
+            "{:?}",
+            state.why
+        );
+        assert!(patches.failed.is_none());
+        patches.finish();
+
+        // 4. Restart-in-place rustc compile failure -> `restart_failed`, no rebuild started.
+        patches.failed = None;
+        land_patch(
+            &mut patches,
+            Outcome::Failed(Failure::new(codes::GG_BUILD, "error[E0425]")),
+            Some(restarting()),
+        );
+        assert!(patches.job.is_none(), "no rebuild started on compile error");
+        assert!(patches.failed.is_some());
+        assert_eq!(
+            patches.reloads.last().map(|event| &event["event"]),
+            Some(&json!("restart_failed"))
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

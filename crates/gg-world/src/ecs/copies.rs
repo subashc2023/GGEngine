@@ -9,7 +9,7 @@ use gg_core::math::DVec3;
 use super::scene::Expanding;
 use super::table::{AnyColumn, ComponentId};
 use super::{Entity, Location, World};
-use crate::{Prefab, PrefabRoot, Transform};
+use crate::{ModelRoot, Prefab, PrefabRoot, Transform};
 
 /// A prefab's root as [`World::spawn_copy`] copies it.
 struct Kept {
@@ -22,7 +22,8 @@ struct Kept {
     transform: Transform,
     /// The root's components, `PrefabRoot` and `Transform` among them, in their table's order.
     /// `None` for a prefab a copy can't stand for, which [`Prefab::spawn`] spawns instead: one of
-    /// more than its root, or holding an exclusive field ([`Component::exclusive`]).
+    /// more than its root, holding a [`ModelRoot`], or holding an exclusive field
+    /// ([`Component::exclusive`]).
     ///
     /// [`Component::exclusive`]: crate::Component::exclusive
     row: Option<Vec<(ComponentId, Box<dyn AnyColumn>)>>,
@@ -54,8 +55,8 @@ impl World {
     ///
     /// The instance of a prefab of one entity is a copy of its root, which `copies` keeps. That
     /// reads the prefab's text once, while the text and the world's types stay, and allocates
-    /// nothing after where the components' `Clone`s don't. A prefab of more, or with an exclusive
-    /// field, spawns as [`Prefab::spawn`] spawns it.
+    /// nothing after where the components' `Clone`s don't. A prefab of more, with a [`ModelRoot`],
+    /// or with an exclusive field, spawns as [`Prefab::spawn`] spawns it.
     ///
     /// Fails like [`Prefab::spawn`].
     #[doc(hidden)]
@@ -120,6 +121,7 @@ impl World {
         }
         let row = at_row as u32;
         self.meta[entity.index as usize].location = Some(Location { table, row });
+        self.note_slot_life(entity.index);
         self.version += 1;
         Ok(entity)
     }
@@ -158,7 +160,10 @@ impl World {
         }
         let exclusive =
             (row.iter()).any(|&(component, _)| self.components.exclusive(component).is_some());
-        let copied = template.parts.len() == 1 && !exclusive;
+        let model = self
+            .component::<ModelRoot>()
+            .is_some_and(|model| row.iter().any(|&(component, _)| component == model));
+        let copied = template.parts.len() == 1 && !exclusive && !model;
         let signature = row.iter().map(|&(component, _)| component).collect();
         Ok(Kept {
             prefab,
@@ -169,5 +174,99 @@ impl World {
             signature,
             refers,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Nodes, Part};
+    use crate::{ModelNode, WorldInternal};
+
+    #[test]
+    fn spawn_copy_notes_slot_life() {
+        let mut world = World::seeded(1);
+        world.register::<Transform>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        let text = "(entities: {\"0000000000000001\": (Transform: ())})\n";
+        let prefab = world.assets_mut().add_prefab(
+            "unit.prefab".into(),
+            "unit.prefab".into(),
+            Some(text.into()),
+        );
+        let mut copies = PrefabCopies::default();
+        for step in 0..2 {
+            let before = world.change_tick();
+            world.advance();
+            let entity = world
+                .spawn_copy(&mut copies, prefab, DVec3::new(f64::from(step), 0.0, 0.0))
+                .expect("spawned");
+            assert!(
+                world.lived_since(before),
+                "step {step}: lived_since updated"
+            );
+            assert!(
+                world.slot_lived_since(entity.slot(), before),
+                "step {step}: slot_lived_since updated"
+            );
+            let mut mask = vec![0u64; entity.slot() / 64 + 1];
+            mask[entity.slot() / 64] |= 1u64 << (entity.slot() % 64);
+            assert!(
+                world.any_slot_lived_since(&mask, before),
+                "step {step}: any_slot_lived_since updated"
+            );
+        }
+    }
+
+    #[test]
+    fn spawn_copy_spawns_model_root_nodes() {
+        let mut world = World::seeded(2);
+        world.register::<Transform>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        world.register::<ModelRoot>().expect("registered");
+        world.register::<ModelNode>().expect("registered");
+        let nodes = Nodes {
+            parts: vec![
+                Part {
+                    name: Some("hull".into()),
+                    transform: Transform::IDENTITY,
+                    parent: None,
+                    primitive: None,
+                    light: None,
+                    skin: None,
+                },
+                Part {
+                    name: Some("turret".into()),
+                    transform: Transform::IDENTITY,
+                    parent: Some(0),
+                    primitive: None,
+                    light: None,
+                    skin: None,
+                },
+            ],
+            ..Nodes::default()
+        };
+        let model = world
+            .assets_mut()
+            .add_model("ship.gltf".into(), "ship.gltf".into(), nodes);
+        let text =
+            "(entities: {\"0000000000000001\": (ModelRoot: (\"ship.gltf\"), Transform: ())})\n";
+        let prefab = world.assets_mut().add_prefab(
+            "ship.prefab".into(),
+            "ship.prefab".into(),
+            Some(text.into()),
+        );
+        let mut copies = PrefabCopies::default();
+        for at in [DVec3::new(1.0, 0.0, 0.0), DVec3::new(2.0, 3.0, 0.0)] {
+            let root = world.spawn_copy(&mut copies, prefab, at).expect("spawned");
+            assert_eq!(world.get::<ModelRoot>(root), Some(&ModelRoot(model)));
+            assert_eq!(world.get::<Transform>(root).expect("alive").translation, at);
+            let kids: Vec<Entity> = world.children(root).expect("alive").collect();
+            assert_eq!(kids.len(), 1, "hull node spawned");
+            assert_eq!(world.get::<ModelNode>(kids[0]), Some(&ModelNode(0)));
+            let grand: Vec<Entity> = world.children(kids[0]).expect("alive").collect();
+            assert_eq!(grand.len(), 1, "turret node spawned");
+            assert_eq!(world.get::<ModelNode>(grand[0]), Some(&ModelNode(1)));
+        }
     }
 }

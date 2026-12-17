@@ -384,8 +384,10 @@ impl SandForm {
                 y: cy,
                 radius,
             } => {
-                let (dx, dy) = (x - i64::from(cx), y - i64::from(cy));
-                dx * dx + dy * dy <= i64::from(radius) * i64::from(radius)
+                let dx = u128::from(x.abs_diff(i64::from(cx)));
+                let dy = u128::from(y.abs_diff(i64::from(cy)));
+                let r = u128::from(radius);
+                dx * dx + dy * dy <= r * r
             }
             Self::Polygon { ref points } => {
                 // The cell's middle, against each edge by the even-odd rule: IEEE products and
@@ -447,8 +449,8 @@ impl SandForm {
                 }
                 let floor = |v: f32| v.floor() as i64;
                 (
-                    clip(floor(least.x), floor(most.x) + 1, width),
-                    clip(floor(least.y), floor(most.y) + 1, height),
+                    clip(floor(least.x), floor(most.x).saturating_add(1), width),
+                    clip(floor(least.y), floor(most.y).saturating_add(1), height),
                 )
             }
         };

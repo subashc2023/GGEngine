@@ -219,12 +219,14 @@ impl<'a> Resolving<'a> {
                     .add(&theme.source, part.span, codes::UI_TOO_BIG, message);
             } else {
                 self.token(next);
+                if self.failed.contains(name) {
+                    return;
+                }
                 continue;
             }
             self.failed.extend(self.path.drain(..));
             return;
         }
-        // Empty if it led to a circle.
         self.path.pop();
         // It couldn't be read, as was told.
         if token.value.is_empty() {
@@ -378,4 +380,114 @@ fn flatten_map(
         }
     }
     whole.then_some(flat)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::*;
+
+    /// A cycle or alias limit in a child token drains `path` and aborts ancestors immediately,
+    /// instead of continuing sibling `$token` parts at depth 0.
+    #[test]
+    fn failed_cycle_aborts_ancestor_and_bounds_recursion() {
+        let mut src = String::new();
+        // Chained tokens where each first part cycles (`c_i: $c_i`) before referencing `$t_{i+1}`.
+        for i in 0..200 {
+            writeln!(src, "t{i}: $c{i} $t{}", i + 1).expect("write");
+            writeln!(src, "c{i}: $c{i}").expect("write");
+        }
+        src.push_str("t200: 1\n");
+
+        let mut parse_diags = Diags::default();
+        let theme = Theme::parse(
+            Text {
+                path: "chain.theme".into(),
+                text: src.into(),
+            },
+            &mut parse_diags,
+        );
+        assert!(parse_diags.is_empty(), "{parse_diags:?}");
+
+        // Resolving `t0` alone must abort as soon as `c0` cycles, never recursing into `t1..t200`.
+        let mut diags = Diags::default();
+        let written: HashMap<&str, (&Theme, &Assign)> = theme
+            .tokens
+            .iter()
+            .map(|token| (&*token.name.text, (&theme, token)))
+            .collect();
+        let mut resolving = Resolving {
+            written,
+            done: HashMap::new(),
+            failed: HashSet::new(),
+            path: Vec::new(),
+            told: None,
+            diags: &mut diags,
+        };
+        resolving.token("t0");
+        assert!(resolving.path.is_empty(), "path left clean");
+        assert!(resolving.failed.contains("t0") && resolving.failed.contains("c0"));
+        assert!(
+            !resolving.failed.contains("t1") && !resolving.done.contains_key("t200"),
+            "ancestor must not continue into sibling `$t1` after path drain"
+        );
+        let found = diags.finish("chain.theme");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, codes::UI_CYCLE);
+
+        // Full resolution of the whole theme also finishes cleanly with `t200` resolved.
+        let mut full_diags = Diags::default();
+        let tokens = Tokens::resolve(&theme, None, &mut full_diags);
+        assert!(tokens.get("t200").is_some());
+        assert!(tokens.get("t0").is_none());
+        let found = full_diags.finish("chain.theme");
+        assert!(found.iter().any(|diag| diag.code == codes::UI_CYCLE));
+    }
+
+    /// Hitting `MOST_ALIASES` on a child token also aborts the ancestor instead of continuing to
+    /// sibling tokens with an empty path.
+    #[test]
+    fn alias_limit_aborts_ancestor_sibling_resolution() {
+        let mut src = String::from("root: $a0 $sibling\nsibling: 42\n");
+        for i in 0..MOST_ALIASES {
+            writeln!(src, "a{i}: $a{}", i + 1).expect("write");
+        }
+        writeln!(src, "a{MOST_ALIASES}: 1").expect("write");
+
+        let mut parse_diags = Diags::default();
+        let theme = Theme::parse(
+            Text {
+                path: "deep.theme".into(),
+                text: src.into(),
+            },
+            &mut parse_diags,
+        );
+        assert!(parse_diags.is_empty(), "{parse_diags:?}");
+
+        let mut diags = Diags::default();
+        let written: HashMap<&str, (&Theme, &Assign)> = theme
+            .tokens
+            .iter()
+            .map(|token| (&*token.name.text, (&theme, token)))
+            .collect();
+        let mut resolving = Resolving {
+            written,
+            done: HashMap::new(),
+            failed: HashSet::new(),
+            path: Vec::new(),
+            told: None,
+            diags: &mut diags,
+        };
+        resolving.token("root");
+        assert!(resolving.path.is_empty());
+        assert!(resolving.failed.contains("root"));
+        assert!(
+            !resolving.done.contains_key("sibling"),
+            "must abort `root` rather than resolving `$sibling` at depth 0"
+        );
+        let found = diags.finish("deep.theme");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, codes::UI_TOO_BIG);
+    }
 }

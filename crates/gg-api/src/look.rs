@@ -79,9 +79,16 @@ impl Look {
     ///
     /// # Errors
     ///
+    /// - `look.bad`: `name` isn't a plain file name, or the root's file fails [`read`](Self::read).
     /// - `look.missing`: neither has it. The message names the built-in looks.
-    /// - As [`read`](Self::read) fails, for the root's file.
+    /// - `look.read`: the root's file can't be read.
     pub fn find(assets: &Path, name: &str) -> Result<Self, Failure> {
+        if !is_name(name) {
+            return Err(Failure::new(
+                codes::LOOK_BAD,
+                format!("look name {name:?} isn't a plain file name"),
+            ));
+        }
         let path = assets.join(Self::FOLDER).join(format!("{name}.ron"));
         if path.is_file() {
             return Self::read(&path);
@@ -249,6 +256,15 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Whether `name` is a single plain file stem that can't escape `looks/`.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && !matches!(name, "." | "..")
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +357,36 @@ mod tests {
             Look::find(&dir, "flat").expect_err("bad").code,
             codes::LOOK_BAD.as_str()
         );
+        fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// Look names that aren't plain file stems are rejected before touching the filesystem.
+    #[test]
+    fn invalid_look_names_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("gg-look-invalid-{}", std::process::id()));
+        fs::create_dir_all(dir.join(Look::FOLDER)).expect("made");
+        let text = "(pitch: 90.0, yaw: 0.0, square: false, pixels_per_metre: 32.0, directions: 1, \
+                    light: (0.0, 0.0, 1.0))";
+        // Put a valid look outside `looks/` so traversal would have loaded it.
+        fs::write(dir.join("evil.ron"), text).expect("written");
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../evil",
+            "/etc/passwd",
+            "a/b",
+            r"a\b",
+            "C:foo",
+            "a\0b",
+            "a\nb",
+            "a\rb",
+            "a\x1bb",
+            "a\x7fb",
+        ] {
+            let error = Look::find(&dir, bad).expect_err(bad);
+            assert_eq!(error.code, codes::LOOK_BAD.as_str(), "{bad:?}: {error}");
+        }
         fs::remove_dir_all(&dir).expect("removed");
     }
 }

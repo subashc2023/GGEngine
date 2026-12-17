@@ -193,15 +193,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
                 options.light = None;
                 Some(())
             }
-            "--light" => {
-                let axes: Vec<f32> = value
-                    .split(',')
-                    .filter_map(|axis| axis.trim().parse().ok())
-                    .collect();
-                <[f32; 3]>::try_from(axes)
-                    .ok()
-                    .map(|light| options.light = Some(gg_engine::math::Vec3::from(light)))
-            }
+            "--light" => parse_light(value).map(|light| options.light = Some(light)),
             _ => {
                 return bad(format!(
                     "`bake` has no option {flag}; `gg-cook --help` says more"
@@ -297,6 +289,17 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Parses `--light`'s `x,y,z` vector, rejecting non-finite components or extra values.
+fn parse_light(value: &str) -> Option<gg_engine::math::Vec3> {
+    let axes: Vec<f32> = value
+        .split(',')
+        .map(|axis| axis.trim().parse::<f32>().ok().filter(|n| n.is_finite()))
+        .collect::<Option<_>>()?;
+    <[f32; 3]>::try_from(axes)
+        .ok()
+        .map(gg_engine::math::Vec3::from)
+}
+
 /// Prints `line` on stdout, ignoring a stdout that's gone, as when piped into `head`.
 fn print(line: &str) {
     #[expect(
@@ -304,4 +307,27 @@ fn print(line: &str) {
         reason = "a closed stdout, as when piped into head, leaves nowhere to print"
     )]
     let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_light_rejects_non_finite_values() {
+        assert_eq!(
+            parse_light("1, 0.5, -2"),
+            Some(gg_engine::math::Vec3::new(1.0, 0.5, -2.0))
+        );
+        for bad in [
+            "NaN,0,1",
+            "0,inf,1",
+            "0,-inf,1",
+            "1,NaN,2,3",
+            "1,2",
+            "1,2,3,4",
+        ] {
+            assert_eq!(parse_light(bad), None, "{bad}");
+        }
+    }
 }

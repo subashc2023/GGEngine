@@ -152,7 +152,13 @@ pub(crate) fn deliver(world: &mut World, worker: Entity, job: Entity) -> bool {
 
 /// Puts down what `worker` carries, if anything, as a new [`Stock`] on the tile its walker is on:
 /// a child of its grid, `default`'s for a walker without one, at the tile's middle.
+///
+/// A worker without a [`Walker`] has no tile to put its load on and keeps what it carries.
 pub(crate) fn put_down(world: &mut World, worker: Entity, default: Entity) {
+    let Some(walker) = world.get::<Walker>(worker) else {
+        return;
+    };
+    let (grid, tile) = (walker.grid.unwrap_or(default), walker.tile);
     let Some(held) = world.get_mut::<Worker>(worker).filter(|held| held.load > 0) else {
         return;
     };
@@ -161,8 +167,6 @@ pub(crate) fn put_down(world: &mut World, worker: Entity, default: Entity) {
         count: held.load,
     };
     held.load = 0;
-    let walker = world.get::<Walker>(worker).expect("a worker's walker");
-    let (grid, tile) = (walker.grid.unwrap_or(default), walker.tile);
     let middle = TileWorld::middle(tile).extend(0.0);
     let pile = world.spawn((stock, Transform::from_translation(middle)));
     if world.get::<PathGrid>(grid).is_some() {

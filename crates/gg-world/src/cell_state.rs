@@ -171,16 +171,20 @@ impl Cell {
 
     /// The squared distance from `point` to the cell's nearest point.
     ///
-    /// It's in `f64`, like the world's, for IEEE arithmetic on every platform.
+    /// It's in `f64`, like the world's, for IEEE arithmetic on every platform. Returns
+    /// `f64::INFINITY` if any axis of `point` isn't finite.
     fn distance_squared(self, point: [f64; 3], size: f64) -> f64 {
         let low = self.0.to_array().map(|n| f64::from(n) * size);
-        (0..3)
-            .map(|axis| {
-                let (low, high) = (low[axis], low[axis] + size);
-                let away = (low - point[axis]).max(point[axis] - high).max(0.0);
-                away * away
-            })
-            .sum()
+        let mut total = 0.0;
+        for axis in 0..3 {
+            if !point[axis].is_finite() {
+                return f64::INFINITY;
+            }
+            let (low, high) = (low[axis], low[axis] + size);
+            let away = (low - point[axis]).max(point[axis] - high).max(0.0);
+            total += away * away;
+        }
+        total
     }
 }
 
@@ -396,7 +400,7 @@ fn nearest_source(sources: &[([f64; 3], f64)], cell: Cell, reach: f64, size: f64
     let near = sources.iter().filter_map(|&(at, radius)| {
         let distance = cell.distance_squared(at, size);
         let reach = radius + reach;
-        (reach >= 0.0 && distance <= reach * reach).then_some(distance)
+        (distance.is_finite() && reach >= 0.0 && distance <= reach * reach).then_some(distance)
     });
     near.min_by(f64::total_cmp)
 }
@@ -729,11 +733,16 @@ impl WorldCellsInternal for World {
                 .global_transform(entity)
                 .expect("alive")
                 .matrix
-                .translation
-                .to_array();
-            sources.push((at, f64::from(source.radius)));
+                .translation;
+            if at.is_finite() {
+                sources.push((at.to_array(), f64::from(source.radius)));
+            }
         }
-        sources.extend(extra);
+        if let Some((at, radius)) = extra
+            && at.iter().all(|axis| axis.is_finite())
+        {
+            sources.push((at, radius));
+        }
         self.streamed_roots(size, roots);
         let size = f64::from(size);
         // The made cells within each streaming source's reach, for preparing ahead, by [`looked`]'s
@@ -742,6 +751,9 @@ impl WorldCellsInternal for World {
         if let Some((from, to)) = made {
             for &(at, radius) in sources.iter() {
                 let reach = radius + 1.5 * size;
+                if reach < 0.0 || reach.is_nan() {
+                    continue;
+                }
                 let (low, high) = looked(at, reach, size, (from.0, to.0));
                 for x in low.x..=high.x {
                     for y in low.y..=high.y {
@@ -779,7 +791,8 @@ impl WorldCellsInternal for World {
             let past = sources.iter().filter_map(|&(at, radius)| {
                 let reach = radius + 1.5 * size;
                 let distance = cell.distance_squared(at, size);
-                (distance <= reach * reach).then(|| distance.sqrt() - radius)
+                (distance.is_finite() && reach >= 0.0 && distance <= reach * reach)
+                    .then(|| distance.sqrt() - radius)
             });
             past.min_by(f64::total_cmp)
         };
@@ -870,9 +883,10 @@ impl WorldCellsInternal for World {
                     .global_transform(entity)
                     .expect("alive")
                     .matrix
-                    .translation
-                    .to_array();
-                sources.push((at, f64::from(source.radius)));
+                    .translation;
+                if at.is_finite() {
+                    sources.push((at.to_array(), f64::from(source.radius)));
+                }
                 own.push(root);
             }
         }
@@ -1190,6 +1204,68 @@ mod tests {
             budget.used() < 1 << 20,
             "retained charge {} bytes did not release transient parse slack",
             budget.used()
+        );
+    }
+
+    /// Non-finite streaming source coordinates sit infinitely far from every cell and are skipped
+    /// by `plan_cells` and `seen_by`, even when `radius == f32::INFINITY`.
+    #[test]
+    fn nan_coordinates_are_infinitely_far_from_every_cell() {
+        let origin = Cell(IVec3::ZERO);
+        let far = Cell(IVec3::new(10, -5, 3));
+        for point in [
+            [f64::NAN, 0.0, 0.0],
+            [0.0, f64::NAN, 0.0],
+            [0.0, 0.0, f64::NAN],
+            [f64::NAN, f64::NAN, f64::NAN],
+            [f64::INFINITY, 0.0, 0.0],
+            [0.0, f64::NEG_INFINITY, 0.0],
+        ] {
+            assert_eq!(origin.distance_squared(point, 256.0), f64::INFINITY);
+            assert_eq!(far.distance_squared(point, 256.0), f64::INFINITY);
+            assert_eq!(
+                nearest_source(&[(point, f64::INFINITY)], origin, 0.0, 256.0),
+                None,
+                "non-finite source must never match even with infinite radius"
+            );
+        }
+
+        let mut world = World::seeded(1);
+        world.spawn(Cells {
+            folder: "cells".into(),
+            size: 256.0,
+        });
+        world.spawn((
+            Transform::from_translation(DVec3::new(f64::NAN, 0.0, 0.0)),
+            StreamingSource { radius: 512.0 },
+        ));
+        world.spawn((
+            Transform::from_translation(DVec3::new(f64::NAN, 0.0, 0.0)),
+            StreamingSource {
+                radius: f32::INFINITY,
+            },
+            Owner { player: 0 },
+        ));
+        let listed = [origin, far];
+        let made = Some((Cell(IVec3::splat(-2)), Cell(IVec3::splat(2))));
+        let extra = Some(([f64::NAN, 0.0, 0.0], f64::INFINITY));
+        let mut plan = Plan::default();
+        world.plan_cells(256.0, &listed, made, extra, &mut plan);
+        assert!(plan.entering.is_empty(), "NaN source must enter no cells");
+        assert!(plan.ahead.is_empty(), "NaN source must prepare no cells");
+        assert!(
+            plan.made.is_empty(),
+            "NaN source must never probe `looked` around Cell(0, 0, 0)"
+        );
+
+        world.insert_resource(CellState {
+            cells_in: [origin, far].into(),
+            ..CellState::default()
+        });
+        let seen = world.seen_by(0, &BTreeSet::new());
+        assert!(
+            seen.cells.cells_in.is_empty(),
+            "NaN source with infinite radius must see no cells in `seen_by`"
         );
     }
 }

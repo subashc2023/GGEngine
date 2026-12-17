@@ -13,6 +13,9 @@ mod tests;
 /// The character in [`FogOfWar::explored`] for a tile explored.
 pub const EXPLORED: char = '#';
 
+/// The most dense tiles a fog grid expands to, so a wide, sparse map can't allocate gigabytes.
+const MOST_TILES: usize = 1 << 22;
+
 /// Fog over a [`TileMap`] on the same entity: its tiles are dark until a [`Sight`] sees them, and
 /// dim once none does.
 ///
@@ -222,8 +225,14 @@ impl Exploring {
             let (fog, map) = (world.get::<FogOfWar>(entity), world.get::<TileMap>(entity));
             let (fog, map) = (fog.expect("queried"), map.expect("queried"));
             let (columns, rows) = size(map);
+            let Some(tiles) = columns.checked_mul(rows) else {
+                continue;
+            };
+            if tiles == 0 || tiles > MOST_TILES {
+                continue;
+            }
             states.clear();
-            states.resize(columns * rows, UNSEEN);
+            states.resize(tiles, UNSEEN);
             let (inverse, scale) = (placed.inverse(), placed.matrix3.x_axis.length());
             for &(at, radius, groups) in sights.iter() {
                 if groups & fog.sees != 0 {

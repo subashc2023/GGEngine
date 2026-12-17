@@ -979,9 +979,10 @@ fn footprints_of(world: &World, entity: Entity, footprints: &mut Vec<Footprint>)
         .get::<CircleCollider2D>(entity)
         .filter(|circle| !circle.sensor)
     {
+        let radius = circle.radius * scale.abs().max_element();
         footprints.push(Footprint::Circle {
             middle: place(circle.offset * scale),
-            radius: circle.radius * scale.abs().max_element(),
+            radius: if radius > 0.0 { radius } else { 0.0 },
         });
     }
     if let Some(map) = world.get::<TileMap>(entity) {
@@ -1019,22 +1020,26 @@ fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
         .filter(|it| !it.sensor)
     {
         let radius = sphere.radius * scale.abs().max_element();
-        let triangles = bake::capsule(radius, 0.0, sphere.offset * scale, place);
-        shapes.push(Shape {
-            triangles,
-            solid: true,
-        });
+        if radius > 0.0 && radius.is_finite() {
+            let triangles = bake::capsule(radius, 0.0, sphere.offset * scale, place);
+            shapes.push(Shape {
+                triangles,
+                solid: true,
+            });
+        }
     }
     if let Some(capsule) = world
         .get::<CapsuleCollider3D>(entity)
         .filter(|it| !it.sensor)
     {
         let (radius, half) = capsule.shape(scale);
-        let triangles = bake::capsule(radius, half, capsule.offset * scale, place);
-        shapes.push(Shape {
-            triangles,
-            solid: true,
-        });
+        if radius > 0.0 && radius.is_finite() && half.is_finite() {
+            let triangles = bake::capsule(radius, half, capsule.offset * scale, place);
+            shapes.push(Shape {
+                triangles,
+                solid: true,
+            });
+        }
     }
     let model = world.get::<ModelRoot>(entity).map(|root| root.0);
     let nodes = model.and_then(|model| world.assets().nodes(model));

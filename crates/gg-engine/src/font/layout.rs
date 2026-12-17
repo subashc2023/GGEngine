@@ -127,11 +127,7 @@ impl Fonts {
             widths[line as usize] + tracked(&laid[from..], line, effects.tracking)
         };
         // A line's alpha, by how far down the box its middle is.
-        let [above, below] = effects.fade;
-        let faded = |line: u32| {
-            let middle = (lines.ascent - lines.descent) / 2.0 + line as f32 * advance;
-            above + (below - above) * middle / height
-        };
+        let faded = |line: u32| line_fade(effects.fade, lines, advance, height, line);
         for coat in effects.coats(style.color) {
             // Each line's pen and baseline go on glyph by glyph and line by line, as shaping left
             // them, so a kept text draws bit for bit as one shaped afresh.
@@ -593,4 +589,74 @@ fn tracked(glyphs: &[Shaped], line: u32, tracking: f32) -> f32 {
         return 0.0;
     }
     tracking * on_line(glyphs, line).saturating_sub(1) as f32
+}
+
+/// Alpha multiplier for `line` from vertical `fade`, avoiding `0.0 / 0.0` `NaN` when the box has
+/// non-positive or non-finite height.
+fn line_fade([above, below]: [f32; 2], lines: Lines, advance: f32, height: f32, line: u32) -> f32 {
+    if above == below || height <= 0.0 || !height.is_finite() {
+        return above;
+    }
+    let middle = (lines.ascent - lines.descent) / 2.0 + line as f32 * advance;
+    above + (below - above) * middle / height
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_core::math::Vec4;
+    use gg_renderer::Textures;
+
+    use super::*;
+    use crate::font::face::INTER;
+
+    /// `line_fade` and `Fonts::lay_out_with` never produce `NaN` alpha when text height is zero or
+    /// non-positive.
+    #[test]
+    fn faded_never_returns_nan_for_non_positive_height() {
+        let lines = Lines {
+            ascent: 0.8,
+            descent: -0.2,
+            gap: 0.2,
+        };
+        for height in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for fade in [[1.0, 1.0], [0.75, 0.25], [0.0, 1.0]] {
+                for line in 0..2 {
+                    let alpha = line_fade(fade, lines, 1.0, height, line);
+                    assert!(!alpha.is_nan(), "height={height} fade={fade:?} line={line}");
+                    assert_eq!(alpha, fade[0]);
+                }
+            }
+        }
+
+        // End-to-end: a 2-line text with negative line advance collapsing `height` to `0.0`.
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        let inter = INTER.load();
+        let line_height = inter.lines.ascent - inter.lines.descent;
+        let font = fonts.push(Some(inter));
+        let style = TextStyle {
+            font: Some(font),
+            size: 10.0,
+            color: Vec4::ONE,
+            align: [Align::Start; 2],
+        };
+        drop(fonts.lay_out(Mat4::IDENTITY, "A\nB", &style, 0));
+        while fonts.place(&mut textures) > 0 {}
+
+        for fade in [[1.0, 1.0], [0.75, 0.25]] {
+            let effects = TextEffects {
+                line: -line_height,
+                fade,
+                ..TextEffects::default()
+            };
+            let glyphs: Vec<_> = fonts
+                .lay_out_with(Mat4::IDENTITY, "A\nB", &style, 0, 3, &effects)
+                .collect();
+            assert_eq!(glyphs.len(), 2);
+            for (_, glyph, _) in glyphs {
+                assert!(glyph.color.w.is_finite(), "{glyph:?}");
+                assert_eq!(glyph.color.w, fade[0]);
+            }
+        }
+    }
 }

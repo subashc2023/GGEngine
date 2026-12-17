@@ -1510,6 +1510,7 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
         let item = self.load.enter()?;
         let world = self.load.world;
         let types = self.load.types;
+        let prefab = self.load.prefab;
         let id = self.id;
         let found = deserializer.deserialize_identifier(Text(|name: &str| {
             let about = |error| about(error, "load", Named::Id(id), name, "");
@@ -1534,6 +1535,9 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
                      which a scene names alone",
                 );
                 return Err(about(error));
+            }
+            if prefab && let Some(kept) = world.components.read_only(component) {
+                return Err(about(Error::new(codes::REFLECT_READ_ONLY, kept.set)));
             }
             Ok(component)
         }))?;
@@ -2562,5 +2566,87 @@ impl<'de> DeserializeSeed<'de> for VariantKey<'_, '_> {
             })
         }))?;
         found.map_err(|error| self.load.refuse(item, error))
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    #[cfg(feature = "dev")]
+    use std::sync::Arc;
+
+    use crate::ecs::{Component, ReadOnly, Writable};
+    use crate::{Reflect, Transform, World, WorldInternal, codes};
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    struct EngineKept(u32);
+
+    impl Component for EngineKept {
+        fn read_only() -> Option<ReadOnly> {
+            Some(ReadOnly {
+                set: "the engine keeps it",
+                given: "the engine gives it",
+            })
+        }
+    }
+
+    impl Writable for EngineKept {}
+
+    #[test]
+    fn prefab_loading_rejects_read_only_components() {
+        let mut source = World::seeded(1);
+        let entity = source.spawn((Transform::IDENTITY, EngineKept(7)));
+        let text = source.save_scene(&[entity]).expect("scene saves");
+
+        // Regular scenes still load read-only components (e.g., streamed cells holding `Fired`).
+        let mut scene_world = World::seeded(2);
+        scene_world.register::<Transform>().expect("registered");
+        scene_world.register::<EngineKept>().expect("registered");
+        let roots = scene_world.load_scene(&text).expect("scene loads");
+        assert_eq!(
+            scene_world.get::<EngineKept>(roots[0]),
+            Some(&EngineKept(7))
+        );
+
+        // Prefab placement and template expansion refuse read-only components.
+        let mut prefab_world = World::seeded(3);
+        prefab_world.register::<Transform>().expect("registered");
+        prefab_world.register::<EngineKept>().expect("registered");
+        let error = prefab_world
+            .place_prefab(&text, None)
+            .expect_err("prefab refuses read-only component");
+        assert_eq!(error.code(), codes::REFLECT_READ_ONLY, "{error}");
+
+        let bad = prefab_world.assets_mut().add_prefab(
+            "bad.prefab".into(),
+            "bad.prefab".into(),
+            Some(text.as_str().into()),
+        );
+        let error = bad
+            .spawn(&mut prefab_world, Transform::IDENTITY)
+            .expect_err("spawning prefab refuses read-only component");
+        assert_eq!(error.code(), codes::REFLECT_READ_ONLY, "{error}");
+
+        #[cfg(feature = "dev")]
+        {
+            let error = source
+                .save_prefab(entity)
+                .expect_err("saving prefab refuses read-only component");
+            assert_eq!(error.code(), codes::REFLECT_READ_ONLY, "{error}");
+
+            let good_text = "(entities: {\"0000000000000001\": (Transform: ())})\n";
+            let good = prefab_world.assets_mut().add_prefab(
+                "good.prefab".into(),
+                "good.prefab".into(),
+                Some(good_text.into()),
+            );
+            good.spawn(&mut prefab_world, Transform::IDENTITY)
+                .expect("valid prefab spawns");
+            let updated: Arc<str> = text.into();
+            let error = prefab_world
+                .refits(good, &updated)
+                .err()
+                .expect("refit refuses read-only component");
+            assert_eq!(error.code(), codes::REFLECT_READ_ONLY, "{error}");
+        }
     }
 }

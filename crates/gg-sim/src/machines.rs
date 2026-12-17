@@ -160,22 +160,33 @@ impl Plan {
             return Err("its kind's recipes");
         }
         let number = |key| prototype.get(key).and_then(DataValue::number);
+        let time = recipe
+            .get("time")
+            .and_then(DataValue::number)
+            .unwrap_or(1.0);
+        let speed = number("speed").unwrap_or(1.0);
+        if !(time.is_finite() && time >= 0.0) {
+            return Err("its recipe's time");
+        }
+        if !(speed.is_finite() && speed > 0.0) {
+            return Err("its kind's speed");
+        }
         let mut plan = Self {
             takes: [(0, 0); MACHINE_SLOTS],
             inputs: 0,
             makes: [(0, 0); MACHINE_SLOTS],
             outputs: 0,
-            time: recipe
-                .get("time")
-                .and_then(DataValue::number)
-                .unwrap_or(1.0),
-            speed: number("speed").unwrap_or(1.0),
+            time,
+            speed,
             power: number("power").unwrap_or(0.0) as u32,
         };
         let side = |key, slots: &mut [(u32, u32); MACHINE_SLOTS]| -> Result<usize, &'static str> {
             let listed = recipe.get(key).and_then(DataValue::table);
             let mut count = 0;
             for (item, many) in listed.into_iter().flatten() {
+                if count >= MACHINE_SLOTS {
+                    return Err("more than four items");
+                }
                 let kind = data.item_kind(item).ok_or("an item")?;
                 slots[count] = (kind, many.number().unwrap_or(1.0) as u32);
                 count += 1;
@@ -202,8 +213,7 @@ impl Plan {
     fn made(&self) -> u32 {
         self.makes[..self.outputs]
             .iter()
-            .map(|&(_, count)| count)
-            .sum()
+            .fold(0u32, |sum, &(_, count)| sum.saturating_add(count))
     }
 }
 
@@ -242,7 +252,11 @@ impl Busy {
         // Stale entries pile up as machines rest again; past twice the machines, start again.
         let machines = world.rows_of(machine) as usize;
         let wheel = &mut self.wheel;
-        if wheel.queued() > 2 * machines + 1024 || wheel.next().is_none_or(|next| tick + 1 < next) {
+        if wheel.queued() > 2 * machines + 1024
+            || wheel
+                .next()
+                .is_none_or(|next| tick.saturating_add(1) < next)
+        {
             since = None;
         }
         if since.is_none() {
@@ -423,23 +437,30 @@ fn visit(world: &mut World, entity: Entity, now: u64, plan: Result<Plan, &'stati
             machine.asleep = Some(Asleep { until: Some(done) });
             return false;
         }
-        while put < plan.made() {
-            let kind = plan.output(put).expect("counted");
-            let room = match output {
-                None => true,
-                Some(line) => (world.get_mut::<Belt>(line)).is_none_or(|belt| belt.insert(0, kind)),
-            };
-            if !room {
-                break;
+        let made = plan.made();
+        let has_belt = output.is_some_and(|line| world.get::<Belt>(line).is_some());
+        if !has_belt {
+            put = made;
+        } else if let Some(line) = output {
+            while put < made {
+                let Some(kind) = plan.output(put) else {
+                    put = made;
+                    break;
+                };
+                let belt = world.get_mut::<Belt>(line).expect("a belt");
+                let room = belt.insert(0, kind);
+                if !room {
+                    break;
+                }
+                put += 1;
             }
-            put += 1;
         }
-        if put < plan.made() {
+        if put < made {
             draw(world, entity, 0);
             let machine = world.get_mut::<Machine>(entity).expect("due");
             (machine.held, machine.put) = (held, put);
             machine.asleep = Some(Asleep {
-                until: Some(now + RETRY),
+                until: Some(now.saturating_add(RETRY)),
             });
             return false;
         }
@@ -453,18 +474,18 @@ fn visit(world: &mut World, entity: Entity, now: u64, plan: Result<Plan, &'stati
         }
         let share = share(world, entity, plan.power).max(0.1);
         let ticks = (plan.time / (f64::from(Tick::SECONDS) * plan.speed * share)).ceil();
-        let done = now + (ticks as u64).max(1);
+        let done = now.saturating_add((ticks as u64).max(1));
         done_at = Some(done);
         draw(world, entity, plan.power);
         Some(done)
     } else {
         draw(world, entity, 0);
         let wakes = input.and_then(|line| world.get::<Belt>(line)?.wakes);
-        (wakes != Some(entity)).then_some(now + RETRY)
+        (wakes != Some(entity)).then_some(now.saturating_add(RETRY))
     };
     let machine = world.get_mut::<Machine>(entity).expect("due");
     (machine.held, machine.done_at, machine.put) = (held, done_at, put);
-    machine.made += u32::from(finished);
+    machine.made = machine.made.saturating_add(u32::from(finished));
     machine.asleep = Some(Asleep { until });
     if finished {
         world.happened(Happening::Crafted { machine: entity });
@@ -701,5 +722,67 @@ mod tests {
         looks.color_items(&data(1.0));
         let colors: Vec<Vec4> = looks.sprites.iter().map(|sprite| sprite.color).collect();
         assert_eq!(colors, [Vec4::new(1.0, 0.5, 0.0, 1.0), Vec4::ONE]);
+    }
+
+    /// Recipes with more than four slots, zero/bad speed, huge craft time, or huge outputs without
+    /// a belt never panic or stall.
+    #[test]
+    fn extreme_recipes_and_speeds_stay_bounded() {
+        let mut kinds: BTreeMap<String, BTreeMap<String, Prototype>> = BTreeMap::new();
+        let mut put = |kind: &str, name: &str, values: &[(&str, DataValue)]| {
+            let values = values
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()));
+            let prototypes = kinds.entry(kind.to_owned()).or_default();
+            prototypes.insert(name.to_owned(), values.collect());
+        };
+        let counts = |pairs: &[(&str, f64)]| {
+            let pairs = pairs
+                .iter()
+                .map(|(item, count)| ((*item).to_owned(), DataValue::Number(*count)));
+            DataValue::Table(pairs.collect())
+        };
+        for item in ["a", "b", "c", "d", "e"] {
+            put("item", item, &[]);
+        }
+        let five = counts(&[("a", 1.0), ("b", 1.0), ("c", 1.0), ("d", 1.0), ("e", 1.0)]);
+        put("recipe", "five_in", &[("inputs", five.clone())]);
+        put("recipe", "five_out", &[("outputs", five)]);
+        put("recipe", "slow", &[("time", DataValue::Number(1.0e300))]);
+        put("recipe", "neg_time", &[("time", DataValue::Number(-1.0))]);
+        let huge_out = counts(&[("a", 3_000_000_000.0), ("b", 3_000_000_000.0)]);
+        let zero_time = ("time", DataValue::Number(0.0));
+        put("recipe", "huge_out", &[zero_time, ("outputs", huge_out)]);
+        put("machine", "ok", &[("speed", DataValue::Number(1.0))]);
+        put("machine", "stopped", &[("speed", DataValue::Number(0.0))]);
+        let data = Data::freeze(kinds);
+
+        let mut world = World::default();
+        let spawn = |world: &mut World, kind: &str, recipe: &str| {
+            world.spawn(Machine {
+                kind: kind.to_owned(),
+                recipe: recipe.to_owned(),
+                ..Machine::default()
+            })
+        };
+        let bad_in = spawn(&mut world, "ok", "five_in");
+        let bad_out = spawn(&mut world, "ok", "five_out");
+        let bad_speed = spawn(&mut world, "stopped", "huge_out");
+        let bad_time = spawn(&mut world, "ok", "neg_time");
+        let slow = spawn(&mut world, "ok", "slow");
+        let sink = spawn(&mut world, "ok", "huge_out");
+
+        step_machines(&mut world, Tick { number: 10 }, &data);
+        step_machines(&mut world, Tick { number: 11 }, &data);
+
+        let asleep = |entity| world.get::<Machine>(entity).expect("a machine").asleep;
+        for invalid in [bad_in, bad_out, bad_speed, bad_time] {
+            assert_eq!(asleep(invalid), Some(Asleep { until: None }));
+        }
+        assert_eq!(
+            world.get::<Machine>(slow).expect("a machine").done_at,
+            Some(u64::MAX)
+        );
+        assert_eq!(world.get::<Machine>(sink).expect("a machine").made, 1);
     }
 }

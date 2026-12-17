@@ -386,7 +386,10 @@ fn blend(clips: &[Clip], plays: &[(u32, f32, f32)], part: u32, path: Path) -> Ve
     let first = first.expect("the first play moves it");
     match (count, path) {
         (1, _) => first,
-        (_, Path::Rotation) => Vec4::from(Quat::from_vec4(sum).normalize()),
+        (_, Path::Rotation) => {
+            let unit = sum.try_normalize();
+            Vec4::from(unit.map_or(Quat::IDENTITY, Quat::from_vec4))
+        }
         _ => sum / total,
     }
 }
@@ -444,4 +447,50 @@ pub(super) fn play(world: &mut World, entity: Entity, clip: &str, fade: f32) -> 
         }),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skeleton::{Channel, Interpolation};
+
+    fn rotation_clip(name: &str, quat: [f32; 4]) -> Clip {
+        Clip::new(
+            name.to_owned(),
+            1.0,
+            vec![Channel {
+                part: 0,
+                path: Path::Rotation,
+                interpolation: Interpolation::Step,
+                times: vec![0.0],
+                values: quat.to_vec(),
+            }],
+        )
+    }
+
+    /// Blending rotations whose weighted sum has zero or underflowing length falls back to
+    /// identity without panicking or producing NaNs.
+    #[test]
+    fn rotation_blend_with_zero_sum_falls_back_to_identity() {
+        let clips = [
+            rotation_clip("a", [0.0, 0.0, 0.0, 0.0]),
+            rotation_clip("b", [0.0, 0.0, 0.0, 0.0]),
+        ];
+        let blended = blend(&clips, &[(0, 1.0, 0.0), (1, 1.0, 0.0)], 0, Path::Rotation);
+        assert_eq!(blended, Vec4::from(Quat::IDENTITY));
+
+        // Orthogonal antipodal pair cancelling to zero alongside a tiny-weight first clip.
+        let cancelling = [
+            rotation_clip("first", [0.0, 0.0, 0.0, 1.0]),
+            rotation_clip("pos", [1.0, 0.0, 0.0, 0.0]),
+            rotation_clip("neg", [-1.0, 0.0, 0.0, 0.0]),
+        ];
+        let blended = blend(
+            &cancelling,
+            &[(0, 1.0e-40, 0.0), (1, 1.0, 0.0), (2, 1.0, 0.0)],
+            0,
+            Path::Rotation,
+        );
+        assert_eq!(blended, Vec4::from(Quat::IDENTITY));
+    }
 }

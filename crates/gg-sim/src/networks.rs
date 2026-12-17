@@ -1194,11 +1194,14 @@ impl<P: Piece> Networks<P> {
                     (share / u128::from(capacity)) as u64
                 }
             };
-            self.carried[found.made as usize] += share;
-            old.given += share;
+            self.carried[found.made as usize] =
+                self.carried[found.made as usize].saturating_add(share);
+            old.given = old.given.saturating_add(share);
         }
         for old in &self.olds {
-            self.carried[old.first as usize] += old.held - old.given;
+            let rest = old.held.saturating_sub(old.given);
+            let carried = &mut self.carried[old.first as usize];
+            *carried = carried.saturating_add(rest);
         }
         for (&handle, &carried) in self.made.iter().zip(&self.carried) {
             let network = self.networks[handle as usize];

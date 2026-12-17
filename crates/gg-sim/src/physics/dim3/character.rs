@@ -504,7 +504,12 @@ fn direction(way: Vector) -> Option<(Vector, f64)> {
 
 /// A character's gap from what it moves against: a hundredth of its height, like rapier's.
 fn gap(shape: &dyn Shape) -> f64 {
-    0.01 * shape.compute_local_aabb().extents().y
+    let gap = 0.01 * shape.compute_local_aabb().extents().y;
+    if gap > 0.0 && gap.is_finite() {
+        gap
+    } else {
+        0.0
+    }
 }
 
 /// A cast up to `length`, stopping `gap` short.
@@ -2387,5 +2392,34 @@ pub(super) mod tests {
         walk(&mut world, &walkers, 256);
         let content = world.hash().content;
         assert_eq!(content, 0x8345_8b0e_911f_0912, "{content:#018x}");
+    }
+
+    /// A 3D character with a negative capsule radius or height clamps non-negative and steps
+    /// cleanly.
+    #[test]
+    fn a_character_with_negative_capsule_sizes_steps_without_panicking() {
+        let mut world = World::default();
+        floor(&mut world);
+        let negative_radius = world.spawn((
+            Transform::from_translation(DVec3::new(0.0, 2.0, 0.0)),
+            CharacterController3D::default(),
+            CapsuleCollider3D {
+                radius: -1.0,
+                height: 0.0,
+                ..CapsuleCollider3D::default()
+            },
+        ));
+        let negative_height = world.spawn((
+            Transform::from_translation(DVec3::new(2.0, 2.0, 0.0)),
+            CharacterController3D::default(),
+            CapsuleCollider3D {
+                radius: 0.5,
+                height: -2.0,
+                ..CapsuleCollider3D::default()
+            },
+        ));
+        step(&mut world, 16);
+        assert!(transform(&world, negative_radius).translation.is_finite());
+        assert!(transform(&world, negative_height).translation.is_finite());
     }
 }

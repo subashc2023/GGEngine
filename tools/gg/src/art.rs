@@ -10,6 +10,10 @@ use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -640,6 +644,9 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             let names = if names.is_empty() {
                 place.names()?
             } else {
+                for name in names {
+                    recipe::check_name(name)?;
+                }
                 names.clone()
             };
             let states = names.iter().map(|name| {
@@ -920,9 +927,23 @@ fn build_all(
     force: bool,
     timeout: Duration,
 ) -> Result<Value, Failure> {
+    build_all_until(place, names, force, timeout, None)
+}
+
+/// Like [`build_all`], stopping between recipes once `stop` is set.
+fn build_all_until(
+    place: &Place,
+    names: &[String],
+    force: bool,
+    timeout: Duration,
+    stop: Option<&AtomicBool>,
+) -> Result<Value, Failure> {
     let names = if names.is_empty() {
         place.names()?
     } else {
+        for name in names {
+            recipe::check_name(name)?;
+        }
         names.to_vec()
     };
     let mut worker = Worker::default();
@@ -930,6 +951,9 @@ fn build_all(
     let mut built = Vec::new();
     let mut result = Ok(());
     for name in &names {
+        if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+            break;
+        }
         match build_one(place, name, force, &mut worker, &mut cooker, timeout) {
             Ok(done) => built.push(done),
             Err(failure) => {
@@ -938,8 +962,10 @@ fn build_all(
             }
         }
     }
-    worker.done()?;
-    result.map(|()| Value::Array(built))
+    let stopped = worker.done();
+    result?;
+    stopped?;
+    Ok(Value::Array(built))
 }
 
 /// Builds recipe `name` of `place`, unless it's fresh, or its outputs were edited, and not
@@ -961,7 +987,8 @@ fn build_one(
     timeout: Duration,
 ) -> Result<Value, Failure> {
     let start = Instant::now();
-    let recipe = Recipe::read(&place.recipe(name))?;
+    recipe::check_name(name)?;
+    let recipe = Recipe::read(&place.recipe(name)?)?;
     match recipe::status(place, name)? {
         recipe::State::Fresh if !force => return Ok(json!({"recipe": name, "state": "fresh"})),
         recipe::State::Edited { outputs } if !force => {
@@ -1136,19 +1163,83 @@ fn build_one(
     Ok(built)
 }
 
+/// How long dropping [`ArtWatch`] waits for the watcher thread before detaching it.
+const WATCH_STOP_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Handle to a running recipe watcher thread started by [`watch`].
+///
+/// Signals the thread to stop and joins it when dropped, detaching after [`WATCH_STOP_TIMEOUT`] if
+/// a build is mid-flight.
+pub struct ArtWatch {
+    stop: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for ArtWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let (lock, cvar) = &*self.done;
+        let done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        cvar.notify_all();
+        let (done, _) = cvar
+            .wait_timeout_while(done, WATCH_STOP_TIMEOUT, |done| !*done)
+            .unwrap_or_else(PoisonError::into_inner);
+        let finished = *done;
+        drop(done);
+        if finished && let Some(thread) = self.thread.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a panicked watcher thread has already reported its panic"
+            )]
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Marks the watcher thread done and wakes dropping [`ArtWatch`] on any exit path.
+struct WatcherDone(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for WatcherDone {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *done = true;
+        cvar.notify_all();
+    }
+}
+
 /// Watches the recipes of the project in `dir` on a thread of its own, for `gg run`: when a
 /// recipe or a file it reads changes and has been quiet for 300 ms, it builds that recipe,
 /// printing `art_built` or `art_failed`.
-pub fn watch(dir: PathBuf) {
-    thread::spawn(move || {
+///
+/// Dropping the returned [`ArtWatch`] stops and joins the watcher thread, detaching after
+/// [`WATCH_STOP_TIMEOUT`] if a build is mid-flight.
+pub fn watch(dir: PathBuf) -> ArtWatch {
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let stopping = Arc::clone(&stop);
+    let exiting = Arc::clone(&done);
+    let thread = thread::spawn(move || {
+        let _done = WatcherDone(Arc::clone(&exiting));
         let Ok(place) = Place::of(&dir) else {
             return;
         };
         let mut seen = watched(&place);
         let mut pending: Vec<String> = Vec::new();
         let mut since = Instant::now();
-        loop {
-            thread::sleep(Duration::from_millis(250));
+        while !stopping.load(Ordering::Acquire) {
+            let (lock, cvar) = &*exiting;
+            let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let (guard, _) = cvar
+                .wait_timeout_while(guard, Duration::from_millis(250), |_| {
+                    !stopping.load(Ordering::Acquire)
+                })
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(guard);
+            if stopping.load(Ordering::Acquire) {
+                return;
+            }
             let now = watched(&place);
             if now != seen {
                 for (name, files) in &now {
@@ -1164,11 +1255,21 @@ pub fn watch(dir: PathBuf) {
                 continue;
             }
             for name in std::mem::take(&mut pending) {
+                if stopping.load(Ordering::Acquire) {
+                    return;
+                }
                 let names = [name.clone()];
-                match build_all(&place, &names, false, Duration::from_secs(RUN_TIMEOUT_S)) {
+                match build_all_until(
+                    &place,
+                    &names,
+                    false,
+                    Duration::from_secs(RUN_TIMEOUT_S),
+                    Some(&stopping),
+                ) {
                     Ok(built) => {
-                        let built = &built[0];
-                        if built["state"] == "built" {
+                        if let Some(built) = built.as_array().and_then(|built| built.first())
+                            && built["state"] == "built"
+                        {
                             crate::run::event(&json!({"event": "art_built", "recipe": name,
                                 "outputs": built["outputs"], "ms": built["ms"]}));
                         }
@@ -1181,9 +1282,17 @@ pub fn watch(dir: PathBuf) {
                     }
                 }
             }
+            if stopping.load(Ordering::Acquire) {
+                return;
+            }
             seen = watched(&place);
         }
     });
+    ArtWatch {
+        stop,
+        done,
+        thread: Some(thread),
+    }
 }
 
 /// Each recipe of `place`, and when each file it reads was last written and its length.
@@ -1198,7 +1307,7 @@ fn watched(place: &Place) -> Watched {
     names
         .into_iter()
         .map(|name| {
-            let files = match Recipe::read(&place.recipe(&name)) {
+            let files = match place.recipe(&name).and_then(|path| Recipe::read(&path)) {
                 Ok(recipe) => place.inputs(&name, &recipe),
                 Err(_) => vec![format!("{}/{name}.{}", recipe::FOLDER, recipe::EXTENSION)],
             };
@@ -1637,6 +1746,120 @@ mod tests {
         let err = build_all(&place, &[], true, Duration::from_secs(5));
         assert!(err.is_err());
         assert_eq!(std::fs::read(&out).ok().as_deref(), Some(&b"kept-art"[..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `status` and `build` reject recipe names that escape the `art/` folder or contain
+    /// separators, colons, `..`, or control characters.
+    #[test]
+    fn bad_recipe_names_are_rejected_by_status_and_build() {
+        let dir = std::env::temp_dir().join(format!("gg-art-bad-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("art")).expect("a project");
+        let project = "(\n    game: \"fixture\",\n    assets: \".\",\n    scenes: [\n        \
+                       \"scenes\",\n    ],\n    start: \"scenes/main.ron\",\n)\n";
+        let manifest = dir.join("project.ron");
+        std::fs::write(&manifest, project).expect("a manifest");
+        let place = Place::of(&dir).expect("a place");
+        for bad in [
+            "../escape",
+            "a/b",
+            "a\\b",
+            "C:rock",
+            "rock\0",
+            "rock\n",
+            "..",
+        ] {
+            let err = art(&Art::Status {
+                names: vec![bad.to_owned()],
+                manifest: Some(manifest.clone()),
+            })
+            .expect_err(bad);
+            assert_eq!(err.code, gg_art::codes::RECIPE_BAD.as_str(), "{bad:?}");
+
+            let err =
+                build_all(&place, &[bad.to_owned()], false, Duration::from_secs(5)).expect_err(bad);
+            assert_eq!(err.code, gg_art::codes::RECIPE_BAD.as_str(), "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dropping [`ArtWatch`] signals the watcher thread to stop and joins it promptly.
+    #[test]
+    fn art_watch_stops_and_joins_on_drop() {
+        let dir = std::env::temp_dir().join(format!("gg-art-watch-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("art")).expect("a project");
+        let project = "(\n    game: \"fixture\",\n    assets: \".\",\n    scenes: [\n        \
+                       \"scenes\",\n    ],\n    start: \"scenes/main.ron\",\n)\n";
+        std::fs::write(dir.join("project.ron"), project).expect("a manifest");
+        let watcher = watch(dir.clone());
+        thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        drop(watcher);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "watcher join took {:?}",
+            start.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dropping [`ArtWatch`] detaches after [`WATCH_STOP_TIMEOUT`] when the watcher thread is
+    /// blocked in a build.
+    #[test]
+    fn art_watch_drop_detaches_when_thread_is_blocked() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let waiting = Arc::clone(&release);
+        let exiting = Arc::clone(&done);
+        let thread = thread::spawn(move || {
+            let _done = WatcherDone(exiting);
+            let (lock, cvar) = &*waiting;
+            let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _guard = cvar
+                .wait_timeout_while(guard, Duration::from_secs(30), |go| !*go)
+                .unwrap_or_else(PoisonError::into_inner);
+        });
+        let watcher = ArtWatch {
+            stop: Arc::clone(&stop),
+            done: Arc::clone(&done),
+            thread: Some(thread),
+        };
+        let start = Instant::now();
+        drop(watcher);
+        let elapsed = start.elapsed();
+        assert!(stop.load(Ordering::Acquire));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "drop hung on blocked watcher thread: {elapsed:?}"
+        );
+        let (lock, cvar) = &*release;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        cvar.notify_all();
+    }
+
+    /// `build_all_until` stops before building recipes once `stop` is set.
+    #[test]
+    fn build_all_stops_when_flag_is_set() {
+        let dir = std::env::temp_dir().join(format!("gg-art-build-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("art")).expect("a project");
+        let project = "(\n    game: \"fixture\",\n    assets: \".\",\n    scenes: [\n        \
+                       \"scenes\",\n    ],\n    start: \"scenes/main.ron\",\n)\n";
+        std::fs::write(dir.join("project.ron"), project).expect("a manifest");
+        let place = Place::of(&dir).expect("a place");
+        let stop = AtomicBool::new(true);
+        let built = build_all_until(
+            &place,
+            &["missing".to_owned()],
+            false,
+            Duration::from_secs(5),
+            Some(&stop),
+        )
+        .expect("stopped before reading missing recipe");
+        assert_eq!(built, json!([]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

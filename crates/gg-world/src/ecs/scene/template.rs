@@ -17,6 +17,9 @@ use crate::ecs::id::{self, EntityId};
 use crate::ecs::table::{ComponentId, Row};
 use crate::ecs::{Entity, Parent, World};
 
+/// The most levels prefabs may nest through [`PrefabRoot`](crate::PrefabRoot) links.
+const MAX_PREFAB_DEPTH: usize = 64;
+
 /// A prefab's entities as its text loads them, which an instance takes.
 ///
 /// The root comes first, then the rest in first-named order, then those of the instances in it.
@@ -200,8 +203,8 @@ impl Expanding {
     /// text gets only a stand-in's root.
     ///
     /// Fails with `scene.prefab_cycle` for a prefab that links itself, directly or through those
-    /// it links. Fails if the text fails to load ([`World::load_scene`]), with the message naming
-    /// the prefab's path.
+    /// it links, and with `scene.too_deep` if nesting exceeds [`MAX_PREFAB_DEPTH`]. Fails if the
+    /// text fails to load ([`World::load_scene`]), with the message naming the prefab's path.
     pub(crate) fn template(&mut self, world: &World, prefab: Prefab) -> Result<Rc<Template>> {
         if let Some(made) = self.made.get(&prefab) {
             return Ok(Rc::clone(made));
@@ -222,6 +225,15 @@ impl Expanding {
                 ),
             };
             return Err(Error::new(codes::SCENE_PREFAB_CYCLE, message));
+        }
+        if self.making.len() >= MAX_PREFAB_DEPTH {
+            return Err(Error::new(
+                codes::SCENE_TOO_DEEP,
+                format!(
+                    "prefab `{}` nests deeper than the {MAX_PREFAB_DEPTH} levels a prefab may",
+                    path(prefab)
+                ),
+            ));
         }
         let text = (self.texts.get(&prefab)).or_else(|| assets.prefab_text(prefab));
         let template = match text.cloned() {
@@ -246,5 +258,59 @@ impl Expanding {
         let template = Rc::new(template);
         self.made.insert(prefab, Rc::clone(&template));
         Ok(template)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PrefabRoot, WorldInternal};
+
+    fn register_chain(world: &mut World, prefix: &str, depth: usize) -> Prefab {
+        let mut prev = None;
+        for level in (0..depth).rev() {
+            let name = format!("{prefix}_{level}.prefab");
+            let text = match &prev {
+                None => "(entities: {\"0000000000000001\": ()})\n".to_owned(),
+                Some(child_name) => format!(
+                    "(entities: {{\
+                        \"0000000000000001\": (), \
+                        \"0000000000000002\": (\
+                            Parent: (\"0000000000000001\"), \
+                            PrefabRoot: (\"{child_name}\"),\
+                        ),\
+                    }})\n"
+                ),
+            };
+            let prefab = world.assets_mut().add_prefab(
+                name.as_str().into(),
+                name.as_str().into(),
+                Some(text.into()),
+            );
+            prev = Some(name);
+            if level == 0 {
+                return prefab;
+            }
+        }
+        unreachable!("depth is positive")
+    }
+
+    #[test]
+    fn deeply_nested_prefabs_stop_at_max_depth() {
+        let mut world = World::seeded(1);
+        world.register::<PrefabRoot>().expect("registered");
+
+        let ok_root = register_chain(&mut world, "ok", MAX_PREFAB_DEPTH);
+        let template = Expanding::default()
+            .template(&world, ok_root)
+            .expect("depth at MAX_PREFAB_DEPTH loads");
+        assert_eq!(template.parts.len(), MAX_PREFAB_DEPTH);
+
+        let deep_root = register_chain(&mut world, "deep", MAX_PREFAB_DEPTH + 1);
+        let error = Expanding::default()
+            .template(&world, deep_root)
+            .err()
+            .expect("depth past MAX_PREFAB_DEPTH is refused");
+        assert_eq!(error.code(), codes::SCENE_TOO_DEEP, "{error}");
     }
 }

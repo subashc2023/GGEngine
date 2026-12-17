@@ -71,13 +71,17 @@ pub(crate) fn unrun(run: u32) -> (u8, u32) {
 pub(crate) fn octile(a: [i64; 2], b: [i64; 2]) -> u32 {
     let [dx, dy] = [a[0].abs_diff(b[0]), a[1].abs_diff(b[1])];
     let (long, short) = (dx.max(dy), dx.min(dy));
-    let cost = (long - short) * u64::from(STRAIGHT) + short * u64::from(DIAGONAL);
+    let cost = (long - short)
+        .saturating_mul(u64::from(STRAIGHT))
+        .saturating_add(short.saturating_mul(u64::from(DIAGONAL)));
     cost.min(u64::from(u32::MAX / 2)) as u32
 }
 
 /// Whether a walker on `tile` is at `goal`: on it, or with `touch`, beside it along an edge.
 pub(crate) fn at_goal(tile: [i64; 2], goal: [i64; 2], touch: bool) -> bool {
-    let off = tile[0].abs_diff(goal[0]) + tile[1].abs_diff(goal[1]);
+    let dx = tile[0].abs_diff(goal[0]);
+    let dy = tile[1].abs_diff(goal[1]);
+    let off = dx.saturating_add(dy);
     off == 0 || (touch && off == 1)
 }
 
@@ -146,7 +150,10 @@ fn regions_round(
         return;
     }
     for [dx, dy] in [STEPS[0], STEPS[2], STEPS[4], STEPS[6]] {
-        let next = [tile[0] + dx, tile[1] + dy];
+        let (Some(x), Some(y)) = (tile[0].checked_add(dx), tile[1].checked_add(dy)) else {
+            continue;
+        };
+        let next = [x, y];
         if let Some(found) = regions.region_of(next, source)
             && !out.contains(&found)
         {

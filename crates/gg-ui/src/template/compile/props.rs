@@ -628,6 +628,13 @@ impl<'a> Weaver<'a> {
             return;
         };
         if self.trial || self.stack.contains(&at) {
+            if self.trial && !self.highlight_single_node(at) {
+                let message = format!(
+                    "`{}` can't be a highlight, which is one node and what's in it",
+                    component.name.text
+                );
+                diags.add(source, name.span, codes::UI_BAD_VALUE, message);
+            }
             return;
         }
         let step = self.out.steps.len();
@@ -650,6 +657,7 @@ impl<'a> Weaver<'a> {
             site: spot.site.or(inner.instance),
             ..spot.clone()
         };
+        let before = diags.len();
         self.stack.push(at);
         self.items(&component.items, &inner, &spot, &mut Kin::new(), diags);
         self.stack.pop();
@@ -657,6 +665,41 @@ impl<'a> Weaver<'a> {
         if let Step::Highlight { end, .. } = &mut self.out.steps[step] {
             *end = past;
         }
+        let one_node = matches!(
+            self.out.steps.get(step + 1),
+            Some(Step::Node(node)) if node.end == past
+        );
+        if !one_node && !self.full && diags.len() == before {
+            let message = format!(
+                "`{}` can't be a highlight, which is one node and what's in it",
+                component.name.text
+            );
+            diags.add(source, name.span, codes::UI_BAD_VALUE, message);
+        }
+    }
+
+    /// Whether `at`, following single-component wrappers, resolves to one root node.
+    fn highlight_single_node(&self, mut at: (usize, usize)) -> bool {
+        let mut seen = Vec::new();
+        for _ in 0..64 {
+            if seen.contains(&at) {
+                return true;
+            }
+            seen.push(at);
+            let component = &self.linked.files[at.0].components[at.1];
+            match component.items.as_slice() {
+                [Item::Node(inner)] if !capital(&inner.kind.text) => return true,
+                [Item::Node(inner)] => {
+                    let components = &self.linked.scopes[at.0].components;
+                    let Some(&next) = components.get(&*inner.kind.text) else {
+                        return true;
+                    };
+                    at = next;
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Reads the properties only `kind` has.
@@ -1132,5 +1175,61 @@ fn refuses(kind: Kind, prop: Prop) -> Option<String> {
              them, or in their style"
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codes;
+    use crate::library::Library;
+    use crate::testing::NoFiles;
+
+    /// A highlight rejects components that expand via indirection to zero or multiple root nodes,
+    /// while still accepting a single-node wrapper component.
+    #[test]
+    fn highlight_rejects_component_indirection_with_zero_or_multiple_nodes() {
+        let two = "
+            component Two() { stack; stack }
+            component WrapTwo() { Two }
+            column { highlight: WrapTwo; button a }
+        ";
+        let empty = "
+            component Empty() { }
+            component WrapEmpty() { Empty }
+            column { highlight: WrapEmpty; button a }
+        ";
+        let branch = "
+            component Cond(on = true) { if on { stack } }
+            component WrapCond() { Cond }
+            column { highlight: WrapCond; button a }
+        ";
+        let unused_two = "
+            component Two() { stack; stack }
+            component WrapTwo() { Two }
+            component Unused() { column { highlight: WrapTwo; button a } }
+            button ok
+        ";
+        for (label, src) in [
+            ("two", two),
+            ("empty", empty),
+            ("branch", branch),
+            ("unused_two", unused_two),
+        ] {
+            let mut lib = Library::new();
+            let diags = lib
+                .load("test.ui", src, &mut NoFiles)
+                .expect_err("must reject invalid highlight");
+            let bad = diags.iter().any(|d| d.code == codes::UI_BAD_VALUE);
+            assert!(bad, "{label}: {diags:?}");
+        }
+
+        let one = "
+            component Inner() { stack { stack } }
+            component WrapOne() { Inner }
+            column { highlight: WrapOne; button a }
+        ";
+        let mut lib = Library::new();
+        let loaded = lib.load("test.ui", one, &mut NoFiles);
+        loaded.expect("single-node wrapper highlight is valid");
     }
 }

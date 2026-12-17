@@ -137,35 +137,8 @@ pub fn start(tag: Option<&str>) -> Result<Record, Failure> {
     };
     let mut child = (command.spawn())
         .map_err(|error| failed(format!("can't start {}: {error}", blender.path.display())))?;
-    let began = Instant::now();
-    let port = loop {
-        if let Ok(text) = fs::read_to_string(&port_file) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a stale port file is harmless, and the next start rewrites it"
-            )]
-            let _ = fs::remove_file(&port_file);
-            match text.trim().parse::<u16>() {
-                Ok(port) => break port,
-                Err(_) => return Err(failed(format!("it wrote the port {text:?}"))),
-            }
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(failed(format!("Blender ended before listening, {status}")));
-        }
-        if began.elapsed() > START {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the worker is being given up on, and it may have ended already"
-            )]
-            let _ = child.kill();
-            return Err(failed("Blender didn't listen within 2 minutes".to_owned()));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let port = wait_port(&mut child, &port_file, START, &failed)?;
     let pid = child.id();
-    // Reaps it once it ends, while this process lives, as `gg mcp` does for long.
-    std::thread::spawn(move || child.wait());
     let record = Record {
         port,
         pid,
@@ -176,8 +149,73 @@ pub fn start(tag: Option<&str>) -> Result<Record, Failure> {
         log,
         tag: tag.map(str::to_owned),
     };
-    write_record(&dir, &record)?;
+    record_or_abandon(child, &dir, &record)?;
     Ok(record)
+}
+
+/// Kills and reaps `child` when startup fails, so no detached Blender leaks or zombies.
+fn abandon(child: &mut std::process::Child) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the worker is being given up on, and it may have ended already"
+    )]
+    let _ = child.kill();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort reap after killing a failed worker"
+    )]
+    let _ = child.wait();
+}
+
+/// Waits up to `timeout` for `child` to write its port to `port_file`.
+///
+/// Kills and reaps `child` if it writes invalid port text or times out before listening.
+fn wait_port(
+    child: &mut std::process::Child,
+    port_file: &Path,
+    timeout: Duration,
+    failed: &dyn Fn(String) -> Failure,
+) -> Result<u16, Failure> {
+    let began = Instant::now();
+    loop {
+        if let Ok(text) = fs::read_to_string(port_file) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a stale port file is harmless, and the next start rewrites it"
+            )]
+            let _ = fs::remove_file(port_file);
+            match text.trim().parse::<u16>() {
+                Ok(port) => return Ok(port),
+                Err(_) => {
+                    abandon(child);
+                    return Err(failed(format!("it wrote the port {text:?}")));
+                }
+            }
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(failed(format!("Blender ended before listening, {status}")));
+        }
+        if began.elapsed() > timeout {
+            abandon(child);
+            return Err(failed("Blender didn't listen within 2 minutes".to_owned()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Writes `record` in `dir`, or kills and reaps `child` if writing fails, then spawns a reaper.
+fn record_or_abandon(
+    mut child: std::process::Child,
+    dir: &Path,
+    record: &Record,
+) -> Result<(), Failure> {
+    if let Err(error) = write_record(dir, record) {
+        abandon(&mut child);
+        return Err(error);
+    }
+    // Reaps it once it ends, while this process lives, as `gg mcp` does for long.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// The workers recorded, and what each is doing. Forgets those that ended.
@@ -657,6 +695,78 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["4242.json"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Every error path during worker startup (invalid port text, startup timeout, and
+    /// `write_record` failure) kills and reaps the spawned child process.
+    #[test]
+    fn start_error_paths_kill_and_reap_child() {
+        let spawn_sleeper = || {
+            #[cfg(windows)]
+            let mut command = Command::new("ping");
+            #[cfg(windows)]
+            command.args(["-n", "60", "127.0.0.1"]);
+            #[cfg(not(windows))]
+            let mut command = Command::new("sleep");
+            #[cfg(not(windows))]
+            command.arg("60");
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("sleeper starts")
+        };
+        let dir =
+            std::env::temp_dir().join(format!("gg-art-worker-start-err-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("a folder");
+        let failed = |message: String| Failure::new(codes::ART_START_FAILED, message);
+
+        // 1. Invalid port text kills and reaps child.
+        let port_file = dir.join("bad.port");
+        fs::write(&port_file, "not-a-port").expect("port file");
+        let mut child = spawn_sleeper();
+        let err = wait_port(&mut child, &port_file, Duration::from_secs(5), &failed)
+            .expect_err("invalid port fails");
+        assert_eq!(err.code, codes::ART_START_FAILED.as_str());
+        assert!(child.try_wait().expect("reaped").is_some(), "reaped");
+
+        // 2. Startup timeout kills and reaps child.
+        let missing_port = dir.join("missing.port");
+        let mut child = spawn_sleeper();
+        let err = wait_port(
+            &mut child,
+            &missing_port,
+            Duration::from_millis(50),
+            &failed,
+        )
+        .expect_err("timeout fails");
+        assert_eq!(err.code, codes::ART_START_FAILED.as_str());
+        assert!(child.try_wait().expect("reaped").is_some(), "reaped");
+
+        // 3. `write_record` failure kills and reaps child.
+        let not_a_dir = dir.join("file-not-dir");
+        fs::write(&not_a_dir, b"x").expect("blocking file");
+        let child = spawn_sleeper();
+        let pid = child.id();
+        let initial = started(pid);
+        assert!(initial.is_some(), "child running before failure");
+        let record = Record {
+            port: 4321,
+            pid,
+            started: initial.clone().unwrap_or_default(),
+            token: "t".to_owned(),
+            blender: "5.3.0".to_owned(),
+            scripts: PathBuf::from("s"),
+            log: PathBuf::from("l"),
+            tag: None,
+        };
+        let err = record_or_abandon(child, &not_a_dir, &record).expect_err("write fails");
+        assert_eq!(err.code, codes::ART_IO.as_str());
+        assert_ne!(started(pid), initial, "child killed and reaped");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

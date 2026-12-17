@@ -117,8 +117,8 @@ impl Game {
     /// With `restore`, the project is the one open, and its run starts from that snapshot
     /// ([`recover`](Self::recover)). The run let go of then writes `discard`, like a close granted.
     pub(super) fn switch(&mut self, cx: &mut Context, dir: PathBuf, restore: Option<PathBuf>) {
-        self.disconnect();
         let discard = restore.is_some() || self.discards();
+        self.disconnect();
         if let Some(child) = self.end_run(discard) {
             let ran = self.dir.clone().unwrap_or_default();
             self.ending.push((ran, child));

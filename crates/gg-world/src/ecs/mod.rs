@@ -66,7 +66,7 @@ pub use events::{Events, SENT_BYTES, field};
 pub use gone::{Gone, Started};
 #[cfg(any(test, feature = "testing"))]
 pub use hash::measure as value_bytes;
-pub use hash::{Digest, WorldHash, bytes_digest, text_digest};
+pub use hash::{BytesDigest, Digest, WorldHash, bytes_digest, text_digest};
 use hasher::Keyed;
 use hierarchy::Links;
 pub use hierarchy::{GlobalTransform, Parent};

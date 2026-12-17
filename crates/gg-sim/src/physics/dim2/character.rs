@@ -433,7 +433,12 @@ fn direction(way: Vector) -> Option<(Vector, f64)> {
 
 /// A character's gap from what it moves against: a hundredth of its height, like rapier's.
 fn gap(shape: &dyn Shape) -> f64 {
-    0.01 * shape.compute_local_aabb().extents().y
+    let gap = 0.01 * shape.compute_local_aabb().extents().y;
+    if gap > 0.0 && gap.is_finite() {
+        gap
+    } else {
+        0.0
+    }
 }
 
 /// A cast up to `length`, stopping `gap` short.

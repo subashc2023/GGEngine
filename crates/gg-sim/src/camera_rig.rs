@@ -295,7 +295,8 @@ fn noise(seed: u64, t: f64) -> f32 {
         let bits = mix(seed ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 40;
         bits as f32 / (1u64 << 23) as f32 - 1.0
     };
-    let (from, to) = (at(whole as i64), at(whole as i64 + 1));
+    let i = whole as i64;
+    let (from, to) = (at(i), at(i.wrapping_add(1)));
     let eased = along * along * (3.0 - 2.0 * along);
     from + (to - from) * eased
 }
@@ -537,5 +538,19 @@ mod tests {
             assert!((-1.0..=1.0).contains(&noise(5, t)));
         }
         assert!((noise(5, 2.0 - 1e-9) - noise(5, 2.0)).abs() < 1e-6);
+    }
+
+    /// Extreme shake frequency wraps the noise sample index instead of overflowing `i64`.
+    #[test]
+    fn extreme_shake_frequency_does_not_overflow_noise() {
+        assert!((-1.0..=1.0).contains(&noise(5, 1.0e20)));
+        let shake = CameraShake {
+            trauma: 1.0,
+            frequency: 1.0e20,
+            ..CameraShake::default()
+        };
+        let shaken = shake.shake(Viewpoint::default(), 7, 1.0);
+        assert!(shaken.position.is_finite());
+        assert!(shaken.rotation.is_finite());
     }
 }

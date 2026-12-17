@@ -545,6 +545,16 @@ fn read_png(bytes: &[u8]) -> Result<[u32; 2], String> {
     Ok(size)
 }
 
+/// Allocates `len` zeroed bytes, returning an error instead of aborting if memory runs out.
+pub(super) fn try_zeros(len: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| format!("it needs {len} bytes to decode, more than memory holds"))?;
+    bytes.resize(len, 0);
+    Ok(bytes)
+}
+
 /// Decodes a PNG of any color type and bit depth to RGBA8.
 ///
 /// Gray becomes equal red, green and blue, palettes become colors, 16-bit samples become their
@@ -557,7 +567,7 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let mut reader = decoder.read_info().map_err(png)?;
     let size =
         (reader.output_buffer_size()).ok_or_else(|| png(png::DecodingError::LimitsExceeded))?;
-    let mut decoded = vec![0; size];
+    let mut decoded = try_zeros(size)?;
     let info = reader.next_frame(&mut decoded).map_err(png)?;
     decoded.truncate(info.buffer_size());
     let pixels = match (info.color_type, info.bit_depth) {
@@ -669,8 +679,8 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
 /// a motion photo's video, isn't read.
 fn reaches_its_end(bytes: &[u8]) -> bool {
     // A marker, not a scan's 0xff. A scan's 0xff is followed by a stuffed 0, a restart or a fill
-    // byte.
-    let marker = |pair: &[u8]| pair[0] == 0xff && !matches!(pair[1], 0 | 0xd0..=0xd7 | 0xff);
+    // byte. Standalone markers 0x01 (TEM) and 0xd8 (SOI) carry no length field either.
+    let marker = |pair: &[u8]| pair[0] == 0xff && !matches!(pair[1], 0 | 0x01 | 0xd0..=0xd8 | 0xff);
     // Past the start-of-image marker.
     let mut at = 2;
     while let Some(found) = bytes
@@ -681,11 +691,15 @@ fn reaches_its_end(bytes: &[u8]) -> bool {
         if bytes[at - 1] == 0xd9 {
             return true;
         }
-        // Past the segment, whose length counts its own two bytes.
+        // Past the segment, whose length counts its own two bytes (at least 2).
         let Some(&[high, low]) = bytes.get(at..at + 2) else {
             return false;
         };
-        at += usize::from(u16::from_be_bytes([high, low]));
+        let len = usize::from(u16::from_be_bytes([high, low]));
+        if len < 2 {
+            return false;
+        }
+        at += len;
     }
     false
 }
@@ -1301,5 +1315,25 @@ pub(crate) mod tests {
         for (kind, bytes) in cases {
             assert!(decode(bytes).is_err(), "{kind}");
         }
+    }
+
+    /// `reaches_its_end` treats standalone `0x01`/`0xd8` as lengthless and rejects segment lengths
+    /// below 2.
+    #[test]
+    fn jpeg_marker_walk_handles_standalone_markers_and_short_lengths() {
+        // Standalone TEM (0x01) and SOI (0xd8) markers have no 2-byte length field.
+        assert!(reaches_its_end(&[0xff, 0xd8, 0xff, 0x01, 0xff, 0xd9]));
+        assert!(reaches_its_end(&[0xff, 0xd8, 0xff, 0xd8, 0xff, 0xd9]));
+        // Minimal empty APP0 segment (length == 2) reaches EOI.
+        assert!(reaches_its_end(&[
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xd9
+        ]));
+        // Segment length < 2 is malformed and must fail rather than desyncing.
+        assert!(!reaches_its_end(&[
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, 0xff, 0xd9
+        ]));
+        assert!(!reaches_its_end(&[
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x01, 0xff, 0xd9
+        ]));
     }
 }

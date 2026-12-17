@@ -474,7 +474,9 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         // Reads a byte past the most an image's file holds, so a longer file fails to decode.
         let most = image::MAX_FILE + 1;
         let bytes = match (&image.uri, image.buffer_view) {
-            (Some(uri), None) => self.uri(&format!("image {index}"), uri, most)?,
+            (Some(uri), None) => {
+                self.uri(&format!("image {index}"), uri, most, Some(image::MAX_FILE))?
+            }
             (None, Some(view)) => {
                 let bytes = self.view(view)?.1;
                 bytes[..bytes.len().min(most as usize)].to_vec()

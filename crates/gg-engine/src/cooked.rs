@@ -67,7 +67,7 @@ use gg_renderer::{
 
 use crate::codes;
 use crate::gltf::{self, Imported, Material, Part, Primitive, Sampling};
-use crate::image::read_ktx2;
+use crate::image::{Image, read_ktx2};
 use crate::model;
 use crate::package::{Files, Kind};
 use crate::skeleton::{Channel, Clip, Interpolation, Path as Moved, Skin};
@@ -355,7 +355,7 @@ fn words(bytes: &mut Vec<u8>, words: &[u32]) {
 pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Imported> {
     let zone = gg_core::zone!();
     zone.text(path.display());
-    let bytes = (files.read_as(path, Kind::Model, u64::MAX)).map_err(|error| {
+    let bytes = (files.read_as(path, Kind::Model, gltf::MAX_MEMORY)).map_err(|error| {
         let message = format!("model {name:?} at {} can't be read", path.display());
         Error::new(codes::ASSET_BAD_MODEL, message).with_source(error)
     })?;
@@ -368,21 +368,31 @@ pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Imported> {
 ///
 /// - each part after its parent, with a transform and light that [`gltf::takes`] and
 ///   [`gltf::allowed`] take;
-/// - primitives whose materials' numbers are finite and whose meshes hold together, as
-///   [`ModelMesh::check`] checks;
+/// - primitives whose materials' numbers are finite and in range, and whose meshes hold together,
+///   as [`ModelMesh::check`] checks;
 /// - images that read, each the KTX2 of BC7 that [`read_ktx2`] takes, read as far as its header;
-/// - no more memory than [`gltf::MAX_MEMORY`], counting what its images decode to.
+/// - no more memory than [`gltf::MAX_MEMORY`], counting its bytes, decoded sections, and what its
+///   images decode to.
 ///
 /// # Errors
 ///
 /// - `asset.bad_model`: something above doesn't hold, saying where.
 pub(crate) fn decode(name: &str, path: &Path, bytes: &[u8]) -> Result<Imported> {
+    decode_within(name, path, bytes, gltf::MAX_MEMORY)
+}
+
+fn decode_within(name: &str, path: &Path, bytes: &[u8], most: u64) -> Result<Imported> {
     let bad = |problem: String| {
         let path = path.display();
         let message = format!("model {name:?} at {path} doesn't read as a cooked model: {problem}");
         Error::new(codes::ASSET_BAD_MODEL, message)
     };
-    let mut reader = Reader { bytes };
+    let mut reader = Reader {
+        bytes,
+        held: 0,
+        most,
+    };
+    reader.charge(bytes.len() as u64).map_err(bad)?;
     let imported = reader.imported().map_err(bad)?;
     if !reader.bytes.is_empty() {
         let message = format!("{} bytes follow its last image", reader.bytes.len());
@@ -393,17 +403,20 @@ pub(crate) fn decode(name: &str, path: &Path, bytes: &[u8]) -> Result<Imported> 
 
 struct Reader<'a> {
     bytes: &'a [u8],
+    held: u64,
+    most: u64,
 }
 
 impl<'a> Reader<'a> {
     fn imported(&mut self) -> Result<Imported, String> {
-        let ignored = (0..self.count(4)?)
-            .map(|_| self.string())
-            .collect::<Result<_, _>>()?;
-        let mut parts: Vec<Part> = Vec::new();
+        let ignored_count = self.count(4)?;
+        let mut ignored: Vec<String> = self.vec(ignored_count)?;
+        for _ in 0..ignored_count {
+            ignored.push(self.string()?);
+        }
         // A name's length, a transform, three indices and a light's kind.
         let part_count = self.count(57)?;
-        let mut drawn = Vec::with_capacity(part_count);
+        let mut parts: Vec<Part> = self.vec(part_count)?;
         for i in 0..part_count {
             let name = self.string()?;
             let name = (!name.is_empty()).then(|| Arc::from(name));
@@ -424,7 +437,6 @@ impl<'a> Reader<'a> {
                 return Err(format!("its part {i} comes before its parent"));
             }
             let primitive = self.index()?;
-            drawn.extend(primitive);
             let skin = self.index()?;
             if skin.is_some() && primitive.is_none() {
                 return Err(format!("its part {i} is skinned, and draws nothing"));
@@ -441,44 +453,50 @@ impl<'a> Reader<'a> {
                 skin,
             });
         }
-        let mut held = 0;
-        let mut primitives = Vec::new();
-        for i in 0..self.count(1)? {
+        let primitive_count = self.count(1)?;
+        let mut primitives: Vec<Primitive> = self.vec(primitive_count)?;
+        for i in 0..primitive_count {
             let primitive = self
                 .primitive()
                 .map_err(|problem| format!("its primitive {i} {problem}"))?;
-            let mesh = primitive.mesh.as_ref().expect("a cooked primitive's mesh");
-            let meshlets = &mesh.meshlets;
-            held += size_of_val(mesh.vertices.as_slice())
-                + size_of_val(mesh.indices.as_slice())
-                + size_of_val(meshlets.meshlets.as_slice())
-                + size_of_val(meshlets.vertices.as_slice())
-                + meshlets.triangles.len();
             primitives.push(primitive);
         }
-        if let Some(i) = drawn.iter().find(|&&i| i >= primitives.len()) {
+        if let Some(i) =
+            (parts.iter().filter_map(|part| part.primitive)).find(|&i| i >= primitives.len())
+        {
             return Err(format!("a part draws primitive {i}, which it hasn't"));
         }
-        let skins = (0..self.count(4)?)
-            .map(|i| {
-                self.skin(parts.len())
-                    .map_err(|problem| format!("its skin {i} {problem}"))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let skin_count = self.count(4)?;
+        let mut skins: Vec<Skin> = self.vec(skin_count)?;
+        for i in 0..skin_count {
+            let skin = self
+                .skin(parts.len())
+                .map_err(|problem| format!("its skin {i} {problem}"))?;
+            skins.push(skin);
+        }
         if let Some(skin) = (parts.iter().filter_map(|part| part.skin)).find(|&s| s >= skins.len())
         {
             return Err(format!("a part is skinned by skin {skin}, which it hasn't"));
         }
-        // Each skinned part's vertices are moved only by its skin's joints, like glTF's reader
-        // checks.
+        // Each skinned part's primitive must have skin weights, and its vertices are moved only by
+        // its skin's joints, like glTF's reader checks.
         for part in &parts {
             let (Some(skin), Some(primitive)) = (part.skin, part.primitive) else {
                 continue;
             };
             let joints = skins[skin].joints.len();
-            let mesh = primitives[primitive].mesh.as_ref();
-            let moved = mesh.into_iter().flat_map(|mesh| &mesh.skin);
-            if let Some(past) = moved
+            let Some(mesh) = primitives[primitive].mesh.as_ref() else {
+                return Err(format!("has primitive {primitive} without a mesh"));
+            };
+            if mesh.skin.is_empty() {
+                return Err(format!(
+                    "has primitive {primitive}, which a part skinned by skin {skin} draws, \
+                     without skin weights"
+                ));
+            }
+            if let Some(past) = mesh
+                .skin
+                .iter()
                 .flat_map(|vertex| vertex.joints)
                 .find(|&j| usize::from(j) >= joints)
             {
@@ -488,25 +506,23 @@ impl<'a> Reader<'a> {
                 ));
             }
         }
-        let clips = (0..self.count(12)?)
-            .map(|i| {
-                self.clip(parts.len())
-                    .map_err(|problem| format!("its clip {i} {problem}"))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut images = Vec::new();
-        for i in 0..self.count(4)? {
+        let clip_count = self.count(12)?;
+        let mut clips: Vec<Clip> = self.vec(clip_count)?;
+        for i in 0..clip_count {
+            let clip = self
+                .clip(parts.len())
+                .map_err(|problem| format!("its clip {i} {problem}"))?;
+            clips.push(clip);
+        }
+        let image_count = self.count(4)?;
+        let mut images: Vec<Image> = self.vec(image_count)?;
+        for i in 0..image_count {
             let len = self.count(1)?;
-            let image = read_ktx2(self.take(len)?.to_vec())
+            // Charge its raw file bytes before copying, then what it decodes to.
+            let raw = self.copy_bytes(len)?;
+            let image = read_ktx2(raw)
                 .map_err(|problem| format!("its image {i} doesn't read: {problem}"))?;
-            // Its file, held until the loader decodes it, and what it decodes to.
-            held += image.pixels.len() + image.decoded_len();
-            if held as u64 > gltf::MAX_MEMORY {
-                return Err(format!(
-                    "it takes more than {} GiB to read",
-                    gltf::MAX_MEMORY >> 30
-                ));
-            }
+            self.charge(image.decoded_len() as u64)?;
             images.push(image);
         }
         let mut samples = (primitives.iter())
@@ -546,15 +562,17 @@ impl<'a> Reader<'a> {
         if count == 0 {
             return Err("has no joints".to_owned());
         }
-        let joints = (0..count)
-            .map(|_| self.u32())
-            .collect::<Result<Vec<_>, String>>()?;
+        let mut joints: Vec<u32> = self.vec(count)?;
+        for _ in 0..count {
+            joints.push(self.u32()?);
+        }
         if let Some(joint) = joints.iter().find(|&&joint| joint as usize >= parts) {
             return Err(format!("has a joint of part {joint}, of its {parts}"));
         }
-        let inverse_binds = (0..count)
-            .map(|_| Ok(Mat4::from_cols_array(&self.floats()?)))
-            .collect::<Result<Vec<_>, String>>()?;
+        let mut inverse_binds: Vec<Mat4> = self.vec(count)?;
+        for _ in 0..count {
+            inverse_binds.push(Mat4::from_cols_array(&self.floats()?));
+        }
         if !inverse_binds.iter().all(Mat4::is_finite) {
             return Err("has an inverse bind matrix of a number that isn't finite".to_owned());
         }
@@ -567,57 +585,71 @@ impl<'a> Reader<'a> {
     /// Reads a clip of a model of `parts` parts.
     ///
     /// Each channel is of one of the parts. Its times are from 0 up, and each comes after the last.
-    /// It has as many values as the interpolation takes, and all are finite. The error says what's
-    /// wrong.
+    /// It has as many values as the interpolation takes, all are finite, and rotation keyframes
+    /// are unit quaternions. The error says what's wrong.
     fn clip(&mut self, parts: usize) -> Result<Clip, String> {
         let name = self.string()?;
         let [duration] = self.floats()?;
+        if !duration.is_finite() || duration < 0.0 {
+            return Err("has a duration that isn't finite or is negative".to_owned());
+        }
         // A part, a path, an interpolation and two counts.
-        let channels = (0..self.count(14)?)
-            .map(|c| {
-                let part = self.u32()?;
-                let [path, interpolation]: [u8; 2] = self.take(2)?.try_into().expect("2 bytes");
-                let path = match path {
-                    0 => Moved::Translation,
-                    1 => Moved::Rotation,
-                    2 => Moved::Scale,
-                    other => return Err(format!("has channel {c} of path {other}")),
-                };
-                let interpolation = match interpolation {
-                    0 => Interpolation::Linear,
-                    1 => Interpolation::Step,
-                    2 => Interpolation::CubicSpline,
-                    other => return Err(format!("has channel {c} interpolated as {other}")),
-                };
-                let times = self.f32s()?;
-                let values = self.f32s()?;
-                let channel = Channel {
-                    part,
-                    path,
-                    interpolation,
-                    times,
-                    values,
-                };
-                let keys = if interpolation == Interpolation::CubicSpline {
-                    3
-                } else {
-                    1
-                };
-                let held = channel.values.len() == channel.times.len() * keys * channel.width();
-                let finite = (channel.times.iter().chain(&channel.values)).all(|f| f.is_finite());
-                let ordered = channel.times.windows(2).all(|pair| pair[0] < pair[1]);
-                let from_zero = channel.times.first().is_some_and(|&first| first >= 0.0);
-                if part as usize >= parts || !(held && finite && ordered && from_zero) {
-                    return Err(format!(
-                        "has channel {c}, of part {part} of its {parts}, of times or values that \
-                         don't hold together"
-                    ));
+        let channel_count = self.count(14)?;
+        let mut channels: Vec<Channel> = self.vec(channel_count)?;
+        for c in 0..channel_count {
+            let part = self.u32()?;
+            let [path, interpolation]: [u8; 2] = self.take(2)?.try_into().expect("2 bytes");
+            let path = match path {
+                0 => Moved::Translation,
+                1 => Moved::Rotation,
+                2 => Moved::Scale,
+                other => return Err(format!("has channel {c} of path {other}")),
+            };
+            let interpolation = match interpolation {
+                0 => Interpolation::Linear,
+                1 => Interpolation::Step,
+                2 => Interpolation::CubicSpline,
+                other => return Err(format!("has channel {c} interpolated as {other}")),
+            };
+            let times = self.f32s()?;
+            let values = self.f32s()?;
+            let channel = Channel {
+                part,
+                path,
+                interpolation,
+                times,
+                values,
+            };
+            let keys = if interpolation == Interpolation::CubicSpline {
+                3
+            } else {
+                1
+            };
+            let held = channel.values.len() == channel.times.len() * keys * channel.width();
+            let finite = (channel.times.iter().chain(&channel.values)).all(|f| f.is_finite());
+            let ordered = channel.times.windows(2).all(|pair| pair[0] < pair[1]);
+            let from_zero = channel.times.first().is_some_and(|&first| first >= 0.0);
+            if part as usize >= parts || !(held && finite && ordered && from_zero) {
+                return Err(format!(
+                    "has channel {c}, of part {part} of its {parts}, of times or values that \
+                     don't hold together"
+                ));
+            }
+            if path == Moved::Rotation {
+                // Cubic spline values run tangent, value, tangent; only the values are rotations.
+                let unit = channel
+                    .values
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(|&(v, _)| keys != 3 || v % 3 == 1)
+                    .all(|(_, value)| Quat::from_array(*value).is_normalized());
+                if !unit {
+                    return Err(format!("has channel {c} of a rotation that isn't a unit"));
                 }
-                Ok(channel)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        if !duration.is_finite() {
-            return Err("has a duration that isn't finite".to_owned());
+            }
+            channels.push(channel);
         }
         Ok(Clip::new(name, duration, channels))
     }
@@ -625,10 +657,16 @@ impl<'a> Reader<'a> {
     /// Reads a count of floats, then the floats. The count is checked against the bytes left.
     fn f32s(&mut self) -> Result<Vec<f32>, String> {
         let count = self.count(4)?;
+        let mut out: Vec<f32> = self.vec(count)?;
         let bytes = self.take(count * 4)?;
-        Ok((bytes.as_chunks::<4>().0.iter())
-            .map(|&float| f32::from_le_bytes(float))
-            .collect())
+        out.extend(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&float| f32::from_le_bytes(float)),
+        );
+        Ok(out)
     }
 
     /// A part's light, if any, as [`gltf::allowed`] allows it. The error says what's wrong.
@@ -747,6 +785,40 @@ impl<'a> Reader<'a> {
         if !material.is_finite() {
             return Err("has a material of a number that isn't finite".to_owned());
         }
+        if let AlphaMode::Mask { cutoff } = material.alpha
+            && cutoff < 0.0
+        {
+            return Err(format!(
+                "has a material whose alphaCutoff is {cutoff}, below 0"
+            ));
+        }
+        if !(0.0..=1.0).contains(&material.transmission) {
+            return Err(format!(
+                "has a material whose transmission is {}, outside 0 to 1",
+                material.transmission
+            ));
+        }
+        if material.ior < 1.0 {
+            return Err(format!(
+                "has a material whose ior is {}, below 1",
+                material.ior
+            ));
+        }
+        if !(0.0..=1.0).contains(&material.specular) {
+            return Err(format!(
+                "has a material whose specular is {}, outside 0 to 1",
+                material.specular
+            ));
+        }
+        if let Some(volume) = material.volume
+            && !volume
+                .attenuation_color
+                .to_array()
+                .iter()
+                .all(|channel| (0.0..=1.0).contains(channel))
+        {
+            return Err("has a material whose attenuationColor is outside 0 to 1".to_owned());
+        }
         Ok(Primitive {
             name,
             positions: Vec::new(),
@@ -773,71 +845,73 @@ impl<'a> Reader<'a> {
             uv_offset: Vec2::new(u, v),
             uv_scale: Vec2::new(u_scale, v_scale),
         };
-        let vertices = (0..self.count(size_of::<PackedVertex>())?)
-            .map(|_| {
-                let bytes = self.take(size_of::<PackedVertex>())?;
-                let (halves, color) = bytes.split_at(20);
-                let (halves, _) = halves.as_chunks::<2>();
-                let half = |i: usize| u16::from_le_bytes(halves[i]);
-                let signed = |i: usize| i16::from_le_bytes(halves[i]);
-                Ok(PackedVertex {
-                    position: [half(0), half(1), half(2)],
-                    sign: signed(3),
-                    normal: [signed(4), signed(5)],
-                    tangent: [signed(6), signed(7)],
-                    uv: [half(8), half(9)],
-                    color: color.try_into().expect("4 bytes"),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let vertex_count = self.count(size_of::<PackedVertex>())?;
+        let mut vertices: Vec<PackedVertex> = self.vec(vertex_count)?;
+        for _ in 0..vertex_count {
+            let bytes = self.take(size_of::<PackedVertex>())?;
+            let (halves, color) = bytes.split_at(20);
+            let (halves, _) = halves.as_chunks::<2>();
+            let half = |i: usize| u16::from_le_bytes(halves[i]);
+            let signed = |i: usize| i16::from_le_bytes(halves[i]);
+            vertices.push(PackedVertex {
+                position: [half(0), half(1), half(2)],
+                sign: signed(3),
+                normal: [signed(4), signed(5)],
+                tangent: [signed(6), signed(7)],
+                uv: [half(8), half(9)],
+                color: color.try_into().expect("4 bytes"),
+            });
+        }
         let indices = self.words(4)?;
-        let levels = (0..self.count(12)?)
-            .map(|_| {
-                let [start, count] = [self.u32()?, self.u32()?];
-                let [error] = self.floats()?;
-                Ok(Lod {
-                    start,
-                    count,
-                    error,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let level_count = self.count(12)?;
+        let mut levels: Vec<Lod> = self.vec(level_count)?;
+        for _ in 0..level_count {
+            let [start, count] = [self.u32()?, self.u32()?];
+            let [error] = self.floats()?;
+            levels.push(Lod {
+                start,
+                count,
+                error,
+            });
+        }
         let [cx, cy, cz, radius] = self.floats()?;
         // Its first vertex and triangle, their counts, its sphere and its cone.
-        let meshlets = (0..self.count(36)?)
-            .map(|_| {
-                let [vertices, vertex_count, triangles, triangle_count] =
-                    [self.u32()?, self.u32()?, self.u32()?, self.u32()?];
-                let [x, y, z, radius] = self.floats()?;
-                let cone: [u8; 4] = self.take(4)?.try_into().expect("4 bytes");
-                Ok(Meshlet {
-                    vertices,
-                    vertex_count,
-                    triangles,
-                    triangle_count,
-                    center: Vec3::new(x, y, z),
-                    radius,
-                    cone: cone.map(|byte| byte as i8),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let meshlet_count = self.count(36)?;
+        let mut meshlets: Vec<Meshlet> = self.vec(meshlet_count)?;
+        for _ in 0..meshlet_count {
+            let [vertices, vertex_count, triangles, triangle_count] =
+                [self.u32()?, self.u32()?, self.u32()?, self.u32()?];
+            let [x, y, z, radius] = self.floats()?;
+            let cone: [u8; 4] = self.take(4)?.try_into().expect("4 bytes");
+            meshlets.push(Meshlet {
+                vertices,
+                vertex_count,
+                triangles,
+                triangle_count,
+                center: Vec3::new(x, y, z),
+                radius,
+                cone: cone.map(|byte| byte as i8),
+            });
+        }
         let meshlet_vertices = self.words(4)?;
         let len = self.count(1)?;
-        let triangles = self.take(len)?.to_vec();
-        let meshlet_levels = (0..self.count(8)?)
-            .map(|_| Ok([self.u32()?, self.u32()?]))
-            .collect::<Result<Vec<_>, String>>()?;
-        let skin = (0..self.count(size_of::<SkinVertex>())?)
-            .map(|_| {
-                let bytes = self.take(size_of::<SkinVertex>())?;
-                let halves = bytes.as_chunks::<2>().0;
-                let half = |i: usize| u16::from_le_bytes(halves[i]);
-                Ok(SkinVertex {
-                    joints: [half(0), half(1), half(2), half(3)],
-                    weights: [half(4), half(5), half(6), half(7)],
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let triangles = self.copy_bytes(len)?;
+        let meshlet_level_count = self.count(8)?;
+        let mut meshlet_levels: Vec<[u32; 2]> = self.vec(meshlet_level_count)?;
+        for _ in 0..meshlet_level_count {
+            meshlet_levels.push([self.u32()?, self.u32()?]);
+        }
+        let skin_count = self.count(size_of::<SkinVertex>())?;
+        let mut skin: Vec<SkinVertex> = self.vec(skin_count)?;
+        for _ in 0..skin_count {
+            let bytes = self.take(size_of::<SkinVertex>())?;
+            let halves = bytes.as_chunks::<2>().0;
+            let half = |i: usize| u16::from_le_bytes(halves[i]);
+            skin.push(SkinVertex {
+                joints: [half(0), half(1), half(2), half(3)],
+                weights: [half(4), half(5), half(6), half(7)],
+            });
+        }
         let mesh = ModelMesh {
             packing,
             vertices,
@@ -864,10 +938,48 @@ impl<'a> Reader<'a> {
         Ok(mesh)
     }
 
+    /// Charges `bytes` against the decode memory cap before allocating.
+    fn charge(&mut self, bytes: u64) -> Result<(), String> {
+        let Some(next) = self
+            .held
+            .checked_add(bytes)
+            .filter(|&next| next <= self.most)
+        else {
+            return Err(format!("it takes more than {} bytes to read", self.most));
+        };
+        self.held = next;
+        Ok(())
+    }
+
+    /// Charges `count * size_of::<T>()` bytes and reserves a `Vec<T>` fallibly.
+    fn vec<T>(&mut self, count: usize) -> Result<Vec<T>, String> {
+        let bytes = (count as u64)
+            .checked_mul(size_of::<T>() as u64)
+            .ok_or_else(|| format!("it takes more than {} bytes to read", self.most))?;
+        self.charge(bytes)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count)
+            .map_err(|_| format!("it needs {bytes} bytes, more than memory holds"))?;
+        Ok(out)
+    }
+
+    /// Takes `len` bytes, charges them, and copies them into a newly reserved `Vec<u8>`.
+    fn copy_bytes(&mut self, len: usize) -> Result<Vec<u8>, String> {
+        let slice = self.take(len)?;
+        let mut out: Vec<u8> = self.vec(len)?;
+        out.extend_from_slice(slice);
+        Ok(out)
+    }
+
     /// Reads a count of words of `each` bytes, then the words. The count is checked against the
     /// bytes left.
     fn words(&mut self, each: usize) -> Result<Vec<u32>, String> {
-        (0..self.count(each)?).map(|_| self.u32()).collect()
+        let count = self.count(each)?;
+        let mut out: Vec<u32> = self.vec(count)?;
+        for _ in 0..count {
+            out.push(self.u32()?);
+        }
+        Ok(out)
     }
 
     fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
@@ -912,8 +1024,8 @@ impl<'a> Reader<'a> {
 
     fn string(&mut self) -> Result<String, String> {
         let len = self.count(1)?;
-        let bytes = self.take(len)?;
-        String::from_utf8(bytes.to_vec()).map_err(|_| "it has a name that isn't UTF-8".to_owned())
+        let bytes = self.copy_bytes(len)?;
+        String::from_utf8(bytes).map_err(|_| "it has a name that isn't UTF-8".to_owned())
     }
 }
 

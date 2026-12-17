@@ -421,3 +421,23 @@ fn painting_pours_where_the_world_says() {
     assert_eq!(paint_sand(&mut world, middle, 1.5, "lava", None), 0);
     assert_eq!(world_sand(&world, Vec2::new(9.0, 20.0)), None);
 }
+
+/// Extreme circle/polygon forms don't overflow, and trailing runs/garbage fail `from_text`.
+#[test]
+fn extreme_sand_forms_and_trailing_runs_are_handled_cleanly() {
+    let circle = SandForm::Circle {
+        x: i32::MIN,
+        y: 0,
+        radius: u32::MAX,
+    };
+    assert_eq!(circle.bounds(4, 4), [0, 0, 4, 4]);
+    assert!(circle.covers(0, 0));
+
+    let polygon = SandForm::Polygon {
+        points: vec![Vec2::ZERO, Vec2::new(1.0e20, 0.0), Vec2::new(0.0, 1.0e20)],
+    };
+    assert_eq!(polygon.bounds(8, 8), [0, 0, 8, 8]);
+
+    let error = SandCells::from_text("2x2:1*4,2*1,garbage").expect_err("trailing run");
+    assert_eq!(error.code(), "sand.bad_cells");
+}

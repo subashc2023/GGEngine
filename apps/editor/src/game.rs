@@ -602,6 +602,16 @@ impl Layer for Game {
         cx.place_pixels(self.placed.map(|placed| (placed.at, placed.shown)));
         let driving = !self.view.toolbar.world_camera();
         self.view.shown = self.seen.filter(|_| driving);
+        // A script stopped at a breakpoint can't answer `status` or save, so a close waiting on
+        // either settles from the last status.
+        let waiting_close = matches!(self.closing, Closing::Checking(_))
+            || (self.closing == Closing::Prompting && self.prompt.is_none());
+        if waiting_close && self.debugger.stopped() {
+            self.request = None;
+            self.then = None;
+            self.due = None;
+            self.settle_close();
+        }
         // The File menu's request and a close's status wait for the game to answer the Inspector's
         // edits, so the game has the edits first. The edits go on a connection of their own.
         let idle = self.view.link.idle();
@@ -825,8 +835,8 @@ impl Layer for Game {
         self.tell(cx.input().cursor(), cx.view());
         if let Some(action) = &self.prompt {
             let (title, text) = self.asks(action);
-            let saves = self.talker.is_some();
-            if let Some(choice) = file::prompt(ui.egui(), &title, &text, saves) {
+            let no_save = self.save_disabled();
+            if let Some(choice) = file::prompt(ui.egui(), &title, &text, no_save) {
                 self.answer(choice);
             }
         }
@@ -866,43 +876,194 @@ impl Layer for Game {
     /// `gg run` keeps no snapshot for recovery. An editor that crashes or is killed writes
     /// nothing, and `gg run` keeps the unsaved edits for the next run to recover.
     ///
-    /// While a game serves, waits for the end for at most [`ENDING`]. It doesn't wait for a build
-    /// under way, because `gg run` finishes the build first. Then logs what it measured of the
-    /// view's frames.
+    /// While a game serves, waits for the end (and any earlier projects' runs still ending) for at
+    /// most [`ENDING`], killing and reaping any that outlast it. It doesn't wait for a build under
+    /// way, because `gg run` finishes the build first. Then logs what it measured of the view's
+    /// frames.
     fn detach(&mut self, _: &mut Context) {
         let serves = self.talker.is_some();
+        let discard = self.discards();
         self.disconnect();
-        if let Some(mut child) = self.end_run(self.discards()) {
-            if !serves {
-                self.measures.report();
-                return;
-            }
-            let start = Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if start.elapsed() < ENDING => {
-                        thread::sleep(Duration::from_millis(20))
-                    }
-                    Ok(None) => {
-                        warn!(
-                            code = codes::EDITOR_RUN.as_str(),
-                            "`gg run` didn't end within {} s of the editor's",
-                            ENDING.as_secs()
-                        );
-                        break;
-                    }
-                    Err(error) => {
-                        warn!(
-                            code = codes::EDITOR_RUN.as_str(),
-                            "can't wait for `gg run`: {error}"
-                        );
-                        break;
-                    }
-                }
-            }
+        let mut waiting: Vec<Child> = self.ending.drain(..).map(|(_, child)| child).collect();
+        let current = self.end_run(discard);
+        if serves && let Some(child) = current {
+            waiting.push(child);
         }
+        wait_or_kill(waiting, ENDING);
         self.measures.report();
+    }
+}
+
+impl Game {
+    /// Why the unsaved-edits prompt can't offer Save, or `None` when it can.
+    pub(super) fn save_disabled(&self) -> Option<&'static str> {
+        if self.talker.is_none() {
+            Some("The game is restarting: none serves to save it")
+        } else if self.debugger.stopped() {
+            Some("A script is stopped at a breakpoint: resume it to save")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the unsaved-edits prompt offers Save: a game serves and isn't stopped in a script.
+    pub(super) fn prompt_saves(&self) -> bool {
+        self.save_disabled().is_none()
+    }
+}
+
+/// Waits up to `within` for `waiting` to exit, killing and reaping any child still running past
+/// that deadline.
+fn wait_or_kill(mut waiting: Vec<Child>, within: Duration) {
+    let start = Instant::now();
+    while !waiting.is_empty() {
+        waiting.retain_mut(|child| match child.try_wait() {
+            Ok(Some(_)) => false,
+            Ok(None) => true,
+            Err(error) => {
+                warn!(
+                    code = codes::EDITOR_RUN.as_str(),
+                    "can't wait for `gg run`: {error}"
+                );
+                false
+            }
+        });
+        if waiting.is_empty() {
+            break;
+        }
+        if start.elapsed() >= within {
+            warn!(
+                code = codes::EDITOR_RUN.as_str(),
+                "`gg run` didn't end within {} s of the editor's",
+                within.as_secs()
+            );
+            for mut child in waiting {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the child may have exited just before kill"
+                )]
+                let _ = child.kill();
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best-effort reap as the editor exits"
+                )]
+                let _ = child.wait();
+            }
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod detach_tests {
+    use super::*;
+
+    /// Before `disconnect()`, `discards()` stays `false` for pending close checks even when
+    /// `unsaved` is stale `false`; calling `disconnect()` first would settle to `Granted`.
+    #[test]
+    fn pending_close_does_not_discard_before_disconnect() {
+        for closing in [
+            Closing::Checking(false),
+            Closing::Checking(true),
+            Closing::Prompting,
+        ] {
+            let mut game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
+            game.served = true;
+            game.unsaved = false;
+            game.closing = closing;
+            assert!(!game.discards(), "before disconnect with {closing:?}");
+            game.disconnect();
+            assert_eq!(game.closing, Closing::Granted);
+        }
+    }
+
+    /// Computing `discards()` before `disconnect()` prevents a pending `Closing::Checking` with a
+    /// stale `unsaved == false` from turning into `Closing::Granted` and discarding unsaved edits.
+    #[cfg(unix)]
+    #[test]
+    fn detach_and_switch_check_discards_before_disconnect() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+
+        let make_game = |closing: Closing| {
+            let mut game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
+            let (asks, _asked) = mpsc::channel();
+            let (_answer, answers) = mpsc::channel();
+            let (_, logged) = mpsc::channel();
+            let (picks, _picking) = mpsc::channel();
+            let (_found, picked) = mpsc::channel();
+            let (pixel_asks, _pixel_reading) = mpsc::channel();
+            let (_read, pixels_read) = mpsc::channel();
+            game.talker = Some(Talker {
+                asks,
+                answers,
+                logged,
+                picks,
+                picked,
+                pixel_asks,
+                pixels_read,
+            });
+            game.served = true;
+            game.unsaved = false;
+            game.closing = closing;
+            let mut child = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("cat runs");
+            let stdin = child.stdin.take().expect("piped");
+            let stdout = child.stdout.take().expect("piped");
+            game.run = Some((child, stdin));
+            (game, stdout)
+        };
+
+        let mut cx = Context::seeded(1);
+        for (closing, expected) in [
+            (Closing::Checking(false), ""),
+            (Closing::Checking(true), ""),
+            (Closing::Prompting, ""),
+            (Closing::Granted, "discard\n"),
+        ] {
+            // Game::detach
+            let (mut game, mut stdout) = make_game(closing);
+            let prior = Command::new("true").spawn().expect("true runs");
+            game.ending.push((PathBuf::from("prior"), prior));
+            game.detach(&mut cx);
+            assert!(game.ending.is_empty(), "ending drained on detach");
+            let mut read = String::new();
+            stdout.read_to_string(&mut read).expect("read");
+            assert_eq!(read, expected, "detach with {closing:?}");
+
+            // Game::switch
+            let (mut game, mut stdout) = make_game(closing);
+            let other = std::env::temp_dir().join("gg-editor-no-such-project-audit");
+            game.switch(&mut cx, other, None);
+            let mut read = String::new();
+            stdout.read_to_string(&mut read).expect("read");
+            assert_eq!(read, expected, "switch with {closing:?}");
+            let (_, mut ending) = game.ending.pop().expect("ending");
+            assert!(ending.wait().expect("reaped").success());
+        }
+    }
+
+    /// `wait_or_kill` kills and reaps hung children once the deadline passes instead of leaking
+    /// them.
+    #[cfg(unix)]
+    #[test]
+    fn wait_or_kill_kills_and_reaps_children_past_deadline() {
+        use std::process::Command;
+
+        let children: Vec<Child> = (0..2)
+            .map(|_| Command::new("sleep").arg("60").spawn().expect("sleep runs"))
+            .collect();
+        let start = Instant::now();
+        wait_or_kill(children, Duration::from_millis(50));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting: {:?}",
+            start.elapsed()
+        );
     }
 }
 

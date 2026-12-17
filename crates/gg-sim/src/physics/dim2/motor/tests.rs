@@ -643,3 +643,58 @@ fn the_motor_allocates_nothing_over_1000_ticks() {
         .all(|motor| motor.since_dash < 255);
     assert!(dashed, "each dashed in the last 4 seconds");
 }
+
+/// Extreme motor fields don't overflow, underflow, or inject NaNs, and zero signs match across
+/// platforms.
+#[test]
+fn extreme_motor_state_and_zero_signs_stay_deterministic() {
+    let (mut world, hero) = standing(0.0);
+    {
+        let motor = world.get_mut::<PlatformerMotor>(hero).expect("a motor");
+        motor.rolling = 100;
+        motor.since_jump = u32::MAX;
+        motor.since_land = u32::MAX;
+        motor.since_dash = u32::MAX;
+    }
+    tick(&mut world, &[]);
+    let after = motor(&world, hero);
+    assert_eq!(after.rolling, 99);
+    assert!(after.invulnerable);
+    assert_eq!(
+        (after.since_jump, after.since_land, after.since_dash),
+        (SINCE_MOST, SINCE_MOST, SINCE_MOST)
+    );
+
+    // Infinite `dash_time` saturates `dashing` instead of overflowing `u32::MAX + 1`.
+    let (mut world, hero) = standing(0.0);
+    world
+        .get_mut::<PlatformerMotor>(hero)
+        .expect("a motor")
+        .dash_time = f32::INFINITY;
+    tick(&mut world, &[("Dash", PRESS)]);
+    assert_eq!(motor(&world, hero).dashing, u32::MAX);
+    assert!(controller(&world, hero).velocity.is_finite());
+
+    // Negative `run_speed` at the end of a zero-velocity dash avoids `0.0 / 0.0`.
+    let (mut world, hero) = standing(0.0);
+    {
+        let motor = world.get_mut::<PlatformerMotor>(hero).expect("a motor");
+        motor.run_speed = -5.0;
+        motor.dashing = 1;
+    }
+    world
+        .get_mut::<CharacterController2D>(hero)
+        .expect("a controller")
+        .velocity = Vec2::ZERO;
+    tick(&mut world, &[]);
+    assert!(controller(&world, hero).velocity.is_finite());
+
+    // Zero-sign determinism across `(+0.0, -0.0)` regardless of platform `f32::min`/`f32::max`.
+    let pos = 0.0_f32.to_bits();
+    assert_eq!(min_f32(0.0, -0.0).to_bits(), pos);
+    assert_eq!(min_f32(-0.0, 0.0).to_bits(), pos);
+    assert_eq!(max_f32(0.0, -0.0).to_bits(), pos);
+    assert_eq!(max_f32(-0.0, 0.0).to_bits(), pos);
+    assert_eq!(toward(-0.0, 0.0, 0.0).to_bits(), pos);
+    assert_eq!(toward(0.0, -0.0, 0.0).to_bits(), pos);
+}

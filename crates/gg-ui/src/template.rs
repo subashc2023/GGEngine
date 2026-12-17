@@ -36,6 +36,9 @@ pub(crate) struct TemplateId(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ExprId(pub(crate) u32);
 
+/// The most bytes one written string expression may append, matching `gg-engine`'s text cap.
+const MOST_WRITTEN: usize = 64 * 1024;
+
 /// A file's nodes with its components in place, in pre-order, and what they read.
 #[derive(Debug, Default)]
 pub(crate) struct Template {
@@ -523,6 +526,8 @@ impl Template {
     }
 
     /// Appends the text `expr` is to `into`, allocating nothing but its room.
+    ///
+    /// At most [`MOST_WRITTEN`] bytes are appended by a single call.
     pub(crate) fn write(
         &self,
         expr: ExprId,
@@ -530,7 +535,8 @@ impl Template {
         item: Option<u32>,
         into: &mut String,
     ) {
-        self.write_as(expr, Format::Plain, values, item, into);
+        let limit = into.len().saturating_add(MOST_WRITTEN);
+        self.write_as(expr, Format::Plain, values, item, into, limit);
     }
 
     fn write_as(
@@ -540,19 +546,26 @@ impl Template {
         values: &dyn Values,
         item: Option<u32>,
         into: &mut String,
+        limit: usize,
     ) {
+        if into.len() >= limit {
+            return;
+        }
         match self.expr(expr) {
             // A parameter given text in pieces. Its case is put on each piece.
             Expr::Said(pieces) => {
                 for &(piece, own) in self.pieces(pieces) {
+                    if into.len() >= limit {
+                        break;
+                    }
                     let format = match (own, format) {
                         (Format::Plain, format) => format,
                         (own, _) => own,
                     };
-                    self.write_as(piece, format, values, item, into);
+                    self.write_as(piece, format, values, item, into, limit);
                 }
             }
-            _ => write_data(self.value(expr, values, item), format, into),
+            _ => write_data_capped(self.value(expr, values, item), format, into, limit),
         }
     }
 
@@ -616,7 +629,16 @@ fn test(op: Op, a: Data<'_>, b: Data<'_>) -> bool {
 }
 
 /// Appends `data` to `into` as a string writes it in `format`.
+#[cfg(test)]
 fn write_data(data: Data<'_>, format: Format, into: &mut String) {
+    write_data_capped(data, format, into, usize::MAX);
+}
+
+/// Appends `data` to `into` in `format`, stopping before `into.len()` passes `limit`.
+fn write_data_capped(data: Data<'_>, format: Format, into: &mut String, limit: usize) {
+    if into.len() >= limit {
+        return;
+    }
     // Writing to a `String` never fails.
     let number = |number: f64, into: &mut String| match format {
         Format::Percent => {
@@ -655,11 +677,31 @@ fn write_data(data: Data<'_>, format: Format, into: &mut String) {
         Data::Number(given) => number(given, into),
         Data::Flag(flag) => into.push_str(if flag { "true" } else { "false" }),
         Data::Text(text) | Data::Asset(text) => match format {
-            Format::Upper => cased(text, Case::Upper, into),
-            Format::Lower => cased(text, Case::Lower, into),
-            _ => into.push_str(text),
+            Format::Upper => {
+                for ch in text.chars().flat_map(char::to_uppercase) {
+                    if into.len().saturating_add(ch.len_utf8()) > limit {
+                        break;
+                    }
+                    into.push(ch);
+                }
+            }
+            Format::Lower => {
+                for ch in text.chars().flat_map(char::to_lowercase) {
+                    if into.len().saturating_add(ch.len_utf8()) > limit {
+                        break;
+                    }
+                    into.push(ch);
+                }
+            }
+            _ => {
+                let cut = text.floor_char_boundary(limit - into.len());
+                into.push_str(&text[..cut]);
+            }
         },
         Data::Color(_) => {}
+    }
+    if into.len() > limit {
+        into.truncate(into.floor_char_boundary(limit));
     }
 }
 
@@ -679,3 +721,58 @@ pub(crate) fn cased(text: &str, case: Case, into: &mut String) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod write_cap_tests {
+    use super::*;
+    use crate::testing::library;
+
+    struct HugeText(String);
+
+    impl Values for HugeText {
+        fn slot(&self, _slot: u16) -> Data<'_> {
+            Data::Text(&self.0)
+        }
+
+        fn field(&self, _list: u16, _item: u32, _field: u16) -> Data<'_> {
+            unreachable!("no list")
+        }
+
+        fn key(&self, _list: u16, _item: u32) -> Key<'_> {
+            unreachable!("no list")
+        }
+
+        fn count(&self, _list: u16) -> u32 {
+            unreachable!("no list")
+        }
+    }
+
+    /// Writing a huge dynamic string caps appended bytes at [`MOST_WRITTEN`] on a UTF-8 boundary
+    /// while preserving existing prefix text in the destination buffer.
+    #[test]
+    fn write_caps_appended_bytes_on_utf8_boundary() {
+        let lib = library("data { s: \"\" }\ntext \"{s}{s}\"\ntext \"{s:upper}{s:upper}\"");
+        let file = lib.file("test.ui").expect("loaded");
+        let template = &lib.compiled(file).template;
+        let exprs: Vec<ExprId> = template
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Node(node) => node.text,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(exprs.len(), 2);
+        // Multibyte characters so the cap can fall inside a character.
+        let huge = HugeText("é".repeat(MOST_WRITTEN));
+        for expr in exprs {
+            let mut out = String::from("prefix:");
+            let start = out.len();
+            template.write(expr, &huge, None, &mut out);
+            assert!(out.starts_with("prefix:"));
+            let added = out.len() - start;
+            assert!(added <= MOST_WRITTEN, "added {added} > {MOST_WRITTEN}");
+            assert!(added >= MOST_WRITTEN - 4, "added {added} too short");
+        }
+    }
+}

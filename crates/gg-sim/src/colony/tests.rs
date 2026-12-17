@@ -1536,3 +1536,70 @@ fn untrusted_writable_colony_and_footprint_fields_stay_bounded() {
     );
     let _ = distant;
 }
+
+/// A worker without a `Walker` displaced from a contested job doesn't panic, and extreme tile
+/// coordinates don't overflow `octile`, `at_goal`, or `regions_round`.
+#[test]
+fn displaced_walkerless_worker_and_extreme_search_coords_do_not_panic() {
+    let (mut world, grid) = grid(&ROOMS);
+    let first = world.spawn(Transform::IDENTITY);
+    let second = world.spawn(Transform::IDENTITY);
+    let (challenger, holder) = if world.id(first) < world.id(second) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let job = world.spawn(Job {
+        grid: Some(grid),
+        at: [2, 2],
+        claimant: Some(holder),
+        ..Job::default()
+    });
+    world
+        .insert(
+            holder,
+            Worker {
+                kinds: 1,
+                job: Some(job),
+                load: 5,
+                load_kind: 1,
+                ..Worker::default()
+            },
+        )
+        .expect("alive");
+    world
+        .insert(challenger, Walker::on(Some(grid), [1, 1]))
+        .expect("alive");
+    world
+        .insert(
+            challenger,
+            Worker {
+                kinds: 1,
+                job: Some(job),
+                ..Worker::default()
+            },
+        )
+        .expect("alive");
+    let mut number = 0;
+    tick(&mut world, &mut number, 1);
+    let claimant = world.get::<Job>(job).expect("a job").claimant;
+    assert_eq!(claimant, Some(challenger));
+    let displaced = world.get::<Worker>(holder).expect("a worker");
+    assert_eq!(displaced.job, None);
+    assert_eq!(displaced.load, 5);
+
+    assert_eq!(search::octile([i64::MIN, 0], [i64::MAX, 1]), u32::MAX / 2);
+    assert!(!search::at_goal([i64::MIN, 0], [i64::MAX, 1], true));
+    let walker = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            grid: Some(grid),
+            tile: [i64::MIN, 0],
+            goal: Some([i64::MAX, 1]),
+            touch: true,
+            ..Walker::default()
+        },
+    ));
+    tick(&mut world, &mut number, 2);
+    assert!(world.get::<Walker>(walker).expect("alive").stuck);
+}

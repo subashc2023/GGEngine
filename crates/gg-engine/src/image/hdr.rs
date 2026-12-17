@@ -85,19 +85,35 @@ impl<'a> Hdr<'a> {
         if self.rows.len() / 4 < height {
             return Err(format!("it ends before its {height} rows"));
         }
-        let mut pixels = vec![0; width * height * 8];
-        let mut row = vec![[0; 4]; width];
+        let mut row = Vec::new();
+        row.try_reserve_exact(width)
+            .map_err(|_| format!("its row needs {} bytes, more than memory holds", width * 4))?;
+        row.resize(width, [0; 4]);
         let mut rest = self.rows;
-        for (y, pixels) in pixels.chunks_exact_mut(width * 8).enumerate() {
-            read_row(&mut rest, &mut row).map_err(|problem| format!("its row {y} {problem}"))?;
-            for (pixel, &[r, g, b, exponent]) in pixels.as_chunks_mut::<8>().0.iter_mut().zip(&row)
-            {
+        // Validate and decode row 0 before allocating the full image buffer so a malformed small
+        // file claiming huge dimensions fails without allocating hundreds of megabytes.
+        read_row(&mut rest, &mut row).map_err(|problem| format!("its row 0 {problem}"))?;
+        let total = width
+            .checked_mul(height)
+            .and_then(|texels| texels.checked_mul(8))
+            .ok_or_else(|| "its dimensions overflow memory".to_owned())?;
+        let mut pixels = super::try_zeros(total)?;
+        let write_row = |dst: &mut [u8], row: &[[u8; 4]]| {
+            for (pixel, &[r, g, b, exponent]) in dst.as_chunks_mut::<8>().0.iter_mut().zip(row) {
                 // 2 to the power of `exponent - 136`. Below 10 a color is less than 2^-118, which a
                 // 16-bit float holds as 0.
                 let scale = f32::from_bits(u32::from(exponent.saturating_sub(9)) << 23);
                 let half = |mantissa| to_half((f32::from(mantissa) * scale).min(65504.0));
                 *pixel = bytemuck::cast([half(r), half(g), half(b), to_half(1.0)]);
             }
+        };
+        let mut rows = pixels.chunks_exact_mut(width * 8);
+        if let Some(first) = rows.next() {
+            write_row(first, &row);
+        }
+        for (y, dst) in (1..).zip(rows) {
+            read_row(&mut rest, &mut row).map_err(|problem| format!("its row {y} {problem}"))?;
+            write_row(dst, &row);
         }
         Ok(Image {
             size: self.size,
@@ -416,5 +432,19 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A small HDR claiming 8192x8192 with an invalid first scanline fails on row 0 before
+    /// allocating a 512 MiB output buffer.
+    #[test]
+    fn malformed_tiny_hdr_claiming_large_dimensions_fails_before_allocating() {
+        // Enough bytes to clear the `rows.len() / 4 >= height` pre-check, with a bad RLE width on
+        // row 0.
+        let mut body = vec![0u8; 8192 * 4];
+        body[..4].copy_from_slice(&[2, 2, 0, 1]);
+        let file = hdr([8192, 8192], &body);
+        let read = read_hdr(file).expect("valid header");
+        let error = read.decoded().expect_err("bad row 0");
+        assert!(error.contains("row 0"), "{error}");
     }
 }

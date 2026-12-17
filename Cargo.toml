@@ -144,7 +144,7 @@ meshopt = "0.7.0"
 # Luau, for games' scripts: its VM and compiler, built from luau0-src's C++, which needs a C++
 # compiler, as VMA does. luau-vector4, so that a quaternion crosses into a script as a vector, by
 # value. Without luau-jit, whose native code nothing checks for the same bits on every platform, and
-# without send, as the VM stays on the ticks' thread. Luau's C++ fuses no multiplications into
+# with send, so the VM can move onto the ticks' thread. Luau's C++ fuses no multiplications into
 # additions, as .cargo/config.toml has it built. Pinned, as ARCHITECTURE.md's Determinism says.
 mlua = { version = "=0.12.2", features = ["luau", "luau-vector4", "send"] }
 # Pinned beneath mlua, as ARCHITECTURE.md's Determinism says, gg-engine naming them for that alone:

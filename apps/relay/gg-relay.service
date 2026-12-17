@@ -27,9 +27,10 @@ Restart=always
 RestartSec=2
 
 # Its 4,096 connections at most, each a socket and a clone of it, a host's two: a thread each, and
-# one more for each host. systemd's defaults, 1,024 files and some 4,900 tasks, would cut them first.
+# one more for each host, plus the relay's accept, datagram, close and free threads. systemd's
+# defaults, 1,024 files and some 4,900 tasks, would cut them first.
 LimitNOFILE=16384
-TasksMax=8192
+TasksMax=10240
 
 # A user of its own, made as it starts, which can write nothing: port 7800 needs no capability, and
 # it speaks IPv4 and IPv6 alone.

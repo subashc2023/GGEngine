@@ -223,7 +223,8 @@ impl Game {
     /// Acts on `choice`, the answer to the prompt, for the action the prompt asks about.
     ///
     /// - Save saves the open scene, or saves it as. Once the game has saved, Save does the action:
-    ///   a New or Open again, or a close going ahead. Save does nothing while no game serves.
+    ///   a New or Open again, or a close going ahead. Save does nothing while no game serves or a
+    ///   script is stopped at a breakpoint.
     /// - Don't Save does the action and discards the unsaved edits, like a close going ahead does.
     /// - Cancel does nothing. A close, or a switch to another project, goes back to none.
     pub(super) fn answer(&mut self, choice: Choice) {
@@ -231,7 +232,7 @@ impl Game {
             return;
         };
         match choice {
-            Choice::Save if self.talker.is_none() => self.prompt = Some(action),
+            Choice::Save if !self.prompt_saves() => self.prompt = Some(action),
             Choice::Save => {
                 self.then = Some(action);
                 self.save();
@@ -377,9 +378,10 @@ impl Game {
     ///   the game. The close is granted if there are none, and prompted for if there are some. A
     ///   prompt for a New or Open gives way to the close's prompt.
     /// - While no game serves after one has (`gg run` restarts it, waits for a rebuild, or the game
-    ///   crashed), only the last status answers. The close is granted if that status said there
-    ///   are none. Otherwise it's prompted for without Save, because no game would save. A close
-    ///   being checked or prompted for as the game goes is settled the same way.
+    ///   crashed), or while a script is stopped at a breakpoint (`debugger.stopped()`), only the
+    ///   last status answers. The close is granted if that status said there are none. Otherwise
+    ///   it's prompted for without Save, because the game can't save. A close being checked or
+    ///   prompted for as the game goes is settled the same way.
     /// - A close while the window is minimized waits until the window is restored, because no
     ///   frames run meanwhile.
     /// - A switch to another project goes the same way, as [`switch_to`](Self::switch_to) says.
@@ -394,7 +396,7 @@ impl Game {
         self.then = None;
         self.due = None;
         self.closing = Closing::Checking(false);
-        if self.talker.is_none() {
+        if self.talker.is_none() || self.debugger.stopped() {
             self.settle_close();
         }
         if self.closing == Closing::Granted {
@@ -423,4 +425,198 @@ impl Game {
 fn under(dir: &Path, path: &str) -> PathBuf {
     path.split('/')
         .fold(dir.to_owned(), |under, part| under.join(part))
+}
+
+#[cfg(test)]
+mod close_tests {
+    use std::io::{BufReader, Write as _};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use gg_api::{Challenge, Debugging, PROTOCOL, Request, Session, Stop, StopReason};
+    use gg_engine::{Inspector, Layer as _};
+
+    use super::*;
+    use crate::game::{CLIENT, RunState, Talker};
+
+    /// Serves a single debug connection that reports a script stopped at a breakpoint.
+    fn stopped_debug_session() -> Session {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("an address");
+        thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut writer = stream.try_clone().expect("a writer");
+            let mut reader = BufReader::new(stream);
+            while let Ok(Some(line)) = gg_api::read_line(&mut reader) {
+                let request: Request = serde_json::from_str(&line).expect("a request");
+                let body = match request.method.as_str() {
+                    "hello" => {
+                        let nonce = request.params["nonce"].as_str().expect("a nonce");
+                        let challenge = Challenge::new("secret", nonce).expect("a challenge");
+                        serde_json::to_string(&challenge).expect("JSON")
+                    }
+                    "prove" => r#"{"app":"Test","pid":1,"engine":"0.1.0","log":null}"#.to_owned(),
+                    "debug" => {
+                        let stopped = Debugging {
+                            stopped: Some(Stop {
+                                number: 1,
+                                why: StopReason::Breakpoint,
+                                frames: Vec::new(),
+                            }),
+                            asked: None,
+                            stops: 1,
+                            breakpoints: Vec::new(),
+                            scripts: Vec::new(),
+                        };
+                        serde_json::to_string(&stopped).expect("JSON")
+                    }
+                    _ => "{}".to_owned(),
+                };
+                let reply = gg_api::answer_line(request.id, Ok(&body));
+                if writer.write_all(reply.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+        Session {
+            app: "Test".to_owned(),
+            pid: 1,
+            address,
+            token: "secret".to_owned(),
+            log: None,
+            engine: "0.1.0 debug".to_owned(),
+            aslr_reference: 0,
+            player: None,
+            project: None,
+            protocol: Some(PROTOCOL),
+            hot: false,
+            cold: None,
+        }
+    }
+
+    fn serving_game() -> Game {
+        let mut game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
+        let (asks, _asked) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        let (_, logged) = mpsc::channel();
+        let (picks, _picking) = mpsc::channel();
+        let (_found, picked) = mpsc::channel();
+        let (pixel_asks, _pixel_reading) = mpsc::channel();
+        let (_read, pixels_read) = mpsc::channel();
+        game.talker = Some(Talker {
+            asks,
+            answers,
+            logged,
+            picks,
+            picked,
+            pixel_asks,
+            pixels_read,
+        });
+        game.run_state = RunState::Running;
+        game.served = true;
+        game
+    }
+
+    /// Closing or switching projects while a Luau script is stopped at a breakpoint settles
+    /// immediately from the last status and hides Save, instead of waiting forever for `status`.
+    #[test]
+    fn closing_while_stopped_at_a_breakpoint_settles_without_waiting_for_status() {
+        let mut game = serving_game();
+        assert!(game.prompt_saves(), "serving and not stopped");
+        game.debugger.serve(stopped_debug_session());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !game.debugger.stopped() {
+            assert!(Instant::now() < deadline, "debugger never reported stopped");
+            game.debugger.update();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!game.prompt_saves(), "cannot save while stopped in script");
+
+        // Without unsaved edits, close is granted immediately without polling `status`.
+        game.unsaved = false;
+        assert_eq!(game.close(), ControlFlow::Continue(()));
+        assert_eq!(game.closing, Closing::Granted);
+
+        // With unsaved edits, close prompts immediately (and `prompt_saves` is false).
+        game.closing = Closing::No;
+        game.unsaved = true;
+        assert_eq!(game.close(), ControlFlow::Break(()));
+        assert_eq!(game.closing, Closing::Prompting);
+        assert_eq!(game.prompt, Some(Action::Close));
+        assert!(!game.prompt_saves());
+
+        // Switching project while stopped at a breakpoint also settles immediately.
+        game.closing = Closing::No;
+        game.prompt = None;
+        game.unsaved = false;
+        game.switch_to(PathBuf::from("other"));
+        assert_eq!(game.closing, Closing::Granted);
+    }
+
+    /// Hitting a breakpoint while a Save chosen from the close prompt is in flight settles the
+    /// close cleanly instead of wedging in `Closing::Prompting` with no prompt.
+    #[test]
+    fn breakpoint_mid_save_on_close_settles_close_cleanly() {
+        let mut game = serving_game();
+        game.scene = Some("scenes/arena.ron".to_owned());
+        game.unsaved = true;
+        game.closing = Closing::Prompting;
+        game.prompt = Some(Action::Close);
+
+        // User chooses Save on the close prompt before the breakpoint hits.
+        game.answer(Choice::Save);
+        assert_eq!(game.closing, Closing::Prompting);
+        assert_eq!(game.prompt, None);
+        assert_eq!(game.then, Some(Action::Close));
+        assert!(game.request.is_some());
+
+        // A script hits a breakpoint while Save-on-close is in flight.
+        let mut cx = Context::seeded(1);
+        game.debugger.serve(stopped_debug_session());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !game.debugger.stopped() {
+            assert!(Instant::now() < deadline, "debugger never reported stopped");
+            game.update(&mut cx, Duration::ZERO);
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // Closing re-prompts with Save disabled and clears pending save state.
+        assert_eq!(game.closing, Closing::Prompting);
+        assert_eq!(game.prompt, Some(Action::Close));
+        assert!(game.request.is_none());
+        assert_eq!(game.then, None);
+        assert_eq!(game.due, None);
+        assert!(!game.prompt_saves());
+        assert!(
+            game.save_disabled()
+                .is_some_and(|why| why.contains("breakpoint")),
+            "{:?}",
+            game.save_disabled()
+        );
+
+        // Choosing Save while stopped at a breakpoint keeps the prompt open without saving.
+        game.answer(Choice::Save);
+        assert_eq!(game.prompt, Some(Action::Close));
+        assert_eq!(game.then, None);
+        assert!(game.request.is_none());
+
+        // A pending Save As mid-close also settles cleanly when stopped at a breakpoint.
+        game.prompt = None;
+        game.then = Some(Action::Close);
+        game.due = Some(Item::SaveAs);
+        game.update(&mut cx, Duration::ZERO);
+        assert_eq!(game.closing, Closing::Prompting);
+        assert_eq!(game.prompt, Some(Action::Close));
+        assert_eq!(game.then, None);
+        assert_eq!(game.due, None);
+
+        // Don't Save grants the close.
+        game.answer(Choice::DontSave);
+        assert_eq!(game.closing, Closing::Granted);
+        assert_eq!(game.close(), ControlFlow::Continue(()));
+    }
 }

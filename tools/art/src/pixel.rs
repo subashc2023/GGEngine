@@ -325,7 +325,9 @@ pub fn color(text: &str) -> Result<[u8; 3], Failure> {
         let message = format!("a color is `#` and six hex digits, as `#16111a`, not `{text}`");
         Failure::new(codes::PIXEL_COLOR, message)
     };
-    let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6);
+    let digits = text
+        .strip_prefix('#')
+        .filter(|digits| digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()));
     let digits = digits.ok_or_else(bad)?;
     let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).map_err(|_| bad());
     Ok([channel(0)?, channel(2)?, channel(4)?])
@@ -851,10 +853,11 @@ mod tests {
     #[test]
     fn colors_read_as_hex() {
         assert_eq!(color("#16111a"), Ok([0x16, 0x11, 0x1a]));
-        for wrong in ["16111a", "#16111", "#16111g"] {
+        for wrong in ["16111a", "#16111", "#16111g", "#日本語", "#🦀ab", "#+a+b+c"] {
             assert_eq!(
                 color(wrong).expect_err(wrong).code,
-                codes::PIXEL_COLOR.as_str()
+                codes::PIXEL_COLOR.as_str(),
+                "{wrong}"
             );
         }
     }
@@ -1013,7 +1016,7 @@ mod tests {
             stamp.write(&place, "potion").expect("stamp written");
             (
                 outputs,
-                fs::read_to_string(place.stamp("potion")).expect("stamp reads"),
+                fs::read_to_string(place.stamp("potion").expect("valid")).expect("stamp reads"),
             )
         };
         let (first_outputs, first_stamp) = build_stamp();

@@ -272,7 +272,9 @@ impl Default for CircleCollider2D {
 impl CircleCollider2D {
     fn collider(&self, scale: Vec3) -> Collider {
         let scale = scale.truncate();
-        let shape = ColliderBuilder::ball((self.radius * scale.abs().max_element()).into())
+        let radius = self.radius * scale.abs().max_element();
+        let radius = if radius > 0.0 { radius } else { 0.0 };
+        let shape = ColliderBuilder::ball(radius.into())
             .translation(vector(self.offset * scale))
             .density(self.density.into())
             .friction(self.friction.into())

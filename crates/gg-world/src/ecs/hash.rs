@@ -349,6 +349,58 @@ pub fn bytes_digest(bytes: &[u8]) -> u64 {
     absorb_bytes(TEXT, bytes)
 }
 
+/// Streams bytes into the digest [`bytes_digest`] computes when the total length is known.
+#[doc(hidden)]
+pub struct BytesDigest {
+    state: u64,
+    tail: [u8; 8],
+    tail_len: usize,
+}
+
+impl BytesDigest {
+    /// Starts a digest for a stream of `len` bytes.
+    pub fn new(len: u64) -> Self {
+        Self {
+            state: absorb(TEXT, len),
+            tail: [0; 8],
+            tail_len: 0,
+        }
+    }
+
+    /// Feeds the next chunk of `bytes` into the digest.
+    pub fn update(&mut self, mut bytes: &[u8]) {
+        if self.tail_len > 0 {
+            let take = (8 - self.tail_len).min(bytes.len());
+            self.tail[self.tail_len..self.tail_len + take].copy_from_slice(&bytes[..take]);
+            self.tail_len += take;
+            bytes = &bytes[take..];
+            if self.tail_len == 8 {
+                self.state = absorb(self.state, u64::from_le_bytes(self.tail));
+                self.tail_len = 0;
+            }
+        }
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &word in chunks {
+            self.state = absorb(self.state, u64::from_le_bytes(word));
+        }
+        if !rem.is_empty() {
+            self.tail[..rem.len()].copy_from_slice(rem);
+            self.tail_len = rem.len();
+        }
+    }
+
+    /// Finishes the digest, absorbing any remaining partial 8-byte tail padded with zeros.
+    pub fn finish(self) -> u64 {
+        if self.tail_len > 0 {
+            let mut word = [0; 8];
+            word[..self.tail_len].copy_from_slice(&self.tail[..self.tail_len]);
+            absorb(self.state, u64::from_le_bytes(word))
+        } else {
+            self.state
+        }
+    }
+}
+
 /// A [`CellState`], absorbed.
 ///
 /// Each list is absorbed in order after its count:
@@ -1400,5 +1452,36 @@ mod tests {
         world.set_parent(c, None).expect("no cycle");
         world.set_parent(c, Some(a)).expect("no cycle");
         kept_is_afresh(&world, "c a's last child");
+    }
+
+    /// `BytesDigest` produces the same digest as `bytes_digest` across lengths and chunk sizes.
+    #[test]
+    fn streaming_bytes_digest_matches_bytes_digest() {
+        let mut data = Vec::with_capacity(100);
+        for len in 0..=100 {
+            data.clear();
+            for i in 0..len {
+                data.push((i as u8).wrapping_mul(37).wrapping_add(13));
+            }
+            let expected = bytes_digest(&data);
+            for chunk_size in 1..=19 {
+                let mut digest = BytesDigest::new(len as u64);
+                for chunk in data.chunks(chunk_size) {
+                    digest.update(chunk);
+                }
+                assert_eq!(
+                    digest.finish(),
+                    expected,
+                    "len={len}, chunk_size={chunk_size}"
+                );
+            }
+            let mut digest = BytesDigest::new(len as u64);
+            digest.update(&[]);
+            for chunk in data.chunks(5) {
+                digest.update(chunk);
+                digest.update(&[]);
+            }
+            assert_eq!(digest.finish(), expected, "empty chunks, len={len}");
+        }
     }
 }

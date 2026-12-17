@@ -1226,3 +1226,20 @@ fn dynamic_bodies_pass_up_through_a_one_way_ledge_and_rest_on_it() {
     step(&mut copy, 180);
     assert_eq!(copy.hash(), world.hash());
 }
+
+/// A 2D character with a negative circle radius clamps its radius non-negative and steps cleanly.
+#[test]
+fn a_character_with_negative_circle_radius_steps_without_panicking() {
+    let mut world = World::default();
+    floor(&mut world);
+    let walker = world.spawn((
+        Transform::from_translation(DVec3::new(0.0, 1.0, 0.0)),
+        CharacterController2D::default(),
+        CircleCollider2D {
+            radius: -1.0,
+            ..CircleCollider2D::default()
+        },
+    ));
+    step(&mut world, 16);
+    assert!(transform(&world, walker).translation.is_finite());
+}

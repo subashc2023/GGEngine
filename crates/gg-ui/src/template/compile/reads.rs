@@ -342,6 +342,7 @@ impl<'a> Weaver<'a> {
         }
         if let Some((component, args)) = env.component {
             if let Some(&arg) = args.get(name) {
+                self.note_read(arg.expr);
                 return Some(arg);
             }
             let names = component.params.iter().map(|param| &*param.name.text);
@@ -443,6 +444,9 @@ impl<'a> Weaver<'a> {
                 let start = self.out.said.len() as u32;
                 self.out.said.extend(pieces);
                 let expr = self.push(Expr::Said(start..self.out.said.len() as u32));
+                if !self.check_expr(expr, part.span, env, diags) {
+                    return None;
+                }
                 Some(Lit::Read {
                     expr,
                     ty: Type::Text,
@@ -500,6 +504,9 @@ impl<'a> Weaver<'a> {
         };
         let Some((op, operand)) = &bound.test else {
             if !bound.not {
+                if !self.check_expr(left.expr, bound.left.span, env, diags) {
+                    return None;
+                }
                 return Some(left);
             }
             if !left.ty.fits(Type::Flag) {
@@ -514,6 +521,9 @@ impl<'a> Weaver<'a> {
                 return None;
             }
             let not = self.push(Expr::Not(left.expr));
+            if !self.check_expr(not, bound.left.span, env, diags) {
+                return None;
+            }
             return flag(not);
         };
         let literal = |weaver: &mut Self, value: Const| Given {
@@ -577,6 +587,9 @@ impl<'a> Weaver<'a> {
             return None;
         }
         let test = self.push(Expr::Test(*op, left.expr, right.expr));
+        if !self.check_expr(test, bound.left.span, env, diags) {
+            return None;
+        }
         flag(test)
     }
 

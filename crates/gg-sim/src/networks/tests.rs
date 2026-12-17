@@ -774,3 +774,34 @@ fn networks_kept_by_changes_match_networks_made_afresh() {
         crate::jobs::on_threads(1, || changed_at_random(seed, 200));
     }
 }
+
+/// Merging two pipe networks each holding `u64::MAX` saturates cleanly instead of overflowing.
+#[test]
+fn merging_max_contents_pipe_networks_saturates() {
+    for capacity in [100, 0] {
+        let mut world = World::default();
+        let spawn = |world: &mut World, x: f32| {
+            world.spawn((
+                at(x, 0.0),
+                Pipe {
+                    capacity,
+                    ..Pipe::default()
+                },
+            ))
+        };
+        let left = spawn(&mut world, 0.0);
+        let right = spawn(&mut world, 2.0);
+        step_networks(&mut world);
+        for p in [left, right] {
+            let net = world.get::<Pipe>(p).expect("a pipe").network.expect("one");
+            world.get_mut::<PipeNetwork>(net).expect("there").contents = u64::MAX;
+        }
+        let bridge = spawn(&mut world, 1.0);
+        step_networks(&mut world);
+        assert_eq!(count::<PipeNetwork>(&world), 1);
+        assert_eq!(
+            network::<Pipe>(&world, bridge).contents,
+            u64::from(capacity) * 3
+        );
+    }
+}

@@ -4,6 +4,8 @@
 //! restored. This module also says which entities an instance gives and what its prefab gives
 //! each. In development builds, it also says what they take as the prefab's file changes.
 
+#[cfg(feature = "dev")]
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 #[cfg(feature = "dev")]
@@ -36,24 +38,34 @@ impl Instance {
         part: usize,
         component: ComponentId,
     ) -> Option<Box<dyn AnyColumn>> {
+        let handles = self.handles(world);
+        self.column_with(&handles, part, component)
+    }
+
+    /// Like [`column`](Self::column), reusing `handles` from [`handles`](Self::handles).
+    pub(super) fn column_with(
+        &self,
+        handles: &HashMap<Entity, Entity>,
+        part: usize,
+        component: ComponentId,
+    ) -> Option<Box<dyn AnyColumn>> {
         let row = &self.template.parts[part].row;
         let (_, column) = row.iter().find(|&&(of, _)| of == component)?;
         let mut column = column.cloned();
-        let handles = self.handles(world);
         column.entities_mut(0, &mut |entity| {
             *entity = handles.get(entity).copied().unwrap_or(Entity::DEAD);
         });
         Some(column)
     }
 
-    /// [`column`](Self::column)'s value.
-    pub(super) fn value(
+    /// [`column_with`](Self::column_with)'s value.
+    pub(super) fn value_with(
         &self,
-        world: &World,
+        handles: &HashMap<Entity, Entity>,
         part: usize,
         component: ComponentId,
     ) -> Option<Value> {
-        let column = self.column(world, part, component)?;
+        let column = self.column_with(handles, part, component)?;
         Some(column.value(0))
     }
 
@@ -66,7 +78,8 @@ impl Instance {
         row.map(|&(component, _)| component).collect()
     }
 
-    fn handles(&self, world: &World) -> HashMap<Entity, Entity> {
+    /// Maps each template part handle to its live entity in `world`, or [`Entity::DEAD`].
+    pub(super) fn handles(&self, world: &World) -> HashMap<Entity, Entity> {
         let parts = self.template.parts.iter().zip(&self.ids);
         let handles = parts.map(|(part, &id)| (part.handle, world.entity(id)));
         handles
@@ -87,7 +100,9 @@ impl Instance {
 #[derive(Default)]
 pub(super) struct Claims {
     pub(super) instances: Vec<(Entity, Instance)>,
+    handles: Vec<HashMap<Entity, Entity>>,
     by_id: HashMap<EntityId, (usize, usize)>,
+    by_root: HashMap<Entity, usize>,
 }
 
 impl Claims {
@@ -96,15 +111,34 @@ impl Claims {
         self.by_id.get(&id).copied()
     }
 
+    /// The instance rooted at `root` (its place in `instances`).
+    pub(super) fn of_root(&self, root: Entity) -> Option<usize> {
+        self.by_root.get(&root).copied()
+    }
+
     pub(super) fn has(&self, id: EntityId) -> bool {
         self.by_id.contains_key(&id)
     }
 
-    pub(super) fn claim(&mut self, root: Entity, instance: Instance) {
+    /// Part `part`'s `component` as instance `instance`'s prefab gives it.
+    pub(super) fn value(
+        &self,
+        instance: usize,
+        part: usize,
+        component: ComponentId,
+    ) -> Option<Value> {
+        self.instances[instance]
+            .1
+            .value_with(&self.handles[instance], part, component)
+    }
+
+    pub(super) fn claim(&mut self, root: Entity, instance: Instance, world: &World) {
         let at = self.instances.len();
         for (part, &id) in instance.ids.iter().enumerate().skip(1) {
             self.by_id.insert(id, (at, part));
         }
+        self.by_root.insert(root, at);
+        self.handles.push(instance.handles(world));
         self.instances.push((root, instance));
     }
 }
@@ -137,6 +171,14 @@ pub struct Refits {
     /// The serial of the only world that takes it.
     world: u64,
     instances: Vec<(Instance, Instance)>,
+}
+
+/// One planned change to a surviving entity's component during [`World::refit`].
+#[cfg(feature = "dev")]
+enum RefitAction {
+    Set(Vec<(String, Value)>),
+    Add(Value),
+    Remove,
 }
 
 impl World {
@@ -203,7 +245,7 @@ impl World {
             if !claims.has(id)
                 && let Some(instance) = self.instance(entity, expanding)?
             {
-                claims.claim(entity, instance);
+                claims.claim(entity, instance, self);
             }
             let children: Vec<Entity> = self.children(entity).expect("alive").collect();
             next.extend(children.into_iter().rev());
@@ -382,6 +424,7 @@ impl World {
         ];
         let at = self.location(entity).expect("alive");
         let table = &self.tables[at.table as usize];
+        let handles = instance.handles(self);
         let mut fields = Vec::new();
         let mut added = Vec::new();
         for (column, &component) in table.components().iter().enumerate() {
@@ -396,7 +439,9 @@ impl World {
                 continue;
             }
             let now = table.column_at(column).value(at.row as usize);
-            let was = instance.value(self, part, component).expect("given");
+            let was = instance
+                .value_with(&handles, part, component)
+                .expect("given");
             if super::diff::same(&now, self, &was, self) {
                 continue;
             }
@@ -480,6 +525,7 @@ impl World {
         let ids = template.ids(self.id(root).expect("alive"))?;
         let instance = Instance { template, ids };
         let link = self.component::<PrefabRoot>();
+        let mut handles = None;
         for (part, &id) in instance.ids.iter().enumerate() {
             let missing = |what: String| {
                 let message = format!(
@@ -511,8 +557,11 @@ impl World {
             }
             if part > 0
                 && let Some(&held) = self.get::<PrefabRoot>(entity)
-                && (link.and_then(|link| instance.column(self, part, link)))
-                    .is_none_or(|given| given.vec::<PrefabRoot>()[0] != held)
+                && (link.and_then(|link| {
+                    let handles = handles.get_or_insert_with(|| instance.handles(self));
+                    instance.column_with(handles, part, link)
+                }))
+                .is_none_or(|given| given.vec::<PrefabRoot>()[0] != held)
             {
                 let message = format!(
                     "{prefab} gives entity {id} another `PrefabRoot` than it has, or none: an \
@@ -744,8 +793,19 @@ impl World {
             let id = new.ids[part];
             fresh[part] = !old_parts.contains_key(&id) && self.entity(id).is_none() && placed;
         }
+        let mut exclusive: Vec<(ComponentId, Entity)> = Vec::new();
         if fresh.contains(&true) {
-            self.spawn_fresh(new, &fresh);
+            let spawned = self.spawn_fresh(new, &fresh);
+            let exclusives: Vec<(ComponentId, &'static str)> =
+                self.components.exclusives().collect();
+            for (component, field) in exclusives {
+                let name = self.components.name(component);
+                for &entity in &spawned {
+                    if matches!(self.get_field(entity, name, field), Ok(Value::Bool(true))) {
+                        exclusive.push((component, entity));
+                    }
+                }
+            }
         }
         // Entities move under parents alive or just spawned. They move before the entities the
         // prefab no longer gives go, so none goes with them.
@@ -770,14 +830,12 @@ impl World {
                 }
             }
         }
-        for id in &old.ids[1..] {
-            if !new_parts.contains(id)
-                && let Some(entity) = self.entity(*id)
-            {
-                self.despawn(entity).expect("alive");
-            }
-        }
+        // Plan component refits while removed parts are still alive, so references to them compare
+        // distinct from dead handles (like an override to `Entity::DEAD`).
+        let old_handles = old.handles(self);
+        let new_handles = new.handles(self);
         let parent_type = self.component::<Parent>().expect("registered");
+        let mut planned: Vec<(Entity, Vec<(ComponentId, RefitAction)>)> = Vec::new();
         for (part, &id) in new.ids.iter().enumerate() {
             let (Some(&was), Some(entity), false) =
                 (old_parts.get(&id), self.entity(id), fresh[part])
@@ -789,30 +847,66 @@ impl World {
             types.retain(|&component| component != parent_type);
             types.sort_unstable();
             types.dedup();
-            let model = self.get::<ModelRoot>(entity).copied();
+            let mut actions = Vec::new();
             for component in types {
-                self.refit_component(entity, component, old.value(self, was, component), {
-                    new.value(self, part, component)
-                });
+                let action = self.plan_refit_component(
+                    entity,
+                    component,
+                    old.value_with(&old_handles, was, component),
+                    new.value_with(&new_handles, part, component),
+                );
+                if let Some(action) = action {
+                    actions.push((component, action));
+                }
+            }
+            if !actions.is_empty() {
+                planned.push((entity, actions));
+            }
+        }
+        for id in &old.ids[1..] {
+            if !new_parts.contains(id)
+                && let Some(entity) = self.entity(*id)
+            {
+                self.despawn(entity).expect("alive");
+            }
+        }
+        for (entity, actions) in planned {
+            if !self.contains(entity) {
+                continue;
+            }
+            let model = self.get::<ModelRoot>(entity).copied();
+            for (component, action) in actions {
+                if self.apply_refit_component(entity, component, action) {
+                    exclusive.push((component, entity));
+                }
             }
             if self.get::<ModelRoot>(entity).copied() != model {
                 self.fit_nodes(entity, None);
             }
         }
+        let mut by_component: BTreeMap<ComponentId, Vec<Entity>> = BTreeMap::new();
+        for (component, entity) in exclusive {
+            if self.contains(entity) {
+                by_component.entry(component).or_default().push(entity);
+            }
+        }
+        for (component, keeping) in by_component {
+            self.exclude_others_for(component, &keeping);
+        }
     }
 
-    /// Refits `entity`'s `component` from `old` to `new`, field by field for a struct of named
-    /// fields; see [`refit_prefab`](Self::refit_prefab).
+    /// Plans how `entity`'s `component` refits from `old` to `new`, field by field for a struct of
+    /// named fields; see [`refit_prefab`](Self::refit_prefab).
     #[cfg(feature = "dev")]
-    fn refit_component(
-        &mut self,
+    fn plan_refit_component(
+        &self,
         entity: Entity,
         component: ComponentId,
         old: Option<Value>,
         new: Option<Value>,
-    ) {
-        let name = self.components.name(component).to_owned();
-        let now = self.get_field(entity, &name, "").ok();
+    ) -> Option<RefitAction> {
+        let name = self.components.name(component);
+        let now = self.get_field(entity, name, "").ok();
         let same = |a: &Value, b: &Value| super::diff::same(a, self, b, self);
         match (old, new, now) {
             (Some(old), Some(new), Some(now)) => {
@@ -832,31 +926,63 @@ impl World {
                     _ if same(&now, &old) && !same(&old, &new) => vec![(String::new(), new)],
                     _ => Vec::new(),
                 };
+                (!changed.is_empty()).then_some(RefitAction::Set(changed))
+            }
+            (None, Some(new), None) => Some(RefitAction::Add(new)),
+            (Some(old), None, Some(now)) if same(&now, &old) => Some(RefitAction::Remove),
+            _ => None,
+        }
+    }
+
+    /// Applies `action` from [`plan_refit_component`](Self::plan_refit_component) to live `entity`
+    /// and returns whether it set or added an exclusive field that is now `true`.
+    #[cfg(feature = "dev")]
+    fn apply_refit_component(
+        &mut self,
+        entity: Entity,
+        component: ComponentId,
+        action: RefitAction,
+    ) -> bool {
+        let name = self.components.name(component).to_owned();
+        let exclusive = self.components.exclusive(component);
+        match action {
+            RefitAction::Set(changed) => {
+                let mut wrote_exclusive = false;
                 for (path, value) in changed {
+                    if exclusive.is_some_and(|field| path.is_empty() || path == field) {
+                        wrote_exclusive = true;
+                    }
                     // Writes a nested instance's link too. The outer instance's refit spawns and
                     // despawns its entities itself.
                     let set = self.write_field(entity, &name, &path, &value, true);
                     set.expect("a prefab's value, which loaded, sets");
                 }
+                wrote_exclusive
+                    && exclusive.is_some_and(|field| {
+                        matches!(self.get_field(entity, &name, field), Ok(Value::Bool(true)))
+                    })
             }
-            (None, Some(new), None) => {
+            RefitAction::Add(new) => {
                 let column = self.build(component, &name, &new);
                 let column = column.expect("a prefab's value, which loaded, builds");
                 let at = self.location(entity).expect("alive");
                 self.give(entity, at, component, column);
+                exclusive.is_some_and(|field| {
+                    matches!(self.get_field(entity, &name, field), Ok(Value::Bool(true)))
+                })
             }
-            (Some(old), None, Some(now)) if same(&now, &old) => {
+            RefitAction::Remove => {
                 let at = self.location(entity).expect("alive");
                 self.take_out(entity, at, component);
+                false
             }
-            _ => {}
         }
     }
 
     /// Spawns `new`'s parts marked in `fresh` under their parents, like
-    /// [`spawn_instance`](Self::spawn_instance).
+    /// [`spawn_instance`](Self::spawn_instance), and returns the spawned entities.
     #[cfg(feature = "dev")]
-    fn spawn_fresh(&mut self, new: &Instance, fresh: &[bool]) {
+    fn spawn_fresh(&mut self, new: &Instance, fresh: &[bool]) -> Vec<Entity> {
         let mut handles: Vec<Option<Entity>> = new.ids.iter().map(|&id| self.entity(id)).collect();
         for (part, &id) in new.ids.iter().enumerate() {
             if fresh[part] {
@@ -902,5 +1028,420 @@ impl World {
                 self.fit_nodes(entity, None);
             }
         }
+        links.into_iter().map(|(_, entity, _)| entity).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WorldInternal;
+    #[cfg(feature = "dev")]
+    use crate::ecs::{Component, Writable};
+
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    struct Target {
+        to: Option<Entity>,
+    }
+
+    #[cfg(feature = "dev")]
+    #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+    struct Solo {
+        primary: bool,
+        tag: u32,
+    }
+
+    #[cfg(feature = "dev")]
+    impl Component for Solo {
+        fn exclusive() -> Option<&'static str> {
+            Some("primary")
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    impl Writable for Solo {}
+
+    /// `Claims::of_root` and `Claims::value` index roots and remap internal handles in O(1).
+    #[test]
+    fn claims_indexes_roots_and_remaps_values() {
+        let mut world = World::seeded(11);
+        world.register::<Transform>().expect("registered");
+        world.register::<Target>().expect("registered");
+        let text = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (Transform: ()),\n",
+            "  \"0000000000000002\": (\n",
+            "    Parent: (\"0000000000000001\"),\n",
+            "    Target: (to: Some(\"0000000000000003\")),\n",
+            "  ),\n",
+            "  \"0000000000000003\": (Parent: (\"0000000000000001\")),\n",
+            "})\n",
+        );
+        let prefab = world.assets_mut().add_prefab(
+            "prefabs/pair.scene".into(),
+            "prefabs/pair.scene".into(),
+            Some(text.into()),
+        );
+        let r1 = prefab.spawn(&mut world, Transform::IDENTITY).expect("r1");
+        let r2 = prefab.spawn(&mut world, Transform::IDENTITY).expect("r2");
+
+        let claims = world
+            .claims(&[r1, r2], &mut Expanding::default())
+            .expect("claims");
+        let at1 = claims.of_root(r1).expect("r1 indexed");
+        let at2 = claims.of_root(r2).expect("r2 indexed");
+        assert_ne!(at1, at2);
+        assert_eq!(claims.instances[at1].0, r1);
+        assert_eq!(claims.instances[at2].0, r2);
+
+        let target_id = world.component::<Target>().expect("registered");
+        for (root, at) in [(r1, at1), (r2, at2)] {
+            let children: Vec<Entity> = world.children(root).expect("alive").collect();
+            let holder = children
+                .iter()
+                .copied()
+                .find(|&e| world.get::<Target>(e).is_some())
+                .expect("holder");
+            let peer = children
+                .iter()
+                .copied()
+                .find(|&e| e != holder)
+                .expect("peer");
+            let holder_id = world.id(holder).expect("alive");
+            let (claimed_at, part) = claims.of(holder_id).expect("claimed");
+            assert_eq!(claimed_at, at);
+            let value = claims.value(at, part, target_id).expect("given");
+            assert_eq!(
+                value,
+                Value::Struct(vec![(
+                    "to".into(),
+                    Value::Option(Some(Box::new(Value::Entity(peer)))),
+                )])
+            );
+        }
+
+        // Round-trip scene save using `Claims::of_root` and `Claims::value`.
+        let saved = world.save_scene(&[r1, r2]).expect("saved");
+        let mut reloaded = World::seeded(12);
+        reloaded.register::<Transform>().expect("registered");
+        reloaded.register::<Target>().expect("registered");
+        reloaded.register::<PrefabRoot>().expect("registered");
+        reloaded.assets_mut().add_prefab(
+            "prefabs/pair.scene".into(),
+            "prefabs/pair.scene".into(),
+            Some(text.into()),
+        );
+        let roots = reloaded.load_scene(&saved).expect("reloaded");
+        assert_eq!(roots.len(), 2);
+        assert_eq!(reloaded.save_scene(&roots).expect("resaved"), saved);
+    }
+
+    /// Overriding a reference to `Entity::DEAD` is preserved when refit removes the entity the
+    /// prefab previously referenced (both when updating the field and when removing the component).
+    #[cfg(feature = "dev")]
+    #[test]
+    fn refit_preserves_dead_override_when_referenced_part_removed() {
+        let mut world = World::seeded(21);
+        world.register::<Transform>().expect("registered");
+        world.register::<Target>().expect("registered");
+        let v1 = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (Transform: ()),\n",
+            "  \"0000000000000002\": (\n",
+            "    Parent: (\"0000000000000001\"),\n",
+            "    Target: (to: Some(\"0000000000000003\")),\n",
+            "  ),\n",
+            "  \"0000000000000003\": (Parent: (\"0000000000000001\")),\n",
+            "})\n",
+        );
+        let prefab = world.assets_mut().add_prefab(
+            "prefabs/ref.scene".into(),
+            "prefabs/ref.scene".into(),
+            Some(v1.into()),
+        );
+        let r1 = prefab.spawn(&mut world, Transform::IDENTITY).expect("r1");
+        let r2 = prefab.spawn(&mut world, Transform::IDENTITY).expect("r2");
+
+        let holder_of = |world: &World, root: Entity| {
+            world
+                .children(root)
+                .expect("alive")
+                .find(|&e| world.get::<Target>(e).is_some())
+                .expect("holder")
+        };
+        let a1 = holder_of(&world, r1);
+        let a2 = holder_of(&world, r2);
+        // Override `a1`'s target to `Entity::DEAD`; leave `a2` matching the prefab (`Some(B2)`).
+        world.get_mut::<Target>(a1).expect("target").to = Some(Entity::DEAD);
+
+        // v2 removes part 3 and retargets part 2 to root (part 1).
+        let v2: Arc<str> = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (Transform: ()),\n",
+            "  \"0000000000000002\": (\n",
+            "    Parent: (\"0000000000000001\"),\n",
+            "    Target: (to: Some(\"0000000000000001\")),\n",
+            "  ),\n",
+            "})\n",
+        )
+        .into();
+        let refits = world.refits(prefab, &v2).expect("refits");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v2));
+        world.refit_prefab(refits);
+
+        assert_eq!(
+            world.get::<Target>(a1),
+            Some(&Target {
+                to: Some(Entity::DEAD)
+            }),
+            "override to Entity::DEAD must not be clobbered when referenced part is despawned"
+        );
+        assert_eq!(
+            world.get::<Target>(a2),
+            Some(&Target { to: Some(r2) }),
+            "un-overridden instance updates to the new target"
+        );
+
+        // Also test removing the component completely while despawning the referenced part.
+        let mut world = World::seeded(22);
+        world.register::<Transform>().expect("registered");
+        world.register::<Target>().expect("registered");
+        let prefab = world.assets_mut().add_prefab(
+            "prefabs/ref2.scene".into(),
+            "prefabs/ref2.scene".into(),
+            Some(v1.into()),
+        );
+        let r1 = prefab.spawn(&mut world, Transform::IDENTITY).expect("r1");
+        let r2 = prefab.spawn(&mut world, Transform::IDENTITY).expect("r2");
+        let a1 = holder_of(&world, r1);
+        let a2 = holder_of(&world, r2);
+        world.get_mut::<Target>(a1).expect("target").to = Some(Entity::DEAD);
+
+        let v3: Arc<str> = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (Transform: ()),\n",
+            "  \"0000000000000002\": (Parent: (\"0000000000000001\")),\n",
+            "})\n",
+        )
+        .into();
+        let refits = world.refits(prefab, &v3).expect("refits");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v3));
+        world.refit_prefab(refits);
+
+        assert_eq!(
+            world.get::<Target>(a1),
+            Some(&Target {
+                to: Some(Entity::DEAD)
+            }),
+            "overridden component must not be removed when referenced part is despawned"
+        );
+        assert_eq!(
+            world.get::<Target>(a2),
+            None,
+            "un-overridden component is removed"
+        );
+    }
+
+    /// Refitting an exclusive field to `true` (via field edit, added component, or fresh child)
+    /// clears that field on other entities, matching `spawn_instance`.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn refit_excludes_other_entities_when_setting_exclusive_field() {
+        let mut world = World::seeded(31);
+        world.register::<Transform>().expect("registered");
+        world.register::<Solo>().expect("registered");
+
+        let outsider = world.spawn(Solo {
+            primary: true,
+            tag: 0,
+        });
+        let v1 = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (Transform: (), Solo: (primary: false, tag: 1)),\n",
+            "})\n",
+        );
+        let prefab = world.assets_mut().add_prefab(
+            "prefabs/solo.scene".into(),
+            "prefabs/solo.scene".into(),
+            Some(v1.into()),
+        );
+        let inst = prefab.spawn(&mut world, Transform::IDENTITY).expect("inst");
+        assert!(world.get::<Solo>(outsider).expect("solo").primary);
+
+        // 1. Existing component field changes `primary: false -> true`.
+        let v2: Arc<str> =
+            "(entities: {\"0000000000000001\": (Transform: (), Solo: (primary: true, tag: 1))})\n"
+                .into();
+        let refits = world.refits(prefab, &v2).expect("refits v2");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v2));
+        world.refit_prefab(refits);
+        assert!(world.get::<Solo>(inst).expect("solo").primary);
+        assert!(!world.get::<Solo>(outsider).expect("solo").primary);
+
+        // Changing a non-exclusive sibling field does not clear another entity's exclusive field.
+        world.get_mut::<Solo>(outsider).expect("solo").primary = true;
+        let v2b: Arc<str> =
+            "(entities: {\"0000000000000001\": (Transform: (), Solo: (primary: true, tag: 2))})\n"
+                .into();
+        let refits = world.refits(prefab, &v2b).expect("refits v2b");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v2b));
+        world.refit_prefab(refits);
+        assert!(world.get::<Solo>(outsider).expect("solo").primary);
+
+        // 2. Adding a new exclusive component with `primary: true` on an existing part.
+        let v3: Arc<str> = "(entities: {\"0000000000000001\": (Transform: ())})\n".into();
+        let refits = world.refits(prefab, &v3).expect("refits v3");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v3));
+        world.refit_prefab(refits);
+        assert!(world.get::<Solo>(inst).is_none());
+        world.get_mut::<Solo>(outsider).expect("solo").primary = true;
+
+        let v4: Arc<str> =
+            "(entities: {\"0000000000000001\": (Transform: (), Solo: (primary: true, tag: 3))})\n"
+                .into();
+        let refits = world.refits(prefab, &v4).expect("refits v4");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v4));
+        world.refit_prefab(refits);
+        assert!(world.get::<Solo>(inst).expect("solo").primary);
+        assert!(!world.get::<Solo>(outsider).expect("solo").primary);
+
+        // 3. Spawning a fresh child part with `primary: true`.
+        world.get_mut::<Solo>(outsider).expect("solo").primary = true;
+        let v5: Arc<str> = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (Transform: (), Solo: (primary: false, tag: 3)),\n",
+            "  \"0000000000000002\": (\n",
+            "    Parent: (\"0000000000000001\"),\n",
+            "    Solo: (primary: true, tag: 4),\n",
+            "  ),\n",
+            "})\n",
+        )
+        .into();
+        let refits = world.refits(prefab, &v5).expect("refits v5");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v5));
+        world.refit_prefab(refits);
+        let fresh_child = world.children(inst).expect("alive").next().expect("child");
+        assert!(world.get::<Solo>(fresh_child).expect("solo").primary);
+        assert!(!world.get::<Solo>(outsider).expect("solo").primary);
+    }
+
+    #[cfg(feature = "dev")]
+    #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+    struct ExclA {
+        primary: bool,
+    }
+
+    #[cfg(feature = "dev")]
+    impl Component for ExclA {
+        fn exclusive() -> Option<&'static str> {
+            Some("primary")
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    impl Writable for ExclA {}
+
+    #[cfg(feature = "dev")]
+    #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+    struct ExclB {
+        active: bool,
+    }
+
+    #[cfg(feature = "dev")]
+    impl Component for ExclB {
+        fn exclusive() -> Option<&'static str> {
+            Some("active")
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    impl Writable for ExclB {}
+
+    /// Refitting one exclusive component (`ExclB`) to `true` clears `ExclB` on other entities
+    /// without clobbering another exclusive component (`ExclA`) held `true` on surviving entities.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn refit_excludes_only_the_exclusive_component_that_changed() {
+        let mut world = World::seeded(32);
+        world.register::<Transform>().expect("registered");
+        world.register::<ExclA>().expect("registered");
+        world.register::<ExclB>().expect("registered");
+
+        let outsider_a = world.spawn(ExclA { primary: true });
+        let outsider_b = world.spawn(ExclB { active: true });
+        let v1 = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (\n",
+            "    Transform: (),\n",
+            "    ExclA: (primary: true),\n",
+            "    ExclB: (active: false),\n",
+            "  ),\n",
+            "})\n",
+        );
+        let prefab = world.assets_mut().add_prefab(
+            "prefabs/two_excl.scene".into(),
+            "prefabs/two_excl.scene".into(),
+            Some(v1.into()),
+        );
+        let inst = prefab.spawn(&mut world, Transform::IDENTITY).expect("inst");
+        // Both `outsider_a` and surviving `inst` hold `ExclA = true` before refit.
+        world.get_mut::<ExclA>(outsider_a).expect("excl a").primary = true;
+        assert!(world.get::<ExclA>(outsider_a).expect("excl a").primary);
+        assert!(world.get::<ExclA>(inst).expect("excl a").primary);
+        assert!(world.get::<ExclB>(outsider_b).expect("excl b").active);
+
+        // 1. Refit sets `ExclB = true` on `inst` while leaving `ExclA` untouched.
+        let v2: Arc<str> = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (\n",
+            "    Transform: (),\n",
+            "    ExclA: (primary: true),\n",
+            "    ExclB: (active: true),\n",
+            "  ),\n",
+            "})\n",
+        )
+        .into();
+        let refits = world.refits(prefab, &v2).expect("refits v2");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v2));
+        world.refit_prefab(refits);
+
+        assert!(
+            world.get::<ExclA>(outsider_a).expect("excl a").primary,
+            "untouched ExclA on another entity must not be clobbered"
+        );
+        assert!(world.get::<ExclA>(inst).expect("excl a").primary);
+        assert!(world.get::<ExclB>(inst).expect("excl b").active);
+        assert!(
+            !world.get::<ExclB>(outsider_b).expect("excl b").active,
+            "changed ExclB must be cleared on other entities"
+        );
+
+        // 2. Spawning a fresh child with `ExclB = true` likewise leaves `outsider_a.ExclA` intact.
+        world.get_mut::<ExclB>(outsider_b).expect("excl b").active = true;
+        let v3: Arc<str> = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (\n",
+            "    Transform: (),\n",
+            "    ExclA: (primary: true),\n",
+            "    ExclB: (active: false),\n",
+            "  ),\n",
+            "  \"0000000000000002\": (\n",
+            "    Parent: (\"0000000000000001\"),\n",
+            "    ExclB: (active: true),\n",
+            "  ),\n",
+            "})\n",
+        )
+        .into();
+        let refits = world.refits(prefab, &v3).expect("refits v3");
+        world.assets_mut().set_prefab_text(prefab, Arc::clone(&v3));
+        world.refit_prefab(refits);
+
+        let fresh_child = world.children(inst).expect("alive").next().expect("child");
+        assert!(
+            world.get::<ExclA>(outsider_a).expect("excl a").primary,
+            "fresh child setting ExclB must not clobber ExclA on other entities"
+        );
+        assert!(world.get::<ExclB>(fresh_child).expect("excl b").active);
+        assert!(!world.get::<ExclB>(outsider_b).expect("excl b").active);
     }
 }

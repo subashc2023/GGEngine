@@ -385,11 +385,17 @@ impl Belt {
         if let Some(behind) = self.items.get_mut(index) {
             behind.gap -= gap;
         }
-        // Room for as many as it holds at most, once, so a line's ticks don't allocate however its
-        // items come and go.
+        // Room for up to what it holds at most, grown in steps so a huge length doesn't reserve
+        // gigabytes for one item while normal lines stop allocating once warmed.
         if self.items.len() == self.items.capacity() {
-            let most = (self.length / self.spacing.max(1)) as usize + 1;
-            let more = most.saturating_sub(self.items.len()).max(1);
+            let most = ((self.length / self.spacing.max(1)) as usize).saturating_add(1);
+            let grown = self.items.capacity().saturating_mul(2).max(64);
+            let target = if self.items.capacity() < most {
+                grown.min(most)
+            } else {
+                grown
+            };
+            let more = target.saturating_sub(self.items.len()).max(1);
             self.items.reserve_exact(more);
         }
         self.items.insert(index, BeltItem { gap, kind });

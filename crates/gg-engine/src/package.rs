@@ -194,12 +194,13 @@ impl Package {
             Error::new(codes::PACKAGE_BAD, message)
                 .with_about(crate::assets::about_file(None, path))
         };
-        // Checked before the file is opened, because opening a FIFO waits for a writer.
-        let metadata = std::fs::metadata(path).map_err(unreadable)?;
+        // Opened first with `O_NONBLOCK` on Unix so a FIFO never blocks, then checked via the open
+        // handle to avoid TOCTOU between metadata and open.
+        let file = open_nonblock(path).map_err(unreadable)?;
+        let metadata = file.metadata().map_err(unreadable)?;
         if !metadata.is_file() {
             return Err(bad("it isn't a regular file".to_owned()));
         }
-        let file = File::open(path).map_err(unreadable)?;
         let size = metadata.len();
         let mut header = [0; HEADER];
         if size < HEADER as u64 {
@@ -255,6 +256,9 @@ impl Package {
             .is_some_and(|identifier| !dirs::is_folder_name(identifier))
         {
             return Err(bad("its identifier isn't a folder's name".to_owned()));
+        }
+        if relay.as_deref().is_some_and(|relay| !is_relay(relay)) {
+            return Err(bad("its relay isn't a host:port".to_owned()));
         }
         if theme.as_deref().is_some_and(|theme| !inside(theme)) {
             return Err(bad(
@@ -388,13 +392,14 @@ impl Package {
         self.by_id.get(&id).map(|&at| &*self.entries[at].path)
     }
 
-    /// Reads the first `most` bytes of the entry of `kind` at `path` from the asset root, like
-    /// [`dirs::read_file`].
+    /// Reads the entry of `kind` at `path` from the asset root, refusing entries larger than
+    /// `most` bytes.
     ///
     /// # Errors
     ///
     /// - `NotFound`: the package hasn't `path`.
-    /// - `InvalidData`: the entry is of another kind, or doesn't decompress to its length.
+    /// - `InvalidData`: the entry is of another kind, is longer than `most`, or doesn't decompress
+    ///   to its length.
     pub(crate) fn read(&self, path: &str, kind: Kind, most: u64) -> io::Result<Vec<u8>> {
         let Some(entry) = self.entry(path) else {
             let message = format!("the package {} hasn't `{path}`", self.path.display());
@@ -409,21 +414,55 @@ impl Package {
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
-        let len = entry.len.min(most);
+        if entry.len > most {
+            let message = format!(
+                "`{path}` in the package {} is {} bytes, past the {most}-byte limit",
+                self.path.display(),
+                entry.len
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+        }
         if !entry.zstd {
-            return read_len(&self.file, entry.offset, len);
+            return read_len(&self.file, entry.offset, entry.len);
         }
         let stored = read_len(&self.file, entry.offset, entry.stored)?;
-        let mut bytes = zeros(len)?;
-        let mut decompress = || {
+        let expected = usize::try_from(entry.len).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "`{path}` in the package {} is {} bytes, past memory",
+                    self.path.display(),
+                    entry.len
+                ),
+            )
+        })?;
+        let decompress = || -> io::Result<Vec<u8>> {
             let mut from = zstd::stream::read::Decoder::with_buffer(&stored[..])?;
-            // zstd fills a buffer of the whole entry's length in one pass.
-            from.read_exact(&mut bytes)?;
+            // Level 19 uses at most an 8 MiB window (2^23); cap decoder memory to match.
+            from.window_log_max(23)?;
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 64 << 10];
+            while bytes.len() < expected {
+                let left = expected - bytes.len();
+                let want = left.min(chunk.len());
+                let read = from.read(&mut chunk[..want])?;
+                if read == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!("ended at {} bytes", bytes.len()),
+                    ));
+                }
+                if bytes.capacity() - bytes.len() < read {
+                    let grow = bytes.len().max(read).min(left);
+                    bytes.try_reserve_exact(grow)?;
+                }
+                bytes.extend_from_slice(&chunk[..read]);
+            }
             // Past the whole entry there's nothing more.
-            if len == entry.len && from.read(&mut [0])? != 0 {
+            if from.read(&mut [0])? != 0 {
                 return Err(io::Error::other("it goes on past them"));
             }
-            Ok(())
+            Ok(bytes)
         };
         decompress().map_err(|error: io::Error| {
             let message = format!(
@@ -432,17 +471,14 @@ impl Package {
                 entry.len
             );
             io::Error::new(io::ErrorKind::InvalidData, message)
-        })?;
-        Ok(bytes)
+        })
     }
 
-    /// The [`bytes_digest`](crate::ecs::bytes_digest) of the whole file.
+    /// The digest of the package file's bytes.
     ///
-    /// A session's hello names the run's build by it (see [`Build`](crate::net::Build)). So runs of
-    /// other packages don't join, because their simulations may go otherwise.
-    ///
-    /// Reads the file whole, like the hello's digest of an executable. A package of hundreds of MB
-    /// would need reading and digesting a piece at a time. No game's package is that big yet.
+    /// Matches `crate::ecs::bytes_digest`, streaming the file in fixed 64 KiB chunks so a large
+    /// package isn't loaded into memory whole. A session's hello names the run's build by it
+    /// (see [`Build`](crate::net::Build)), so runs of other packages don't join.
     ///
     /// # Errors
     ///
@@ -455,8 +491,16 @@ impl Package {
                 .with_source(error)
         };
         let len = self.file.metadata().map_err(unreadable)?.len();
-        let bytes = read_len(&self.file, 0, len).map_err(unreadable)?;
-        Ok(crate::ecs::bytes_digest(&bytes))
+        let mut digest = crate::ecs::BytesDigest::new(len);
+        let mut buf = [0u8; 64 << 10];
+        let mut offset = 0u64;
+        while offset < len {
+            let want = (len - offset).min(buf.len() as u64) as usize;
+            read_at(&self.file, offset, &mut buf[..want]).map_err(unreadable)?;
+            digest.update(&buf[..want]);
+            offset += want as u64;
+        }
+        Ok(digest.finish())
     }
 }
 
@@ -570,9 +614,48 @@ impl Files {
 /// Whether `path`, `/` between parts, is inside the directory it's from on every OS.
 ///
 /// It checks like a manifest's check. No part is empty, `.` or `..`, or holds `:` (a Windows
-/// drive's) or `\` (a separator there).
+/// drive's), `\` (a separator there) or a control character.
 pub(crate) fn inside(path: &str) -> bool {
-    !(path.split('/')).any(|part| matches!(part, "" | "." | "..") || part.contains([':', '\\']))
+    !(path.split('/')).any(|part| {
+        matches!(part, "" | "." | "..")
+            || part
+                .chars()
+                .any(|c| matches!(c, ':' | '\\') || c.is_control())
+    })
+}
+
+/// Whether `address` is a relay's `host:port`, matching `gg_api::Project::check`.
+fn is_relay(address: &str) -> bool {
+    let Some((host, port)) = address.rsplit_once(':') else {
+        return false;
+    };
+    let port = !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port > 0);
+    let host = match host.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')) {
+        Some(ip) => ip.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => {
+            !host.is_empty()
+                && (host.chars()).all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        }
+    };
+    port && host
+}
+
+/// Opens `path` for reading without blocking on a FIFO on Unix.
+fn open_nonblock(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        File::open(path)
+    }
 }
 
 /// `path`, relative, `/` between parts, joined to `dir` a part at a time.
@@ -922,10 +1005,10 @@ mod tests {
             .read("textures/stone.png", Kind::File, u64::MAX)
             .unwrap();
         assert_eq!(stone, [1, 2, 3]);
-        assert_eq!(
-            package.read("textures/stone.png", Kind::File, 2).unwrap(),
-            [1, 2]
-        );
+        let too_large = package
+            .read("textures/stone.png", Kind::File, 2)
+            .unwrap_err();
+        assert_eq!(too_large.kind(), io::ErrorKind::InvalidData);
         let floor = package
             .read("shaders/floor.slang", Kind::Shader, u64::MAX)
             .unwrap();
@@ -1106,8 +1189,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// Text compresses and reads back, whole or its first bytes. What gets less than an eighth
-    /// smaller is stored as it is.
+    /// Text compresses and reads back whole, and fails if `most` is below its length. What gets
+    /// less than an eighth smaller is stored as it is.
     #[test]
     fn an_entry_that_gets_smaller_is_compressed() {
         let text = "(name: \"crate\", at: (1.0, 2.0))\n"
@@ -1132,11 +1215,13 @@ mod tests {
         assert!(package.entries[0].stored < 500, "{:?}", package.entries[0]);
         for (path, data) in entries {
             for most in [0, 1, 7000, data.len() as u64, u64::MAX] {
-                let read = package.read(path, Kind::File, most).unwrap();
-                assert!(
-                    read == data[..data.len().min(most as usize)],
-                    "{path} to {most}"
-                );
+                let result = package.read(path, Kind::File, most);
+                if (data.len() as u64) > most {
+                    let error = result.expect_err("entry larger than most");
+                    assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{path} to {most}");
+                } else {
+                    assert_eq!(result.unwrap(), *data, "{path} to {most}");
+                }
             }
         }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -1236,5 +1321,101 @@ mod tests {
         assert_eq!(within(&root, &root.join("../other/x.png")), None);
         assert_eq!(within(&root, &std::env::temp_dir().join("x.png")), None);
         assert_eq!(within(&root, &root), None);
+    }
+
+    /// A zstd entry claiming 1 GiB from a tiny stream fails without allocating 1 GiB.
+    #[test]
+    fn a_zstd_entry_claiming_a_gigabyte_from_a_tiny_stream_fails_incrementally() {
+        let mut writer = Writer::new(".", None, None);
+        let text = "entity\n".repeat(128).into_bytes();
+        writer.add("a.ron", None, Kind::File, text).unwrap();
+        let path = written(&writer, "zstd-bomb");
+        let mut bytes = std::fs::read(&path).unwrap();
+        // Patch the entry's claimed uncompressed length to the full 1 GiB cap.
+        bytes[HEADER + 24..HEADER + 32].copy_from_slice(&MOST_DECOMPRESSED.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let package = Package::open(&path).unwrap();
+        let error = package.read("a.ron", Kind::File, u64::MAX).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
+    }
+
+    /// Control characters are rejected in `inside`, `Writer::add`, and `Package::open`.
+    #[test]
+    fn control_characters_in_paths_are_rejected() {
+        for bad in [
+            "a\0b.png",
+            "a\nb.png",
+            "a\rb.png",
+            "a\x1bb.png",
+            "a\x7fb.png",
+            "a\u{0085}b.png",
+        ] {
+            assert!(!inside(bad), "{bad:?}");
+            let mut writer = Writer::new(".", None, None);
+            let error = writer.add(bad, None, Kind::File, Vec::new()).unwrap_err();
+            assert_eq!(error.code(), "package.bad", "{bad:?}");
+        }
+        // A crafted package table containing a control char in a path is refused on open.
+        let mut writer = Writer::new(".", None, None);
+        writer.add("a.png", None, Kind::File, vec![0; 4]).unwrap();
+        let path = written(&writer, "ctrl");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(5).position(|w| w == b"a.png").unwrap();
+        bytes[at + 1] = b'\n';
+        std::fs::write(&path, bytes).unwrap();
+        let error = Package::open(&path).unwrap_err();
+        assert_eq!(error.code(), "package.bad");
+        std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
+    }
+
+    /// Invalid relay strings in a package header are rejected on open, while valid ones succeed.
+    #[test]
+    fn invalid_relays_in_package_header_are_rejected() {
+        for bad in [
+            "relay.example.com",
+            "relay.example.com:0",
+            "relay.example.com:70000",
+            "relay.example.com:abc",
+            "bad host:7800",
+            "relay\n.example.com:7800",
+            ":7800",
+            "[::1]",
+            "[not-ipv6]:7800",
+        ] {
+            let path = written(&Writer::new(".", None, Some(bad)), "bad-relay");
+            let error = Package::open(&path).unwrap_err();
+            assert_eq!(error.code(), "package.bad", "{bad:?}: {error:#}");
+            std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
+        }
+        for good in ["", "relay.example.com:7800", "127.0.0.1:1", "[::1]:7800"] {
+            let path = written(&Writer::new(".", None, Some(good)), "good-relay");
+            let package = Package::open(&path).unwrap();
+            let expected = (!good.is_empty()).then_some(good);
+            assert_eq!(package.relay(), expected, "{good:?}");
+            std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
+        }
+    }
+
+    /// Streaming `Package::digest` matches `bytes_digest` of the full file across multiple 64 KiB
+    /// chunks.
+    #[test]
+    fn streaming_digest_matches_full_file_bytes_digest() {
+        let mut state = 7;
+        let payload: Vec<u8> = std::iter::repeat_with(|| {
+            state = gg_core::math::lowbias32(state);
+            state as u8
+        })
+        .take((130 << 10) + 17)
+        .collect();
+        let mut writer = Writer::new(".", None, None);
+        writer.add("big.bin", None, Kind::File, payload).unwrap();
+        let path = written(&writer, "digest");
+        let package = Package::open(&path).unwrap();
+        let digest = package.digest().unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        assert!(raw.len() > 128 << 10, "spans more than two 64 KiB chunks");
+        assert_eq!(digest, crate::ecs::bytes_digest(&raw));
+        std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
     }
 }

@@ -476,7 +476,7 @@ fn instances(world: &World, saved: &mut Vec<(EntityId, Entity)>) -> Result<Claim
             );
             return Err(error.with_about(Named::Id(id).about()));
         }
-        claims.claim(root, instance);
+        claims.claim(root, instance, world);
     }
     let seen: HashSet<EntityId> = saved.iter().map(|&(id, _)| id).collect();
     for (_, instance) in &claims.instances {
@@ -564,12 +564,10 @@ impl<'w> Writer<'w> {
         let parent = world.component::<Parent>();
         // What its prefab gives it, if a saved instance gives it: the instance, and its part.
         let claims = self.claims;
-        let roots = claims.instances.iter();
-        let base = (claims.of(id)).or_else(|| {
-            let root = roots.clone().position(|&(root, _)| root == entity);
-            root.map(|at| (at, 0))
-        });
-        let instance = base.map(|(at, part)| (&claims.instances[at].1, part));
+        let base = claims
+            .of(id)
+            .or_else(|| claims.of_root(entity).map(|at| (at, 0)));
+        let instance = base.map(|(at, part)| (at, &claims.instances[at].1, part));
         // An entity an instance gives needs a saved parent. Without one, a load puts the entity
         // under its prefab's parent.
         if let Some((at, part)) = base
@@ -600,7 +598,7 @@ impl<'w> Writer<'w> {
                     .expect("a saved entity is alive")
                     .is_none_or(|up| !self.is_saved(up))
         });
-        let given = instance.map_or_else(Vec::new, |(of, part)| of.components(world, part));
+        let given = instance.map_or_else(Vec::new, |(_, of, part)| of.components(world, part));
         if let Some(&gone) = given.iter().find(|&&component| {
             !table.has(component)
                 || is_skipped_root
@@ -636,15 +634,16 @@ impl<'w> Writer<'w> {
                     .expect("the entity has a parent")
                     .0;
                 let placed = instance
-                    .is_some_and(|(of, part)| part > 0 && of.parent(world, part) == Some(up));
+                    .is_some_and(|(_, of, part)| part > 0 && of.parent(world, part) == Some(up));
                 if !self.is_saved(up) || placed {
                     continue;
                 }
             }
             let value = table.column_at(column).value(at.row as usize);
             let value = world.saved_value(entity, component, value);
-            let base = (instance.filter(|_| given.contains(&component)))
-                .and_then(|(of, part)| of.value(world, part, component));
+            let base = instance
+                .filter(|_| given.contains(&component))
+                .and_then(|(at, _, part)| claims.value(at, part, component));
             let written = match &base {
                 None => Written::Whole,
                 Some(base) if same(&value, world, base, world) => continue,

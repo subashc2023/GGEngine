@@ -18,7 +18,8 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, File},
+    io::Read as _,
     path::{Component, Path, PathBuf},
 };
 
@@ -298,6 +299,34 @@ impl Recipe {
     }
 }
 
+/// Checks that `name` is a single recipe name inside its folder.
+///
+/// # Errors
+///
+/// - `recipe.bad`: `name` is empty, isn't a single normal path component, or contains `/`, `\`,
+///   `:`, `..`, or control characters.
+pub fn check_name(name: &str) -> Result<(), Failure> {
+    let bad = || {
+        let message = format!(
+            "{name:?} isn't a recipe name: use a plain name without `/`, `\\`, `:`, `..`, or \
+             control characters"
+        );
+        Failure::new(codes::RECIPE_BAD, message)
+    };
+    if name.is_empty()
+        || name.contains(['/', '\\', ':'])
+        || name.contains("..")
+        || name.chars().any(char::is_control)
+    {
+        return Err(bad());
+    }
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(bad()),
+    }
+}
+
 /// Where a project's recipes, assets and stamps are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -327,13 +356,23 @@ impl Place {
     }
 
     /// Recipe `name`'s file.
-    pub fn recipe(&self, name: &str) -> PathBuf {
-        self.folder().join(format!("{name}.{EXTENSION}"))
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.bad`: as [`check_name`] fails.
+    pub fn recipe(&self, name: &str) -> Result<PathBuf, Failure> {
+        check_name(name)?;
+        Ok(self.folder().join(format!("{name}.{EXTENSION}")))
     }
 
     /// Recipe `name`'s stamp.
-    pub fn stamp(&self, name: &str) -> PathBuf {
-        self.folder().join(format!("{name}.{STAMP}"))
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.bad`: as [`check_name`] fails.
+    pub fn stamp(&self, name: &str) -> Result<PathBuf, Failure> {
+        check_name(name)?;
+        Ok(self.folder().join(format!("{name}.{STAMP}")))
     }
 
     /// An asset at `path` from the asset root.
@@ -363,6 +402,7 @@ impl Place {
                     .is_some_and(|extension| extension == EXTENSION)
             })
             .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+            .filter(|name| check_name(name).is_ok())
             .collect();
         names.sort();
         Ok(names)
@@ -438,16 +478,17 @@ impl Stamp {
 
     /// Recipe `name`'s stamp in `place`, if it has one that reads.
     pub fn read(place: &Place, name: &str) -> Option<Self> {
-        serde_json::from_slice(&fs::read(place.stamp(name)).ok()?).ok()
+        serde_json::from_slice(&fs::read(place.stamp(name).ok()?).ok()?).ok()
     }
 
     /// Writes it as recipe `name`'s stamp in `place`.
     ///
     /// # Errors
     ///
+    /// - `recipe.bad`: as [`check_name`] fails.
     /// - `recipe.write`: it can't be written.
     pub fn write(&self, place: &Place, name: &str) -> Result<(), Failure> {
-        let path = place.stamp(name);
+        let path = place.stamp(name)?;
         let mut text = serde_json::to_string_pretty(self).expect("a stamp serializes");
         text.push('\n');
         fs::write(&path, text).map_err(|error| {
@@ -463,11 +504,21 @@ impl Stamp {
 ///
 /// - `recipe.missing`: it can't be read.
 pub fn hash(path: &Path) -> Result<String, Failure> {
-    let bytes = fs::read(path).map_err(|error| {
+    let failed = |error: std::io::Error| {
         let message = format!("can't read {}: {error}", path.display());
         Failure::new(codes::RECIPE_MISSING, message)
-    })?;
-    Ok(gg_sha256::sha256(&bytes))
+    };
+    let mut file = File::open(path).map_err(failed)?;
+    let mut hasher = gg_sha256::Hasher::new();
+    let mut buf = [0u8; 64 << 10];
+    loop {
+        let read = file.read(&mut buf).map_err(failed)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok(gg_sha256::hex(&hasher.finalize()))
 }
 
 /// Whether a recipe's outputs are what its inputs make.
@@ -491,9 +542,10 @@ pub enum State {
 ///
 /// # Errors
 ///
+/// - `recipe.bad`: as [`check_name`] fails.
 /// - As [`Recipe::read`] fails.
 pub fn status(place: &Place, name: &str) -> Result<State, Failure> {
-    let recipe = Recipe::read(&place.recipe(name))?;
+    let recipe = Recipe::read(&place.recipe(name)?)?;
     let Some(stamp) = Stamp::read(place, name) else {
         return Ok(State::Unbuilt);
     };
@@ -646,13 +698,13 @@ mod tests {
     #[test]
     fn stamps_tell_fresh_stale_missing_and_edited() {
         let place = place("states");
-        fs::write(place.recipe("rock"), ROCK).expect("the recipe");
+        fs::write(place.recipe("rock").expect("valid"), ROCK).expect("the recipe");
         fs::write(place.folder().join("rock.py"), "pass").expect("the script");
         fs::write(place.asset("models/stump.glb"), "stump").expect("a model");
         assert_eq!(status(&place, "rock"), Ok(State::Unbuilt));
         assert_eq!(place.names(), Ok(vec!["rock".to_owned()]));
 
-        let recipe = Recipe::read(&place.recipe("rock")).expect("reads");
+        let recipe = Recipe::read(&place.recipe("rock").expect("valid")).expect("reads");
         let inputs = place.inputs("rock", &recipe);
         assert_eq!(inputs, ["art/rock.art", "art/rock.py", "models/stump.glb"]);
         fs::write(place.asset("models/rock.glb"), "rock").expect("an output");
@@ -680,6 +732,42 @@ mod tests {
             outputs: vec!["models/rock.glb".to_owned()],
         };
         assert_eq!(status(&place, "rock"), Ok(missing));
+        let _ = fs::remove_dir_all(&place.project);
+    }
+
+    #[test]
+    fn recipe_names_reject_traversal_separators_and_control_chars() {
+        let place = place("names");
+        for ok in ["rock", "hero_idle", "tree-01", "v1.2"] {
+            assert!(check_name(ok).is_ok(), "{ok}");
+            assert!(place.recipe(ok).is_ok(), "{ok}");
+            assert!(place.stamp(ok).is_ok(), "{ok}");
+        }
+        for wrong in [
+            "", ".", "..", "../rock", "a/b", "a\\b", "/rock", "C:rock", "a:b", "a..b", "rock\0",
+            "rock\n", "rock\x1f",
+        ] {
+            assert_eq!(
+                check_name(wrong).expect_err(wrong).code,
+                codes::RECIPE_BAD.as_str(),
+                "{wrong:?}"
+            );
+            assert_eq!(
+                place.recipe(wrong).expect_err(wrong).code,
+                codes::RECIPE_BAD.as_str(),
+                "{wrong:?}"
+            );
+            assert_eq!(
+                place.stamp(wrong).expect_err(wrong).code,
+                codes::RECIPE_BAD.as_str(),
+                "{wrong:?}"
+            );
+            assert_eq!(
+                status(&place, wrong).expect_err(wrong).code,
+                codes::RECIPE_BAD.as_str(),
+                "{wrong:?}"
+            );
+        }
         let _ = fs::remove_dir_all(&place.project);
     }
 }

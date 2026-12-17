@@ -123,6 +123,13 @@ impl Face {
             if metrics.units_per_em == 0 {
                 return Err("has no units per em".to_owned());
             }
+            if metrics.ascent <= metrics.descent
+                || !metrics.ascent.is_finite()
+                || !metrics.descent.is_finite()
+                || !metrics.leading.is_finite()
+            {
+                return Err("has invalid line metrics: ascent must be above descent".to_owned());
+            }
             if font.outline_glyphs().format().is_none() {
                 return Err("has no outlines, as a font of bitmaps alone".to_owned());
             }
@@ -155,31 +162,33 @@ impl Face {
 
     /// What shapes it, and the plan for text of `script` running `direction`, made the first time.
     ///
-    /// Making a plan reads the font's layout tables, and allocates. A malformed font's can panic,
-    /// which panics here: [`new`](Self::new) read the font, so the panic is a broken invariant of
-    /// harfrust's.
+    /// Making a plan reads the font's layout tables, and allocates. A malformed font's can panic;
+    /// that is caught here and returns `None`.
     pub(super) fn shaping(
         &mut self,
         script: Script,
         direction: Direction,
-    ) -> (FontRef<'_>, &ShaperData, &ShapePlan) {
+    ) -> Option<(FontRef<'_>, &ShaperData, &ShapePlan)> {
         let Self {
             bytes,
             shaping,
             plans,
             ..
         } = self;
-        let font = FontRef::new(bytes).expect("it read when it was made");
+        let font = FontRef::new(bytes).ok()?;
         let at = match (plans.iter()).position(|&(s, d, _)| (s, d) == (script, direction)) {
             Some(at) => at,
             None => {
-                let shaper = shaping.shaper(&font).build();
-                let plan = ShapePlan::new(&shaper, direction, Some(script), None, features(script));
+                let plan = panic::catch_unwind(AssertUnwindSafe(|| {
+                    let shaper = shaping.shaper(&font).build();
+                    ShapePlan::new(&shaper, direction, Some(script), None, features(script))
+                }));
+                let plan = plan.ok()?;
                 plans.push((script, direction, plan));
                 plans.len() - 1
             }
         };
-        (font, shaping, &plans[at].2)
+        Some((font, shaping, &plans[at].2))
     }
 }
 
@@ -284,4 +293,52 @@ pub(crate) fn load(name: &str, path: &Path, files: &Files) -> Result<Face> {
 pub(crate) fn cook(name: &str, path: &Path) -> Result<Vec<u8>> {
     let face = face_of(name, path, read_file(name, path)?)?;
     Ok(face.bytes.into_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Patches `hhea` and `OS/2` line metrics in a copy of Inter to `(ascent, descent)`.
+    fn inter_with_metrics(ascent: i16, descent: i16) -> Vec<u8> {
+        let mut bytes = INTER.file.to_vec();
+        let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        let find = |bytes: &[u8], tag: &[u8; 4]| -> usize {
+            let record = (0..tables)
+                .map(|table| 12 + 16 * table)
+                .find(|&at| &bytes[at..at + 4] == tag)
+                .expect("table record");
+            let start: [u8; 4] = bytes[record + 8..record + 12].try_into().expect("4 bytes");
+            u32::from_be_bytes(start) as usize
+        };
+        let hhea = find(&bytes, b"hhea");
+        bytes[hhea + 4..hhea + 6].copy_from_slice(&ascent.to_be_bytes());
+        bytes[hhea + 6..hhea + 8].copy_from_slice(&descent.to_be_bytes());
+        let os2 = find(&bytes, b"OS/2");
+        let fs_selection = u16::from_be_bytes([bytes[os2 + 62], bytes[os2 + 63]]) | 0x0080;
+        bytes[os2 + 62..os2 + 64].copy_from_slice(&fs_selection.to_be_bytes());
+        bytes[os2 + 68..os2 + 70].copy_from_slice(&ascent.to_be_bytes());
+        bytes[os2 + 70..os2 + 72].copy_from_slice(&descent.to_be_bytes());
+        bytes[os2 + 74..os2 + 76].copy_from_slice(&0_u16.to_be_bytes());
+        bytes[os2 + 76..os2 + 78].copy_from_slice(&0_u16.to_be_bytes());
+        bytes
+    }
+
+    /// Fonts with `ascent <= descent` are rejected cleanly by `Face::new`.
+    #[test]
+    fn rejects_fonts_with_non_positive_line_height() {
+        for (ascent, descent) in [(0_i16, 0_i16), (200, 200), (-100, 200)] {
+            let bytes = inter_with_metrics(ascent, descent);
+            let font = FontRef::new(&bytes).expect("valid sfnt container");
+            let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+            assert!(
+                metrics.ascent <= metrics.descent,
+                "expected ascent <= descent, got {metrics:?}"
+            );
+            let err = Face::new("bad", bytes.into())
+                .err()
+                .expect("must reject non-positive line height");
+            assert!(err.contains("line metrics"), "{err}");
+        }
+    }
 }

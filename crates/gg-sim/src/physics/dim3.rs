@@ -255,7 +255,9 @@ impl Default for SphereCollider3D {
 
 impl SphereCollider3D {
     fn collider(&self, scale: Vec3) -> Collider {
-        let shape = ColliderBuilder::ball((self.radius * scale.abs().max_element()).into());
+        let radius = self.radius * scale.abs().max_element();
+        let radius = if radius > 0.0 { radius } else { 0.0 };
+        let shape = ColliderBuilder::ball(radius.into());
         let Self {
             offset,
             density,
@@ -344,6 +346,7 @@ impl CapsuleCollider3D {
     pub(crate) fn shape(&self, scale: Vec3) -> (f32, f32) {
         let scale = scale.abs();
         let radius = self.radius * scale.x.max(scale.z);
+        let radius = if radius > 0.0 { radius } else { 0.0 };
         // Compared rather than `max`ed, because std leaves the sign of `max`'s zero to the
         // platform.
         let half = self.height * scale.y * 0.5 - radius;

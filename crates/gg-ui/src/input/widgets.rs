@@ -431,6 +431,18 @@ pub(super) fn close(ui: &mut UiState) {
     }
 }
 
+/// How many options are open for `open`: those built in the tree, or all of the drop-down's
+/// before the next rebuild makes them.
+fn open_count(ui: &UiState, open: Open) -> u32 {
+    if let Some(node) = ui.tree.nodes.last()
+        && node.control == Some(open.node)
+        && let Role::Part(Part::Option, nth) = node.role
+    {
+        return u32::from(nth) + 1;
+    }
+    options(ui, open.node).0
+}
+
 /// What `input` does while drop-down `open` is open. It takes every input.
 ///
 /// - Up, down and the wheel light another option, and so does the pointer over it. Layout scrolls a
@@ -447,7 +459,7 @@ pub(super) fn choosing(ui: &mut UiState, open: Open, input: Input<'_>) -> Option
     };
     match input {
         Input::Move { way, .. } => {
-            let last = options(ui, open.node).0.saturating_sub(1);
+            let last = open_count(ui, open).saturating_sub(1);
             let lit = match way {
                 Way::Up => open.lit.saturating_sub(1),
                 Way::Down => (open.lit + 1).min(last),
@@ -491,7 +503,7 @@ pub(super) fn choosing(ui: &mut UiState, open: Open, input: Input<'_>) -> Option
             }
         },
         Input::Wheel(by) if by.y.is_finite() => {
-            let last = options(ui, open.node).0.saturating_sub(1);
+            let last = open_count(ui, open).saturating_sub(1);
             let gone = ui.input.wheeled + by.y;
             let lines = (gone / LINE).trunc();
             ui.input.wheeled = gone - lines * LINE;

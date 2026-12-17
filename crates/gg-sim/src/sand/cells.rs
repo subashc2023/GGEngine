@@ -235,7 +235,9 @@ impl SandCells {
                 )));
             };
             if cells.len().saturating_add(count) > total {
-                break;
+                return Err(bad(format!(
+                    "a {width}x{height} grid's runs fill {total} cells, but these pass {total}"
+                )));
             }
             cells.resize(cells.len() + count, u16::from(material));
         }

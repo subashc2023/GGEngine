@@ -1951,8 +1951,10 @@ fn taken(
     // layers' own queue.
     let (run, queued) = match &cx.dev.edited {
         Some(edited) => {
+            let mut held = edited.world.clone();
+            crate::rewind::release(&mut held);
             let run = Run::Held {
-                world: Box::new(edited.world.clone()),
+                world: Box::new(held),
                 scenes: edited.scenes.clone(),
                 open: edited.open.clone(),
                 ticks: edited.ticks,
@@ -1965,8 +1967,10 @@ fn taken(
         }
         None => (Run::Playing, Vec::new()),
     };
+    let mut world = cx.world().clone();
+    crate::rewind::release(&mut world);
     Taken {
-        world: cx.world().clone(),
+        world,
         scenes: cx.scene.scenes.files.clone(),
         cached: cx.scene.scenes.cached.clone(),
         open: cx.scene.scenes.open.clone(),
@@ -2024,3 +2028,93 @@ fn resolve_asset(cx: &Context, path: &Path, writable: bool) -> Result<(PathBuf, 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rewind_snapshot_tests {
+    use super::*;
+
+    /// Snapshot copies produced by `taken` release rewind ring clones on both the playing world
+    /// and any held edited world so active ticks keep reusing ring slots in place.
+    #[test]
+    fn taken_snapshot_releases_rewind_rings() {
+        struct Rewinder;
+
+        impl crate::Layer for Rewinder {
+            fn ticks(&mut self) -> Option<crate::Ticks> {
+                Some(crate::Ticks::each(|world, _| {
+                    if !crate::rewind::step_rewind(world) {
+                        for transform in world.query_mut::<&mut crate::Transform>() {
+                            transform.translation.x += 1.0;
+                        }
+                    }
+                }))
+            }
+        }
+
+        let mut stack = Stack::default();
+        stack.push_layer(Rewinder);
+        let mut cx = Context::seeded(1);
+        cx.world_mut().spawn((crate::Rewind {
+            seconds: 4.0 * crate::Tick::SECONDS,
+            ..crate::Rewind::default()
+        },));
+        cx.world_mut().spawn((crate::Transform::IDENTITY,));
+        stack.attach(&mut cx).expect("attached");
+
+        for number in 0..4 {
+            assert!(stack.tick(&mut cx, crate::Tick { number }));
+        }
+        let slots: Vec<*const crate::World> = crate::rewind::copies(cx.world())
+            .map(std::ptr::from_ref)
+            .collect();
+        assert_eq!(slots.len(), 4);
+
+        // Hold a snapshot copy alive while stepping the next 4 ticks.
+        let stepper = Stepper::default();
+        let snapshot = taken(
+            &cx,
+            &mut stack,
+            &stepper,
+            PathBuf::from("test.snapshot"),
+            false,
+            None,
+        );
+        assert_eq!(crate::rewind::copies(&snapshot.world).count(), 0);
+        assert_eq!(crate::rewind::shared(cx.world()), 0);
+
+        for number in 4..8 {
+            assert!(stack.tick(&mut cx, crate::Tick { number }));
+            assert_eq!(crate::rewind::shared(cx.world()), 0);
+        }
+        let after: Vec<*const crate::World> = crate::rewind::copies(cx.world())
+            .map(std::ptr::from_ref)
+            .collect();
+        assert_eq!(
+            after, slots,
+            "held snapshot copy must not block rewind ring slot reuse"
+        );
+        drop(snapshot);
+
+        // Also cover `Run::Held` when `edited.world` itself holds a rewind ring.
+        stack.play(&mut cx, 8);
+        let edited = cx.dev.edited.as_mut().expect("edited world held");
+        assert!(!crate::rewind::step_rewind(&mut edited.world));
+        let snapshot = taken(
+            &cx,
+            &mut stack,
+            &stepper,
+            PathBuf::from("held.snapshot"),
+            false,
+            None,
+        );
+        assert_eq!(crate::rewind::copies(&snapshot.world).count(), 0);
+        assert_eq!(crate::rewind::shared(cx.world()), 0);
+        let Run::Held { world: held, .. } = &snapshot.run else {
+            panic!("expected Run::Held");
+        };
+        assert_eq!(crate::rewind::copies(held).count(), 0);
+        let edited_world = &cx.dev.edited.as_ref().expect("edited").world;
+        assert_eq!(crate::rewind::copies(edited_world).count(), 1);
+        assert_eq!(crate::rewind::shared(edited_world), 0);
+    }
+}

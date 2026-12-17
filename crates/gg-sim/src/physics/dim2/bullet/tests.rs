@@ -554,6 +554,46 @@ fn a_barrage_hashes_as_its_reference_says() {
     assert_eq!(content, 0x3400_9abf_f552_54d7, "{content:#018x}");
 }
 
+/// An emitter with `spread > TAU` still emits an even ring, and a bullet with a negative radius
+/// sweeps cleanly without panicking.
+#[test]
+fn spread_past_tau_emits_an_even_ring_and_negative_bullet_radius_clamps() {
+    let mut world = World::default();
+    let emitter = BulletEmitter2D {
+        every: 4,
+        count: 4,
+        spread: 4.0 * TAU,
+        angle: 0.0,
+        speed: 2.0,
+        ..BulletEmitter2D::default()
+    };
+    world.spawn((Transform::IDENTITY, emitter));
+    step(&mut world, 1);
+    let fired = velocities(&world);
+    assert_eq!(fired.len(), 4);
+    for (n, velocity) in fired.iter().enumerate() {
+        let way = PI / 2.0 * n as f32;
+        assert!(
+            near(*velocity, Vec2::new(libm::cosf(way), libm::sinf(way)) * 2.0),
+            "{n}: {velocity}"
+        );
+    }
+
+    let mut world = World::default();
+    wall(&mut world, Vec2::new(2.0, 0.0), Vec2::ONE, u32::MAX);
+    let shot = shoot(
+        &mut world,
+        Vec2::ZERO,
+        Vec2::new(4.0, 0.0),
+        Bullet2D {
+            radius: -1.0,
+            ..Bullet2D::default()
+        },
+    );
+    step(&mut world, 4);
+    assert!(transform(&world, shot).translation.is_finite());
+}
+
 /// What 4,000 bullets cost, 100 spawned and 100 ending each tick, beside 20 targets.
 #[test]
 #[ignore = "a measurement, run in release"]

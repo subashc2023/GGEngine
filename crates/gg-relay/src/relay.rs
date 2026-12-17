@@ -68,6 +68,15 @@ pub(crate) const REFUSAL_LOGS: Rate = Rate {
     burst: 10,
 };
 
+/// UDP binds a second the relay answers for one end of a pair, in bursts of up to 12.
+///
+/// An end binds once a second, and twice when proving a new address or renewing its proof, so
+/// binds past this rate are dropped before computing HMACs or sending replies.
+pub(crate) const BINDS: Rate = Rate {
+    per_second: 4,
+    burst: 12,
+};
+
 /// How long [`owns`] waits for each of its own connections and datagrams.
 const PROBE: Duration = Duration::from_secs(1);
 
@@ -201,11 +210,12 @@ struct State {
     /// Whether the relay has refused a connection as full since it last took one, so that it logs
     /// once.
     full: bool,
-    /// Each room, how many of them are kept for hosts that left ([`Host::Left`]), and the order
-    /// those hosts left in.
+    /// Each room, how many of them are kept for hosts that left ([`Host::Left`]), the order those
+    /// hosts left in, and each address's kept rooms by [`key`].
     rooms: HashMap<Room, Hosted>,
     kept: usize,
     left: VecDeque<(Room, Instant)>,
+    kept_by_address: HashMap<IpAddr, KeptByAddress>,
     waiting: HashMap<Ticket, Waiting>,
     pairs: HashMap<u64, Pair>,
     /// The pair's end that each token binds, and the end each bound socket belongs to.
@@ -215,25 +225,164 @@ struct State {
     bound: HashMap<SocketAddr, (u64, usize)>,
 }
 
+/// The kept rooms held by one source address (by [`key`]) in FIFO order.
+#[derive(Default)]
+struct KeptByAddress {
+    count: usize,
+    left: VecDeque<(Room, Instant)>,
+}
+
 impl State {
     fn number(&mut self) -> u64 {
         self.next += 1;
         self.next
     }
 
-    /// Evicts the oldest room still in [`Host::Left`], returning whether one was freed.
-    fn evict_left(&mut self) -> bool {
-        while let Some((room, at)) = self.left.pop_front() {
-            if matches!(
-                self.rooms.get(&room),
-                Some(Hosted { host: Host::Left(left), .. }) if *left == at
-            ) {
-                self.rooms.remove(&room);
-                self.kept -= 1;
-                return true;
+    /// Accounts for a room leaving [`Host::Left`] for `address`.
+    fn unkeep(&mut self, address: IpAddr) {
+        self.kept -= 1;
+        if let Entry::Occupied(mut held) = self.kept_by_address.entry(address) {
+            held.get_mut().count -= 1;
+            if held.get().count == 0 {
+                held.remove();
+            } else {
+                let rooms = &self.rooms;
+                let kept = held.get_mut();
+                while let Some(&(room, at)) = kept.left.front() {
+                    let live = matches!(
+                        rooms.get(&room),
+                        Some(Hosted {
+                            host: Host::Left {
+                                at: left,
+                                address: owner,
+                            },
+                            ..
+                        }) if *left == at && *owner == address
+                    );
+                    if live {
+                        break;
+                    }
+                    kept.left.pop_front();
+                }
+                if kept.left.len() > 2 * kept.count.max(16) {
+                    kept.left.retain(|&(room, at)| {
+                        matches!(
+                            rooms.get(&room),
+                            Some(Hosted {
+                                host: Host::Left {
+                                    at: left,
+                                    address: owner,
+                                },
+                                ..
+                            }) if *left == at && *owner == address
+                        )
+                    });
+                }
             }
         }
+    }
+
+    /// Evicts the oldest room still in [`Host::Left`] belonging to `address`.
+    fn evict_left_for(&mut self, address: IpAddr) -> bool {
+        let evicted = {
+            let Some(entry) = self.kept_by_address.get_mut(&address) else {
+                return false;
+            };
+            let rooms = &self.rooms;
+            let mut found = None;
+            while let Some((room, at)) = entry.left.pop_front() {
+                if matches!(
+                    rooms.get(&room),
+                    Some(Hosted {
+                        host: Host::Left {
+                            at: left,
+                            address: owner,
+                        },
+                        ..
+                    }) if *left == at && *owner == address
+                ) {
+                    found = Some(room);
+                    break;
+                }
+            }
+            found
+        };
+        if let Some(room) = evicted {
+            self.rooms.remove(&room);
+            self.unkeep(address);
+            return true;
+        }
         false
+    }
+
+    /// Frees each room kept for a host that left it `kept` or more before `now`.
+    fn free_lapsed(&mut self, kept: Duration, now: Instant) {
+        if self.kept == 0 {
+            self.left.clear();
+            return;
+        }
+        while let Some(&(room, at)) = self.left.front() {
+            let live = match self.rooms.get(&room) {
+                Some(Hosted {
+                    host: Host::Left { at: left, address },
+                    ..
+                }) if *left == at => Some(*address),
+                _ => None,
+            };
+            let Some(address) = live else {
+                self.left.pop_front();
+                continue;
+            };
+            if now.saturating_duration_since(at) < kept {
+                break;
+            }
+            self.left.pop_front();
+            self.rooms.remove(&room);
+            self.unkeep(address);
+        }
+    }
+
+    /// Keeps `room` for its host from `address` that left at `now`, or removes it if keeping would
+    /// exceed `per_address` or `most_kept` without evicting another address's unexpired lease.
+    fn keep_left(
+        &mut self,
+        room: Room,
+        address: IpAddr,
+        now: Instant,
+        kept_for: Duration,
+        per_address: usize,
+        most_kept: usize,
+    ) {
+        if most_kept == 0 || per_address == 0 {
+            self.rooms.remove(&room);
+            return;
+        }
+        self.free_lapsed(kept_for, now);
+        let from_address = self
+            .kept_by_address
+            .get(&address)
+            .map_or(0, |kept| kept.count);
+        if from_address >= per_address || self.kept >= most_kept {
+            self.evict_left_for(address);
+        }
+        let from_address = self
+            .kept_by_address
+            .get(&address)
+            .map_or(0, |kept| kept.count);
+        if from_address < per_address
+            && self.kept < most_kept
+            && let Some(hosted) = self.rooms.get_mut(&room)
+        {
+            hosted.host = Host::Left { at: now, address };
+            self.kept += 1;
+            let entry = self.kept_by_address.entry(address).or_default();
+            entry.count += 1;
+            entry.left.push_back((room, now));
+            self.left.push_back((room, now));
+            self.trim_left();
+        } else {
+            self.rooms.remove(&room);
+        }
     }
 
     /// Drops stale front entries from `left`, and compacts it if churn outgrew `rooms`.
@@ -241,7 +390,7 @@ impl State {
         while let Some(&(room, at)) = self.left.front() {
             let live = matches!(
                 self.rooms.get(&room),
-                Some(Hosted { host: Host::Left(left), .. }) if *left == at
+                Some(Hosted { host: Host::Left { at: left, .. }, .. }) if *left == at
             );
             if !live {
                 self.left.pop_front();
@@ -254,7 +403,7 @@ impl State {
             self.left.retain(|&(room, at)| {
                 matches!(
                     rooms.get(&room),
-                    Some(Hosted { host: Host::Left(left), .. }) if *left == at
+                    Some(Hosted { host: Host::Left { at: left, .. }, .. }) if *left == at
                 )
             });
         }
@@ -273,15 +422,18 @@ enum Host {
         connection: u64,
         come: Sender<Ticket>,
     },
-    /// When the host's connection ended. Until [`Times::kept`] after, only the room's lease takes
-    /// the room.
-    Left(Instant),
+    /// When the host's connection ended and its source address by [`key`]. Until [`Times::kept`]
+    /// after, only the room's lease takes the room.
+    Left { at: Instant, address: IpAddr },
 }
 
 impl Hosted {
     /// Whether the room is kept for a host that left it more than `kept` before `now`.
     fn lapsed(&self, kept: Duration, now: Instant) -> bool {
-        matches!(self.host, Host::Left(left) if now.saturating_duration_since(left) >= kept)
+        matches!(
+            self.host,
+            Host::Left { at, .. } if now.saturating_duration_since(at) >= kept
+        )
     }
 }
 
@@ -298,7 +450,7 @@ struct Waiting {
 ///   relay forwards nothing to it [`Times::proof`] after.
 /// - `held`: how long the end's stream was held back.
 /// - `datagrams`: the datagrams that went on. `dropped`: those that went past a rate.
-/// - `counted` and `weighed`: the buckets of datagrams and of their bytes.
+/// - `counted`, `weighed` and `binds`: the buckets of datagrams, their bytes and UDP binds.
 /// - `limited`: whether the pair logged the end passing one of those rates.
 /// - `ends`: the threads still running.
 struct Pair {
@@ -312,6 +464,7 @@ struct Pair {
     dropped: [u64; 2],
     counted: [Bucket; 2],
     weighed: [Bucket; 2],
+    binds: [Bucket; 2],
     limited: [bool; 2],
     ends: u8,
     made: Instant,
@@ -465,28 +618,7 @@ impl Shared {
 
     /// Frees each room kept for a host that left it [`Times::kept`] or more before `now`.
     fn free_lapsed(&self, now: Instant) {
-        let mut state = self.lock();
-        if state.kept == 0 {
-            state.left.clear();
-            return;
-        }
-        let kept = self.times.kept;
-        while let Some(&(room, at)) = state.left.front() {
-            let live = matches!(
-                state.rooms.get(&room),
-                Some(Hosted { host: Host::Left(left), .. }) if *left == at
-            );
-            if !live {
-                state.left.pop_front();
-                continue;
-            }
-            if now.saturating_duration_since(at) < kept {
-                break;
-            }
-            state.left.pop_front();
-            state.rooms.remove(&room);
-            state.kept -= 1;
-        }
+        self.lock().free_lapsed(self.times.kept, now);
     }
 }
 
@@ -648,7 +780,9 @@ impl Relay {
     pub fn stop(self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
         // Wakes each thread that accepts or reads datagrams, which then ends. A thread that isn't
-        // blocked is taking connections or datagrams, and sees `stopping` at its next one.
+        // blocked is taking connections or datagrams, and sees `stopping` at its next one. Keep
+        // wake TCP streams open until the accept threads finish so their peers stay connected.
+        let mut wakes = Vec::with_capacity(self.addresses.len());
         for address in &self.addresses {
             let ip = match address.ip() {
                 IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -656,11 +790,9 @@ impl Relay {
                 ip => ip,
             };
             let at = SocketAddr::new(ip, address.port());
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the wake only ends a blocked accept, and a refused connect needs none"
-            )]
-            let _ = TcpStream::connect_timeout(&at, ANSWER);
+            if let Ok(wake) = TcpStream::connect_timeout(&at, ANSWER) {
+                wakes.push(wake);
+            }
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the wake only ends a blocked read, as the connect does a blocked accept"
@@ -680,6 +812,7 @@ impl Relay {
             let _ = stream.shutdown(Shutdown::Both);
         }
         self.wait();
+        drop(wakes);
     }
 }
 
@@ -864,10 +997,19 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
     let Limits {
         most, per_address, ..
     } = shared.limits;
+    if shared.stopping.load(Ordering::SeqCst) {
+        return;
+    }
     for stream in listener.incoming() {
+        if shared.stopping.load(Ordering::SeqCst) {
+            return;
+        }
         let mut stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
+                if shared.stopping.load(Ordering::SeqCst) {
+                    return;
+                }
                 warn!(
                     code = codes::RELAY_ACCEPT.as_str(),
                     "Can't accept a connection: {error}"
@@ -1121,7 +1263,7 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
     let most_kept = shared.times.most_kept;
     let claimed = {
         let mut state = shared.lock();
-        let mut took_kept = false;
+        let mut took_kept = None;
         let result = match state.rooms.entry(room) {
             Entry::Vacant(free) => Ok(free
                 .insert(Hosted {
@@ -1134,15 +1276,15 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
                 let lapsed = hosted.lapsed(shared.times.kept, now);
                 match hosted.host {
                     Host::Here { .. } => Err("another host holds the room".to_owned()),
-                    Host::Left(_) if lapsed || lease == Some(hosted.lease) => {
+                    Host::Left { address, .. } if lapsed || lease == Some(hosted.lease) => {
                         if lapsed {
                             hosted.lease = new;
                         }
                         hosted.host = here;
-                        took_kept = true;
+                        took_kept = Some(address);
                         Ok(hosted.lease)
                     }
-                    Host::Left(_) => Err(format!(
+                    Host::Left { .. } => Err(format!(
                         "the room's host left it, and the relay keeps it for that host's \
                          lease for {} s",
                         shared.times.kept.as_secs_f64()
@@ -1150,8 +1292,8 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
                 }
             }
         };
-        if took_kept {
-            state.kept -= 1;
+        if let Some(left_address) = took_kept {
+            state.unkeep(left_address);
             state.trim_left();
         }
         result
@@ -1185,21 +1327,15 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
         |hosted| matches!(hosted.host, Host::Here { connection, .. } if connection == open.number),
     );
     if holds {
-        if writer.is_ok() && most_kept > 0 {
-            if state.kept >= most_kept {
-                state.evict_left();
-            }
-            if state.kept < most_kept
-                && let Some(hosted) = state.rooms.get_mut(&room)
-            {
-                let at = Instant::now();
-                hosted.host = Host::Left(at);
-                state.kept += 1;
-                state.left.push_back((room, at));
-                state.trim_left();
-            } else {
-                state.rooms.remove(&room);
-            }
+        if writer.is_ok() {
+            state.keep_left(
+                room,
+                open.address,
+                Instant::now(),
+                shared.times.kept,
+                shared.limits.per_address,
+                most_kept,
+            );
         } else {
             state.rooms.remove(&room);
         }
@@ -1352,6 +1488,7 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
                 dropped: [0; 2],
                 counted: [(); 2].map(|()| Bucket::full(datagrams, now)),
                 weighed: [(); 2].map(|()| Bucket::full(datagram_bytes, now)),
+                binds: [(); 2].map(|()| Bucket::full(BINDS, now)),
                 limited: [false; 2],
                 ends: 2,
                 made: now,
@@ -1638,7 +1775,7 @@ enum Bound {
 
 /// Takes a bind from `from` at `now` for the pair's end that `token` names, echoing `proof`.
 ///
-/// - Returns `None`, to answer nothing, if the token names no end.
+/// - Returns `None`, to answer nothing, if the token names no end or the end is past [`BINDS`].
 /// - Returns [`Bound::Bound`] if `from` is the end's address, proved less than half
 ///   [`Times::proof`] before.
 /// - Binds `from` to the end, replacing any address bound before, if `proof` is the proof for
@@ -1655,15 +1792,19 @@ fn bind(
     now: Instant,
 ) -> Option<Bound> {
     {
-        let state = shared.lock();
+        let mut state = shared.lock();
         let &(number, side) = state.tokens.get(token)?;
-        let pair = state.pairs.get(&number)?;
+        let pair = state.pairs.get_mut(&number)?;
+        if !pair.binds[side].holds(BINDS, 1, now) {
+            return None;
+        }
+        pair.binds[side].spend(1);
         let proven = now.saturating_duration_since(pair.proven[side]);
         if pair.bound[side] == Some(from) && proven < shared.times.proof / 2 {
             return Some(Bound::Bound);
         }
     }
-    // Hashed outside the lock: only an end's binds come this far.
+    // Hashed outside the lock: only an end's binds within `BINDS` come this far.
     let period = shared.period(now);
     let made = shared.proof(period, token, from);
     let proved = proof.is_some_and(|proof| {
@@ -1694,4 +1835,160 @@ fn bind(
         pair.bound[other_side] = None;
     }
     Some(Bound::Bound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each end of a pair answers UDP binds up to [`BINDS`], dropping floods before computing
+    /// HMACs or sending replies while leaving the other end unaffected.
+    #[test]
+    fn udp_bind_is_rate_limited_per_end() {
+        let now = Instant::now();
+        let shared = Shared {
+            state: Mutex::new(State::default()),
+            limits: Limits::default(),
+            times: Times::default(),
+            secret: [0x5a; 32],
+            started: now,
+            forwarded: AtomicU64::new(0),
+            stopping: AtomicBool::new(false),
+            refusals: Mutex::new(Refusals::new(now)),
+        };
+        let tokens = [Token([1; 32]), Token([2; 32])];
+        {
+            let mut state = shared.lock();
+            state.pairs.insert(
+                1,
+                Pair {
+                    room: Room([0; 16]),
+                    tokens,
+                    bound: [None; 2],
+                    proven: [now; 2],
+                    bytes: [0; 2],
+                    held: [Duration::ZERO; 2],
+                    datagrams: [0; 2],
+                    dropped: [0; 2],
+                    counted: [(); 2].map(|()| Bucket::full(shared.limits.datagrams, now)),
+                    weighed: [(); 2].map(|()| Bucket::full(shared.limits.datagram_bytes, now)),
+                    binds: [(); 2].map(|()| Bucket::full(BINDS, now)),
+                    limited: [false; 2],
+                    ends: 2,
+                    made: now,
+                },
+            );
+            state.tokens.insert(tokens[0], (1, 0));
+            state.tokens.insert(tokens[1], (1, 1));
+        }
+        let from: SocketAddr = "203.0.113.10:5000".parse().expect("an address");
+        // First bind gets a proof; second echoes it to bind; remaining burst still answers.
+        let Some(Bound::Prove(first_proof)) = bind(&shared, &tokens[0], None, from, now) else {
+            panic!("expected proof on first bind");
+        };
+        assert!(matches!(
+            bind(&shared, &tokens[0], Some(&first_proof), from, now),
+            Some(Bound::Bound)
+        ));
+        for _ in 2..BINDS.burst {
+            assert!(matches!(
+                bind(&shared, &tokens[0], None, from, now),
+                Some(Bound::Bound)
+            ));
+        }
+        // Past the burst, binds for that end are dropped even when already bound or from a new IP.
+        let spoofed: SocketAddr = "198.51.100.7:6000".parse().expect("an address");
+        assert!(bind(&shared, &tokens[0], None, from, now).is_none());
+        assert!(bind(&shared, &tokens[0], None, spoofed, now).is_none());
+        // The other end of the pair has its own bucket.
+        assert!(matches!(
+            bind(&shared, &tokens[1], None, from, now),
+            Some(Bound::Prove(_))
+        ));
+        // After one second, `BINDS.per_second` more binds pass, then drop again.
+        let later = now + Duration::from_secs(1);
+        for _ in 0..BINDS.per_second {
+            assert!(matches!(
+                bind(&shared, &tokens[0], None, spoofed, later),
+                Some(Bound::Prove(_))
+            ));
+        }
+        assert!(bind(&shared, &tokens[0], None, spoofed, later).is_none());
+    }
+
+    /// Kept rooms are capped per source address, and one address can never evict another
+    /// address's unexpired lease.
+    #[test]
+    fn kept_rooms_cap_per_address_and_never_evict_other_addresses() {
+        let mut state = State::default();
+        let start = Instant::now();
+        let kept_for = Duration::from_secs(30);
+        let ip_a: IpAddr = "203.0.113.1".parse().expect("ip a");
+        let ip_b: IpAddr = "203.0.113.2".parse().expect("ip b");
+        let insert_here = |state: &mut State, room: Room, connection: u64| {
+            let (come, _) = mpsc::channel();
+            state.rooms.insert(
+                room,
+                Hosted {
+                    lease: Lease([connection as u8; 32]),
+                    host: Host::Here { connection, come },
+                },
+            );
+        };
+        let (ra1, ra2, ra3) = (Room([1; 16]), Room([2; 16]), Room([3; 16]));
+        let (rb1, rb2) = (Room([11; 16]), Room([12; 16]));
+
+        // Per-address cap of 2 evicts only that address's oldest kept room.
+        insert_here(&mut state, ra1, 1);
+        state.keep_left(ra1, ip_a, start, kept_for, 2, 4);
+        insert_here(&mut state, ra2, 2);
+        state.keep_left(ra2, ip_a, start + Duration::from_millis(1), kept_for, 2, 4);
+        insert_here(&mut state, ra3, 3);
+        state.keep_left(ra3, ip_a, start + Duration::from_millis(2), kept_for, 2, 4);
+        assert!(!state.rooms.contains_key(&ra1), "ip_a's oldest evicted");
+        assert!(state.rooms.contains_key(&ra2));
+        assert!(state.rooms.contains_key(&ra3));
+        assert_eq!(state.kept, 2);
+        assert_eq!(state.kept_by_address.get(&ip_a).map(|k| k.count), Some(2));
+
+        // At global `most_kept = 2` held entirely by `ip_a`, `ip_b` cannot evict `ip_a`'s leases.
+        insert_here(&mut state, rb1, 4);
+        state.keep_left(rb1, ip_b, start + Duration::from_millis(3), kept_for, 2, 2);
+        assert!(!state.rooms.contains_key(&rb1), "refused, not kept");
+        assert!(state.rooms.contains_key(&ra2), "ip_a's lease untouched");
+        assert!(state.rooms.contains_key(&ra3), "ip_a's lease untouched");
+        assert_eq!(state.kept, 2);
+        assert!(!state.kept_by_address.contains_key(&ip_b));
+
+        // Once `ra2` lapses, `ip_b` can keep a room while unexpired `ra3` stays intact.
+        let after_ra2 = start + kept_for + Duration::from_millis(1);
+        insert_here(&mut state, rb2, 5);
+        state.keep_left(rb2, ip_b, after_ra2, kept_for, 2, 2);
+        assert!(!state.rooms.contains_key(&ra2), "ra2 lapsed");
+        assert!(state.rooms.contains_key(&ra3), "ra3 still unexpired");
+        assert!(state.rooms.contains_key(&rb2), "rb2 kept");
+        assert_eq!(state.kept, 2);
+
+        // Once all lapse, no per-address accounting remains.
+        state.free_lapsed(kept_for, after_ra2 + kept_for);
+        assert_eq!(state.kept, 0);
+        assert!(state.rooms.is_empty());
+        assert!(state.kept_by_address.is_empty());
+    }
+
+    /// Calling `Relay::stop` immediately after `serve` completes without deadlocking accept.
+    #[test]
+    fn rapid_stop_completes_without_deadlocking() {
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                thread::spawn(|| {
+                    let relay = serve("127.0.0.1:0", Limits::default()).expect("a relay");
+                    relay.stop();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("stopped cleanly");
+        }
+    }
 }

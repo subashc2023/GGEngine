@@ -149,7 +149,6 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
         );
         return Err(Error::new(codes::COOK_UNREAD, message));
     }
-    let (ids, exact) = ids(&root)?;
     let mods: Vec<&str> = (found.iter())
         .filter_map(|found| found.path.strip_suffix("/mod.ron"))
         .collect();
@@ -159,6 +158,7 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
                 .is_some_and(|rest| rest.starts_with('/'))
         })
     };
+    let (ids, exact) = ids(&root, in_mod)?;
     let (manifest, fetch) = (dir.join(Project::FILE), dir.join(Fetch::FILE));
     // The icon is the executable's and the window's, which the game's build compiles in.
     let icon = project.icon_path(dir);
@@ -177,6 +177,7 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
         .identifier(project.identifier.as_deref())
         .fallback_fonts(project.fallback_fonts.iter().map(String::as_str)),
         cooked: BTreeMap::new(),
+        model_images: BTreeMap::new(),
     };
     // An image only models name is left out before anything is made, so it's never compressed.
     let named = Named::new(&root, &ids, &taken);
@@ -201,6 +202,11 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
         let id = ids.get(path).copied();
         match made {
             Made::Entry(kind, data) => package.add(path, id, kind, data?)?,
+            Made::Model(cooked) => {
+                let (data, images) = cooked?;
+                package.add(path, id, Kind::Model, data)?;
+                package.model_images.insert(path.clone(), images);
+            }
             Made::Shader(compiled) => shaders.push((path, file, compiled)),
             Made::Ui(read) => {
                 let cook::ReadUi { bytes, named } = read?;
@@ -223,9 +229,12 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             Err(error) => failed.push((file, error)),
         }
     }
-    if let Some((_, error)) = (failed.into_iter())
-        .find(|(file, _)| fs::canonicalize(file).is_ok_and(|file| !included.contains(&file)))
-    {
+    if let Some(error) = unincluded_shader_error(
+        failed
+            .into_iter()
+            .map(|(file, error)| (file.as_path(), error)),
+        &included,
+    ) {
         return Err(error);
     }
     for (ui, named) in uis {
@@ -306,8 +315,7 @@ impl Named {
                 }
                 Read::Text(text) => {
                     let text = String::from_utf8_lossy(&text);
-                    let apart = |c: char| c.is_whitespace() || "\"'`()[]{},:;=#".contains(c);
-                    for word in text.split(apart) {
+                    scan_words(&text, |word| {
                         let path = if cook::is_id(word) {
                             let id = u64::from_str_radix(word, 16).ok();
                             id.and_then(|id| paths.get(&id))
@@ -318,7 +326,7 @@ impl Named {
                             None
                         };
                         named.extend(path);
-                    }
+                    });
                 }
             }
         }
@@ -329,6 +337,71 @@ impl Named {
     fn model_only(&self, path: &str) -> bool {
         self.modeled.contains(path) && !self.named.contains(path)
     }
+}
+
+/// Visits asset-path and ID candidates in `text`: punctuation-delimited tokens and matched quoted
+/// spans (preserving spaces inside quotes).
+fn scan_words(text: &str, mut visit: impl FnMut(&str)) {
+    let apart = |c: char| c.is_whitespace() || "\"'`()[]{},:;=#".contains(c);
+    for line in text.lines() {
+        for word in line.split(apart) {
+            if !word.is_empty() {
+                visit(word);
+            }
+        }
+        let bytes = line.as_bytes();
+        for quote in *b"\"'`" {
+            let mut i = 0;
+            while i < bytes.len() {
+                let starts_quote = bytes[i] == quote
+                    && (quote != b'\'' || i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
+                if starts_quote {
+                    let start = i + 1;
+                    let mut j = start;
+                    let mut closed = None;
+                    while j < bytes.len() {
+                        if bytes[j] == b'\\' {
+                            j = (j + 2).min(bytes.len());
+                            continue;
+                        }
+                        let ends_quote = bytes[j] == quote
+                            && (quote != b'\''
+                                || !bytes[j - 1].is_ascii_alphanumeric()
+                                || !bytes.get(j + 1).is_some_and(u8::is_ascii_alphanumeric));
+                        if ends_quote {
+                            closed = Some(j);
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if let Some(end) = closed {
+                        let span = &line[start..end];
+                        if !span.is_empty() {
+                            visit(span);
+                        }
+                        i = end + 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Returns the first failed shader that isn't known to be included by another compiled shader.
+///
+/// A shader whose path fails to canonicalize is treated as unincluded so canonicalize errors never
+/// swallow shader compile failures.
+fn unincluded_shader_error<'a>(
+    failed: impl IntoIterator<Item = (&'a Path, Error)>,
+    included: &BTreeSet<PathBuf>,
+) -> Option<Error> {
+    failed
+        .into_iter()
+        .find(|(file, _)| !fs::canonicalize(file).is_ok_and(|file| included.contains(&file)))
+        .map(|(_, error)| error)
 }
 
 /// Whether a file at `path` is text that may name assets: a scene, prefab, UI, theme, script or
@@ -362,6 +435,8 @@ enum Read {
 /// What [`cook()`] makes of a file, or why it can't, to add to the package.
 enum Made {
     Entry(Kind, Result<Vec<u8>>),
+    /// A cooked model's bytes and how many images it holds.
+    Model(Result<(Vec<u8>, usize)>),
     Ui(Result<cook::ReadUi>),
     /// Its SPIR-V and the files slangc read, its own first.
     Shader(Result<(Vec<u8>, Vec<PathBuf>)>),
@@ -392,7 +467,7 @@ fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>
             });
             Made::Entry(Kind::Texture, ktx2)
         }
-        Take::Model => Made::Entry(Kind::Model, model(path, file)),
+        Take::Model => Made::Model(model(path, file)),
         Take::Font => Made::Entry(Kind::Font, cook::read_font(path, file)),
         Take::Shader => Made::Shader(cook::compile_shader(path, file)),
         Take::Ui => Made::Ui(cook::read_ui(path, root, theme)),
@@ -476,7 +551,7 @@ fn find(
         None => return Err(refused(format!("the package holds no {path}"))),
     }
     if let Some((_, image)) = image {
-        let images = cook::read_model(&path, &root.join(&path))?.images.len();
+        let images = package.model_images.get(&path).copied().unwrap_or(0);
         if !image.parse::<usize>().is_ok_and(|image| image < images) {
             return Err(refused(format!("model {path} has {images} images")));
         }
@@ -484,7 +559,7 @@ fn find(
     Ok(())
 }
 
-/// Model `path`'s file at `file`, cooked as a run from the package reads it.
+/// Model `path`'s file at `file`, cooked as a run from the package reads it, and its image count.
 ///
 /// - Each primitive is packed as a run from glTF packs it ([`cook::pack`]), on the job system's
 ///   threads: its triangles optimized, with levels of detail and meshlets.
@@ -494,7 +569,7 @@ fn find(
 ///
 /// Fails as adding the model fails, and with `cook.uncompressed` for an image that doesn't
 /// compress.
-fn model(path: &str, file: &Path) -> Result<Vec<u8>> {
+fn model(path: &str, file: &Path) -> Result<(Vec<u8>, usize)> {
     let mut model = cook::read_model(path, file)?;
     let compress = |(i, image): (usize, &cook::Image)| {
         let texels = cook::texels(&model, i);
@@ -520,7 +595,9 @@ fn model(path: &str, file: &Path) -> Result<Vec<u8>> {
     for (primitive, mesh) in model.primitives.iter_mut().zip(packed) {
         primitive.mesh = Some(mesh?);
     }
-    cook::model_bytes(path, &model, &images)
+    let image_count = model.images.len();
+    let bytes = cook::model_bytes(path, &model, &images)?;
+    Ok((bytes, image_count))
 }
 
 /// A package as [`cook()`] makes it, and what it holds so far.
@@ -528,6 +605,8 @@ struct Package {
     writer: Writer,
     /// By their paths.
     cooked: BTreeMap<String, Cooked>,
+    /// How many images each cooked model holds, by its path.
+    model_images: BTreeMap<String, usize>,
 }
 
 impl Package {
@@ -553,11 +632,17 @@ impl Package {
 /// Fails with `asset.bad_meta` or `asset.meta_case` for an ID file that doesn't read, and
 /// `asset.duplicate_id` for an ID two ID files hold. Fails with `asset.meta_unknown` for one holding
 /// settings this cooker doesn't know, such as a newer engine's: the package couldn't honour them.
-fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
+fn ids(
+    root: &Path,
+    in_mod: impl Fn(&str) -> bool,
+) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
     let mut ids = HashMap::new();
     let mut exact = BTreeSet::new();
     let mut holders: HashMap<u64, String> = HashMap::new();
     for scanned in asset::scan(root).assets {
+        if in_mod(&scanned.path) {
+            continue;
+        }
         match scanned.meta {
             None => {}
             Some(Ok(meta)) => {
@@ -835,7 +920,7 @@ Targets fragment_main(Varyings input) {
         for name in ["pixels", "stone"] {
             fixture.write(&format!("textures/{name}.png"), &png([5, 3], texel));
         }
-        let (_, kept) = ids(&fixture.0).expect("the IDs");
+        let (_, kept) = ids(&fixture.0, |_| false).expect("the IDs");
         assert_eq!(kept, BTreeSet::from(["textures/pixels.png".to_owned()]));
         for (name, format) in [
             ("pixels", gg_engine::cook::Format::Rgba8),
@@ -1083,7 +1168,9 @@ Targets fragment_main(Varyings input) {
         for name in ["crate.gltf", "torus.gltf", "tiles.gltf", "fox/Fox.gltf"] {
             let file = test_model(name);
             let read = cook::read_model(name, &file).unwrap_or_else(|error| panic!("{error:#}"));
-            let bytes = model(name, &file).unwrap_or_else(|error| panic!("{error:#}"));
+            let (bytes, image_count) =
+                model(name, &file).unwrap_or_else(|error| panic!("{error:#}"));
+            assert_eq!(image_count, read.images.len(), "{name}");
             let cooked = cook::read_cooked_model(name, &bytes)
                 .unwrap_or_else(|error| panic!("{name}: {error:#}"));
             assert_eq!(cooked.primitives.len(), read.primitives.len(), "{name}");
@@ -1118,7 +1205,7 @@ Targets fragment_main(Varyings input) {
         }
         // The torus is enough triangles to simplify.
         let torus = test_model("torus.gltf");
-        let bytes = model("torus.gltf", &torus).unwrap();
+        let (bytes, _) = model("torus.gltf", &torus).unwrap();
         let cooked = cook::read_cooked_model("torus.gltf", &bytes).unwrap();
         let lods = &cooked.primitives[0]
             .mesh
@@ -1211,7 +1298,9 @@ Targets fragment_main(Varyings input) {
             fixture.write(name, &dds(format, [8, 8], &levels(byte)));
         }
         let file = fixture.0.join("square.gltf");
-        let bytes = model("square.gltf", &file).unwrap_or_else(|error| panic!("{error:#}"));
+        let (bytes, image_count) =
+            model("square.gltf", &file).unwrap_or_else(|error| panic!("{error:#}"));
+        assert_eq!(image_count, 3);
         let cooked = cook::read_cooked_model("square.gltf", &bytes)
             .unwrap_or_else(|error| panic!("{error:#}"));
         let held: Vec<_> = (cooked.images.iter())
@@ -1441,5 +1530,238 @@ Targets fragment_main(Varyings input) {
         let error = cook(&fixture.0, &out).expect_err(name);
         assert_eq!(error.code(), code, "{name}: {error:#}");
         assert!(!out.exists(), "{name}");
+    }
+
+    /// Quoted asset paths containing spaces are extracted by `Named` without splitting on spaces.
+    #[test]
+    fn quoted_paths_with_spaces_are_kept_by_named() {
+        let gltf = r#"{
+  "asset": { "version": "2.0" },
+  "scene": 0,
+  "scenes": [{ "nodes": [0] }],
+  "nodes": [{ "mesh": 0 }],
+  "meshes": [{
+    "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "material": 0 }]
+  }],
+  "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }],
+  "textures": [{ "source": 0 }],
+  "images": [{ "uri": "My%20Texture.png" }],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 3,
+      "type": "VEC3",
+      "min": [0.0, 0.0, 0.0],
+      "max": [1.0, 1.0, 0.0]
+    },
+    { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2" }
+  ],
+  "bufferViews": [
+    { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+    { "buffer": 0, "byteOffset": 36, "byteLength": 24 }
+  ],
+  "buffers": [{ "byteLength": 60, "uri": "Fox.bin" }]
+}"#;
+        let triangle: Vec<u8> = [
+            0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+        ]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+        let image = "models/my fox/My Texture.png";
+        let files = [
+            ("models/my fox/Fox.gltf", gltf),
+            (
+                "ui/hud.ui",
+                "image { source: \"models/my fox/My Texture.png\" }",
+            ),
+            (
+                "scripts/fox.luau",
+                "-- don't break on apostrophe\nlocal tex = 'models/my fox/My Texture.png'\n",
+            ),
+        ];
+        let fixture = Fixture::new("quoted_spaces", &files);
+        fixture.write("models/my fox/Fox.bin", &triangle);
+        fixture.write(image, &png([4, 4], [200, 120, 40, 255]));
+        let found = |path: &str| Found {
+            file: fixture.0.join(path),
+            path: path.to_owned(),
+        };
+        let model_found = found("models/my fox/Fox.gltf");
+        let ui_found = found("ui/hud.ui");
+        let script_found = found("scripts/fox.luau");
+
+        // Model alone marks the spaced texture as model-only.
+        let alone = Named::new(&fixture.0, &HashMap::new(), &[(&model_found, Take::Model)]);
+        assert!(alone.model_only(image));
+
+        // Double-quoted path with spaces in UI keeps it.
+        let from_ui = Named::new(
+            &fixture.0,
+            &HashMap::new(),
+            &[(&model_found, Take::Model), (&ui_found, Take::Ui)],
+        );
+        assert!(!from_ui.model_only(image));
+
+        // Single-quoted path with spaces in Luau (after an apostrophe in a comment) keeps it.
+        let from_script = Named::new(
+            &fixture.0,
+            &HashMap::new(),
+            &[(&model_found, Take::Model), (&script_found, Take::File)],
+        );
+        assert!(!from_script.model_only(image));
+    }
+
+    /// Assets and `.meta` files inside `mods/` are excluded from `ids()` and base cooking.
+    #[test]
+    fn mod_metas_are_excluded_from_ids_and_base_cook() {
+        let base_id = id_file("5f3c9a1e07b2d846");
+        let mod_exact = id_file("6a4d0b2f18c9e357").replace(",\n)", ",\n    exact: true,\n)");
+        let files = [
+            ("project.ron", PROJECT),
+            ("scenes/main.ron", SCENE),
+            ("textures/stone.png.meta", &*base_id),
+            ("mods/hats/mod.ron", "(name: \"hats\")"),
+            // Duplicate ID of base texture, invalid meta, and exact flag inside a mod.
+            ("mods/hats/dup.png", ""),
+            ("mods/hats/dup.png.meta", &*base_id),
+            ("mods/hats/broken.png", ""),
+            ("mods/hats/broken.png.meta", "(id: \"broken"),
+            ("mods/hats/exact.png", ""),
+            ("mods/hats/exact.png.meta", &*mod_exact),
+        ];
+        let fixture = Fixture::new("mod_ids", &files);
+        fixture.write("textures/stone.png", &png([4, 4], [100, 120, 140, 255]));
+        let (found_ids, exact) =
+            ids(&fixture.0, |path| path.starts_with("mods/hats/")).expect("mod metas skipped");
+        assert_eq!(found_ids.len(), 1);
+        assert!(found_ids.contains_key("textures/stone.png"));
+        assert!(exact.is_empty());
+
+        let out = fixture.0.join("target/game.ggpk");
+        let cooked = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
+        assert!(
+            cooked
+                .cooked
+                .iter()
+                .all(|entry| !entry.path.starts_with("mods/"))
+        );
+    }
+
+    /// Canonicalize failure on a failed shader never swallows its compile error.
+    #[test]
+    fn shader_canonicalize_failure_surfaces_compile_error() {
+        let fixture = Fixture::new(
+            "shader_canon",
+            &[("included.slang", ""), ("other.slang", "")],
+        );
+        let included_path = fixture.0.join("included.slang");
+        let other_path = fixture.0.join("other.slang");
+        let missing_path = fixture.0.join("missing.slang");
+        let included = BTreeSet::from([fs::canonicalize(&included_path).expect("canonical")]);
+
+        let err = || Error::new(codes::COOK_UNREAD, "compile failed");
+        assert!(unincluded_shader_error([(included_path.as_path(), err())], &included).is_none());
+        assert!(unincluded_shader_error([(other_path.as_path(), err())], &included).is_some());
+        let surfaced = unincluded_shader_error([(missing_path.as_path(), err())], &included)
+            .expect("canonicalize failure must not swallow shader error");
+        assert_eq!(surfaced.code(), codes::COOK_UNREAD);
+    }
+
+    /// `find()` validates `<model>#<index>` references using cached model image counts without
+    /// re-reading the model file from disk.
+    #[test]
+    fn ui_model_image_lookup_uses_cached_count_without_reading_disk() {
+        let mut package = Package {
+            writer: Writer::new(".", None, None),
+            cooked: BTreeMap::new(),
+            model_images: BTreeMap::new(),
+        };
+        package.cooked.insert(
+            "models/fox/Fox.gltf".to_owned(),
+            Cooked {
+                path: "models/fox/Fox.gltf".to_owned(),
+                kind: Kind::Model,
+                id: None,
+                bytes: 0,
+            },
+        );
+        package
+            .model_images
+            .insert("models/fox/Fox.gltf".to_owned(), 2);
+        let nonexistent_root = Path::new("/nonexistent/gg-cook-cache-test");
+        find(
+            "ui/hud.ui",
+            UiAsset::Texture,
+            "models/fox/Fox.gltf#1",
+            nonexistent_root,
+            &HashMap::new(),
+            &package,
+        )
+        .expect("cached index 1 fits");
+        let error = find(
+            "ui/hud.ui",
+            UiAsset::Texture,
+            "models/fox/Fox.gltf#2",
+            nonexistent_root,
+            &HashMap::new(),
+            &package,
+        )
+        .expect_err("cached index 2 is out of range");
+        assert_eq!(error.code(), gg_engine::world_codes::ASSET_NO_TEXTURE);
+        assert!(error.to_string().contains("has 2 images"), "{error}");
+    }
+
+    /// `scan_words` extracts quoted paths around contractions, delimiter-separated paths inside
+    /// quotes, and space-containing quoted paths across all quote delimiters.
+    #[test]
+    fn scan_words_handles_contractions_delimited_and_spaced_quoted_paths() {
+        let collect = |text: &str| {
+            let mut words = Vec::new();
+            scan_words(text, |word| words.push(word.to_owned()));
+            words
+        };
+
+        // Contractions on the same line never swallow quoted paths (with or without spaces).
+        let contractions = collect(
+            "/* hero's */ texture: \"models/hero/tex.png\", /* don't */\n\
+             /* hero's */ local p = 'models/my hero/tex.png' -- don't\n",
+        );
+        assert!(
+            contractions.iter().any(|w| w == "models/hero/tex.png"),
+            "{contractions:?}"
+        );
+        assert!(
+            contractions.iter().any(|w| w == "models/my hero/tex.png"),
+            "{contractions:?}"
+        );
+
+        // Comma- and equals-delimited paths inside quotes are still visited individually.
+        let delimited = collect("list: \"a.png,b.png\", attr: \"path=c.png\"");
+        for expected in ["a.png", "b.png", "c.png"] {
+            assert!(
+                delimited.iter().any(|word| word == expected),
+                "missing {expected} in {delimited:?}"
+            );
+        }
+
+        // Space-containing paths work across double, single, and backtick quotes, including
+        // after escaped quotes on the same line.
+        let spaced = collect(
+            "a = \"say \\\"hi\\\"\" .. \"models/my fox/a b.png\"\n\
+             b = 'say \\'hi\\'' .. 'models/my fox/c d.png'\n\
+             c = `models/my fox/e f.png`\n",
+        );
+        for expected in [
+            "models/my fox/a b.png",
+            "models/my fox/c d.png",
+            "models/my fox/e f.png",
+        ] {
+            assert!(
+                spaced.iter().any(|word| word == expected),
+                "missing {expected} in {spaced:?}"
+            );
+        }
     }
 }

@@ -748,16 +748,38 @@ impl Builder<'_> {
         if node.kind != Kind::Dropdown || options.is_empty() {
             return None;
         }
-        let (count, id) = (options.len() as u32, node.from);
+        let (count, id, ident, shows, item) = (
+            options.len() as u32,
+            node.from,
+            node.ident,
+            node.shows,
+            node.item,
+        );
         let template = self.reader.template;
         let from = template.node(id);
+        // Reserve one node for the `OPTIONS` container itself.
+        let used = self.tree.nodes.len().saturating_add(1);
+        let room = MOST_NODES.saturating_sub(used) as u32;
+        let built = count.min(room).min(u32::from(u16::MAX));
+        if built < count {
+            let name = from.name.as_deref().unwrap_or_default();
+            self.warnings.once(codes::UI_TOO_MANY_NODES, name, |ui| {
+                format!(
+                    "UI `{ui}` has room for {built} of the {count} options of `{name}`: it holds \
+                     at most {MOST_NODES} nodes"
+                )
+            });
+        }
+        if built == 0 {
+            return None;
+        }
         let above = Above {
             parent: None,
-            ident: node.ident,
-            shows: node.shows,
+            ident,
+            shows,
             control: Some(at),
             // Parts read only the item's place, never its list.
-            item: node.item.map(|item| (0, item)),
+            item: item.map(|item| (0, item)),
             keyed: false,
             highlight: None,
         };
@@ -768,17 +790,7 @@ impl Builder<'_> {
             ident: self.tree.nodes[top as usize].ident,
             ..above
         };
-        let room = MOST_NODES.saturating_sub(self.tree.nodes.len()) as u32;
-        if room < count {
-            let name = from.name.as_deref().unwrap_or_default();
-            self.warnings.once(codes::UI_TOO_MANY_NODES, name, |ui| {
-                format!(
-                    "UI `{ui}` has room for {room} of the {count} options of `{name}`: it holds at \
-                     most {MOST_NODES} nodes"
-                )
-            });
-        }
-        for nth in 0..count.min(room).min(u32::from(u16::MAX)) {
+        for nth in 0..built {
             let option = PartNode {
                 part: Part::Option,
                 nth: nth as u16,
@@ -789,7 +801,7 @@ impl Builder<'_> {
         self.tree.nodes[top as usize].end = self.tree.nodes.len() as u32;
         Some(Open {
             node: at,
-            lit: open.lit.min(count - 1),
+            lit: open.lit.min(built - 1),
             ..open
         })
     }
@@ -820,4 +832,116 @@ impl Builder<'_> {
 /// Whether a node has a text of its own as its first child. A field's is among its parts.
 fn labeled(from: &TemplateNode) -> bool {
     from.kind.is_control() && from.kind != Kind::Field && from.text.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{By, Input, UiEvent, UiValue, Way};
+    use crate::testing::{Host, frame, library};
+    use crate::ui::UiInstance;
+
+    /// An open dropdown near `MOST_NODES` clamps `lit` and input bounds to the built options, and
+    /// closes cleanly without creating an empty `OPTIONS` popup when zero options fit.
+    #[test]
+    fn truncated_open_dropdown_clamps_and_closes_when_full() {
+        let library = library(
+            "data { pad: [ { key: 0 } ] }
+             focus: pick
+             for one in pad { stack }
+             dropdown pick { options: [\"A\", \"B\", \"C\", \"D\"]; choice: 3 }",
+        );
+        let file = library.file("test.ui").expect("loaded");
+        let mut ui = UiInstance::new(&library, file, "test");
+        let mut host = Host::default();
+
+        // `cost(steps) = 1 (stack) + 4 (dropdown + 3 parts) = 5`, so `most = MOST_NODES - 5`.
+        // With `MOST_NODES - 7` pad items: 65529 + 4 = 65533 nodes before `open()`, leaving room
+        // for 1 `OPTIONS` container + 2 of the 4 options (`built = 2`).
+        let mut pad = ui.list("pad");
+        for key in 0..(MOST_NODES - 7) as u32 {
+            pad.item(key);
+        }
+        drop(pad);
+        frame(&library, &mut host, |frame| ui.update(frame, 0.0));
+        assert_eq!(ui.0.tree.nodes.len(), MOST_NODES - 3);
+        assert_eq!(ui.focused().map(|name| &**name), Some("pick"));
+
+        // Opening starts with `lit = 3` (the current choice); the next rebuild truncates to 2
+        // built options and clamps `lit` to `1`.
+        frame(&library, &mut host, |frame| {
+            ui.input(
+                frame,
+                Input::Confirm {
+                    down: true,
+                    by: By::Key,
+                },
+            );
+        });
+        assert!(ui.0.open.is_some());
+        // Sending `Move(Down)` triggers `catch_up()` -> `rebuild()`, clamping `lit` to `1`, and
+        // must not advance `lit` past the 2 built options.
+        frame(&library, &mut host, |frame| {
+            ui.input(
+                frame,
+                Input::Move {
+                    way: Way::Down,
+                    repeat: false,
+                },
+            );
+        });
+        assert_eq!(ui.0.tree.nodes.len(), MOST_NODES);
+        assert_eq!(ui.0.open.map(|open| open.lit), Some(1));
+        let warned = ui.warnings().any(|w| w.code == codes::UI_TOO_MANY_NODES);
+        assert!(warned);
+
+        // Wheel scrolling down also stays bounded by the built option count (`1`).
+        frame(&library, &mut host, |frame| {
+            ui.input(frame, Input::Wheel(Vec2::new(0.0, 600.0)));
+        });
+        assert_eq!(ui.0.open.map(|open| open.lit), Some(1));
+
+        // Confirming picks the clamped option `1` and closes.
+        let picked = frame(&library, &mut host, |frame| {
+            ui.input(
+                frame,
+                Input::Confirm {
+                    down: true,
+                    by: By::Key,
+                },
+            )
+        });
+        assert_eq!(
+            picked,
+            Some(UiEvent::Changed("pick".into(), UiValue::Choice(1)))
+        );
+        assert_eq!(ui.0.open, None);
+
+        // With `MOST_NODES - 5` pad items: 65531 + 4 = 65535 nodes (`MOST_NODES - 1`), leaving
+        // room for 0 options once `OPTIONS` is accounted for. `open()` must return `None` and add
+        // no `OPTIONS` node.
+        let mut pad = ui.list("pad");
+        for key in 0..(MOST_NODES - 5) as u32 {
+            pad.item(key);
+        }
+        drop(pad);
+        frame(&library, &mut host, |frame| ui.update(frame, 0.0));
+        assert_eq!(ui.0.tree.nodes.len(), MOST_NODES - 1);
+
+        frame(&library, &mut host, |frame| {
+            ui.input(
+                frame,
+                Input::Confirm {
+                    down: true,
+                    by: By::Key,
+                },
+            );
+        });
+        frame(&library, &mut host, |frame| ui.update(frame, 0.0));
+        assert_eq!(ui.0.open, None, "dropdown with 0 built options must close");
+        assert_eq!(ui.0.tree.nodes.len(), MOST_NODES - 1);
+        let nodes = &ui.0.tree.nodes;
+        let popup = |n: &Node| matches!(n.role, Role::Part(Part::Options | Part::Option, _));
+        assert!(!nodes.iter().any(popup));
+    }
 }

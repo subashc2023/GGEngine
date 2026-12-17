@@ -37,10 +37,30 @@ use crate::{Entity, World};
 
 /// The text of the scene file at `path` from `files`, the disk or the game's package, whole.
 ///
-/// Fails like [`read_scene`](crate::ecs::read_scene).
+/// Refuses files larger than `MOST_SCENE` bytes, and otherwise fails like
+/// [`read_scene`](crate::ecs::read_scene).
 pub(crate) fn read_scene_from(path: &Path, files: &Files) -> Result<String> {
     let _zone = gg_core::zone!();
-    crate::ecs::scene_text(path, files.read(path, u64::MAX))
+    read_scene_within(path, files, crate::ecs::MOST_SCENE as u64)
+}
+
+fn read_scene_within(path: &Path, files: &Files, most: u64) -> Result<String> {
+    let cap = if files.packaged().is_some() {
+        most
+    } else {
+        most.saturating_add(1)
+    };
+    let bytes = files.read(path, cap).and_then(|bytes| {
+        if bytes.len() as u64 > most {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("it's past the most a scene file may have, {most} bytes"),
+            ))
+        } else {
+            Ok(bytes)
+        }
+    });
+    crate::ecs::scene_text(path, bytes)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2316,3 +2336,37 @@ pub(crate) use open_scene::{
 
 #[cfg(all(test, feature = "dev"))]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod read_cap_tests {
+    use super::*;
+    use crate::package::{Kind, Package, Writer};
+
+    #[test]
+    fn oversized_scene_files_are_refused_from_disk_and_package() {
+        let dir = std::env::temp_dir().join(format!("gg-scene-cap-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("made");
+        let file = dir.join("big.ron");
+        fs::write(&file, b"0123456789abcdefX").expect("written");
+        let disk = Files::default();
+        assert!(read_scene_within(&file, &disk, 16).is_err());
+        assert_eq!(
+            read_scene_within(&file, &disk, 17).expect("fits"),
+            "0123456789abcdefX"
+        );
+
+        let mut writer = Writer::new(".", None, None);
+        writer
+            .add("big.ron", None, Kind::File, b"0123456789abcdefX".to_vec())
+            .expect("added");
+        let ggpk = dir.join("game.ggpk");
+        writer.write(&ggpk).expect("written");
+        let packaged = Files::package(Arc::new(Package::open(&ggpk).expect("opened")), dir.clone());
+        assert!(read_scene_within(&file, &packaged, 16).is_err());
+        assert_eq!(
+            read_scene_within(&file, &packaged, 17).expect("fits"),
+            "0123456789abcdefX"
+        );
+        fs::remove_dir_all(&dir).expect("removed");
+    }
+}

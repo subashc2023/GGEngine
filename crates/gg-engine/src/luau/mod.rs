@@ -1833,9 +1833,27 @@ fn order_script_batch(items: &[(Option<String>, Vec<String>)]) -> (Vec<usize>, H
     (order, will_declare)
 }
 
-/// The text of the file at `path`, which is UTF-8.
+/// The most bytes of a script or module file read from the disk or package.
+const MOST_SCRIPT: u64 = 16 << 20;
+
+/// The text of the file at `path`, which is UTF-8 and at most [`MOST_SCRIPT`] bytes.
 fn read(cx: &Context, path: &Path) -> io::Result<String> {
-    let bytes = cx.project.files.read(path, u64::MAX)?;
+    read_within(&cx.project.files, path, MOST_SCRIPT)
+}
+
+fn read_within(files: &crate::package::Files, path: &Path, most: u64) -> io::Result<String> {
+    let cap = if files.packaged().is_some() {
+        most
+    } else {
+        most.saturating_add(1)
+    };
+    let bytes = files.read(path, cap)?;
+    if bytes.len() as u64 > most {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("it's past the most a script file may have, {most} bytes"),
+        ));
+    }
     String::from_utf8(bytes).map_err(|_| io::Error::other("it isn't UTF-8"))
 }
 
@@ -2017,3 +2035,45 @@ mod watch;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod read_cap_tests {
+    use super::*;
+    use crate::package::{Files as PackageFiles, Kind as PackageKind, Package, Writer};
+
+    #[test]
+    fn oversized_script_files_are_refused_from_disk_and_package() {
+        let dir = std::env::temp_dir().join(format!("gg-script-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("made");
+        let file = dir.join("big.luau");
+        std::fs::write(&file, b"return 0123456789").expect("written");
+        let disk = PackageFiles::default();
+        let error = read_within(&disk, &file, 16).expect_err("too large");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            read_within(&disk, &file, 17).expect("fits"),
+            "return 0123456789"
+        );
+
+        let mut writer = Writer::new(".", None, None);
+        writer
+            .add(
+                "big.luau",
+                None,
+                PackageKind::File,
+                b"return 0123456789".to_vec(),
+            )
+            .expect("added");
+        let ggpk = dir.join("game.ggpk");
+        writer.write(&ggpk).expect("written");
+        let packaged =
+            PackageFiles::package(Arc::new(Package::open(&ggpk).expect("opened")), dir.clone());
+        let error = read_within(&packaged, &file, 16).expect_err("too large");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            read_within(&packaged, &file, 17).expect("fits"),
+            "return 0123456789"
+        );
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+}

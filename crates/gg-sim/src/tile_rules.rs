@@ -138,6 +138,9 @@ pub enum Neighbors {
 /// Most steps a tick takes, so a high rate can't stall a tick.
 const MOST_A_TICK: u32 = 8;
 
+/// The most dense tiles a rule step expands a map to, so a wide, sparse map can't blow up memory.
+const MOST_TILES: usize = 1 << 22;
+
 /// Steps every [`TileRules`] one tick.
 pub(crate) fn step(world: &mut World) {
     if world.query::<&TileRules>().next().is_none() {
@@ -205,7 +208,10 @@ impl Stepping {
             map.tiles.iter().map(|row| row.chars().count()),
         );
         let width = width.max().unwrap_or(0);
-        if rows == 0 || width == 0 {
+        let Some(tiles) = rows.checked_mul(width) else {
+            return;
+        };
+        if tiles == 0 || tiles > MOST_TILES {
             return;
         }
         let Self {

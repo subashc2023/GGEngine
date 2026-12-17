@@ -165,13 +165,16 @@ pub(crate) fn flatten(contours: &[Vec<Curve>]) -> Option<Vec<Vec<Piece>>> {
 /// Whether `contours` fill, by the nonzero rule, each point of a cell's `size`.
 ///
 /// The points are `per` a texel each way, evenly apart, so one alone is at a texel's middle.
-pub(crate) fn fill(contours: &[Vec<Piece>], size: [usize; 2], per: usize) -> Vec<bool> {
-    let [width, height] = size.map(|side| side * per);
+/// Returns `None` if the grid's dimensions overflow `usize`.
+pub(crate) fn fill(contours: &[Vec<Piece>], size: [usize; 2], per: usize) -> Option<Vec<bool>> {
+    let width = size[0].checked_mul(per)?;
+    let height = size[1].checked_mul(per)?;
     if width == 0 || height == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
+    let count = width.checked_mul(height)?;
     // How the winding number changes at each point, from the one before it in its row.
-    let mut winds = vec![0_i32; width * height];
+    let mut winds = vec![0_i32; count];
     for &Piece { from, to, .. } in contours.iter().flatten() {
         let [from, to] = [from, to].map(|end| end * per as f64 - 0.5);
         let (low, high) = (from.y.min(to.y).ceil(), from.y.max(to.y).ceil());
@@ -190,7 +193,7 @@ pub(crate) fn fill(contours: &[Vec<Piece>], size: [usize; 2], per: usize) -> Vec
             Some(*winding != 0)
         })
     });
-    rows.collect()
+    Some(rows.collect())
 }
 
 /// The edge of what `contours` fill by the nonzero rule, as closed loops with the inside to their
@@ -199,7 +202,9 @@ pub(crate) fn union(contours: Vec<Vec<Piece>>, work: &mut Work) -> Option<Vec<Ve
     let chains = chains(cut(contours, work)?);
     let pieces: Vec<Piece> = chains.iter().flatten().copied().collect();
     // Each chain looks at every piece, and then for the one after it.
-    work.take(chains.len() * (pieces.len() + chains.len()))?;
+    let total = pieces.len().checked_add(chains.len())?;
+    let steps = chains.len().checked_mul(total)?;
+    work.take(steps)?;
     let mut first = 0;
     let mut edges: Vec<Vec<Piece>> = Vec::new();
     for mut chain in chains {

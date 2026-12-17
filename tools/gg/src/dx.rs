@@ -83,6 +83,16 @@ impl Fat {
     }
 }
 
+/// Why [`Dx::hotpatch`] didn't build a patch.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PatchError {
+    /// The edited sources didn't compile: the game runs on as it was (`patch_failed`).
+    Compile(Failure),
+    /// The patch couldn't be linked, stubbed or mapped against the running build, so a rebuild is
+    /// needed. Holds why.
+    Rebuild(String),
+}
+
 /// Whether gg builds patches itself instead of `dx tools hotpatch`.
 ///
 /// gg does on macOS, unless `GG_DX_PATCHES` is `1`, to compare or to fall back. Only gg's own
@@ -354,21 +364,25 @@ impl Dx {
     /// build. gg's own patches also map the functions of `restart`, the last restart in place, if
     /// given. dx's patches can't.
     ///
-    /// Fails with `gg.build` if dx can't run, the patch doesn't build, or its thunks can't be
-    /// mended.
+    /// Fails with [`PatchError::Compile`] if dx or rustc can't compile the patch, and with
+    /// [`PatchError::Rebuild`] if linking, stubbing or mapping the patch was refused and needs a
+    /// full rebuild.
     pub(crate) fn hotpatch(
         &self,
         fat: &Fat,
         aslr_reference: u64,
         restart: Option<&Restart>,
-    ) -> Result<Value, Failure> {
+    ) -> Result<Value, PatchError> {
         if own_patches() {
             return self.own_hotpatch(fat, aslr_reference, restart);
         }
         let decimal = aslr_reference.to_string();
         let args = ["tools", "hotpatch", "--aslr-reference", &decimal];
         let mut command = self.command(&args);
-        let mut child = command.stdin(Stdio::piped()).spawn().map_err(cant)?;
+        let mut child = command
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| PatchError::Compile(cant(error)))?;
         let mut stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let said = thread::scope(|scope| {
@@ -384,17 +398,24 @@ impl Dx {
             // A patch builds one crate: no stages to print.
             said(stdout, |_| {})
         });
-        let status = child.wait().map_err(cant)?;
+        let status = child
+            .wait()
+            .map_err(|error| PatchError::Compile(cant(error)))?;
         let table = match said.table {
             Some(table) if status.success() => table,
-            _ => return Err(self.failed(&args[..2], status, said.errors)),
+            _ => {
+                return Err(PatchError::Compile(self.failed(
+                    &args[..2],
+                    status,
+                    said.errors,
+                )));
+            }
         };
         if cfg!(all(windows, target_arch = "x86_64"))
             && let Some(lib) = table["lib"].as_str()
         {
             keep_rax(Path::new(lib), aslr_reference).map_err(|error| {
-                let message = format!("can't mend the thunks of patch {lib}: {error}");
-                Failure::new(codes::GG_BUILD, message)
+                PatchError::Rebuild(format!("can't mend the thunks of patch {lib}: {error}"))
             })?;
         }
         Ok(table)
@@ -402,19 +423,17 @@ impl Dx {
 
     /// Builds a patch like [`hotpatch`](Self::hotpatch), but in gg ([`hotpatch::hotpatch`]).
     ///
-    /// Fails with `gg.build` if the executable's symbols can't be read or the patch doesn't build.
+    /// Preserves [`Failed::Rustc`] as [`PatchError::Compile`] and [`Failed::Other`] as
+    /// [`PatchError::Rebuild`] so non-compile refusals fall back to a rebuild.
     fn own_hotpatch(
         &self,
         fat: &Fat,
         aslr_reference: u64,
         restart: Option<&Restart>,
-    ) -> Result<Value, Failure> {
+    ) -> Result<Value, PatchError> {
         let (package, bin) = (&self.package, &self.bin);
         let symbols = fat.symbols().as_ref().map_err(|error| {
-            Failure::new(
-                codes::GG_BUILD,
-                format!("can't build a patch of {package}: {error}"),
-            )
+            PatchError::Rebuild(format!("can't build a patch of {package}: {error}"))
         })?;
         let link_args = self.cache.join("link_args.txt");
         let build = hotpatch::Build {
@@ -425,19 +444,8 @@ impl Dx {
             root: &self.root,
             link_args: &link_args,
         };
-        hotpatch::hotpatch(&build, aslr_reference).map_err(|failed| {
-            let what = format!("rustc's build of a patch of -p {package} --bin {bin}");
-            let message = match failed {
-                Failed::Rustc(status, errors) if errors.is_empty() => {
-                    format!("{what} failed ({status}), saying no more")
-                }
-                Failed::Rustc(_, errors) => {
-                    format!("{what} failed:\n\n{}", build::listed_errors(&errors))
-                }
-                Failed::Other(why) => format!("a patch of -p {package} --bin {bin}: {why}"),
-            };
-            Failure::new(codes::GG_BUILD, message)
-        })
+        hotpatch::hotpatch(&build, aslr_reference)
+            .map_err(|failed| own_patch_error(package, bin, failed))
     }
 
     /// The dx command with `args`, run from the workspace's root, with stdout piped.
@@ -487,6 +495,23 @@ impl Dx {
             format!("`{what}` failed:\n\n{}", build::listed_errors(&errors))
         };
         Failure::new(codes::GG_BUILD, message)
+    }
+}
+
+/// Converts a [`hotpatch::Failed`] into a [`PatchError`], keeping rustc errors distinct from
+/// link/stub/TLS refusals that require a full rebuild.
+fn own_patch_error(package: &str, bin: &str, failed: Failed) -> PatchError {
+    match failed {
+        Failed::Rustc(status, errors) => {
+            let what = format!("rustc's build of a patch of -p {package} --bin {bin}");
+            let message = if errors.is_empty() {
+                format!("{what} failed ({status}), saying no more")
+            } else {
+                format!("{what} failed:\n\n{}", build::listed_errors(&errors))
+            };
+            PatchError::Compile(Failure::new(codes::GG_BUILD, message))
+        }
+        Failed::Other(why) => PatchError::Rebuild(why),
     }
 }
 
@@ -1253,5 +1278,35 @@ mod tests {
         arm[0x44..0x46].copy_from_slice(&0xAA64u16.to_le_bytes());
         assert_eq!(mend(&mut arm, main), None);
         assert_eq!(mend(&mut [0; 64], main), None);
+    }
+
+    #[test]
+    fn own_patch_error_distinguishes_rustc_from_rebuild_refusals() {
+        #[cfg(unix)]
+        let status = std::os::unix::process::ExitStatusExt::from_raw(1 << 8);
+        #[cfg(windows)]
+        let status = std::os::windows::process::ExitStatusExt::from_raw(1);
+        let rustc = own_patch_error(
+            "shards",
+            "gg-shards",
+            Failed::Rustc(status, vec!["error[E0308]: mismatched types".to_owned()]),
+        );
+        match rustc {
+            PatchError::Compile(failure) => {
+                assert_eq!(failure.code, codes::GG_BUILD.as_str());
+                assert!(failure.message.contains("mismatched types"));
+            }
+            PatchError::Rebuild(why) => panic!("expected Compile, got Rebuild({why})"),
+        }
+
+        let refused = own_patch_error(
+            "shards",
+            "gg-shards",
+            Failed::Other("patch references thread-local symbol".to_owned()),
+        );
+        assert_eq!(
+            refused,
+            PatchError::Rebuild("patch references thread-local symbol".to_owned())
+        );
     }
 }

@@ -367,3 +367,37 @@ fn a_fight_goes_alike_from_the_start_and_from_a_copy() {
     assert_eq!(run(&mut copy, fighters, 70), after, "from a copy");
     assert_eq!([before, after].concat(), first);
 }
+
+/// Non-finite and zero-area attack hitboxes never strike defenders.
+#[test]
+fn non_finite_attack_hitboxes_never_strike() {
+    let mut world = World::seeded(23);
+    let bad = vec![
+        Hitbox {
+            center: Vec2::NAN,
+            ..attack(0, 1)
+        },
+        Hitbox {
+            size: Vec2::NAN,
+            ..attack(0, 1)
+        },
+        Hitbox {
+            center: Vec2::INFINITY,
+            ..attack(0, 1)
+        },
+        Hitbox {
+            size: Vec2::INFINITY,
+            ..attack(0, 1)
+        },
+        Hitbox {
+            center: Vec2::ZERO,
+            size: Vec2::ZERO,
+            ..attack(0, 1)
+        },
+    ];
+    fighter(&mut world, 0.0, bad, None);
+    fighter(&mut world, 0.0, vec![hurt()], None);
+    tick(&mut world);
+    assert!(sent(&mut world, "Hit").is_empty());
+    assert!(sent(&mut world, "HitLanded").is_empty());
+}
