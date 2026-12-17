@@ -7,7 +7,7 @@ use std::mem;
 use std::ops::Range;
 
 use gg_core::math::{Mat4, Vec2, Vec3};
-use gg_renderer::{Draws, Panel, Shaders, Sprite, Viewport};
+use gg_renderer::{Draws, Panel, Room, Shaders, Sprite, Viewport};
 
 use crate::font::Fonts;
 use crate::{Align, TextEffects, TextStyle};
@@ -27,9 +27,23 @@ pub(crate) struct Drawn {
     anchors: Vec<(usize, [Align; 2])>,
     clip: Option<[Vec2; 2]>,
     texts: Vec<(Range<usize>, Vec2)>,
+    /// Where [`reserve`](Self::reserve)'s callers this frame may have ended `texts` and
+    /// `anchors`.
+    promised: [usize; 2],
 }
 
 impl Drawn {
+    /// Makes room for `room` after what it holds and what earlier calls made room for this frame,
+    /// with as much again to spare: its draws, a text's place for each text, and an anchor.
+    fn reserve(&mut self, room: Room) {
+        let [texts, anchors] = &mut self.promised;
+        *texts = (*texts).max(self.texts.len()) + room.texts;
+        *anchors = (*anchors).max(self.anchors.len()) + 1;
+        hold(&mut self.texts, *texts);
+        hold(&mut self.anchors, *anchors);
+        self.draws.reserve(room);
+    }
+
     /// Places later draws from `anchor` and clips them to `clip` (canvas units from the anchor).
     /// A new anchor starts a run and sets the clip again, so the clip is placed with its run.
     fn anchor(&mut self, anchor: [Align; 2], clip: Option<[Vec2; 2]>) {
@@ -68,8 +82,16 @@ impl Drawn {
         self.texts.clear();
         self.anchors.clear();
         self.clip = None;
+        self.promised = [0; 2];
         mem::swap(into, &mut self.draws);
         self.draws.clear();
+    }
+}
+
+/// Makes `vec` hold `end` items without growing, twice as many when it's short.
+fn hold<T>(vec: &mut Vec<T>, end: usize) {
+    if vec.capacity() < end {
+        vec.reserve((2 * end).saturating_sub(vec.len()));
     }
 }
 
@@ -138,6 +160,14 @@ impl<'a> Canvas<'a> {
     /// own scissor. So changing it at each draw costs a draw each instead of one instanced draw.
     pub fn set_clip(&mut self, clip: Option<[Vec2; 2]>) {
         self.clip = clip;
+    }
+
+    /// Makes room for drawing `room`, none of its texts of more than `longest` glyphs, after what
+    /// this frame's canvas holds and what earlier calls made room for. So drawing no more than
+    /// that allocates nothing, wherever the draws before ended ([`Draws::reserve`]).
+    pub(crate) fn reserve(&mut self, room: Room, longest: usize) {
+        self.fonts.reserve_glyphs(longest);
+        self.drawn.reserve(room);
     }
 
     /// Draws `sprite` this frame, placed by `transform` from the anchor.

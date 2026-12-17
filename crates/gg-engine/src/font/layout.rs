@@ -169,6 +169,15 @@ impl Fonts {
         glyphs.drain(..)
     }
 
+    /// Makes room for laying out texts of `glyphs` glyphs each, their coats' included, with as
+    /// much again to spare.
+    pub(crate) fn reserve_glyphs(&mut self, glyphs: usize) {
+        // Each lay-out drains them.
+        if self.glyphs.capacity() < glyphs {
+            self.glyphs.reserve(2 * glyphs);
+        }
+    }
+
     /// The first line's baseline of the text [`lay_out`](Self::lay_out) laid out last, up from its
     /// origin, in the units of its style's size.
     ///

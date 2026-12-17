@@ -1140,6 +1140,34 @@ fn a_ui_draws_on_the_canvas() {
     assert_eq!(game.frame.canvas.len(), 0);
 }
 
+/// A UI scrolled to more than it ever drew allocates nothing as it glides there and stays.
+#[test]
+fn scrolling_to_more_than_was_drawn_allocates_nothing() {
+    // One label, so shaping holds it from the first frame. The later rows show it three times,
+    // filled, so the end draws more than twice the top: past any room the top grew. One of them
+    // with a shadow and an outline is three times as many glyphs as a text drew before.
+    let row = |n: usize| match n > 15 {
+        true => {
+            "stack { width: 400; height: 60; fill: #ffffff; text \"ROW\"; text \"ROW\"
+                text \"ROW\" { text.shadow: 0 0 0.06 #000000@0.95; text.outline: 0.02 #000000 }
+            }\n"
+        }
+        false => "text \"ROW\" { height: 60 }\n",
+    };
+    let rows: String = (1..=30).map(row).collect();
+    let text = format!("scroll list {{ anchor: start start; width: 400; height: 180\n{rows}}}");
+    let (mut game, ui) = Game::new("ui-scroll-room", &text);
+    game.frames(10);
+    let top = game.frame.canvas.len();
+    let list = ui.rect(&mut game.cx, "list").expect("a scroll").middle();
+    game.send(&[cursor(f64::from(list.x), f64::from(list.y))]);
+    game.send(&[Event::Scroll(Scroll::Lines { x: 0.0, y: -30.0 })]);
+    let (allocations, ()) = counted(|| game.frames(60));
+    let end = game.frame.canvas.len();
+    assert!(end > 2 * top, "{end} draws at the end, {top} at the top");
+    assert_eq!(allocations, 0);
+}
+
 /// The files of a library, to save and look at, with no context.
 struct Saves {
     reads: Reads,

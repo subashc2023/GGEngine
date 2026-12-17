@@ -3,7 +3,7 @@
 use std::mem;
 
 use gg_core::math::{Mat4, Vec2};
-use gg_renderer::{Panel, Sprite};
+use gg_renderer::{Panel, Room, Sprite};
 use gg_ui::{Paint, Piece, Rect, TextLook};
 
 use super::host::{self, Names};
@@ -22,16 +22,30 @@ enum By {
     Glyph,
 }
 
+/// The most glyphs that [`draw`] makes room for, about 2 MB of draws: a UI holding one long text
+/// would hold 24 MB for it.
+const MOST_ROOM: usize = 1 << 14;
+
 /// Draws `paint` on `canvas`, which starts at [`ANCHOR`]. Returns how many draws that takes: one
 /// for each change of what draws, or of the clip.
 ///
-/// An image that was removed since draws nothing.
+/// - An image that was removed since draws nothing.
+/// - It first makes room for all `paint` holds at most ([`Paint::most`]), its glyphs to
+///   [`MOST_ROOM`]. So a UI that scrolls to more than it drew before allocates nothing.
 pub(super) fn draw(
     paint: &Paint,
     canvas: &mut Canvas<'_>,
     assets: &Assets,
     names: &Names,
 ) -> usize {
+    let most = &paint.most;
+    let room = Room {
+        glyphs: most.glyphs.min(MOST_ROOM),
+        texts: most.texts,
+        panels: most.panels,
+        sprites: most.images,
+    };
+    canvas.reserve(room, most.longest.min(MOST_ROOM));
     let (mut runs, mut last) = (0, None);
     let mut count = |by: Option<By>| {
         let was = mem::replace(&mut last, by);
