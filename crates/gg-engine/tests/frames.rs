@@ -208,7 +208,7 @@ enum Act {
 }
 
 /// A press or let-go of an action's button, like a game's command: plain data the tick applies.
-/// Here the tick applies it by forgetting.
+/// Here the tick applies it by forgetting. A tick takes one for each button, the last.
 #[derive(Reflect)]
 struct Press {
     /// Spin's button, or else Jump's.
@@ -823,7 +823,14 @@ impl Layer for Scene {
                 _ => return,
             };
             let spin = act == Act::Spin;
-            commands.push(Press { spin, down });
+            // A frame held up, as on a loaded machine, brings every click since at once. A press
+            // each would grow the queue past the room the warm-up's clicks made.
+            commands.with_pending(|pending| {
+                match pending.iter_mut().find(|press| press.spin == spin) {
+                    Some(press) => press.down = down,
+                    None => pending.push(Press { spin, down }),
+                }
+            });
         });
         ControlFlow::Continue(())
     }
