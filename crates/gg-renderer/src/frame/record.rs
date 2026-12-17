@@ -13,6 +13,7 @@ use crate::behind::{BehindData, SplitData};
 use crate::cluster::ClusterData;
 use crate::display::OutputLight;
 use crate::fog::FogData;
+use crate::light::GpuLight;
 use crate::mesh::{
     Casting, CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Part, Runs, Shaded, Uploaded,
     Way,
@@ -1070,10 +1071,15 @@ impl Recorder<'_> {
             // which the tracer's pass samples. Paths find shadows, occlusion and reflections by
             // their rays, and leave the haze out. The data holds the lights as uploaded, not as
             // the binning pass copies them, because the tracer doesn't wait for the binning pass.
+            // Those start past an image sky's sun, the first of them, which paths take from the
+            // sky's image.
+            let skipped = u32::from(viewing.image_sun).min(shared.light_count);
             let traced_data = |sampled: &dyn Fn(ImageId) -> u32| FrameData {
                 sky: sky_data(viewing, sampled)
                     .map(|sky| sky.data)
                     .unwrap_or_default(),
+                lights: shared.lights + u64::from(skipped) * size_of::<GpuLight>() as u64,
+                light_count: shared.light_count - skipped,
                 ..*shared
             };
             // The micromaps' bake and the emitters' pass read only the materials of `shared`.

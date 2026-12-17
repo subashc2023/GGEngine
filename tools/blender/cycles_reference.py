@@ -9,8 +9,8 @@ Run it in a worker::
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
 with the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
 cornell_box_plastic.txt adds, the textures cornell_box_textured.txt adds, the spheres
-cornell_box_smooth.txt adds, the glass cornell_box_glass.txt adds and the thin walls
-cornell_box_thin_glass.txt adds. `bounces` is the most
+cornell_box_smooth.txt adds, the glass cornell_box_glass.txt adds, the thin walls
+cornell_box_thin_glass.txt adds and the sky open_sky.txt adds. `bounces` is the most
 a path bounces, as Cycles' Max Bounces counts them: 0 lights each point only straight from the
 lights. `shadows` false turns every object's shadow-ray visibility off, so nothing casts a shadow.
 `filter` is `box`, a box filter a pixel wide, as the engine's paths jitter within their pixels, or
@@ -38,11 +38,15 @@ Multiscatter GGX, Blender's default, its Specular Tint white and its diffuse Lam
   KHR_materials_volume is. Blender's glTF importer never sets Thin Wall, so it makes every glass
   a solid's.
 
-Both faces of every triangle are shaded, in a black world. Quads are flat. A sphere is smooth, of
-custom normals out from its middle, its corners shared so that MikkTSpace's tangents are the ones
-its file's format gives. Every object keeps Cycles' default Geometry Offset of 0.1, which lifts
-shadow rays off a smooth triangle that turns from the light, and no Shading Offset. Its point
-lights have no radius and its suns no angle: deltas, as the engine's lights are.
+Both faces of every triangle are shaded, in a black world unless the scene has a sky. A sky is an
+image of the texels its line makes, read through an Environment Texture, linear, turned by a
+Mapping node: the world, of strength 1, that Cycles draws ways toward by its importance map.
+
+Quads are flat. A sphere is smooth, of custom normals out from its middle, its corners shared so
+that MikkTSpace's tangents are the ones its file's format gives. Every object keeps Cycles' default
+Geometry Offset of 0.1, which lifts shadow rays off a smooth triangle that turns from the light,
+and no Shading Offset. Its point lights have no radius and its suns no angle: deltas, as the
+engine's lights are.
 
 Textures are images made from the scene's texels, sampled at the nearest texel (Closest) at their
 full size, with the texture cache off, as the engine's paths sample them. Maps hook up as Blender's
@@ -183,6 +187,21 @@ def read_scene(path):
             elif kind in ('point', 'sun'):
                 values = [float(word) for word in rest]
                 scene['lights'].append((kind.upper(), Vector(values[0:3]), values[3:6]))
+            elif kind == 'sky':
+                if len(rest) != 22:
+                    raise ValueError(f'{where}: a sky takes its size and 20 numbers')
+                values = [float(word) for word in rest[2:]]
+                scene['sky'] = {
+                    'size': (int(rest[0]), int(rest[1])),
+                    'zenith': values[0:3],
+                    'horizon': values[3:6],
+                    'ground': values[6:9],
+                    'glow': values[9:12],
+                    'toward_sun': values[12:15],
+                    'sun': values[15:18],
+                    'radius': values[18],
+                    'turn': values[19],
+                }
             else:
                 raise ValueError(f'{where}: no line starts {kind!r}')
     return scene
@@ -263,6 +282,76 @@ def image_of(name, texture):
     # Blender's rows run from the bottom.
     image.pixels.foreach_set(rgba[::-1].astype(np.float32).ravel())
     return image
+
+
+def sky_texels(sky):
+    """The texels of `sky`, as `read_scene` reads it: rows of RGB from the top.
+
+    Each is the sky along the way through its center, as open_sky.txt says, worked out in 64 bits,
+    then rounded to 32, then to a half float, as gpu.rs makes them: so both hold the same image. The
+    dot product and the power keep gpu.rs's order of operations.
+    """
+    width, height = sky['size']
+    across = 2.0 * math.pi * ((np.arange(width) + 0.5) / width - 0.5)
+    down = math.pi * (np.arange(height) + 0.5) / height
+    sine = np.sin(down)[:, None]
+    x = sine * np.cos(across)[None, :]
+    y = np.broadcast_to(np.cos(down)[:, None], x.shape)
+    z = sine * np.sin(across)[None, :]
+    toward = np.array(sky['toward_sun'], dtype=np.float64)
+    toward = toward / math.sqrt(toward[0] ** 2 + toward[1] ** 2 + toward[2] ** 2)
+    facing = x * toward[0] + y * toward[1] + z * toward[2]
+    zenith, horizon, ground, glow, sun = (
+        np.array(sky[key], dtype=np.float64)
+        for key in ('zenith', 'horizon', 'ground', 'glow', 'sun')
+    )
+    above = horizon + (zenith - horizon) * y[..., None]
+    light = np.where((y >= 0.0)[..., None], above, ground)
+    squared = np.maximum(facing, 0.0) ** 2
+    fourth = squared * squared
+    light = light + glow * (fourth * fourth)[..., None]
+    on_sun = facing >= math.cos(math.radians(sky['radius']))
+    light = light + np.where(on_sun[..., None], sun, 0.0)
+    return light.astype(np.float32).astype(np.float16).astype(np.float32)
+
+
+def world_of(sky):
+    """A world of `sky`, as `read_scene` reads it: its image through an Environment Texture.
+
+    A Mapping node turns each way from the world's into the image's. Blender's +Z is the scene's +Y,
+    so the image turned counterclockwise about it reads each way turned the other way.
+    """
+    width, height = sky['size']
+    rgba = np.ones((height, width, 4), dtype=np.float32)
+    rgba[..., 0:3] = sky_texels(sky)
+    image = bpy.data.images.new('sky', width, height, alpha=True, float_buffer=True)
+    image.colorspace_settings.name = 'Non-Color'
+    # Blender's rows run from the bottom.
+    image.pixels.foreach_set(rgba[::-1].ravel())
+    world = bpy.data.worlds.new('sky')
+    if hasattr(world, 'use_nodes'):
+        world.use_nodes = True
+    nodes = world.node_tree.nodes
+    nodes.clear()
+    links = world.node_tree.links
+    coordinates = nodes.new('ShaderNodeTexCoord')
+    turned = nodes.new('ShaderNodeMapping')
+    turned.vector_type = 'VECTOR'
+    turned.inputs['Rotation'].default_value = (0.0, 0.0, -math.radians(sky['turn']))
+    texture = nodes.new('ShaderNodeTexEnvironment')
+    texture.image = image
+    texture.interpolation = 'Linear'
+    texture.projection = 'EQUIRECTANGULAR'
+    background = nodes.new('ShaderNodeBackground')
+    background.inputs['Strength'].default_value = 1.0
+    output = nodes.new('ShaderNodeOutputWorld')
+    # A world's Object coordinates are the way each ray looks.
+    links.new(coordinates.outputs['Object'], turned.inputs['Vector'])
+    links.new(turned.outputs['Vector'], texture.inputs['Vector'])
+    links.new(texture.outputs['Color'], background.inputs['Color'])
+    links.new(background.outputs['Background'], output.inputs['Surface'])
+    world.cycles.sampling_method = 'AUTOMATIC'
+    return world
 
 
 def material_of(name, made_of, textures, images):
@@ -519,13 +608,16 @@ def build(read, bounces, shadows, point):
     seeing.matrix_world = UP @ Matrix.Translation(eye) @ turn
     scene.collection.objects.link(seeing)
     scene.camera = seeing
-    world = bpy.data.worlds.new('black')
-    if hasattr(world, 'use_nodes'):
-        world.use_nodes = True
-    background = next(node for node in world.node_tree.nodes if node.type == 'BACKGROUND')
-    background.inputs['Color'].default_value = (0.0, 0.0, 0.0, 1.0)
-    background.inputs['Strength'].default_value = 0.0
-    scene.world = world
+    if 'sky' in read:
+        scene.world = world_of(read['sky'])
+    else:
+        world = bpy.data.worlds.new('black')
+        if hasattr(world, 'use_nodes'):
+            world.use_nodes = True
+        background = next(node for node in world.node_tree.nodes if node.type == 'BACKGROUND')
+        background.inputs['Color'].default_value = (0.0, 0.0, 0.0, 1.0)
+        background.inputs['Strength'].default_value = 0.0
+        scene.world = world
 
     render = scene.render
     render.engine = 'CYCLES'

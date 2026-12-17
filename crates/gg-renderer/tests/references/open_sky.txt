@@ -1,0 +1,60 @@
+# Open ground under a sky made in code, its sun in its image: a white block, a polished silver
+# sphere, a rough gold block and a glossy black one. gpu.rs's
+# `paths_traced_under_the_sky_match_cycles` traces it, and tools/blender's cycles_reference.py
+# renders its references with Cycles, each of a number of bounces.
+#
+# Its format is cornell_box_smooth.txt's, with one line more:
+#
+# sky W H  R G B  R G B  R G B  R G B  X Y Z  R G B  RADIUS  TURN
+#                               an equirectangular image W texels across and H down, as the
+#                               engine's image skies map one: center column toward +X, a quarter
+#                               across toward -Z, top row straight up. Then its zenith's, horizon's
+#                               and ground's radiance, its glow's toward the sun, the way toward
+#                               the sun in the image, of any length, the sun's radiance, and its
+#                               radius in degrees. TURN, in degrees, turns the image about +Y,
+#                               counterclockwise seen from above, as `SkyImage::rotation` does. A
+#                               texel of 1 is 1 cd/m² to the engine, 1 W/m²/sr to Cycles
+#
+# Texel (x, y) holds the sky along the way d through its center, ((x + 0.5) / W, (y + 0.5) / H)
+# across and down the image, s the unit way toward the sun:
+#
+#   above the horizon (d.y >= 0)  horizon + (zenith - horizon) d.y, below it ground
+#   plus                          glow max(d·s, 0)^8, and the sun's radiance where d·s >= cos RADIUS
+#
+# each channel worked out in 64 bits, then rounded to 32, then to a half float, as the engine holds
+# an image of high dynamic range. Cycles reads the image through an Environment Texture, linear,
+# and the engine's paths read it as the sky's light. Both filter it bilinearly between texel
+# centers, across its left and right edges.
+#
+# The sun, 0.8 degrees in radius, is 18 texels and 82% of the light on the open ground, and the
+# engine finds it as an image sky's sun. Turned 30 degrees, it shines from 32 degrees up, right of
+# the view and beyond the blocks. So their shadows fall toward the camera, the faces the camera
+# sees take the sky's light alone, and the sphere mirrors the sun near its rim. The ground spans
+# 40 m, so the sky's ground shows only in a band below the horizon. No quad lies on another.
+
+size 192 128
+camera 0 0.9 -3.4  0 0.45 0.2  40
+sky 1024 512  0.12 0.25 0.65  0.65 0.72 0.8  0.18 0.15 0.12  0.5 0.38 0.2  -0.801 0.53 0.288  24000 21000 16000  0.8  30
+material ground  0.35 0.35 0.35  0 0 0
+material white  0.8 0.8 0.8  0 0 0
+metal silver  0.97 0.96 0.91  0.05
+metal gold  1 0.78 0.34  0.35
+plastic black  0 0 0  0.2
+
+quad ground  -20 0 -20  -20 0 20  20 0 20  20 0 -20
+quad white  -1.1 0.9 0.35  -1.1 0.9 0.8  -0.65 0.9 0.8  -0.65 0.9 0.35
+quad white  -1.1 0 0.35  -1.1 0.9 0.35  -0.65 0.9 0.35  -0.65 0 0.35
+quad white  -0.65 0 0.8  -0.65 0.9 0.8  -1.1 0.9 0.8  -1.1 0 0.8
+quad white  -1.1 0 0.8  -1.1 0.9 0.8  -1.1 0.9 0.35  -1.1 0 0.35
+quad white  -0.65 0 0.35  -0.65 0.9 0.35  -0.65 0.9 0.8  -0.65 0 0.8
+quad gold  0.6 0.45 0.25  0.6 0.45 0.7  1.05 0.45 0.7  1.05 0.45 0.25
+quad gold  0.6 0 0.25  0.6 0.45 0.25  1.05 0.45 0.25  1.05 0 0.25
+quad gold  1.05 0 0.7  1.05 0.45 0.7  0.6 0.45 0.7  0.6 0 0.7
+quad gold  0.6 0 0.7  0.6 0.45 0.7  0.6 0.45 0.25  0.6 0 0.25
+quad gold  1.05 0 0.25  1.05 0.45 0.25  1.05 0.45 0.7  1.05 0 0.7
+quad black  -0.55 0.3 -0.75  -0.55 0.3 -0.4  -0.2 0.3 -0.4  -0.2 0.3 -0.75
+quad black  -0.55 0 -0.75  -0.55 0.3 -0.75  -0.2 0.3 -0.75  -0.2 0 -0.75
+quad black  -0.2 0 -0.4  -0.2 0.3 -0.4  -0.55 0.3 -0.4  -0.55 0 -0.4
+quad black  -0.55 0 -0.4  -0.55 0.3 -0.4  -0.55 0.3 -0.75  -0.55 0 -0.75
+quad black  -0.2 0 -0.75  -0.2 0.3 -0.75  -0.2 0.3 -0.4  -0.2 0 -0.4
+sphere silver  0 0.38 0.35  0.38  48 24

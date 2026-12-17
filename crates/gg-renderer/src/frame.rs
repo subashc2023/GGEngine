@@ -528,6 +528,9 @@ struct Viewing<'a> {
     read_light: bool,
     atmosphere: Option<atmosphere::Seen>,
     shining: &'a [RenderLight],
+    /// Whether the first of the lights shining is an image sky's sun, which paths traced take
+    /// from the sky's image instead.
+    image_sun: bool,
     sky: Option<(Source, f32)>,
     tables: &'a Option<atmosphere::Plan>,
     plan: &'a Option<sky::Plan>,
@@ -966,6 +969,7 @@ impl Renderer {
             read_light: self.read_light && !data.read_view,
             atmosphere,
             shining,
+            image_sun: image_sun.is_some(),
             sky,
             tables: &tables,
             plan: &plan,
@@ -1111,13 +1115,18 @@ impl Renderer {
         if let (Some(samples), Some(true), Some(trace)) =
             (decided.samples, decided.path_traced, &mut self.passes.trace)
         {
+            // An image sky's sun lights paths from the sky's image, not as a light. `shining` puts
+            // it first among the lights, and their order keeps it first.
+            let lights = self.passes.lighting.lights();
+            let lights = &lights[usize::from(image_sun.is_some()).min(lights.len())..];
             let seen = trace::Seen {
                 number,
                 size,
                 clip_from_world: unjittered,
-                lights: bytemuck::cast_slice(self.passes.lighting.lights()),
+                lights: bytemuck::cast_slice(lights),
                 sky: sky.map(|(_, luminance)| luminance),
                 prefiltered: plan.is_some(),
+                turn: sky.map_or(0.0, |(source, _)| source.turn()),
                 exposure,
                 uploaded: self.passes.meshes.uploaded(),
                 samples,

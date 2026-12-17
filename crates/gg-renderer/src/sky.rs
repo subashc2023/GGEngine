@@ -171,7 +171,9 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight])
 /// a starry sky isn't one, nor a lamp in a bright room. The sky's light leaves the sun out. The sun
 /// lights in place of the frame's directional lights, casting shadows as far as the brightest of
 /// them would. It does so from the fourth frame showing the image, and until then the directional
-/// lights light. A sky without a sun, such as an overcast one, lights by all of itself.
+/// lights light. A sky without a sun, such as an overcast one, lights by all of itself. Paths
+/// traced take the sun from the image with the rest of the sky instead, as Cycles does, and leave
+/// the light out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyImage {
     /// Its equirectangular image of the world around.
@@ -233,6 +235,15 @@ impl Source {
         match self {
             Source::Image { sky, shown, .. } => Some((sky.texture.index, *shown)),
             Source::Atmosphere(_) => None,
+        }
+    }
+
+    /// How far the sky is turned about +Y: an image sky's [`SkyImage::rotation`], 0 for the
+    /// atmosphere.
+    pub(crate) fn turn(&self) -> f32 {
+        match self {
+            Source::Image { sky, .. } => sky.rotation,
+            Source::Atmosphere(_) => 0.0,
         }
     }
 

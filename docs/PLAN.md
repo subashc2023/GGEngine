@@ -188,6 +188,9 @@ Each phase's milestones, and what each deferred, are in git history.
   Lambert's law through a copy of the view, rough glass blurring by GGX's own lobe, glass casting
   its colored light into the sun's shadows and reflecting what the view shows, and what blends
   split at the nearest glass, a fragment at a time (2026-12-16)
+- **Image skies as Cycles renders them**: paths take an image sky's light from the image, its sun
+  included, and draw ways toward it by exact chances over its texels; held pixel by pixel to
+  Cycles on open ground under a sky made in code (2026-12-17)
 
 ## Open
 
@@ -351,7 +354,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
 | Ray-traced GI and reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
-| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures, smooth meshes and glass, a scene each: spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past those |
+| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures, smooth meshes, glass and image skies, a scene each: spots' cones and lights' ranges | Traced views must stand for Blender's light past those |
 
 ### Text, a game's UI and audio
 

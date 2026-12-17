@@ -120,6 +120,7 @@ fn main() -> ExitCode {
     run_cornell_boxes(&mut tests, "");
     run!(
         tests,
+        paths_traced_under_the_sky_match_cycles,
         the_rasters_lights_match_cycles_in_the_cornell_box,
         path_traced_ground_shades_as_its_brdf,
         path_traced_sky_light_is_drawn_toward_a_bright_patch,
@@ -290,6 +291,7 @@ fn main() -> ExitCode {
     run_cornell_boxes(&mut tests, " walking hierarchies");
     run!(
         tests walking hierarchies,
+        paths_traced_under_the_sky_match_cycles,
         path_traced_ground_shades_as_its_brdf,
         path_traced_sky_light_is_drawn_toward_a_bright_patch,
         path_traced_sunlight_matches_the_rasters,
@@ -11086,9 +11088,50 @@ fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 ///
 /// It skips lavapipe, where a box takes about a minute and a GPU about a second. The gates still
 /// run it on a GPU, and shorter path traced tests still run on lavapipe.
-fn paths_traced_through_the_cornell_box_match_cycles(
-    (name, text, references): (&str, &str, [CyclesRender; 2]),
-) {
+fn paths_traced_through_the_cornell_box_match_cycles(cornell_box: (&str, &str, [CyclesRender; 2])) {
+    traced_as_cycles(cornell_box);
+}
+
+/// The scene [`paths_traced_under_the_sky_match_cycles`] traces, and Cycles' renders of it.
+const OPEN_SKY: (&str, &str, [CyclesRender; 2]) = (
+    "open_sky",
+    include_str!("references/open_sky.txt"),
+    [
+        (
+            1,
+            include_bytes!("references/open_sky_1.pfm"),
+            include_bytes!("references/open_sky_1_error.pfm"),
+        ),
+        (
+            8,
+            include_bytes!("references/open_sky_8.pfm"),
+            include_bytes!("references/open_sky_8_error.pfm"),
+        ),
+    ],
+);
+
+/// Paths traced under an image sky match Cycles' render of it, pixel by pixel, held as
+/// [`paths_traced_through_the_cornell_box_match_cycles`] holds the boxes.
+///
+/// The scene is `references/open_sky.txt`: open ground under a sky made in code and turned 30
+/// degrees, its sun 0.8 degrees in radius in its image and 82% of the open ground's light. On the
+/// ground stand a white block, a polished silver sphere, a rough gold block and a glossy black
+/// one, their shadows falling toward the camera. Paths take the sky's light from its image, sun and
+/// all, as Cycles' world reads it through an Environment Texture. So it fails on the image read
+/// turned or filtered otherwise, on the sun lit as a light (the sphere would mirror none of it,
+/// the shadows would be sharp, and only the camera's points would find it past the ground), and on
+/// ways drawn toward the sky weighed wrongly against bounces. Each is traced bouncing at most once,
+/// then at most 8 times, against Cycles' renders: 16 batches of 16,384 paths a pixel,
+/// `open_sky_B.pfm` and `open_sky_B_error.pfm`.
+///
+/// It skips lavapipe, as the boxes do.
+fn paths_traced_under_the_sky_match_cycles() {
+    traced_as_cycles(OPEN_SKY);
+}
+
+/// Holds paths traced through scene `text`, named `name`, to Cycles' renders of it, `references`,
+/// as [`paths_traced_through_the_cornell_box_match_cycles`] says.
+fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
     let paths = std::env::var("GG_CORNELL_PATHS").map_or(CORNELL_PATHS, |paths| {
         paths.parse().expect("GG_CORNELL_PATHS is a count")
     });
@@ -11114,6 +11157,7 @@ fn paths_traced_through_the_cornell_box_match_cycles(
         lights: scene.lights.clone(),
         ..Stores::default()
     };
+    stores.sky = (scene.sky.as_ref()).map(|sky| sky.image(&mut stores.textures));
     let draws = scene.draws(&mut stores, |_, finish| finish.material());
     let viewpoint = scene.viewpoint();
     let viewport = filling(scene.size);
@@ -11695,7 +11739,8 @@ fn light_read(renderer: &Renderer) -> Vec<Vec3> {
 /// `references/cornell_box_lights.txt` adds, the metals `references/cornell_box_metal.txt` adds,
 /// the plastics `references/cornell_box_plastic.txt` adds, the textures
 /// `references/cornell_box_textured.txt` adds, the spheres `references/cornell_box_smooth.txt`
-/// adds and the glass `references/cornell_box_glass.txt` adds.
+/// adds, the glass `references/cornell_box_glass.txt` adds and the sky `references/open_sky.txt`
+/// adds.
 struct CornellBox {
     size: [u32; 2],
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
@@ -11712,6 +11757,7 @@ struct CornellBox {
     spheres: Vec<BoxSphere>,
     /// Its point lights and suns, at an exposure of 1.
     lights: Vec<RenderLight>,
+    sky: Option<BoxSky>,
 }
 
 /// A texture of a [`CornellBox`], sampled at the nearest texel.
@@ -11801,6 +11847,67 @@ enum Slot {
     Surface,
     Normal,
     Emission,
+}
+
+/// The sky of a [`CornellBox`], laid out as `references/open_sky.txt` says.
+struct BoxSky {
+    /// Its image's texels across and down.
+    size: [u32; 2],
+    /// Its radiance at the zenith, at the horizon and below it, then its glow's toward the sun.
+    zenith: DVec3,
+    horizon: DVec3,
+    ground: DVec3,
+    glow: DVec3,
+    /// The way toward its sun in its image, of any length, and the sun's radiance.
+    toward_sun: DVec3,
+    sun: DVec3,
+    /// The sun's radius, and how far the image is turned about +Y, in degrees.
+    radius: f64,
+    turn: f64,
+}
+
+impl BoxSky {
+    /// Its image added to `textures` as the sky, turned, each texel as its file's format says.
+    ///
+    /// Each texel is worked out in the order of operations `tools/blender/cycles_reference.py`
+    /// takes, so both hold the same half floats.
+    fn image(&self, textures: &mut Textures) -> SkyImage {
+        use std::f64::consts::PI;
+        let (sin, cos) = (math::libm::sin, math::libm::cos);
+        let [width, height] = self.size;
+        let length = (self.toward_sun.x * self.toward_sun.x
+            + self.toward_sun.y * self.toward_sun.y
+            + self.toward_sun.z * self.toward_sun.z)
+            .sqrt();
+        let toward = self.toward_sun / length;
+        // Degrees to radians by Python's `math.radians`, as numpy's does it.
+        let radians = PI / 180.0;
+        let reach = cos(self.radius * radians);
+        let texture = sky_texture(textures, self.size, |x, y| {
+            let across = 2.0 * PI * ((f64::from(x) + 0.5) / f64::from(width) - 0.5);
+            let down = PI * (f64::from(y) + 0.5) / f64::from(height);
+            let sine = sin(down);
+            let way = DVec3::new(sine * cos(across), cos(down), sine * sin(across));
+            let facing = way.x * toward.x + way.y * toward.y + way.z * toward.z;
+            let mut light = if way.y >= 0.0 {
+                self.horizon + (self.zenith - self.horizon) * way.y
+            } else {
+                self.ground
+            };
+            let squared = facing.max(0.0) * facing.max(0.0);
+            let fourth = squared * squared;
+            light += self.glow * (fourth * fourth);
+            if facing >= reach {
+                light += self.sun;
+            }
+            light.as_vec3().to_array()
+        });
+        SkyImage {
+            texture,
+            luminance: 1.0,
+            rotation: (self.turn * radians) as f32,
+        }
+    }
 }
 
 /// A smooth sphere of a [`CornellBox`], laid out as `references/cornell_box_smooth.txt` says.
@@ -12121,6 +12228,7 @@ impl CornellBox {
         let mut quads = Vec::new();
         let mut spheres = Vec::new();
         let mut lights = Vec::new();
+        let mut sky = None;
         let numbers = |words: &[&str]| -> Vec<f32> {
             (words.iter())
                 .map(|word| word.parse().expect("a number"))
@@ -12282,6 +12390,25 @@ impl CornellBox {
                         shadow_distance: None,
                     });
                 }
+                "sky" => {
+                    assert_eq!(rest.len(), 22, "a sky takes its size and 20 numbers");
+                    let size_of = |word: &str| word.parse().expect("a size in texels");
+                    let read: Vec<f64> = (rest[2..].iter())
+                        .map(|word| word.parse().expect("a number"))
+                        .collect();
+                    let color = |at: usize| DVec3::from_slice(&read[at..at + 3]);
+                    sky = Some(BoxSky {
+                        size: [size_of(rest[0]), size_of(rest[1])],
+                        zenith: color(0),
+                        horizon: color(3),
+                        ground: color(6),
+                        glow: color(9),
+                        toward_sun: color(12),
+                        sun: color(15),
+                        radius: read[18],
+                        turn: read[19],
+                    });
+                }
                 _ => panic!("no line of the Cornell box starts {kind:?}"),
             }
         }
@@ -12294,6 +12421,7 @@ impl CornellBox {
             quads,
             spheres,
             lights,
+            sky,
         }
     }
 }
@@ -12975,11 +13103,11 @@ fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
 }
 
 /// How far [`path_traced_sky_light_is_drawn_toward_a_bright_patch`]'s pixels may stray from their
-/// mean under the even sky, as a share of it: 0.055 as traced, 0.092 with bounces weighed by their
-/// first scattering alone, 0.023 with no ways drawn toward the sky.
+/// mean under the even sky, as a share of it: 0.055 as traced, 0.124 with no ways drawn toward the
+/// sky, where the bounces that would leave below the ground's horizon end.
 const EVEN_SKY_STRAY: f32 = 0.07;
-/// And under the patch: 0.072 as traced, and 0.073 moved; 0.19 with no ways drawn toward the sky,
-/// and 0.17 moved with the ways still drawn toward where it was.
+/// And under the patch: 0.058 as traced, and 0.058 moved; 0.31 with no ways drawn toward the sky,
+/// and 0.20 moved with the ways still drawn toward where it was.
 const PATCHED_SKY_STRAY: f32 = 0.12;
 
 /// Path-traced sunlight on a rough gray plane matches the raster's within [`SUNLIGHT_ERROR`].
@@ -13100,9 +13228,11 @@ fn the_rasters_sky_light_matches_paths_traced() {
     let mut missed = Vec::new();
     for (row, y) in [("metal", HEIGHT * 3 / 4), ("dielectric", HEIGHT / 4)] {
         for i in 0..STRIPS {
+            // Over 31 by 31 of the strip's pixels, 5 in from its sides, which all see alike: the
+            // paths' mean strays from their light by about 0.15% on the roughest metal.
             let center = [WIDTH / STRIPS * i + WIDTH / STRIPS / 2, y];
             let [raster, traced] =
-                [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 5));
+                [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 15));
             let off = luminance(raster) / luminance(traced) - 1.0;
             let bound = if row == "metal" {
                 METAL_SKY_LIGHT_ERROR[i as usize]
@@ -13391,14 +13521,16 @@ const GRAZING_SKY_LIGHT_ERROR: [[[f32; 5]; 2]; 2] = [
 /// How far the raster's sky light on a dielectric may stray from the paths', as a share of their
 /// luminance.
 ///
-/// The raster is within 1.2% at each roughness.
+/// The raster is within 1.3% at each roughness.
 const SKY_LIGHT_ERROR: f32 = 0.015;
 
 /// How far [`the_rasters_sky_light_matches_paths_traced`]'s metal strips may stray, by roughness.
 ///
-/// Roughness 0.75 misses by 2.5% and 1 by 1.4%, as docs/DEFECTS.md keeps: the split sum's lookup
-/// alone, since both scale a metal's GGX alike for what it scatters more than once. Weighed by the
-/// cube's own lobe, 0.75 missed by 4.8%.
+/// Roughness 0.75 misses by 2.3% and 1 by 1.7% of the light the paths' BRDF integrates to over the
+/// sky in f64, which the paths match within 0.1% at 4,096 a pixel; at the test's 256, 2.4% and
+/// 1.8%. That's the split sum's lookup alone, as docs/DEFECTS.md keeps, since both scale a metal's
+/// GGX alike for what it scatters more than once. Weighed by the cube's own lobe, 0.75 missed by
+/// 4.8%.
 const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.01, 0.025, 0.04, 0.02];
 
 /// The raster's sky light under TAA matches paths traced, at 45 degrees and near grazing.

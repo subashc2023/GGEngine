@@ -30,7 +30,7 @@
 //!   them by, as they change. As only what they read changes, it refits the tree, and builds it
 //!   anew once that stops.
 //! - The sky's distribution, by which paths draw ways toward its light, is in a graph buffer that
-//!   a pass of its own makes as the sky changes.
+//!   two passes of their own make as the sky changes: its cells' weights, then their sums.
 //! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
 //!   name. A pixel takes the paths a frame that come nearest [`FRAME_TIME`] on the GPU, one at
 //!   least ([`Pace`]), until the samples asked for. After that, the image holds.
@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 
 use bytemuck::{NoUninit, Pod, Zeroable};
 use gg_bvh::{Placed, Scene as Parts, Top};
-use gg_core::math::{DMat4, DVec3, Mat4, Vec3};
+use gg_core::math::{DMat4, DVec3, Mat4, Vec3, libm};
 use gg_core::{Result, label};
 use gg_gpu::{
     Blas, BufferId, ComputePass, ComputePipeline, Device, Frame, GpuBuffer, Graph, ImageId,
@@ -88,9 +88,17 @@ const GROUP: u32 = 8;
 /// key of 8 and three words, as `parts_of` in `shaders/emitter_tree.slang` lays them out.
 const TREE_BYTES: u64 = 116;
 
-/// The bytes the sky's distribution takes: `SKY_TEXELS` + 1 sums of an `f32`, as `sky_main` in
-/// `shaders/trace.slang` writes them.
-const SKY_BYTES: u64 = (6 * 64 * 64 + 1) * 4;
+/// The most cells across the sky's distribution's grid, and down: `SKY_WIDTH` in
+/// `shaders/trace.slang`, and half of it.
+const SKY_GRID: [u32; 2] = [1024, 512];
+
+/// The bytes the sky's distribution takes at most: a word each for its grid's cells across and
+/// down, then its sums, one more than its cells, as `sky_main` in `shaders/trace.slang` writes
+/// them.
+const SKY_BYTES: u64 = (3 + SKY_GRID[0] as u64 * SKY_GRID[1] as u64) * 4;
+
+/// A workgroup's side in `sky_weights_main` (`shaders/trace.slang`), in cells.
+const SKY_GROUP: u32 = 8;
 
 /// The most paths a pixel takes in a frame until a frame since tracing started over is timed.
 ///
@@ -304,6 +312,7 @@ struct TraceData {
     center: [f32; 3],
     rows: [[f32; 3]; 3],
     glass_as_cycles: u32,
+    sky_turn: [f32; 2],
 }
 
 /// `TracePush` in `shaders/trace.slang`, field for field.
@@ -407,6 +416,9 @@ pub(crate) struct Seen<'a> {
     /// prefiltered anew in this frame.
     pub(crate) sky: Option<f32>,
     pub(crate) prefiltered: bool,
+    /// How far an image sky is turned, as [`SkyImage::rotation`](crate::SkyImage::rotation) says:
+    /// 0 for the atmosphere.
+    pub(crate) turn: f32,
     pub(crate) exposure: f32,
     /// As [`MeshPass::uploaded`] says.
     pub(crate) uploaded: bool,
@@ -425,7 +437,7 @@ pub(crate) struct Seen<'a> {
 /// - Where it bakes micromaps, the bake's, writing their [`Opacity`], and the build's, building
 ///   BLASes over them.
 /// - The emitters', which builds their `tree`.
-/// - The sky's, which makes its distribution, `sky`.
+/// - The sky's two, which make its distribution, `sky`: the weights of its cells, then their sums.
 /// - The paths', with the view's size, the light it sums into, and the colors it writes. The view
 ///   shows those colors.
 /// - Where asked, the read of those colors back ([`Renderer::light_read`]).
@@ -436,6 +448,7 @@ pub(crate) struct Plan {
     emitting: PassId,
     tree: BufferId,
     weighing: PassId,
+    summing: PassId,
     sky: BufferId,
     pass: PassId,
     size: [u32; 2],
@@ -1000,6 +1013,7 @@ pub(crate) struct TracePass {
     pipeline: ComputePipeline,
     emitting: ComputePipeline,
     weighing: ComputePipeline,
+    summing: ComputePipeline,
     scene: Scene,
     /// The instances the frame traces, and their [`Bits`], kept so frames don't allocate.
     found: Vec<TracedInstance>,
@@ -1031,6 +1045,7 @@ pub(crate) struct TracePass {
     clip_from_world: Mat4,
     lights: Vec<u8>,
     sky: Option<f32>,
+    turn: f32,
     exposure: f32,
     bounces: u32,
     glass_as_cycles: bool,
@@ -1088,7 +1103,13 @@ impl TracePass {
                 spirv,
                 c"emitters_main",
             )?,
-            weighing: ComputePipeline::new(device, "path traced sky", spirv, c"sky_main")?,
+            weighing: ComputePipeline::new(
+                device,
+                "path traced sky weights",
+                spirv,
+                c"sky_weights_main",
+            )?,
+            summing: ComputePipeline::new(device, "path traced sky", spirv, c"sky_main")?,
             scene,
             found: Vec::new(),
             kept: HashSet::new(),
@@ -1107,6 +1128,7 @@ impl TracePass {
             clip_from_world: Mat4::ZERO,
             lights: Vec::new(),
             sky: None,
+            turn: 0.0,
             exposure: 0.0,
             bounces: 0,
             glass_as_cycles: false,
@@ -1147,7 +1169,7 @@ impl TracePass {
     /// build's, of `baking` bytes of micromaps' opacity, if any, the emitters', building a tree of
     /// up to `room` emitters, the sky's, the paths', then the read of their colors if `read`.
     ///
-    /// The sky's and the paths' sample `sky`, the sky's light, if the frame prefilters it.
+    /// The sky's passes and the paths' sample `sky`, the sky's light, if the frame prefilters it.
     pub(crate) fn plan(
         graph: &mut Graph,
         size: [u32; 2],
@@ -1173,10 +1195,15 @@ impl TracePass {
         let emitting = graph.compute(label!("path traced emitters"));
         let emitting = emitting.write_buffer(tree).add();
         let weighing = (sky.clone()).fold(
-            graph.compute(label!("path traced sky")),
+            graph.compute(label!("path traced sky weights")),
             ComputePass::sample,
         );
         let weighing = weighing.write_buffer(weights).add();
+        let summing = (sky.clone()).fold(
+            graph.compute(label!("path traced sky")),
+            ComputePass::sample,
+        );
+        let summing = summing.write_buffer(weights).add();
         let pass = sky.fold(graph.compute(label!("path trace")), ComputePass::sample);
         let pass = pass
             .read_buffer(tree)
@@ -1190,6 +1217,7 @@ impl TracePass {
             emitting,
             tree,
             weighing,
+            summing,
             sky: weights,
             pass,
             size,
@@ -1270,8 +1298,8 @@ impl TracePass {
         let settled = self.refitting && !moved;
         self.building = picked > 0 && (fresh || settled);
         self.refitting = picked > 0 && !self.building && moved;
-        // The sky's distribution reads its light, which a frame prefiltering anew changes. The
-        // frames keep it only while each frame traces.
+        // The sky's distribution reads its light, which a frame prefiltering anew changes, laid
+        // over an image sky unturned. The frames keep it only while each frame traces.
         self.weighing_sky = !followed || seen.prefiltered || seen.sky != self.sky;
         // A waiting frame starts over too: one that went on would sum paths the next frame takes
         // again by the same seeds.
@@ -1283,6 +1311,7 @@ impl TracePass {
             || seen.clip_from_world != self.clip_from_world
             || seen.lights != &self.lights[..]
             || seen.sky != self.sky
+            || seen.turn != self.turn
             || seen.prefiltered
             || seen.exposure != self.exposure
             || seen.bounces != self.bounces
@@ -1298,6 +1327,7 @@ impl TracePass {
             self.lights.clear();
             self.lights.extend_from_slice(seen.lights);
             self.sky = seen.sky;
+            self.turn = seen.turn;
             self.exposure = seen.exposure;
             self.bounces = seen.bounces;
             self.glass_as_cycles = seen.glass_as_cycles;
@@ -1358,16 +1388,26 @@ impl TracePass {
             pass.dispatch([1, 1, 1]);
         }
         drop(pass);
-        let mut pass = frame.compute(plan.weighing);
-        if self.weighing_sky {
-            let shared = frame_data(&|image| pass.sampled(image));
-            push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
-            push.sky = pass.address(plan.sky);
-            pass.set_pipeline(&self.weighing);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([1, 1, 1]);
+        // The weights of the grid's cells, a thread a cell of the largest grid, then their sums.
+        let sky_passes = [
+            (
+                plan.weighing,
+                &self.weighing,
+                SKY_GRID.map(|side| side / SKY_GROUP),
+            ),
+            (plan.summing, &self.summing, [1, 1]),
+        ];
+        for (planned, pipeline, [across, down]) in sky_passes {
+            let mut pass = frame.compute(planned);
+            if self.weighing_sky {
+                let shared = frame_data(&|image| pass.sampled(image));
+                push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
+                push.sky = pass.address(plan.sky);
+                pass.set_pipeline(pipeline);
+                pass.push_constants(bytemuck::bytes_of(&push));
+                pass.dispatch([across, down, 1]);
+            }
         }
-        drop(pass);
         let mut pass = frame.compute(plan.pass);
         let shared = frame_data(&|image| pass.sampled(image));
         let mut trace = TraceData {
@@ -1384,6 +1424,7 @@ impl TracePass {
             center: [0.0; 3],
             rows: [[0.0; 3]; 3],
             glass_as_cycles: u32::from(self.glass_as_cycles),
+            sky_turn: [libm::cosf(self.turn), libm::sinf(self.turn)],
         };
         match &self.scene {
             Scene::Queried(queried) => trace.scene = halves(queried.tlas.address()),

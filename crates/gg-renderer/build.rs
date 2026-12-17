@@ -110,7 +110,15 @@ const COMPUTE: [(&str, &[&str]); 28] = [
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),
     ("taa", &["resolve_main"]),
-    ("trace", &["trace_main", "emitters_main", "sky_main"]),
+    (
+        "trace",
+        &[
+            "trace_main",
+            "emitters_main",
+            "sky_weights_main",
+            "sky_main",
+        ],
+    ),
     ("visibility", &["shade_main", "normal_main"]),
     (
         "prefilter",
@@ -214,6 +222,7 @@ fn main() {
     let walked = &[
         ("walk_main", "compute"),
         ("emitters_main", "compute"),
+        ("sky_weights_main", "compute"),
         ("sky_main", "compute"),
     ];
     jobs.add("trace", "trace_walked", walked);

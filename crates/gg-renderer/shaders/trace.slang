@@ -6,10 +6,13 @@
 // Unidirectional path tracing with next-event estimation, as pbrt-v4's `PathIntegrator` has it:
 // - At each point a path reaches, the light of one of the frame's lights, by a shadow ray: lights
 //   are deltas. It's picked by its share of the light they all would reflect there unshadowed
-//   (`light_reaching`). The sky holds no sun a directional light stands for.
+//   (`light_reaching`). An image sky's sun isn't among them: it lights from the sky's image.
 // - The light of one emitter, a triangle whose material gives off light: one a light tree picks by
 //   where it is and faces (emitter_tree.slang), a point uniform on it, and a shadow ray.
-// - The sky's light: a way drawn by its light (`sky_direction`), and a shadow ray.
+// - The sky's light: a way drawn by its light (`sky_direction`), and a shadow ray. An image sky's
+//   light is its image's, sun and all, as Cycles' world reads an Environment Texture
+//   (`sky_light`). The atmosphere's is its cube's, which leaves out the sun's disk: its sun is a
+//   light.
 // - Then a bounce by one of the point's lobes (`Lobes`): diffuse, specular, or its glass's.
 // - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them.
 //   Each way's light is weighed against the other's density by the power heuristic (Veach, 1997,
@@ -145,11 +148,14 @@ struct Trace {
     float3 rows[3];
     // 1 to take rough glass's refraction unchecked, as Cycles evaluates it (`glass_scattered`).
     uint glass_as_cycles;
+    // The cosine and sine of how far an image sky is turned about +Y, counterclockwise seen from
+    // above, as sky.rs's `SkyImage::rotation`; 1 and 0 for the atmosphere.
+    float2 sky_turn;
 };
 
 // What the passes read: the paths' (`trace_main`, `walk_main`) all; the emitters'
 // (`emitters_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the sky's
-// (`sky_main`) `frame`'s sky and `sky`.
+// (`sky_weights_main`, `sky_main`) `frame`'s sky and `sky`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
@@ -161,9 +167,10 @@ struct TracePush {
     uint2* emitters;
     // The emitters' tree (emitter_tree.slang), which `emitters_main` builds.
     EmitterNode* tree;
-    // The sky's distribution, which `sky_main` makes: `SKY_TEXELS` + 1 sums, each of the texels'
-    // weights before it, the last their total. A total of 0 draws none.
-    float* sky;
+    // The sky's distribution, which `sky_weights_main` and `sky_main` make: its grid's cells across
+    // and down, 0 to draw none, then each cell's count of 2^32ths before it, a cell's count its
+    // chance of being drawn, and the last their total (`sky_direction`).
+    uint* sky;
     // GGX's tables, as `Frame::coat` in mesh.slang, written once.
     float* coat;
     // How many emitters there are: 0 for none, or where `tree` holds too few rows for them.
@@ -187,12 +194,16 @@ Random seeded(uint2 pixel, uint path) {
     return random;
 }
 
-// The next of `random`'s numbers, from 0 to below 1.
-float next(inout Random random) {
+// The next of `random`'s 32-bit words, each as likely.
+uint next_word(inout Random random) {
     random.state = random.state * 747796405u + 2891336453u;
     uint word = ((random.state >> ((random.state >> 28u) + 4u)) ^ random.state) * 277803737u;
-    word = (word >> 22u) ^ word;
-    return float(word >> 8) * (1.0 / 16777216.0);
+    return (word >> 22u) ^ word;
+}
+
+// The next of `random`'s numbers, from 0 to below 1.
+float next(inout Random random) {
+    return float(next_word(random) >> 8) * (1.0 / 16777216.0);
 }
 
 // Where a ray leaving `p` on a surface of unit normal `n`, toward `n`'s side, starts so that it
@@ -1471,69 +1482,141 @@ float hit_weight(Hit hit, Found at, float3 direction, float3 last_at, float3 las
     return weighed(last_density, density);
 }
 
-// The sky as a light, as pbrt-v4's `ImageInfiniteLight` is, by a cube: next-event estimation draws
-// its ways by a distribution `sky_main` makes over faces of `SKY_FACE` texels a side, each texel
-// weighed by the luminance of the specular cube's level 0 over it times its solid angle. A texel
-// by binary search of its sums, then a point uniform on its square of the face. Paths read the
-// light at level 0, finer: still unbiased, as MIS gives bounces all the weight where the
-// distribution draws nothing. An alias table would draw in one step, not 15; the search costs
-// little beside the shadow ray.
+// The sky as a light, as pbrt-v4's `ImageInfiniteLight` is: next-event estimation draws its ways by
+// a distribution `sky_main` makes over the cells of a grid across an equirectangular image, each
+// weighed by its light times its solid angle (`sky_weight`), then a point uniform across its cell.
+// An image sky's grid is its image's texels, halved until they fit `SKY_WIDTH` (`sky_grid`), laid
+// over the image unturned: turning the sky turns the ways drawn. The atmosphere's grid is
+// `ATMOSPHERE_GRID`, over its cube.
+//
+// - The cells' sums are integers below 2^32, and a word of 32 bits draws a cell: each cell's chance
+//   is exactly what its density says. Floats would round the chances of a grid's dim cells by a
+//   few percent, and a draw of 24 bits as much again.
+// - Paths read the sky's light finer than the cells: still unbiased, as MIS gives bounces all the
+//   weight where the distribution draws nothing.
+// - A binary search finds the cell, in 19 steps for the largest grid. An alias table would draw in
+//   one; the search costs little beside the shadow ray.
 
-// Texels a side of the distribution's faces: about 1.4 degrees each, a third of the ring of glow
-// Bistro's sky keeps round its sun past prefilter.slang's `SUN_REACH`.
-static const uint SKY_FACE = 64;
-// Its texels, face by face and row by row in each, as `cube_direction` numbers them.
-static const uint SKY_TEXELS = 6 * SKY_FACE * SKY_FACE;
+// The most cells across an image sky's grid; it has at most half as many down. Bistro's 1K sky
+// keeps its texels, which put a sun of 0.5 degrees in a few cells.
+static const uint SKY_WIDTH = 1024;
+// The atmosphere's grid: its cube is smooth, as the sun's disk is a light.
+static const uint2 ATMOSPHERE_GRID = uint2(256, 128);
+// The most cells a grid has.
+static const uint SKY_CELLS = SKY_WIDTH * SKY_WIDTH / 2;
+// 2^32, what the sums count the cells' chances out of.
+static const float WORDS = 4294967296.0;
 
-// The density by solid angle of the sky's distribution drawing the way through point `st`, from -1
-// to 1, of its texel `i`: the texel's share over its square's area on the face, which a way through
-// `st` sees shrunk by (1 + st·st)^(3/2). Its total is above 0.
-float drawn_density(uint i, float2 st) {
-    float* sums = push.sky;
-    float area = 4.0 / float(SKY_FACE * SKY_FACE);
-    float squared = 1.0 + dot(st, st);
-    return (sums[i + 1] - sums[i]) / sums[SKY_TEXELS] * squared * sqrt(squared) / area;
+// The grid of the sky's distribution in `frame`: its cells across and down, and how many times an
+// image sky's texels were halved to it. None, 0, in a frame without a sky.
+uint3 sky_grid(Frame frame) {
+    if (frame.specular_levels == 0) {
+        return uint3(0);
+    }
+    if (frame.sky == 0) {
+        return uint3(ATMOSPHERE_GRID, 0);
+    }
+    uint width, height;
+    textures[frame.sky].GetDimensions(width, height);
+    uint halved = 0;
+    while ((width >> halved) > SKY_WIDTH || (height >> halved) > SKY_WIDTH / 2) {
+        halved++;
+    }
+    return uint3(max(width >> halved, 1u), max(height >> halved, 1u), halved);
+}
+
+// The unit way through point `uv` of an equirectangular image, as `equirect` maps ways, and the
+// sine of its angle from straight up.
+float3 equirect_way(float2 uv, out float sine) {
+    float across = 2.0 * PI * (uv.x - 0.5);
+    float down = PI * uv.y;
+    sine = sin(down);
+    return float3(sine * cos(across), cos(down), sine * sin(across));
+}
+
+// Way `way` in the world, turned back into the sky's image, as `Trace::sky_turn` says.
+float3 into_image(float3 way) {
+    float2 turn = push.trace->sky_turn;
+    return float3(turn.x * way.x - turn.y * way.z, way.y, turn.y * way.x + turn.x * way.z);
+}
+
+// Way `way` in the sky's image, turned into the world.
+float3 out_of_image(float3 way) {
+    float2 turn = push.trace->sky_turn;
+    return float3(turn.x * way.x + turn.y * way.z, way.y, turn.x * way.z - turn.y * way.x);
+}
+
+// The sky's light along unit way `way`, unexposed: an image sky's image, filtered as the view
+// draws it (sky.slang), else the atmosphere's cube, its specular light's level 0.
+float3 sky_light(Frame frame, float3 way) {
+    if (frame.sky != 0) {
+        Texture2D image = textures[frame.sky];
+        uint width, height;
+        image.GetDimensions(width, height);
+        SamplerState repeat = samplers[LINEAR_REPEAT];
+        float3 light = equirect(image, repeat, float2(width, height), into_image(way));
+        // Kept finite, as the view's sky keeps it: a game's own texels may not be.
+        return finite(light * frame.sky_luminance);
+    }
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    return cubes[frame.specular].SampleLevel(clamp_, way, 0.0).rgb * frame.sky_luminance;
+}
+
+// Sum `i` of the sky's distribution: the cells' counts before cell `i`, past its header.
+uint sky_sum(uint i) {
+    return push.sky[2 + i];
+}
+
+// The density by solid angle with which the sky's distribution draws a way through cell `i` of
+// its grid, `grid` cells, `sine` the sine of the way's angle from straight up.
+float cell_density(uint i, uint2 grid, float sine) {
+    float chance = float(sky_sum(i + 1) - sky_sum(i)) / WORDS;
+    // A cell is uniform over its share of the image, and a point of it spans 2π² sin θ of solid
+    // angle over a unit of the image's area.
+    return chance * float(grid.x * grid.y) / (2.0 * PI * PI * max(sine, 1e-6));
 }
 
 // A way toward the sky drawn by its distribution, and the density by solid angle it's drawn with:
-// 0 for none.
+// 0 for none. A word past the sums' total, about one in a hundred, draws none (`sky_main`).
 float3 sky_direction(inout Random random, out float density) {
-    float* sums = push.sky;
-    float total = sums[SKY_TEXELS];
+    uint2 grid = uint2(push.sky[0], push.sky[1]);
+    uint count = grid.x * grid.y;
     density = 0.0;
-    if (!(total > 0.0)) {
+    uint drawn = next_word(random);
+    if (count == 0 || drawn >= sky_sum(count)) {
         return float3(0.0, 1.0, 0.0);
     }
-    // The last texel whose sum before it is at most the number drawn, which the next sum passes:
-    // one of some weight, but where rounding takes the number to the total.
-    float drawn = next(random) * total;
+    // The cell whose sums before and after it hold the word drawn: one of some weight.
     uint low = 0;
-    uint high = SKY_TEXELS;
+    uint high = count;
     while (high - low > 1) {
         uint middle = (low + high) / 2;
-        if (sums[middle] <= drawn) {
+        if (sky_sum(middle) <= drawn) {
             low = middle;
         } else {
             high = middle;
         }
     }
-    uint face = low / (SKY_FACE * SKY_FACE);
-    uint2 texel = uint2(low % SKY_FACE, (low / SKY_FACE) % SKY_FACE);
-    float2 at = float2(texel) + float2(next(random), next(random));
-    density = drawn_density(low, at / float(SKY_FACE) * 2.0 - 1.0);
-    return cube_direction(face, at, float(SKY_FACE));
+    float2 cell = float2(low % grid.x, low / grid.x);
+    float2 uv = (cell + float2(next(random), next(random))) / float2(grid);
+    float sine;
+    float3 way = equirect_way(uv, sine);
+    density = cell_density(low, grid, sine);
+    return out_of_image(way);
 }
 
 // The density by solid angle with which `sky_direction` draws unit `way`: 0 for none.
 float sky_density(float3 way) {
-    if (!(push.sky[SKY_TEXELS] > 0.0)) {
+    uint2 grid = uint2(push.sky[0], push.sky[1]);
+    if (grid.x == 0) {
         return 0.0;
     }
-    uint face;
-    float2 st = cube_point(way, face);
-    float last = float(SKY_FACE - 1);
-    uint2 texel = uint2(clamp((st * 0.5 + 0.5) * float(SKY_FACE), 0.0, last));
-    return drawn_density((face * SKY_FACE + texel.y) * SKY_FACE + texel.x, st);
+    float3 seen = into_image(way);
+    float u = 0.5 + exact_atan2(seen.z, seen.x) / (2.0 * PI);
+    float2 uv = float2(u, exact_acos(clamp(seen.y, -1.0, 1.0)) / PI);
+    uint2 cell = min(uint2(uv * float2(grid)), grid - 1);
+    float sine = sqrt(max(1.0 - seen.y * seen.y, 0.0));
+    return cell_density(cell.y * grid.x + cell.x, grid, sine);
 }
 
 // The sky's light that `lit` scatters toward its view (`scattered_toward`) by next-event
@@ -1557,8 +1640,7 @@ float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, 
     if (!any(through > 0.0)) {
         return float3(0.0);
     }
-    SamplerState clamp_ = samplers[LINEAR_CLAMP];
-    float3 sky = cubes[frame.specular].SampleLevel(clamp_, to_sky, 0.0).rgb * frame.sky_luminance;
+    float3 sky = sky_light(frame, to_sky);
     bool above = dot(origin.geometric, to_sky) > 0.0;
     float weight = weighed(density, bounce_density(lobes, l, above, false));
     return reflected * sky * through * (weight / density);
@@ -1601,7 +1683,6 @@ static const uint MOST_PASSES = 64;
 // unexposed.
 float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, uint bounces,
                         inout Random random) {
-    SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 light = float3(0.0);
     float3 throughput = float3(1.0);
     // Where the path last bounced, its shading normal there, whether next-event estimation there
@@ -1624,14 +1705,14 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         Hit hit = scene.nearest(frame.materials, origin, direction);
         if (!hit.found) {
             if (frame.specular_levels > 0) {
-                float3 sky = cubes[frame.specular].SampleLevel(clamp_, direction, 0.0).rgb;
+                float3 sky = sky_light(frame, direction);
                 float weight = last_density > 0.0 && !last_beneath
                     ? weighed(last_density, sky_density(direction))
                     : 1.0;
                 // A path that leaves the world from inside glass never leaves the glass, which
                 // takes all it absorbs any of.
                 float3 left = select(inside > 0.0, 0.0, 1.0);
-                light += throughput * left * sky * (frame.sky_luminance * weight);
+                light += throughput * left * sky * weight;
             }
             break;
         }
@@ -2117,63 +2198,122 @@ void ordered(TreeParts tree, uint count, uint t) {
     }
 }
 
-// The weight of the sky's distribution's texel `i`: the luminance of the specular cube's level 0
-// over it, by 4 reads at its quarters, times its solid angle. The reads are its mean where level 0
-// is 128 or 256 texels a side (sky.rs's `MOST_SPECULAR`), each where 2 by 2 of its texels meet or
-// on one; coarser, they blend neighbors, which MIS leaves unbiased.
-float sky_weight(Frame frame, uint i) {
-    TextureCube cube = cubes[frame.specular];
-    SamplerState clamp_ = samplers[LINEAR_CLAMP];
-    uint face = i / (SKY_FACE * SKY_FACE);
-    float2 texel = float2(i % SKY_FACE, (i / SKY_FACE) % SKY_FACE);
+// The weight of cell `cell` of the sky's grid `grid` (`sky_grid`): its light's luminance times its
+// solid angle. Its light is the mean over it of the image's, or of the cube's at its quarters.
+// - Of an image's own texels, by reads at their quarters. Bilinear filtering spreads a texel's
+//   light linearly over each half texel round it, so the midpoint rule on each half is exact.
+// - Of texels halved, the mean of each 2 by 2 by a read where they meet.
+// Weights need only roughly follow the light, which MIS leaves unbiased.
+float sky_weight(Frame frame, uint2 cell, uint3 grid) {
+    float2 size = float2(grid.xy);
     float3 light = float3(0.0);
-    for (uint quarter = 0; quarter < 4; quarter++) {
-        float2 at = texel + float2(quarter & 1, quarter >> 1) * 0.5 + 0.25;
-        light += cube.SampleLevel(clamp_, cube_direction(face, at, float(SKY_FACE)), 0.0).rgb;
+    if (frame.sky != 0) {
+        Texture2D image = textures[frame.sky];
+        uint width, height;
+        image.GetDimensions(width, height);
+        // Kept off the top and bottom rows' far halves, as `equirect` reads them.
+        float edge = 0.5 / float(height);
+        SamplerState repeat = samplers[LINEAR_REPEAT];
+        uint side = grid.z == 0 ? 2 : 1u << (grid.z - 1);
+        for (uint i = 0; i < side * side; i++) {
+            float2 at = (float2(cell) + (float2(i % side, i / side) + 0.5) / float(side)) / size;
+            at.y = clamp(at.y, edge, 1.0 - edge);
+            // Kept finite, as `sky_light` keeps the light.
+            light += finite(image.SampleLevel(repeat, at, 0.0).rgb);
+        }
+        light /= float(side * side);
+    } else {
+        TextureCube cube = cubes[frame.specular];
+        SamplerState clamp_ = samplers[LINEAR_CLAMP];
+        for (uint quarter = 0; quarter < 4; quarter++) {
+            float2 at = (float2(cell) + float2(quarter & 1, quarter >> 1) * 0.5 + 0.25) / size;
+            float sine;
+            light += cube.SampleLevel(clamp_, equirect_way(at, sine), 0.0).rgb;
+        }
+        light /= 4.0;
     }
-    float2 st = (texel + 0.5) / float(SKY_FACE) * 2.0 - 1.0;
-    float squared = 1.0 + dot(st, st);
-    float solid = 4.0 / float(SKY_FACE * SKY_FACE) / (squared * sqrt(squared));
-    return luminance(light) * 0.25 * solid;
+    // 2π over the cells across, by the fall of the cosine from straight up across its row.
+    float top = cos(PI * float(cell.y) / size.y);
+    float bottom = cos(PI * float(cell.y + 1) / size.y);
+    return max(luminance(light), 0.0) * (2.0 * PI / size.x) * (top - bottom);
 }
 
-// The texels each of the sky's pass's threads sums, a run in order.
-static const uint SKY_RUN = SKY_TEXELS / BUILDING;
-groupshared float run_sums[BUILDING];
+// Writes the weight of each cell of the sky's grid (`sky_weight`), a thread a cell, for `sky_main`
+// to make the sums of: where the sum after the cell goes, as a float's bits.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void sky_weights_main(uint3 id: SV_DispatchThreadID) {
+    // Loaded whole, as model.slang's `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    uint3 grid = sky_grid(frame);
+    if (id.x >= grid.x || id.y >= grid.y) {
+        return;
+    }
+    push.sky[3 + id.y * grid.x + id.x] = asuint(sky_weight(frame, id.xy, grid));
+}
 
-// Makes the sky's distribution (`TracePush::sky`) from the frame's specular cube, all 0 without
-// one, in one workgroup: each thread sums its run of texels, a scan adds the runs before it. It
-// runs only as the sky changes (src/trace.rs). No atomics, so the sums are the same from run to
-// run.
+groupshared float run_weights[BUILDING];
+groupshared uint run_counts[BUILDING];
+
+// Makes the sky's distribution (`TracePush::sky`) from the weights `sky_weights_main` wrote, in one
+// workgroup, as the sky changes (src/trace.rs): its grid's cells across and down, then the counts
+// of its cells before each. Each weight becomes a count of 2^32ths, scaled so that their total is
+// 99% of 2^32: the floats' total is good to about a part in 10^4, and rounding adds at most half a
+// count a cell. A word past the total draws none. Each thread takes a run of cells, and a scan
+// adds the runs before it. No atomics, so the sums are the same from run to run. A grid of no
+// light, or a frame without a sky, draws none: its size is 0.
 [shader("compute")]
 [numthreads(BUILDING, 1, 1)]
 void sky_main(uint3 thread: SV_GroupThreadID) {
     // Loaded whole, as model.slang's `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
-    float* sums = push.sky;
+    uint3 grid = sky_grid(frame);
+    uint count = grid.x * grid.y;
     uint t = thread.x;
-    float sum = 0.0;
-    for (uint k = 0; k < SKY_RUN; k++) {
-        uint i = t * SKY_RUN + k;
-        sum += frame.specular_levels > 0 ? sky_weight(frame, i) : 0.0;
-        sums[i + 1] = sum;
+    uint run = (count + BUILDING - 1) / BUILDING;
+    uint first = min(t * run, count);
+    uint last = min(first + run, count);
+    float weight = 0.0;
+    for (uint i = first; i < last; i++) {
+        weight += asfloat(push.sky[3 + i]);
     }
-    // The runs' sums scanned by Hillis and Steele's doubling: each the sum of its run and those
-    // before it.
-    run_sums[t] = sum;
-    for (uint apart = 1; apart < BUILDING; apart *= 2) {
+    // The runs' weights summed by halving, then read by every thread alike.
+    run_weights[t] = weight;
+    for (uint apart = BUILDING / 2; apart > 0; apart /= 2) {
         GroupMemoryBarrierWithGroupSync();
-        float before = t >= apart ? run_sums[t - apart] : 0.0;
-        GroupMemoryBarrierWithGroupSync();
-        run_sums[t] += before;
+        if (t < apart) {
+            run_weights[t] += run_weights[t + apart];
+        }
     }
     GroupMemoryBarrierWithGroupSync();
-    // Each thread adds to the sums it wrote alone.
-    float runs_before = t > 0 ? run_sums[t - 1] : 0.0;
-    for (uint k = 0; k < SKY_RUN; k++) {
-        sums[t * SKY_RUN + k + 1] += runs_before;
+    float total = run_weights[0];
+    bool draws = total > 0.0 && !isinf(total);
+    float scale = draws ? 0.99 * WORDS / total : 0.0;
+    uint counts = 0;
+    for (uint i = first; i < last; i++) {
+        uint share = uint(asfloat(push.sky[3 + i]) * scale + 0.5);
+        push.sky[3 + i] = share;
+        counts += share;
+    }
+    // The runs' counts scanned by Hillis and Steele's doubling: each the counts of its run and
+    // those before it.
+    run_counts[t] = counts;
+    for (uint apart = 1; apart < BUILDING; apart *= 2) {
+        GroupMemoryBarrierWithGroupSync();
+        uint before = t >= apart ? run_counts[t - apart] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        run_counts[t] += before;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // Each thread turns the counts it wrote alone into sums.
+    uint sum = t > 0 ? run_counts[t - 1] : 0;
+    for (uint i = first; i < last; i++) {
+        sum += push.sky[3 + i];
+        push.sky[3 + i] = sum;
     }
     if (t == 0) {
-        sums[0] = 0.0;
+        push.sky[0] = draws ? grid.x : 0;
+        push.sky[1] = draws ? grid.y : 0;
+        push.sky[2] = 0;
     }
 }

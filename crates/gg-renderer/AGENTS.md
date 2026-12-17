@@ -17,7 +17,9 @@ coarse smooth spheres, one normal-mapped,
 [cornell_box_glass.txt](tests/references/cornell_box_glass.txt), its blocks solids of smooth
 glass, [cornell_box_rough_glass.txt](tests/references/cornell_box_rough_glass.txt), that glass
 rough, and [cornell_box_thin_glass.txt](tests/references/cornell_box_thin_glass.txt), thin walls
-of glass, smooth and frosted.
+of glass, smooth and frosted. `paths_traced_under_the_sky_match_cycles` holds them alike under an
+image sky: [open_sky.txt](tests/references/open_sky.txt), open ground under a sky made in code, its
+sun in its image.
 After changing a scene file, render each of its references again in a headless Blender, by
 absolute paths:
 
@@ -27,8 +29,9 @@ gg art run tools/blender/cycles_reference.py --args \
     "out": "<repo>/crates/gg-renderer/tests/references/cornell_box_8", "bounces": 8}'
 ```
 
-- It takes 30 to 60 s a reference on an M5 Max's GPU.
-- `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 120 s there.
+- It takes 20 to 60 s a reference on an M5 Max's GPU.
+- `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 120 s there for the boxes and
+  15 s for the open sky.
 - The test writes its light, and each pixel's difference over the errors, in a folder of
   `target/tmp` named for each box.
 - The showcase's `cornell_box.ron` shows each box as a view, for the editor's Render to trace.

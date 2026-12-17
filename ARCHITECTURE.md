@@ -2694,7 +2694,7 @@ nothing.
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
-| Path trace | Masked meshes' opacity micromaps and BLASes over them, as they come; the emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light | `path traced opacity`, `build BLAS`, `path traced emitters`, `path traced sky`, `path trace` (`path traced`) | `trace.rs` |
+| Path trace | Masked meshes' opacity micromaps and BLASes over them, as they come; the emitters' tree, only as they change; the sky's distribution, its cells' weights then their sums, only as the sky changes; paths through the models, in place of the view's light | `path traced opacity`, `build BLAS`, `path traced emitters`, `path traced sky weights`, `path traced sky`, `path trace` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over, after sharpening what the upscale drew; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
@@ -3172,7 +3172,8 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - An image's sun is found by its contrast with the sky around it. It lights as a directional
     light in place of the frame's, and shadows as far as the brightest directional light would.
   - Swapping an image, or turning it about up, relights the world with no light to aim.
-  - Either sky's light leaves its sun out.
+  - Either sky's light leaves its sun out, except to the path tracer, which takes an image's sun
+    from the image ([Reference path tracer](#reference-path-tracer)).
 - An image's sun is found on the GPU and read back. So it lights from the fourth frame showing the
   image. Until then the directional lights do.
   - Finding the sun on the CPU would need the image's texels there, and BC6H decoded.
@@ -3278,7 +3279,19 @@ with.
     weighed by the power heuristic.
   - Emission lights what it faces, and an unlit material's color is its emission. The raster lights
     nothing by emission, so the two differ where emitters glow.
-  - The sky leaves out its sun, because the sun is a light.
+- An image sky lights as Cycles' world lights by an Environment Texture: its image read along each
+  way, sun and all, filtered bilinearly. Its sun lights from the image and not as a light, so it
+  shows in mirrors, its shadows have penumbrae, and bounces find it. The open sky's scene holds it
+  to Cycles.
+  - Ways are drawn toward it by a distribution over its texels, halved until 1,024 across: each
+    weighed by its light over it times its solid angle, then a point uniform across it. The
+    distribution lies over the image unturned, and turning the sky turns the ways drawn.
+  - Its chances are counts of 2^32ths, drawn by a 32-bit word, so each cell's chance is exactly the
+    density weighed against bounces. Float sums of half a million cells round dim cells' chances by
+    a few percent.
+  - Ways are mapped into the image by arccosines and arctangents of their own, within 1e-6: a GPU's
+    may stray by 4096 ULP. KosmicKrisp's stepped an image's horizon by a fortieth of a texel.
+  - The atmosphere's sky is still its cube, which leaves out the sun's disk, and its sun a light.
 - A metal shades as Blender's glTF importer makes it Cycles' Principled BSDF: GGX of Schlick's
   Fresnel of its color. Its light scattered more than once comes back as Cycles' Multiscatter GGX
   adds it, the Principled BSDF's default. A factor from Cycles' own tables of GGX's albedo scales
