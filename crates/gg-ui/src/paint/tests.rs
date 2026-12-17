@@ -769,6 +769,44 @@ fn painting_allocates_nothing() {
     assert_eq!(painted(&grow(STACKS)), Paint::default());
 }
 
+/// Scrolling a painted tree to more pieces and longer texts than it showed allocates nothing, and
+/// counts as much at most: what's in view moves.
+#[test]
+fn scrolling_to_more_than_it_showed_allocates_nothing() {
+    let row = |n: usize| {
+        let fill = if n > 15 {
+            "; fill: #ffffff; shadow: 0 0 4 #000000"
+        } else {
+            ""
+        };
+        format!("text \"{}\" {{ text.size: 50{fill} }}\n", "a".repeat(n))
+    };
+    let rows: String = (1..=30).map(row).collect();
+    // Rows 60 tall in 210 of room: 4 show at the top, and 4 filled and shadowed at the end, more
+    // than twice the top's pieces and text.
+    let mut ui = laid(&format!(
+        "style scroll {{ }}
+        scroll list {{ anchor: start start; width: 1000; height: 210
+            {rows}
+        }}"
+    ));
+    let mut into = scroll_to(&mut ui, "list", 0.0);
+    let top = into.clone();
+    scroll_to(&mut ui, "list", 1e6);
+    let (allocations, ()) = counted(|| {
+        into.clear();
+        paint(&ui, &mut into);
+    });
+    assert!(
+        into.pieces.len() > 2 * top.pieces.len(),
+        "{:#?}",
+        into.pieces
+    );
+    assert!(into.text.len() > 2 * top.text.len(), "{}", into.text);
+    assert_eq!(allocations, 0);
+    assert_eq!(into.most, top.most);
+}
+
 /// No look panics or paints what isn't a number where a piece goes.
 #[test]
 fn hostile_looks_paint_finite_rectangles() {

@@ -307,6 +307,9 @@ impl UiInstance {
     }
 
     /// Appends what the UI draws to `into`, as the last [`update`](Self::update) left it.
+    ///
+    /// `into` grows as the UI's content does, not as scrolling shows more of it: its
+    /// [`most`](Paint::most) gains what the UI paints wherever it scrolls.
     pub fn paint(&self, into: &mut Paint) {
         let _zone = gg_core::zone!("ui paint");
         paint::paint(&self.0, into);

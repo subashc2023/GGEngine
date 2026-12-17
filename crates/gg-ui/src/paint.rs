@@ -5,7 +5,7 @@
 
 use gg_core::math::{Vec2, Vec4};
 
-use crate::host::{ImageId, Paint, Piece, Rect, TextLook};
+use crate::host::{ImageId, Most, Paint, Piece, Rect, TextLook};
 use crate::layout::{broken_text, landing, length, lengths, on_pixels, pixels, scrolled};
 use crate::node::{Fit, Kind, Leaving, Life, Look, Picture, Tree, Widget};
 use crate::ui::UiState;
@@ -20,10 +20,14 @@ const MOST_FADES: usize = 4;
 ///   ([`Leaving::before`](crate::node::Leaving)), from [`UiState::leaving`].
 /// - What's wholly outside its clip, or the view, isn't there. Neither is what has no alpha.
 /// - The pieces leave no clip behind them.
+/// - [`Paint::most`] gains what `ui` paints at most, and `into` keeps room for it all. So painting
+///   the same UIs again allocates nothing, wherever they've scrolled.
 pub(crate) fn paint(ui: &UiState, into: &mut Paint) {
     let Some(view) = ui.tree.laid.view() else {
         return;
     };
+    let draws = |most: &Most| most.panels + most.images + most.texts;
+    let before = draws(&into.most);
     let mut painter = Painter {
         into,
         view: Rect {
@@ -59,6 +63,16 @@ pub(crate) fn paint(ui: &UiState, into: &mut Paint) {
         }
     }
     painter.clip_to(None);
+    let drew = draws(&into.most) - before;
+    into.most.pieces += 2 * drew + usize::from(drew > 0);
+    // Twice the room when it's short, so a count that changes a little doesn't grow it again.
+    let most = into.most;
+    if into.pieces.capacity() < most.pieces {
+        (into.pieces).reserve((2 * most.pieces).saturating_sub(into.pieces.len()));
+    }
+    if into.text.capacity() < most.text {
+        (into.text).reserve((2 * most.text).saturating_sub(into.text.len()));
+    }
 }
 
 /// The subtrees that are leaving, by the node each draws before.
@@ -256,6 +270,80 @@ fn has_room(rect: Rect) -> bool {
     rect.size.cmpgt(Vec2::ZERO).all()
 }
 
+// What a look draws wherever its node is, which painting and counting ask alike.
+
+fn shadowless(look: &Look) -> bool {
+    look.shadow_color.w <= 0.0 || look.reveal <= 0.0
+}
+
+fn shines(look: &Look) -> bool {
+    look.shine.y > 0.0 && look.shine_color != Vec4::ZERO
+}
+
+fn bordered(look: &Look) -> bool {
+    look.border > 0.0 && look.border_color.w > 0.0
+}
+
+/// Whether `look` has a fill, a border or a shine, and reveals it. `masked` leaves the shine and
+/// the reveal to its image.
+fn has_panel(look: &Look, masked: bool) -> bool {
+    let reveal = if masked { 1.0 } else { look.reveal };
+    let filled = look.fill.iter().any(|color| color.w > 0.0);
+    (filled || bordered(look) || !masked && shines(look)) && reveal > 0.0
+}
+
+fn glows(look: &Look) -> bool {
+    look.glow > 0.0 && look.glow_color.w > 0.0
+}
+
+/// Whether a text of `color` draws: its letters, its shadow or its outline.
+fn writes(color: Vec4, effects: &TextLook) -> bool {
+    color.w > 0.0
+        || effects.shadow_color.w > 0.0
+        || effects.outline > 0.0 && effects.outline_color.w > 0.0
+}
+
+/// How many times a text with `effects` draws its glyphs: its own, a shadow's and an outline's.
+fn coats(effects: &TextLook) -> usize {
+    let outlined = effects.outline > 0.0 && effects.outline_color.w > 0.0;
+    1 + usize::from(effects.shadow_color.w > 0.0) + usize::from(outlined)
+}
+
+/// Adds to `most` what node `drawn` paints at most: by its look, wherever its scrolls are and
+/// however their edges fade it.
+fn count(drawn: &Drawn<'_>, most: &mut Most) {
+    let (tree, i, look) = (drawn.tree, drawn.i, drawn.look);
+    let node = &tree.nodes[i];
+    let masked = matches!(node.widget, Widget::Image { mask: true, .. });
+    if has_room(drawn.rect) {
+        most.panels += usize::from(!shadowless(look)) + usize::from(has_panel(look, masked));
+        if tree.boxes[i].picture.is_some() {
+            // Nine cuts at most.
+            most.images += 9;
+        }
+    }
+    match node.widget {
+        Widget::Image {
+            image: Some(_),
+            mask: true,
+            ..
+        } => most.panels += 1,
+        Widget::Image { image: Some(_), .. } => most.images += 1,
+        _ if node.kind == Kind::Text => {
+            most.panels += usize::from(glows(look));
+            let bytes = broken_text(tree, i).len();
+            if bytes > 0 && writes(look.text_color, &look.text) {
+                let glyphs = bytes * coats(&look.text);
+                most.texts += 1;
+                most.text += bytes;
+                most.glyphs += glyphs;
+                most.longest = most.longest.max(glyphs);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Painter<'_> {
     fn clip_to(&mut self, clip: Option<Rect>) {
         if self.clip != clip {
@@ -278,7 +366,26 @@ impl Painter<'_> {
         }
     }
 
-    /// Draws node `i` of `tree`, at `opacity` times its own.
+    /// Whether what was painted since `start`, as `(pieces, text, most)`, is within what was
+    /// counted since.
+    fn drew_within(&self, (pieces, text, counted): (usize, usize, Most)) -> bool {
+        let mut drew = Most::default();
+        for piece in &self.into.pieces[pieces..] {
+            match piece {
+                Piece::Clip(_) => {}
+                Piece::Panel { .. } => drew.panels += 1,
+                Piece::Image { .. } => drew.images += 1,
+                Piece::Text { .. } => drew.texts += 1,
+            }
+        }
+        let most = &self.into.most;
+        drew.panels <= most.panels - counted.panels
+            && drew.images <= most.images - counted.images
+            && drew.texts <= most.texts - counted.texts
+            && self.into.text.len() - text <= most.text - counted.text
+    }
+
+    /// Draws node `i` of `tree`, at `opacity` times its own, and counts what it draws at most.
     fn node(&mut self, tree: &Tree, i: usize, opacity: f32) {
         let opacity = tree.opacities[i] * opacity;
         if opacity.is_nan() || opacity <= 0.0 || widgets::hides(tree, i) {
@@ -296,6 +403,8 @@ impl Painter<'_> {
             clip: tree.clips[i],
             still: tree.laid.still(i),
         };
+        let start = (self.into.pieces.len(), self.into.text.len(), self.into.most);
+        count(&drawn, &mut self.into.most);
         let node = &tree.nodes[i];
         let masked = matches!(node.widget, Widget::Image { mask: true, .. });
         if has_room(drawn.rect) {
@@ -315,12 +424,17 @@ impl Painter<'_> {
             _ if node.kind == Kind::Text => self.text(&drawn),
             _ => {}
         }
+        debug_assert!(
+            self.drew_within(start),
+            "node {i} painted past its count: {:?}",
+            &self.into.pieces[start.0..]
+        );
     }
 
     /// The node's shadow: a panel under it, larger by the blur and soft by as much.
     fn shadow(&mut self, drawn: &Drawn<'_>) {
         let look = drawn.look;
-        if look.shadow_color.w <= 0.0 || look.reveal <= 0.0 {
+        if shadowless(look) {
             return;
         }
         let blur = drawn.scaled(look.shadow.z);
@@ -355,15 +469,13 @@ impl Painter<'_> {
     /// The node's fill, border and shine. `masked` leaves the shine and the reveal to its image.
     fn panel(&mut self, drawn: &Drawn<'_>, masked: bool) {
         let look = drawn.look;
-        let reveal = if masked { 1.0 } else { look.reveal };
-        let shines = !masked && look.shine.y > 0.0 && look.shine_color != Vec4::ZERO;
-        let bordered = look.border > 0.0 && look.border_color.w > 0.0;
-        let filled = look.fill.iter().any(|color| color.w > 0.0);
-        let seen = (filled || bordered || shines) && reveal > 0.0;
         // Most of a long list is outside its clip, so that's asked before how it fades.
-        if !seen || !self.sees(drawn.rect, drawn.clip) {
+        if !has_panel(look, masked) || !self.sees(drawn.rect, drawn.clip) {
             return;
         }
+        let reveal = if masked { 1.0 } else { look.reveal };
+        let shines = !masked && shines(look);
+        let bordered = bordered(look);
         let fades = drawn.fades(drawn.rect);
         let fade = mean(fades) * drawn.opacity;
         if fade <= 0.0 {
@@ -495,7 +607,7 @@ impl Painter<'_> {
             self.cut_out(image, rect, tint, uv, revealed(drawn, rect));
             return;
         }
-        let shines = look.shine.y > 0.0 && look.shine_color != Vec4::ZERO;
+        let shines = shines(look);
         if tint.w <= 0.0 && !shines {
             return;
         }
@@ -564,7 +676,7 @@ impl Painter<'_> {
             false => 0.0,
         };
         let reach = grown(rect, em * (0.25 + effects.outline.max(shadow)));
-        let glows = look.glow > 0.0 && look.glow_color.w > 0.0;
+        let glows = glows(look);
         let seen = self.sees(reach, drawn.clip);
         if !seen && !glows {
             return;
@@ -577,10 +689,7 @@ impl Painter<'_> {
         if glows {
             self.glow(drawn, rect, fade);
         }
-        let drawn_at_all = look.text_color.w > 0.0
-            || effects.shadow_color.w > 0.0
-            || effects.outline > 0.0 && effects.outline_color.w > 0.0;
-        if !seen || !drawn_at_all || em <= 0.0 {
+        if !seen || !writes(look.text_color, &effects) || em <= 0.0 {
             return;
         }
         let start = self.into.text.len() as u32;

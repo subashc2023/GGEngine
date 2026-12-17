@@ -501,6 +501,8 @@ pub struct Paint {
     pub pieces: Vec<Piece>,
     /// The pieces' texts, one after another.
     pub text: String,
+    /// What the UIs painted into it since the last [`clear`](Self::clear) hold at most, added up.
+    pub most: Most,
 }
 
 impl Paint {
@@ -508,7 +510,29 @@ impl Paint {
     pub fn clear(&mut self) {
         self.pieces.clear();
         self.text.clear();
+        self.most = Most::default();
     }
+}
+
+/// What a UI's paint holds at most, wherever its scrolls are and however their edges fade.
+///
+/// Paint counts it from each node's look. Room for it keeps paint, and what draws its pieces, from
+/// allocating as the UI scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Most {
+    /// Clips included: each piece may follow one, and a paint may end with one.
+    pub pieces: usize,
+    /// Masks included.
+    pub panels: usize,
+    pub images: usize,
+    pub texts: usize,
+    /// The texts' bytes.
+    pub text: usize,
+    /// The glyphs the texts draw: a byte's worth each, again for a shadow, and again for an
+    /// outline.
+    pub glyphs: usize,
+    /// The most glyphs one text draws.
+    pub longest: usize,
 }
 
 /// One thing to draw. Colors are linear RGBA, alpha not multiplied in, with opacity in it.
