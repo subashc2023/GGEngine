@@ -236,8 +236,8 @@ struct Slot {
     /// The frame's batches on the pool's queue take them in turn. The name is kept to name the
     /// command buffer again as it's begun, without allocating.
     commands: [Vec<(vk::CommandBuffer, CString)>; 2],
-    /// For each target, signaled when the swapchain image the frame renders into is ready. There
-    /// are as many as the most targets a frame has had.
+    /// For each target, signaled when the swapchain image the frame renders into is ready. Each
+    /// slot has as many as the most targets any frame has had.
     acquired: Vec<vk::Semaphore>,
     /// The number of the frame that last began in the slot (0 for none), and how many IDs it read
     /// back into the slot's part of `Frames::reads`.
@@ -616,22 +616,26 @@ impl Frames {
             self.unbegin(true)?;
             return Err(error);
         }
-        let acquired = &mut self.slots[slot].acquired;
-        while acquired.len() < list.len() {
-            let name = format!("frame {slot} target {} image acquired", acquired.len());
-            // SAFETY: the device is live.
-            let semaphore = unsafe {
-                self.device
-                    .raw()
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+        // Every slot grows to the most targets at once. A set bound only some frames, such as the
+        // sky's light as the sun rises, can land in one slot each time, until a late frame shifts
+        // it into the other, which would then allocate.
+        for (i, Slot { acquired, .. }) in self.slots.iter_mut().enumerate() {
+            while acquired.len() < list.len() {
+                let name = format!("frame {i} target {} image acquired", acquired.len());
+                // SAFETY: the device is live.
+                let semaphore = unsafe {
+                    self.device
+                        .raw()
+                        .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                }
+                .map_err(vk_failed(
+                    "vkCreateSemaphore",
+                    format_args!("semaphore {name:?}"),
+                ))?;
+                // SAFETY: the semaphore is live.
+                unsafe { self.device.set_name(semaphore, &name) };
+                acquired.push(semaphore);
             }
-            .map_err(vk_failed(
-                "vkCreateSemaphore",
-                format_args!("semaphore {name:?}"),
-            ))?;
-            // SAFETY: the semaphore is live.
-            unsafe { self.device.set_name(semaphore, &name) };
-            acquired.push(semaphore);
         }
         // The arena makes room before any image is acquired, so a frame whose uploads don't fit
         // fails while it can still be dropped. Buffers it lets go retire with the frame begun.
