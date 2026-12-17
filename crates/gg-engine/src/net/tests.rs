@@ -1867,31 +1867,31 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     };
     fs::write(root.join("scenes/menu.ron"), scene(1)).expect("the menu");
     fs::write(root.join("scenes/level.ron"), scene(2)).expect("the level");
-    // Slower than the ticks peers predict ahead, so the joiner runs the tick of its change before
-    // the host's veto of it comes.
+    // The peers read a clock the test drives. A packet comes due the link's latency after its peer
+    // reads it, on that clock, so a busy machine can't bring the host's veto early.
     let link = Conditions {
         latency: Duration::from_millis(80),
         jitter: Duration::ZERO,
         loss: 0.0,
     };
+    let clock = Clock::driven();
     let peer = |net: &Net, seed: u64| {
         let mut stack = Stack::default();
         stack.push_layer(Vetoer);
-        Peer::of(
-            stack,
-            net,
-            Context::seeded(seed).root(&root),
-            true,
-            Some(link),
-        )
+        let cx = Context::seeded(seed).root(&root);
+        let mut peer = Peer::of(stack, net, cx, true, Some(link));
+        peer.net().clock = clock.clone();
+        peer
     };
     let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
     host.turn();
     let address = host.net().listening.expect("listening").to_string();
     let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
     join(&mut host, &mut joiner);
+    // Each then has the other's inputs before `at`, so the tick of the change is in the joiner's
+    // window.
     let at = host.next.max(joiner.next) + 1;
-    meet(&mut host, &mut joiner, at);
+    settle(&mut host, &mut joiner, at);
     let queue = |peer: &mut Peer, command: Stagehand| {
         let queue = peer
             .stack
@@ -1902,11 +1902,18 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     // Both for the same tick, the host's first.
     queue(&mut host, Stagehand::Veto);
     queue(&mut joiner, Stagehand::Go("scenes/level.ron".to_owned()));
-    for _ in 0..40 {
+    // The clock stands still, so the veto can't come before the joiner runs that tick on its
+    // prediction.
+    let change = at + ROLLBACK_DELAY;
+    for _ in at..=change {
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(
+        joiner.next,
+        change + 1,
+        "the joiner ran the tick of its change"
+    );
     let settled = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
     settle(&mut host, &mut joiner, settled);
     for peer in [&host, &joiner] {
