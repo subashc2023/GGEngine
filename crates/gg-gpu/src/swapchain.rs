@@ -783,20 +783,39 @@ impl Swapchain {
         .into_iter()
         .find(|&alpha| capabilities.supported_composite_alpha.contains(alpha))
         .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE);
-        let info = vk::SwapchainCreateInfoKHR::default()
+        let stretches = stretches(
+            &device,
+            &self.surface,
+            (self.present_mode, self.format.format),
+            capabilities.supported_usage_flags,
+            extent,
+        )?;
+        let usage = if stretches {
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST
+        } else {
+            vk::ImageUsageFlags::COLOR_ATTACHMENT
+        };
+        let mut scaling = vk::SwapchainPresentScalingCreateInfoEXT::default()
+            .scaling_behavior(vk::PresentScalingFlagsEXT::STRETCH)
+            .present_gravity_x(vk::PresentGravityFlagsEXT::MIN)
+            .present_gravity_y(vk::PresentGravityFlagsEXT::MIN);
+        let mut info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface.raw())
             .min_image_count((capabilities.min_image_count + 1).min(max_images))
             .image_format(self.format.format)
             .image_color_space(self.format.color_space)
             .image_extent(extent)
             .image_array_layers(1)
-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(capabilities.current_transform)
             .composite_alpha(composite_alpha)
             .present_mode(self.present_mode)
             .clipped(true)
             .old_swapchain(self.raw);
+        if stretches {
+            info = info.push_next(&mut scaling);
+        }
         let swapchain_fn = device
             .swapchain_fn()
             .expect("a swapchain's device was opened for a surface");
@@ -864,6 +883,7 @@ impl Swapchain {
                 format = ?self.format.format,
                 color_space = ?self.format.color_space,
                 present_mode = ?self.present_mode,
+                stretches,
                 "Swapchain created"
             );
         } else {
@@ -1050,6 +1070,72 @@ fn formats(device: &Device, surface: &Surface) -> Result<Vec<vk::SurfaceFormatKH
         let subject = format_args!("surface \"{name} surface\" on device {gpu:?}");
         vk_error("vkGetPhysicalDeviceSurfaceFormatsKHR", subject, e)
     })
+}
+
+/// Whether a swapchain of `extent` on `surface` can be stretched over a window of another size, so
+/// it needn't be rebuilt at each of the window's sizes. It presents in `mode` and `format`.
+///
+/// - The device presents with fences, which turns on swapchain and surface maintenance. Present
+///   scaling is theirs.
+/// - The surface stretches images in `mode` from the top left, `extent` among them.
+/// - Its images take `TRANSFER_DST`, among `usage`, to be blitted into.
+/// - `format` can be drawn into, and blitted between images with a linear filter.
+fn stretches(
+    device: &Device,
+    surface: &Surface,
+    (mode, format): (vk::PresentModeKHR, vk::Format),
+    usage: vk::ImageUsageFlags,
+    extent: vk::Extent2D,
+) -> Result<bool> {
+    let instance = device.instance();
+    let Some(capabilities2_fn) = (instance.surface_capabilities2_fn())
+        .filter(|_| device.present_fences() && usage.contains(vk::ImageUsageFlags::TRANSFER_DST))
+    else {
+        return Ok(false);
+    };
+    let physical = device.physical();
+    // SAFETY: the physical device came from this instance.
+    let features =
+        unsafe { (instance.raw()).get_physical_device_format_properties(physical, format) };
+    let needed = vk::FormatFeatureFlags::COLOR_ATTACHMENT
+        | vk::FormatFeatureFlags::BLIT_SRC
+        | vk::FormatFeatureFlags::BLIT_DST
+        | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+    if !features.optimal_tiling_features.contains(needed) {
+        return Ok(false);
+    }
+    let mut present_mode = vk::SurfacePresentModeEXT::default().present_mode(mode);
+    let info = vk::PhysicalDeviceSurfaceInfo2KHR::default()
+        .surface(surface.raw())
+        .push_next(&mut present_mode);
+    let mut scaling = vk::SurfacePresentScalingCapabilitiesEXT::default();
+    let mut capabilities = vk::SurfaceCapabilities2KHR::default().push_next(&mut scaling);
+    // SAFETY: the physical device and the surface are live, and of this instance. Surface
+    // maintenance is on, whose structures extend the query.
+    unsafe {
+        capabilities2_fn.get_physical_device_surface_capabilities2(
+            physical,
+            &info,
+            &mut capabilities,
+        )
+    }
+    .map_err(|e| {
+        let (name, gpu) = (surface.name(), device.name());
+        let subject = format_args!("surface \"{name} surface\" on device {gpu:?}, in {mode:?}");
+        vk_error("vkGetPhysicalDeviceSurfaceCapabilities2KHR", subject, e)
+    })?;
+    let top_left = vk::PresentGravityFlagsEXT::MIN;
+    let (min, max) = (
+        scaling.min_scaled_image_extent,
+        scaling.max_scaled_image_extent,
+    );
+    Ok(
+        (scaling.supported_present_scaling).contains(vk::PresentScalingFlagsEXT::STRETCH)
+            && scaling.supported_present_gravity_x.contains(top_left)
+            && scaling.supported_present_gravity_y.contains(top_left)
+            && (min.width..=max.width).contains(&extent.width)
+            && (min.height..=max.height).contains(&extent.height),
+    )
 }
 
 /// Chooses FIFO with `vsync`, else mailbox, else immediate, where available.

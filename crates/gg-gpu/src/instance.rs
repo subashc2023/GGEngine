@@ -43,9 +43,9 @@ pub struct Instance {
     validation: Validation,
     /// Done once a device has named the instance and its GPU.
     named: Once,
-    /// Whether surfaces can say more of presents (`VK_KHR_surface_maintenance1`, or its EXT twin),
-    /// which a device's present fences need.
-    surface_maintenance: bool,
+    /// The functions that ask surfaces more, once surfaces can say more of presents
+    /// (`VK_KHR_surface_maintenance1`, or its EXT twin), which a device's present fences need.
+    surface_maintenance: Option<khr::get_surface_capabilities2::Instance>,
 }
 
 /// Counts the validation warnings and errors an instance reports.
@@ -310,7 +310,8 @@ impl Instance {
             messenger: vk::DebugUtilsMessengerEXT::null(),
             validation,
             named: Once::new(),
-            surface_maintenance,
+            surface_maintenance: surface_maintenance
+                .then(|| khr::get_surface_capabilities2::Instance::new(&entry, &raw)),
             entry,
             raw,
         };
@@ -362,7 +363,14 @@ impl Instance {
 
     /// Whether surface maintenance is on, which devices' present fences need.
     pub(crate) fn surface_maintenance(&self) -> bool {
-        self.surface_maintenance
+        self.surface_maintenance.is_some()
+    }
+
+    /// The functions that ask surfaces more, which surface maintenance brings.
+    pub(crate) fn surface_capabilities2_fn(
+        &self,
+    ) -> Option<&khr::get_surface_capabilities2::Instance> {
+        self.surface_maintenance.as_ref()
     }
 
     /// Whether `VK_EXT_debug_utils` is on, for naming objects and labeling commands.
