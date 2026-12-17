@@ -210,7 +210,9 @@ struct Varyings {
     nointerpolation uint instance;
     nointerpolation uint2 id;
     // For a lit sprite: where the fragment is, which way the sprite faces, and its +X with the
-    // sign that mirrors its +Y, as a glTF tangent's W.
+    // sign that mirrors its +Y, as a glTF tangent's W. The +X is unit, as `shading_normal` takes a
+    // tangent: as long as the sprite is wide, it would bend the normal map's X and Y that much
+    // further.
     float3 world;
     nointerpolation float3 normal;
     nointerpolation float4 tangent;
@@ -330,7 +332,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     // A mirroring transform's +Z is still the face's normal, and its bitangent is its +Y.
     float mirrored = dot(cross(across, up), out_of) < 0.0 ? -1.0 : 1.0;
     out.normal = normalize(cross(across, up)) * mirrored;
-    out.tangent = float4(across, mirrored);
+    out.tangent = float4(normalize(across), mirrored);
     return out;
 }
 

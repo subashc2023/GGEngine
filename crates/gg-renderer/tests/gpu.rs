@@ -1125,6 +1125,8 @@ fn kept_sprites_draw_as_sprites_between_ticks() {
 ///
 /// - Of three texels tilted left, flat and right, under a light from the right, the right is
 ///   brightest and the left darkest.
+/// - A normal map bends a sprite's normals alike at any size: the left tilt shades the same on a
+///   sprite a unit wide as on one three wide.
 /// - A metallic gray of the surface map shades darker than the dielectric under the same light:
 ///   a metal diffuses nothing.
 /// - An unlit sprite of the same color shows its color, and a lit one shows it without lights.
@@ -1175,6 +1177,15 @@ fn lit_sprites_shade_by_their_normals_and_surfaces() {
     let mut draws = Draws::default();
     // Across the top: the three tilts, 20 pixels each, from x -1.5 to 1.5.
     draws.push_sprite(place([0.0, 1.0], [3.0, 1.0]), lit);
+    // At the top left, the left tilt alone, on a sprite a unit wide.
+    let leftward = stores
+        .textures
+        .add("leftward", [1, 1], &tilt(-0.6), Mipmaps::None);
+    let leftward = Sprite {
+        normal_map: Some(leftward.expect("a texture")),
+        ..lit
+    };
+    draws.push_sprite(place([-3.0, 1.0], [1.0, 1.0]), leftward);
     // Along the bottom: flat dielectric, flat metal, unlit.
     let flat = Sprite {
         normal_map: None,
@@ -1219,6 +1230,11 @@ fn lit_sprites_shade_by_their_normals_and_surfaces() {
     };
     let [left, middle, right] = [-1.0, 0.0, 1.0].map(|x| at(x, 1.0)[0]);
     assert!(left < middle && middle < right, "{left} {middle} {right}");
+    let narrow = at(-3.0, 1.0)[0];
+    assert!(
+        narrow.abs_diff(left) <= 1,
+        "a sprite's size bends its normals: the left tilt shades {narrow} a unit wide, {left} three"
+    );
     let [dielectric, metallic, unlit] = [-2.5, -0.5, 1.5].map(|x| at(x, -1.0));
     // A byte of 128 is 1/255 off flat.
     let flat_like = dielectric[0].abs_diff(middle) <= 1;
