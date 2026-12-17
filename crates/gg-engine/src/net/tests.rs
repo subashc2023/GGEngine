@@ -428,18 +428,17 @@ fn pause(host: &mut Peer) {
     thread::sleep(Duration::from_millis(1));
 }
 
-/// Turns both for `time` in real time.
+/// Turns both in real time for at least `least`, until `done` holds, failing 10 seconds after that.
 ///
-/// Each frame runs `each`, which may queue commands. Then each peer takes packets and runs the
-/// ticks owed since its last frame, paced like [`Stepper::step`] does. [`turn`](Peer::turn) runs
-/// one tick per turn instead.
+/// Each frame, each peer takes packets and runs the ticks owed since its last frame, paced like
+/// [`Stepper::step`] does. [`turn`](Peer::turn) runs one tick per turn instead.
 ///
 /// [`Stepper::step`]: crate::main_loop::Stepper::step
 fn real_time(
     host: &mut Peer,
     joiner: &mut Peer,
-    time: Duration,
-    each: &mut dyn FnMut(&mut Peer, &mut Peer),
+    least: Duration,
+    mut done: impl FnMut(&mut Peer, &mut Peer) -> bool,
 ) {
     let start = Instant::now();
     let mut peers = [host, joiner].map(|peer| {
@@ -447,9 +446,13 @@ fn real_time(
         stepper.jump_to(peer.next);
         (peer, stepper, start)
     });
-    while start.elapsed() < time {
+    loop {
         let [(host, ..), (joiner, ..)] = &mut peers;
-        each(host, joiner);
+        if start.elapsed() >= least && done(host, joiner) {
+            break;
+        }
+        let late = start.elapsed().saturating_sub(least);
+        assert!(late < Duration::from_secs(10), "the peers never got there");
         for (peer, stepper, last) in &mut peers {
             let frame = Instant::now();
             let dt = frame - mem::replace(last, frame);
@@ -1064,7 +1067,7 @@ fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
         &mut host,
         &mut joiner,
         Duration::from_millis(200),
-        &mut |_, _| {},
+        |_, _| true,
     );
     let stopped = Instant::now();
     while stopped.elapsed() < Duration::from_millis(500) {
@@ -1075,7 +1078,7 @@ fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
         &mut host,
         &mut joiner,
         Duration::from_millis(300),
-        &mut |_, _| {},
+        |_, _| true,
     );
     // Timed by the stop, the joiner's delay would be the most, 16. With tests on every thread, both
     // delays reach 8 or so.
@@ -1085,9 +1088,9 @@ fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
 
 /// A peer counts each stall its ticks make waiting for the other's inputs.
 ///
-/// A stall runs from the first tick that waited to the next that ran. Here the host's stall is
-/// counted. It lasts the 300 ms the joiner's frames stop, less the few ticks whose inputs the host
-/// had, plus the joiner's first tick's time.
+/// A stall runs from the first tick that waited to the next that ran. Here the joiner's frames stop
+/// for 300 ms, and at least until the host waits. The host's stall time is then at least how long
+/// it was waiting as the joiner resumed, and at most the time from the stop to that stall's end.
 #[test]
 fn a_peer_counts_its_stalls_and_their_time() {
     let _real_time = crate::testing::real_time();
@@ -1098,38 +1101,40 @@ fn a_peer_counts_its_stalls_and_their_time() {
         &mut host,
         &mut joiner,
         Duration::from_millis(200),
-        &mut |_, _| {},
+        |_, _| true,
     );
     let counted = |peer: &mut Peer| (peer.net().stalls.count, peer.net().stalls.total);
-    let before = counted(&mut host);
     let stopped = Instant::now();
+    let before = counted(&mut host);
+    // A stall already under way counts from its start.
+    let from = host.net().stalls.since.unwrap_or(stopped);
     // The host first runs the ticks the joiner's inputs cover, a tick a turn. Where a sleep of a
     // millisecond takes 15 or so, as on Windows, those turns take 100 ms or so.
-    let mut waited = None;
-    while stopped.elapsed() < Duration::from_millis(300) {
+    while stopped.elapsed() < Duration::from_millis(300) || host.net().stalls.since.is_none() {
+        assert!(
+            stopped.elapsed() < Duration::from_secs(10),
+            "the host never waited for the joiner's inputs"
+        );
         host.turn();
-        if waited.is_none() && host.net().stalls.since.is_some() {
-            waited = Some(stopped.elapsed());
-        }
         thread::sleep(Duration::from_millis(1));
     }
-    let waited = waited.expect("the host waited for the joiner's inputs");
-    real_time(
-        &mut host,
-        &mut joiner,
-        Duration::from_millis(300),
-        &mut |_, _| {},
+    let (waiting, waits) = (
+        host.net().stalls.since.expect("waiting"),
+        counted(&mut host).0,
     );
+    let resumed = Instant::now();
+    real_time(&mut host, &mut joiner, Duration::ZERO, |host, _| {
+        host.net().stalls.count > waits
+    });
+    let ended = Instant::now();
     let after = counted(&mut host);
     let stalled = after.1 - before.1;
-    assert!(after.0 > before.0, "no stall counted");
-    // From its first wait, the rest of the 300 ms and 10 ms or so more. More with tests on every
-    // thread, because their frames wait to turn.
-    let least = Duration::from_millis(250).saturating_sub(waited);
     assert!(
-        (least..Duration::from_millis(600)).contains(&stalled),
-        "{stalled:?} in {} stalls, the first {waited:?} after the joiner stopped",
-        after.0 - before.0
+        (resumed - waiting..=ended - from).contains(&stalled),
+        "{stalled:?} in {} stalls: waiting {:?} as the joiner resumed, {:?} from the stop to the end",
+        after.0 - before.0,
+        resumed - waiting,
+        ended - from
     );
 }
 
@@ -2416,12 +2421,12 @@ fn a_joiner_given_another_code_is_refused() {
     join(&mut host, &mut joiner);
 }
 
-/// Turns a refused joiner and its host until each side has logged a refusal, then a fifth of a
-/// second more.
+/// Turns a refused joiner or client and its host or server until each side has logged a refusal,
+/// then a fifth of a second more.
 ///
-/// `turn` counts the refusals. In that fifth of a second, a joiner retrying sooner than
-/// [`REFUSED`] would be refused again.
-fn until_refused_and_after(mut turn: impl FnMut() -> usize) {
+/// `turn` counts the refusals. In that fifth of a second, an end retrying sooner than [`REFUSED`]
+/// would be refused again.
+pub(super) fn until_refused_and_after(mut turn: impl FnMut() -> usize) {
     let start = Instant::now();
     let mut both = None;
     while both.is_none_or(|both: Instant| both.elapsed() < Duration::from_millis(200)) {
@@ -2691,12 +2696,13 @@ fn an_at_aims_only_probes_at_an_address_that_never_answers() {
     UNPUNCHED.set(true);
     let start = Instant::now();
     let mut sizes = Vec::new();
-    while start.elapsed() < path::PUNCH + Duration::from_millis(500) {
+    while start.elapsed() < path::PUNCH + Duration::from_millis(500) || sizes.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no probe came");
         play(&mut host, &mut joiner, 1);
         came_to(&bystander, &mut sizes);
     }
     assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
-    assert!(!sizes.is_empty() && sizes.len() <= MOST_PROBES, "{sizes:?}");
+    assert!(sizes.len() <= MOST_PROBES, "{sizes:?}");
     let at = sent(&mut host, &mut joiner) + 1;
     settle(&mut host, &mut joiner, at);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
@@ -2729,7 +2735,8 @@ fn a_forged_source_draws_only_probes() {
     UNPUNCHED.set(true);
     let (mut sealed, mut sizes) = (Vec::new(), Vec::new());
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(1) {
+    while start.elapsed() < Duration::from_secs(1) || sizes.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no probe came");
         // A packet the host reads and drops, because it names a world the peers don't share.
         secure::seal_packet(&keys, nonce, b"\x01a 999999 0 0 - 0 - -\n", &mut sealed);
         nonce += 1;
@@ -2740,10 +2747,7 @@ fn a_forged_source_draws_only_probes() {
     }
     assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
     let most = start.elapsed().as_millis() / path::REPROBE.as_millis() + 1;
-    assert!(
-        !sizes.is_empty() && sizes.len() as u128 <= most,
-        "{sizes:?}"
-    );
+    assert!(sizes.len() as u128 <= most, "{sizes:?}");
     relay.stop();
 }
 
@@ -3337,7 +3341,8 @@ fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
     ours.packets_from(aimed.port());
     let mut sizes = Vec::new();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(500) {
+    while start.elapsed() < Duration::from_millis(500) || sizes.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no probe came");
         ours.send_packet(b"t 1\n");
         came_to(&bystander, &mut sizes);
         thread::sleep(Duration::from_millis(1));
@@ -3345,10 +3350,7 @@ fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
     let most = start.elapsed().as_millis() / path::REPROBE.as_millis() + 1;
     came_to(&bystander, &mut sizes);
     assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
-    assert!(
-        !sizes.is_empty() && sizes.len() as u128 <= most,
-        "{sizes:?}"
-    );
+    assert!(sizes.len() as u128 <= most, "{sizes:?}");
 
     ours.packets_from(theirs.port());
     proven(&mut ours, &mut theirs);

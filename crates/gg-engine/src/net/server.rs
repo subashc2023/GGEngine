@@ -1099,7 +1099,7 @@ mod tests {
     use super::super::secure::{self, End::Makes};
     use super::super::tests::{
         Command, Game, MOST_PROBES, Rewinding, SLOW, Score, UNPUNCHED, Unpunched, bystander,
-        came_to,
+        came_to, until_refused_and_after,
     };
     use super::super::{BUILD, Build, Client, Session, TESTED};
     use super::*;
@@ -2244,18 +2244,20 @@ mod tests {
         UNPUNCHED.set(true);
         let start = Instant::now();
         let mut sizes = Vec::new();
-        while start.elapsed() < PUNCH + Duration::from_millis(500) {
+        while start.elapsed() < PUNCH + Duration::from_millis(500)
+            || sizes.is_empty()
+            || server.server().served[1] == 0
+        {
+            let states = server.server().served[1];
+            let late = start.elapsed() >= Duration::from_secs(10);
+            assert!(!late, "probes {sizes:?}, {states} states sent");
             server.turn();
             clients[0].turn();
             thread::sleep(Duration::from_millis(2));
             came_to(&bystander, &mut sizes);
         }
         assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
-        assert!(!sizes.is_empty() && sizes.len() <= MOST_PROBES, "{sizes:?}");
-        let Some(Session::Server(serving)) = server.stack.session_mut() else {
-            panic!("a server");
-        };
-        assert!(serving.served[1] > 0, "states sent");
+        assert!(sizes.len() <= MOST_PROBES, "{sizes:?}");
         relay.stop();
     }
 
@@ -2287,7 +2289,13 @@ mod tests {
         let states = serving.served[1];
         let start = Instant::now();
         let mut sizes = Vec::new();
-        while start.elapsed() < Duration::from_secs(1) {
+        while start.elapsed() < Duration::from_secs(1)
+            || sizes.is_empty()
+            || server.server().served[1] == states
+        {
+            let sent = server.server().served[1] - states;
+            let late = start.elapsed() >= Duration::from_secs(10);
+            assert!(!late, "probes {sizes:?}, {sent} states sent");
             server.turn();
             clients[0].turn();
             thread::sleep(Duration::from_millis(2));
@@ -2296,14 +2304,7 @@ mod tests {
         let most = start.elapsed().as_millis() / REPROBE.as_millis() + 1;
         came_to(&bystander, &mut sizes);
         assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
-        assert!(
-            !sizes.is_empty() && sizes.len() as u128 <= most,
-            "{sizes:?}"
-        );
-        let Some(Session::Server(serving)) = server.stack.session_mut() else {
-            panic!("a server");
-        };
-        assert!(serving.served[1] > states, "states sent");
+        assert!(sizes.len() as u128 <= most, "{sizes:?}");
     }
 
     /// A client's `heard` that doesn't name a challenge in 16 hex digits drops the client, saying
@@ -2522,15 +2523,14 @@ mod tests {
         let endpoint = crate::args::Endpoint::Address(address.clone());
         let stranger = Client::start(&endpoint, other, "Tested", BUILD, &layers);
         let mut stranger = stranger.expect("started");
-        let start = Instant::now();
         let mut refused = 0;
-        while start.elapsed() < Duration::from_millis(600) {
+        until_refused_and_after(|| {
             server.turn();
             assert!(matches!(stranger.turn(), Turn::None));
             let codes = logged.codes.try_iter();
             refused += codes.filter(|code| code == "net.refused").count();
-            thread::sleep(Duration::from_millis(1));
-        }
+            refused
+        });
         // One refusal from each side.
         assert_eq!(refused, 2);
         let mut clients = [Node::new(
