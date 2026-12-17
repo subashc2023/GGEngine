@@ -590,33 +590,17 @@ impl Swapchain {
     }
 
     /// The fence the present of image `image` signals once done with the image's semaphore, made
-    /// unsignaled. `None` on a device without present fences, or if the image's last present
-    /// isn't done within a second.
+    /// unsignaled. `None` on a device without present fences, if the image has none
+    /// ([`Swapchain::make_present_fences`]), or if the image's last present isn't done within a
+    /// second.
     ///
     /// The last present is done in practice: acquiring the image again shows its semaphore wait
-    /// is over. A fence is made for each image the first time it presents.
+    /// is over.
     pub(crate) fn present_fence(&mut self, image: u32) -> Option<vk::Fence> {
-        if !self.device.present_fences() {
-            return None;
-        }
         let image = image as usize;
         let raw = self.device.raw();
         let name = self.surface.name();
-        while self.presents.len() <= image {
-            let i = self.presents.len();
-            // SAFETY: the device is live.
-            let fence = unsafe { raw.create_fence(&vk::FenceCreateInfo::default(), None) };
-            let fence = (fence.map_err(vk_failed(
-                "vkCreateFence",
-                format_args!("fence \"{name} swapchain present {i}\""),
-            )))
-            .inspect_err(|error| debug!(code = error.code().as_str(), "{error:#}"))
-            .ok()?;
-            // SAFETY: the fence is live.
-            unsafe { (self.device).set_name(fence, &format!("{name} swapchain present {i}")) };
-            self.presents.push((fence, false));
-        }
-        let (fence, pending) = self.presents[image];
+        let &(fence, pending) = self.presents.get(image)?;
         if pending {
             // SAFETY: the fence is live, and only presents signal it.
             let done = unsafe { raw.wait_for_fences(&[fence], true, 1_000_000_000) };
@@ -632,6 +616,37 @@ impl Swapchain {
         let reset = unsafe { raw.reset_fences(&[fence]) };
         self.presents[image].1 = false;
         reset.ok().map(|()| fence)
+    }
+
+    /// Makes a present fence for each image that has none, on a device with present fences.
+    ///
+    /// Rebuilds make them, so a present never does: a frame mustn't allocate, and a driver can
+    /// hand out an image for the first time long after the swapchain is made. NVIDIA's handed out
+    /// only two of three images for hundreds of frames, to a swapchain made with present scaling.
+    /// A fence that can't be made leaves its image's presents unfenced.
+    fn make_present_fences(&mut self) {
+        if !self.device.present_fences() {
+            return;
+        }
+        let raw = self.device.raw();
+        let name = self.surface.name();
+        while self.presents.len() < self.images.len() {
+            let i = self.presents.len();
+            // SAFETY: the device is live.
+            let fence = unsafe { raw.create_fence(&vk::FenceCreateInfo::default(), None) };
+            let made = fence.map_err(vk_failed(
+                "vkCreateFence",
+                format_args!("fence \"{name} swapchain present {i}\""),
+            ));
+            let Ok(fence) =
+                made.inspect_err(|error| debug!(code = error.code().as_str(), "{error:#}"))
+            else {
+                return;
+            };
+            // SAFETY: the fence is live.
+            unsafe { (self.device).set_name(fence, &format!("{name} swapchain present {i}")) };
+            self.presents.push((fence, false));
+        }
     }
 
     /// Notes how presenting image `image` went, and whether its present fence (`fenced`) is
@@ -834,6 +849,7 @@ impl Swapchain {
                 device.set_name(rendered, &format!("{image_name} rendered"));
             }
         }
+        self.make_present_fences();
         self.stale = false;
         if std::mem::take(&mut self.reformatted) {
             self.surface.commit();
