@@ -205,7 +205,7 @@ Shards' shipped builds through the rented relay (`--relay`, the host printing it
 - `Context::pick_file`'s dialogs;
 - the drawn title bars;
 - a torn-off window moved by its tab bar (X11 moves windows asynchronously);
-- swapchains rebuilt as windows resize;
+- swapchains as windows resize, and whether Mesa's stretch them while they lag;
 - on Wayland, whether the frame in flight after a maximize presents at its old size.
 
 How new features are prioritized while every subsystem stays malleable is in

@@ -1,4 +1,9 @@
 //! The swapchain: the images a window shows, rebuilt when the window changes size.
+//!
+//! Where the display can stretch its images over the window, a resize doesn't rebuild it at once.
+//! Frames draw at the window's size into a stand-in image, which each present stretches into the
+//! swapchain's image, until the size settles. A rebuild costs milliseconds of the driver's time
+//! (`vkCreateSwapchainKHR`), so rebuilding at every size of a drag stutters.
 
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
@@ -10,8 +15,11 @@ use tracing::{debug, info, trace, warn};
 
 use crate::codes;
 use crate::color_space::{self, hdr_format, sdr_format};
-use crate::image::image_view;
+use crate::device::Retired;
+use crate::frame::graph::Hazard;
+use crate::image::{image_info, image_view, most_size};
 use crate::surface::Headroom;
+use crate::vma::{Allocation, Memory};
 use crate::wait::{self, Watch};
 use crate::{
     COLOR_RANGE, ColorSpace, Device, DisplayLight, HdrLight, Surface, loader, vk_error, vk_failed,
@@ -51,8 +59,24 @@ pub struct Swapchain {
     /// it may be signaled.
     available_owed: bool,
     extent: vk::Extent2D,
-    /// The window's size, for surfaces that take their size from the swapchain.
+    /// The window's size, as last told ([`Swapchain::resize`]).
     window_extent: vk::Extent2D,
+    /// Set when the swapchain may no longer match the window: the window's size changed, or an
+    /// acquire or a present said suboptimal. Where the swapchain stretches, it lags before it's
+    /// rebuilt; elsewhere it's rebuilt before the next frame.
+    ///
+    /// A suboptimal present can say a resize before [`Swapchain::resize`] does. During a drag,
+    /// every rebuilt frame presented suboptimal, and rebuilding at once for that kept the lag from
+    /// beginning.
+    mismatched: bool,
+    /// Whether the swapchain was made to be stretched over a window of another size
+    /// ([`stretches`]).
+    stretches: bool,
+    /// Set while the swapchain lags; `None` while the sizes match, or before a rebuild.
+    ///
+    /// It's boxed because it's large and rare. Inline, it made gg-renderer's `Output`, which holds
+    /// a swapchain, trip clippy's `large_enum_variant`.
+    lag: Option<Box<Lag>>,
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
     /// Per image: signaled when the frame rendering into it finishes, waited on by its present.
@@ -65,7 +89,9 @@ pub struct Swapchain {
     /// whether that present may be pending. Empty on a device without present fences
     /// ([`Device::present_fences`]). The semaphores are destroyed only once every present is done.
     presents: Vec<(vk::Fence, bool)>,
-    /// Set when the swapchain no longer matches the window and must be rebuilt.
+    /// Set when the swapchain must be rebuilt before the next frame, whether or not it stretches:
+    /// its format or present mode changed, an acquire or a present said out of date, or memory
+    /// ran out.
     stale: bool,
     /// Set when the window's surface was lost. The next acquire makes another surface, and the
     /// swapchain again.
@@ -159,6 +185,9 @@ impl Swapchain {
             available_owed: false,
             extent: vk::Extent2D::default(),
             window_extent: vk::Extent2D { width, height },
+            mismatched: false,
+            stretches: false,
+            lag: None,
             images: Vec::new(),
             views: Vec::new(),
             rendered: Vec::new(),
@@ -326,12 +355,19 @@ impl Swapchain {
 
     /// Tells the swapchain the window is now `width` by `height`.
     ///
-    /// The swapchain is rebuilt before the next frame if its size no longer matches.
+    /// If its size no longer matches, it's rebuilt before the next frame, except where the surface
+    /// stretches its images (swapchain maintenance's present scaling). There frames draw at the
+    /// window's size into a stand-in image, which presents stretch over the swapchain's images. The
+    /// swapchain is rebuilt once the window's size has held 100 ms, or after 500 ms.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.window_extent = vk::Extent2D { width, height };
-        if self.window_extent != self.extent {
-            self.stale = true;
+        let size = vk::Extent2D { width, height };
+        if size != self.window_extent
+            && let Some(lag) = &mut self.lag
+        {
+            lag.changed = Instant::now();
         }
+        self.window_extent = size;
+        self.mismatched |= size != self.extent;
     }
 
     /// Sets whether the swapchain presents at the display's refresh rate, from the next frame.
@@ -500,6 +536,61 @@ impl Swapchain {
         waited
     }
 
+    /// Readies the swapchain for an acquire. It rebuilds the swapchain if it must, or lags behind
+    /// the window's size where the swapchain stretches and [`rebuild_due`] says it may.
+    ///
+    /// Returns `false`, as [`Swapchain::rebuild`] does, if there's nothing to present to. Fails if
+    /// the rebuild or the stand-in fails, before anything is acquired.
+    fn ready(&mut self) -> Result<bool> {
+        let most = most_size(self.device.limits(), StandIn::USAGE);
+        if self.mismatched
+            && self.stretches
+            && !self.stale
+            && let Some(size) = stand_in_size(self.window_extent, most)
+        {
+            let now = Instant::now();
+            let (since, changed) =
+                (self.lag.as_ref()).map_or((now, now), |lag| (lag.since, lag.changed));
+            if !rebuild_due(now - since, now - changed) {
+                self.lag(size, since, changed)?;
+                return Ok(true);
+            }
+        }
+        // The stand-in retires until the frames that drew into it have finished.
+        self.lag = None;
+        if self.stale || self.mismatched {
+            return self.rebuild();
+        }
+        Ok(true)
+    }
+
+    /// Lags behind the window's size: keeps the stand-in if it holds the window's size, else
+    /// makes one of `size`. `since` and `changed` are as [`Lag`] says.
+    fn lag(&mut self, size: vk::Extent2D, since: Instant, changed: Instant) -> Result<()> {
+        let window = self.window_extent;
+        if let Some(lag) = &self.lag
+            && lag.stand_in.size.width >= window.width
+            && lag.stand_in.size.height >= window.height
+        {
+            return Ok(());
+        }
+        // A stand-in replaced retires until the frames that drew into it finish.
+        self.lag = None;
+        let name = format!("{} swapchain stand-in", self.surface.name());
+        trace!(
+            width = size.width,
+            height = size.height,
+            "Swapchain stand-in made"
+        );
+        let stand_in = StandIn::new(&self.device, self.format.format, size, &name)?;
+        self.lag = Some(Box::new(Lag {
+            since,
+            changed,
+            stand_in,
+        }));
+        Ok(())
+    }
+
     /// Does what [`Swapchain::acquire`] does, except what a failure leaves the swapchain to do.
     ///
     /// # Safety
@@ -511,7 +602,7 @@ impl Swapchain {
         pace: bool,
         waited: &mut Duration,
     ) -> Result<Option<u32>> {
-        if self.stale && !self.rebuild()? {
+        if !self.ready()? {
             return Ok(None);
         }
         if pace && self.available_owed {
@@ -552,9 +643,10 @@ impl Swapchain {
             acquire(0)
         };
         let image = match acquired {
-            // A suboptimal image is still presented. The swapchain is rebuilt after it.
+            // A suboptimal image is still presented. The swapchain is rebuilt after it, as after a
+            // resize: where it stretches, once the window's size settles.
             Ok((image, suboptimal)) => {
-                self.stale |= suboptimal;
+                self.mismatched |= suboptimal;
                 // Waits until the display has let go of the image. Under FIFO that is at a
                 // vertical sync, so frames start once per refresh. Waiting only for the GPU to
                 // finish the frame before last let frames start in pairs at 240 Hz: 1 ms apart,
@@ -652,8 +744,9 @@ impl Swapchain {
     /// Notes how presenting image `image` went, and whether its present fence (`fenced`) is
     /// pending.
     ///
-    /// - Suboptimal, out of date, or out of memory: the swapchain is rebuilt, with its semaphores,
-    ///   before the next frame. Out of memory left its image acquired and its semaphore signaled.
+    /// - Out of date or out of memory: the swapchain is rebuilt, with its semaphores, before the
+    ///   next frame. Out of memory left its image acquired and its semaphore signaled.
+    /// - Suboptimal: the swapchain is rebuilt as after a resize ([`Swapchain::resize`]).
     /// - A lost surface: the surface is made again at the next acquire.
     /// - Any other failure except the device's loss: the swapchain is lost ([`Swapchain::lost`]).
     ///
@@ -679,9 +772,13 @@ impl Swapchain {
     fn present_result(&mut self, result: vk::Result) -> Result<()> {
         match result {
             vk::Result::SUCCESS => Ok(()),
+            vk::Result::SUBOPTIMAL_KHR => {
+                self.mismatched = true;
+                Ok(())
+            }
             // An out-of-date present's semaphore wait still happens, so the frame's resources
             // are freed as usual.
-            vk::Result::SUBOPTIMAL_KHR | vk::Result::ERROR_OUT_OF_DATE_KHR => {
+            vk::Result::ERROR_OUT_OF_DATE_KHR => {
                 self.stale = true;
                 Ok(())
             }
@@ -703,10 +800,40 @@ impl Swapchain {
         self.device.handle()
     }
 
-    /// The `image`th image, its view and the swapchain's size.
+    /// The image frames draw into for the `image`th image, its view and their size: the image and
+    /// the swapchain's size, or while the swapchain lags, the stand-in and the window's size.
     pub(crate) fn image(&self, image: u32) -> (vk::Image, vk::ImageView, vk::Extent2D) {
-        let image = image as usize;
-        (self.images[image], self.views[image], self.extent)
+        match &self.lag {
+            Some(lag) => (lag.stand_in.raw, lag.stand_in.view, self.window_extent),
+            None => {
+                let image = image as usize;
+                (self.images[image], self.views[image], self.extent)
+            }
+        }
+    }
+
+    /// The blit that presenting the `image`th image needs first, while the swapchain lags.
+    pub(crate) fn stretch(&self, image: u32) -> Option<Stretch> {
+        let lag = self.lag.as_ref()?;
+        Some(Stretch {
+            stand_in: lag.stand_in.raw,
+            drawn: self.window_extent,
+            image: self.images[image as usize],
+            size: self.extent,
+        })
+    }
+
+    /// What the first use of the image frames draw into waits for. That's the acquire's semaphore
+    /// wait, or while the swapchain lags, the stand-in's uses in the frame before.
+    pub(crate) fn first_hazard(&self) -> Hazard {
+        (self.lag.as_ref()).map_or(Hazard::ACQUIRED, |lag| lag.stand_in.hazard)
+    }
+
+    /// Keeps what a frame's uses of the stand-in left, for the next frame's first use.
+    pub(crate) fn keep_stand_in(&mut self, hazard: Hazard) {
+        if let Some(lag) = &mut self.lag {
+            lag.stand_in.hazard = hazard;
+        }
     }
 
     /// The semaphore the `image`th image's frame signals for its present.
@@ -846,6 +973,7 @@ impl Swapchain {
             self.raw = raw;
             device.set_name(raw, &format!("{name} swapchain"));
             self.extent = extent;
+            self.stretches = stretches;
             self.images = swapchain_fn.get_swapchain_images(raw).map_err(vk_failed(
                 "vkGetSwapchainImagesKHR",
                 format_args!("swapchain \"{name} swapchain\"'s images"),
@@ -870,11 +998,13 @@ impl Swapchain {
         }
         self.make_present_fences();
         self.stale = false;
+        self.mismatched = false;
         if std::mem::take(&mut self.reformatted) {
             self.surface.commit();
         }
         self.send_hdr_metadata();
-        // Dragging a window's edge rebuilds the swapchain every frame, so rebuilds log at trace.
+        // Dragging a window's edge rebuilds the swapchain every frame where it doesn't stretch, so
+        // rebuilds log at trace.
         if first {
             info!(
                 width = extent.width,
@@ -995,6 +1125,115 @@ impl Drop for Swapchain {
             ManuallyDrop::drop(&mut self.surface);
         }
     }
+}
+
+/// A swapchain lagging behind its window's size. Frames draw into `stand_in` at the window's size,
+/// and presents stretch it into the swapchain's images.
+struct Lag {
+    /// When the sizes began to differ.
+    since: Instant,
+    /// When the window's size last changed.
+    changed: Instant,
+    stand_in: StandIn,
+}
+
+/// An image of a lagging swapchain's format, which frames draw into at the window's size, in its
+/// top left. Dropping it retires it until the GPU is done with it.
+struct StandIn {
+    device: Arc<Device>,
+    raw: vk::Image,
+    view: vk::ImageView,
+    /// Taken when it's dropped.
+    allocation: Option<Allocation>,
+    size: vk::Extent2D,
+    /// What the last frame's uses left for the next frame's first use to wait for.
+    /// [`Hazard::ANYTHING`] before any frame. A frame draws over it whole first, so it needs no
+    /// layout kept.
+    hazard: Hazard,
+}
+
+impl StandIn {
+    const USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
+        vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw(),
+    );
+
+    /// A stand-in `name` of `format` and `size`, which [`stand_in_size`] keeps within the
+    /// device's limits.
+    fn new(
+        device: &Arc<Device>,
+        format: vk::Format,
+        size: vk::Extent2D,
+        name: &str,
+    ) -> Result<Self> {
+        let _zone = gg_core::zone!();
+        let info = image_info([size.width, size.height], format, Self::USAGE);
+        let (raw, allocation) = device.allocator().create_image(&info, Memory::Gpu, name)?;
+        // SAFETY: the image is live.
+        unsafe { device.set_name(raw, name) };
+        let shape = vk::ImageViewType::TYPE_2D;
+        let view = match image_view(device, raw, shape, format, COLOR_RANGE, name) {
+            Ok(view) => view,
+            Err(error) => {
+                device.retire(Retired::Image(raw, vk::ImageView::null(), allocation));
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            device: device.clone(),
+            raw,
+            view,
+            allocation: Some(allocation),
+            size,
+            hazard: Hazard::ANYTHING,
+        })
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        if let Some(allocation) = self.allocation.take() {
+            (self.device).retire(Retired::Image(self.raw, self.view, allocation));
+        }
+    }
+}
+
+/// The blit a lagging swapchain's present needs first: from `stand_in`'s top left, `drawn` pixels,
+/// over the whole of `image`, the swapchain's image, of `size`. The display stretches `image` back
+/// over the window.
+pub(crate) struct Stretch {
+    pub(crate) stand_in: vk::Image,
+    pub(crate) drawn: vk::Extent2D,
+    pub(crate) image: vk::Image,
+    pub(crate) size: vk::Extent2D,
+}
+
+/// How long the window's size holds before a lagging swapchain is rebuilt.
+const SETTLED: Duration = Duration::from_millis(100);
+
+/// The longest a swapchain lags, so a long drag's frames sharpen a few times a second. Each rebuild
+/// costs milliseconds (the module's doc).
+const MOST_LAG: Duration = Duration::from_millis(500);
+
+/// Whether a swapchain that has lagged for `lagged`, behind a window whose size has held for
+/// `held`, is rebuilt.
+fn rebuild_due(lagged: Duration, held: Duration) -> bool {
+    lagged >= MOST_LAG || held >= SETTLED
+}
+
+/// The size of a stand-in for a window of `size`, at most `most` pixels across and down
+/// ([`most_size`]). Each side rounds up to a multiple of 256, so a drag makes few. `None` if a side
+/// is 0 or past `most`.
+fn stand_in_size(size: vk::Extent2D, most: [u32; 2]) -> Option<vk::Extent2D> {
+    let side = |side: u32, most: u32| {
+        (1..=most).contains(&side).then(|| {
+            let rounded = side.checked_next_multiple_of(256).unwrap_or(most);
+            rounded.min(most)
+        })
+    };
+    Some(vk::Extent2D {
+        width: side(size.width, most[0])?,
+        height: side(size.height, most[1])?,
+    })
 }
 
 /// What a swapchain's failure leaves it to do.
@@ -1192,5 +1431,30 @@ mod tests {
         assert_eq!(failed(vk::Result::ERROR_DEVICE_LOST), Failure::Device);
         let in_use = failed(vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR);
         assert_eq!(in_use, Failure::Lost);
+    }
+
+    /// A lagging swapchain is rebuilt once the window's size has held 100 ms, or after 500 ms. Its
+    /// stand-in grows by 256 pixels a side, within the device's most.
+    #[test]
+    fn a_swapchain_lags_until_the_size_holds_or_half_a_second_passes() {
+        let ms = Duration::from_millis;
+        assert!(!rebuild_due(ms(0), ms(0)));
+        assert!(!rebuild_due(ms(499), ms(99)));
+        assert!(rebuild_due(ms(499), ms(100)));
+        assert!(rebuild_due(ms(500), ms(0)));
+        let size = |width, height| vk::Extent2D { width, height };
+        let most = [16384, 1000];
+        assert_eq!(stand_in_size(size(1, 256), most), Some(size(256, 256)));
+        assert_eq!(stand_in_size(size(257, 999), most), Some(size(512, 1000)));
+        assert_eq!(
+            stand_in_size(size(4097, 1000), most),
+            Some(size(4352, 1000))
+        );
+        assert_eq!(stand_in_size(size(16384, 1), most), Some(size(16384, 256)));
+        assert_eq!(stand_in_size(size(16385, 1), most), None);
+        assert_eq!(stand_in_size(size(1, 1001), most), None);
+        assert_eq!(stand_in_size(size(0, 1), most), None);
+        let wide = stand_in_size(size(u32::MAX, 1), [u32::MAX; 2]);
+        assert_eq!(wide, Some(size(u32::MAX, 256)), "saturated");
     }
 }

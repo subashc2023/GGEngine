@@ -399,7 +399,7 @@ pub(crate) fn check_size(
 /// - Every image: `maxImageDimension2D` a side (VUID-VkImageCreateInfo-extent-02252 and -02253).
 /// - An image rendered into: also `maxFramebufferWidth` across and `maxFramebufferHeight` down
 ///   (VUID-VkImageCreateInfo-usage-00964 and -00965).
-fn most_size(limits: &vk::PhysicalDeviceLimits, usage: vk::ImageUsageFlags) -> [u32; 2] {
+pub(crate) fn most_size(limits: &vk::PhysicalDeviceLimits, usage: vk::ImageUsageFlags) -> [u32; 2] {
     let most = limits.max_image_dimension2_d;
     let rendered_into = vk::ImageUsageFlags::COLOR_ATTACHMENT
         | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT

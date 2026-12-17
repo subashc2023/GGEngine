@@ -40,14 +40,14 @@ use tracing::{error, warn};
 use crate::bindless::PUSH_CONSTANTS;
 use crate::buffer::Buffer;
 use crate::codes;
-use crate::swapchain::{Failure, failure};
+use crate::swapchain::{Failure, Stretch, failure};
 use crate::vma::Memory;
 use crate::{
     COLOR_RANGE, ColorImage, DEPTH_RANGE, DepthImage, Device, StorageImage, Swapchain, copy_region,
     vk_error, vk_failed,
 };
 use batches::{Plan, Timelines, Written};
-use graph::{BufferDecl, Hazard, ImageDecl, PassKind, Queue, Use};
+use graph::{Access, BufferDecl, Hazard, ImageDecl, PassKind, Queue, Use};
 use timer::Timer;
 use transients::Transients;
 use upload::Arena;
@@ -189,7 +189,7 @@ pub struct Frames {
     gpu_time: Option<Duration>,
     /// The last timestamp of the last frame that was timed, in the bits that count.
     timed_end: Option<u64>,
-    /// The barriers before the pass being recorded, kept so frames don't allocate.
+    /// The barriers before the pass or the blit being recorded, kept so frames don't allocate.
     barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     /// The last frame's list of targets, emptied. The next frame reuses its memory.
@@ -767,7 +767,7 @@ impl Frames {
                     skip_lost(acquired, i)?.map(|index| Tracked {
                         index,
                         layout: vk::ImageLayout::UNDEFINED,
-                        hazard: Hazard::ACQUIRED,
+                        hazard: swapchain.first_hazard(),
                     })
                 }
                 // A target starts from what earlier frames' last uses left, so its first use
@@ -1274,6 +1274,87 @@ fn target_range(target: &Target<'_>) -> vk::ImageSubresourceRange {
         Target::Swapchain(_) | Target::Image(_) => COLOR_RANGE,
         Target::Storage(image) => image.range(),
         Target::Depth(_) => DEPTH_RANGE,
+    }
+}
+
+/// Records a lagging swapchain's blit of `stretch`, with linear filtering, and the barriers before
+/// it.
+///
+/// - The stand-in becomes the blit's source after the frame's uses of it, which its layout and
+///   hazard in `stand_in` say. Its pixels are kept.
+/// - The swapchain's image becomes the destination after what `image` says came before.
+///
+/// Both are left as the blit leaves them.
+///
+/// # Safety
+///
+/// `commands` must be recording outside a pass, and both images must live until they finish.
+unsafe fn record_stretch(
+    device: &Device,
+    commands: vk::CommandBuffer,
+    barriers: &mut Vec<vk::ImageMemoryBarrier2<'static>>,
+    stretch: &Stretch,
+    stand_in: (&mut vk::ImageLayout, &mut Hazard),
+    image: (&mut vk::ImageLayout, &mut Hazard),
+) {
+    let source = Access {
+        stages: vk::PipelineStageFlags2::BLIT,
+        reads: vk::AccessFlags2::TRANSFER_READ,
+        writes: vk::AccessFlags2::NONE,
+        layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        discards: false,
+    };
+    let destination = Access {
+        stages: vk::PipelineStageFlags2::BLIT,
+        reads: vk::AccessFlags2::NONE,
+        writes: vk::AccessFlags2::TRANSFER_WRITE,
+        layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        discards: true,
+    };
+    barriers.clear();
+    let (layout, hazard) = stand_in;
+    let to_source = hazard.follow(layout, source);
+    barriers.extend(to_source.map(|barrier| barrier.on(stretch.stand_in, COLOR_RANGE)));
+    let (layout, hazard) = image;
+    let to_destination = hazard.follow(layout, destination);
+    barriers.extend(to_destination.map(|barrier| barrier.on(stretch.image, COLOR_RANGE)));
+    let corner = |size: vk::Extent2D| vk::Offset3D {
+        x: size.width as i32,
+        y: size.height as i32,
+        z: 1,
+    };
+    let layers = vk::ImageSubresourceLayers {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        mip_level: 0,
+        base_array_layer: 0,
+        layer_count: 1,
+    };
+    let region = vk::ImageBlit {
+        src_subresource: layers,
+        src_offsets: [vk::Offset3D::default(), corner(stretch.drawn)],
+        dst_subresource: layers,
+        dst_offsets: [vk::Offset3D::default(), corner(stretch.size)],
+    };
+    let raw = device.raw();
+    // SAFETY: the caller guarantees the commands and the images. The barriers put the images in
+    // the layouts the blit names, and the swapchain checked that its format blits with a linear
+    // filter. The label closes after the blit.
+    unsafe {
+        device.begin_label(commands, c"swapchain stretch");
+        raw.cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().image_memory_barriers(barriers),
+        );
+        raw.cmd_blit_image(
+            commands,
+            stretch.stand_in,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            stretch.image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[region],
+            vk::Filter::LINEAR,
+        );
+        device.end_label(commands);
     }
 }
 
@@ -2148,12 +2229,16 @@ impl<'a> Frame<'a> {
 
     /// Ends the graphics queue's `last` batch with each swapchain image's barrier to present, and
     /// lists what the present waits on and shows.
+    ///
+    /// A lagging swapchain's image first takes a blit of the stand-in frames drew into
+    /// ([`Swapchain::stretch`]).
     fn ready_presents(&mut self, last: usize) {
         let Frames {
             device,
             images,
             scratch,
             batch_commands,
+            barriers,
             ..
         } = &mut *self.frames;
         let raw = device.raw();
@@ -2169,7 +2254,29 @@ impl<'a> Frame<'a> {
             else {
                 continue;
             };
-            let (image, _, _) = swapchain.image(*index);
+            let image = match swapchain.stretch(*index) {
+                None => swapchain.image(*index).0,
+                Some(stretch) => {
+                    // The blit is the acquired image's first use, so it waits for the acquire as
+                    // a pass would. The stand-in's state goes on to the next frame.
+                    let mut acquired = (vk::ImageLayout::UNDEFINED, Hazard::ACQUIRED);
+                    // SAFETY: the commands are recording outside a pass, and both images live
+                    // until the frame has finished.
+                    unsafe {
+                        record_stretch(
+                            device,
+                            batch_commands[last],
+                            barriers,
+                            &stretch,
+                            (layout, hazard),
+                            (&mut acquired.0, &mut acquired.1),
+                        );
+                    }
+                    swapchain.keep_stand_in(*hazard);
+                    (*layout, *hazard) = acquired;
+                    stretch.image
+                }
+            };
             let (src_stages, src_access) = hazard.last();
             let barrier = vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(src_stages)
