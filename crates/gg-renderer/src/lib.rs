@@ -118,7 +118,7 @@ pub use data::{
 };
 pub use depth_of_field::{DepthOfField, TiltShift};
 pub use display::{ColorVision, DisplayOutput, Hdr, Tells};
-pub use draws::{Draws, DrawsMark, MAX_DRAWS, MAX_JOINTS, MAX_PARAM_BYTES, SpriteSlots};
+pub use draws::{Draws, DrawsMark, MAX_DRAWS, MAX_JOINTS, MAX_PARAM_BYTES, Room, SpriteSlots};
 #[cfg(feature = "egui")]
 pub use egui_frame::{EguiFrame, ViewCallback};
 pub use exposure::{AutoExposure, light_scale};

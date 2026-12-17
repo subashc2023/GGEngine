@@ -10,7 +10,7 @@ use tracing::warn;
 
 use crate::{
     Circle, CutBefore, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Panel, Particles, Shader,
-    Shaders, Sprite, codes, halves, sprite,
+    Shaders, Sprite, codes, halves, panel, sprite, text,
 };
 
 /// The most draws a [`Draws`] keeps. Draws past it are dropped, and counted
@@ -150,6 +150,28 @@ pub struct Draws {
     dropped_params: usize,
     /// Joints dropped past [`MAX_JOINTS`] since the last clear, with their skins.
     dropped_joints: usize,
+    /// Where [`reserve`](Self::reserve)'s callers since the last clear may have ended.
+    promised: Promised,
+}
+
+/// Ends of a [`Draws`]' runs, draws and parameters' bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Promised {
+    runs: usize,
+    draws: usize,
+    params: usize,
+}
+
+/// What a caller may draw next, for [`Draws::reserve`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Room {
+    /// Glyphs, in `texts` calls of [`Draws::extend_glyphs`].
+    pub glyphs: usize,
+    pub texts: usize,
+    /// [`Draws::push_panel`]'s.
+    pub panels: usize,
+    /// [`Draws::push_sprite`]'s.
+    pub sprites: usize,
 }
 
 /// Consecutive draws of one mesh and shader with the same faces and clip: one instanced draw's
@@ -1133,6 +1155,50 @@ impl Draws {
         self.kept_alpha = None;
         (self.clip, self.split) = (None, false);
         (self.dropped, self.dropped_params, self.dropped_joints) = (0, 0, 0);
+        self.promised = Promised::default();
+    }
+
+    /// Makes room for `room` after what it holds and what earlier calls made room for since the
+    /// last [`clear`](Self::clear), drawn or not, with as much again to spare.
+    ///
+    /// So a caller that draws no more than it made room for allocates nothing, wherever the
+    /// callers before it ended. The room stays within [`MAX_DRAWS`] and [`MAX_PARAM_BYTES`].
+    pub fn reserve(&mut self, room: Room) {
+        let Room {
+            glyphs,
+            texts,
+            panels,
+            sprites,
+        } = room;
+        let quads = glyphs.saturating_add(panels).saturating_add(sprites);
+        let bytes = (glyphs.saturating_mul(size_of::<text::Params>()))
+            .saturating_add(panels.saturating_mul(size_of::<panel::Params>()))
+            .saturating_add(sprites.saturating_mul(size_of::<sprite::Params>()));
+        // Each text, panel and sprite starts a run at most, and each such run has a draw.
+        let runs = texts.saturating_add(panels).saturating_add(sprites);
+        let promised = &mut self.promised;
+        let end = |promised: usize, len: usize, more: usize, most: usize| {
+            promised.max(len).saturating_add(more).min(most)
+        };
+        promised.runs = end(promised.runs, self.runs.len(), runs, MAX_DRAWS);
+        promised.draws = end(promised.draws, self.transforms.len(), quads, MAX_DRAWS);
+        promised.params = end(promised.params, self.params.len(), bytes, MAX_PARAM_BYTES);
+        let Promised {
+            runs,
+            draws,
+            params,
+        } = *promised;
+        hold(&mut self.runs, runs, MAX_DRAWS);
+        hold(&mut self.transforms, draws, MAX_DRAWS);
+        hold(&mut self.ids, draws, MAX_DRAWS);
+        hold(&mut self.params, params, MAX_PARAM_BYTES);
+    }
+}
+
+/// Makes `vec` hold `end` items without growing: twice as many when it's short, to at most `most`.
+fn hold<T>(vec: &mut Vec<T>, end: usize, most: usize) {
+    if vec.capacity() < end {
+        vec.reserve((2 * end).min(most).saturating_sub(vec.len()));
     }
 }
 
@@ -1689,6 +1755,71 @@ mod tests {
         canvas.dropped = MAX_DRAWS + 1;
         capped.warn(&draws, &canvas);
         assert_eq!(warned(), [true; 5]);
+    }
+
+    /// Callers that draw no more than they made room for grow nothing, wherever those before them
+    /// ended: the first draws nothing in one frame and all of its room in the next.
+    #[test]
+    fn drawing_within_the_room_made_grows_nothing() {
+        let mut shaders = Shaders::default();
+        let mut draws = Draws::default();
+        let glyph = Glyph {
+            color: Vec4::ONE,
+            field: Texture { index: 0 },
+            rect: [Vec2::ZERO, Vec2::ONE],
+            range: 4.0,
+            grow: 0.0,
+            softness: 0.0,
+            under: None,
+        };
+        // Each text, panel and sprite in a run of its own: the most runs they start.
+        let draw = |draws: &mut Draws, shaders: &mut Shaders, room: Room| {
+            for _ in 0..room.texts {
+                draws.clip(None);
+                let glyphs = iter::repeat_n((Mat4::IDENTITY, glyph, 0), room.glyphs / room.texts);
+                draws.extend_glyphs(shaders, glyphs);
+            }
+            for _ in 0..room.panels {
+                draws.clip(None);
+                draws.push_panel(shaders, Mat4::IDENTITY, &Panel::default());
+            }
+            for _ in 0..room.sprites {
+                draws.clip(None);
+                draws.push_sprite(Mat4::IDENTITY, Sprite::default());
+            }
+        };
+        let held = |draws: &Draws| {
+            let (runs, transforms) = (draws.runs.capacity(), draws.transforms.capacity());
+            [
+                runs,
+                transforms,
+                draws.ids.capacity(),
+                draws.params.capacity(),
+            ]
+        };
+        let first = Room {
+            glyphs: 40,
+            texts: 4,
+            panels: 3,
+            sprites: 2,
+        };
+        let second = Room {
+            glyphs: 60,
+            texts: 6,
+            panels: 5,
+            sprites: 4,
+        };
+        draws.reserve(first);
+        draws.reserve(second);
+        draw(&mut draws, &mut shaders, second);
+        let room = held(&draws);
+        draws.clear();
+        draws.reserve(first);
+        draw(&mut draws, &mut shaders, first);
+        draws.reserve(second);
+        draw(&mut draws, &mut shaders, second);
+        assert_eq!(draws.runs.len(), 4 + 3 + 2 + 6 + 5 + 4);
+        assert_eq!(held(&draws), room);
     }
 
     /// An emitter of no particles, its ID `id`.
