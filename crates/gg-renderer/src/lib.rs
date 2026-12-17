@@ -58,6 +58,7 @@ mod exposure;
 mod fog;
 mod frame;
 mod ggx_coat;
+mod ggx_glass;
 mod ggx_ltc;
 mod grid;
 mod kept_sprites;
@@ -137,7 +138,7 @@ pub use mesh::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes, Scene};
 #[doc(hidden)]
 pub use model::Params as ModelParams;
 pub use model::{
-    AlphaMode, BadDraw, Material, MaterialId, Materials, ModelVertex, Sampled, Workflow,
+    AlphaMode, BadDraw, Material, MaterialId, Materials, ModelVertex, Sampled, Volume, Workflow,
 };
 pub use motion_blur::MotionBlur;
 pub use packed::{
@@ -219,6 +220,9 @@ pub struct Renderer {
     /// number if it did, else 0.
     read_light: bool,
     light_read: u64,
+    /// Whether paths traced take rough glass's refraction unchecked, as Cycles evaluates it
+    /// ([`Renderer::trace_glass_as_cycles`]).
+    glass_as_cycles: bool,
     /// From asked to answered.
     picks: Picks,
     instance: Arc<Instance>,
@@ -395,6 +399,7 @@ impl Renderer {
             pixels: None,
             view_read: 0,
             read_light: false,
+            glass_as_cycles: false,
             light_read: 0,
             picks: Picks::default(),
             instance: instance.clone(),
@@ -903,6 +908,15 @@ impl Renderer {
     #[doc(hidden)]
     pub fn read_light(&mut self, read: bool) {
         self.read_light = read;
+    }
+
+    /// Has paths traced evaluate rough glass's refraction as Cycles does: a normal of its
+    /// microsurface that faces away from either way scatters light, where the textbook BTDF
+    /// scatters none (shaders/trace.slang's `glass_scattered`). For the GPU tests, which hold the
+    /// rest of rough glass to Cycles' renders.
+    #[doc(hidden)]
+    pub fn trace_glass_as_cycles(&mut self, as_cycles: bool) {
+        self.glass_as_cycles = as_cycles;
     }
 
     /// The view's light as the last [`Renderer::render`] read it back ([`Renderer::read_light`]):

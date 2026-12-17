@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
-use gg_renderer::{AlphaMode, Workflow, Wrap};
+use gg_renderer::{AlphaMode, Volume, Workflow, Wrap};
 
 use super::buffers::{FLOAT, UNSIGNED_BYTE, percent_decode};
 use super::*;
@@ -135,6 +135,8 @@ pub(crate) fn model() -> Vec<u8> {
             "KHR_materials_emissive_strength",
             "KHR_materials_specular",
             "KHR_materials_transmission",
+            "KHR_materials_ior",
+            "KHR_materials_volume",
         ],
         "extensionsRequired": ["KHR_materials_unlit", "KHR_materials_transmission"],
         "extensions": {"KHR_lights_punctual": {"lights": [
@@ -229,6 +231,8 @@ pub(crate) fn model() -> Vec<u8> {
                 "extensions": {
                     "KHR_materials_emissive_strength": {"emissiveStrength": 2},
                     "KHR_materials_unlit": {},
+                    // Of thickness 0, a thin wall's.
+                    "KHR_materials_volume": {"attenuationDistance": 2},
                 },
                 "alphaMode": "MASK",
                 "alphaCutoff": 0.25,
@@ -240,11 +244,19 @@ pub(crate) fn model() -> Vec<u8> {
                 "emissiveTexture": {"index": 1, "texCoord": 1},
                 "alphaMode": "BLEND",
                 "doubleSided": true,
-                // Their factors read, transmission's texture and specular's color left out.
+                // Their factors read; transmission's and thickness's textures and specular's
+                // color left out.
                 "extensions": {
                     "KHR_materials_transmission": {
                         "transmissionFactor": 0.75,
                         "transmissionTexture": {"index": 2},
+                    },
+                    "KHR_materials_ior": {"ior": 1.25},
+                    "KHR_materials_volume": {
+                        "thicknessFactor": 0.5,
+                        "thicknessTexture": {"index": 2},
+                        "attenuationDistance": 2,
+                        "attenuationColor": [1, 0.5, 0.25],
                     },
                     "KHR_materials_specular": {
                         "specularFactor": 0.5,
@@ -396,6 +408,11 @@ fn a_model_reads_into_parts_primitives_and_images() {
                     alpha: AlphaMode::Blend,
                     double_sided: true,
                     transmission: 0.75,
+                    volume: Some(Volume {
+                        attenuation_color: Vec3::new(1.0, 0.5, 0.25),
+                        attenuation_distance: 2.0,
+                    }),
+                    ior: 1.25,
                     specular: 0.5,
                     ..Material::default()
                 },
@@ -453,6 +470,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
             "material 0's occlusionTexture, which samples image 0 as values where another \
                  texture samples it as colors",
             "material 1's transmissionTexture",
+            "material 1's thicknessTexture",
             "material 1's specularColorFactor",
             "material 1's emissiveTexture, which reads TEXCOORD_1 where its others read \
                  TEXCOORD_0",
@@ -1220,6 +1238,25 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
             let transmission = json!({"transmissionFactor": 1.5});
             g["materials"][0]["extensions"]["KHR_materials_transmission"] = transmission;
         }),
+        (bad, "ior is 0.5: glTF's is 0, or 1 or more", |g| {
+            g["materials"][0]["extensions"]["KHR_materials_ior"] = json!({"ior": 0.5});
+        }),
+        (bad, "thicknessFactor is -1, below 0", |g| {
+            let volume = json!({"thicknessFactor": -1});
+            g["materials"][0]["extensions"]["KHR_materials_volume"] = volume;
+        }),
+        (bad, "attenuationDistance is 0, not over 0", |g| {
+            let volume = json!({"attenuationDistance": 0});
+            g["materials"][0]["extensions"]["KHR_materials_volume"] = volume;
+        }),
+        (
+            bad,
+            "attenuationColor is [2.0, 1.0, 1.0], outside 0 to 1",
+            |g| {
+                let volume = json!({"attenuationColor": [2, 1, 1]});
+                g["materials"][0]["extensions"]["KHR_materials_volume"] = volume;
+            },
+        ),
         (bad, "wrap mode 1234", |g| {
             g["samplers"][0] = json!({"wrapS": 1234, "wrapT": 1234});
         }),

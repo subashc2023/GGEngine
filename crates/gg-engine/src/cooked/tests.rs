@@ -90,6 +90,11 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
             unlit: true,
             tint: false,
             transmission: 0.5,
+            volume: Some(Volume {
+                attenuation_color: Vec3::new(0.5, 0.75, 1.0),
+                attenuation_distance: f32::INFINITY,
+            }),
+            ior: 1.75,
             specular: 0.25,
         },
         joints: Vec::new(),

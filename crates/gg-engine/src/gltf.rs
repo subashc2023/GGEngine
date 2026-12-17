@@ -283,15 +283,17 @@ impl Memory<'_> {
 }
 
 /// The extensions the engine reads: unlit materials, lights, emission above 1, specular-glossiness
-/// materials, the specular and transmission factors, and DDS images sampled instead of textures'
-/// sources.
-const READ_EXTENSIONS: [&str; 7] = [
+/// materials, the specular and transmission factors, glass's IOR and volume, and DDS images
+/// sampled instead of textures' sources.
+const READ_EXTENSIONS: [&str; 9] = [
     "KHR_materials_unlit",
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
     "KHR_materials_pbrSpecularGlossiness",
     "KHR_materials_specular",
     "KHR_materials_transmission",
+    "KHR_materials_ior",
+    "KHR_materials_volume",
     "MSFT_texture_dds",
 ];
 

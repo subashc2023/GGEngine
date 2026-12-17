@@ -434,6 +434,11 @@ impl MeshPass {
             let entry = self.materials.entries.get(material as usize);
             entry.is_some_and(model::Entry::glows)
         };
+        // Rays leave a solid's glass through its back faces, whatever its sides.
+        let solid = |material: u32| {
+            let entry = self.materials.entries.get(material as usize);
+            entry.is_some_and(model::Entry::is_solid)
+        };
         for (run, transform, params) in self.scene.instances() {
             if let Some(shader) = traced(run.shader) {
                 let drawn = model::model_draw(params);
@@ -443,7 +448,7 @@ impl MeshPass {
                     material: drawn.material,
                     tint: drawn.tint,
                     emissive: drawn.emissive,
-                    both_faces: run.faces == Faces::Both,
+                    both_faces: run.faces == Faces::Both || solid(drawn.material),
                     tested: shader.masked || through(drawn.material),
                     masked: shader.masked && !through(drawn.material),
                     glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,
@@ -468,7 +473,7 @@ impl MeshPass {
                     material: drawn.material,
                     tint: drawn.tint,
                     emissive: drawn.emissive,
-                    both_faces: run.faces == Faces::Both,
+                    both_faces: run.faces == Faces::Both || solid(drawn.material),
                     tested: shader.masked || through(drawn.material),
                     masked: shader.masked && !through(drawn.material),
                     glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,

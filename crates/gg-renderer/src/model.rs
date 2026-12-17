@@ -8,7 +8,7 @@ use std::fmt;
 
 use bytemuck::NoUninit;
 use gg_core::Error;
-use gg_core::math::{Vec2, Vec3, Vec4};
+use gg_core::math::{Vec2, Vec3, Vec4, libm};
 use gg_gpu::{Sampler, Wrap};
 
 use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture, codes};
@@ -224,11 +224,25 @@ pub struct Material {
     pub double_sided: bool,
     /// Whether it draws only its base color, at any lights the frame has.
     pub unlit: bool,
-    /// The share of its dielectric's diffuse light that passes straight through instead, tinted by
-    /// its color, as glTF's KHR_materials_transmission has a thin wall: 0 none, 1 all. Over 0, it's
-    /// glass, which blends whatever its alpha mode, batched and culled as opaque draws are; an
-    /// unlit material passes none.
+    /// The share of its dielectric that's glass, tinted by its color, as glTF's
+    /// KHR_materials_transmission has it: 0 none, 1 all. Over 0, it blends whatever its alpha mode,
+    /// batched and culled as opaque draws are; an unlit material passes none.
+    ///
+    /// Its glass is Cycles' Principled BSDF's, beside the dielectric's coat and base. Without a
+    /// [`Material::volume`], it's a thin wall, as the Principled BSDF's Thin Wall: two faces, the
+    /// light between them summed, which a smooth wall passes straight through.
     pub transmission: f32,
+    /// What its glass holds, as KHR_materials_volume has it: `None` for a thin wall.
+    ///
+    /// Paths traced refract light into a solid's glass and out of it by [`Material::ior`], as
+    /// Cycles' Principled BSDF's glass does, and darken it inside by the volume's attenuation. The
+    /// raster passes what's behind each face straight through.
+    pub volume: Option<Volume>,
+    /// The index of refraction of its glass, KHR_materials_ior's: 1.5 by default, glTF's.
+    ///
+    /// A solid's glass refracts by it, and a thin wall's faces reflect by it. A dielectric's coat
+    /// reflects as IOR 1.5's whatever it is (docs/DEFECTS.md's Rendering).
+    pub ior: f32,
     /// How strongly a [`Workflow::MetallicRoughness`]'s dielectric reflects, as Blender's glTF
     /// importer reads KHR_materials_specular's factor: head-on, 0.04 times this, and toward
     /// grazing as a dielectric of the IOR that reflects that head-on.
@@ -256,7 +270,41 @@ impl Default for Material {
             double_sided: false,
             unlit: false,
             transmission: 0.0,
+            volume: None,
+            ior: 1.5,
             specular: 1.0,
+        }
+    }
+}
+
+/// What a solid's glass holds, as glTF's KHR_materials_volume has it: how it darkens the light
+/// passing through it.
+///
+/// A glTF material's volume of thickness 0 is a thin wall, `None` in [`Material::volume`]. Paths
+/// traced take a solid's thickness from its mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Volume {
+    /// The color white light takes on through `attenuation_distance` of it, linear RGB, by
+    /// Beer and Lambert's law: each channel falls by that share each distance.
+    pub attenuation_color: Vec3,
+    /// In world units: infinite where it darkens nothing.
+    pub attenuation_distance: f32,
+}
+
+impl Volume {
+    /// What it absorbs per world unit, each channel's: ln(1 / color) / distance, 0 where it
+    /// darkens nothing.
+    ///
+    /// A channel of color 0 absorbs as one of the least normal float's, 1.2e-38.
+    pub fn absorption(&self) -> Vec3 {
+        let color = self
+            .attenuation_color
+            .clamp(Vec3::splat(f32::MIN_POSITIVE), Vec3::ONE);
+        let absorbed = -color.map(libm::logf) / self.attenuation_distance;
+        if absorbed.is_finite() {
+            absorbed
+        } else {
+            Vec3::ZERO
         }
     }
 }
@@ -392,7 +440,7 @@ pub(crate) struct Entry {
     occlusion_strength: f32,
     /// The alpha below which the masked shader discards; the others read none.
     cutoff: f32,
-    /// [`UNLIT`], [`NORMAL_MAPPED`], [`SPECULAR_GLOSSINESS`] and [`BLENDED`].
+    /// [`UNLIT`], [`NORMAL_MAPPED`], [`SPECULAR_GLOSSINESS`], [`BLENDED`] and [`SOLID`].
     flags: u32,
     /// Each texture's index and sampler: base color, metallic-roughness, normal map, occlusion and
     /// emissive.
@@ -404,6 +452,10 @@ pub(crate) struct Entry {
     transmission: f32,
     /// [`Material::specular`]; 1 for a specular-glossiness material.
     specular_factor: f32,
+    /// [`Material::ior`].
+    ior: f32,
+    /// A [`SOLID`]'s [`Volume::absorption`]; 0 for the others.
+    absorption: Vec3,
     /// To a multiple of `base_color`'s alignment, so nothing pads it.
     unused: [f32; 3],
 }
@@ -417,11 +469,22 @@ const SPECULAR_GLOSSINESS: u32 = 4;
 /// It covers what's behind it by its alpha ([`AlphaMode::Blend`]), as paths traced read it. The
 /// raster blends by its shader instead.
 const BLENDED: u32 = 8;
+/// Its glass is a solid's, a metallic-roughness material's with a [`Volume`]: paths traced refract
+/// into it and out of it, where a thin wall passes light straight through.
+const SOLID: u32 = 16;
 
 impl Entry {
-    /// Whether paths traced pass light through it, so rays test what they find of it.
+    /// Whether paths traced pass light through it, so rays test what they find of it: it blends,
+    /// or it's a thin wall's glass. Shadow rays pass no solid's glass, as Cycles' don't pass what
+    /// refracts.
     pub(crate) fn lets_light_through(&self) -> bool {
-        self.transmission > 0.0 || self.flags & BLENDED != 0
+        (self.transmission > 0.0 && self.flags & SOLID == 0) || self.flags & BLENDED != 0
+    }
+
+    /// Whether it's a solid's glass ([`SOLID`]), whose back faces paths traced find whatever its
+    /// sides: they leave it through them.
+    pub(crate) fn is_solid(&self) -> bool {
+        self.transmission > 0.0 && self.flags & SOLID != 0
     }
 
     /// Whether paths traced find light it gives off: it's unlit, or it emits.
@@ -445,10 +508,19 @@ impl Entry {
             } => (0.0, 0.0, specular, glossiness),
         };
         let specular_glossiness = matches!(material.workflow, Workflow::SpecularGlossiness { .. });
+        let transmission = if material.unlit {
+            0.0
+        } else {
+            material.transmission
+        };
+        let volume = material
+            .volume
+            .filter(|_| transmission > 0.0 && !specular_glossiness);
         let flags = (u32::from(material.unlit) * UNLIT)
             | (u32::from(material.normal_texture.is_some()) * NORMAL_MAPPED)
             | (u32::from(specular_glossiness) * SPECULAR_GLOSSINESS)
-            | (u32::from(matches!(material.alpha, AlphaMode::Blend)) * BLENDED);
+            | (u32::from(matches!(material.alpha, AlphaMode::Blend)) * BLENDED)
+            | (u32::from(volume.is_some()) * SOLID);
         let sampled = |sampled: Sampled| [sampled.texture.index, sampled.sampler()];
         Self {
             base_color: material.base_color,
@@ -468,16 +540,14 @@ impl Entry {
                 sampled(material.occlusion_texture),
                 sampled(material.emissive_texture),
             ],
-            transmission: if material.unlit {
-                0.0
-            } else {
-                material.transmission
-            },
+            transmission,
             specular_factor: if specular_glossiness {
                 1.0
             } else {
                 material.specular
             },
+            ior: material.ior,
+            absorption: volume.map_or(Vec3::ZERO, |volume| volume.absorption()),
             unused: [0.0; 3],
         }
     }

@@ -3072,8 +3072,14 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   (`the_rasters_sky_light_matches_paths_traced`) and under TAA
   (`the_rasters_sky_light_under_taa_matches_paths_traced`,
   `a_windows_reflection_under_taa_streaks_as_the_paths_do`).
-- Glass is a thin wall, as paths traced take it. Its transmission's share of its diffuse passes
-  what's behind straight through, tinted, times what its coat lets through toward the view.
+- Glass takes its share as paths traced weigh it, (1 − metallic) times the transmission, and its
+  coat and base the rest. It passes what's behind straight through, and reflects by GGX of
+  Fresnel 1.
+  - A thin wall passes and reflects what Cycles' thin wall does at the view's cosine, as paths
+    traced take a smooth one.
+  - Each face of a solid passes what a face of the dielectric does, tinted by the base color's
+    square root, so its two faces pass what paths traced pass head-on. It neither refracts what's
+    behind it nor darkens it by its volume ([DEFECTS.md](docs/DEFECTS.md)).
   - As what blends, it casts no shadow and takes neither ambient occlusion nor the view's
     reflections.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
@@ -3235,7 +3241,7 @@ with.
     Fresnel, scaled by Multiscatter GGX. The black plastic box holds it to Cycles.
   - The base gives off the same light each way, so the series sums in closed form: b (1 − A(wi))
     (1 − A(wo)) / (π (1 − Ā)), A the coat's albedo and Ā its mean. b, glTF's base color, is the
-    albedo seen through the coat. Glass passes what the coat lets through straight through.
+    albedo seen through the coat.
   - The closed form is reciprocal, and of white it reflects all of a white sky seen from any way.
     The coat itself is reciprocal within 0.25%, as Multiscatter GGX scales GGX by the view.
   - It's exact where the coat is reciprocal and loses nothing. Heitz et al.'s random walk on the
@@ -3293,7 +3299,9 @@ with.
   surfaces are textured: a floor of tiles, normal maps on a Lambertian wall and a copper face, a
   block's metallic and roughness from maps, and a patterned emitter. Then its blocks are coarse
   smooth spheres of chalk, of a normal map's knobs and of brass, lit by its emitter and the sun,
-  their terminators toward the camera.
+  their terminators toward the camera. Then its blocks are solids of smooth glass: a block that
+  absorbs toward cyan, and clear and amber spheres. Then that glass is rough. Then thin walls of
+  glass stand in it: a tinted pane, a frosted one and a floating bubble.
   - A headless Blender renders the references from the same scene file
     ([`cycles_reference.py`](tools/blender/cycles_reference.py)). It sets Cycles to a plain path
     tracer: no clamping, glossy filter, light threshold, adaptive sampling, denoising, texture
@@ -3305,12 +3313,45 @@ with.
   - A pixel's error is the larger of its own and its neighbors' mean. A pixel whose paths missed
     the rare bright ones, as roulette makes, reads dark and claims little noise.
   - Other tests hold paths to their BSDF integrated in f64.
-- Glass is a thin wall, as KHR_materials_transmission has it without a volume. Its transmission's
-  share of the diffuse passes straight through, tinted.
-  - Paths take it as a third lobe. Shadow rays pass it times what it lets through, so sunlight
-    reaches rooms behind windows.
+- Glass is Cycles' Principled BSDF's: it takes (1 − metallic) times the transmission of the
+  dielectric, and the coat and base the rest.
+  - Each of its lobes is GGX, scaled for the light it scatters more than once as Multiscatter GGX
+    scales it. Smooth, a lobe is a delta, as Cycles takes roughness 0.
+  - Each reflection and refraction is a bounce, as Cycles counts them.
+- Glass without a volume is a thin wall, as KHR_materials_transmission has it, taken as the
+  Principled BSDF takes Thin Wall: OpenPBR's thin-walled dielectric.
+  - Its two faces return light between them, summed, and light crossing it takes its base color to
+    the power of 1 over its cosine inside. Head-on, a clear pane lets through 92.3% and reflects
+    7.7%, where glTF's single face would let through 96%.
+  - It reflects by GGX of Fresnel 1, and lets light through by GGX of the view mirrored through
+    it, roughened as Kulla and Conty roughen two refractions.
+  - Past the camera's ray, a smooth wall passes light as Cycles' transparent closure does. Shadow
+    rays pass a smooth wall times what it lets through, so sunlight reaches rooms behind windows,
+    and none of a rough one, as Cycles' pass only what's transparent.
+  - Blender's glTF importer never sets Thin Wall: it makes every glass a solid, so its import of a
+    pane refracts. The references set it.
+- A solid's glass, in a volume of KHR_materials_volume's, is Cycles' GGX glass of the material's
+  IOR (KHR_materials_ior).
+  - Off each normal of its microsurface, the dielectric's Fresnel reflects, white, and the rest
+    refracts by Walter et al.'s BTDF, tinted by the base color's square root each way. Cycles'
+    tables of GGX glass's albedo scale it ([`ggx_glass.rs`](crates/gg-renderer/src/ggx_glass.rs)).
+  - A microsurface's normal that faces away from either way scatters nothing, as pbrt-v4 and
+    Mitsuba take it, so a white cube of rough glass vanishes in a uniform sky. Cycles' evaluation
+    doesn't check (a TODO in its source): it takes light that rough glass can't bend toward the
+    view, and shows that cube 5% too bright at roughness 0.5. The box's test holds the rest of
+    rough glass to Cycles by tracing it as Cycles evaluates it, through a switch only the GPU
+    tests set.
+  - Inside, light falls by Beer and Lambert's law, by the volume's attenuation. A path carries the
+    absorption of the solid it last refracted into, as Cycles' volume stack does, so the floor
+    under a block without a bottom lies inside it.
+  - Shadow rays pass none of it, as Cycles' pass nothing that refracts.
+  - Rays find its back faces whatever its sides, because paths leave it through them.
+- Next-event estimation takes light through rough glass, by shadow rays from its far side, and
+  picks emitters on both sides of it. Light comes through smooth glass by bounces alone, so none
+  of a light that's a delta does.
 - A blended surface covers its alpha's share. Paths pass it by that chance, and shadow rays times
-  the rest. Passing glass or a blend isn't a bounce, as Cycles' transparent bounces aren't.
+  the rest. Passing a blend or a smooth wall isn't a bounce, as Cycles' transparent bounces
+  aren't.
 - Shadow rays meet each triangle once, as what they pass multiplies.
   - A ray query's BLAS is built for that while an instance of its mesh lets light through, and
     gg-bvh holds each triangle in one leaf.

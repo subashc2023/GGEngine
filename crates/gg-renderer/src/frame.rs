@@ -1083,6 +1083,7 @@ impl Renderer {
                 uploaded: self.passes.meshes.uploaded(),
                 samples,
                 bounces: decided.bounces,
+                glass_as_cycles: self.glass_as_cycles,
                 gpu_time: frame.gpu_time(),
             };
             trace.prepare(&mut frame, &mut self.passes.meshes, data.draws, &seen)?;

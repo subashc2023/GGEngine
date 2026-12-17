@@ -1,0 +1,60 @@
+# The Cornell box of cornell_box.txt, its blocks glass: the tall block a solid's glass that absorbs
+# toward cyan, a sphere of clear glass where the short block stood, and a small sphere of amber
+# glass of water's IOR before the tall block. Its ceiling's light lights it, and the sun falls in
+# through its open front. gpu.rs's `paths_traced_through_the_cornell_box_match_cycles` traces it,
+# and tools/blender's cycles_reference.py renders its references with Cycles, each of a number of
+# bounces.
+#
+# Its format is cornell_box_smooth.txt's, with one line more:
+#
+# glass NAME  R G B  ROUGHNESS  IOR  [R G B  DISTANCE]
+#                               a solid's glass, glTF's transmission of 1 in a volume: its base
+#                               color, linear Rec. 709, its roughness, alpha's square root, its
+#                               IOR, and what it absorbs, KHR_materials_volume's attenuation color,
+#                               linear Rec. 709, and distance, in metres. Cycles' Principled BSDF
+#                               of Transmission Weight 1, by Multiscatter GGX, with a Volume
+#                               Absorption of each channel's ln(1 / color) / distance
+#
+# - Light refracts into each solid and out of it, and Fresnel's share reflects off each face. Each
+#   is a bounce, as Cycles counts them: at one bounce, the glass shows the light and little else.
+# - What passes in and out takes the base color, its square root each way, as the Principled BSDF
+#   tints its glass.
+# - The tall block absorbs over each way through it by Beer and Lambert's law, red the most. It has
+#   no bottom, as the box's blocks haven't: the floor under it lies inside it, as Cycles' volume
+#   stack takes it, and its light darkens on the way out.
+# - Neither renderer's shadow rays pass what refracts. So the glass's shadows hold only what paths
+#   bring through it: the ceiling light's caustics, which only bounces find, and none of the sun,
+#   a delta.
+# - Each glass is smooth: a delta, as Cycles takes roughness 0.
+
+size 128 128
+camera 0.278 0.273 -0.8  0.278 0.273 0  39.3077
+sun 0.3 -0.5 0.81  0.5 0.5 0.55
+material white  0.725 0.71 0.68  0 0 0
+material red  0.63 0.065 0.05  0 0 0
+material green  0.14 0.45 0.091  0 0 0
+material light  0 0 0  17 12 4
+glass clear  1 1 1  0  1.5
+glass amber  1 0.8 0.55  0  1.33
+glass cyan  1 1 1  0  1.5  0.35 0.75 0.9  0.15
+
+quad white 0.5528 0 0  0 0 0  0 0 0.5592  0.5496 0 0.5592
+quad white 0 0.5488 0  0.213 0.5488 0  0.213 0.5488 0.227  0 0.5488 0.227
+quad white 0 0.5488 0.227  0.213 0.5488 0.227  0.213 0.5488 0.332  0 0.5488 0.332
+quad white 0 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.5592  0 0.5488 0.5592
+quad white 0.213 0.5488 0  0.343 0.5488 0  0.343 0.5488 0.227  0.213 0.5488 0.227
+quad white 0.213 0.5488 0.332  0.343 0.5488 0.332  0.343 0.5488 0.5592  0.213 0.5488 0.5592
+quad white 0.343 0.5488 0  0.556 0.5488 0  0.556 0.5488 0.227  0.343 0.5488 0.227
+quad white 0.343 0.5488 0.227  0.556 0.5488 0.227  0.556 0.5488 0.332  0.343 0.5488 0.332
+quad white 0.343 0.5488 0.332  0.556 0.5488 0.332  0.556 0.5488 0.5592  0.343 0.5488 0.5592
+quad white 0.5496 0 0.5592  0 0 0.5592  0 0.5488 0.5592  0.556 0.5488 0.5592
+quad green 0 0 0.5592  0 0 0  0 0.5488 0  0 0.5488 0.5592
+quad red 0.5528 0 0  0.5496 0 0.5592  0.556 0.5488 0.5592  0.556 0.5488 0
+quad cyan 0.423 0.33 0.247  0.265 0.33 0.296  0.314 0.33 0.456  0.472 0.33 0.406
+quad cyan 0.423 0 0.247  0.423 0.33 0.247  0.472 0.33 0.406  0.472 0 0.406
+quad cyan 0.472 0 0.406  0.472 0.33 0.406  0.314 0.33 0.456  0.314 0 0.456
+quad cyan 0.314 0 0.456  0.314 0.33 0.456  0.265 0.33 0.296  0.265 0 0.296
+quad cyan 0.265 0 0.296  0.265 0.33 0.296  0.423 0.33 0.247  0.423 0 0.247
+sphere clear 0.186 0.1 0.169  0.1  64 32
+sphere amber 0.41 0.06 0.13  0.06  48 24
+quad light 0.343 0.5488 0.227  0.343 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.227

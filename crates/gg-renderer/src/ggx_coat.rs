@@ -1,8 +1,8 @@
 //! The coat's tables, by which the raster and paths traced layer a dielectric's diffuse under its
 //! specular as a coat over a Lambertian base (shaders/dielectric.slang's `coat_albedo` and
 //! `coat_mean`), and Cycles' tables of GGX's albedo, which scale GGX as Multiscatter GGX does
-//! (shaders/ggx_albedo.slang). One buffer, [`CoatTables`], holds them all, and GGX's lobes as
-//! cosines ([`GGX_LTC`]).
+//! (shaders/ggx_albedo.slang). One buffer, [`CoatTables`], holds them all, GGX's lobes as cosines
+//! ([`GGX_LTC`]) and Cycles' tables of GGX glass's albedo (src/ggx_glass.rs).
 //!
 //! The coat is the Principled BSDF's specular: GGX of the dielectric's own Fresnel, scaled as
 //! Cycles' Multiscatter GGX scales it. Its tests write the tables from integrals in f64
@@ -13,6 +13,7 @@ use std::sync::Arc;
 use gg_core::Result;
 use gg_gpu::{Device, Frame, GpuBuffer};
 
+use crate::ggx_glass::{GGX_GLASS_E, GGX_GLASS_E_AVG, GGX_GLASS_INV_E, GGX_GLASS_INV_E_AVG};
 use crate::ggx_ltc::GGX_LTC;
 
 /// The share of light from a way at a cosine of mu to the normal that a GGX microsurface
@@ -1925,9 +1926,10 @@ pub(crate) static GGX_COAT_MEAN: [f32; COAT_SLICES * 32] = [
     0.026221, 0.024383, 0.022653,
 ];
 
-/// GGX's tables in GPU memory, [`GGX_E`], [`GGX_E_AVG`], [`GGX_COAT`], [`GGX_COAT_MEAN`] then
-/// [`GGX_LTC`], as shading reads them: `Frame::coat` in shaders/mesh.slang, and `TracePush::coat`
-/// in shaders/trace.slang. ggx_albedo.slang says why shaders hold no tables of their own.
+/// GGX's tables in GPU memory, [`GGX_E`], [`GGX_E_AVG`], [`GGX_COAT`], [`GGX_COAT_MEAN`],
+/// [`GGX_LTC`] then src/ggx_glass.rs's tables, as shading reads them: `Frame::coat` in
+/// shaders/mesh.slang, and `TracePush::coat` in shaders/trace.slang. ggx_albedo.slang says why
+/// shaders hold no tables of their own.
 ///
 /// They are written in the first frame.
 pub(crate) struct CoatTables {
@@ -1936,9 +1938,19 @@ pub(crate) struct CoatTables {
 }
 
 /// [`CoatTables`]' tables in order: where each starts is `GGX_E_AVG_FIRST`, `COAT_FIRST`,
-/// `COAT_MEAN_FIRST` and `LTC_FIRST` in shaders/ggx_albedo.slang, dielectric.slang and
-/// shading.slang.
-static TABLES: [&[f32]; 5] = [&GGX_E, &GGX_E_AVG, &GGX_COAT, &GGX_COAT_MEAN, &GGX_LTC];
+/// `COAT_MEAN_FIRST`, `LTC_FIRST` and the `GLASS_` firsts in shaders/ggx_albedo.slang,
+/// dielectric.slang, shading.slang and trace.slang.
+static TABLES: [&[f32]; 9] = [
+    &GGX_E,
+    &GGX_E_AVG,
+    &GGX_COAT,
+    &GGX_COAT_MEAN,
+    &GGX_LTC,
+    &GGX_GLASS_E,
+    &GGX_GLASS_E_AVG,
+    &GGX_GLASS_INV_E,
+    &GGX_GLASS_INV_E_AVG,
+];
 
 impl CoatTables {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {

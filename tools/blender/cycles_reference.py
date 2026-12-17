@@ -8,8 +8,9 @@ Run it in a worker::
 
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
 with the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
-cornell_box_plastic.txt adds, the textures cornell_box_textured.txt adds and the spheres
-cornell_box_smooth.txt adds. `bounces` is the most
+cornell_box_plastic.txt adds, the textures cornell_box_textured.txt adds, the spheres
+cornell_box_smooth.txt adds, the glass cornell_box_glass.txt adds and the thin walls
+cornell_box_thin_glass.txt adds. `bounces` is the most
 a path bounces, as Cycles' Max Bounces counts them: 0 lights each point only straight from the
 lights. `shadows` false turns every object's shadow-ray visibility off, so nothing casts a shadow.
 `filter` is `box`, a box filter a pixel wide, as the engine's paths jitter within their pixels, or
@@ -29,7 +30,13 @@ Multiscatter GGX, Blender's default, its Specular Tint white and its diffuse Lam
 
 - for a metal, of Metallic 1: Schlick's Fresnel of its base color;
 - for a plastic, of Metallic 0, IOR 1.5 and Specular IOR Level 0.5: the dielectric Blender's glTF
-  importer makes of glTF's default IOR and a specular factor of 1.
+  importer makes of glTF's default IOR and a specular factor of 1;
+- for glass, of Metallic 0, Transmission Weight 1, its IOR and no thin wall: a solid's glass, with
+  a Volume Absorption of each channel's ln(1 / color) / distance where it absorbs, as glTF's
+  KHR_materials_volume has a color take on that share each distance;
+- for a pane, the same but Thin Wall: a thin wall's glass, as glTF's transmission without
+  KHR_materials_volume is. Blender's glTF importer never sets Thin Wall, so it makes every glass
+  a solid's.
 
 Both faces of every triangle are shaded, in a black world. Quads are flat. A sphere is smooth, of
 custom normals out from its middle, its corners shared so that MikkTSpace's tangents are the ones
@@ -105,6 +112,30 @@ def read_scene(path):
                 scene['materials'][rest[0]] = {
                     'plastic': values[0:3],
                     'roughness': values[3],
+                    'maps': {},
+                }
+            elif kind == 'glass':
+                values = [float(word) for word in rest[1:]]
+                if len(values) not in (5, 9):
+                    raise ValueError(f'{where}: glass takes 5 numbers, or 9 with what it absorbs')
+                scene['materials'][rest[0]] = {
+                    'glass': values[0:3],
+                    'roughness': values[3],
+                    'ior': values[4],
+                    'absorbs': (values[5:8], values[8]) if len(values) == 9 else None,
+                    'thin': False,
+                    'maps': {},
+                }
+            elif kind == 'pane':
+                values = [float(word) for word in rest[1:]]
+                if len(values) != 5:
+                    raise ValueError(f'{where}: a pane takes 5 numbers')
+                scene['materials'][rest[0]] = {
+                    'glass': values[0:3],
+                    'roughness': values[3],
+                    'ior': values[4],
+                    'absorbs': None,
+                    'thin': True,
                     'maps': {},
                 }
             elif kind == 'texture':
@@ -238,8 +269,10 @@ def material_of(name, made_of, textures, images):
     """The material `made_of` says, as `read_scene` reads it, with its maps of `textures`.
 
     Lambertian of its `reflectance` that gives off its `emission`, a metal of head-on color
-    `metal` and `roughness`, or a plastic of base color `plastic` and `roughness`. `images` holds
-    each texture's image.
+    `metal` and `roughness`, a plastic of base color `plastic` and `roughness`, or glass of base
+    color `glass`, `roughness` and `ior`: a thin wall's if `thin`, else a solid's that `absorbs`
+    the attenuation color it takes on each distance, or nothing. `images` holds each texture's
+    image.
     """
     material = bpy.data.materials.new(name)
     if hasattr(material, 'use_nodes'):
@@ -283,6 +316,43 @@ def material_of(name, made_of, textures, images):
         links.new(sampled('normal').outputs['Color'], normal.inputs['Color'])
         links.new(normal.outputs['Normal'], socket)
 
+    if 'glass' in made_of:
+        principled = nodes.new('ShaderNodeBsdfPrincipled')
+        principled.distribution = 'MULTI_GGX'
+        inputs = {
+            'Metallic': 0.0,
+            'Roughness': made_of['roughness'],
+            'IOR': made_of['ior'],
+            'Thin Wall': made_of['thin'],
+            'Specular IOR Level': 0.5,
+            'Specular Tint': (1.0, 1.0, 1.0, 1.0),
+            'Diffuse Roughness': 0.0,
+            'Subsurface Weight': 0.0,
+            'Transmission Weight': 1.0,
+            'Anisotropic': 0.0,
+            'Coat Weight': 0.0,
+            'Sheen Weight': 0.0,
+            'Thin Film Thickness': 0.0,
+            'Emission Strength': 0.0,
+            'Alpha': 1.0,
+        }
+        for socket, value in inputs.items():
+            principled.inputs[socket].default_value = value
+        times('color', made_of['glass'], principled.inputs['Base Color'])
+        bent(principled.inputs['Normal'])
+        links.new(principled.outputs['BSDF'], output.inputs['Surface'])
+        if made_of['absorbs'] is not None:
+            # Volume Absorption absorbs its density times 1 less its color, each channel.
+            color, distance = made_of['absorbs']
+            absorbed = [-math.log(max(channel, 1e-30)) / distance for channel in color]
+            density = max(absorbed)
+            if density > 0.0:
+                volume = nodes.new('ShaderNodeVolumeAbsorption')
+                left = [1.0 - channel / density for channel in absorbed]
+                volume.inputs['Color'].default_value = (*left, 1.0)
+                volume.inputs['Density'].default_value = density
+                links.new(volume.outputs['Volume'], output.inputs['Volume'])
+        return material
     if 'metal' in made_of or 'plastic' in made_of:
         metal = 'metal' in made_of
         principled = nodes.new('ShaderNodeBsdfPrincipled')

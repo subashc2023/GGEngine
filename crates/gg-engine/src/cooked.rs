@@ -61,7 +61,7 @@ use std::sync::Arc;
 use gg_core::math::{Mat4, Quat, Vec2, Vec3};
 use gg_core::{Error, Result};
 use gg_renderer::{
-    AlphaMode, Lod, Lods, Meshlet, Meshlets, ModelMesh, PackedVertex, Packing, SkinVertex,
+    AlphaMode, Lod, Lods, Meshlet, Meshlets, ModelMesh, PackedVertex, Packing, SkinVertex, Volume,
     Workflow, Wrap,
 };
 
@@ -257,7 +257,18 @@ fn encode_material(bytes: &mut Vec<u8>, material: &Material) {
     }
     floats(bytes, &[material.normal_scale, material.occlusion_strength]);
     floats(bytes, &material.emissive);
-    floats(bytes, &[material.transmission, material.specular]);
+    floats(
+        bytes,
+        &[material.transmission, material.ior, material.specular],
+    );
+    match material.volume {
+        None => bytes.push(0),
+        Some(volume) => {
+            bytes.push(1);
+            floats(bytes, &volume.attenuation_color.to_array());
+            floats(bytes, &[volume.attenuation_distance]);
+        }
+    }
     for texture in material.textures {
         index(bytes, texture.map(|texture| texture.image));
         let (nearest, wrap) = texture.map_or((false, Wrap::Repeat), |texture| {
@@ -674,11 +685,21 @@ impl<'a> Reader<'a> {
         };
         let [normal_scale, occlusion_strength] = self.floats()?;
         let emissive = self.floats()?;
-        let [transmission, specular] = self.floats()?;
+        let [transmission, ior, specular] = self.floats()?;
         let flag = |byte: u8, what: &str| match byte {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(format!("has a material whose {what} is {byte}")),
+        };
+        let [solid]: [u8; 1] = self.take(1)?.try_into().expect("a byte");
+        let volume = if flag(solid, "solidity")? {
+            let [r, g, b, attenuation_distance] = self.floats()?;
+            Some(Volume {
+                attenuation_color: Vec3::new(r, g, b),
+                attenuation_distance,
+            })
+        } else {
+            None
         };
         let mut textures = [None; 5];
         for texture in &mut textures {
@@ -719,6 +740,8 @@ impl<'a> Reader<'a> {
             // Only bakes read it, and they read glTF.
             tint: false,
             transmission,
+            volume,
+            ior,
             specular,
         };
         if !material.is_finite() {

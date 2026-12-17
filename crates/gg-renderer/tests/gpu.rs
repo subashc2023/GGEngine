@@ -37,7 +37,7 @@ use gg_renderer::{
     RenderLightKind, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, ShadowDrawn,
     ShadowMoved, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet, TRACED_BOUNCES, Texels,
     Texture, Textures, TiltShift, Tonemapper, Tracing, UploadPath, Uploads, ViewCallback, ViewMode,
-    Viewpoint, Viewport, Vulkan, Workflow, Wrap, codes,
+    Viewpoint, Viewport, Volume, Vulkan, Workflow, Wrap, codes,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -136,6 +136,7 @@ fn main() -> ExitCode {
         path_traced_micromaps_change_no_pixel,
         path_traced_glass_passes_its_share_of_whats_behind,
         path_traced_sunlight_passes_through_glass,
+        rough_glass_vanishes_in_a_uniform_sky,
         path_traced_blends_cover_as_their_alpha,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
@@ -297,6 +298,7 @@ fn main() -> ExitCode {
         path_traced_masks_cover_as_the_raster_draws_them,
         path_traced_glass_passes_its_share_of_whats_behind,
         path_traced_sunlight_passes_through_glass,
+        rough_glass_vanishes_in_a_uniform_sky,
         path_traced_blends_cover_as_their_alpha,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
@@ -10841,7 +10843,7 @@ const CYCLES_PATHS: f64 = 262_144.0;
 
 /// The Cornell boxes [`paths_traced_through_the_cornell_box_match_cycles`] traces: each one's name,
 /// scene, and Cycles' renders of it.
-const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 6] = [
+const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 9] = [
     (
         "cornell_box",
         include_str!("references/cornell_box.txt"),
@@ -10938,6 +10940,54 @@ const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 6] = [
             ),
         ],
     ),
+    (
+        "cornell_box_glass",
+        include_str!("references/cornell_box_glass.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_glass_1.pfm"),
+                include_bytes!("references/cornell_box_glass_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_glass_8.pfm"),
+                include_bytes!("references/cornell_box_glass_8_error.pfm"),
+            ),
+        ],
+    ),
+    (
+        "cornell_box_rough_glass",
+        include_str!("references/cornell_box_rough_glass.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_rough_glass_1.pfm"),
+                include_bytes!("references/cornell_box_rough_glass_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_rough_glass_8.pfm"),
+                include_bytes!("references/cornell_box_rough_glass_8_error.pfm"),
+            ),
+        ],
+    ),
+    (
+        "cornell_box_thin_glass",
+        include_str!("references/cornell_box_thin_glass.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_thin_glass_1.pfm"),
+                include_bytes!("references/cornell_box_thin_glass_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_thin_glass_8.pfm"),
+                include_bytes!("references/cornell_box_thin_glass_8_error.pfm"),
+            ),
+        ],
+    ),
 ];
 
 /// Runs [`paths_traced_through_the_cornell_box_match_cycles`] as one test for each box, named for
@@ -10972,17 +11022,26 @@ fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// from maps, a ridged copper face, and a patterned light. Then it's
 /// `references/cornell_box_smooth.txt`, its blocks three coarse smooth spheres, of chalk, of knobs
 /// a normal map gives, and of brass, lit alike: their terminators, where Cycles' Geometry Offset
-/// lifts shadow rays off the facets, and a normal map on interpolated tangents. Each is traced
-/// bouncing at most once, then at most 8 times. Cycles rendered each
-/// with the same camera and box filter, by `tools/blender/cycles_reference.py`: 16 batches of
-/// 16,384 paths a pixel, their mean `BOX_B.pfm` and its standard error `BOX_B_error.pfm`, BOX the
-/// box's file and B the bounces. At once, a bounce counted wrong is 14% of the light; at 8, the
-/// light of 9 bounces and more is 0.08%. The engine traces [`CORNELL_PATHS`] paths a pixel and
-/// reads its light back as floats after each of [`CORNELL_BATCHES`] batches, so each pixel's
-/// spread over them gives its standard error. That's at least what Cycles' spread says a path of
-/// its varies by: where a pixel's light comes by rare paths, as at a penumbra's end, its batches
-/// may miss them all and claim no noise. Each mean's difference from Cycles', over both standard
-/// errors:
+/// lifts shadow rays off the facets, and a normal map on interpolated tangents. Then it's
+/// `references/cornell_box_glass.txt`, its blocks solids of smooth glass, lit alike: a block that
+/// absorbs toward cyan, a clear sphere and an amber one of water's IOR, refracting and reflecting
+/// by Fresnel, each a bounce, with the caustics only paths that bounce find. Then it's
+/// `references/cornell_box_rough_glass.txt`, that glass rough: Walter's microfacets scaled as
+/// Multiscatter GGX scales glass, and light reaching each point through it by shadow rays from its
+/// far side. Then it's `references/cornell_box_thin_glass.txt`, thin walls of glass: a smooth
+/// tinted pane, a frosted one and a floating bubble, which reflect and let through what OpenPBR's
+/// slab sums, and which the camera's rays count as bounces where later rays pass a smooth wall.
+/// Rough glass refracts as Cycles evaluates it ([`Renderer::trace_glass_as_cycles`]), where views
+/// take the textbook BTDF, which [`rough_glass_vanishes_in_a_uniform_sky`] holds. Each is traced
+/// bouncing at most once, then at most 8 times. Cycles rendered each with the same camera and box
+/// filter, by `tools/blender/cycles_reference.py`: 16 batches of 16,384 paths a pixel, their mean
+/// `BOX_B.pfm` and its standard error `BOX_B_error.pfm`, BOX the box's file and B the bounces. At
+/// once, a bounce counted wrong is 14% of the light; at 8, the light of 9 bounces and more is
+/// 0.08%. The engine traces [`CORNELL_PATHS`] paths a pixel and reads its light back as floats
+/// after each of [`CORNELL_BATCHES`] batches, so each pixel's spread over them gives its standard
+/// error. That's at least what Cycles' spread says a path of its varies by: where a pixel's light
+/// comes by rare paths, as at a penumbra's end, its batches may miss them all and claim no noise.
+/// Each mean's difference from Cycles', over both standard errors:
 ///
 /// - lies within 6 at every pixel, in each channel, the engine's error there the larger of its
 ///   own and its 3 by 3 neighbors' mean;
@@ -11022,6 +11081,10 @@ fn paths_traced_through_the_cornell_box_match_cycles(
         return;
     }
     renderer.read_light(true);
+    // Rough glass refracts as Cycles evaluates it, which its next-event estimation takes from
+    // microfacets the textbook BTDF rejects: up to 84 of the errors in an 8-pixel square of the
+    // rough box's amber sphere. `rough_glass_vanishes_in_a_uniform_sky` holds the textbook BTDF.
+    renderer.trace_glass_as_cycles(true);
     let mut stores = Stores {
         lights: scene.lights.clone(),
         ..Stores::default()
@@ -11606,8 +11669,8 @@ fn light_read(renderer: &Renderer) -> Vec<Vec3> {
 /// A scene file of the Cornell box's format, as `references/cornell_box.txt` says, with the lights
 /// `references/cornell_box_lights.txt` adds, the metals `references/cornell_box_metal.txt` adds,
 /// the plastics `references/cornell_box_plastic.txt` adds, the textures
-/// `references/cornell_box_textured.txt` adds and the spheres `references/cornell_box_smooth.txt`
-/// adds.
+/// `references/cornell_box_textured.txt` adds, the spheres `references/cornell_box_smooth.txt`
+/// adds and the glass `references/cornell_box_glass.txt` adds.
 struct CornellBox {
     size: [u32; 2],
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
@@ -11865,6 +11928,21 @@ enum Finish {
     Metal { color: Vec3, roughness: f32 },
     /// glTF's dielectric, of specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
+    /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
+    /// and the attenuation color it takes on each distance, if it absorbs.
+    Glass {
+        color: Vec3,
+        roughness: f32,
+        ior: f32,
+        absorbs: Option<(Vec3, f32)>,
+    },
+    /// A thin wall's glass, glTF's transmission of 1 without a volume: its base color, roughness
+    /// and IOR.
+    Pane {
+        color: Vec3,
+        roughness: f32,
+        ior: f32,
+    },
 }
 
 impl Finish {
@@ -11891,6 +11969,39 @@ impl Finish {
             Self::Plastic { color, roughness } => Material {
                 base_color: color.extend(1.0),
                 workflow: metallic(0.0, roughness),
+                double_sided: true,
+                ..Material::default()
+            },
+            Self::Glass {
+                color,
+                roughness,
+                ior,
+                absorbs,
+            } => {
+                let (attenuation_color, attenuation_distance) =
+                    absorbs.unwrap_or((Vec3::ONE, f32::INFINITY));
+                Material {
+                    base_color: color.extend(1.0),
+                    workflow: metallic(0.0, roughness),
+                    transmission: 1.0,
+                    volume: Some(Volume {
+                        attenuation_color,
+                        attenuation_distance,
+                    }),
+                    ior,
+                    double_sided: true,
+                    ..Material::default()
+                }
+            }
+            Self::Pane {
+                color,
+                roughness,
+                ior,
+            } => Material {
+                base_color: color.extend(1.0),
+                workflow: metallic(0.0, roughness),
+                transmission: 1.0,
+                ior,
                 double_sided: true,
                 ..Material::default()
             },
@@ -12022,6 +12133,32 @@ impl CornellBox {
                         Finish::Metal { color, roughness }
                     } else {
                         Finish::Plastic { color, roughness }
+                    };
+                    materials.push((rest[0].to_owned(), finish));
+                }
+                "glass" => {
+                    let read = numbers(&rest[1..]);
+                    assert!(
+                        matches!(read.len(), 5 | 9),
+                        "glass takes 5 numbers, or 9 with what it absorbs"
+                    );
+                    let absorbs =
+                        (read.len() == 9).then(|| (Vec3::from_slice(&read[5..8]), read[8]));
+                    let finish = Finish::Glass {
+                        color: Vec3::from_slice(&read[..3]),
+                        roughness: read[3],
+                        ior: read[4],
+                        absorbs,
+                    };
+                    materials.push((rest[0].to_owned(), finish));
+                }
+                "pane" => {
+                    let read = numbers(&rest[1..]);
+                    assert_eq!(read.len(), 5, "a pane takes 5 numbers");
+                    let finish = Finish::Pane {
+                        color: Vec3::from_slice(&read[..3]),
+                        roughness: read[3],
+                        ior: read[4],
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }
@@ -12567,6 +12704,16 @@ fn fresnel_dielectric(c: f64, eta: f64) -> f64 {
     let r_s = (c + eta * cos_t) / (c - eta * cos_t);
     let r_p = (cos_t + eta * c) / (eta * c - cos_t);
     0.5 * (r_s * r_s + r_p * r_p)
+}
+
+/// What a thin wall of glass of IOR `ior` lets through at a cosine of `c` to its normal, of color
+/// `color` crossed head-on: dielectric.slang's `slab`, Cycles' thin glass.
+fn slab_passes(c: f64, ior: f64, color: DVec3) -> DVec3 {
+    let fresnel = fresnel_dielectric(c, ior);
+    let inside = (1.0 - (1.0 - c * c) / (ior * ior)).sqrt();
+    let crossed = color.powf(1.0 / inside);
+    let kept = crossed * fresnel;
+    crossed * (1.0 - fresnel) * (1.0 - fresnel) / (DVec3::ONE - kept * kept)
 }
 
 /// What a metal of head-on color `f0` scatters past its first scattering, over what it scatters
@@ -14012,10 +14159,8 @@ fn path_traced_emitters_in_rough_reflections_converge() {
         }
         sum * glow * side * side / f64::from(STEPS * STEPS)
     };
-    // The pane's roughness of 0, kept to the least the shaders take.
-    let pane_roughness = 0.045;
-    let through_pane =
-        |cosine: f64| 0.8 * (1.0 - floor_dielectric.coat_albedo(cosine, pane_roughness));
+    // The pane is smooth, white and thin: its glass's share of what its slab lets through.
+    let through_pane = |cosine: f64| 0.8 * slab_passes(cosine, 1.5, DVec3::ONE).x;
     for (side, glow, pane, twice, far_too, hidden_too) in cases {
         let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
             return;
@@ -14623,10 +14768,10 @@ fn over_and_beside(frame: &[u8]) -> [Vec3; 2] {
 }
 
 /// A pane of glass, smooth and thin, of color C and transmission 0.8, seen straight down over an
-/// unlit floor, under no sky or lights. Through it, the floor shows times what the pane's diffuse
-/// passes, 0.8 (1 - F) C, F Schlick's 0.04 head-on, as KHR_materials_transmission's thin walls
-/// pass light. Within 2% each channel. Opaque, the pane shows black; a path through it that stopped
-/// showing unlit colors would too.
+/// unlit floor, under no sky or lights. Through it, the floor shows times its glass's share, 0.8,
+/// of what its slab lets through head-on, C (1 - F)² / (1 - (C F)²), F 0.04, as Cycles' thin glass
+/// passes light. Within 2% each channel. Opaque, the pane shows black; a path through it that
+/// stopped showing unlit colors would too.
 fn path_traced_glass_passes_its_share_of_whats_behind() {
     const SIZE: u32 = 64;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -14652,7 +14797,7 @@ fn path_traced_glass_passes_its_share_of_whats_behind() {
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
     let [through, beside] = over_and_beside(&frame);
-    let expected = 0.8 * 0.96 * tint * FLOOR;
+    let expected = 0.8 * slab_passes(1.0, 1.5, tint.as_dvec3()).as_vec3() * FLOOR;
     let off = (through / expected - 1.0).abs().max_element();
     assert!(
         off < 0.02,
@@ -14664,13 +14809,14 @@ fn path_traced_glass_passes_its_share_of_whats_behind() {
     );
 }
 
-/// A white diffuse floor under the sun, 10 degrees from straight down, with no sky, and a pane of
-/// glass of color C that passes all its diffuse light, double-sided, 2 above it, seen straight
-/// down. Under the pane, where the sun comes through it, the floor shows the open floor's light
-/// times what the pane passes on each crossing, (1 - F) C, F Schlick's at the sun's cosine and then
-/// the view's. Within 3% each channel: what the pane reflects between them adds under 1%. Shadow
-/// rays that the pane stops leave the floor under it black, and an opaque pane shows its own color.
-/// The pane is drawn twice in one place, and passes light once: an exact copy is traced once.
+/// A white diffuse floor under the sun, 10 degrees from straight down, with no sky, and a smooth
+/// thin pane of glass of color C and transmission 1, double-sided, 2 above it, seen straight down.
+/// Under the pane, where the sun comes through it, the floor shows the open floor's light times
+/// what the pane's slab lets through on each crossing (dielectric.slang's `slab`), at the sun's
+/// cosine and then the view's. Within 3% each channel: what the pane reflects between them adds
+/// about 1%. Shadow rays that the pane stops leave the floor under it black, and an opaque pane
+/// shows its own color. The pane is drawn twice in one place, and passes light once: an exact copy
+/// is traced once.
 fn path_traced_sunlight_passes_through_glass() {
     const SIZE: u32 = 64;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -14721,14 +14867,151 @@ fn path_traced_sunlight_passes_through_glass() {
     // Under the pane, x -0.9 to 0, where both the sun and the view come through it; and the open
     // floor, x 1.7 to 2.6.
     let [under, open] = [[27, 32], [55, 32]].map(|center| linear_mean(&frame, SIZE, center, 5));
-    let schlick = |cosine: f32| 0.04 + 0.96 * math::libm::powf(1.0 - cosine, 5.0);
-    let passed = (1.0 - schlick(cosine)) * (1.0 - schlick(1.0)) * tint * tint;
+    let color = tint.as_dvec3();
+    let passed =
+        (slab_passes(f64::from(cosine), 1.5, color) * slab_passes(1.0, 1.5, color)).as_vec3();
     let off = (under / open / passed - 1.0).abs().max_element();
     assert!(
         off < 0.03,
         "under the pane, {under} against {open} open: {:.3} passed, not {passed}, {off:.3} off",
         under / open
     );
+}
+
+/// A cube of white rough glass vanishes in a uniform sky, and so does a rough pane of it: paths
+/// traced through each show the sky's light.
+///
+/// - Neither absorbs light, and each scattering keeps it whole. The solid's GGX gets back what it
+///   scatters more than once by Cycles' multiscatter scale (trace.slang's `glass_again`), and the
+///   pane's slab reflects what it doesn't pass (dielectric.slang's `slab`).
+/// - The solid's BTDF rejects the microsurface's normals that face away from either way. Cycles'
+///   evaluation takes light through them ([`Renderer::trace_glass_as_cycles`]), and shows the cube
+///   5.2% too bright: 100 of its standard errors.
+/// - Each pixel's standard error is the spread of 64 batches of 16 paths. Each pixel is within 6 of
+///   them of the sky, and a half float's step, which the light is read back in. The pixels whose
+///   batches differ show the glass: their mean is within 4 of its standard errors and 0.1%, for
+///   that step and the tables' interpolation.
+/// - Paths bounce up to 32 times. At 8 the cube loses 1.2% of the light, and at 16 too little to
+///   show.
+fn rough_glass_vanishes_in_a_uniform_sky() {
+    const SIZE: u32 = 48;
+    const SKY: f32 = 0.5;
+    const PATHS: u32 = 1_024;
+    const BATCHES: u32 = 64;
+    const BOUNCES: u32 = 32;
+    const ROUGHNESS: f32 = 0.5;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    if renderer.gpu_name().contains("llvmpipe") {
+        println!(
+            "rough glass in a uniform sky skipped: its 2,048 frames are too many for lavapipe"
+        );
+        return;
+    }
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    // A unit cube's faces about the origin, +Z's first, each counterclockwise seen from outside:
+    // u × v is the way out.
+    let faces: Vec<[Vec3; 4]> = [Vec3::Z, Vec3::X, Vec3::Y]
+        .into_iter()
+        .flat_map(|axis| {
+            let (u, v) = (
+                Vec3::new(axis.z, axis.x, axis.y),
+                Vec3::new(axis.y, axis.z, axis.x),
+            );
+            [(axis, u, v), (-axis, v, u)]
+                .map(|(out, u, v)| [-u - v, u - v, u + v, v - u].map(|at| (out + at) * 0.5))
+        })
+        .collect();
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let solid = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: ROUGHNESS,
+        ior: 1.5,
+        absorbs: None,
+    };
+    let pane = Finish::Pane {
+        color: Vec3::ONE,
+        roughness: ROUGHNESS,
+        ior: 1.5,
+    };
+    // Toward the origin from above the cube's corner, so three of its faces show.
+    let eye = Vec3::new(1.6, 1.3, 2.0);
+    let forward = -eye.normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(
+            right,
+            right.cross(forward),
+            -forward,
+        )),
+        projection: Projection::Perspective {
+            fov: math::to_radians(30.0),
+            near: 0.01,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let (sky, batches) = (f64::from(SKY), f64::from(BATCHES));
+    // A half float's step from 0.5 to 1, 2⁻¹¹.
+    let step = 1.0 / 2048.0;
+    for (what, finish, faces) in [("a cube", solid, &faces[..]), ("a pane", pane, &faces[..1])] {
+        let vertices = flat(faces.iter().map(|corners| (corners, &uvs)));
+        let mut draws = Draws::default();
+        draw_triangles(&mut stores, &mut draws, what, &vertices, &finish.material());
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let view = (viewport, viewpoint, &draws);
+        // Each pixel's mean so far, and the sum of its batches' squared means.
+        let mut mean = vec![Vec3::ZERO; (SIZE * SIZE) as usize];
+        let mut squares = vec![DVec3::ZERO; mean.len()];
+        for batch in 1..=BATCHES {
+            let paths = batch * (PATHS / BATCHES);
+            let read = traced_light(&mut renderer, &mut stores, view, paths, BOUNCES);
+            for ((now, before), squares) in read.iter().zip(&mut mean).zip(&mut squares) {
+                let batch_mean = *now * batch as f32 - *before * (batch - 1) as f32;
+                *squares += (batch_mean * batch_mean).as_dvec3();
+                *before = *now;
+            }
+        }
+        let (mut farthest, mut sum, mut variance, mut glass) =
+            (0.0f64, DVec3::ZERO, DVec3::ZERO, 0);
+        for (mean, squares) in mean.iter().zip(&squares) {
+            let mean = mean.as_dvec3();
+            let spread = (*squares - batches * mean * mean) / (batches - 1.0);
+            let error = spread.max(DVec3::ZERO) / batches;
+            let z = (mean - sky).abs() / (error + step * step).powf(0.5);
+            farthest = farthest.max(z.max_element());
+            if spread.max_element() > 0.0 {
+                sum += mean;
+                variance += error;
+                glass += 1;
+            }
+        }
+        let (shown, error) = (
+            sum / f64::from(glass),
+            variance.powf(0.5) / f64::from(glass),
+        );
+        let summary = format!(
+            "{glass} pixels show {:.5} ± {:.5} of the sky's {SKY}, the farthest pixel {farthest:.2} \
+             standard errors off",
+            shown.max_element(),
+            error.max_element()
+        );
+        println!("{what}: {summary}");
+        assert!(farthest < 6.0, "{what}: a pixel strays too far: {summary}");
+        let off = ((shown - sky).abs() - 4.0 * error).max_element();
+        assert!(
+            off < 0.001 * sky,
+            "{what}: its pixels stray too far: {summary}"
+        );
+    }
 }
 
 /// An unlit square blending at alpha 0.5 over an unlit floor, seen straight down: traced, it shows

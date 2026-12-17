@@ -303,6 +303,7 @@ struct TraceData {
     parts: [u32; 2],
     center: [f32; 3],
     rows: [[f32; 3]; 3],
+    glass_as_cycles: u32,
 }
 
 /// `TracePush` in `shaders/trace.slang`, field for field.
@@ -413,6 +414,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) samples: u32,
     /// The most a path bounces ([`ViewMode::PathTraced`](crate::ViewMode::PathTraced)).
     pub(crate) bounces: u32,
+    /// [`Renderer::trace_glass_as_cycles`](crate::Renderer::trace_glass_as_cycles).
+    pub(crate) glass_as_cycles: bool,
     /// The GPU time of the frame two before, if known ([`Frame::gpu_time`]).
     pub(crate) gpu_time: Option<Duration>,
 }
@@ -1030,6 +1033,7 @@ pub(crate) struct TracePass {
     sky: Option<f32>,
     exposure: f32,
     bounces: u32,
+    glass_as_cycles: bool,
     /// The paths each pixel took before the frame being recorded, and those it takes.
     taken: u32,
     taking: u32,
@@ -1105,6 +1109,7 @@ impl TracePass {
             sky: None,
             exposure: 0.0,
             bounces: 0,
+            glass_as_cycles: false,
             taken: 0,
             taking: 0,
             waiting: false,
@@ -1281,6 +1286,7 @@ impl TracePass {
             || seen.prefiltered
             || seen.exposure != self.exposure
             || seen.bounces != self.bounces
+            || seen.glass_as_cycles != self.glass_as_cycles
             || seen.uploaded
             || picked != self.picked;
         self.picked = picked;
@@ -1294,6 +1300,7 @@ impl TracePass {
             self.sky = seen.sky;
             self.exposure = seen.exposure;
             self.bounces = seen.bounces;
+            self.glass_as_cycles = seen.glass_as_cycles;
         }
         self.number = seen.number;
         self.waiting = waiting;
@@ -1376,6 +1383,7 @@ impl TracePass {
             parts: [0; 2],
             center: [0.0; 3],
             rows: [[0.0; 3]; 3],
+            glass_as_cycles: u32::from(self.glass_as_cycles),
         };
         match &self.scene {
             Scene::Queried(queried) => trace.scene = halves(queried.tlas.address()),

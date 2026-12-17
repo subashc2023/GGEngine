@@ -514,6 +514,8 @@ pub(crate) fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> M
         double_sided: read.double_sided,
         unlit: read.unlit,
         transmission: read.transmission,
+        volume: read.volume,
+        ior: read.ior,
         specular: read.specular,
     }
 }

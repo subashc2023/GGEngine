@@ -1,0 +1,58 @@
+# The Cornell box of cornell_box.txt, its short block gone for thin walls of glass: a smooth pane
+# tinted green where the short block stood, facing the view, a frosted pane of roughness 0.25
+# before the tall block, turned a little, and a bubble, a sphere of smooth clear glass, floating
+# before the green wall. Its ceiling's light lights it, and the sun falls in through its open
+# front. gpu.rs's `paths_traced_through_the_cornell_box_match_cycles` traces it, and tools/blender's
+# cycles_reference.py renders its references with Cycles, each of a number of bounces.
+#
+# Its format is cornell_box_glass.txt's, with one line more:
+#
+# pane NAME  R G B  ROUGHNESS  IOR
+#                               a thin wall's glass, glTF's transmission of 1 with no volume: its
+#                               base color, linear Rec. 709, the color light takes crossing it
+#                               head-on, its roughness, alpha's square root, and its IOR. Cycles'
+#                               Principled BSDF of Transmission Weight 1 and Thin Wall, by
+#                               Multiscatter GGX
+#
+# - A wall is OpenPBR's thin-walled dielectric: its two faces return light between them, summed,
+#   and crossing it light takes its color to the power of 1 over its cosine inside. Head-on a clear
+#   pane lets through 92.3% and reflects 7.7%.
+# - It reflects that by GGX, and lets the rest through by GGX of the view mirrored through it,
+#   roughened as Kulla and Conty roughen two refractions. Smooth, both are deltas.
+# - The camera's rays count a smooth wall's way through as a bounce, as Cycles does. Past them, a
+#   smooth wall passes light as Cycles' transparent closure does, which isn't a bounce: so the
+#   bubble's far side, and shadow rays, which pass a smooth wall times what it lets through.
+#   Neither renderer's shadow rays pass the frosted pane.
+
+size 128 128
+camera 0.278 0.273 -0.8  0.278 0.273 0  39.3077
+sun 0.3 -0.5 0.81  0.5 0.5 0.55
+material white  0.725 0.71 0.68  0 0 0
+material red  0.63 0.065 0.05  0 0 0
+material green  0.14 0.45 0.091  0 0 0
+material light  0 0 0  17 12 4
+pane tinted  0.55 0.9 0.6  0  1.5
+pane frosted  1 1 1  0.25  1.5
+pane bubble  1 1 1  0  1.5
+
+quad white 0.5528 0 0  0 0 0  0 0 0.5592  0.5496 0 0.5592
+quad white 0 0.5488 0  0.213 0.5488 0  0.213 0.5488 0.227  0 0.5488 0.227
+quad white 0 0.5488 0.227  0.213 0.5488 0.227  0.213 0.5488 0.332  0 0.5488 0.332
+quad white 0 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.5592  0 0.5488 0.5592
+quad white 0.213 0.5488 0  0.343 0.5488 0  0.343 0.5488 0.227  0.213 0.5488 0.227
+quad white 0.213 0.5488 0.332  0.343 0.5488 0.332  0.343 0.5488 0.5592  0.213 0.5488 0.5592
+quad white 0.343 0.5488 0  0.556 0.5488 0  0.556 0.5488 0.227  0.343 0.5488 0.227
+quad white 0.343 0.5488 0.227  0.556 0.5488 0.227  0.556 0.5488 0.332  0.343 0.5488 0.332
+quad white 0.343 0.5488 0.332  0.556 0.5488 0.332  0.556 0.5488 0.5592  0.343 0.5488 0.5592
+quad white 0.5496 0 0.5592  0 0 0.5592  0 0.5488 0.5592  0.556 0.5488 0.5592
+quad green 0 0 0.5592  0 0 0  0 0.5488 0  0 0.5488 0.5592
+quad red 0.5528 0 0  0.5496 0 0.5592  0.556 0.5488 0.5592  0.556 0.5488 0
+quad white 0.423 0.33 0.247  0.265 0.33 0.296  0.314 0.33 0.456  0.472 0.33 0.406
+quad white 0.423 0 0.247  0.423 0.33 0.247  0.472 0.33 0.406  0.472 0 0.406
+quad white 0.472 0 0.406  0.472 0.33 0.406  0.314 0.33 0.456  0.314 0 0.456
+quad white 0.314 0 0.456  0.314 0.33 0.456  0.265 0.33 0.296  0.265 0 0.296
+quad white 0.265 0 0.296  0.265 0.33 0.296  0.423 0.33 0.247  0.423 0 0.247
+quad light 0.343 0.5488 0.227  0.343 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.227
+quad tinted 0.07 0 0.14  0.07 0.25 0.14  0.27 0.25 0.14  0.27 0 0.14
+quad frosted 0.3 0 0.13  0.3 0.32 0.13  0.5 0.32 0.2  0.5 0 0.2
+sphere bubble 0.15 0.36 0.3  0.075  48 24

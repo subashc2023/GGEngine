@@ -44,6 +44,28 @@
                 caption: "Its ceiling closed, lit by three lamps and the sun.",
             ),
         ),
+        "38e107850a8d6966": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Rough glass"),
+            Scenery: (
+                prefab: Some("acaad26367b29577"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 8,
+                caption: "Rough glass: a frosted block and clear and amber spheres.",
+            ),
+        ),
         "61fe23cb3bf7c18c": (
             Camera: (
                 projection: Perspective(
@@ -108,6 +130,50 @@
             View: (
                 order: 1,
                 caption: "The Cornell box, lit by the light in its ceiling.",
+            ),
+        ),
+        "b36d999979d967c1": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Glass"),
+            Scenery: (
+                prefab: Some("c769f1b9a611e7d3"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 7,
+                caption: "Smooth glass: a cyan block, a clear sphere and an amber one.",
+            ),
+        ),
+        "b7cc2c49bed7fe0d": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Thin glass"),
+            Scenery: (
+                prefab: Some("492b33b22ef915d9"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 9,
+                caption: "Thin glass: a green pane, a frosted pane and a bubble.",
             ),
         ),
         "bba53946bafe7181": (

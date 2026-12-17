@@ -5,15 +5,19 @@ Rules for work on rendering, beside the workspace's [AGENTS.md](../../AGENTS.md)
 ## Holding paths traced to Cycles
 
 `paths_traced_through_the_cornell_box_match_cycles` compares paths traced with Cycles' renders of
-six boxes, at 1 and 8 bounces:
+nine boxes, at 1 and 8 bounces:
 [tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter,
 [cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun,
 [cornell_box_metal.txt](tests/references/cornell_box_metal.txt), its blocks rough silver and
 gold, [cornell_box_plastic.txt](tests/references/cornell_box_plastic.txt), its blocks black
 plastic, glossy and rough,
 [cornell_box_textured.txt](tests/references/cornell_box_textured.txt), its surfaces textured and
-normal-mapped, and [cornell_box_smooth.txt](tests/references/cornell_box_smooth.txt), its blocks
-coarse smooth spheres, one normal-mapped.
+normal-mapped, [cornell_box_smooth.txt](tests/references/cornell_box_smooth.txt), its blocks
+coarse smooth spheres, one normal-mapped,
+[cornell_box_glass.txt](tests/references/cornell_box_glass.txt), its blocks solids of smooth
+glass, [cornell_box_rough_glass.txt](tests/references/cornell_box_rough_glass.txt), that glass
+rough, and [cornell_box_thin_glass.txt](tests/references/cornell_box_thin_glass.txt), thin walls
+of glass, smooth and frosted.
 After changing a scene file, render each of its references again in a headless Blender, by
 absolute paths:
 

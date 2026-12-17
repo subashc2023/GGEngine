@@ -79,8 +79,9 @@ uint2 children_of(EmitterNode node, uint count) {
 // `node`'s power toward `p`, on a surface of unit normal `n`, by its bounds, as pbrt-v4's
 // `LightBounds::Importance` but for distance: times the most of its normals' cosine toward `p` and
 // of `n`'s cosine toward its box. 0 where none of its light can reach `p` from above `n`'s horizon,
-// as next-event estimation takes only the reflection.
-float lighting(EmitterNode node, float3 p, float3 n) {
+// where next-event estimation takes only reflections; from either side of it where `both`, as it
+// takes light through glass, the cosine's sign dropped.
+float lighting(EmitterNode node, float3 p, float3 n, bool both) {
     if (!(node.power > 0.0)) {
         return 0.0;
     }
@@ -90,7 +91,7 @@ float lighting(EmitterNode node, float3 p, float3 n) {
     // Exact for the box, where the cones below are for its bounding sphere: none of it above `n`'s
     // horizon, or for normals of no spread, `p` behind each face. A parent's box holds its
     // children's, so where these cut both children they cut it too, and no walk stops there.
-    if (dot(half_size, abs(n)) <= dot(out, n)) {
+    if (!both && dot(half_size, abs(n)) <= dot(out, n)) {
         return 0.0;
     }
     bool two_sided = (node.packed & TWO_SIDED) != 0;
@@ -125,7 +126,7 @@ float lighting(EmitterNode node, float3 p, float3 n) {
         return 0.0;
     }
     // The least angle between `n` and a way to the box: θ_i less θ_b.
-    float cos_i = -dot(n, away);
+    float cos_i = both ? abs(dot(n, away)) : -dot(n, away);
     float sin_i = sqrt(max(1.0 - cos_i * cos_i, 0.0));
     float lit = cos_i > cos_b ? 1.0 : cos_i * cos_b + sin_i * sin_b;
     if (lit <= 0.0) {
@@ -135,15 +136,15 @@ float lighting(EmitterNode node, float3 p, float3 n) {
 }
 
 // The share of a walk at `p`, on a surface of unit normal `n`, that takes `left` over `right`; -1
-// where neither can light `p`. Each child's importance is its `lighting` over a distance squared,
+// where neither can light `p`, from either side of `n` where `both` (`lighting`). Each child's importance is its `lighting` over a distance squared,
 // and the share the mean of two: by distances to each box's nearest point, floored at 1 cm, and to
 // its farthest corner. Cycles takes that mean for its emitters. One distance does worse on
 // Bistro's emitters: to the center, clamped as pbrt-v4 or Cycles clamps it, a tenth of points draw
 // picks bringing 12 to 15 times their light's share, against 6.7; to the nearest point alone, a
 // box holding `p` takes nearly every pick, however dim.
-float left_share(EmitterNode left, EmitterNode right, float3 p, float3 n) {
-    float lit_left = lighting(left, p, n);
-    float lit_right = lighting(right, p, n);
+float left_share(EmitterNode left, EmitterNode right, float3 p, float3 n, bool both) {
+    float lit_left = lighting(left, p, n, both);
+    float lit_right = lighting(right, p, n, both);
     if (lit_left == 0.0 && lit_right == 0.0) {
         return -1.0;
     }

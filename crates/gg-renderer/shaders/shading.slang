@@ -149,6 +149,7 @@ static const uint UNLIT = 1;
 static const uint NORMAL_MAPPED = 2;
 static const uint SPECULAR_GLOSSINESS = 4;
 static const uint BLENDED = 8;
+static const uint SOLID = 16;
 // `MARGIN` in src/shadow.rs: the texels inside its sphere's sides a cascade keeps its points to.
 static const float MARGIN = 8.0;
 // The share of its map's side that a cascade's sphere spans: a tile of the map's 32 less than all
@@ -326,6 +327,11 @@ struct Surface {
     float coat;
     float through_coat;
     bool glossy;
+    // What the raster's glass reflects by GGX of Fresnel 1, per unit of its lobe: its glass's
+    // share, (1 - metallic) times the transmission, of what its faces reflect (`glass_faces`),
+    // over the lobe's albedo, as Cycles' Multiscatter GGX scales a lobe of Fresnel 1. 0 elsewhere,
+    // and on paths traced, whose glass is a lobe of its own (trace.slang's `Glass`).
+    float3 glass;
 };
 
 // The light `lights`' `i`th shines on `world`, before its shadows and the exposure, and which way
@@ -383,16 +389,17 @@ float ggx_specular(Surface surface, float3 to_light, float n_dot_l, out float v_
 }
 
 // What `surface` reflects toward its view of light from `to_light`, at a cosine of `n_dot_l` to its
-// normal, per unit of that light, as paths traced take it: GGX of the metal's Fresnel and the
-// dielectric's, each by its weight, and the diffuse. A metallic-roughness material's diffuse is the
-// coat's base, b (1 - A(v)) (1 - A(l)) / (π (1 - Ā)), A the coat's albedo from its tables `coat`
-// (dielectric.slang). A specular-glossiness material's is Lambertian less Fresnel at v.h, as glTF's
-// BRDF has it.
+// normal, per unit of that light, as paths traced take it: GGX of the metal's Fresnel, the
+// dielectric's and the raster's glass's, each by its weight, and the diffuse. A metallic-roughness
+// material's diffuse is the coat's base, b (1 - A(v)) (1 - A(l)) / (π (1 - Ā)), A the coat's albedo
+// from its tables `coat` (dielectric.slang). A specular-glossiness material's is Lambertian less
+// Fresnel at v.h, as glTF's BRDF has it.
 float3 brdf(Surface surface, float3 to_light, float n_dot_l, float* coat) {
     float v_dot_h;
     float specular = ggx_specular(surface, to_light, n_dot_l, v_dot_h);
     float3 fresnel = schlick(surface.metal, 1.0, v_dot_h) * surface.metal_weight
-        + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_h);
+        + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_h)
+        + surface.glass;
     float3 kept;
     if (surface.glossy) {
         kept = 1.0 - schlick(surface.metal, 1.0, v_dot_h);
@@ -402,15 +409,6 @@ float3 brdf(Surface surface, float3 to_light, float n_dot_l, float* coat) {
         kept = float3(surface.through_coat * (1.0 - albedo));
     }
     return kept * surface.diffuse_color / PI + fresnel * (specular * surface.specular_weight);
-}
-
-// What of the light below `surface`'s specular reaches its view: what its coat lets through that
-// way, 1 less its albedo, or 1 less a specular-glossiness material's Fresnel there.
-float3 through_toward_view(Surface surface) {
-    if (surface.glossy) {
-        return 1.0 - schlick(surface.metal, 1.0, surface.n_dot_v);
-    }
-    return float3(1.0 - surface.coat);
 }
 
 // The light the frame's `i`th light reflects from `surface` toward the view by `brdf`, the coat's
@@ -513,7 +511,8 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
     }
     float shadowing = 1.0 / (1.0 + lobe.lambda_v + smith_lambda(l, alpha2));
     float3 fresnel = schlick(surface.metal, 1.0, v_dot_m) * surface.metal_weight
-        + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_m);
+        + surface.dielectric_weight * dielectric_fresnel(surface.dielectric, v_dot_m)
+        + surface.glass;
     float3 weight = fresnel * shadowing;
     float spread = m.z * m.z * (alpha2 - 1.0) + 1.0;
     float density = alpha2 / (PI * spread * spread) * lobe.per_distribution;
@@ -843,7 +842,8 @@ float3 split_sum_light(Frame* frame, float* tables, Surface surface, bool solid,
 }
 
 // The sky's light that `surface` diffuses, as luminance before the exposure, and reflects, in
-// `specular_light`, by the split sum: `metallic` of it metal, as `brdf` mixes them. Specular takes
+// `specular_light`, by the split sum: `dielectric` of it its dielectric's coat and base, 1 less how
+// metallic it is, less its glass's share, as `brdf` mixes them. Specular takes
 // `specular_occlusion` and 1 less `taken`, the reflection's share. `reflectance`: how much of a
 // reflection's light it reflects, by `Surface::specular_weight`, so none where a normal map turns
 // the normal from the view. Under TAA, with `taps`, the specular's light is `sky_lobe`'s, turned by
@@ -860,7 +860,7 @@ float3 split_sum_light(Frame* frame, float* tables, Surface surface, bool solid,
 // - The taps' grain scales with how much of the sky's light the point shows by reflection. So it
 //   takes all of `sky_lobe`'s taps only where that's `SKY_TAPS_ALL` or more, and half elsewhere.
 //   No tap decides, so both counts' mean is the same. Where none of it shows, it takes no tap.
-float3 sky_light(Frame* frame, float* tables, Surface surface, float metallic, float occlusion,
+float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric, float occlusion,
                  float taken, uint2 pixel, bool taps, bool solid, out float3 reflectance,
                  out float3 specular_light) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
@@ -873,10 +873,12 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float metallic, f
     }
     float3 diffuse = irradiance * surface.diffuse_color * occlusion;
     // The metal's GGX's reflectance scattering once, its head-on color's scale and bias by the
-    // split sum's table, by its weight; and the coat's albedo, by the dielectric's share.
+    // split sum's table, by its weight; the coat's albedo, by the dielectric's share; and the
+    // glass's lobe of Fresnel 1, by its weight.
     float2 table = textures[frame.brdf].SampleLevel(clamp_, float2(n_dot_v, roughness), 0.0).rg;
     reflectance = ((surface.metal * table.x + table.y) * surface.metal_weight
-        + (1.0 - metallic) * surface.coat) * surface.specular_weight;
+        + dielectric * surface.coat + surface.glass * (table.x + table.y))
+        * surface.specular_weight;
     float shown = specular_occlusion(n_dot_v, occlusion, roughness) * (1.0 - taken);
     float3 prefiltered;
     if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
@@ -1256,6 +1258,11 @@ float3 diffuse_of(Material material, float3 base, float4 surface, float3 f0) {
 // What the lights shade at `world` of a point of `material` seen from `view`, with `lit`'s
 // arguments (`base`, its color's RGB), GGX's tables `coat` (`Frame::coat`); `metallic`: how
 // metallic it is, 0 for specular-glossiness.
+//
+// Glass takes its transmission's share of the dielectric, its coat and base the rest, as the
+// Principled BSDF weighs its glass beside them: a specular-glossiness material's specular and
+// diffuse alike. Its glass's own light is `Surface::glass` on the raster, and on paths traced
+// trace.slang's `Glass`.
 Surface surface_of(Material material, float3 world, float3 view, float3 interpolated,
                    float4 tangent, bool front, float3 base, float4 surface, float roughness,
                    float2 mapped, float* coat, out float metallic) {
@@ -1266,16 +1273,18 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     float facing = dot(out.normal, view);
     out.n_dot_v = max(facing, 1e-4);
     float3 f0 = specular_color(material, base, surface);
-    out.diffuse_color = diffuse_of(material, base, surface, f0);
+    float kept = 1.0 - material.transmission;
+    out.diffuse_color = diffuse_of(material, base, surface, f0) * kept;
     out.glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
     metallic = out.glossy ? 0.0 : saturate(material.metallic * surface.b);
     float alpha = roughness * roughness;
     out.alpha2 = alpha * alpha;
     out.roughness = roughness;
     out.specular_weight = float3(facing > 0.0 ? 1.0 : 0.0);
+    out.glass = float3(0.0);
     if (out.glossy) {
         out.metal = f0;
-        out.metal_weight = float3(1.0);
+        out.metal_weight = float3(kept);
         out.dielectric.eta = 1.0;
         out.dielectric.f0 = 0.0;
         out.dielectric.f0_real = 0.0;
@@ -1294,25 +1303,44 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     float coat_again =
         reflecting ? dielectric_again(dielectric, out.n_dot_v, roughness, coat) : 0.0;
     out.dielectric = dielectric;
-    out.dielectric_weight = reflecting ? (1.0 - metallic) * (1.0 + coat_again) : 0.0;
+    out.dielectric_weight = reflecting ? (1.0 - metallic) * kept * (1.0 + coat_again) : 0.0;
     out.coat = coat_albedo(dielectric, coat_again, out.n_dot_v, roughness, coat);
     out.through_coat = (1.0 - out.coat) / (1.0 - coat_mean(dielectric, roughness, coat));
     return out;
 }
 
+// What the glass of `material`, of base color `base`, reflects and passes straight through at a
+// cosine of `c` to its normal, per unit of its glass's share, as the raster draws it: a thin wall's
+// by its slab (dielectric.slang's `slab`), and each face of a solid as a face of the dielectric,
+// what it lets in tinted by the base color's square root, as paths traced cross it (trace.slang's
+// `Glass`). So a solid's two faces pass what Cycles' solid passes head-on, but for what it absorbs.
+void glass_faces(Material material, float3 base, float c, out float3 reflected,
+                 out float3 passed) {
+    if ((material.flags & SOLID) != 0) {
+        float fresnel = fresnel_dielectric(c, material.ior);
+        reflected = float3(fresnel);
+        passed = (1.0 - fresnel) * sqrt(saturate(base));
+        return;
+    }
+    slab(c, material.ior, base, reflected, passed);
+}
+
 // What of the light behind a point of glass of `material`, with `lit`'s arguments (`base`, its
-// color's RGB), passes straight through toward the view: its transmission's share of its diffuse,
-// times what its coat lets through toward the view (`through_toward_view`), as paths traced pass
-// it (trace.slang's `Lobes`). 0 for all but glass.
+// color's RGB), passes straight through toward the view: its glass's share, (1 - metallic) times
+// its transmission, of what its faces pass (`glass_faces`). 0 for all but glass. Paths traced pass
+// a smooth thin wall's light the same way (trace.slang's `Glass`).
 // `frame` is read through, as `lit` says why.
-float3 passing(Frame* frame, float* coat, Material material, float3 world, float3 interpolated,
-               float4 tangent, bool front, float3 base, float4 surface, float roughness,
-               float2 mapped) {
+float3 passing(Frame* frame, Material material, float3 world, float3 interpolated, float4 tangent,
+               bool front, float3 base, float4 surface, float2 mapped) {
     float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
-    float metallic;
-    Surface glass = surface_of(material, world, view, interpolated, tangent, front, base, surface,
-                               roughness, mapped, coat, metallic);
-    return material.transmission * glass.diffuse_color * through_toward_view(glass);
+    float3 vertex_normal;
+    float3 normal = shading_normal(material, interpolated, tangent, front, mapped, vertex_normal);
+    bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
+    float metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
+    float3 reflected;
+    float3 passed;
+    glass_faces(material, base, max(dot(normal, view), 1e-4), reflected, passed);
+    return (1.0 - metallic) * material.transmission * passed;
 }
 
 // The color of a point of `material`, lit or unlit. `front`: whether its triangle shows the side
@@ -1351,8 +1379,15 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     float metallic;
     Surface lit = surface_of(material, world, view, interpolated, tangent, front, color.rgb,
                              surface, roughness, mapped, coat, metallic);
-    // Glass's transmission's share of its diffuse passes straight through instead (`passing`).
-    lit.diffuse_color *= 1.0 - material.transmission;
+    // Glass reflects its share of what its faces reflect by GGX of Fresnel 1, and passes what they
+    // pass straight through (`passing`).
+    if (material.transmission > 0.0) {
+        float3 reflected;
+        float3 passed;
+        glass_faces(material, color.rgb, lit.n_dot_v, reflected, passed);
+        lit.glass = (1.0 - metallic) * material.transmission * reflected
+            / ggx_albedo(lit.n_dot_v, roughness, coat);
+    }
     // The light that isn't the lights', exposed and summed before their loop, as what's shown
     // takes it; the lights' adds by `direct_scale`. Taken after, the color, emission, occlusion
     // and reflection it reads stayed live across the loop: model.slang's fragments spilled 48 bytes
@@ -1366,8 +1401,9 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     float3 sky_reflected = float3(0.0);
     if (frame.specular_levels > 0) {
         float3 reflectance;
-        sky_diffused = sky_light(frame, coat, lit, metallic, occlusion, reflection.a, pixel, taps,
-                                 solid, reflectance, sky_reflected);
+        float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
+        sky_diffused = sky_light(frame, coat, lit, dielectric, occlusion, reflection.a, pixel,
+                                 taps, solid, reflectance, sky_reflected);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
     float exposure = frame.exposure;

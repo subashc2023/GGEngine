@@ -239,8 +239,7 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // Its light where it covers, `a`, added to what `through_main` left of what's behind, which is
     // hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T).
     float a = color.a;
-    float3 passed = glass_passing(frame, whole.coat, material, input, shows_front, color, surface,
-                                  roughness, mapped);
+    float3 passed = glass_passing(frame, material, input, shows_front, color, surface, mapped);
     float3 inscattered = float3(0.0);
     if (frame.view_mode == VIEW_MODE_LIGHT) {
         inscattered = hazed(frame, input.world, float3(0.0));
@@ -266,15 +265,14 @@ float covered(Material material, float alpha) {
 
 // What passes straight through glass toward the view (`passing`); none where the view shows an
 // input, or has no light to see by, where it covers as other materials do.
-float3 glass_passing(Frame* frame, float* coat, Material material, Varyings input,
-                     bool shows_front, float4 color, float4 surface, float roughness,
-                     float2 mapped) {
+float3 glass_passing(Frame* frame, Material material, Varyings input, bool shows_front,
+                     float4 color, float4 surface, float2 mapped) {
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
     if (input_shown || (frame.light_count == 0 && frame.specular_levels == 0)) {
         return float3(0.0);
     }
-    return passing(frame, coat, material, input.world, input.normal, input.tangent, shows_front,
-                   color.rgb, surface, roughness, mapped);
+    return passing(frame, material, input.world, input.normal, input.tangent, shows_front,
+                   color.rgb, surface, mapped);
 }
 
 // What of the view's colors behind glass shows through it, 1 less what it hides, a (1 - T), which
@@ -296,9 +294,7 @@ Shaded through_main(Varyings input, bool front: SV_IsFrontFace) {
         discard;
     }
     bool shows_front = front != (input.side.x < 0.0);
-    // Roughness changes nothing that passes.
-    float3 passed = glass_passing(frame, whole.coat, material, input, shows_front, color, surface,
-                                  roughness_of(material, surface), mapped);
+    float3 passed = glass_passing(frame, material, input, shows_front, color, surface, mapped);
     Shaded out;
     out.color = float4(1.0 - a * (1.0 - passed), 1.0);
     out.id = input.id;

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gg_core::Result;
 use gg_core::math::Vec3;
-use gg_renderer::{AlphaMode, Map, Workflow, Wrap};
+use gg_renderer::{AlphaMode, Map, Volume, Workflow, Wrap};
 
 use super::Reader;
 use crate::image;
@@ -39,6 +39,11 @@ pub(crate) struct Material {
     pub(crate) tint: bool,
     /// KHR_materials_transmission's factor, 0 to 1.
     pub(crate) transmission: f32,
+    /// KHR_materials_volume's attenuation, where its thickness factor is over 0: `None` for a thin
+    /// wall.
+    pub(crate) volume: Option<Volume>,
+    /// KHR_materials_ior's IOR, 1 or more.
+    pub(crate) ior: f32,
     /// KHR_materials_specular's factor, 0 to 1: how strongly a metallic-roughness material's
     /// dielectric reflects.
     pub(crate) specular: f32,
@@ -60,13 +65,16 @@ impl Default for Material {
             unlit: false,
             tint: false,
             transmission: 0.0,
+            volume: None,
+            ior: 1.5,
             specular: 1.0,
         }
     }
 }
 
 impl Material {
-    /// Whether its numbers are all finite. A model's numbers must be.
+    /// Whether its numbers are all finite, but for a volume's attenuation distance, which is over 0.
+    /// A model's numbers must be.
     pub(crate) fn is_finite(&self) -> bool {
         let workflow = match self.workflow {
             Workflow::MetallicRoughness {
@@ -82,15 +90,22 @@ impl Material {
             AlphaMode::Mask { cutoff } => cutoff,
             AlphaMode::Opaque | AlphaMode::Blend => 0.0,
         };
+        let (attenuation, distance) = self.volume.map_or((Vec3::ONE, 1.0), |volume| {
+            (volume.attenuation_color, volume.attenuation_distance)
+        });
         let numbers = [
             self.normal_scale,
             self.occlusion_strength,
             cutoff,
             self.transmission,
+            self.ior,
             self.specular,
         ]
         .into_iter();
-        workflow && (numbers.chain(self.base_color).chain(self.emissive)).all(f32::is_finite)
+        let numbers = numbers.chain(attenuation.to_array());
+        workflow
+            && distance > 0.0
+            && (numbers.chain(self.base_color).chain(self.emissive)).all(f32::is_finite)
     }
 
     pub(crate) fn texture(&self, slot: Slot) -> Option<Sampling> {
@@ -166,6 +181,14 @@ const MIRRORED_REPEAT: u32 = 33648;
 const REPEAT: u32 = 10497;
 
 impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
+    /// Notes what the engine leaves out in `imported.ignored`, once, though each primitive of a
+    /// material reads it.
+    fn ignore(&mut self, note: String) {
+        if !self.imported.ignored.contains(&note) {
+            self.imported.ignored.push(note);
+        }
+    }
+
     /// Reads material `index`, and the TEXCOORD set its textures read, if any.
     ///
     /// The set is the first texture's in [`Slot`]'s order, because a primitive's vertices have one
@@ -204,12 +227,56 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             )));
         }
         if transmission.is_some_and(|read| read.transmission_texture.is_some()) {
-            // Once, though each primitive of the material reads it.
-            let note = format!("material {index}'s transmissionTexture");
-            if !self.imported.ignored.contains(&note) {
-                self.imported.ignored.push(note);
+            self.ignore(format!("material {index}'s transmissionTexture"));
+        }
+        let ior = match (extensions.ior.as_ref()).and_then(|read| read.ior) {
+            None => 1.5,
+            // KHR_materials_ior's Fresnel of 1 at every angle, for KHR_materials_specular's color.
+            Some(0.0) => {
+                self.ignore(format!("material {index}'s ior of 0"));
+                1.5
+            }
+            Some(ior) if ior >= 1.0 => ior,
+            Some(ior) => {
+                return Err(model.bad(format!(
+                    "material {index}'s ior is {ior}: glTF's is 0, or 1 or more"
+                )));
+            }
+        };
+        let volume = extensions.volume.as_ref();
+        if let Some(volume) = volume {
+            let thickness = volume.thickness_factor.unwrap_or(0.0);
+            if thickness < 0.0 {
+                return Err(model.bad(format!(
+                    "material {index}'s thicknessFactor is {thickness}, below 0"
+                )));
+            }
+            if let Some(distance) = volume.attenuation_distance
+                && distance <= 0.0
+            {
+                return Err(model.bad(format!(
+                    "material {index}'s attenuationDistance is {distance}, not over 0"
+                )));
+            }
+            let color = volume.attenuation_color.unwrap_or([1.0; 3]);
+            if !color.iter().all(|channel| (0.0..=1.0).contains(channel)) {
+                return Err(model.bad(format!(
+                    "material {index}'s attenuationColor is {color:?}, outside 0 to 1"
+                )));
+            }
+            if volume.thickness_texture.is_some() {
+                self.ignore(format!("material {index}'s thicknessTexture"));
             }
         }
+        let volume =
+            (volume.filter(|volume| volume.thickness_factor.unwrap_or(0.0) > 0.0)).map(|volume| {
+                Volume {
+                    attenuation_color: Vec3::from_array(
+                        volume.attenuation_color.unwrap_or([1.0; 3]),
+                    ),
+                    attenuation_distance: volume.attenuation_distance.unwrap_or(f32::INFINITY),
+                }
+            });
         let specular = extensions.specular.as_ref();
         let specular_factor = (specular.and_then(|read| read.specular_factor)).unwrap_or(1.0);
         if !(0.0..=1.0).contains(&specular_factor) {
@@ -232,11 +299,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 ),
             ];
             for (_, what) in ignored.into_iter().filter(|(read, _)| *read) {
-                // Once, though each primitive of the material reads it.
-                let note = format!("material {index}'s {what}");
-                if !self.imported.ignored.contains(&note) {
-                    self.imported.ignored.push(note);
-                }
+                self.ignore(format!("material {index}'s {what}"));
             }
         }
         let strength = (extensions.emissive_strength.as_ref())
@@ -286,6 +349,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             tint: (material.name.as_deref())
                 .is_some_and(|name| name.to_ascii_lowercase().ends_with("_tint")),
             transmission: transmission_factor,
+            volume,
+            ior,
             specular: specular_factor,
             ..Material::default()
         };

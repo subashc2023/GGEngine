@@ -279,6 +279,14 @@
 //! - Smooth spheres (`prefabs/cornell_box_smooth.prefab`): three coarse smooth spheres, of chalk,
 //!   of knobs a normal map gives, and of brass, lit by its ceiling's light and the sun, their
 //!   terminators toward the camera.
+//! - Glass (`prefabs/cornell_box_glass.prefab`): solids of smooth glass, lit by its ceiling's light
+//!   and the sun: a block that absorbs toward cyan, a clear sphere, and an amber sphere of water's
+//!   IOR. Paths traced refract through them; the raster passes what's behind straight through.
+//! - Rough glass (`prefabs/cornell_box_rough_glass.prefab`): the same solids, rough: a frosted
+//!   block, a clear sphere of roughness 0.2 and an amber one of 0.45.
+//! - Thin glass (`prefabs/cornell_box_thin_glass.prefab`): thin walls of glass where the short
+//!   block stood: a smooth green pane, a frosted pane before the tall block, and a floating
+//!   bubble.
 //!
 //! # Sponza and Bistro
 //!

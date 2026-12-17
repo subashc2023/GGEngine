@@ -61,8 +61,9 @@ struct Material {
     float occlusion_strength;
     // The alpha below which the masked shader discards.
     float cutoff;
-    // 1 if it's unlit, 2 if it has a normal map, 4 if it's a specular-glossiness material, and 8 if
-    // it blends, which only paths traced read.
+    // 1 if it's unlit, 2 if it has a normal map, 4 if it's a specular-glossiness material, 8 if it
+    // blends, and 16 if its glass is a solid's (shading.slang's `SOLID`): the last two only paths
+    // traced read.
     uint flags;
     // Each texture's index and its sampler's: base color, metallic-roughness (or
     // specular-glossiness), normal, occlusion and emissive maps.
@@ -70,14 +71,19 @@ struct Material {
     // A specular-glossiness material's specular color, linear RGB, and glossiness, 0 for the other.
     float3 specular;
     float glossiness;
-    // The share of its dielectric's diffuse light passing straight through, a thin wall's: glass's.
-    // 0 for an unlit material.
+    // The share of its dielectric's diffuse light passing through: glass's, straight through a thin
+    // wall, or refracted into a solid. 0 for an unlit material.
     float transmission;
     // How strongly a metallic-roughness material's dielectric reflects, KHR_materials_specular's
     // factor: its Fresnel, head-on and at grazing, times this, from 0, none, to 1. 1 for a
     // specular-glossiness material.
     float specular_factor;
-    // To 128 bytes, as model.rs's `Entry` is.
+    // The index of refraction of its glass, KHR_materials_ior's.
+    float ior;
+    // What a solid's glass absorbs per world unit, linear RGB, by Beer and Lambert's law: light
+    // that travels x through it keeps exp(-absorption x). 0 for the others.
+    float3 absorption;
+    // To 144 bytes, as model.rs's `Entry` is.
     float3 unused;
 };
 

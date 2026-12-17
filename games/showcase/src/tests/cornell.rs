@@ -16,7 +16,7 @@ use crate::systems::apply;
 /// Each box: its name, which names its model and its prefab, and its file in gg-renderer's
 /// references, which its test `paths_traced_through_the_cornell_box_match_cycles` traces. In the
 /// order of the scene's views.
-const BOXES: [(&str, &str); 6] = [
+const BOXES: [(&str, &str); 9] = [
     (
         "cornell_box",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box.txt"),
@@ -40,6 +40,18 @@ const BOXES: [(&str, &str); 6] = [
     (
         "cornell_box_smooth",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_smooth.txt"),
+    ),
+    (
+        "cornell_box_glass",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_glass.txt"),
+    ),
+    (
+        "cornell_box_rough_glass",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_rough_glass.txt"),
+    ),
+    (
+        "cornell_box_thin_glass",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_thin_glass.txt"),
     ),
 ];
 
@@ -85,7 +97,7 @@ fn the_cornell_scene_shows_the_renderers_boxes() {
     );
     assert_eq!(environment.sky, Sky::ClearColor, "no sky");
     assert!(environment.fog.is_none(), "no fog");
-    for order in [1, 2, 3, 4, 5, 6, 1] {
+    for order in [1, 2, 3, 4, 5, 6, 7, 8, 9, 1] {
         let (name, boxed) = &boxes[order as usize - 1];
         apply(cx.world_mut(), &Command::View { order });
         shows(cx.world(), order, name, boxed);
@@ -180,7 +192,8 @@ fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
 }
 
 /// A Cornell box as its file says, in the format `cornell_box.txt` gives, with the textures
-/// `cornell_box_textured.txt` adds and the spheres `cornell_box_smooth.txt` adds.
+/// `cornell_box_textured.txt` adds, the spheres `cornell_box_smooth.txt` adds and the glass
+/// `cornell_box_glass.txt` adds.
 struct Cornell {
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
     /// degrees.
@@ -307,6 +320,21 @@ enum Finish {
     Metal { color: Vec3, roughness: f32 },
     /// glTF's dielectric, of IOR 1.5 and specular factor 1: its base color and its roughness.
     Plastic { color: Vec3, roughness: f32 },
+    /// A solid's glass, glTF's transmission of 1 in a volume: its base color, roughness and IOR,
+    /// and the attenuation color it takes on each distance, if it absorbs.
+    Glass {
+        color: Vec3,
+        roughness: f32,
+        ior: f32,
+        absorbs: Option<(Vec3, f32)>,
+    },
+    /// A thin wall's glass, glTF's transmission of 1 without a volume: its base color, roughness
+    /// and IOR.
+    Pane {
+        color: Vec3,
+        roughness: f32,
+        ior: f32,
+    },
 }
 
 /// A light of a [`Cornell`] box, and what it gives at an exposure of 1.
@@ -358,6 +386,30 @@ impl Cornell {
                         Finish::Metal { color, roughness }
                     } else {
                         Finish::Plastic { color, roughness }
+                    };
+                    materials.push((rest[0].to_owned(), finish));
+                }
+                "glass" => {
+                    let read = numbers(1);
+                    assert!(
+                        matches!(read.len(), 5 | 9),
+                        "glass takes 5 numbers, or 9 with what it absorbs"
+                    );
+                    let finish = Finish::Glass {
+                        color: vector(&read, 0),
+                        roughness: read[3],
+                        ior: read[4],
+                        absorbs: (read.len() == 9).then(|| (vector(&read, 5), read[8])),
+                    };
+                    materials.push((rest[0].to_owned(), finish));
+                }
+                "pane" => {
+                    let read = numbers(1);
+                    assert_eq!(read.len(), 5, "a pane takes 5 numbers");
+                    let finish = Finish::Pane {
+                        color: vector(&read, 0),
+                        roughness: read[3],
+                        ior: read[4],
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }
@@ -453,14 +505,16 @@ impl Cornell {
 /// PNGs. A mesh with texture coordinates has them at every corner: 0 at a quad's that has none.
 ///
 /// Matte materials are Lambertian, of specular factor 0, their light glTF's emission. Plastic is
-/// glTF's dielectric as it stands. Every material is double-sided. Every texture is sampled at the
+/// glTF's dielectric as it stands. Glass is a solid's: KHR_materials_transmission's factor 1, its
+/// IOR KHR_materials_ior's, in a volume of KHR_materials_volume's, of a thickness of 0.1, which
+/// paths traced don't read. Every material is double-sided. Every texture is sampled at the
 /// nearest texel, as the renderer's test samples it. A normal-mapped mesh has no TANGENTs, so the
 /// engine gives it MikkTSpace's, as glTF says.
 fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut nodes, mut meshes, mut materials) = (Vec::new(), Vec::new(), Vec::new());
     let (mut accessors, mut views) = (Vec::new(), Vec::new());
-    let mut glows = false;
+    let (mut glows, mut glass, mut solid) = (false, false, false);
     for (material, finish) in &boxed.materials {
         let (mut positions, mut normals, mut uvs) = (Vec::new(), Vec::new(), Vec::new());
         for (_, corners, quad_uvs) in boxed.quads.iter().filter(|(of, ..)| of == material) {
@@ -585,6 +639,42 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
                 r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":0,"roughnessFactor":{roughness}{surface}}}{normal},"doubleSided":true}}"#,
                 opaque(color)
             ),
+            Finish::Glass {
+                color,
+                roughness,
+                ior,
+                absorbs,
+            } => {
+                glass = true;
+                solid = true;
+                let absorbs = absorbs.map_or(String::new(), |(color, distance)| {
+                    format!(
+                        r#","attenuationColor":{},"attenuationDistance":{distance}"#,
+                        list(color)
+                    )
+                });
+                let extensions = format!(
+                    r#""KHR_materials_transmission":{{"transmissionFactor":1}},"KHR_materials_ior":{{"ior":{ior}}},"KHR_materials_volume":{{"thicknessFactor":0.1{absorbs}}}"#
+                );
+                format!(
+                    r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":0,"roughnessFactor":{roughness}{surface}}}{normal},"doubleSided":true,"extensions":{{{extensions}}}}}"#,
+                    opaque(color)
+                )
+            }
+            Finish::Pane {
+                color,
+                roughness,
+                ior,
+            } => {
+                glass = true;
+                let extensions = format!(
+                    r#""KHR_materials_transmission":{{"transmissionFactor":1}},"KHR_materials_ior":{{"ior":{ior}}}"#
+                );
+                format!(
+                    r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":0,"roughnessFactor":{roughness}{surface}}}{normal},"doubleSided":true,"extensions":{{{extensions}}}}}"#,
+                    opaque(color)
+                )
+            }
         });
     }
     // The textures, past the meshes' floats: a PNG, a buffer view and a sampler each. Its sampler
@@ -619,11 +709,16 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
             textures.join(","),
         )
     };
-    let used = if glows {
-        r#""KHR_materials_specular","KHR_materials_emissive_strength""#
-    } else {
-        r#""KHR_materials_specular""#
-    };
+    let mut used = r#""KHR_materials_specular""#.to_owned();
+    if glows {
+        used += r#","KHR_materials_emissive_strength""#;
+    }
+    if glass {
+        used += r#","KHR_materials_transmission","KHR_materials_ior""#;
+    }
+    if solid {
+        used += r#","KHR_materials_volume""#;
+    }
     let roots: Vec<String> = (0..nodes.len()).map(|node| node.to_string()).collect();
     let json = format!(
         r#"{{"asset":{{"version":"2.0","generator":"The showcase's tests, from gg-renderer's tests/references/{name}.txt"}},"extensionsUsed":[{used}],"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{}],"materials":[{}]{textured},"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,

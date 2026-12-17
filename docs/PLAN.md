@@ -179,6 +179,11 @@ Each phase's milestones, and what each deferred, are in git history.
 - **The split sum weighed by each view's own lobe**: without TAA, the sky's reflection looked up
   along GGX's lobe and scaled by its shares of the sky and the ground, held to the paths on
   ceilings, walls and floors seen at a glance and under a hazy horizon (2026-12-16)
+- **Glass as Cycles renders it**: glass in a volume (KHR_materials_volume) refracting by its IOR
+  (KHR_materials_ior) as the Principled BSDF's glass, smooth or rough, darkened inside by Beer and
+  Lambert's law; thin walls as its Thin Wall, OpenPBR's slab; each held pixel by pixel to Cycles in
+  a box, and rough glass keeping light whole in a uniform sky, where Cycles' gains up to 18%
+  (2026-12-16)
 
 ## Open
 
@@ -318,7 +323,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Layers' textures: mips, anisotropy, spaced sheets, one cell tiled, made from pixels, resized live; sprites snapped to the texel grid | A game's 2D art needs it |
 | Tile maps: layers, autotiled walls, sloped or one-way tiles, chunks drawn from a cache | A script digs or builds rooms, or a map's tiles cost a frame |
 | Building: footprints colliding on tile maps (tile worlds' collide), floors that speed or slow walkers, footprints indexed by chunk for `fits` and the colony (each now reads the grid's children) | A game builds on a map, walks by floors, or holds thousands of buildings on one grid |
-| glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission's texture, volumes and IOR, Draco | Each with its first model |
+| glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission's and thickness's textures, Draco | Each with its first model |
 | Materials: back-face culling for games' meshes, emission in physical units | A game needs one |
 | SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; exclusive fullscreen and its resolutions | A game needs them |
 | Exposure metered by center or spot, local, adapting while paused, on the GPU without lag | A game's light needs it |
@@ -342,7 +347,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
 | Ray-traced GI and reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
-| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures and smooth meshes, a scene each: glass, spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces, metals, plastic's coat, textures and smooth meshes |
+| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures, smooth meshes and glass, a scene each: spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past those |
 
 ### Text, a game's UI and audio
 

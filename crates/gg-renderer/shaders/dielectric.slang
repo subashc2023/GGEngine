@@ -46,6 +46,25 @@ float fresnel_dielectric(float c, float eta) {
     return 0.5 * (r_s * r_s + r_p * r_p);
 }
 
+// What a thin wall of glass reflects and lets through of light at a cosine of `c` to its normal:
+// OpenPBR's thin-walled dielectric, as Cycles' `bsdf_thin_glass_fresnel` sums it.
+// - Each of its faces is a dielectric's of IOR `ior`, and light crossing between them keeps `color`
+//   of itself head-on, that to the power of 1 over its cosine inside (Beer and Lambert's law).
+// - It sums the light that bounces between the faces: it lets through t' = c t² / (1 - (c r)²) and
+//   reflects r + t' c r, c the color crossed, r a face's Fresnel and t 1 less it.
+// - A clear pane of IOR 1.5 lets through (1 - r) / (1 + r) head-on, 92.3%, and reflects 7.7%.
+void slab(float c, float ior, float3 color, out float3 reflected, out float3 passed) {
+    float fresnel = fresnel_dielectric(c, ior);
+    // The cosine inside, squared: 0 or less past total internal reflection, which only an IOR
+    // below 1 reaches.
+    float inside2 = 1.0 - (1.0 - c * c) / (ior * ior);
+    float3 crossed = inside2 > 0.0 ? pow(saturate(color), 1.0 / sqrt(inside2)) : float3(0.0);
+    float3 kept = crossed * fresnel;
+    float3 lost = 1.0 - kept * kept;
+    passed = select(lost > 0.0, crossed * (1.0 - fresnel) * (1.0 - fresnel) / lost, 0.0);
+    reflected = fresnel + passed * kept;
+}
+
 // What a dielectric of IOR `ior` reflects head-on: Cycles' `F0_from_ior`.
 float f0_of(float ior) {
     float r = (ior - 1.0) / (ior + 1.0);

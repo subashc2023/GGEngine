@@ -259,6 +259,26 @@ pub(super) struct MaterialExtensions {
     pub(super) transmission: Option<Transmission>,
     #[serde(rename = "KHR_materials_specular")]
     pub(super) specular: Option<Specular>,
+    #[serde(rename = "KHR_materials_ior")]
+    pub(super) ior: Option<Ior>,
+    #[serde(rename = "KHR_materials_volume")]
+    pub(super) volume: Option<Volume>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Ior {
+    pub(super) ior: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Volume {
+    pub(super) thickness_factor: Option<f32>,
+    pub(super) thickness_texture: Option<IgnoredAny>,
+    /// Infinite where it's left out, which JSON can't write.
+    pub(super) attenuation_distance: Option<f32>,
+    pub(super) attenuation_color: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize, Default)]
