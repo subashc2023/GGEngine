@@ -294,22 +294,6 @@ bool almost_specular(float alpha) {
     return alpha * alpha <= 2e-10;
 }
 
-// `material`'s roughness where its metallic-roughness map holds `surface`, as its glass takes it:
-// shading.slang's `roughness_of` unfloored, as Cycles takes it.
-float glass_roughness(Material material, float4 surface) {
-    if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
-        return saturate(1.0 - material.glossiness * surface.a);
-    }
-    return saturate(material.roughness * surface.g);
-}
-
-// GGX's alpha for a thin wall's transmission, which crosses two faces, of alpha `alpha` and IOR
-// `ior`: Kulla and Conty's roughening ("Revisiting Physically Based Shading at Imageworks", 2017,
-// slide 40), as Cycles' `bsdf_thin_glass_transmission_alpha` maps it on alpha, the slides' 3.7 its
-// 3.4.
-float through_alpha(float alpha, float ior) {
-    return saturate(alpha * 3.4 * (ior - 1.0) * (ior - 0.5) * (ior - 0.5) / (ior * ior * ior));
-}
 
 // What candidate `primitive` of the instance of custom index `instance` lets straight through of
 // light along `direction`, where its second and third corners weigh `weights`: all where it

@@ -226,6 +226,9 @@ enum Keep {
     Still = 3,
     /// A cascade's: what moves.
     Moving = 4,
+    /// The cascades' maps of what passes of the shadows' light: glass, which no other cascade
+    /// view draws.
+    Passing = 5,
 }
 
 /// The culling and pyramid pipelines, and what a frame culls.
@@ -781,6 +784,8 @@ struct GpuRun {
     moving: u32,
     /// Its mesh buffer's address, low and high words.
     vertices: [u32; 2],
+    /// 1 if its shader casts what passes of the shadows' light, as glass's do, else 0.
+    passes: u32,
 }
 
 /// `Copy` in `shaders/gather.slang`.
@@ -895,7 +900,7 @@ impl GpuView {
             meshlets: plan.meshlets_at(slot).map_or(NO_MESHLETS, |at| at as u32),
             eye: eye(clip),
             previous: match keep {
-                Keep::All | Keep::Still | Keep::Moving => NO_PREVIOUS,
+                Keep::All | Keep::Still | Keep::Moving | Keep::Passing => NO_PREVIOUS,
                 Keep::Shown | Keep::Unhidden => previous_of(slot, plan.views),
             },
             least: view.least / lod.pixels_per_unit,
@@ -1156,6 +1161,7 @@ impl MeshPass {
                 Casting::All => Keep::All,
                 Casting::Still => Keep::Still,
                 Casting::Moving => Keep::Moving,
+                Casting::Passing => Keep::Passing,
             };
             GpuView::new(cascade, plan, 1 + i, keep)
         }));
@@ -1621,6 +1627,7 @@ impl Culling {
             cones: u32::from(run.faces() != Faces::Both),
             moving: moves as u32,
             vertices: crate::halves(mesh.vertices.address()),
+            passes: u32::from(shader.passes_light()),
         });
         // Its meshlets' words were taken above.
         *totals = Totals {

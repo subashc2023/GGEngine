@@ -184,6 +184,10 @@ Each phase's milestones, and what each deferred, are in git history.
   Lambert's law; thin walls as its Thin Wall, OpenPBR's slab; each held pixel by pixel to Cycles in
   a box, and rough glass keeping light whole in a uniform sky, where Cycles' gains up to 18%
   (2026-12-16)
+- **The raster's glass held to the paths**: solids bending by Snell's law and darkening by Beer and
+  Lambert's law through a copy of the view, rough glass blurring by GGX's own lobe, glass casting
+  its colored light into the sun's shadows and reflecting what the view shows, and what blends
+  split at the nearest glass, a fragment at a time (2026-12-16)
 
 ## Open
 

@@ -32,7 +32,7 @@ pub(crate) use cull::SPIRV as CULL_SPIRV;
 pub(crate) use cull::{COUNTS, CullPlan, CullView, FIRST, counts};
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
-pub(crate) use draw::{Casting, FrameData, Push, Runs, Uploaded, Way};
+pub(crate) use draw::{Casting, FrameData, Part, Push, Runs, Uploaded, Way};
 use pipelines::Early;
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};
@@ -191,6 +191,8 @@ struct GpuShader {
     params_size: usize,
     /// As [`shader::writes_depth`] says.
     writes_depth: bool,
+    /// As [`shader::Added::splits`] says: it draws what blends apart at the view's nearest glass.
+    splits: bool,
     /// As [`shader::Added::model`] says: the path tracer traces its draws.
     model: bool,
     /// Whether it's the engine's masked model shader, whose draws the path tracer tests by their
@@ -203,7 +205,19 @@ impl GpuShader {
     ///
     /// Those of one that doesn't write depth, glass's, draw with what blends.
     fn culled(&self) -> bool {
-        self.writes_depth || self.geometry.through.is_some()
+        self.writes_depth || self.geometry.through.is_some() || self.refracts()
+    }
+
+    /// Whether it's the shader of glass that bends light, which draws its solids' back faces apart
+    /// and writes depth while it blends.
+    fn refracts(&self) -> bool {
+        self.geometry.backs.is_some()
+    }
+
+    /// Whether it casts what it lets through of the shadows' light, into their maps of it, as
+    /// glass's shaders do ([`shader::Added::passing`]).
+    fn passes_light(&self) -> bool {
+        self.geometry.passing.is_some()
     }
 }
 
@@ -216,6 +230,15 @@ struct Drawing {
     /// Draws first, multiplying the view's colors by what passes through it, if it has
     /// [`shader::Added::through`].
     through: Option<Pipeline>,
+    /// Draws its solids' back faces' normals and depth, for glass that bends light
+    /// ([`shader::Added::backs`]).
+    backs: Option<Pipeline>,
+    /// Draws what it lets through of the shadows' light into their maps of it, for glass
+    /// ([`shader::Added::passing`]).
+    passing: Option<Pipeline>,
+    /// Draws only its depth, for glass: the depth of the nearest glass, at which what blends splits
+    /// ([`Way::GlassDepth`]).
+    glass_depth: Option<Pipeline>,
     /// What stands in for the pipelines that sample the view's textures, in a view rendered below
     /// its size, where the device needs it.
     scaled: Option<Scaled>,

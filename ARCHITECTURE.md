@@ -2669,7 +2669,7 @@ nothing.
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
 | Particle births | Writes the frame's births into the particle pool | `particle pool growth`, `particles moved`, `particles` | `particles.rs` |
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
-| Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade | `shadow cascade 0`–`3`, `shadow cascade 0 tiles`–`3 tiles`, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving` (`shadow scratch`) | `shadow.rs`, `shadow/cache.rs` |
+| Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow cascade 0 tiles`–`3 tiles`, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
@@ -2681,7 +2681,8 @@ nothing.
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
 | Distances | Where soft particles draw over something opaque: how far ahead along the view what's opaque is, from depth | `view distances` (`view distances`) | `particles.rs` |
 | Fog | Under a perspective: after the shadows, draws what covers the fog from above; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth | `fog cover` (`fog cover`), `fog volume light`, `fog volume sums`, `fog` | `fog.rs`, `fog/cover.rs` |
-| What blends, apart | Under fog or soft particles: what blends, fogging itself, soft particles fading by the distances | `view blended` | `frame/plan.rs`, `frame/record.rs` |
+| What blends, apart | Under fog or soft particles, or where what blends splits at glass: what blends, fogging itself, soft particles fading by the distances. Before it where it splits, the depth of the nearest glass; after the rest, what blends behind that glass | `glass depth` (`glass depth`), `view blended` | `frame/plan.rs`, `frame/record.rs`, `behind.rs` |
+| Glass | Where the view draws glass: the back faces of solids' glass that bends light; a copy of the view's colors, in levels, and depth; then glass, and what blends in front of it | `glass back faces` (`glass back depth`, `glass back normals`), `behind glass`, `behind glass level`, `view glass` (`behind glass`–`behind glass 6`, `behind glass depth`) | `behind.rs`, `frame/plan.rs`, `frame/record.rs` |
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
@@ -2795,23 +2796,50 @@ nothing.
     sort wrong against each other. Against opaque draws, the order is always right.
   - Of two opaque draws at one depth, the later goes over. The exception is the frame in which the
     earlier one comes into view, because it then draws in the second pass.
-- **What blends draws apart under fog or soft particles**, in a pass after what's opaque.
+- **What blends draws apart under fog or soft particles**, or where it splits at glass, in a pass
+  after what's opaque.
   - Both read the view's depth, which no pass samples while it tests it. The fog's pass fogs what's
     opaque from it. A compute pass turns it into distances along the view for soft particles.
   - The split falls between the culled runs and the rest, so the order holds.
   - Soft particles fade only against what's culled, which writes depth: models and cut sprites.
     What blends writes none, and opaque runs past the culling's budget draw after the distances.
-  - A frame without either doesn't split: on a tile GPU, the split stores and loads the view's
-    images once more.
-- **Glass.** A lit material with transmission draws by the glass model shader, whatever its alpha
-  mode.
-  - Each run draws twice: first multiplying what's behind by what passes through it, then adding
-    its own light.
-  - Two panes in the wrong order differ only by a share of their own light. So glass is batched by
-    mesh in the GPU scene and culled as opaque meshes are, unsorted.
-  - It draws with what blends, from what both culled passes kept, before the world's other blends.
+  - A frame without any of them doesn't split: on a tile GPU, the split stores and loads the
+    view's images once more.
+- **Glass.** A lit material with transmission draws by a glass model shader, whatever its alpha
+  mode: glass that bends light or blurs it, a solid's or a rough wall's, by its own.
+  - It draws with what blends, from what both culled passes kept: after what's opaque, and before
+    what draws after the scene's place. Glass that bends light draws first, then other glass.
+  - Glass reads the view as drawn before it ([behind.rs](crates/gg-renderer/src/behind.rs)): what
+    it reflects, and what glass that bends light lets through. On a frame that draws any glass,
+    the pass that draws glass splits there. A copy of the view's colors and depth, its colors in
+    levels, sits between the halves. Before it, the back faces of solids' glass that bends light
+    draw into a depth and normals of their own.
+  - Glass reflects what the view shows. Its mirror's way steps through the copy's depth, as the
+    view's reflections step, and takes the colors where it passes behind what's shown, blurred by
+    its lobe; else the sky's light. `the_rasters_glass_reflects_what_the_view_shows` holds a
+    pane's reflection to what its slab reflects.
+  - It draws once, its own light over what it lets through, and writes depth. So only the nearest
+    such glass shows: other glass behind it is hidden there, because it isn't in the copy.
+  - Other glass draws twice: first multiplying what's behind by what passes through it, then adding
+    its own light. Two panes in the wrong order differ only by a share of their own light. So glass
+    is batched by mesh in the GPU scene and culled as opaque meshes are, unsorted.
   - Sorted by z per frame instead, 16 Bistros split it into one run per pane, costing the render
     thread 4 ms.
+  - What blends splits at the nearest glass, a fragment at a time
+    ([behind.rs](crates/gg-renderer/src/behind.rs)). The nearest glass's depth draws alone, either
+    face. Then the pass of what blends apart draws what blends after the scene's place, keeping
+    only the fragments behind that depth. Glass covers them as it covers what's opaque. The
+    glass's pass draws it again, keeping the rest.
+    `what_blends_splits_at_the_rasters_nearest_glass` holds both sides, of a sheet and of
+    particles, to what panes show of a floor.
+    - Each fragment meets the nearest glass in its right order, so smoke crossing a window splits
+      where it crosses. Sorting by object would draw it wholly on one side, and break glass's
+      batches. Weighted blended transparency needs no order, but its colors are approximate, and it
+      would change how everything that blends looks.
+    - The engine's shaders that blend discard the other side, by the frame's data. Games' shaders
+      can't be made to, so they draw whole, after glass, as does the grid, which is for seeing by.
+    - It costs what blends after the scene's place a second draw, and a load of the glass's depth
+      a fragment. It also costs the depth's pass and, without fog or soft particles, the split.
 - **Parallax is drawing's alone.** A `Parallax` entity, and what it carries, draws shifted by the
   game's view: its camera's, or a viewpoint a layer sets.
   - Transforms, physics, hashes and snapshots never see the shift, so layers cost the simulation
@@ -3073,15 +3101,22 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   (`the_rasters_sky_light_under_taa_matches_paths_traced`,
   `a_windows_reflection_under_taa_streaks_as_the_paths_do`).
 - Glass takes its share as paths traced weigh it, (1 − metallic) times the transmission, and its
-  coat and base the rest. It passes what's behind straight through, and reflects by GGX of
-  Fresnel 1.
-  - A thin wall passes and reflects what Cycles' thin wall does at the view's cosine, as paths
-    traced take a smooth one.
-  - Each face of a solid passes what a face of the dielectric does, tinted by the base color's
-    square root, so its two faces pass what paths traced pass head-on. It neither refracts what's
-    behind it nor darkens it by its volume ([DEFECTS.md](docs/DEFECTS.md)).
-  - As what blends, it casts no shadow and takes neither ambient occlusion nor the view's
-    reflections.
+  coat and base the rest. It reflects by GGX of Fresnel 1.
+  - A smooth thin wall passes and reflects what Cycles' thin wall does at the view's cosine, as
+    paths traced take a smooth one, and passes what's behind it straight through.
+  - A solid's glass bends what's behind it as paths traced do, by Snell's law at each face, and
+    darkens it by Beer and Lambert's law over the way inside, which its rays find in screen space
+    ([refraction.slang](crates/gg-renderer/shaders/refraction.slang)). What its far face reflects
+    back inside takes the sky's light its way, so a clear solid in a uniform sky shows the sky
+    whole. `the_rasters_solid_glass_bends_light_as_paths_traced_do` holds it to the paths.
+  - Rough glass blurs what's behind it by GGX's own lobe: its slopes are Student's t of 2 degrees
+    of freedom, a mixture of Gaussians that the copy's levels take shares of. So the blur keeps
+    GGX's long tails, which a Gaussian as wide at half height would cut to half the width of the
+    paths' at an edge. `the_rasters_frosted_glass_blurs_as_paths_traced_do` holds it to the paths.
+  - It casts what it lets through of the sun's light, colored, into maps of its own (below). It
+    reflects what the view shows by its own steps through the copy, not by the reflections pass,
+    so only what's on screen ([DEFECTS.md](docs/DEFECTS.md)). As what blends, it takes no ambient
+    occlusion.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
   steady in the world as the view moves.
   - The player's shadow quality sets how fine their maps are. The lowest also leaves out casters
@@ -3117,6 +3152,20 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - What a game's own shader draws moves, and is drawn anew each frame, because the shader may
     move its vertices by the frame's time or camera. Only the engine's opaque and masked model
     shaders keep their shadows.
+  - Glass casts what it lets through, colored, into a map of its own a cascade, half the shadow
+    map's texels each way ([shadow.rs](crates/gg-renderer/src/shadow.rs)). Each texel sums the
+    optical depth of the glass nearer the light than what the shadow map holds there, and keeps
+    the nearest glass's depth. A point behind that glass takes the light it lets through.
+    - A thin wall lets through what its slab does along the light, as paths traced pass a smooth
+      wall's light to their shadow rays. `the_rasters_glass_passes_sunlight_as_paths_traced_do`
+      holds it to the paths.
+    - A solid lets through what each face's Fresnel leaves, and absorbs by Beer and Lambert's law
+      along the light's straight way inside. Each face adds or takes away its distance toward the
+      light, stopped at what the shadow map holds. So a solid partly behind what's lit absorbs
+      only to there. `the_rasters_solid_glass_absorbs_the_sunlight_it_passes` holds it to the
+      formulas.
+    - The maps are drawn afresh each frame glass casts, after the shadow maps, from one culling
+      view of the glass in all four cascades.
 - A sky is an image or an atmosphere, prefiltered on the GPU only when it changes.
   - A sky and its sun are one.
   - The atmosphere is made from the brightest shining directional light.

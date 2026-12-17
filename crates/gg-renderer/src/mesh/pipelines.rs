@@ -16,15 +16,19 @@ use crate::{Shaders, Uploads, shader, shadow};
 /// A shader's geometry for its pipelines.
 ///
 /// It holds the shader's module (`name`), its cut-out shadows' module
-/// ([`shader::Added::shadow`]), a model shader's normals module ([`shader::Meshlets`]), and glass's
-/// module of what passes through ([`shader::Added::through`]). It also holds its geometry's entry
-/// point in each module, or in `mesh`, a separate mesh-shader module ([`GraphicsDesc::mesh`]).
+/// ([`shader::Added::shadow`]), a model shader's normals module ([`shader::Meshlets`]), glass's
+/// module of what passes through ([`shader::Added::through`]), the back faces' module of glass
+/// that bends light ([`shader::Added::backs`]), and glass's module of what it lets through of the
+/// shadows' light ([`shader::Added::passing`]). It also holds its geometry's entry point in each
+/// module, or in `mesh`, a separate mesh-shader module ([`GraphicsDesc::mesh`]).
 struct Geometry<'a> {
     name: &'a str,
     spirv: &'a [u8],
     shadow: Option<&'a [u8]>,
     normals: Option<&'a [u8]>,
     through: Option<&'a [u8]>,
+    backs: Option<&'a [u8]>,
+    passing: Option<&'a [u8]>,
     entry: &'a CStr,
     mesh: Option<&'a [u8]>,
 }
@@ -40,9 +44,14 @@ impl Geometry<'_> {
     /// writes depth, this also makes its depth-only pipelines, by its geometry, and by
     /// `shadow_main` if its shadows are cut out. If it writes depth, this also makes its normals
     /// pipeline by `normal_main`, if it has their module. With a module of what passes through, it
-    /// also makes the pipeline that multiplies the view's colors by that first. If `scaled`, it
-    /// also makes those that sample the view's textures again, specialized to scale their
-    /// derivatives ([`Scaled`]).
+    /// also makes the pipeline that multiplies the view's colors by that first. With a module of
+    /// back faces, its pipeline writes depth too, as glass that bends light does, and this makes
+    /// the pipeline drawing its solids' back faces. With either, as glass has, this also makes the
+    /// pipeline drawing its depth alone, by its geometry. With a module of what passes of the
+    /// shadows' light, this makes the pipeline drawing that into their maps of it. If `scaled`, it
+    /// also makes
+    /// those that sample the view's textures again, specialized to scale their derivatives
+    /// ([`Scaled`]).
     fn pipelines(
         &self,
         device: &Arc<Device>,
@@ -51,6 +60,9 @@ impl Geometry<'_> {
         scaled: bool,
     ) -> Result<Drawing> {
         let writes_depth = shader::writes_depth(blend);
+        // Glass that bends light writes depth while it blends, so only the nearest shows.
+        let shaded_depth = writes_depth || self.backs.is_some();
+        let glass = self.through.is_some() || self.backs.is_some();
         let shaded = |name: &str, constants: &[u32]| {
             Pipeline::graphics(
                 device,
@@ -62,7 +74,7 @@ impl Geometry<'_> {
                     fragment: Some(c"fragment_main"),
                     format: Format::HDR.with_ids().with_motion().with_depth(),
                     blend,
-                    depth_write: writes_depth,
+                    depth_write: shaded_depth,
                     ids_write: ids,
                     depth_bias: 0.0,
                     depth_clamp: false,
@@ -112,6 +124,49 @@ impl Geometry<'_> {
                 },
             )
         };
+        // The back faces of solids' glass that bends light, by `back_main`: their normals, where
+        // nearest in a depth of their own.
+        let backs = |name: &str, spirv| {
+            Pipeline::graphics(
+                device,
+                &GraphicsDesc {
+                    name,
+                    spirv,
+                    vertex: self.entry,
+                    mesh: self.mesh,
+                    fragment: Some(c"back_main"),
+                    format: Format::HDR.with_depth(),
+                    blend: Blend::Opaque,
+                    depth_write: true,
+                    ids_write: false,
+                    depth_bias: 0.0,
+                    depth_clamp: false,
+                    constants: &[],
+                },
+            )
+        };
+        // What passes of the shadows' light, by `passing_main`: its optical depth summed in a
+        // cascade's map of it, the nearest depth in alpha. It draws without depth, and both sides
+        // of each triangle, a solid's far faces too.
+        let passing = |name: &str, spirv| {
+            Pipeline::graphics(
+                device,
+                &GraphicsDesc {
+                    name,
+                    spirv,
+                    vertex: self.entry,
+                    mesh: self.mesh,
+                    fragment: Some(c"passing_main"),
+                    format: Format::HDR,
+                    blend: Blend::Summed,
+                    depth_write: false,
+                    ids_write: false,
+                    depth_bias: 0.0,
+                    depth_clamp: false,
+                    constants: &[],
+                },
+            )
+        };
         // What passes through, by `through_main`. It writes no IDs, depth or motion.
         let through = |name: &str, spirv, constants: &[u32]| {
             let format = Format::HDR.with_ids().with_motion().with_depth();
@@ -130,10 +185,22 @@ impl Geometry<'_> {
         // Each on a thread of its own, because a driver compiles a pipeline's shaders as it's made.
         thread::scope(|scope| {
             let (shaded, depth_only, normals, through) = (&shaded, &depth_only, &normals, &through);
+            let (backs, cast) = (&backs, &passing);
             let pipeline = parallel::make(scope, move || shaded(name, &[]));
+            let back_faces = (self.backs)
+                .map(|spirv| parallel::make(scope, move || backs(&format!("{name} backs"), spirv)));
+            let casting = (self.passing).map(|spirv| {
+                parallel::make(scope, move || cast(&format!("{name} passing"), spirv))
+            });
             let passing = (self.through).map(|spirv| {
                 parallel::make(scope, move || {
                     through(&format!("{name} through"), spirv, &[])
+                })
+            });
+            // Glass's depth draws as an opaque shader's does, without a module of cut-out shadows.
+            let glass_depth = glass.then(|| {
+                parallel::make(scope, move || {
+                    depth_only(&format!("{name} glass depth"), false, &[])
                 })
             });
             let depth = writes_depth.then(|| {
@@ -176,6 +243,9 @@ impl Geometry<'_> {
             });
             let shaded = pipeline.made()?;
             let through = passing.map(Making::made).transpose()?;
+            let backs = back_faces.map(Making::made).transpose()?;
+            let passing = casting.map(Making::made).transpose()?;
+            let glass_depth = glass_depth.map(Making::made).transpose()?;
             let depth_only = depth.map(|(both, normals)| {
                 let (shadow, view) = both.made()?;
                 let normals = normals.map(Making::made).transpose()?;
@@ -197,6 +267,9 @@ impl Geometry<'_> {
                 shaded,
                 depth_only: depth_only.transpose()?,
                 through,
+                backs,
+                passing,
+                glass_depth,
                 scaled: scaled.transpose()?,
             })
         })
@@ -268,7 +341,7 @@ impl Early {
         }
         let added: Vec<_> = (shaders.changes.into_iter())
             .filter_map(|change| match change {
-                shader::Change::Added(added) => Some(added),
+                shader::Change::Added(added) => Some(*added),
                 shader::Change::Removed(_) => None,
             })
             .collect();
@@ -318,6 +391,8 @@ fn making<'scope>(
             shadow: added.shadow.as_deref(),
             normals,
             through: added.through.as_deref(),
+            backs: added.backs.as_deref(),
+            passing: added.passing.as_deref(),
             entry: c"vertex_main",
             mesh: None,
         };
@@ -337,6 +412,8 @@ fn making<'scope>(
                     shadow: added.shadow.as_deref(),
                     normals,
                     through: None,
+                    backs: None,
+                    passing: None,
                     entry: c"mesh_main",
                     mesh: Some(&meshlets.mesh),
                 }
@@ -347,6 +424,8 @@ fn making<'scope>(
                     shadow: meshlets.vertices_shadow.as_deref(),
                     normals: Some(&meshlets.vertices_normals),
                     through: None,
+                    backs: None,
+                    passing: None,
                     entry: c"meshlet_vertex_main",
                     mesh: None,
                 }
@@ -466,6 +545,7 @@ impl MeshPass {
                     old.canvas = made.canvas;
                     (old.meshlets, old.visibility) = (made.meshlets, made.visibility);
                     old.writes_depth = writes_depth;
+                    old.splits = added.splits;
                 }
                 Err(error) => warn!(
                     code = error.code().as_str(),
@@ -492,6 +572,7 @@ impl MeshPass {
                     vertex_size: added.vertex_size,
                     params_size: added.params_size,
                     writes_depth,
+                    splits: added.splits,
                     model: added.model,
                     masked: added.meshlets.is_some() && added.shadow.is_some(),
                 }));

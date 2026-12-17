@@ -10,6 +10,7 @@
 // - `Fog`: `FogData` in src/fog.rs.
 // - `Aerial`: `AerialData` in src/atmosphere.rs.
 // - `Reflected`: `ReflectionData` in src/reflections.rs.
+// - `Behind` and `Split`: `BehindData` and `SplitData` in src/behind.rs.
 // - `Push` and `Frame`: `Push` and `FrameData` in src/mesh/draw.rs.
 
 // The bindless set: cube textures, as the sky's prefiltered light is, through `cubes`; volumes, as
@@ -109,6 +110,13 @@ struct Shadows {
     float reach;
     // The texels across and down each map.
     float map_size;
+    // Each cascade's map of what glass lets through, half its shadow map's texels each way, in the
+    // bindless set: model.slang's `passing_main` draws it, shading.slang's `passed_through` reads
+    // it. `NO_PASSING` where glass doesn't cast.
+    uint passing[CASCADES];
+    // The U and V of each of those maps at its cascade's sphere's center, two cascades to a
+    // vector: a point's are those plus its offset as `Frame::shadow_places` places it.
+    float4 passing_at[2];
 };
 
 // The view's clusters for the frame's lights, binned by clusters.slang and found by shading.slang's
@@ -212,6 +220,46 @@ struct Reflected {
     float max_roughness;
 };
 
+// The most levels of the view's colors behind glass: `LEVELS` in src/behind.rs.
+static const uint BEHIND_LEVELS = 7;
+
+// What glass reads of the view behind it (refraction.slang), in the pass that draws it. All 0 in
+// every other pass.
+struct Behind {
+    // From Vulkan's clip space to the world's: the inverse of the draws' `clip_from_world`, which
+    // takes a depth read back to its point.
+    float4x4 world_from_clip;
+    // Bindless textures of the view as drawn before glass, at the view's size: its colors, in
+    // levels each half the last, the binomial mean of the 4 by 4 under it; and its depth, as drawn
+    // (behind.slang). `levels` is 0 for none.
+    uint colors[BEHIND_LEVELS];
+    uint levels;
+    uint depth;
+    // Bindless textures of the nearest back faces of solids' glass that bends light, drawn alone:
+    // their depth, and their normals in the world, facing out of the solid. 0 for none.
+    uint backs;
+    uint back_normals;
+    // How far behind what the view's depth shows a ray may pass and still find it, in world units.
+    float thickness;
+};
+
+// Which side of the view's nearest glass a pass draws of what blends, `Split::side`: all of it,
+// only what's behind the glass, or only what isn't.
+static const uint SPLIT_WHOLE = 0;
+static const uint SPLIT_BEHIND = 1;
+static const uint SPLIT_IN_FRONT = 2;
+
+// Where what blends splits at the view's nearest glass, as `split_away` reads it: what's behind
+// the glass draws before it, which then covers it, and the rest after it. All 0 in every pass but
+// those two.
+struct Split {
+    // A bindless texture of the view's size: the depth of the nearest glass, either face, drawn
+    // alone. 0, as far as depth goes, where there's none.
+    uint depth;
+    // Which side the pass draws, by the `SPLIT_` constants.
+    uint side;
+};
+
 // What every draw's shader may read of the frame.
 struct Frame {
     // Where the view sees from, in the world.
@@ -281,6 +329,8 @@ struct Frame {
     // read under TAA (shading.slang's `sky_lobe`). 0 without a sky, and outside the view's shading.
     uint radiance;
     uint radiance_size;
+    Behind behind;
+    Split split;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in
@@ -310,6 +360,20 @@ static const uint VIEW_MODE_REFLECTION_RAYS = 15;
 float4 unlit_in_mode(uint view_mode, float4 color) {
     bool drawn = view_mode == VIEW_MODE_LIGHT || view_mode == VIEW_MODE_BASE_COLOR;
     return drawn ? color : float4(0.0, 0.0, 0.0, color.a);
+}
+
+// Whether a fragment at `position` of what blends lies on the side of the view's nearest glass
+// that its pass doesn't draw (`Split`), so it discards. What's as near as the glass belongs in
+// front of it. The engine's shaders that blend test it after sampling.
+bool split_away(Split split, float4 position) {
+    if (split.side == SPLIT_WHOLE) {
+        return false;
+    }
+    float glass =
+        textures[NonUniformResourceIndex(split.depth)].Load(int3(int2(position.xy), 0)).r;
+    // Reversed, depth falls away from the view.
+    bool behind = position.z < glass;
+    return behind != (split.side == SPLIT_BEHIND);
 }
 
 // What the engine pushes for each instanced draw of a mesh of vertices `V`, whose instances take

@@ -57,7 +57,7 @@ MarkedTargets shown(Varyings input) {
     float4 color = circle.color;
     color.a *= alpha;
     // Its ID would hide what's behind from picks, as at the quad's corners.
-    if (color.a == 0.0) {
+    if (color.a == 0.0 || split_away(push.frame.split, input.position)) {
         discard;
     }
     // Marked by its alpha, so TAA follows what it shows as it moves or animates.

@@ -383,7 +383,7 @@ MarkedTargets shown(Varyings input) {
 #else
     // Its ID would hide what's behind from picks. With no depth written, discarding keeps early
     // depth tests.
-    if (color.a == 0.0) {
+    if (color.a == 0.0 || split_away(push.frame.split, input.position)) {
         discard;
     }
     if ((sprite.flags & CUT_OUT) != 0) {

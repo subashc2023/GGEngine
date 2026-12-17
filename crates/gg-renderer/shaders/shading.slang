@@ -28,7 +28,8 @@
 //   irradiance as a uniform sky's (`sky_light`).
 // - Occlusion, the map's and the view's, darkens only the sky's light (`ambient`).
 // - The view's reflections replace the sky's specular light where found (`reflection`).
-// - The shadow-casting light lights only what its shadow maps see.
+// - The shadow-casting light lights only what its shadow maps see, and through glass only what the
+//   glass lets through (`passed_through`).
 // - Light times exposure, plus emission, then an atmosphere's haze (aerial.slang).
 //
 // A point shades by the lights that light everywhere, then its cluster's (clusters.slang), in the
@@ -164,6 +165,11 @@ static const float NORMAL_OFFSET = 3.0;
 // The offset toward the light too, in texels of the cascade. Facing the light, the normal offset is
 // 0, and the rasterizer's and shader's depths differ by rounding alone, which would self-shadow.
 static const float LIGHT_OFFSET = 1.0;
+// `Shadows::passing` where glass doesn't cast: `NO_PASSING` in src/shadow.rs.
+static const uint NO_PASSING = 0xFFFFFFFF;
+// How much nearer the light than a point the nearest glass must be, in a map's depth, to pass the
+// point its light: two steps of a half float's depth near 1, where the map keeps it.
+static const float PASSING_MARGIN = 1.0 / 1024.0;
 
 // Whether `sampled` picks levels by derivatives scaled as its bias would, in place of the bias.
 // Apple's GPUs ignore a bias under the materials' anisotropic samplers, so there the model
@@ -249,15 +255,43 @@ float filtered(uint map, float2 uv, float depth, float size) {
     return sum / 144.0;
 }
 
-// How much of the light casting the frame's shadows reaches `world`, 0 to 1; `normal` is before the
-// normal map. The nearest cascade holding the offset point and the filter's texels shadows it. Past
-// them all, or the shadows' reach, it's lit, and more and more so toward the reach. The shadows are
-// read through `frame`, each field where it's used, as `lit` says why: passed whole, their 240
-// bytes spilled from an M3's registers in the light loop.
-float shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
+// What glass lets through of the light to `uv` at `depth`, in map `map` of what it lets through,
+// `size` texels across (model.slang's `passing_main`): of each of the four texels a bilinear read
+// takes, exp(-rgb), its optical depth's light, where its nearest glass, in alpha, is nearer the
+// light than `depth`; else all. They're weighed as a bilinear read weighs them. Reversed, depth
+// falls away from the light.
+float3 passed_through(uint map, float2 uv, float depth, float size) {
+    Texture2D texture = textures[NonUniformResourceIndex(map)];
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float4 red = texture.GatherRed(clamp_, uv);
+    float4 green = texture.GatherGreen(clamp_, uv);
+    float4 blue = texture.GatherBlue(clamp_, uv);
+    float4 nearest = texture.GatherAlpha(clamp_, uv);
+    // Gathered across from the bottom left, the second row first: (0, 1), (1, 1), (1, 0), (0, 0).
+    float2 s = frac(uv * size - 0.5);
+    float4 weights = float4((1.0 - s.x) * s.y, s.x * s.y, s.x * (1.0 - s.y),
+                            (1.0 - s.x) * (1.0 - s.y));
+    float3 passed = float3(0.0);
+    [ForceUnroll]
+    for (uint i = 0; i < 4; i++) {
+        float3 through = depth < nearest[i] - PASSING_MARGIN
+            ? exp(-float3(red[i], green[i], blue[i]))
+            : float3(1.0);
+        passed += weights[i] * through;
+    }
+    return passed;
+}
+
+// How much of the light casting the frame's shadows reaches `world`, 0 to 1 a channel; `normal` is
+// before the normal map. The nearest cascade holding the offset point and the filter's texels
+// shadows it, and lets through what glass does there (`passed_through`). Past them all, or the
+// shadows' reach, it's lit, and more and more so toward the reach. The shadows are read through
+// `frame`, each field where it's used, as `lit` says why: passed whole, their 240 bytes spilled
+// from an M3's registers in the light loop.
+float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
     float depth = dot(frame.shadows.view_depth.xyz, world) + frame.shadows.view_depth.w;
     if (depth >= frame.shadows.reach) {
-        return 1.0;
+        return float3(1.0);
     }
     float3 light = mul(frame.shadows.light_from_world, float4(world, 1.0)).xyz;
     float3 off = mul((float3x3)frame.shadows.light_from_world, normal);
@@ -282,14 +316,21 @@ float shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
         // The sphere's center's place in its map, which goes round its edges, and the depths the
         // map keeps.
         float4 placed = frame.shadow_places[i];
-        float2 uv = n.xy * float2(0.5, -0.5) * SPAN + placed.xy;
-        float lit = filtered(frame.shadows.maps[i], uv, n.z * placed.z + placed.w,
-                             frame.shadows.map_size);
+        float2 offset = n.xy * float2(0.5, -0.5) * SPAN;
+        float map_depth = n.z * placed.z + placed.w;
+        float3 lit = float3(filtered(frame.shadows.maps[i], offset + placed.xy, map_depth,
+                                     frame.shadows.map_size));
+        uint passing = frame.shadows.passing[i];
+        if (passing != NO_PASSING) {
+            float4 pair = frame.shadows.passing_at[i / 2];
+            float2 at = (i & 1) == 0 ? pair.xy : pair.zw;
+            lit *= passed_through(passing, offset + at, map_depth, 0.5 * frame.shadows.map_size);
+        }
         float fade_from = frame.shadows.fade_from;
         float fade = saturate((depth - fade_from) / (frame.shadows.reach - fade_from));
-        return lerp(lit, 1.0, fade);
+        return lerp(lit, float3(1.0), fade);
     }
-    return 1.0;
+    return float3(1.0);
 }
 
 // What a point's lights shade.
@@ -412,11 +453,12 @@ float3 brdf(Surface surface, float3 to_light, float n_dot_l, float* coat) {
 }
 
 // The light the frame's `i`th light reflects from `surface` toward the view by `brdf`, the coat's
-// tables `coat`, before the exposure. Light `shadowing` takes `shadow`, as `shadow_of` found it.
+// tables `coat`, before the exposure. Light `shadowing` takes `shadow`, a channel each, as
+// `shadow_of` found it.
 // On a `solid`'s surface (`lit`), none comes from below the interpolated normal, however a normal
 // map turns the normal toward the light: the surface hides it, as paths traced and Cycles take it.
 float3 reflected(Light* lights, float* coat, Surface surface, uint i, uint shadowing,
-                 float shadow, bool solid) {
+                 float3 shadow, bool solid) {
     float3 to_light;
     float3 radiance = arriving(lights, i, surface.world, to_light);
     float n_dot_l = dot(surface.normal, to_light);
@@ -902,15 +944,15 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
 // How much of the frame's shadow-casting light reaches `surface`, by `shadowed`; 1 without one, or
 // where it lights the surface's back. Found once, before the lights' loops, so its filter's
 // unrolled cascades are inlined once, not in each loop.
-float shadow_of(Frame* frame, Light* lights, Surface surface) {
+float3 shadow_of(Frame* frame, Light* lights, Surface surface) {
     uint shadowing = frame.shadows.light;
     if (shadowing >= frame.light_count) {
-        return 1.0;
+        return float3(1.0);
     }
     float3 to_light;
     arriving(lights, shadowing, surface.world, to_light);
     if (dot(surface.normal, to_light) <= 0.0) {
-        return 1.0;
+        return float3(1.0);
     }
     return shadowed(frame, surface.world, surface.vertex_normal, to_light);
 }
@@ -931,6 +973,23 @@ float roughness_of(Material material, float4 surface) {
         return clamp(1.0 - material.glossiness * surface.a, LEAST_ROUGHNESS, 1.0);
     }
     return clamp(material.roughness * surface.g, LEAST_ROUGHNESS, 1.0);
+}
+
+// `material`'s roughness where its metallic-roughness map holds `surface`, as its glass takes it:
+// `roughness_of` unfloored, as Cycles takes it.
+float glass_roughness(Material material, float4 surface) {
+    if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
+        return saturate(1.0 - material.glossiness * surface.a);
+    }
+    return saturate(material.roughness * surface.g);
+}
+
+// GGX's alpha for a thin wall's transmission, which crosses two faces, of alpha `alpha` and IOR
+// `ior`: Kulla and Conty's roughening ("Revisiting Physically Based Shading at Imageworks", 2017,
+// slide 40), as Cycles' `bsdf_thin_glass_transmission_alpha` maps it on alpha, the slides' 3.7 its
+// 3.4.
+float through_alpha(float alpha, float ior) {
+    return saturate(alpha * 3.4 * (ior - 1.0) * (ior - 0.5) * (ior - 0.5) / (ior * ior * ior));
 }
 
 // The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
@@ -1435,7 +1494,7 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     // Found before the shadows, so the clusters' planes end before the shadows' reads begin.
     uint found = cluster(frame, world);
     uint shadowing = frame.shadows.light;
-    float shadow = shadow_of(frame, lights, lit);
+    float3 shadow = shadow_of(frame, lights, lit);
     uint everywhere = frame.clusters.everywhere;
     for (uint i = 0; i < everywhere; i++) {
         light_sum += reflected(lights, coat, lit, i, shadowing, shadow, solid);

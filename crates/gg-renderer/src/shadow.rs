@@ -24,6 +24,13 @@
 //! The maps last from frame to frame, and a frame draws only the tiles of each that the view needs
 //! and the map doesn't hold. What moves is drawn over a copy of them, in maps of its own. [`cache`]
 //! says which tiles a frame draws and copies.
+//!
+//! Glass casts what it lets through, colored, into maps of their own: one per cascade, half its
+//! shadow map's texels each way, drawn afresh each frame that glass casts, after the shadow maps.
+//! Each texel sums the optical depth of the glass nearer the light than what its shadow map holds
+//! there, and keeps the nearest glass's depth (`passing_main` in `shaders/model.slang`). A point
+//! behind that glass takes the light it lets through (`passed_through` in
+//! `shaders/shading.slang`).
 
 use std::sync::Arc;
 
@@ -157,6 +164,14 @@ const MOVING_NAMES: [&str; CASCADES] = [
 
 /// The name of the map that a frame draws the tiles it copies into its still maps in.
 pub(crate) const SCRATCH: &str = "shadow scratch";
+
+/// The names of the cascades' maps of what glass lets through, nearest cascade first.
+pub(crate) const PASSING_NAMES: [&str; CASCADES] = [
+    "shadow cascade 0 passing",
+    "shadow cascade 1 passing",
+    "shadow cascade 2 passing",
+    "shadow cascade 3 passing",
+];
 
 /// The targets a frame binds for the still maps, and for the moving maps: one a cascade.
 pub(crate) const TARGETS: usize = CASCADES;
@@ -709,8 +724,69 @@ impl Cascades {
         self.placed[i].origin
     }
 
-    /// The shadows' GPU form, with the maps at slots `maps` of the bindless set.
-    pub(crate) fn data(&self, maps: [u32; CASCADES]) -> ShadowData {
+    /// The texels across and down each cascade's map of what glass lets through: half its shadow
+    /// map's, as `passed_through` in `shaders/shading.slang` takes them.
+    pub(crate) fn passing_size(&self) -> [u32; 2] {
+        [self.map_size / 2; 2]
+    }
+
+    /// The world to Vulkan clip space matrix cascade `i`'s map of what glass lets through is drawn
+    /// with: [`Cascades::clip_from_world`]'s, its depth a constant 1/2. So no glass nearer the
+    /// light than the box, or past it, is cut off, without a depth to clamp. `passing_main` in
+    /// `shaders/model.slang` finds each point's depth from where it is.
+    pub(crate) fn passing_clip(&self, i: usize) -> Mat4 {
+        let mut clip = self.clip_from_world(i);
+        // Row 2, of a matrix glam keeps by columns: depth 1/2 wherever a point is.
+        (clip.x_axis.z, clip.y_axis.z, clip.z_axis.z, clip.w_axis.z) = (0.0, 0.0, 0.0, 0.5);
+        clip
+    }
+
+    /// The world to Vulkan clip space matrix of the box round all the cascades' boxes, seen from
+    /// the light, and its size in the nearest cascade's texels: where the culling keeps what glass
+    /// casts into the cascades' maps of what it lets through. Depth runs as in
+    /// [`Cascades::clip_from_world`].
+    pub(crate) fn passing_box(&self) -> (Mat4, [u32; 2]) {
+        let size = self.map_size as f32;
+        let (mut least, mut most) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for i in 0..CASCADES {
+            let (corner, side) = (self.corner(i), size * self.texel(i));
+            let sphere = self.spheres[i];
+            let [far, near] = self.placed[i]
+                .depth
+                .unwrap_or([sphere.z - sphere.w, sphere.z + sphere.w]);
+            least = least.min(Vec3::new(corner.x, corner.y - side, far));
+            most = most.max(Vec3::new(corner.x + side, corner.y, near));
+        }
+        let extent = most - least;
+        let into_box = Mat4::from_cols(
+            Vec4::new(2.0 / extent.x, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, -2.0 / extent.y, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0 / extent.z, 0.0),
+            Vec4::new(
+                -1.0 - 2.0 * least.x / extent.x,
+                1.0 + 2.0 * least.y / extent.y,
+                -least.z / extent.z,
+                1.0,
+            ),
+        );
+        let texels = (extent.truncate() / self.texel(0)).ceil();
+        let texels = [texels.x, texels.y].map(|side| (side as u32).max(1));
+        (into_box * self.light_from_world, texels)
+    }
+
+    /// The shadows' GPU form, with the maps at slots `maps` of the bindless set, and the maps of
+    /// what glass lets through at `passing`, if glass casts.
+    pub(crate) fn data(
+        &self,
+        maps: [u32; CASCADES],
+        passing: Option<[u32; CASCADES]>,
+    ) -> ShadowData {
+        let size = self.map_size as f32;
+        let at = |i: usize| self.middle[i].map(|middle| middle as f32 / size);
+        let pair = |i: usize| {
+            let ([u0, v0], [u1, v1]) = (at(i), at(i + 1));
+            Vec4::new(u0, v0, u1, v1)
+        };
         ShadowData {
             light_from_world: self.light_from_world,
             cascades: self
@@ -721,7 +797,9 @@ impl Cascades {
             light: self.light,
             fade_from: self.fade_from,
             reach: self.reach,
-            map_size: self.map_size as f32,
+            map_size: size,
+            passing: passing.unwrap_or([NO_PASSING; CASCADES]),
+            passing_at: [pair(0), pair(2)],
         }
     }
 }
@@ -838,7 +916,16 @@ pub(crate) struct ShadowData {
     reach: f32,
     /// Each map's texels across and down.
     map_size: f32,
+    /// Each cascade's map of what glass lets through, in the bindless set. [`NO_PASSING`] where
+    /// glass doesn't cast.
+    passing: [u32; CASCADES],
+    /// The U and V of each of those maps at its cascade's sphere's center: two cascades to a
+    /// vector. A map holds its cascade's box from its first texel.
+    passing_at: [Vec4; 2],
 }
+
+/// [`ShadowData::passing`] where glass doesn't cast: `NO_PASSING` in `shaders/shading.slang`.
+const NO_PASSING: u32 = u32::MAX;
 
 impl Default for ShadowData {
     /// No light's shadows.
@@ -852,6 +939,8 @@ impl Default for ShadowData {
             fade_from: 0.0,
             reach: 0.0,
             map_size: 0.0,
+            passing: [NO_PASSING; CASCADES],
+            passing_at: [Vec4::ZERO; 2],
         }
     }
 }
@@ -1163,7 +1252,7 @@ mod tests {
     #[test]
     fn degenerate_or_single_ulp_views_never_produce_non_finite_cascades() {
         let finite = |cascades: &Cascades| {
-            let data = cascades.data([0, 1, 2, 3]);
+            let data = cascades.data([0, 1, 2, 3], None);
             data.light_from_world.is_finite()
                 && data.cascades.iter().all(|c| c.is_finite())
                 && data.view_depth.is_finite()

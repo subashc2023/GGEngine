@@ -38,6 +38,7 @@
 
 mod ao;
 mod atmosphere;
+mod behind;
 mod bloom;
 mod circle;
 mod cluster;

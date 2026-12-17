@@ -136,6 +136,10 @@ pub enum Blend {
     Through,
     /// It's multiplied by the output's color, as by what a filter lets through; its alpha stays.
     Multiply,
+    /// The output's color adds to it, and its alpha becomes the larger of the two. In a
+    /// [`Format::HDR`](crate::Format::HDR) target cleared to 0, colors sum in any order, and alpha
+    /// keeps the largest.
+    Summed,
 }
 
 impl Blend {
@@ -175,6 +179,15 @@ impl Blend {
                 .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE)
                 .alpha_blend_op(vk::BlendOp::ADD),
+            // MAX ignores the factors.
+            Self::Summed => vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+                .alpha_blend_op(vk::BlendOp::MAX),
         }
         .color_write_mask(vk::ColorComponentFlags::RGBA)
     }

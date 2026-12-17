@@ -5,8 +5,8 @@ use gg_core::label;
 use gg_gpu::{ComputePass, Graph, ImageId, ImageKind, PassId, RenderPass};
 
 use super::{
-    Before, Blended, Canvas, Drawn, EarlyPasses, Finish, KeptPasses, MovingDraw, Opaque, Post,
-    ShadowDraw, ShadowPasses, Shadowed, Upscale, ViewPasses, Viewing, show_missing,
+    Before, Blended, Canvas, Drawn, EarlyPasses, Finish, Glass, KeptPasses, MovingDraw, Opaque,
+    Post, ShadowDraw, ShadowPasses, Shadowed, Upscale, ViewPasses, Viewing, show_missing,
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
@@ -29,8 +29,8 @@ use crate::view::OutlinePass;
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
-    FrameImage, MotionBlur, Outline, RenderData, atmosphere, bloom, depth_of_field, fog, lens,
-    motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
+    FrameImage, MotionBlur, Outline, RenderData, atmosphere, behind, bloom, depth_of_field, fog,
+    lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
 };
 
 /// `pass`, taking what `cull` keeps, if the frame culls.
@@ -77,6 +77,8 @@ struct Reads<'r> {
     born: Option<&'r ParticlePlan>,
     clusters: Option<&'r ClusterPlan>,
     maps: Option<[ImageId; CASCADES]>,
+    /// The cascades' maps of what glass lets through, where glass casts.
+    passing: Option<[ImageId; CASCADES]>,
     tables: Option<&'r atmosphere::Plan>,
     sky: Option<&'r sky::Plan>,
 }
@@ -97,18 +99,22 @@ impl<'r> Reads<'r> {
                 .filter(|_| !view_mode::shading(data.view_mode)),
             clusters: clusters.as_ref(),
             maps: shadows.as_ref().map(|shadows| shadows.maps),
+            passing: (shadows.as_ref())
+                .and_then(|shadows| shadows.passing)
+                .map(|passing| passing.map(|(_, image)| image)),
             tables: viewing.tables.as_ref(),
             sky: viewing.plan.as_ref(),
         }
     }
 
     /// What the draws light by: the sky's light as its prefiltering frame left it, the
-    /// atmosphere's tables, and the shadows.
+    /// atmosphere's tables, and the shadows, with what glass lets through.
     fn lit(self) -> impl Iterator<Item = ImageId> + 'r {
         let tables = self.tables.into_iter().flat_map(atmosphere::Plan::sampled);
         (self.sky.into_iter().flat_map(sky::Plan::sampled))
             .chain(tables)
             .chain(self.maps.into_iter().flatten())
+            .chain(self.passing.into_iter().flatten())
     }
 
     /// `pass`, reading all that shading needs: `kept`'s culled runs, the skinned vertices, the
@@ -322,13 +328,14 @@ fn plan_before(
     let skin = skinning.plan(graph, data.draws, meshes);
     let particles = particles.plan(graph, data.draws);
     // A frame culls only for the cascades whose maps it draws: once for a still map it draws, and
-    // once for what moves over a moving map. Then once for the fog's cover.
+    // once for what moves over a moving map. Then once for the glass that casts in them all, and
+    // once for the fog's cover.
     let drawn = shadowed.map_or(0, |shadowed| {
         let views = shadowed.steps.iter().map(|step| {
             let moves = (step.moving).is_some_and(|moving| moving.drawn != [0; TILES]);
             usize::from(step.still != Redraw::Hold) + usize::from(moves)
         });
-        views.sum()
+        views.sum::<usize>() + usize::from(shadowed.passing)
     }) + usize::from(cover.is_some());
     let cull = (meshes.cull_bounds(data.draws)).map(|bounds| CullPlan::new(graph, bounds, drawn));
     let shadows = shadowed.map(|shadowed| {
@@ -407,11 +414,30 @@ fn plan_before(
                 passes,
             })
         });
+        // What glass lets through, each cascade's afresh, tested against the map the view reads.
+        let passing = shadowed.passing.then(|| {
+            let labels = [
+                label!("shadow cascade 0 passing"),
+                label!("shadow cascade 1 passing"),
+                label!("shadow cascade 2 passing"),
+                label!("shadow cascade 3 passing"),
+            ];
+            let size = shadowed.cascades.passing_size();
+            std::array::from_fn(|i| {
+                let image = graph.hdr(shadow::PASSING_NAMES[i], size);
+                let pass = graph.render(labels[i]).clear(image, [0.0; 4]);
+                // Every cascade's, so the frame's data lists them all, as the view's does.
+                let pass = maps.into_iter().fold(pass, RenderPass::sample);
+                let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                (pass, image)
+            })
+        });
         ShadowPasses {
             cascades: shadowed.cascades,
             maps,
             draws,
             moving,
+            passing,
         }
     });
     let cover = cover.map(|cover| {
@@ -445,6 +471,9 @@ fn plan_draws(
         plan,
         fogged,
         visibility_buffer,
+        glassy,
+        bends,
+        splits,
         occluded,
         occluded_against,
         occlusion_size,
@@ -628,13 +657,54 @@ fn plan_draws(
         let volume = (viewing.fog_volume).map(|volumed| (volumed, reads.lit(), clusters, covered));
         FogPass::plan(graph, size, depth, hdr, sky_light, volume)
     });
-    let blended = (fog.is_some() || distances.is_some()).then(|| {
+    let sums = fog.as_ref().and_then(fog::Plan::sums);
+    // Where what blends splits at glass, it draws apart, after the nearest glass's depth: what's
+    // behind the glass before the copy of what's behind it, and the rest with the glass.
+    let blended = (fog.is_some() || distances.is_some() || splits).then(|| {
+        let glass_depth = splits.then(|| {
+            let image = graph.depth("glass depth", size);
+            let draw = culled(cull, skinned(skin, graph.render(label!("glass depth"))));
+            (draw.depth(image).add(), image)
+        });
         let pass = reads.shading(graph.render(label!("view blended")), cull, sampled_early);
-        let sums = fog.as_ref().and_then(fog::Plan::sums);
-        let sampled = sums.into_iter().chain(distances.map(|(_, image)| image));
+        let sampled = (sums.into_iter())
+            .chain(distances.map(|(_, image)| image))
+            .chain(glass_depth.map(|(_, image)| image));
         let pass = sampling(sampled, pass);
         Blended {
             distances,
+            glass_depth,
+            pass: pass.keep(hdr).keep(ids).keep(motion).keep(depth).add(),
+        }
+    });
+    // Glass reads the view as drawn before it: what it reflects, and what glass that bends light
+    // lets through. The pass that draws glass splits there: the view's colors and depth are
+    // copied, and a pass of its own draws the glass and what blends after it, except what blends
+    // behind it where that splits. Before the copy, the back faces of solids' glass that bends
+    // light draw into a depth and normals of their own.
+    let glass = glassy.then(|| {
+        let backs = bends.then(|| {
+            let back_depth = graph.depth("glass back depth", size);
+            let back_normals = graph.normals("glass back normals", size);
+            let draw = skinned(skin, graph.render(label!("glass back faces")));
+            let draw = culled(cull, draw).clear(back_normals, [0.0; 4]);
+            behind::Backs {
+                pass: draw.depth(back_depth).add(),
+                depth: back_depth,
+                normals: back_normals,
+            }
+        });
+        let behind = behind::Plan::new(graph, hdr, depth, size, backs);
+        let pass = reads.shading(graph.render(label!("view glass")), cull, sampled_early);
+        let fading = blended.as_ref().and_then(|blended| blended.distances);
+        let glass_depth = blended.as_ref().and_then(|blended| blended.glass_depth);
+        let sampled = (behind.sampled())
+            .chain(sums)
+            .chain(fading.map(|(_, image)| image))
+            .chain(glass_depth.map(|(_, image)| image));
+        let pass = sampling(sampled, pass);
+        Glass {
+            behind,
             pass: pass.keep(hdr).keep(ids).keep(motion).keep(depth).add(),
         }
     });
@@ -646,6 +716,7 @@ fn plan_draws(
         opaque,
         fog,
         blended,
+        glass,
     }
 }
 

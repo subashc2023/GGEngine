@@ -1,0 +1,464 @@
+// How glass finds what it reflects, and glass that bends light what shows through it, in the pass
+// that draws glass (model.slang's GLASS), from the view as drawn before it (`Frame::behind`,
+// behind.slang). Included where used, after shading.slang, never compiled alone.
+//
+// A point's reflection takes the mirror's way off its shading normal, and steps through the view's
+// depth as a way past the glass does (`found_shown`). Where it finds nothing, the point reflects
+// the sky's light, as `lit` takes it.
+//
+// A point's ray goes one way through, as paths traced take it (trace.slang's `Glass`):
+// - Into a solid's front face, it bends by Snell's law at the shading normal. It leaves where it
+//   first passes behind the depth of the solids' back faces, drawn alone, whose normals bend it
+//   again. Inside, it falls by Beer and Lambert's law over the way it took. An opaque surface
+//   inside the solid stops it there.
+// - Through a thin wall, it goes straight on.
+// - Past the glass, it steps through the depth of the view as drawn before glass, and takes the
+//   colors where it passes behind what's shown, as reflections.slang's rays take theirs. Where it
+//   finds nothing, it takes the sky's light its way.
+//
+// A point on screen is pixels across and down from the view's top left, and Vulkan's depth: 1 at
+// the near plane, falling to 0 at the farthest. A ray's steps read depth along its way on screen,
+// its depth taken linearly between the ends', as a line's points' depths are.
+//
+// Where paths traced differ (docs/DEFECTS.md's Rendering):
+// - Light reflected inside a solid leaves it toward the sky (`solid_through`), not toward what
+//   the view shows.
+// - A ray finds only what the view shows: nothing off its edges, behind what's opaque, or behind
+//   other glass that bends light, which writes depth. Nor does a reflection: no glass reflects
+//   glass.
+
+#pragma once
+
+// The steps a ray takes on screen, closer together near its start, before halving the last.
+static const uint BENT_STEPS = 32;
+static const uint BENT_HALVINGS = 6;
+
+// World point `world` on screen, by the draws' `clip_from_world` in a view `view` pixels across and
+// down.
+float3 screen_at(float4x4 clip_from_world, float2 view, float3 world) {
+    float4 clip = mul(clip_from_world, float4(world, 1.0));
+    return float3((clip.xy / clip.w * 0.5 + 0.5) * view, clip.z / clip.w);
+}
+
+// The world point at `screen`, a point on screen.
+float3 world_at(Frame* frame, float2 view, float3 screen) {
+    float2 normalized = screen.xy / view * 2.0 - 1.0;
+    float4 world = mul(frame.behind.world_from_clip, float4(normalized, screen.z, 1.0));
+    return world.xyz / world.w;
+}
+
+// The part of the ray from world point `origin` along `way` that the view shows: where it starts on
+// screen, `from`, and where it leaves the view's sides or depth or reaches its vanishing point,
+// `to`. False where none of it shows.
+//
+// Each side of the view's box in clip space, -w <= x, y <= w and 0 <= z <= w, cuts the ray's
+// distances along `way`, as Liang and Barsky clip a line. A ray that never leaves, going away under
+// a perspective, ends at its vanishing point, of depth 0.
+bool ray_on_screen(float4x4 clip_from_world, float2 view, float3 origin, float3 way,
+                   out float3 from, out float3 to) {
+    float4 start = mul(clip_from_world, float4(origin, 1.0));
+    float4 along = mul(clip_from_world, float4(way, 0.0));
+    float first = 0.0;
+    float last = FARTHEST;
+    float4 sides[6] = {
+        float4(1.0, 0.0, 0.0, 1.0),
+        float4(-1.0, 0.0, 0.0, 1.0),
+        float4(0.0, 1.0, 0.0, 1.0),
+        float4(0.0, -1.0, 0.0, 1.0),
+        float4(0.0, 0.0, 1.0, 0.0),
+        float4(0.0, 0.0, -1.0, 1.0),
+    };
+    for (uint i = 0; i < 6; i++) {
+        float inside = dot(sides[i], start);
+        float change = dot(sides[i], along);
+        if (change == 0.0) {
+            if (inside < 0.0) {
+                return false;
+            }
+        } else if (change < 0.0) {
+            last = min(last, -inside / change);
+        } else {
+            first = max(first, -inside / change);
+        }
+    }
+    from = float3(0.0);
+    to = float3(0.0);
+    if (first > last) {
+        return false;
+    }
+    float4 begun = start + first * along;
+    from = float3((begun.xy / begun.w * 0.5 + 0.5) * view, begun.z / begun.w);
+    if (last >= 0.5 * FARTHEST) {
+        to = float3((along.xy / along.w * 0.5 + 0.5) * view, 0.0);
+    } else {
+        float4 ended = start + last * along;
+        to = float3((ended.xy / ended.w * 0.5 + 0.5) * view, ended.z / ended.w);
+    }
+    return true;
+}
+
+// The depth texture `depths` shows at `screen`'s pixel, kept inside the view.
+float depth_shown(uint depths, float2 view, float3 screen) {
+    int2 texel = int2(clamp(screen.xy, 0.0, view - 1.0));
+    return textures[depths].Load(int3(texel, 0)).r;
+}
+
+// Whether a point on screen is behind what depth texture `depths` shows there: as far or farther.
+// Nothing is behind a depth of 0, where nothing was drawn.
+bool behind_shown(uint depths, float2 view, float3 screen) {
+    float shown = depth_shown(depths, view, screen);
+    return shown > 0.0 && screen.z <= shown;
+}
+
+// Where the way on screen from `from` to `to` first passes behind what depth texture `depths`
+// shows, as a share `t` of the way: false where it never does. A step that passes behind what
+// another depth texture, `stops`, shows ends the way there too (0 for none), and says so in
+// `stopped`. Past what's shown by more than `thickness` in the world, the way goes on behind it.
+bool march(Frame* frame, float2 view, uint depths, uint stops, float3 from, float3 to,
+           float thickness, out float t, out bool stopped) {
+    t = 1.0;
+    stopped = false;
+    float before = 0.0;
+    bool ahead = true;
+    for (uint i = 1; i <= BENT_STEPS; i++) {
+        float share = float(i) / float(BENT_STEPS);
+        share *= share;
+        float3 at = lerp(from, to, share);
+        bool stop = stops != 0 && behind_shown(stops, view, at);
+        bool passed = stop || behind_shown(depths, view, at);
+        if (passed && ahead) {
+            // Halved toward where it passed, by the texture it passed first.
+            uint crossed = stop ? stops : depths;
+            float near = before;
+            float far = share;
+            for (uint j = 0; j < BENT_HALVINGS; j++) {
+                float middle = 0.5 * (near + far);
+                if (behind_shown(crossed, view, lerp(from, to, middle))) {
+                    far = middle;
+                } else {
+                    near = middle;
+                }
+            }
+            float3 found = lerp(from, to, far);
+            float shown = depth_shown(crossed, view, found);
+            float behind_by = length(world_at(frame, view, found)
+                                     - world_at(frame, view, float3(found.xy, shown)));
+            if (crossed != depths || behind_by <= thickness) {
+                t = far;
+                stopped = crossed != depths;
+                return true;
+            }
+        }
+        ahead = !passed;
+        before = share;
+    }
+    return false;
+}
+
+// The view's colors before glass that bends light at `screen`'s pixel, sampled at level `level` of
+// the levels, between levels linearly.
+float3 behind_colors(Frame* frame, float2 view, float2 pixel, float level) {
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float most = float(frame.behind.levels - 1);
+    float at = clamp(level, 0.0, most);
+    uint finer = uint(at);
+    uint coarser = min(finer + 1, frame.behind.levels - 1);
+    float2 uv = pixel / view;
+    float3 a = textures[frame.behind.colors[finer]].SampleLevel(clamp_, uv, 0.0).rgb;
+    float3 b = textures[frame.behind.colors[coarser]].SampleLevel(clamp_, uv, 0.0).rgb;
+    return lerp(a, b, at - float(finer));
+}
+
+// The sky's light along `way`, exposed, as the view shows it, blurred as a reflection's of GGX of
+// `roughness` is: none without a sky.
+float3 sky_toward(Frame* frame, float3 way, float roughness) {
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float3 light = float3(0.0);
+    if (frame.specular_levels > 0 && roughness > 0.0) {
+        float level = roughness * float(frame.specular_levels - 1);
+        light = cubes[frame.specular].SampleLevel(clamp_, way, level).rgb;
+    } else if (frame.radiance != 0) {
+        light = cubes[frame.radiance].SampleLevel(clamp_, way, 0.0).rgb;
+    } else if (frame.specular_levels > 0) {
+        light = cubes[frame.specular].SampleLevel(clamp_, way, 0.0).rgb;
+    }
+    return light * frame.sky_luminance * frame.exposure;
+}
+
+// Level `level` of the view's colors before glass that bends light round `pixel`, read smoothly:
+// a quadratic B-spline over the 3 by 3 texels nearest it, as shading.slang's `around` reads the
+// reflections. Read bilinearly, a level rises across an edge on its texels' bounds faster than
+// between them, which no variance tells.
+float3 level_colors(Frame* frame, float2 view, float2 pixel, uint level) {
+    Texture2D colors = textures[frame.behind.colors[level]];
+    uint width;
+    uint height;
+    colors.GetDimensions(width, height);
+    int2 size = int2(width, height);
+    // The pixel's middle in the level's texels, from the first texel's middle, and how far it is
+    // from the nearest texel's.
+    float2 at = pixel / exp2(float(level)) - 0.5;
+    float2 nearest = floor(at + 0.5);
+    float2 t = at - nearest;
+    float2 weights[3] = { 0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t) };
+    float3 sum = float3(0.0);
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 3; x++) {
+            int2 texel = clamp(int2(nearest) + int2(x - 1, y - 1), int2(0), size - 1);
+            sum += weights[x].x * weights[y].y * colors.Load(int3(texel, 0)).rgb;
+        }
+    }
+    return sum;
+}
+
+// The variance, in pixels squared, of a point read from level `level` of the colors behind
+// (`level_colors`): of the binomial means down to it, a quarter of 4^level less 1, and of the
+// quadratic B-spline at it, a quarter of 4^level.
+float behind_variance(float level) {
+    float texels = exp2(2.0 * level);
+    return 0.25 * (texels - 1.0) + 0.25 * texels;
+}
+
+// The view's colors before glass that bends light round `pixel`, blurred by a lobe of GGX whose
+// slopes spread by `variance` pixels squared each way.
+//
+// GGX's slopes are Student's t of 2 degrees of freedom, whose density in two dimensions, of scale
+// alpha, is 1 / (π alpha² (1 + s² / alpha²)²). That's a mixture of Gaussians: each of variance
+// `variance` / u each way, for u exponential of mean 1, where `variance` is alpha² / 2. So the
+// lobe keeps GGX's long tails, which a single Gaussian would cut. Each level takes the share of
+// variances nearer its own than its neighbors', by their geometric mean, from the exponential's
+// distribution: a variance below v has a chance of exp(-`variance` / v). The last level takes the
+// rest.
+float3 lobe_colors(Frame* frame, float2 view, float2 pixel, float variance) {
+    uint levels = frame.behind.levels;
+    if (!(variance > 0.0)) {
+        return behind_colors(frame, view, pixel, 0.0);
+    }
+    float3 sum = float3(0.0);
+    float taken = 0.0;
+    for (uint level = 0; level < levels; level++) {
+        float upto = 1.0;
+        if (level + 1 < levels) {
+            float bound = sqrt(behind_variance(float(level)) * behind_variance(float(level + 1)));
+            upto = exp(-variance / bound);
+        }
+        float share = upto - taken;
+        taken = upto;
+        // Each read only where it adds a visible share.
+        if (share > 1.0 / 1024.0) {
+            sum += share * level_colors(frame, view, pixel, level);
+        }
+    }
+    return sum;
+}
+
+// The pixels a world unit spans across a view `view` pixels down, square to it, at a point of clip W
+// `w`.
+float pixels_per_unit(float4x4 clip_from_world, float2 view, float w) {
+    return 0.5 * view.y * length(clip_from_world[1].xyz) / w;
+}
+
+// The pixels a way of tangent 1 off `way` spans at infinity, square to the view: none under an
+// orthographic view, where any spread of ways spans the view.
+float pixels_per_tangent(float4x4 clip_from_world, float2 view, float3 way) {
+    float3 ahead = clip_from_world[3].xyz;
+    if (!(dot(ahead, ahead) > 0.0)) {
+        return FARTHEST;
+    }
+    float facing = max(dot(way, normalize(ahead)), 1e-3);
+    return 0.5 * view.y * length(clip_from_world[1].xyz) / facing;
+}
+
+// The roughness of GGX whose reflection's ways spread by `variance` each way, in tangents squared,
+// as `lobe_colors` takes a variance: 2 alpha², since a mirror turns a way twice as far as its
+// normal.
+float spread_roughness(float variance) {
+    return sqrt(sqrt(max(variance, 0.0) / 2.0));
+}
+
+// The light a ray from world point `origin` along unit `way` finds, as the view's colors hold it,
+// exposed, where it first passes behind what the view showed before glass, and 1 in alpha. 0 where
+// it finds nothing. Blurred by a lobe of GGX (`lobe_colors`) whose variance in the world, each way,
+// is `spread`'s quadratic in the distance from `origin`, x + y d + z d².
+float4 found_shown(Frame* frame, float4x4 clip_from_world, float2 view, float3 origin, float3 way,
+                   float3 spread) {
+    float3 from;
+    float3 to;
+    if (ray_on_screen(clip_from_world, view, origin, way, from, to)) {
+        float t;
+        bool stopped;
+        if (march(frame, view, frame.behind.depth, 0, from, to, frame.behind.thickness, t,
+                  stopped)) {
+            float3 landed = lerp(from, to, t);
+            float variance = 0.0;
+            if (any(spread > 0.0)) {
+                float3 hit = world_at(frame, view, landed);
+                float d = length(hit - origin);
+                float w = mul(clip_from_world, float4(hit, 1.0)).w;
+                float per_unit = pixels_per_unit(clip_from_world, view, w);
+                variance = (spread.x + d * (spread.y + d * spread.z)) * per_unit * per_unit;
+            }
+            return float4(lobe_colors(frame, view, landed.xy, variance), 1.0);
+        }
+    }
+    return float4(0.0);
+}
+
+// The light a ray from world point `origin` along unit `way` finds past the glass, as the view's
+// colors hold it, exposed: what the view showed before glass (`found_shown`), else the sky's.
+float3 found_behind(Frame* frame, float4x4 clip_from_world, float2 view, float3 origin,
+                    float3 way, float3 spread) {
+    float4 shown = found_shown(frame, clip_from_world, view, origin, way, spread);
+    if (shown.a > 0.0) {
+        return shown.rgb;
+    }
+    // At infinity, the ways' spread alone, as the sky's light prefiltered for GGX's reflection.
+    return sky_toward(frame, way, spread_roughness(spread.z));
+}
+
+// What glass that bends light lets through toward the view, per channel, and the light it lets
+// through, as the view's colors hold it, exposed. `inner` is the light a solid gives the view of
+// what reflected inside it, exposed, which its own light adds.
+struct Through {
+    float3 passed;
+    float3 light;
+    float3 inner;
+};
+
+// Nothing let through.
+Through none_through() {
+    Through out;
+    out.passed = float3(0.0);
+    out.light = float3(0.0);
+    out.inner = float3(0.0);
+    return out;
+}
+
+// What a point of a solid's glass of `material` lets through toward the view: at `world`, of
+// shading normal `normal`, facing the view, which is `to_eye` away, and of base color `base` and
+// glass roughness `roughness`. `weight` is its glass's share, (1 - metallic) times its
+// transmission. `pixel` is where it shows.
+//
+// Each face it crosses passes what the dielectric's face does, tinted by the base color's square
+// root, as paths traced cross it. So head-on, a clear solid's two faces pass what Cycles' does.
+// What its far face reflects back inside leaves it elsewhere, all of it, as paths traced find it
+// leaving a solid that absorbs nothing. It's taken as the sky's light along its way back,
+// darkened over the way in again. So a clear solid in a uniform sky shows the sky whole, and past
+// total internal reflection, the sky's light that way alone.
+//
+// Rough, it blurs what it lets through by its faces' spread of ways (`lobe_colors`). Its
+// microsurface's slopes spread as GGX's do, by alpha² / 2 each way, and each face turns a way by
+// its share of Snell's law: 1 - 1 / IOR going in, and IOR - 1 going out, which turns what the
+// first spread by IOR too.
+Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Material material,
+                      float3 world, float3 normal, float3 to_eye, float3 base, float weight,
+                      float roughness, float2 pixel) {
+    float ior = material.ior;
+    float alpha = roughness * roughness;
+    float slopes = 0.5 * alpha * alpha;
+    float into_spread = slopes * (1.0 - 1.0 / ior) * (1.0 - 1.0 / ior);
+    float out_spread = slopes * (ior - 1.0) * (ior - 1.0);
+    float3 tint = sqrt(saturate(base));
+    float into = 1.0 - fresnel_dielectric(max(dot(normal, to_eye), 1e-4), ior);
+    float3 inside = refract(-to_eye, normal, 1.0 / ior);
+    Through out = none_through();
+    out.passed = weight * into * tint;
+    // Where it leaves: the first back face, or an opaque surface inside, along its way.
+    float3 from;
+    float3 to;
+    float3 left = world;
+    float3 way = inside;
+    float t = 1.0;
+    bool stopped = false;
+    bool leaves = frame.behind.backs != 0
+        && ray_on_screen(clip_from_world, view, world, inside, from, to)
+        && march(frame, view, frame.behind.backs, frame.behind.depth, from, to, FARTHEST, t,
+                 stopped);
+    if (leaves) {
+        float3 at = lerp(from, to, t);
+        left = world_at(frame, view, at);
+        float crossed = length(left - world);
+        float3 absorbed = exp(-material.absorption * crossed);
+        out.passed *= absorbed;
+        if (stopped) {
+            float w = mul(clip_from_world, float4(left, 1.0)).w;
+            float per_unit = pixels_per_unit(clip_from_world, view, w);
+            float variance = into_spread * crossed * crossed * per_unit * per_unit;
+            out.light = lobe_colors(frame, view, at.xy, variance);
+            return out;
+        }
+        int2 texel = int2(clamp(at.xy, 0.0, view - 1.0));
+        float3 outward = textures[frame.behind.back_normals].Load(int3(texel, 0)).xyz;
+        if (dot(outward, outward) > 0.0) {
+            outward = normalize(outward);
+            float reflected = fresnel_dielectric(max(dot(inside, outward), 1e-4), 1.0 / ior);
+            float3 back = reflect(inside, outward);
+            out.inner = out.passed * reflected * absorbed * tint
+                * sky_toward(frame, back, roughness);
+            out.passed *= (1.0 - reflected) * tint;
+            if (reflected >= 1.0) {
+                return out;
+            }
+            way = normalize(refract(inside, -outward, ior));
+        }
+        // What spread going in reaches the far face apart by its distance, d_in, and on by IOR
+        // times the distance past it, d: into (d_in + IOR d)², plus out d².
+        float3 quadratic = float3(into_spread * crossed * crossed,
+                                  2.0 * into_spread * ior * crossed,
+                                  into_spread * ior * ior + out_spread);
+        out.light = found_behind(frame, clip_from_world, view, left, way, quadratic);
+        return out;
+    }
+    float3 quadratic = float3(0.0, 0.0, into_spread);
+    out.light = found_behind(frame, clip_from_world, view, left, way, quadratic);
+    return out;
+}
+
+// What a point of a solid's smooth glass lets through toward a view inside the solid, through its
+// back face: what leaves at shading normal `normal`, which faces the view `to_eye` away, darkened
+// over the way from the view. None past total internal reflection.
+Through solid_from_inside(Frame* frame, float4x4 clip_from_world, float2 view, Material material,
+                          float3 world, float3 normal, float3 to_eye, float3 base, float weight) {
+    float ior = material.ior;
+    Through out = none_through();
+    float3 way = refract(-to_eye, normal, ior);
+    if (dot(way, way) == 0.0) {
+        return out;
+    }
+    float c = max(dot(normal, to_eye), 1e-4);
+    float crossed = length(frame.camera - world);
+    out.passed = weight * (1.0 - fresnel_dielectric(c, 1.0 / ior)) * sqrt(saturate(base))
+        * exp(-material.absorption * crossed);
+    out.light = found_behind(frame, clip_from_world, view, world, normalize(way), float3(0.0));
+    return out;
+}
+
+// What a point of a thin wall of `material`'s glass lets through toward the view: what its slab
+// passes at the view's cosine, `weight` of it, of the view's colors straight behind it at `pixel`.
+// Rough, it blurs them by its transmission's lobe, GGX's reflection of `through_alpha` turned
+// through the wall, whose ways spread by 2 alpha² each way (`lobe_colors`), over the distance to
+// what the view shows there; or it takes the sky's light that lobe prefilters, at infinity.
+Through wall_through(Frame* frame, float4x4 clip_from_world, float2 view, Material material,
+                     float3 world, float3 normal, float3 to_eye, float3 base, float weight,
+                     float roughness, float2 pixel) {
+    float3 reflected;
+    float3 passed;
+    slab(max(dot(normal, to_eye), 1e-4), material.ior, base, reflected, passed);
+    Through out = none_through();
+    out.passed = weight * passed;
+    float alpha = through_alpha(roughness * roughness, material.ior);
+    float variance = 0.0;
+    if (alpha > 0.0) {
+        float depth = depth_shown(frame.behind.depth, view, float3(pixel, 0.0));
+        if (!(depth > 0.0)) {
+            out.light = sky_toward(frame, -to_eye, sqrt(alpha));
+            return out;
+        }
+        float3 hit = world_at(frame, view, float3(pixel, depth));
+        float w = mul(clip_from_world, float4(hit, 1.0)).w;
+        float apart = length(hit - world) * pixels_per_unit(clip_from_world, view, w);
+        variance = 2.0 * alpha * alpha * apart * apart;
+    }
+    out.light = lobe_colors(frame, view, pixel, variance);
+    return out;
+}

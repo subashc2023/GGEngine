@@ -30,11 +30,13 @@ static const uint TILES = 32;
 // - `KEEP_UNHIDDEN`: what the first pass didn't keep and the pyramid doesn't hide, for its second.
 // - `KEEP_STILL`: what holds still, for a cascade's map kept of it.
 // - `KEEP_MOVING`: what moves, for a cascade's map with it drawn over.
+// - `KEEP_PASSING`: what passes of the shadows' light, glass, for the cascades' maps of it.
 static const uint KEEP_ALL = 0;
 static const uint KEEP_SHOWN = 1;
 static const uint KEEP_UNHIDDEN = 2;
 static const uint KEEP_STILL = 3;
 static const uint KEEP_MOVING = 4;
+static const uint KEEP_PASSING = 5;
 
 // How much of a run moves, `Run::moving`: none of its instances; those the gather flagged, a
 // scene's whose records changed lately; or all.
@@ -127,11 +129,13 @@ bool counted(View view) {
 }
 
 // Whether `view` keeps none of `run`, whatever its instances: a view of what holds still, of a run
-// that all moves; a view of what moves, of a run none of which does. Such a run's blocks are left
-// as they are in the view's scratch, and its commands draw nothing.
+// that all moves; a view of what moves, of a run none of which does; a view of what passes of the
+// shadows' light, of a run that passes none. Such a run's blocks are left as they are in the
+// view's scratch, and its commands draw nothing.
 bool skips(View view, Run run) {
     return (view.keep == KEEP_STILL && run.moving == MOVES_ALL)
-        || (view.keep == KEEP_MOVING && run.moving == MOVES_NONE);
+        || (view.keep == KEEP_MOVING && run.moving == MOVES_NONE)
+        || (view.keep == KEEP_PASSING && run.passes == 0);
 }
 
 // The most a transform's columns stretch any way: the square root of their dot products' largest

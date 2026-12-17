@@ -94,7 +94,7 @@ MarkedTargets shown(Varyings input) {
     color.a *= covered;
     // Its ID would hide what's behind from picks. With no depth written, discarding keeps early
     // depth tests.
-    if (color.a == 0.0) {
+    if (color.a == 0.0 || split_away(push.frame.split, input.position)) {
         discard;
     }
     // Marked by its alpha, so TAA follows what it shows as it moves or animates.

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 /// Shaders that draw, each a vertex and a fragment shader.
-const SHADERS: [&str; 18] = [
+const SHADERS: [&str; 19] = [
     "circle",
     "egui",
     "grid",
@@ -20,6 +20,7 @@ const SHADERS: [&str; 18] = [
     "model_glass",
     "model_masked",
     "model_opaque",
+    "model_refracting",
     "outline",
     "panel",
     "particles",
@@ -33,7 +34,7 @@ const SHADERS: [&str; 18] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 27] = [
+const COMPUTE: [(&str, &[&str]); 28] = [
     (
         "ao",
         &[
@@ -54,6 +55,7 @@ const COMPUTE: [(&str, &[&str]); 27] = [
             "cube_main",
         ],
     ),
+    ("behind", &["copy_main", "down_main"]),
     (
         "bloom",
         &["first_main", "down_main", "up_main", "composite_main"],
@@ -158,6 +160,13 @@ fn main() {
     // What passes through glass, likewise apart.
     let through = &[("vertex_main", "vertex"), ("through_main", "fragment")];
     jobs.add("model_glass", "model_glass_through", through);
+    // The back faces of solids' glass that bends light, likewise apart.
+    let backs = &[("vertex_main", "vertex"), ("back_main", "fragment")];
+    jobs.add("model_refracting", "model_refracting_backs", backs);
+    // What glass lets through of the shadows' light, into their maps of it, likewise apart.
+    let passing = &[("vertex_main", "vertex"), ("passing_main", "fragment")];
+    jobs.add("model_glass", "model_glass_passing", passing);
+    jobs.add("model_refracting", "model_refracting_passing", passing);
     // What draws on the canvas, for that pass, whose target holds what shows through it.
     let canvas = &[("vertex_main", "vertex"), ("canvas_main", "fragment")];
     for name in ["circle", "panel", "sprite", "text"] {

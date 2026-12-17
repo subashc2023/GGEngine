@@ -12,7 +12,7 @@ use gg_gpu::{Faces, Frame, Pass};
 #[cfg(doc)]
 use super::Scaled;
 use super::casters::Moves;
-use super::{CullPlan, FIRST, GpuMesh, Lods, MeshPass, drawable};
+use super::{CullPlan, FIRST, GpuMesh, GpuShader, Lods, MeshPass, drawable};
 use crate::draws::Run;
 use crate::particles::ParticleDraws;
 use crate::{DrawCounts, Draws};
@@ -56,6 +56,10 @@ impl MeshPass {
     ///
     /// - Culled runs writing depth draw first, then the rest in the draws' order, with the scene's
     ///   at its place.
+    /// - Shaded, the rest draw around their glass, as [`Part`] says: those writing depth or before
+    ///   the scene's place first, then glass that bends light, then other glass, then those after
+    ///   the scene's place. [`Way::GlassBacks`] draws only glass that bends light, and
+    ///   [`Way::Passing`] and [`Way::GlassDepth`] only glass.
     /// - A culled run draws what its view kept, a draw per level. Culled glass draws with the rest,
     ///   what both the view's passes kept.
     /// - Any other run is one instanced draw, or one draw per stretch of instances at one level.
@@ -111,11 +115,52 @@ impl MeshPass {
             Runs::All => (None, false, true),
         };
         // The culled runs, then the rest. The rest don't hide the culled runs.
-        let culled_order = (culled.filter(|_| culled_drawn))
-            .into_iter()
-            .flat_map(|_| order().map(|run| (run, true)));
-        let rest_order = rest.then(order).into_iter().flatten();
-        for (drawn_run, culling) in culled_order.chain(rest_order.map(|run| (run, false))) {
+        let mut stages = [Stage::Culled; 6];
+        let mut count = 0;
+        let mut stage = |next| {
+            stages[count] = next;
+            count += 1;
+        };
+        let part = match way {
+            Way::Shaded { part, .. } => Some(part),
+            _ => None,
+        };
+        if way == Way::GlassBacks {
+            stage(Stage::Backs);
+        } else if let Way::Passing(_) = way {
+            stage(Stage::Passing);
+        } else if way == Way::GlassDepth {
+            stage(Stage::GlassDepth);
+        } else if part == Some(Part::BehindGlass) {
+            stage(Stage::BehindGlass);
+        } else {
+            if culled.is_some() && culled_drawn && part != Some(Part::FromGlass) {
+                stage(Stage::Culled);
+            }
+            match part {
+                _ if !rest => {}
+                None => stage(Stage::Rest),
+                Some(part) => {
+                    if part != Part::FromGlass {
+                        stage(Stage::BeforeGlass);
+                    }
+                    if part != Part::BeforeGlass {
+                        for next in [
+                            Stage::Bending,
+                            Stage::BendingInside,
+                            Stage::Glass,
+                            Stage::AfterGlass,
+                        ] {
+                            stage(next);
+                        }
+                    }
+                }
+            }
+        }
+        let staged = stages[..count]
+            .iter()
+            .flat_map(|&stage| order().map(move |run| (run, stage)));
+        for (drawn_run, stage) in staged {
             // Its mesh, shader and faces, the draws' run if it's theirs, and its culled-run index
             // if culled.
             let (run, culled_run) = match drawn_run {
@@ -154,8 +199,25 @@ impl MeshPass {
                 continue;
             };
             // Each run draws in its turn: culled runs writing depth with the culled, the rest after,
-            // culled glass among them.
-            if (culled_run.is_some() && shader.writes_depth) != culling {
+            // culled glass among them, around it where shaded.
+            let culled_depth = culled_run.is_some() && shader.writes_depth;
+            let (bends, passes) = (shader.refracts(), shader.geometry.through.is_some());
+            let before_scene = matches!(drawn_run, Drawn::Frame(i) if i < scene_at);
+            let after = !culled_depth && !bends && !passes;
+            let turn = match stage {
+                Stage::Culled => culled_depth,
+                Stage::Rest => !culled_depth,
+                Stage::BeforeGlass => after && (shader.writes_depth || before_scene),
+                Stage::Bending | Stage::BendingInside | Stage::Backs => !culled_depth && bends,
+                Stage::Glass => !culled_depth && passes,
+                Stage::AfterGlass => after && !shader.writes_depth && !before_scene,
+                Stage::BehindGlass => {
+                    after && !shader.writes_depth && !before_scene && shader.splits
+                }
+                Stage::Passing => shader.passes_light(),
+                Stage::GlassDepth => !culled_depth && (bends || passes),
+            };
+            if !turn {
                 continue;
             }
             // The run's clip as a scissor. A run whose clip the view doesn't show draws nothing.
@@ -195,7 +257,12 @@ impl MeshPass {
             // the view has one.
             let visible = shader.visibility.as_ref().filter(|_| by_meshlets);
             let pipeline = match (way, visible) {
-                (Way::Shaded { beside_visibility }, visible) => {
+                (
+                    Way::Shaded {
+                        beside_visibility, ..
+                    },
+                    visible,
+                ) => {
                     if beside_visibility && visible.is_some() {
                         continue;
                     }
@@ -245,14 +312,35 @@ impl MeshPass {
                     };
                     canvas
                 }
+                (Way::GlassBacks, _) => {
+                    let Some(backs) = &drawing.backs else {
+                        continue;
+                    };
+                    backs
+                }
+                (Way::Passing(_), _) => {
+                    let Some(passing) = &drawing.passing else {
+                        continue;
+                    };
+                    passing
+                }
+                (Way::GlassDepth, _) => {
+                    let Some(glass_depth) = &drawing.glass_depth else {
+                        continue;
+                    };
+                    glass_depth
+                }
             };
             if bound != Some((shader_index, by_meshlets)) {
                 pass.set_pipeline(pipeline);
                 bound = Some((shader_index, by_meshlets));
             }
-            let run_faces = match (way, run_faces) {
-                (Way::BackFaces, Faces::CounterClockwise) => Faces::Clockwise,
-                (Way::BackFaces, Faces::Clockwise) => Faces::CounterClockwise,
+            let flipped =
+                matches!(way, Way::BackFaces | Way::GlassBacks) || stage == Stage::BendingInside;
+            let run_faces = match (way, flipped, run_faces) {
+                (Way::Passing(_) | Way::GlassDepth, _, _) => Faces::Both,
+                (_, true, Faces::CounterClockwise) => Faces::Clockwise,
+                (_, true, Faces::Clockwise) => Faces::CounterClockwise,
                 _ => run_faces,
             };
             if faces != Some(run_faces) {
@@ -271,16 +359,21 @@ impl MeshPass {
                 // A meshlet draw sets them. A culled draw of the game's view sets its last-frame
                 // transforms.
                 meshlets: 0,
-                draw: 0,
+                // 1 tells glass that bends light that it draws its solids' back faces seen from
+                // inside them. Passing, it's the cascade.
+                draw: match way {
+                    Way::Passing(cascade) => cascade,
+                    _ => u32::from(stage == Stage::BendingInside),
+                },
                 previous: 0,
             };
             pass.begin_label(&shader.label);
             let transforms = &draws.transforms;
-            // The run drawn once: what the view kept of it if culled, glass's in both its passes;
-            // else its instances.
+            // The run drawn once: what the view kept of it if culled, glass's in both its passes
+            // where it shades; else its instances.
             let draw_once = |pass: &mut Pass<'_, '_>| match (culled, culled_run, run) {
                 (Some((plan, slot)), Some(culled_run), _) => {
-                    let slots: &[usize] = if shader.writes_depth {
+                    let slots: &[usize] = if shader.writes_depth || matches!(way, Way::Passing(_)) {
                         &[slot]
                     } else {
                         &[FIRST, plan.second()]
@@ -319,6 +412,44 @@ impl MeshPass {
             pass.set_scissor([0, 0], view);
         }
         Ok(drawn)
+    }
+
+    /// Whether `draws` or the scene draw glass that bends light, whose solids' back faces draw
+    /// before a view's pass splits at its glass ([`Part`]).
+    ///
+    /// The runs say so before the culling keeps any of them, so a frame draws them for such glass
+    /// out of view too.
+    pub(crate) fn bends(&self, draws: &Draws) -> bool {
+        let shaders = self.shaders.as_slice();
+        let refracts = |shader: u32| {
+            (shaders.get(shader as usize).and_then(Option::as_ref)).is_some_and(|s| s.refracts())
+        };
+        (draws.runs.iter()).any(|run| refracts(run.shader))
+            || (self.scene.runs().iter()).any(|run| refracts(run.shader))
+    }
+
+    /// Whether `draws` or the scene draw glass: it casts what it lets through of the shadows'
+    /// light ([`Way::Passing`]), and a view's pass splits at it ([`Part`]). The runs say so before
+    /// the culling keeps any of them, so a frame does both for glass out of view too.
+    pub(crate) fn passes_light(&self, draws: &Draws) -> bool {
+        let shaders = self.shaders.as_slice();
+        let passes = |shader: u32| {
+            (shaders.get(shader as usize).and_then(Option::as_ref))
+                .is_some_and(GpuShader::passes_light)
+        };
+        (draws.runs.iter()).any(|run| passes(run.shader))
+            || (self.scene.runs().iter()).any(|run| passes(run.shader))
+    }
+
+    /// Whether `draws` blend after the scene's place by shaders that split at glass, emitters'
+    /// particles among them: a view drawing glass then splits them there ([`Part::BehindGlass`]).
+    pub(crate) fn splits(&self, draws: &Draws) -> bool {
+        let shaders = self.shaders.as_slice();
+        let splits = |shader: u32| {
+            (shaders.get(shader as usize).and_then(Option::as_ref)).is_some_and(|s| s.splits)
+        };
+        let scene_at = draws.scene_at.unwrap_or(0);
+        (draws.runs[scene_at.min(draws.runs.len())..].iter()).any(|run| splits(run.shader))
     }
 
     /// Whether culled run `run` draws by its kept meshlets as `way` draws into `culled`'s view
@@ -372,9 +503,9 @@ pub(super) fn scissor(
 /// How [`MeshPass::draw`] draws a pass's runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Way {
-    /// Into HDR colors: every run. Beside a visibility buffer, every run except those the buffer
-    /// shades.
-    Shaded { beside_visibility: bool },
+    /// Into HDR colors: every run, or `part` of them. Beside a visibility buffer, every run except
+    /// those the buffer shades.
+    Shaded { beside_visibility: bool, part: Part },
     /// Into a shadow map, by the shadow pipelines of runs that write depth: those `Casting`
     /// names.
     Shadows(Casting),
@@ -399,6 +530,67 @@ pub(crate) enum Way {
     /// Into the canvas's colors, which keep what shows through them: sprites, circles, glyphs and
     /// panels.
     Canvas,
+    /// The back faces of solids' glass that bends light, into their own depth and normals, for its
+    /// rays to find where they leave (`shaders/refraction.slang`). It draws the shader of such
+    /// glass's runs by its back faces' pipeline, with faces flipped.
+    GlassBacks,
+    /// What glass lets through of the shadows' light, into that cascade's map of it
+    /// ([`crate::shadow`]): glass, what the culling's view in its slot kept of culled runs, by its
+    /// passing pipelines, both sides of each triangle.
+    Passing(u32),
+    /// The depth of the view's nearest glass, alone, at which what blends splits
+    /// ([`Part::BehindGlass`]): glass, as [`Way::Shaded`] draws it, by its glass depth pipelines,
+    /// both sides of each triangle.
+    GlassDepth,
+}
+
+/// Which of the runs [`Way::Shaded`] draws, where a view's pass splits at its glass, which then
+/// reads the view as drawn before glass ([`crate::behind`]).
+///
+/// Whole, a pass draws what's opaque, and what draws before the scene's place, then glass that
+/// bends light, then other glass, then what draws after the scene's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// All of them.
+    Whole,
+    /// Up to the glass.
+    BeforeGlass,
+    /// What draws after the scene's place by shaders that split at glass
+    /// ([`shader::Added::splits`](crate::shader::Added::splits)), before the glass. They draw
+    /// only their fragments behind the view's nearest glass, as the frame's data says
+    /// ([`SplitData`](crate::behind::SplitData)), which glass then covers.
+    BehindGlass,
+    /// From the glass on. Where the frame's data splits what blends at glass, shaders that split
+    /// draw only their fragments not behind it.
+    FromGlass,
+}
+
+/// Which runs a stage of [`MeshPass::draw`] draws, each in the draws' order with the scene's at its
+/// place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Culled runs that write depth.
+    Culled,
+    /// The rest: in every way but [`Way::Shaded`] and [`Way::GlassBacks`].
+    Rest,
+    /// The rest before the glass: those writing depth, and those before the scene's place.
+    BeforeGlass,
+    /// Glass that bends light, its front faces, and its solids' back faces seen from inside them,
+    /// as `Push::draw` 1 tells its shader. So a front face's depth hides the back faces behind it.
+    Bending,
+    BendingInside,
+    /// Other glass.
+    Glass,
+    /// The rest after the glass: what blends after the scene's place.
+    AfterGlass,
+    /// [`Part::BehindGlass`]'s: what blends after the scene's place by shaders that split.
+    BehindGlass,
+    /// [`Way::GlassBacks`]'s.
+    Backs,
+    /// [`Way::Passing`]'s.
+    Passing,
+    /// [`Way::GlassDepth`]'s.
+    GlassDepth,
 }
 
 /// Which casters a shadow map takes, as its pass draws them and its culling keeps them.
@@ -410,6 +602,9 @@ pub(crate) enum Casting {
     Still,
     /// What moves: a map with it drawn over what holds still.
     Moving,
+    /// Glass, moving or still: the cascades' maps of what passes of the shadows' light, drawn
+    /// afresh each frame ([`Way::Passing`]).
+    Passing,
 }
 
 impl Casting {
@@ -705,4 +900,10 @@ pub(crate) struct FrameData {
     /// 0 without a sky, and in every other pass.
     pub(crate) radiance: u32,
     pub(crate) radiance_size: u32,
+    /// What glass reads of the view behind it ([`BehindData`](crate::behind::BehindData)). None
+    /// except in the pass drawing glass.
+    pub(crate) behind: crate::behind::BehindData,
+    /// Where what blends splits at the view's nearest glass
+    /// ([`SplitData`](crate::behind::SplitData)). None except in the two passes drawing it apart.
+    pub(crate) split: crate::behind::SplitData,
 }

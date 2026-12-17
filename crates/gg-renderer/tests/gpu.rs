@@ -130,6 +130,9 @@ fn main() -> ExitCode {
         the_rasters_sky_light_under_taa_matches_paths_traced,
         a_windows_reflection_under_taa_streaks_as_the_paths_do,
         the_rasters_glass_matches_paths_traced,
+        the_rasters_solid_glass_bends_light_as_paths_traced_do,
+        the_rasters_frosted_glass_blurs_as_paths_traced_do,
+        the_rasters_glass_passes_sunlight_as_paths_traced_do,
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
         path_traced_masks_cover_as_the_raster_draws_them,
@@ -200,6 +203,9 @@ fn main() -> ExitCode {
         lamps_light_the_fog_round_them,
         a_sprite_fogs_as_what_is_behind_it,
         shadows_fall_where_their_casters_put_them,
+        the_rasters_solid_glass_absorbs_the_sunlight_it_passes,
+        the_rasters_glass_reflects_what_the_view_shows,
+        what_blends_splits_at_the_rasters_nearest_glass,
         culling_keeps_what_each_view_sees,
         the_scene_draws_as_draws_do,
         occlusion_culling_draws_what_shows,
@@ -293,6 +299,9 @@ fn main() -> ExitCode {
         the_rasters_sky_light_under_taa_matches_paths_traced,
         a_windows_reflection_under_taa_streaks_as_the_paths_do,
         the_rasters_glass_matches_paths_traced,
+        the_rasters_solid_glass_bends_light_as_paths_traced_do,
+        the_rasters_frosted_glass_blurs_as_paths_traced_do,
+        the_rasters_glass_passes_sunlight_as_paths_traced_do,
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
         path_traced_masks_cover_as_the_raster_draws_them,
@@ -12732,6 +12741,16 @@ fn slab_passes(c: f64, ior: f64, color: DVec3) -> DVec3 {
     crossed * (1.0 - fresnel) * (1.0 - fresnel) / (DVec3::ONE - kept * kept)
 }
 
+/// What a thin wall of glass of IOR `ior` reflects at a cosine of `c` to its normal, of color
+/// `color` crossed head-on: dielectric.slang's `slab`, Cycles' thin glass.
+fn slab_reflects(c: f64, ior: f64, color: DVec3) -> DVec3 {
+    let fresnel = fresnel_dielectric(c, ior);
+    let inside = (1.0 - (1.0 - c * c) / (ior * ior)).sqrt();
+    let crossed = color.powf(1.0 / inside);
+    let kept = crossed * fresnel;
+    fresnel + slab_passes(c, ior, color) * kept
+}
+
 /// What a metal of head-on color `f0` scatters past its first scattering, over what it scatters
 /// once, seen at a cosine of `mu`, of `roughness`: ggx_albedo.slang's `scattered_again`, Cycles'
 /// Multiscatter GGX.
@@ -13736,6 +13755,804 @@ fn the_rasters_glass_matches_paths_traced() {
                 off < bound,
                 "{name}, {place}: raster {raster}, traced {traced}: {off:.4} off"
             );
+        }
+    }
+}
+
+/// A square floor `side` across at y = 0, facing up, double-sided, its vertex colors rising from 0
+/// to 1 in red from -X to +X, and in green from -Z to +Z, blue a quarter. So its light where it's
+/// unlit tells where it is.
+fn ramped_floor(meshes: &mut Meshes, side: f32) -> Mesh<PackedVertex> {
+    let half = side / 2.0;
+    let corner = |x: f32, z: f32| ModelVertex {
+        position: Vec3::new(x * half, 0.0, z * half),
+        uv: Vec2::ZERO,
+        color: Vec4::new((x + 1.0) / 2.0, (z + 1.0) / 2.0, 0.25, 1.0),
+        normal: Vec3::Y,
+        tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+    };
+    let corners = [
+        corner(-1.0, 1.0),
+        corner(1.0, 1.0),
+        corner(1.0, -1.0),
+        corner(-1.0, -1.0),
+    ];
+    add_model(meshes, "ramped floor", &corners, &[0, 1, 2, 2, 3, 0])
+}
+
+/// The raster's solid glass bends what's behind it as paths traced do.
+///
+/// A smooth sphere of IOR 1.5 stands over an unlit floor whose colors tell where it is
+/// ([`ramped_floor`]), under a uniform sky of 0.5, seen from above at a slant. It's clear, then
+/// absorbs toward cyan. Where the view meets the sphere at a cosine above 0.85, each pixel's light
+/// is within 0.03 of 1,024 paths', six times their noise, and their mean within 0.002: within 0.03
+/// of the floor's width, as the floor's colors place it. Out toward the sphere's edge, the paths
+/// reflect the floor at a glance, where the raster reflects the sky (docs/DEFECTS.md), and the
+/// floor's far edge shows through it, which the paths' pixels take a share of.
+///
+/// On lavapipe it draws only the raster, under validation: the paths' 1,024 frames take minutes
+/// there.
+fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
+    const SIZE: u32 = 96;
+    const CENTER: Vec3 = Vec3::new(0.0, 1.3, 0.0);
+    let eye = Vec3::new(0.0, 4.0, 4.0);
+    let forward = (Vec3::new(0.0, 1.1, 0.0) - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+        projection: Projection::Perspective {
+            fov: math::to_radians(40.0),
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    // The pixels whose view meets the sphere at a cosine above 0.85.
+    let world_from_clip = viewpoint.view_projection(1.0).inverse();
+    let middle: Vec<usize> = (0..SIZE * SIZE)
+        .filter(|&at| {
+            let [x, y] = [at % SIZE, at / SIZE].map(|side| (side as f32 + 0.5) / SIZE as f32);
+            let far = world_from_clip.project_point3(Vec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 0.5));
+            let way = (far - eye).normalize();
+            let along = (CENTER - eye).dot(way);
+            let apart = (CENTER - eye - along * way).length_squared();
+            apart < 1.0 && {
+                let hit = eye + (along - (1.0 - apart).sqrt()) * way;
+                (hit - CENTER).normalize().dot(-way) > 0.85
+            }
+        })
+        .map(|at| at as usize)
+        .collect();
+    assert!(
+        middle.len() > 500,
+        "{} pixels meet the sphere",
+        middle.len()
+    );
+    let cyan = Volume {
+        attenuation_color: Vec3::new(0.3, 0.8, 0.9),
+        attenuation_distance: 1.0,
+    };
+    for (name, absorbs) in [("clear", None), ("cyan", Some(cyan))] {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.5; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let floor = ramped_floor(&mut stores.meshes, 8.0);
+        let ball = sphere(&mut stores.meshes, 1.0, 48, 96);
+        let unlit = stores.materials.add(&Material {
+            unlit: true,
+            double_sided: true,
+            ..Material::default()
+        });
+        let glass = stores.materials.add(&Material {
+            workflow: metallic(0.0, 0.0),
+            transmission: 1.0,
+            volume: Some(absorbs.unwrap_or(Volume {
+                attenuation_color: Vec3::ONE,
+                attenuation_distance: f32::INFINITY,
+            })),
+            ..Material::default()
+        });
+        let floor = MeshDraw::with_material(floor, unlit, &stores.materials, &mut stores.shaders);
+        let ball = MeshDraw::with_material(ball, glass, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(Mat4::IDENTITY, &floor, 0);
+        draws.push_draw(Mat4::from_translation(CENTER), &ball, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let raster = light_read(&renderer);
+        if renderer.gpu_name().contains("llvmpipe") {
+            println!("{name}: the paths skipped: their 1,024 frames are too many for lavapipe");
+            continue;
+        }
+        let view = (viewport, viewpoint, &draws);
+        let traced = traced_light(&mut renderer, &mut stores, view, 1024, TRACED_BOUNCES);
+        let (mut most, mut most_at, mut signed) = (0.0f32, 0, Vec3::ZERO);
+        for &at in &middle {
+            let off = raster[at] - traced[at];
+            signed += off;
+            if off.abs().max_element() > most {
+                (most, most_at) = (off.abs().max_element(), at);
+            }
+        }
+        let signed = signed / middle.len() as f32;
+        let [x, y] = [most_at as u32 % SIZE, most_at as u32 / SIZE];
+        let summary = format!(
+            "{name}: {} pixels, their mean off by {signed}, the farthest {most:.4} at [{x}, {y}]: \
+             raster {}, traced {}",
+            middle.len(),
+            raster[most_at],
+            traced[most_at]
+        );
+        println!("{summary}");
+        assert!(most < 0.03, "a pixel strays too far: {summary}");
+        assert!(
+            signed.abs().max_element() < 0.002,
+            "the mean strays: {summary}"
+        );
+    }
+}
+
+/// The raster's frosted glass blurs what's behind it as paths traced do.
+///
+/// Rough glass stands over an unlit floor black to the left of X = 0 and white to the right, seen
+/// straight down under a uniform sky of 0.1: a pane, a thin wall of clear glass, 3 over the floor
+/// at roughness 0.3 and 1 over it at roughness 0.6; then a slab of clear glass 1.5 thick, 0.5 over
+/// the floor, at roughness 0.6. Across the view's middle rows, each column's light, as the floor's
+/// edge rises through the glass from black to white, is within 0.035 of 1,024 paths': each of a
+/// pane's, and each of the slab's 12 pixels or more inside its sides. The blur keeps GGX's long
+/// tails: a Gaussian as wide at half its height as GGX's lobe would leave the rise half as wide as
+/// the paths'.
+///
+/// On lavapipe it draws only the raster, under validation: the paths' 1,024 frames take minutes
+/// there.
+fn the_rasters_frosted_glass_blurs_as_paths_traced_do() {
+    const SIZE: u32 = 128;
+    // The slab's faces: a unit cube's, from `rough_glass_vanishes_in_a_uniform_sky`, 2.5 across,
+    // 1.5 tall and 0.5 over the floor.
+    let slab: Vec<[Vec3; 4]> = [Vec3::Z, Vec3::X, Vec3::Y]
+        .into_iter()
+        .flat_map(|axis| {
+            let (u, v) = (
+                Vec3::new(axis.z, axis.x, axis.y),
+                Vec3::new(axis.y, axis.z, axis.x),
+            );
+            [(axis, u, v), (-axis, v, u)].map(|(out, u, v)| {
+                [-u - v, u - v, u + v, v - u].map(|at| {
+                    (out + at) * 0.5 * Vec3::new(2.5, 1.5, 2.5) + Vec3::new(0.0, 1.25, 0.0)
+                })
+            })
+        })
+        .collect();
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let cases = [
+        ("a pane at roughness 0.3", 0.3, Some(3.0)),
+        ("a pane at roughness 0.6", 0.6, Some(1.0)),
+        ("a slab at roughness 0.6", 0.6, None),
+    ];
+    for (name, roughness, pane_height) in cases {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let unlit = |gray: f32| Material {
+            base_color: Vec4::new(gray, gray, gray, 1.0),
+            unlit: true,
+            double_sided: true,
+            ..Material::default()
+        };
+        let [black, white] = [unlit(0.0), unlit(1.0)].map(|material| {
+            let material = stores.materials.add(&material);
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+        });
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::new(-10.0, 0.0, 0.0)), &black, 0);
+        draws.push_draw(facing_up(20.0, Vec3::new(10.0, 0.0, 0.0)), &white, 0);
+        match pane_height {
+            Some(height) => {
+                let pane = stores.materials.add(&Material {
+                    workflow: metallic(0.0, roughness),
+                    transmission: 1.0,
+                    double_sided: true,
+                    ..Material::default()
+                });
+                let pane =
+                    MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+                draws.push_draw(facing_up(4.0, Vec3::new(0.0, height, 0.0)), &pane, 0);
+            }
+            None => {
+                let glass = Finish::Glass {
+                    color: Vec3::ONE,
+                    roughness,
+                    ior: 1.5,
+                    absorbs: None,
+                };
+                let vertices = flat(slab.iter().map(|corners| (corners, &uvs)));
+                draw_triangles(&mut stores, &mut draws, name, &vertices, &glass.material());
+            }
+        }
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.1; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let viewpoint = looking_down(Vec3::new(0.0, 6.0, 0.0), 4.0, 10.0);
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let raster = light_read(&renderer);
+        if renderer.gpu_name().contains("llvmpipe") {
+            println!("{name}: the paths skipped: their 1,024 frames are too many for lavapipe");
+            continue;
+        }
+        let view = (viewport, viewpoint, &draws);
+        let traced = traced_light(&mut renderer, &mut stores, view, 1024, TRACED_BOUNCES);
+        // Each column's mean light over the middle rows.
+        let profile = |light: &[Vec3]| -> Vec<f32> {
+            (0..SIZE)
+                .map(|x| {
+                    let rows = 48..80;
+                    let sum: f32 = rows.clone().map(|y| light[(y * SIZE + x) as usize].y).sum();
+                    sum / rows.len() as f32
+                })
+                .collect()
+        };
+        let [shown, paths] = [&raster, &traced].map(|light| profile(light));
+        // The slab's columns 12 or more inside its sides, which its rough ways leave through as
+        // paths traced find them, where the raster finds only its far face. A pane spans the view.
+        let columns = if pane_height.is_some() {
+            0..SIZE
+        } else {
+            36..92
+        };
+        let (most, at) =
+            (columns.map(|x| (x as usize, (shown[x as usize] - paths[x as usize]).abs()))).fold(
+                (0.0f32, 0),
+                |most, (x, off)| {
+                    if off > most.0 { (off, x) } else { most }
+                },
+            );
+        let summary = format!(
+            "{name}: the farthest column {at} off by {most:.4}, the raster's {} against the \
+             paths' {}; the ends {} and {} against {} and {}",
+            shown[at],
+            paths[at],
+            shown[0],
+            shown[SIZE as usize - 1],
+            paths[0],
+            paths[SIZE as usize - 1]
+        );
+        println!("{summary}");
+        assert!(most < 0.035, "{summary}");
+    }
+}
+
+/// A gray diffuse floor, 40 across at y = 0, as paths traced and the raster light it alike.
+fn gray_floor(stores: &mut Stores, square: Mesh<PackedVertex>) -> MeshDraw {
+    let material = stores.materials.add(&Material {
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        // Diffuse alone: a specular color of 0 reflects nothing.
+        workflow: Workflow::SpecularGlossiness {
+            specular: Vec3::ZERO,
+            glossiness: 0.0,
+        },
+        ..Material::default()
+    });
+    MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+}
+
+/// The raster's glass passes the sun's light as paths traced pass it: what its slab lets through
+/// along the light, colored.
+///
+/// A gray diffuse floor lies under the sun, 40 degrees from straight down, with no sky, and a
+/// smooth thin pane 2.4 across, 2 above it, seen straight down. Beside the pane, where the sun comes
+/// through it, the floor's light is within 2% of 128 paths' each channel, as is the open floor's.
+/// The panes are clear, tinted (0.9, 0.5, 0.3), and tinted so blending at alpha 0.5. Paths pass a
+/// smooth thin wall's light to their shadow rays by its slab (trace.slang's `passed`), and the
+/// raster casts it by the shadows' maps of what glass lets through (`passing_main` in model.slang).
+/// A pane of transmission below 1 is part diffuse, and the light it scatters back onto the floor
+/// isn't the raster's to show.
+///
+/// On lavapipe it draws only the raster, under validation: the paths' frames take minutes there.
+fn the_rasters_glass_passes_sunlight_as_paths_traced_do() {
+    const SIZE: u32 = 64;
+    let tint = Vec3::new(0.9, 0.5, 0.3);
+    let cases = [
+        ("clear", Vec3::ONE, 1.0),
+        ("tinted", tint, 1.0),
+        ("tinted, blending at alpha 0.5", tint, 0.5),
+    ];
+    let (sine, cosine) = math::libm::sincosf(math::to_radians(40.0));
+    for (name, color, alpha) in cases {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let floor = gray_floor(&mut stores, square);
+        let pane = stores.materials.add(&Material {
+            base_color: color.extend(alpha),
+            workflow: metallic(0.0, 0.0),
+            alpha: if alpha < 1.0 {
+                AlphaMode::Blend
+            } else {
+                AlphaMode::Opaque
+            },
+            double_sided: true,
+            transmission: 1.0,
+            ..Material::default()
+        });
+        let pane = MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        // From x -2.4 to 0; the sun's light through it falls 1.68 further along +X.
+        draws.push_draw(facing_up(2.4, Vec3::new(-1.2, 2.0, 0.0)), &pane, 0);
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(4.0),
+            ..sun(Vec3::new(sine, -cosine, 0.0), Some(20.0))
+        }];
+        // 6 units across, about 10.7 pixels a unit.
+        let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 6.0, 10.0);
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let raster = light_read(&renderer);
+        if renderer.gpu_name().contains("llvmpipe") {
+            println!("{name}: the paths skipped: their frames are too many for lavapipe");
+            continue;
+        }
+        let view = (viewport, viewpoint, &draws);
+        let traced = traced_light(&mut renderer, &mut stores, view, 128, TRACED_BOUNCES);
+        // Beside the pane, x 0.4 to 1.3, where the sun comes through it and the view doesn't; and
+        // the open floor, x 2.1 to 2.8.
+        for (center, half, place) in [([41, 32], 5, "beside the pane"), ([58, 32], 4, "open")] {
+            let [raster, traced] =
+                [&raster, &traced].map(|light| light_mean(light, SIZE, center, half));
+            let off = (raster / traced - 1.0).abs().max_element();
+            println!("{name}, {place}: raster {raster}, traced {traced}: {off:.4} off");
+            assert!(
+                off < 0.02,
+                "{name}, {place}: raster {raster}, traced {traced}: {off:.4} off"
+            );
+        }
+    }
+}
+
+/// The raster's solid glass passes the sun's light that its faces and its absorption leave, and
+/// glass passes nothing to what's nearer the light than it.
+///
+/// A gray diffuse floor lies under the sun, 30 degrees from straight down, with no sky, seen
+/// straight down. A slab of smooth glass 2 across and 0.5 thick stands 2 over it, absorbing toward
+/// cyan: (0.5, 0.8, 0.9) left at a distance of 1. Beside the slab, where the sun comes through its
+/// top and bottom, the floor's light is the open floor's times what each face's Fresnel leaves at
+/// the sun's cosine and Beer and Lambert's law along the sun's straight way through it, within 1%
+/// each channel. It's seen from 5, 35, 60 and 90 over the floor, through a view 100 deep, whose
+/// even split puts the floor in each cascade in turn. Then an opaque plate stands 1.5 over the
+/// floor, under a clear pane 3 over it and over such a slab: beside the pane, the plate's light is
+/// its own open light times what the pane lets through, within 1%, as if no slab were under it.
+fn the_rasters_solid_glass_absorbs_the_sunlight_it_passes() {
+    const SIZE: u32 = 64;
+    let absorbs = (Vec3::new(0.5, 0.8, 0.9), 1.0);
+    let slab = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.5,
+        absorbs: Some(absorbs),
+    };
+    // A box's faces, from `low` to `high`, each facing out.
+    let cube = |low: Vec3, high: Vec3| -> Vec<[Vec3; 4]> {
+        [Vec3::Z, Vec3::X, Vec3::Y]
+            .into_iter()
+            .flat_map(|axis| {
+                let (u, v) = (
+                    Vec3::new(axis.z, axis.x, axis.y),
+                    Vec3::new(axis.y, axis.z, axis.x),
+                );
+                [(axis, u, v), (-axis, v, u)].map(|(out, u, v)| {
+                    [-u - v, u - v, u + v, v - u]
+                        .map(|at| low + (out + at + Vec3::ONE) * 0.5 * (high - low))
+                })
+            })
+            .collect()
+    };
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let (sine, cosine) = math::libm::sincosf(math::to_radians(30.0));
+    let light = RenderLight {
+        color: Vec3::splat(4.0),
+        ..sun(Vec3::new(sine, -cosine, 0.0), Some(100.0))
+    };
+    let viewport = filling([SIZE, SIZE]);
+    // Seen from `height` over the floor.
+    let lit = |boxes: &[(Vec3, Vec3)], plate: bool, height: f32| {
+        let viewpoint = looking_down(Vec3::new(0.0, height, 0.0), 6.0, 100.0);
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let floor = gray_floor(&mut stores, square);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        if plate {
+            // The plate from x -1 to 2.8, and the clear pane over it from x -2.4 to 0.
+            draws.push_draw(facing_up(3.8, Vec3::new(0.9, 1.5, 0.0)), &floor, 0);
+            let pane = Finish::Pane {
+                color: Vec3::ONE,
+                roughness: 0.0,
+                ior: 1.5,
+            };
+            let pane = stores.materials.add(&pane.material());
+            let pane =
+                MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+            draws.push_draw(facing_up(2.4, Vec3::new(-1.2, 3.0, 0.0)), &pane, 0);
+        }
+        for (i, &(low, high)) in boxes.iter().enumerate() {
+            let vertices = flat(cube(low, high).iter().map(|corners| (corners, &uvs)));
+            let name = ["slab", "slab under the plate"][i];
+            draw_triangles(&mut stores, &mut draws, name, &vertices, &slab.material());
+        }
+        stores.lights = vec![light];
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        light_read(&renderer)
+    };
+    // The slab from x -2.2 to -0.2, 2 to 2.5 over the floor; the sun through its top and bottom
+    // falls from x -0.76 to 0.96. The floor beside it, x 0.08 to 0.83, against the open floor, x
+    // 2.1 to 2.8.
+    let (color, distance) = absorbs;
+    let face = 1.0 - fresnel_dielectric(f64::from(cosine), 1.5);
+    let way = 0.5 / f64::from(cosine);
+    let absorbed = (color.as_dvec3().ln() / f64::from(distance) * way).exp();
+    let passed = face * face * absorbed;
+    for height in [5.0, 35.0, 60.0, 90.0] {
+        let slab = (Vec3::new(-2.2, 2.0, -1.0), Vec3::new(-0.2, 2.5, 1.0));
+        let floor = lit(&[slab], false, height);
+        let [beside, open] = [([37, 32], 4), ([58, 32], 4)]
+            .map(|(center, half)| light_mean(&floor, SIZE, center, half).as_dvec3());
+        let off = (beside / open / passed - DVec3::ONE).abs().max_element();
+        println!(
+            "from {height}: beside the slab {:.4} passed, {off:.4} off",
+            beside / open
+        );
+        assert!(
+            off < 0.01,
+            "from {height}, beside the slab, {beside} against {open} open: {:.4} passed, not \
+             {passed}, {off:.4} off",
+            beside / open
+        );
+    }
+    // The slab under the plate's lit part, x 0 to 1, 0.5 to 1 over the floor. The pane's light
+    // falls on the plate from x -1.53 to 0.87: the plate beside the pane, x 0.17 to 0.73, against
+    // its open part, x 1.6 to 2.4.
+    let plate = lit(
+        &[(Vec3::new(0.0, 0.5, -1.0), Vec3::new(1.0, 1.0, 1.0))],
+        true,
+        5.0,
+    );
+    let [beside, open] = [([36, 32], 3), ([53, 32], 4)]
+        .map(|(center, half)| light_mean(&plate, SIZE, center, half).as_dvec3());
+    let passed = slab_passes(f64::from(cosine), 1.5, DVec3::ONE);
+    let off = (beside / open / passed - DVec3::ONE).abs().max_element();
+    assert!(
+        off < 0.01,
+        "on the plate, {beside} against {open} open: {:.4} passed, not {passed}, {off:.4} off",
+        beside / open
+    );
+}
+
+/// The raster's glass reflects what the view shows, as paths traced reflect it.
+///
+/// A smooth thin pane of clear glass lies 0.5 over a black unlit floor, under a uniform sky of 0.1,
+/// seen from above at a slant, and a wall stands beyond it, unlit, its colors telling where it is
+/// ([`ramped_floor`]). Each pixel of the pane whose mirror way meets the wall where the view shows
+/// it is within 2% of what the pane's slab reflects there of the wall's light, and their mean within
+/// 0.5%: what paths traced find by the pane's reflection, which is a delta. The view's copy before
+/// glass gives the reflection (`found_shown` in refraction.slang).
+fn the_rasters_glass_reflects_what_the_view_shows() {
+    const SIZE: u32 = 96;
+    let eye = Vec3::new(0.0, 2.5, 3.0);
+    let forward = (Vec3::new(0.0, 0.5, -1.5) - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+        projection: Projection::Perspective {
+            fov: math::to_radians(50.0),
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let mut renderer = renderer(SIZE, SIZE);
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.1; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let ramp = ramped_floor(&mut stores.meshes, 8.0);
+    let unlit = |gray: f32| Material {
+        base_color: Vec4::new(gray, gray, gray, 1.0),
+        unlit: true,
+        double_sided: true,
+        ..Material::default()
+    };
+    let [black, white] = [unlit(0.0), unlit(1.0)].map(|material| stores.materials.add(&material));
+    let pane = stores.materials.add(
+        &Finish::Pane {
+            color: Vec3::ONE,
+            roughness: 0.0,
+            ior: 1.5,
+        }
+        .material(),
+    );
+    let floor = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let wall = MeshDraw::with_material(ramp, white, &stores.materials, &mut stores.shaders);
+    let pane = MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    // The ramp stood up at z = -3.5, facing +Z, from 0.6 over the floor: its point x, z at x,
+    // 4.6 - z. So the pane lets through only the floor.
+    let standing = Mat4::from_rotation_translation(
+        Quat::from_rotation_x(FRAC_PI_2),
+        Vec3::new(0.0, 4.6, -3.5),
+    );
+    draws.push_draw(standing, &wall, 0);
+    // From x -2 to 2 and z -3 to 1.
+    draws.push_draw(facing_up(4.0, Vec3::new(0.0, 0.5, -1.0)), &pane, 0);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let light = light_read(&renderer);
+    let clip_from_world = viewpoint.view_projection(1.0);
+    let world_from_clip = clip_from_world.inverse();
+    let (mut most, mut most_at, mut sum, mut count) = (0.0f64, 0, DVec3::ZERO, 0);
+    for at in 0..SIZE * SIZE {
+        let [x, y] = [at % SIZE, at / SIZE].map(|side| (side as f32 + 0.5) / SIZE as f32);
+        let far = world_from_clip.project_point3(Vec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 0.5));
+        let way = (far - eye).normalize();
+        // Where it meets the pane, well inside its sides.
+        let t = (0.5 - eye.y) / way.y;
+        let on = eye + t * way;
+        if !(t > 0.0 && on.x.abs() < 1.6 && on.z > -2.6 && on.z < 0.6) {
+            continue;
+        }
+        // Where its mirror way meets the wall, which the view must show away from its edges.
+        let mirrored = Vec3::new(way.x, -way.y, way.z);
+        let met = on + (-3.5 - on.z) / mirrored.z * mirrored;
+        let shown = clip_from_world.project_point3(met);
+        let inside = shown.truncate().abs().max_element() < 0.8;
+        if !(mirrored.z < 0.0 && met.x.abs() < 3.5 && met.y > 0.8 && met.y < 8.0 && inside) {
+            continue;
+        }
+        let color = DVec3::new(
+            f64::from((met.x / 4.0 + 1.0) / 2.0),
+            f64::from(((4.6 - met.y) / 4.0 + 1.0) / 2.0),
+            0.25,
+        );
+        let expected = slab_reflects(f64::from(-way.y), 1.5, DVec3::ONE) * color;
+        let off = (light[at as usize].as_dvec3() / expected - DVec3::ONE)
+            .abs()
+            .max_element();
+        if off > most {
+            (most, most_at) = (off, at);
+        }
+        sum += light[at as usize].as_dvec3() / expected;
+        count += 1;
+    }
+    assert!(count > 300, "{count} pixels reflect the wall");
+    let mean = (sum / f64::from(count) - DVec3::ONE).abs().max_element();
+    let [x, y] = [most_at % SIZE, most_at / SIZE];
+    let summary = format!(
+        "{count} pixels, their mean {mean:.4} off, the farthest {most:.4} off at [{x}, {y}]: {}",
+        light[most_at as usize]
+    );
+    println!("{summary}");
+    assert!(most < 0.02 && mean < 0.005, "{summary}");
+}
+
+/// What blends splits at the raster's nearest glass, a fragment at a time: glass covers what's
+/// behind it as it covers what's opaque, and what's in front covers the glass.
+///
+/// A smooth pane, which multiplies what's behind it, and a rough one, which lets through the view
+/// as drawn before glass, lie side by side over an unlit floor, seen straight down. Glass seen so
+/// shows what's behind it times what it lets through, plus its own light: floors of two grays give
+/// both at each pixel. A blended sheet crosses the panes along the view's middle row. Where it's
+/// behind the glass, it shows through as the floor does; where it's in front, it covers the glass
+/// by its alpha. Particles of the sheet's color, square, behind and in front of each pane, show
+/// alike.
+fn what_blends_splits_at_the_rasters_nearest_glass() {
+    const SIZE: u32 = 64;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Over {
+        Nothing,
+        Sheet,
+        Particles,
+    }
+    let viewpoint = looking_down(Vec3::new(0.0, 10.0, 0.0), 6.0, 100.0);
+    let viewport = filling([SIZE, SIZE]);
+    let (alpha, color) = (0.6, Vec3::new(1.0, 0.7, 0.4));
+    let [dark, light] = [0.2, 0.8];
+    // The sheet rises toward the eye as z falls, through the glass's height, 3, where z is 0.
+    let tilt = math::libm::atanf(0.5);
+    let sheet_height = |z: f32| 3.0 - 0.5 * z;
+    // Over each pane, behind it and in front.
+    let particles_at =
+        [-2.0, 2.0].map(|x| [(1.5, 1.5), (5.0, -1.5)].map(|(y, z)| Vec3::new(x, y, z)));
+    // Squares 2.8 wide, born at tick 0 if `born` and drawn at tick 64, each where it's born.
+    let particle = |id: u64, at: Vec3, born: bool| {
+        let at = Mat4::from_translation(at);
+        let births = Births {
+            first: 0,
+            count: u32::from(born),
+            time: 0.0,
+            every: 1.0,
+            from: at,
+            to: at,
+            along: 1.0,
+            step: 0.0,
+        };
+        let emission = Emission {
+            shape: EmitterShape::Point,
+            speed: [0.0; 2],
+            lifetime: [10.0; 2],
+            spin: [0.0; 2],
+            acceleration: Vec3::ZERO,
+            drag: 0.0,
+            size: [2.8; 2],
+            color: [color.extend(alpha); 2],
+            texture: Some(Texture::WHITE),
+            cells: [1, 1],
+            additive: false,
+            stretch: 0.0,
+            softness: 0.0,
+        };
+        Particles {
+            id,
+            fresh: false,
+            most: 1,
+            now: 64.0,
+            tick: 1.0 / 64.0,
+            births,
+            bursts: Bursts::none(at),
+            emission,
+        }
+    };
+    let lit = |floor: f32, over: Over| {
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        // Glass takes the sky's light: without light to see by, it covers as other materials do.
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.1; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let unlit = |color: Vec4, alpha| Material {
+            base_color: color,
+            unlit: true,
+            alpha,
+            double_sided: true,
+            ..Material::default()
+        };
+        let mut drawn = |material: &Material| {
+            let material = stores.materials.add(material);
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+        };
+        let ground = drawn(&unlit(Vec3::splat(floor).extend(1.0), AlphaMode::Opaque));
+        let [smooth, rough] = [0.0, 0.2].map(|roughness| {
+            let pane = Finish::Pane {
+                color: Vec3::new(0.9, 0.5, 0.3),
+                roughness,
+                ior: 1.5,
+            };
+            drawn(&pane.material())
+        });
+        let sheet = drawn(&unlit(color.extend(alpha), AlphaMode::Blend));
+        let scene = |born: bool| {
+            let mut draws = Draws::default();
+            draws.push_draw(facing_up(40.0, Vec3::ZERO), &ground, 0);
+            // The smooth pane from x -4 to 0 and the rough one from 0 to 4, each 8 deep.
+            let lying = Quat::from_rotation_x(-FRAC_PI_2);
+            for (glass, x) in [(&smooth, -2.0), (&rough, 2.0)] {
+                let size = Vec3::new(4.0, 8.0, 1.0);
+                let placed =
+                    Mat4::from_scale_rotation_translation(size, lying, Vec3::new(x, 3.0, 0.0));
+                draws.push_draw(placed, glass, 0);
+            }
+            if over == Over::Sheet {
+                let scale = Vec3::new(8.0, 8.0 / math::libm::cosf(tilt), 1.0);
+                let tilted = Quat::from_rotation_x(-FRAC_PI_2 + tilt);
+                let placed = Mat4::from_scale_rotation_translation(scale, tilted, Vec3::Y * 3.0);
+                draws.push_draw(placed, &sheet, 0);
+            }
+            if over == Over::Particles {
+                for (id, &at) in (1..).zip(particles_at.as_flattened()) {
+                    draws.push_particles(particle(id, at, born));
+                }
+            }
+            draws
+        };
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            viewpoint,
+            &scene(true),
+        );
+        render_without_ui(
+            &mut renderer,
+            stores.data(viewport, viewpoint, &scene(false)),
+        );
+        light_read(&renderer)
+    };
+    let dark_floor = lit(dark, Over::Nothing);
+    let light_floor = lit(light, Over::Nothing);
+    let world_from_clip = viewpoint.view_projection(1.0).inverse();
+    for over in [Over::Sheet, Over::Particles] {
+        let shown = lit(light, over);
+        // Of each pane, in front and behind: pixels, the farthest off, and how far what blends
+        // over the glass would be from what shows behind it.
+        let mut seen = [[(0, 0.0f32, 0.0f32); 2]; 2];
+        for at in 0..SIZE * SIZE {
+            let [x, y] = [at % SIZE, at / SIZE].map(|side| (side as f32 + 0.5) / SIZE as f32);
+            let point =
+                world_from_clip.project_point3(Vec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 0.5));
+            // Away from the panes' seam, from where the sheet crosses them, and from the
+            // particles' edges, which rough glass blurs.
+            let height = if over == Over::Sheet {
+                let height = sheet_height(point.z);
+                ((height - 3.0).abs() >= 0.4).then_some(height)
+            } else {
+                let inside = |at: &Vec3| (point.x - at.x).abs().max((point.z - at.z).abs()) < 0.6;
+                (particles_at.as_flattened().iter())
+                    .find(|at| inside(at))
+                    .map(|at| at.y)
+            };
+            let Some(height) = height.filter(|_| point.x.abs() >= 0.75) else {
+                continue;
+            };
+            let at = at as usize;
+            let passes = (light_floor[at] - dark_floor[at]) / (light - dark);
+            let own = light_floor[at] - passes * light;
+            let covering = alpha * color + (1.0 - alpha) * light_floor[at];
+            let behind = height < 3.0;
+            let expected = if behind {
+                passes * (alpha * color + (1.0 - alpha) * light) + own
+            } else {
+                covering
+            };
+            let off = (shown[at] / expected - Vec3::ONE).abs().max_element();
+            let unsplit = (covering / expected - Vec3::ONE).abs().max_element();
+            let entry = &mut seen[usize::from(point.x > 0.0)][usize::from(behind)];
+            *entry = (entry.0 + 1, entry.1.max(off), entry.2.max(unsplit));
+        }
+        let summary = format!("{seen:?}");
+        let name = ["the sheet", "the particles"][usize::from(over == Over::Particles)];
+        println!("{name}, of the smooth and the rough pane, in front and behind: {summary}");
+        let least = if over == Over::Sheet { 300 } else { 100 };
+        for (pane, sides) in seen.iter().enumerate() {
+            for (behind, &(count, most, unsplit)) in sides.iter().enumerate() {
+                let case = format!("{name}, pane {pane}, behind {behind}: {summary}");
+                assert!(count > least && most < 0.01, "{case}");
+                // What blends behind the glass shows otherwise than over it.
+                assert!(behind == 0 || unsplit > 0.1, "{case}");
+            }
         }
     }
 }

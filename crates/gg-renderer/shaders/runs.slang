@@ -40,4 +40,6 @@ struct Run {
     // Its mesh buffer's address, low word first, for the visibility buffer's shading to read
     // meshlets' vertices: words, as cull.slang says why.
     uint2 vertices;
+    // 1 if its shader casts what passes of the shadows' light, as glass's do, else 0.
+    uint passes;
 };

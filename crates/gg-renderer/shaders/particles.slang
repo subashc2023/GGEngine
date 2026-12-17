@@ -179,7 +179,7 @@ Drawn fragment_main(Varyings input) {
     // from picks. It writes no depth, so it keeps early depth testing.
     float shown = input.additive != 0 ? max(premultiplied.r, max(premultiplied.g, premultiplied.b))
                                       : alpha;
-    if (!(shown >= 1.0 / 1024.0)) {
+    if (!(shown >= 1.0 / 1024.0) || split_away(push.frame.split, input.position)) {
         discard;
     }
     Drawn out;

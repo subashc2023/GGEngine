@@ -8,6 +8,7 @@ use gg_gpu::{ColorImage, Device, Format};
 
 use crate::ao::AoPass;
 use crate::atmosphere::AtmospherePass;
+use crate::behind::BehindPass;
 use crate::bloom::BloomPass;
 use crate::cluster::Lighting;
 use crate::depth_of_field::DepthOfFieldPass;
@@ -59,6 +60,8 @@ pub(crate) struct Passes {
     pub(crate) particles: ParticlePass,
     pub(crate) ao: AoPass,
     pub(crate) reflections: ReflectionPass,
+    /// Copies the view behind glass that bends light.
+    pub(crate) behind: BehindPass,
     /// Meters the view.
     pub(crate) exposure: ExposurePass,
     pub(crate) depth_of_field: DepthOfFieldPass,
@@ -106,6 +109,7 @@ impl Passes {
             let particles = parallel::make(scope, || ParticlePass::new(device));
             let ao = parallel::make(scope, || AoPass::new(device));
             let reflections = parallel::make(scope, || ReflectionPass::new(device));
+            let behind = parallel::make(scope, || BehindPass::new(device));
             let exposure = parallel::make(scope, || ExposurePass::new(device));
             let depth_of_field = parallel::make(scope, || DepthOfFieldPass::new(device));
             let motion_blur = parallel::make(scope, || MotionBlurPass::new(device));
@@ -133,6 +137,7 @@ impl Passes {
                 particles: particles.made()?,
                 ao: ao.made()?,
                 reflections: reflections.made()?,
+                behind: behind.made()?,
                 exposure: exposure.made()?,
                 depth_of_field: depth_of_field.made()?,
                 motion_blur: motion_blur.made()?,

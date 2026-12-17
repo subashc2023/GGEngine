@@ -9,11 +9,13 @@ use super::{
     canvas_projection,
 };
 use crate::atmosphere::AerialData;
+use crate::behind::{BehindData, SplitData};
 use crate::cluster::ClusterData;
 use crate::display::OutputLight;
 use crate::fog::FogData;
 use crate::mesh::{
-    Casting, CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Runs, Shaded, Uploaded, Way,
+    Casting, CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Part, Runs, Shaded, Uploaded,
+    Way,
 };
 use crate::particles::{Emitted, ParticleDraws};
 use crate::reflections::ReflectionData;
@@ -21,8 +23,8 @@ use crate::shadow::{self, CASCADES, OUTLINE, ShadowData, TILES};
 use crate::sky::{SkyData, SkyLit, Source};
 use crate::upscale;
 use crate::{
-    Channel, DrawCounts, RenderData, ViewMode, ao, atmosphere, exposure, reflections, taa,
-    view_mode,
+    Channel, DrawCounts, Reflections, RenderData, ViewMode, ao, atmosphere, exposure, fog,
+    reflections, taa, view_mode,
 };
 
 /// The frames of noise the sky's specular taps turn through under TAA: `noise_at`'s 64 in
@@ -192,6 +194,8 @@ impl Recorder<'_> {
             coat: self.passes.meshes.coat_address(),
             radiance: 0,
             radiance_size: 0,
+            behind: BehindData::default(),
+            split: SplitData::default(),
         }
     }
 
@@ -231,9 +235,9 @@ impl Recorder<'_> {
                     casting: Casting::All,
                 };
                 // The cascades' views, as the frame's plan counted them: of the still maps it
-                // draws, nearest first, then of what moves over the moving maps. Then the fog's
-                // cover's.
-                let mut cascades = [seen; 2 * CASCADES + 1];
+                // draws, nearest first, then of what moves over the moving maps, then of the
+                // glass that casts in them all. Then the fog's cover's.
+                let mut cascades = [seen; 2 * CASCADES + 2];
                 let mut count = 0;
                 if let Some(shadows) = &before.shadows {
                     let fitted = &shadows.cascades;
@@ -273,6 +277,21 @@ impl Recorder<'_> {
                             let tiles = Some((drawn, fitted.origin(i)));
                             view(i, [Vec4::W; OUTLINE], tiles, Casting::Moving);
                         }
+                    }
+                    // All the glass the cascades' boxes take, at the nearest's texels, within the
+                    // view's outline as the farthest grows it.
+                    if shadows.passing.is_some() {
+                        let (clip_from_world, size) = fitted.passing_box();
+                        cascades[count] = CullView {
+                            clip_from_world,
+                            size,
+                            clamped: true,
+                            casters: fitted.casters(CASCADES - 1),
+                            least: 0.0,
+                            tiles: None,
+                            casting: Casting::Passing,
+                        };
+                        count += 1;
                     }
                 }
                 // Like a cascade's map drawn afresh: all that casts in its box.
@@ -397,6 +416,29 @@ impl Recorder<'_> {
                     )?;
                 }
             }
+            // What glass lets through, into each cascade's map of it, from the glass's view: its
+            // shader reads the shadows as the view does, to test against the map the view reads.
+            if let Some(passing) = &shadows.passing {
+                slot += 1;
+                let glass = runs(before.cull.as_ref(), slot);
+                let size = shadows.cascades.passing_size();
+                for (i, &(pass, _)) in passing.iter().enumerate() {
+                    let mut pass =
+                        (frame.render(pass)).expect("the graph's own images are always there");
+                    let sampled = |image| pass.sampled(image);
+                    let passing_data = FrameData {
+                        shadows: shadows.cascades.data(shadows.maps.map(sampled), None),
+                        shadow_places: shadows.cascades.places(),
+                        ..unbiased
+                    };
+                    let address = pass.upload(bytemuck::bytes_of(&passing_data))?.address();
+                    let clip = shadows.cascades.passing_clip(i);
+                    let way = Way::Passing(i as u32);
+                    (self.passes.meshes).draw(
+                        &mut pass, clip, address, false, size, draws, uploaded, glass, way, None,
+                    )?;
+                }
+            }
         }
         // What covers the fog, from above, by the culling's last view before the second pass's.
         if let Some((pass, cover)) = cover {
@@ -477,8 +519,10 @@ impl Recorder<'_> {
         let reflections = early.and_then(|early| early.reflections.as_ref());
         let view_data = |sampled: &dyn Fn(ImageId) -> u32| {
             let lit = sky_data(viewing, sampled);
-            let shadows = (before.shadows.as_ref())
-                .map(|shadows| shadows.cascades.data(shadows.maps.map(sampled)));
+            let shadows = (before.shadows.as_ref()).map(|shadows| {
+                let passing = (shadows.passing).map(|passing| passing.map(|(_, map)| sampled(map)));
+                shadows.cascades.data(shadows.maps.map(sampled), passing)
+            });
             let shadow_places = (before.shadows.as_ref())
                 .map_or([Vec4::ZERO; CASCADES], |shadows| shadows.cascades.places());
             let sky = lit.map(|sky| sky.data.luminance);
@@ -722,8 +766,15 @@ impl Recorder<'_> {
             let drawn = &self.passes.sky;
             drawn.draw(&mut pass, &data.viewpoint, aspect, jitter, &sky, exposure);
         }
+        // Up to its glass if a pass of its own draws the glass, and the rest after it.
+        let beside_visibility = matches!(drawn.opaque, Opaque::Visibility { .. });
         let way = Way::Shaded {
-            beside_visibility: matches!(drawn.opaque, Opaque::Visibility { .. }),
+            beside_visibility,
+            part: if drawn.glass.is_some() {
+                Part::BeforeGlass
+            } else {
+                Part::Whole
+            },
         };
         let runs = |slot| runs(cull, slot);
         // In fog, a view that culls nothing has nothing opaque to draw before the fog except the
@@ -764,7 +815,9 @@ impl Recorder<'_> {
             )?;
         }
         // Soft particles' distances are found from what's opaque. In fog, what's opaque is fogged,
-        // the sky included. Then what blends draws over it in its own pass, and fogs itself.
+        // the sky included. Then what blends draws over it in its own pass, and fogs itself. Where
+        // it splits at glass, the nearest glass's depth draws first, and the pass then draws what
+        // blends after the scene's place behind that glass, which glass covers.
         if let Some(blended) = &drawn.blended {
             drop(pass);
             if let Some(distances) = blended.distances {
@@ -783,17 +836,99 @@ impl Recorder<'_> {
                 )?,
                 None => shared,
             };
-            pass = (frame.render(blended.pass)).expect("the graph's own images are always there");
             let rest = match cull {
                 Some(plan) => Runs::Rest(plan),
                 None => Runs::All,
             };
+            let (at, draws) = (view_projection, data.draws);
+            if let Some((glass_depth, _)) = blended.glass_depth {
+                let mut pass =
+                    (frame.render(glass_depth)).expect("the graph's own images are always there");
+                let way = Way::GlassDepth;
+                meshes.draw(
+                    &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None,
+                )?;
+            }
+            pass = (frame.render(blended.pass)).expect("the graph's own images are always there");
             let fading = (born.copied().zip(blended.distances))
                 .map(|(born, (_, distances))| born.fading(pass.sampled(distances)));
             let born = fading.as_ref().or(born);
-            let (at, draws) = (view_projection, data.draws);
             counts += meshes.draw(
                 &mut pass, at, fogged, biased, size, draws, uploaded, rest, way, born,
+            )?;
+            if let Some((_, glass_depth)) = blended.glass_depth {
+                let fog = match drawn.fog.as_ref().and_then(fog::Plan::sums) {
+                    Some(sums) => frame_data.fog.summed(pass.sampled(sums)),
+                    None => frame_data.fog,
+                };
+                let behind_data = FrameData {
+                    fog,
+                    split: SplitData::behind(pass.sampled(glass_depth)),
+                    ..frame_data
+                };
+                let behind = pass.upload(bytemuck::bytes_of(&behind_data))?.address();
+                let way = Way::Shaded {
+                    beside_visibility,
+                    part: Part::BehindGlass,
+                };
+                counts += meshes.draw(
+                    &mut pass, at, behind, biased, size, draws, uploaded, rest, way, born,
+                )?;
+            }
+        }
+        // Glass draws in a pass of its own, from what its pass drew before it, and the back faces
+        // of solids' glass that bends light. What blends after the scene's place draws there too,
+        // except what of it splits and is behind the nearest glass.
+        if let Some(glass) = &drawn.glass {
+            drop(pass);
+            let rest = match cull {
+                Some(plan) => Runs::Rest(plan),
+                None => Runs::All,
+            };
+            let (at, draws) = (view_projection, data.draws);
+            if let Some(backs) = glass.behind.backs {
+                let mut pass =
+                    (frame.render(backs.pass)).expect("the graph's own images are always there");
+                let way = Way::GlassBacks;
+                meshes.draw(
+                    &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None,
+                )?;
+            }
+            self.passes.behind.record(frame, &glass.behind);
+            pass = (frame.render(glass.pass)).expect("the graph's own images are always there");
+            let thickness = (data.reflections.filter(Reflections::reflects))
+                .map_or(Reflections::default().thickness, |reflections| {
+                    reflections.thickness
+                });
+            let fog = match drawn.fog.as_ref().and_then(fog::Plan::sums) {
+                Some(sums) => frame_data.fog.summed(pass.sampled(sums)),
+                None => frame_data.fog,
+            };
+            let glass_depth = drawn
+                .blended
+                .as_ref()
+                .and_then(|blended| blended.glass_depth);
+            let glass_data = FrameData {
+                fog,
+                behind: glass
+                    .behind
+                    .data(|image| pass.sampled(image), at, thickness),
+                split: glass_depth.map_or(SplitData::default(), |(_, image)| {
+                    SplitData::in_front(pass.sampled(image))
+                }),
+                ..frame_data
+            };
+            let glassed = pass.upload(bytemuck::bytes_of(&glass_data))?.address();
+            let distances = drawn.blended.as_ref().and_then(|blended| blended.distances);
+            let fading = (born.copied().zip(distances))
+                .map(|(born, (_, distances))| born.fading(pass.sampled(distances)));
+            let born = fading.as_ref().or(born);
+            let way = Way::Shaded {
+                beside_visibility,
+                part: Part::FromGlass,
+            };
+            counts += meshes.draw(
+                &mut pass, at, glassed, biased, size, draws, uploaded, rest, way, born,
             )?;
         }
         // The canvas's data. It has no ambient occlusion or reflections, because those are of the

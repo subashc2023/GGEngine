@@ -198,8 +198,8 @@ void light_main(uint3 froxel: SV_DispatchThreadID) {
     float3 point = eye + way * volume_distance(fog, at.z);
     float density = fog.density * exp(min(fog.falloff * (fog.height - point.y), DENSEST));
     // Toward the light, so the shadows' normal offset is none.
-    float sunlit = frame.shadows.light == NO_LIGHT
-        ? 1.0
+    float3 sunlit = frame.shadows.light == NO_LIGHT
+        ? float3(1.0)
         : shadowed(frame, point, fog.to_sun, fog.to_sun);
     float sky = volume.cover.texture == 0
         ? 1.0

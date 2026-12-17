@@ -15,20 +15,32 @@ use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture, codes};
 
 /// The model shaders, compiled by the build.
 ///
-/// `shaders/model.slang` is for blending materials. The three files that include it are for opaque
-/// ones, masked ones and glass.
+/// `shaders/model.slang` is for blending materials. The four files that include it are for opaque
+/// ones, masked ones, glass, and glass that bends light or blurs it.
 pub(crate) static BLENDED_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model.spv"));
 pub(crate) static OPAQUE_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque.spv"));
 pub(crate) static MASKED_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked.spv"));
 pub(crate) static GLASS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model_glass.spv"));
+pub(crate) static REFRACTING_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_refracting.spv"));
 /// The masked vertex shader again, with `shadow_main`, which draws its shadows cut out.
 pub(crate) static MASKED_SHADOW_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_shadow.spv"));
 /// The glass vertex shader again, with `through_main`, multiplying what's behind by what passes.
 pub(crate) static GLASS_THROUGH_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_glass_through.spv"));
+/// The vertex shader of glass that bends light again, with `back_main`, which draws its solids'
+/// back faces' normals.
+pub(crate) static REFRACTING_BACKS_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_refracting_backs.spv"));
+/// Each glass vertex shader again, with `passing_main`, which draws what the glass lets through of
+/// the shadows' light into their maps of it.
+pub(crate) static GLASS_PASSING_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_glass_passing.spv"));
+pub(crate) static REFRACTING_PASSING_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_refracting_passing.spv"));
 
 /// The opaque and masked shaders again, for devices without mesh shaders.
 ///
@@ -230,13 +242,15 @@ pub struct Material {
     ///
     /// Its glass is Cycles' Principled BSDF's, beside the dielectric's coat and base. Without a
     /// [`Material::volume`], it's a thin wall, as the Principled BSDF's Thin Wall: two faces, the
-    /// light between them summed, which a smooth wall passes straight through.
+    /// light between them summed, which a smooth wall passes straight through and a rough one
+    /// blurs.
     pub transmission: f32,
     /// What its glass holds, as KHR_materials_volume has it: `None` for a thin wall.
     ///
     /// Paths traced refract light into a solid's glass and out of it by [`Material::ior`], as
-    /// Cycles' Principled BSDF's glass does, and darken it inside by the volume's attenuation. The
-    /// raster passes what's behind each face straight through.
+    /// Cycles' Principled BSDF's glass does, and darken it inside by the volume's attenuation. So
+    /// does the raster, from the view as drawn before its glass that bends light
+    /// (ARCHITECTURE.md's Glass).
     pub volume: Option<Volume>,
     /// The index of refraction of its glass, KHR_materials_ior's: 1.5 by default, glTF's.
     ///
@@ -371,16 +385,25 @@ pub struct Materials {
 #[derive(Clone, Copy)]
 struct Drawn {
     alpha: AlphaMode,
-    /// Lit, with transmission: it takes the glass shader whatever its alpha mode.
+    /// Lit, with transmission: it takes a glass shader whatever its alpha mode.
     glass: bool,
+    /// Glass that bends light or blurs it, a solid's or a rough wall's: it takes the shader of
+    /// glass that bends light ([`Shaders::refracting_glass`]).
+    bends: bool,
     double_sided: bool,
 }
 
 impl Drawn {
     fn of(material: &Material) -> Self {
+        let glass = material.transmission > 0.0 && !material.unlit;
+        let rough = match material.workflow {
+            Workflow::MetallicRoughness { roughness, .. } => roughness > 0.0,
+            Workflow::SpecularGlossiness { glossiness, .. } => glossiness < 1.0,
+        };
         Self {
             alpha: material.alpha,
-            glass: material.transmission > 0.0 && !material.unlit,
+            glass,
+            bends: glass && (material.volume.is_some() || rough),
             double_sided: material.double_sided,
         }
     }
@@ -579,7 +602,8 @@ impl MeshDraw {
     /// A draw of `mesh` with `material`, one of `materials`, with its faces, untinted and not
     /// emissive.
     ///
-    /// It draws through the engine's model shader for the material's alpha mode, or for glass.
+    /// It draws through the engine's model shader for the material's alpha mode, or for glass, or
+    /// for glass that bends light or blurs it: a solid's or a rough wall's.
     /// `shaders` adds that shader when first asked.
     ///
     /// # Panics
@@ -594,7 +618,9 @@ impl MeshDraw {
         let Some(&drawn) = materials.drawn.get(material.index as usize) else {
             panic!("material {} is one of another `Materials`", material.index);
         };
-        let shader = if drawn.glass {
+        let shader = if drawn.bends {
+            shaders.refracting_glass()
+        } else if drawn.glass {
             shaders.glass()
         } else {
             shaders.model(drawn.alpha)

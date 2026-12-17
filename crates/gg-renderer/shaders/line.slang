@@ -112,7 +112,7 @@ Targets fragment_main(Varyings input) {
     float4 color = line.color;
     color.a *= covered.x * covered.y * saturate(line.width);
     // Its ID would hide what's behind from picks.
-    if (color.a == 0.0) {
+    if (color.a == 0.0 || split_away(push.frame.split, input.position)) {
         discard;
     }
     Targets out;

@@ -2,16 +2,23 @@
 // material, tint and emissive. It writes its ID, and its motion in the world since the frame
 // before, for antialiasing. `Params` matches `Params` in src/model.rs byte for byte.
 //
-// As is, it's for blended materials: it discards what's fully transparent, for picks, and writes
-// no depth, keeping early depth testing. model_opaque.slang and model_masked.slang include it with
-// OPAQUE or MASKED defined, for materials drawn fully opaque, alpha 1:
+// As is, it's for blended materials: it discards what's fully transparent, for picks, and what
+// its pass doesn't draw at the view's glass (mesh.slang's `split_away`). It writes no depth,
+// keeping early depth testing. model_opaque.slang and model_masked.slang include it with OPAQUE or
+// MASKED defined, for materials drawn fully opaque, alpha 1:
 // - Only MASKED discards, below the cutoff: discarding while writing depth loses early depth
 //   testing on some GPUs. Its shadows are cut out by `shadow_main`; opaque ones draw whole,
 //   without a fragment shader.
 // - Both draw normals by `normal_main` for the view's reflections, where they aren't drawn into
 //   the visibility buffer.
 // model_glass.slang includes it with GLASS defined, for glass in any alpha mode: `through_main`
-// multiplies what's behind by what passes through it, then `fragment_main` adds its own light.
+// multiplies what's behind by what passes through it, then `fragment_main` adds its own light,
+// which reflects the view as drawn before glass (refraction.slang).
+// model_refracting.slang includes it with REFRACTING defined too, for glass that bends light or
+// blurs it, a solid's or a rough wall's: `fragment_main` draws its own light over what it lets
+// through of the view as drawn before it (refraction.slang), and writes depth. `back_main` draws a
+// solid's back faces' normals, from which its rays leave it. Both glass shaders draw what they let
+// through of the shadows' light into their maps of it by `passing_main`.
 //
 // What blends fogs itself (fog.slang); the fog's pass fogs what's opaque.
 //
@@ -20,6 +27,9 @@
 
 #include "shading.slang"
 #include "fog.slang"
+#if defined(GLASS)
+#include "refraction.slang"
+#endif
 
 struct Params {
     // The material's index in the frame's table.
@@ -207,8 +217,17 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     if (color.a == 0.0) {
         discard;
     }
+#if defined(REFRACTING)
+    // A solid's glass draws twice: its front faces, then its back faces seen from inside it, where
+    // no front face is nearer (`Push::draw` 1). A thin wall's draws once, its faces as it has them.
+    bool solid = (material.flags & SOLID) != 0;
+    bool seen_front = front != (input.side.x < 0.0);
+    if (push.draw == 0 ? solid && !seen_front : !solid || seen_front) {
+        discard;
+    }
+#endif
 #elif !defined(OPAQUE)
-    if (color.a == 0.0) {
+    if (color.a == 0.0 || split_away(frame.split, input.position)) {
         discard;
     }
 #endif
@@ -230,12 +249,30 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     occlusion = ambient(frame, pixel, occlusion);
     reflected = reflection(frame, pixel, roughness);
     taps = true;
+#elif defined(GLASS)
+    // Glass reflects the view as drawn before it.
+    reflected = glass_reflection(frame, material, input, shows_front, mapped, roughness);
 #endif
     out.color = lit(frame, whole.lights, whole.coat, material, input.world, input.normal,
                     input.tangent, shows_front, color, surface, roughness, mapped, occlusion,
                     emission, reflected, pixel, taps, true);
     out.motion = float4(input.moved, 0.0);
-#if defined(GLASS)
+#if defined(REFRACTING)
+    // Its light where it covers, `a`, over what it lets through of the view as drawn before it,
+    // which is hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T), as
+    // `GLASS` below takes it. What it doesn't cover shows past it, by premultiplied alpha.
+    float a = color.a;
+    Through through = refracting(frame, material, input, shows_front, color, surface, mapped);
+    float3 passed = through.passed;
+    float3 inscattered = float3(0.0);
+    if (frame.view_mode == VIEW_MODE_LIGHT) {
+        inscattered = hazed(frame, input.world, float3(0.0));
+    }
+    float3 own = a * (out.color.rgb + through.inner - passed * inscattered);
+    float4 fog = fog_at(*frame, input.world);
+    float3 shown = own * fog.a + a * (fog.rgb * (1.0 - passed) + passed * through.light);
+    out.color = float4(min(shown, BRIGHTEST), a);
+#elif defined(GLASS)
     // Its light where it covers, `a`, added to what `through_main` left of what's behind, which is
     // hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T).
     float a = color.a;
@@ -261,6 +298,28 @@ float covered(Material material, float alpha) {
         return 0.0;
     }
     return (material.flags & BLENDED) != 0 ? alpha : 1.0;
+}
+
+// What glass reflects of the view as drawn before it (refraction.slang's `found_shown`), as `lit`
+// takes the view's reflections: what the mirror's way off its shading normal finds, exposed,
+// blurred by its lobe of `roughness`, and 1 in alpha. Else nothing, and `lit` takes the sky's light.
+// None where the view shows an input, or without the view as drawn before glass, as on the canvas.
+float4 glass_reflection(Frame* frame, Material material, Varyings input, bool shows_front,
+                        float2 mapped, float roughness) {
+    bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
+    if (input_shown || frame.behind.levels == 0) {
+        return float4(0.0);
+    }
+    float3 to_eye = normalize(frame.eye.xyz - input.world * frame.eye.w);
+    float3 vertex_normal;
+    float3 normal = shading_normal(material, input.normal, input.tangent, shows_front, mapped,
+                                   vertex_normal);
+    // A mirror turns a way twice as far as its normal: GGX's slopes spread by alpha² / 2 each way,
+    // a reflection's ways by 2 alpha² (`spread_roughness`).
+    float alpha = roughness * roughness;
+    float3 spread = float3(0.0, 0.0, 2.0 * alpha * alpha);
+    return found_shown(frame, push.clip_from_world, push.view, input.world,
+                       reflect(-to_eye, normal), spread);
 }
 
 // What passes straight through glass toward the view (`passing`); none where the view shows an
@@ -300,6 +359,145 @@ Shaded through_main(Varyings input, bool front: SV_IsFrontFace) {
     out.id = input.id;
     out.motion = float4(input.moved, 0.0);
     return out;
+}
+
+// The least share of light glass lets through into the shadows' maps of it, against log(0).
+static const float LEAST_PASSED = 1e-6;
+
+// What glass lets through of the light casting the frame's shadows, into cascade `push.draw`'s map
+// of it (shading.slang's `passed_through`): its optical depth in rgb, -ln of what it lets through,
+// which the map sums (`Blend::Summed`), and its depth in alpha, of which the map keeps the nearest
+// the light. Drawn from the light, both sides of each triangle, after the cascade's shadow map.
+// Glass farther from the light than what that map holds there adds nothing: no point the map
+// lights there is behind it.
+// - A thin wall lets through what its slab does along the light (`slab`), at its interpolated
+//   normal, as paths traced pass a smooth wall's light to their shadow rays (trace.slang's
+//   `passed`). Where it blends, it covers its alpha's share.
+// - A solid lets through, at each face, what the face's Fresnel leaves at its interpolated normal,
+//   times its color's square root, as the view's glass does (shading.slang's `glass_faces`), and
+//   its glass's share once, where the light comes in. Inside, light falls by Beer and Lambert's law
+//   along a straight line. Each face adds the absorption times its distance toward the light from
+//   the instance's origin where the light comes in, and takes it away where it leaves. Each
+//   distance stops at what the shadow map holds, so a solid partly past that absorbs only to
+//   there, and one wholly past it nothing.
+[shader("fragment")]
+float4 passing_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
+    // Loaded whole, as `shadow_main` says why; the shadows read through `frame`.
+    Frame whole = loadAligned<8>(push.frame);
+    Frame* frame = push.frame;
+    Material material = whole.materials[push.params[input.instance].material];
+    // Sampled before the discard, as `fragment_main` says why. The maps have their own texels, so
+    // no bias.
+    float4 color = sampled(material, 0, input.uv, 0.0) * material.base_color * input.color
+        * tint_of(input.instance);
+    float4 surface = sampled(material, 1, input.uv, 0.0);
+    float a = covered(material, color.a);
+    if (a == 0.0) {
+        discard;
+    }
+    // Where it is in the cascade's box and its shadow map, as shading.slang's `shadowed` reads it.
+    uint i = push.draw;
+    float4x4 light_from_world = frame.shadows.light_from_world;
+    float3 light = mul(light_from_world, float4(input.world, 1.0)).xyz;
+    float4 cascade = frame.shadows.cascades[i];
+    float4 placed = frame.shadow_places[i];
+    float3 n = (light - cascade.xyz) * cascade.w;
+    float depth = n.z * placed.z + placed.w;
+    float size = frame.shadows.map_size;
+    float2 uv = frac(n.xy * float2(0.5, -0.5) * SPAN + placed.xy);
+    uint2 texel = min(uint2(uv * size), uint2(size - 1.0));
+    float held = textures[NonUniformResourceIndex(frame.shadows.maps[i])].Load(int3(texel, 0)).r;
+    // Reversed, depth falls away from the light.
+    bool nearer = depth >= held;
+    float shown = nearer ? saturate(depth) : 0.0;
+    // The light space's +Z, toward the light.
+    float3 to_light = normalize(light_from_world[2].xyz);
+    float c = max(abs(dot(normalize(input.normal), to_light)), 1e-4);
+    bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
+    float metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
+    float weight = (1.0 - metallic) * material.transmission;
+    if ((material.flags & SOLID) == 0) {
+        if (!nearer) {
+            return float4(0.0);
+        }
+        float3 reflected;
+        float3 passed;
+        slab(c, material.ior, color.rgb, reflected, passed);
+        float3 through = 1.0 - a * (1.0 - weight * passed);
+        return float4(-log(max(through, LEAST_PASSED)), shown);
+    }
+    // The light comes in where the light sees a face's front.
+    bool coming_in = front != (input.side.x < 0.0);
+    float3 deep = float3(0.0);
+    if (nearer) {
+        float3 face = (1.0 - fresnel_dielectric(c, material.ior)) * sqrt(saturate(color.rgb));
+        float3 through = coming_in ? 1.0 - a * (1.0 - weight * face) : face;
+        deep = -log(max(through, LEAST_PASSED));
+    }
+    float4x4 transform = push.transforms[input.instance];
+    float4 origin = float4(transform[0][3], transform[1][3], transform[2][3], 1.0);
+    float held_z = (held - placed.w) / placed.z / cascade.w + cascade.z;
+    float toward = max(light.z, held_z) - mul(light_from_world, origin).z;
+    deep += material.absorption * (coming_in ? toward : -toward);
+    return float4(deep, shown);
+}
+#endif
+
+#if defined(REFRACTING)
+// What glass that bends light lets through toward the view where it shows (refraction.slang): none
+// where the view shows an input, or has no light to see by, where it covers as other materials do,
+// and none without the view as drawn before it, as on the canvas.
+Through refracting(Frame* frame, Material material, Varyings input, bool shows_front,
+                   float4 color, float4 surface, float2 mapped) {
+    Through none = none_through();
+    bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
+    bool unlit = frame.light_count == 0 && frame.specular_levels == 0;
+    if (input_shown || unlit || frame.behind.levels == 0) {
+        return none;
+    }
+    float3 to_eye = normalize(frame.eye.xyz - input.world * frame.eye.w);
+    float3 vertex_normal;
+    float3 normal = shading_normal(material, input.normal, input.tangent, shows_front, mapped,
+                                   vertex_normal);
+    bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
+    float metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
+    float weight = (1.0 - metallic) * material.transmission;
+    float glassy = glass_roughness(material, surface);
+    float2 pixel = input.position.xy;
+    if ((material.flags & SOLID) == 0) {
+        return wall_through(frame, push.clip_from_world, push.view, material, input.world,
+                            normal, to_eye, color.rgb, weight, glassy, pixel);
+    }
+    if (shows_front) {
+        return solid_through(frame, push.clip_from_world, push.view, material, input.world,
+                             normal, to_eye, color.rgb, weight, glassy, pixel);
+    }
+    return solid_from_inside(frame, push.clip_from_world, push.view, material, input.world,
+                             normal, to_eye, color.rgb, weight);
+}
+
+// A solid's back face's normal in the world, facing out of it, as `fragment_main` bends it, and 1
+// in alpha: for glass that bends light to find where its rays leave the solid
+// (refraction.slang). Drawn alone, nearest first; none of a thin wall's, nor of a front face, which
+// a double-sided solid draws here too.
+[shader("fragment")]
+float4 back_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
+    // Loaded whole, as `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    Material material = frame.materials[push.params[input.instance].material];
+    // Sampled before the discard, as `fragment_main` says why.
+    float4 color =
+        sampled(material, 0, input.uv, frame.mip_bias) * material.base_color * input.color
+        * tint_of(input.instance);
+    float2 mapped = sampled(material, 2, input.uv, frame.mip_bias).xy * 2.0 - 1.0;
+    bool seen_front = front != (input.side.x < 0.0);
+    if ((material.flags & SOLID) == 0 || seen_front || covered(material, color.a) == 0.0) {
+        discard;
+    }
+    float3 vertex_normal;
+    return float4(shading_normal(material, input.normal, input.tangent, true, mapped,
+                                 vertex_normal),
+                  1.0);
 }
 #endif
 

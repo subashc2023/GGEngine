@@ -76,8 +76,8 @@ float fog_phase(float g, float3 way, float3 to_light) {
 
 // The light the fog scatters toward the eye, exposed, per unit of light it takes out, seen along
 // `way`: the ambient light times `sky`, the share of the sky's light reaching the point, and the
-// sun's times its phase and `sunlit`.
-float3 fog_light(Frame frame, float3 way, float sunlit, float sky) {
+// sun's times its phase and `sunlit`, a channel each.
+float3 fog_light(Frame frame, float3 way, float3 sunlit, float sky) {
     Fog fog = frame.fog;
     float3 light = fog.ambient * sky;
     if (frame.specular_levels > 0) {
@@ -119,7 +119,7 @@ float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool en
     if (!(fog.density > 0.0)) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    float3 light = fog_light(frame, way, fog.sun_share, 1.0);
+    float3 light = fog_light(frame, way, float3(fog.sun_share), 1.0);
     if (fog.sums == 0) {
         float through = max(transmittance(fog, origin, way, 0.0, distance, endless), fog.least);
         return float4(light * (1.0 - through), through);

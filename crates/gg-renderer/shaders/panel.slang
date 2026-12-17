@@ -125,7 +125,7 @@ MarkedTargets shown(Varyings input) {
     }
     color *= alpha;
     // Its ID would hide what's behind from picks.
-    if (color.a <= 0.0) {
+    if (color.a <= 0.0 || split_away(push.frame.split, input.position)) {
         discard;
     }
     // Back to straight alpha, as the pass blends.

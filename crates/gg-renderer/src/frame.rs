@@ -31,8 +31,8 @@ use crate::view_mode::ViewModePass;
 use crate::{
     AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Output,
     Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Viewpoint,
-    Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh, motion_blur,
-    reflections, sky, smaa, taa, view_blur, view_mode,
+    Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure, fog, lens, mesh,
+    motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -207,6 +207,18 @@ struct Drawn {
     /// Fogs what's opaque, the sky or clear color included, from the view's depth.
     fog: Option<fog::Plan>,
     blended: Option<Blended>,
+    /// Glass, if the view draws any, in a pass of its own.
+    glass: Option<Glass>,
+}
+
+/// The pass of glass, after the pass that draws glass splits there, and what's behind the glass.
+///
+/// The pass draws all glass, then what blends after the scene's place
+/// ([`Part::FromGlass`](crate::mesh::Part::FromGlass)): where what blends splits at glass, only
+/// what isn't behind the nearest glass of what splits.
+struct Glass {
+    behind: behind::Plan,
+    pass: PassId,
 }
 
 /// How the game's view draws what's opaque, in a frame's graph.
@@ -388,15 +400,21 @@ impl EarlyPasses {
     }
 }
 
-/// The pass that draws what blends apart from what's opaque: after the fog's pass, or after the
-/// distances' pass that soft particles read.
+/// The pass that draws what blends apart from what's opaque: after the fog's pass, after the
+/// distances' pass that soft particles read, or after the depth of the nearest glass, where what
+/// blends splits at glass.
 ///
 /// What blends fogs itself, because a pass over the colors would fog it as though it were as far as
 /// what's behind it. Soft particles read the view's depth, which no pass samples while it tests it.
-/// The pass samples all that shading samples, because lit blended draws read the same frame data.
+/// What blends behind glass draws before the copy of what's behind glass
+/// ([`Part::BehindGlass`](crate::mesh::Part::BehindGlass)), so glass shows it. The pass samples all
+/// that shading samples, because lit blended draws read the same frame data.
 struct Blended {
     /// The distances' pass and the distances, where soft particles draw and something is opaque.
     distances: Option<(PassId, ImageId)>,
+    /// The pass of the nearest glass's depth and the depth
+    /// ([`Way::GlassDepth`](crate::mesh::Way::GlassDepth)), where what blends splits at glass.
+    glass_depth: Option<(PassId, ImageId)>,
     pass: PassId,
 }
 
@@ -409,6 +427,9 @@ struct ShadowPasses {
     maps: [ImageId; CASCADES],
     draws: [ShadowDraw; CASCADES],
     moving: [Option<MovingDraw>; CASCADES],
+    /// Each cascade's pass drawing what glass lets through, after its shadow map, and the map it
+    /// draws, where glass casts ([`crate::shadow`]).
+    passing: Option<[(PassId, ImageId); CASCADES]>,
 }
 
 /// What a frame draws of a cascade's still map, as its [`Redraw`](shadow::Redraw) says.
@@ -447,6 +468,8 @@ struct Shadowed {
     steps: [Step; CASCADES],
     first: usize,
     moving_first: usize,
+    /// Whether glass casts what it lets through.
+    passing: bool,
 }
 
 /// What the frame shows as the game's view: an image of its graph's, a texture by index, or the
@@ -514,6 +537,16 @@ struct Viewing<'a> {
     /// What the frame takes of the fog's volume, if it fogs through one.
     fog_volume: Option<fog::Volumed>,
     visibility_buffer: bool,
+    /// Whether the view draws glass, before which its pass splits to copy what's behind it
+    /// ([`crate::behind`]): what glass reflects, and what glass that bends light lets through.
+    /// Only where it shows its light.
+    glassy: bool,
+    /// Whether the view draws glass that bends light, whose solids' back faces draw before it.
+    bends: bool,
+    /// Whether what blends splits at the view's glass: where it draws glass, and blends after the
+    /// scene's place by shaders that split ([`Part::BehindGlass`](crate::mesh::Part::BehindGlass)).
+    /// What blends then draws apart from what's opaque, after the depth of the nearest glass.
+    splits: bool,
     occluded: Option<AmbientOcclusion>,
     occluded_against: Option<Mat4>,
     occlusion_size: [u32; 2],
@@ -911,6 +944,8 @@ impl Renderer {
             plan,
             held,
         } = self.carried.plan(&self.device, graph, bound, air, sky)?;
+        let glassy =
+            !view_mode::shading(data.view_mode) && self.passes.meshes.passes_light(data.draws);
         let viewing = Viewing {
             size: rendered,
             view_size: size,
@@ -945,6 +980,9 @@ impl Renderer {
                 (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, forgets, cover)
             }),
             visibility_buffer: self.visibility_buffer,
+            glassy,
+            bends: !view_mode::shading(data.view_mode) && self.passes.meshes.bends(data.draws),
+            splits: glassy && self.passes.meshes.splits(data.draws),
             occluded: effects.occluded,
             occluded_against: effects.occluded_against,
             occlusion_size: effects.occlusion_size,
@@ -962,6 +1000,7 @@ impl Renderer {
             steps,
             first: firsts.shadows,
             moving_first: firsts.moving_shadows,
+            passing: self.passes.meshes.passes_light(data.draws),
         });
         let planned = match decided.shows {
             Shows::View => {

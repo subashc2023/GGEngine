@@ -242,7 +242,7 @@ impl FogData {
     }
 
     /// The data with the volume's sums at texture slot `sums`, for a pass that samples them.
-    fn summed(self, sums: u32) -> Self {
+    pub(crate) fn summed(self, sums: u32) -> Self {
         Self { sums, ..self }
     }
 }
