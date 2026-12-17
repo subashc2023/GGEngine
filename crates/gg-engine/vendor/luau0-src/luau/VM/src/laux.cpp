@@ -574,6 +574,10 @@ void luaL_addvalueany(luaL_Strbuf* B, int idx)
         size_t len;
         luaL_tolstring(L, idx, &len);
 
+        // GG: `__tostring` can return a cached long string whose length hooks.rs couldn't size
+        // before running `string.format("%*", obj)` or an interpolated string.
+        gg_charge(L, GG_COST(len, JOINED));
+
         // note: luaL_addlstring assumes box is stored at top of stack, so we can't call it here
         // instead we use luaL_addvalue which will take the string from the top of the stack and add that
         luaL_addvalue(B);

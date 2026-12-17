@@ -22,6 +22,11 @@ const GLOBAL_INTEGERS: [u32; 5] = [
     OP_SPEC_CONSTANT_OP,
 ];
 
+/// Decoration-group opcodes that could hide `NonUniform` from [`bound_indices`].
+const OP_DECORATION_GROUP: u32 = 73;
+const OP_GROUP_DECORATE: u32 = 74;
+const OP_GROUP_MEMBER_DECORATE: u32 = 75;
+
 /// An index into the bindless set, bounded as `select(index < count, index, 0)`.
 struct Guard {
     /// Where the access chain taking the index is.
@@ -52,6 +57,8 @@ struct Guard {
 /// Errs, for a breach of the contract to name, with what it can't bound:
 ///
 /// - SPIR-V it can't read;
+/// - SPIR-V decoration groups (`OpDecorationGroup`, `OpGroupDecorate` or
+///   `OpGroupMemberDecorate`);
 /// - an index that isn't a 32-bit integer;
 /// - a reach into the set other than by one index, as `OpPtrAccessChain` makes;
 /// - IDs past [`MOST_BOUND`].
@@ -98,6 +105,13 @@ pub(in crate::shader) fn bound_indices(
             (OP_DECORATE, &[id, NON_UNIFORM]) => {
                 non_uniform.insert(id);
                 decorated.get_or_insert(at + 1 + operands.len());
+            }
+            (OP_DECORATION_GROUP | OP_GROUP_DECORATE | OP_GROUP_MEMBER_DECORATE, _) => {
+                return Err(
+                    "it uses SPIR-V decoration groups (`OpDecorationGroup`, `OpGroupDecorate` or \
+                     `OpGroupMemberDecorate`), which the engine can't bound"
+                        .to_owned(),
+                );
             }
             (OP_FUNCTION, _) => {
                 first_function.get_or_insert(at);
@@ -312,8 +326,9 @@ pub(in crate::shader) fn decorate_non_uniform(spirv: Vec<u8>) -> Vec<u8> {
 /// lavapipe then blends the zeros as the color blends, which leaves the motion unchanged.
 ///
 /// The motion is a float4, like the contract has the color at location 0, and takes that output's
-/// pointer type. SPIR-V stays as it is if it can't be read, or if its fragment shader already
-/// returns something at location 2 or nothing at location 0.
+/// pointer type. SPIR-V stays as it is if it can't be read, if its fragment shader already
+/// returns something at location 2 or nothing at location 0, or if adding the motion would push
+/// the module past [`MOST_BOUND`] or `OpEntryPoint` past SPIR-V's 16-bit instruction length.
 pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
     let Some(words) = words(&spirv) else {
         return spirv;
@@ -378,6 +393,12 @@ pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
         return spirv;
     };
     let (_, decorated) = locations[&color];
+    // Adding two new IDs must stay within `MOST_BOUND`, and appending the motion variable to
+    // `OpEntryPoint` must fit in SPIR-V's 16-bit instruction word count.
+    let entry_words = (words[entry_at] >> 16) as usize;
+    if words[3] > MOST_BOUND - 2 || entry_words + 1 > usize::from(u16::MAX) {
+        return spirv;
+    }
     // Two new IDs: the zeros, and the motion's variable.
     let (zeros, motion) = (words[3], words[3] + 1);
     let mut patched = Vec::with_capacity(words.len() + 16);
@@ -395,7 +416,8 @@ pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
         }
         if at == entry_at {
             // Its interface lists every global variable it uses, including the motion's.
-            patched.push((((end - at + 1) as u32) << 16) | opcode);
+            let count = u16::try_from(end - at + 1).expect("entry point length checked");
+            patched.push((u32::from(count) << 16) | opcode);
             patched.extend_from_slice(operands);
             patched.push(motion);
         } else {
@@ -406,4 +428,96 @@ pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
         }
     }
     patched.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{MAGIC, OP_TYPE_FLOAT, OP_TYPE_VECTOR, fragment_locations};
+    use super::*;
+
+    fn assemble(bound: u32, body: &[Vec<u32>]) -> Vec<u8> {
+        let mut out = vec![MAGIC, 0x0001_0500, 0, bound, 0];
+        for instruction in body {
+            let (opcode, operands) = instruction.split_first().expect("an opcode");
+            let count = u16::try_from(1 + operands.len()).expect("instruction fits in u16");
+            out.push((u32::from(count) << 16) | opcode);
+            out.extend_from_slice(operands);
+        }
+        out.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    fn fragment_module(bound: u32, extra_interface: usize) -> Vec<u8> {
+        let mut entry = vec![
+            OP_ENTRY_POINT,
+            FRAGMENT,
+            10,
+            u32::from_le_bytes(*b"frag"),
+            u32::from_le_bytes(*b"ment"),
+            u32::from_le_bytes(*b"_mai"),
+            u32::from_le_bytes(*b"n\0\0\0"),
+            5,
+        ];
+        entry.resize(entry.len() + extra_interface, 99);
+        assemble(
+            bound,
+            &[
+                entry,
+                vec![OP_DECORATE, 5, LOCATION, 0],
+                vec![OP_TYPE_FLOAT, 1, 32],
+                vec![OP_TYPE_VECTOR, 2, 1, 4],
+                vec![OP_TYPE_POINTER, 3, OUTPUT, 2],
+                vec![OP_VARIABLE, 3, 5, OUTPUT],
+                vec![OP_FUNCTION, 6, 10, 0, 7],
+                vec![OP_RETURN],
+                vec![OP_FUNCTION_END],
+            ],
+        )
+    }
+
+    /// `return_no_motion` leaves SPIR-V unchanged when adding its two IDs would exceed
+    /// `MOST_BOUND` or appending the motion variable would overflow `OpEntryPoint`'s 16-bit word
+    /// count, and patches normally right up to both limits.
+    #[test]
+    fn return_no_motion_guards_bound_and_entry_point_word_count() {
+        // Right at `MOST_BOUND - 2`: adding 2 IDs reaches `MOST_BOUND` cleanly.
+        let fits = return_no_motion(fragment_module(MOST_BOUND - 2, 0));
+        let fits_words = words(&fits).expect("valid SPIR-V");
+        assert_eq!(fits_words[3], MOST_BOUND);
+        assert_eq!(fragment_locations(&fits), [0, 2]);
+
+        // Past `MOST_BOUND - 2`: stays unchanged rather than exceeding `MOST_BOUND`.
+        for bound in [MOST_BOUND - 1, MOST_BOUND] {
+            let spirv = fragment_module(bound, 0);
+            assert_eq!(return_no_motion(spirv.clone()), spirv);
+        }
+
+        // `OpEntryPoint` with 0xFFFE words (8 base + 0xFFF6 extra): adding motion reaches 0xFFFF.
+        let base_words = 8;
+        let max_fit = fragment_module(100, usize::from(u16::MAX) - 1 - base_words);
+        let patched = return_no_motion(max_fit);
+        let patched_words = words(&patched).expect("valid SPIR-V");
+        assert_eq!(patched_words[5] >> 16, u32::from(u16::MAX));
+        assert!(instructions(&patched_words).all(|inst| inst.is_some()));
+        assert_eq!(fragment_locations(&patched), [0, 2]);
+
+        // `OpEntryPoint` already at 0xFFFF words: stays unchanged rather than wrapping to 0.
+        let overflow = fragment_module(100, usize::from(u16::MAX) - base_words);
+        assert_eq!(return_no_motion(overflow.clone()), overflow);
+    }
+
+    /// `bound_indices` refuses SPIR-V decoration groups rather than risking missed `NonUniform`
+    /// decorations.
+    #[test]
+    fn bound_indices_refuses_decoration_groups() {
+        let cases = [
+            vec![OP_DECORATION_GROUP, 30],
+            vec![OP_GROUP_DECORATE, 30, 19],
+            vec![OP_GROUP_MEMBER_DECORATE, 30, 12, 0],
+        ];
+        for instruction in cases {
+            let spirv = assemble(64, &[instruction]);
+            let error = bound_indices(spirv, 65_536, 10).expect_err("refused");
+            assert!(error.contains("decoration groups"), "{error}");
+        }
+    }
 }

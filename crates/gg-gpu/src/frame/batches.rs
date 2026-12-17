@@ -100,12 +100,22 @@ impl Written {
     }
 
     /// What a frame's first compute-queue batch waits for beyond its plan: the graphics timeline's
-    /// value and the transfer timeline's, each 0 for none. Notes them waited for, in `timelines`
-    /// for the graphics timeline.
-    pub(crate) fn compute_waits(&mut self, timelines: &mut Timelines) -> (u64, u64) {
-        let waited = &mut timelines.waited[Queue::Compute.index()];
-        let graphics = if self.graphics > *waited {
-            *waited = self.graphics;
+    /// value and the transfer timeline's, each 0 for none.
+    ///
+    /// `waited_before` is how far the compute queue had waited on the graphics timeline before the
+    /// frame began, and `first_waits` is what the first compute-queue batch already waits for in
+    /// its plan. Updates `timelines` so later frames know the compute queue waited at least as far
+    /// as the returned graphics wait.
+    pub(crate) fn compute_waits(
+        &mut self,
+        waited_before: u64,
+        first_waits: u64,
+        timelines: &mut Timelines,
+    ) -> (u64, u64) {
+        let already = waited_before.max(first_waits);
+        let graphics = if self.graphics > already {
+            let waited = &mut timelines.waited[Queue::Compute.index()];
+            *waited = (*waited).max(self.graphics);
             self.graphics
         } else {
             0
@@ -145,6 +155,8 @@ pub(crate) struct Plan {
     pub(crate) crossings: Vec<Crossing>,
     /// The timelines, as the frame leaves them.
     pub(crate) timelines: Timelines,
+    /// How far the compute queue had waited on the graphics timeline before this frame began.
+    pub(crate) compute_waited_before: u64,
 }
 
 impl Plan {
@@ -163,6 +175,7 @@ impl Plan {
         self.of_pass.clear();
         self.crossings.clear();
         (self.crossings).extend((0..graph.buffers.len()).map(crossing));
+        self.compute_waited_before = timelines.waited[Queue::Compute.index()];
         self.timelines = timelines;
         let queue_of = |queue| if computes { queue } else { Queue::Graphics };
         let mut open = [Some(self.begin(Queue::Graphics, 0)), None];
@@ -241,17 +254,123 @@ mod tests {
         written.frame(true, 1, 3);
         // Frame 2 writes nothing and computes.
         written.frame(false, 2, 0);
-        assert_eq!(written.compute_waits(&mut timelines), (1, 3));
+        assert_eq!(written.compute_waits(0, 0, &mut timelines), (1, 3));
         assert_eq!(timelines.waited[C.index()], 1);
         // Frame 3 writes nothing new.
         written.frame(false, 4, 0);
-        assert_eq!(written.compute_waits(&mut timelines), (0, 0));
+        let waited = timelines.waited[C.index()];
+        assert_eq!(written.compute_waits(waited, 0, &mut timelines), (0, 0));
         // A compute batch that waited for more already covers a later write.
         written.frame(true, 5, 0);
         timelines.waited[C.index()] = 6;
-        assert_eq!(written.compute_waits(&mut timelines), (0, 0));
+        assert_eq!(written.compute_waits(1, 6, &mut timelines), (0, 0));
         written.frame(true, 7, 4);
-        assert_eq!(written.compute_waits(&mut timelines), (7, 4));
+        let waited = timelines.waited[C.index()];
+        assert_eq!(written.compute_waits(waited, 0, &mut timelines), (7, 4));
+        assert_eq!(timelines.waited[C.index()], 7);
+    }
+
+    /// A frame's first compute-queue batch still waits for batch 0's writes when a later compute
+    /// batch in the same frame waits on a later graphics batch.
+    #[test]
+    fn first_compute_batch_waits_for_writes_even_when_a_later_compute_batch_waits_on_graphics() {
+        let mut graph = Graph::default();
+        let kept = graph.buffer("kept", 64);
+        let data = graph.buffer("data", 64);
+        // Pass 0: first compute batch. Pass 1: graphics writes `data`. Pass 2: later compute batch
+        // waits on pass 1's graphics batch. Pass 3: graphics reads `kept`, giving frame 2's first
+        // compute batch a non-zero planned wait still below frame 2's batch 0.
+        (graph.compute(label!("first")).on_compute_queue())
+            .write_buffer(kept)
+            .add();
+        graph.compute(label!("write")).write_buffer(data).add();
+        (graph.compute(label!("second")).on_compute_queue())
+            .read_buffer(data)
+            .add();
+        graph.compute(label!("read")).read_buffer(kept).add();
+
+        let mut timelines = Timelines::default();
+        let mut written = Written::default();
+
+        // Frame 1: batch 0 (G, 1) writes buffers, batch 1 (C, 1) has waits = 0 < 1, batch 2 is
+        // (G, 2), and batch 3 (C, 2) waits on G1 = 2 > 1.
+        let first = plan(&graph, true, &[], timelines);
+        assert_eq!(
+            first.batches,
+            [
+                batch(G, 1, 0),
+                batch(C, 1, 0),
+                batch(G, 2, 0),
+                batch(C, 2, 2),
+                batch(G, 3, 1),
+                batch(G, 4, 2),
+            ]
+        );
+        assert_eq!(first.compute_waited_before, 0);
+        // `Frames::begin` advances `timelines` to `plan.timelines` before recording.
+        timelines = first.timelines;
+        assert_eq!(timelines.waited[C.index()], 2);
+        written.frame(true, first.batches[0].value, 0);
+        let first_compute = (first.batches.iter())
+            .position(|batch| batch.queue == C)
+            .expect("a compute batch");
+        assert_eq!(first_compute, 1);
+        let (graphics, copies) = written.compute_waits(
+            first.compute_waited_before,
+            first.batches[first_compute].waits,
+            &mut timelines,
+        );
+        assert_eq!((graphics, copies), (1, 0));
+        assert_eq!(first.batches[first_compute].waits.max(graphics), 1);
+        // Preserves the frame's highest compute wait (2) for later frames.
+        assert_eq!(timelines.waited[C.index()], 2);
+
+        // Frame 2: batch 0 (G, 5) writes buffers, first compute batch has non-zero waits = 3 < 5,
+        // and later compute batch waits on G1 = 6 > 5.
+        let second = plan(&graph, true, &first.crossings, timelines);
+        assert_eq!(
+            second.batches,
+            [
+                batch(G, 5, 0),
+                batch(C, 3, 3),
+                batch(G, 6, 0),
+                batch(C, 4, 6),
+                batch(G, 7, 3),
+                batch(G, 8, 4),
+            ]
+        );
+        assert_eq!(second.compute_waited_before, 2);
+        timelines = second.timelines;
+        assert_eq!(timelines.waited[C.index()], 6);
+        written.frame(true, second.batches[0].value, 0);
+        let second_first = (second.batches.iter())
+            .position(|batch| batch.queue == C)
+            .expect("a compute batch");
+        let (graphics, copies) = written.compute_waits(
+            second.compute_waited_before,
+            second.batches[second_first].waits,
+            &mut timelines,
+        );
+        assert_eq!((graphics, copies), (5, 0));
+        assert_eq!(second.batches[second_first].waits.max(graphics), 5);
+        assert_eq!(timelines.waited[C.index()], 6);
+
+        // Frame 3: writes nothing outside passes; `compute_waited_before` (6) covers G0 = 5.
+        let third = plan(&graph, true, &second.crossings, timelines);
+        assert_eq!(third.compute_waited_before, 6);
+        timelines = third.timelines;
+        written.frame(false, third.batches[0].value, 0);
+        let third_first = (third.batches.iter())
+            .position(|batch| batch.queue == C)
+            .expect("a compute batch");
+        assert_eq!(
+            written.compute_waits(
+                third.compute_waited_before,
+                third.batches[third_first].waits,
+                &mut timelines,
+            ),
+            (0, 0)
+        );
     }
 
     fn batch(queue: Queue, value: u64, waits: u64) -> Batch {

@@ -240,8 +240,9 @@ impl Stack {
 
     /// Drops the detached layers, with the code that made them, for a restart in place.
     ///
-    /// The recorder, session and SyncTest stay, though only a lockstep peer's session restarts in
-    /// place. The session's world copies go now, with the old code ([`Lockstep::tear_down`]).
+    /// The recorder, session, SyncTest and tick thread stay, though only a lockstep peer's session
+    /// restarts in place. Their world copies go now, with the old code ([`Lockstep::tear_down`],
+    /// [`SyncTest::tear_down`], [`TickThread::tear_down`]).
     ///
     /// [`Lockstep::tear_down`]: crate::net::Lockstep::tear_down
     #[cfg(feature = "dev")]
@@ -254,6 +255,12 @@ impl Stack {
         self.overlays = 0;
         if let Some(Session::Peer(peer)) = &mut self.ticking.net {
             peer.tear_down();
+        }
+        if let Some(sync_test) = &mut self.ticking.sync_test {
+            sync_test.tear_down();
+        }
+        if let Some(thread) = &mut self.thread {
+            thread.tear_down();
         }
     }
 
@@ -751,7 +758,8 @@ impl Stack {
                  it away: edit the server's world",
             ))),
             Some(Session::Server(_)) | None => {
-                let through = super::through::Through::before(cx, &edit, play);
+                let mut edit = edit;
+                let through = super::through::Through::before(cx, &mut edit, play);
                 let apply = |cx: &mut Context, edit| self.edit(cx, edit);
                 let done = scene_files::client_edit(cx, edit, apply);
                 self.not_kept = through.and_then(|through| through.pass(cx, &done));
@@ -1077,6 +1085,7 @@ impl Stack {
             }
             if let Some((held, mut world)) = loaded {
                 snapshot.restore_held(&mut world)?;
+                cx.script.hosts.migrate(&mut world);
                 world.share_assets(&cx.project.assets);
                 let start = cx.project.start.as_deref();
                 // At their authors' paths, like the run's own world's.

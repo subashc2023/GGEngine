@@ -58,6 +58,8 @@ use crate::placement::{self, Filling, WindowPlacement};
 use crate::pointer::{self, Shown, WindowPointer};
 use crate::render_thread::{FrameUi, RenderThread};
 #[cfg(feature = "dev")]
+use crate::render_thread::{Publish, Render};
+#[cfg(feature = "dev")]
 use crate::restart::{self, Restart};
 use crate::snapshot::Snapshot;
 use crate::state::Store;
@@ -592,9 +594,11 @@ impl Handler<'_> {
         Restart::tear_down(&mut self.app.stack, &mut self.cx);
         // The old renderer's cache holds the file's pipelines and this run's. Without it, the file
         // starts the new cache. Either way the new renderer's pipelines save to the file at exit.
+        let mut publish = None;
         let cache = (self.render.take())
             .and_then(|render| {
-                let (renderer, _) = render.stop();
+                let (renderer, kept) = stop_for_restart(render);
+                publish = kept;
                 renderer.pipeline_cache().ok().flatten()
             })
             .or_else(|| self.pipelines.as_deref().map(pipeline_cache::load));
@@ -616,7 +620,7 @@ impl Handler<'_> {
                 let PhysicalSize { width, height } = window.inner_size();
                 let renderer =
                     Renderer::windowed(vulkan, &settings, window.clone(), width, height)?;
-                self.render = Some(RenderThread::start(renderer)?);
+                self.render = Some(start_restarted(renderer, publish.take())?);
                 self.opens = self.app.opens(self.args, true);
                 self.start_context();
                 self.stepper = Stepper::default();
@@ -1749,6 +1753,26 @@ impl Grab {
     }
 }
 
+/// Stops `render` for a windowed restart in place, returning its renderer and its view publisher.
+///
+/// The old renderer drops before egui's torn-off windows do, while the view publisher rides across
+/// to the new render thread ([`start_restarted`]) so a tool's `view` stream stays connected.
+#[cfg(feature = "dev")]
+fn stop_for_restart<R: Render>(mut render: RenderThread<R>) -> (R, Option<Publish>) {
+    let _ = render.take();
+    let publish = render.frame_mut().dev.publish.take();
+    let (renderer, _) = render.stop();
+    (renderer, publish)
+}
+
+/// Starts a render thread on `renderer` for a windowed restart in place, restoring `publish`.
+#[cfg(feature = "dev")]
+fn start_restarted<R: Render>(renderer: R, publish: Option<Publish>) -> Result<RenderThread<R>> {
+    let mut render = RenderThread::start(renderer)?;
+    render.frame_mut().dev.publish = publish;
+    Ok(render)
+}
+
 /// The window's icon from `png`, decoded to RGBA.
 ///
 /// Fails with `engine.icon` if it doesn't decode.
@@ -1811,5 +1835,71 @@ mod tests {
                 .map(|error| error.code().as_str());
             assert_eq!(code, Some("engine.icon"));
         }
+    }
+
+    /// A windowed restart stops and drops the old renderer before recreating egui viewports, while
+    /// keeping the published `view` stream intact on the new render thread.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_windowed_restart_keeps_the_published_view_stream_across_renderer_recreation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::render_thread::{Extracted, Rendered};
+
+        struct Fake(Arc<AtomicBool>);
+
+        impl Drop for Fake {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        impl Render for Fake {
+            fn render(&mut self, _: &mut Extracted) -> Rendered {
+                Rendered {
+                    presented: Ok(true),
+                    render: Duration::ZERO,
+                    wait: Duration::ZERO,
+                    publish: Duration::ZERO,
+                    drawn: gg_renderer::DrawCounts {
+                        draws: 0,
+                        instances: 0,
+                        triangles: 0,
+                    },
+                    gpu: None,
+                    adapted: None,
+                }
+            }
+        }
+
+        let reader = gg_api::view::Reader::create(8, 4).expect("memory for the view");
+        let writer = gg_api::view::Writer::open(reader.name()).expect("its writer");
+        let old_dropped = Arc::new(AtomicBool::new(false));
+        let mut render = RenderThread::start(Fake(Arc::clone(&old_dropped))).expect("started");
+        render.frame_mut().dev.publish = Some(Publish {
+            writer,
+            skip: false,
+            ticks: 0,
+            started: std::time::SystemTime::now(),
+            failed: None,
+        });
+        // Even with a frame in flight on the render thread, stopping brings it back and keeps
+        // the publisher.
+        render.hand(|_| {});
+        let (old_renderer, publish) = stop_for_restart(render);
+        drop(old_renderer);
+        assert!(
+            old_dropped.load(Ordering::SeqCst),
+            "old renderer dropped before viewports teardown"
+        );
+        let new_dropped = Arc::new(AtomicBool::new(false));
+        let restarted = start_restarted(Fake(new_dropped), publish).expect("restarted");
+        let kept = restarted
+            .frame()
+            .dev
+            .publish
+            .as_ref()
+            .expect("view publisher preserved");
+        assert_eq!(kept.writer.asked(), Some([8, 4]));
     }
 }

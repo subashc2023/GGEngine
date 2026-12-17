@@ -36,6 +36,15 @@ const MAX_SOUND: u64 = 16 << 20;
 /// Such a file is refused on passing this limit, before the rest is held.
 pub(super) const MAX_SOUND_FRAMES: usize = MAX_SOUND as usize;
 
+/// The lowest sample rate accepted when decoding audio files, in Hz.
+///
+/// Rejecting degenerate rates prevents extreme resampling amplification and empty frequency ranges
+/// in analysis tools.
+pub(super) const MIN_SAMPLE_RATE: u32 = 1_000;
+
+/// The highest sample rate accepted when decoding audio files, in Hz.
+pub(super) const MAX_SAMPLE_RATE: u32 = 384_000;
+
 /// The most bytes a music's file may hold, read whole and kept compressed.
 ///
 /// That's over an hour of Ogg Vorbis at 128 kb/s, or some 12 minutes of CD-quality FLAC.
@@ -115,6 +124,22 @@ pub(crate) fn decode_file(
 ) -> Result<Decoded> {
     if is_sound_file(path) {
         return super::synth::render(name, path, &bytes, files, most);
+    }
+    decode_bytes(name, path, bytes, most).map(|data| Decoded::whole(data, path))
+}
+
+/// Like [`decode_file`], confining any `.sound` recording references inside `root`.
+#[cfg(feature = "dev")]
+pub(super) fn decode_file_within(
+    name: &str,
+    path: &Path,
+    bytes: Vec<u8>,
+    files: &Files,
+    root: &Path,
+    most: usize,
+) -> Result<Decoded> {
+    if is_sound_file(path) {
+        return super::synth::render_within(name, path, &bytes, files, Some(root), most);
     }
     decode_bytes(name, path, bytes, most).map(|data| Decoded::whole(data, path))
 }
@@ -253,6 +278,13 @@ impl Decoding {
             return Err(FromFileError::NoDefaultTrack);
         };
         let rate = (parameters.sample_rate).ok_or(FromFileError::UnknownSampleRate)?;
+        if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&rate) {
+            let message = format!(
+                "sample rate {rate} Hz is outside {MIN_SAMPLE_RATE}..={MAX_SAMPLE_RATE} Hz"
+            );
+            let error = io::Error::new(io::ErrorKind::InvalidData, message);
+            return Err(FromFileError::IoError(error));
+        }
         let codecs = symphonia::default::get_codecs();
         let codec = codecs.make_audio_decoder(parameters, &Default::default())?;
         let (track, frames) = (track.id, track.num_frames);
@@ -430,5 +462,51 @@ where
             .map(|(l, r)| Frame::new(sample(l), sample(r)))
             .collect()),
         _ => Err(FromFileError::UnsupportedChannelConfiguration),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A valid 16-bit mono PCM WAV with `sample_rate` Hz and `frames` zeroed samples.
+    fn wav_with_rate(sample_rate: u32, frames: usize) -> Vec<u8> {
+        let data_len = (frames * 2) as u32;
+        let riff_len = 36 + data_len;
+        let byte_rate = sample_rate.saturating_mul(2);
+        let mut out = Vec::with_capacity(44 + data_len as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_len.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&1u16.to_le_bytes()); // mono
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes()); // block align
+        out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.resize(44 + data_len as usize, 0);
+        out
+    }
+
+    #[test]
+    fn sample_rates_outside_the_safe_range_are_refused() {
+        for rate in [0, 1, 40, MIN_SAMPLE_RATE - 1, MAX_SAMPLE_RATE + 1] {
+            let wav = wav_with_rate(rate, 4);
+            let err = decode_bytes("crafted", Path::new("crafted.wav"), wav, MAX_SOUND_FRAMES)
+                .expect_err("out-of-range sample rate must be refused");
+            assert_eq!(err.code(), codes::ASSET_BAD_SOUND, "rate={rate}: {err}");
+        }
+
+        for rate in [MIN_SAMPLE_RATE, 44_100, MAX_SAMPLE_RATE] {
+            let wav = wav_with_rate(rate, 4);
+            let data = decode_bytes("valid", Path::new("valid.wav"), wav, MAX_SOUND_FRAMES)
+                .expect("in-range sample rate should decode");
+            assert_eq!(data.sample_rate, rate);
+            assert_eq!(data.frames.len(), 4);
+        }
     }
 }

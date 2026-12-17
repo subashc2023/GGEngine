@@ -54,8 +54,8 @@ pub(crate) enum Edit {
 /// code only that startup code reaches, across modules, and code only `attach` reaches.
 ///
 /// A patch carries a changed `use` where only function bodies use the names it brings in. Names
-/// match as words, like [`uses`] matches constants. A `pub use` or a glob's `use` rebuilds,
-/// because it could change names gg can't see.
+/// match as words, like [`uses`] matches constants. A `pub use`, a glob's `use` or an anonymous
+/// `use ... as _` rebuilds, because it could change names or method resolution gg can't see.
 ///
 /// Any edit to old text that doesn't parse rebuilds, because that text can't be compared with.
 pub(crate) fn classify(old: &str, new: &str) -> Edit {
@@ -131,10 +131,10 @@ fn renamed(old: &[Binding], new: &[Binding]) -> Result<BTreeMap<String, usize>, 
         }
         match &binding.name {
             None => return Err(GLOB),
-            Some(name) if name != "_" => {
+            Some(name) if name == "_" => return Err(ANONYMOUS_USE),
+            Some(name) => {
                 names.insert(name.clone(), 0);
             }
-            Some(_) => {}
         }
     }
     Ok(names)
@@ -165,6 +165,8 @@ fn named(mut file: File, names: BTreeMap<String, usize>) -> Result<(), &'static 
 const STARTS: &str = "an edit to code that runs as the game starts, as a patch comes after";
 const PUBLIC_USE: &str = "an edit to a `pub use`, which other modules may import through";
 const GLOB: &str = "an edit to a glob `use`, whose names gg can't tell";
+const ANONYMOUS_USE: &str =
+    "an edit to a `use ... as _`, which may change method resolution outside function bodies";
 const USED_OUTSIDE: &str = "an edit to a `use` of a name used outside function bodies";
 const USED_AT_START: &str =
     "an edit to a `use` of a name code that runs as the game starts uses, as a patch comes after";
@@ -307,8 +309,10 @@ impl VisitMut for Links {
     }
 
     fn visit_use_rename_mut(&mut self, item: &mut UseRename) {
-        let renamed = vec![item.ident.to_string()];
-        self.0.push((item.rename.to_string(), renamed));
+        if item.rename != "_" {
+            let renamed = vec![item.ident.to_string()];
+            self.0.push((item.rename.to_string(), renamed));
+        }
     }
 }
 
@@ -1507,7 +1511,7 @@ impl Ship {{
                 "    fn twice(n: u32) -> u32 {\n        n * 2\n    }\n    \
                  twice(count(&Burst { count: 3 }))",
             ),
-            // A `use` added, removed, in a body, and of a trait for its methods.
+            // A `use` added, removed, and in a body.
             (
                 "use std::time::Duration;",
                 "use std::time::{Duration, Instant};",
@@ -1516,10 +1520,6 @@ impl Ship {{
             (
                 "self.x += 1.0;",
                 "use std::f32::consts::PI;\n        self.x += PI;",
-            ),
-            (
-                "use std::time::Duration;",
-                "use std::time::Duration;\nuse std::fmt::Write as _;",
             ),
         ] {
             let edit = classify(MODULE, &edited(from, to));
@@ -1559,10 +1559,11 @@ impl Ship {{
                 "use gg::App;\n\nfn main() {\n    App::new().run();\n}\n",
                 USED_AT_START,
             ),
-            // A `use` other modules may import through, or a glob's, whose names gg can't tell.
+            // A `use` other modules may import through, a glob's, or an anonymous trait import.
             ("pub use gg::Wait;\n", PUBLIC_USE),
             ("pub(crate) use gg::Wait;\n", PUBLIC_USE),
             ("use gg::*;\n", GLOB),
+            ("use gg::Trait as _;\n", ANONYMOUS_USE),
         ] {
             assert_eq!(changed(module), Edit::Rebuild(why), "{module}");
         }
@@ -1577,6 +1578,39 @@ impl Ship {{
         let attach = "use gg::spawn;\n\nimpl Layer for Game {\n    fn attach(&mut self) {\n        spawn();\n    \
              }\n}\n";
         assert_eq!(changed(attach), bodies());
+    }
+
+    /// Adding, removing or swapping `use ... as _` rebuilds, because trait imports change method
+    /// resolution anywhere in scope; keeping them unchanged still lets body-only edits patch.
+    #[test]
+    fn anonymous_trait_use_edits_need_a_rebuild() {
+        let rebuild = || Edit::Rebuild(ANONYMOUS_USE);
+        let base = "fn tick() {\n    step(1);\n}\n";
+        let with_trait = "use foo::Trait as _;\n\nfn tick() {\n    step(1);\n}\n";
+        let with_other = "use foo::Other as _;\n\nfn tick() {\n    step(1);\n}\n";
+        assert_eq!(classify(base, with_trait), rebuild());
+        assert_eq!(classify(with_trait, base), rebuild());
+        assert_eq!(classify(with_trait, with_other), rebuild());
+        // Inside a grouped `use` or a function body too.
+        let grouped_old = "use foo::Bar;\n\nfn tick() {\n    Bar::run();\n}\n";
+        let grouped_new = "use foo::{Bar, Trait as _};\n\nfn tick() {\n    Bar::run();\n}\n";
+        assert_eq!(classify(grouped_old, grouped_new), rebuild());
+        let in_body = "fn tick() {\n    use foo::Trait as _;\n    step(1);\n}\n";
+        assert_eq!(classify(base, in_body), rebuild());
+        // Unchanged `as _` with a body-only edit still patches as `Bodies`.
+        let body_edited = with_trait.replace("step(1)", "step(2)");
+        assert_eq!(classify(with_trait, &body_edited), bodies());
+        // Adding a sibling named import beside an unchanged `as _` still patches.
+        let sibling_old = "use foo::{Bar, Trait as _};\nfn tick() { Bar::run(); }\n";
+        let sibling_new = "use foo::{Bar, Baz, Trait as _};\nfn tick() { Baz::run(); }\n";
+        assert_eq!(classify(sibling_old, sibling_new), bodies());
+        // Reordering identical `as _` imports beside a body edit still patches.
+        let two_ab = "use foo::A as _;\nuse foo::B as _;\n\nfn tick() {\n    step(1);\n}\n";
+        let two_ba = "use foo::B as _;\nuse foo::A as _;\n\nfn tick() {\n    step(2);\n}\n";
+        assert_eq!(classify(two_ab, two_ba), bodies());
+        // An anonymous trait import under `#[cfg(test)]` is still ignored.
+        let test_only = format!("#[cfg(test)]\nuse foo::Trait as _;\n\n{base}");
+        assert_eq!(classify(base, &test_only), Edit::Same);
     }
 
     #[test]

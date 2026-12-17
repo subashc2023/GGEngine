@@ -336,7 +336,7 @@ impl Transients {
     /// It retires the images that were replaced, and the later of two kept images whose uses
     /// overlap in a block. Then it places each image not made yet: in the smallest kept block it
     /// fits whose images' uses it doesn't overlap, else with the rest in new blocks. Blocks left
-    /// empty retire.
+    /// empty retire, including on a partial failure.
     fn remake(&mut self, graph: &Graph) -> Result<()> {
         // Sizes are checked before anything retires, so a refused graph leaves the images made
         // before.
@@ -407,25 +407,29 @@ impl Transients {
             .collect();
         let (blocks, block_of) = assign(&shares);
         let first = self.blocks.len();
-        for (i, requirements) in blocks.iter().enumerate() {
-            let name = format!("transient block {}", first + i);
-            let allocation = self
-                .device
-                .allocator()
-                .allocate_memory(requirements, &name)?;
-            self.blocks.push(Block {
-                allocation: Some(allocation),
-                requirements: *requirements,
-                hazard: Hazard::default(),
-                last: vk::Image::null(),
-            });
-        }
         let homed = (homeless.iter().zip(block_of)).map(|(&(i, ..), block)| (i, first + block));
         placed.extend(homed);
-        for (i, block) in placed {
-            self.make(graph, i, block)?;
-        }
-        self.remove_empty_blocks();
+        populate_blocks(
+            self,
+            &blocks,
+            &placed,
+            |this, i, requirements| {
+                let name = format!("transient block {}", first + i);
+                let allocation = this
+                    .device
+                    .allocator()
+                    .allocate_memory(requirements, &name)?;
+                this.blocks.push(Block {
+                    allocation: Some(allocation),
+                    requirements: *requirements,
+                    hazard: Hazard::default(),
+                    last: vk::Image::null(),
+                });
+                Ok(())
+            },
+            |this, i, block| this.make(graph, i, block),
+            Self::remove_empty_blocks,
+        )?;
         let (images, blocks, bytes) = (self.made.len(), self.blocks.len(), self.bytes());
         trace!(images, blocks, bytes, "Transient images made");
         Ok(())
@@ -712,6 +716,38 @@ fn buffer_size(declared: u64, limit: u64) -> u64 {
         .max(declared)
 }
 
+/// Allocates `new_blocks` in `state`, makes each `(image, block)` in `placed`, and runs
+/// `remove_empty` on both success and failure.
+///
+/// Running `remove_empty` on error ensures newly allocated empty blocks retire rather than leak
+/// when a later allocation or image creation fails.
+fn populate_blocks<S, B, E>(
+    state: &mut S,
+    new_blocks: &[B],
+    placed: &[(usize, usize)],
+    mut allocate: impl FnMut(&mut S, usize, &B) -> std::result::Result<(), E>,
+    mut make: impl FnMut(&mut S, usize, usize) -> std::result::Result<(), E>,
+    mut remove_empty: impl FnMut(&mut S),
+) -> std::result::Result<(), E> {
+    let mut result = Ok(());
+    for (i, requirements) in new_blocks.iter().enumerate() {
+        if let Err(error) = allocate(state, i, requirements) {
+            result = Err(error);
+            break;
+        }
+    }
+    if result.is_ok() {
+        for &(image, block) in placed {
+            if let Err(error) = make(state, image, block) {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    remove_empty(state);
+    result
+}
+
 /// Retires `made`'s image and views until the frames using them have finished.
 fn retire_made(device: &Device, made: Made) {
     // The storage view retires before the image it views.
@@ -840,5 +876,103 @@ mod tests {
         assert_eq!(buffer_size(u64::MAX - 1, u64::MAX), u64::MAX - 1);
         // In whole words, below a limit that isn't.
         assert_eq!(buffer_size(3, 7), 4);
+    }
+
+    /// A partial allocation or image-creation failure still retires every empty block, including
+    /// blocks newly allocated before the failure.
+    #[test]
+    fn partial_failure_while_populating_blocks_retires_empty_blocks() {
+        struct FakeState {
+            blocks: Vec<u32>,
+            made: Vec<(usize, usize)>,
+            retired: Vec<u32>,
+            next_id: u32,
+        }
+
+        impl FakeState {
+            fn remove_empty(&mut self) {
+                let mut block = 0;
+                while block < self.blocks.len() {
+                    if self.made.iter().any(|&(_, of)| of == block) {
+                        block += 1;
+                    } else {
+                        let gone = self.blocks.swap_remove(block);
+                        self.retired.push(gone);
+                        let moved = self.blocks.len();
+                        for (_, of) in self.made.iter_mut().filter(|(_, of)| *of == moved) {
+                            *of = block;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Case 1: OOM on the second new block retires both the first newly allocated block and
+        // an earlier empty kept block, leaving the used kept block intact.
+        let mut state = FakeState {
+            blocks: vec![10, 11],
+            made: vec![(0, 0)],
+            retired: Vec::new(),
+            next_id: 20,
+        };
+        let new_blocks = [need(64, 1), need(128, 1), need(256, 1)];
+        let placed = [(1, 2), (2, 3), (3, 4)];
+        let result = populate_blocks(
+            &mut state,
+            &new_blocks,
+            &placed,
+            |this, i, _| {
+                if i == 1 {
+                    return Err("oom");
+                }
+                let id = this.next_id;
+                this.next_id += 1;
+                this.blocks.push(id);
+                Ok(())
+            },
+            |this, image, block| {
+                this.made.push((image, block));
+                Ok(())
+            },
+            FakeState::remove_empty,
+        );
+        assert_eq!(result, Err("oom"));
+        assert_eq!(state.blocks, [10]);
+        assert_eq!(state.made, [(0, 0)]);
+        assert_eq!(state.retired, [11, 20]);
+
+        // Case 2: failure while making the second image retires the unused new block while
+        // keeping the block already holding the first newly made image.
+        let mut state = FakeState {
+            blocks: vec![10],
+            made: vec![(0, 0)],
+            retired: Vec::new(),
+            next_id: 30,
+        };
+        let new_blocks = [need(64, 1), need(128, 1)];
+        let placed = [(1, 1), (2, 2)];
+        let result = populate_blocks(
+            &mut state,
+            &new_blocks,
+            &placed,
+            |this, _, _| {
+                let id = this.next_id;
+                this.next_id += 1;
+                this.blocks.push(id);
+                Ok(())
+            },
+            |this, image, block| {
+                if image == 2 {
+                    return Err("make failed");
+                }
+                this.made.push((image, block));
+                Ok(())
+            },
+            FakeState::remove_empty,
+        );
+        assert_eq!(result, Err("make failed"));
+        assert_eq!(state.blocks, [10, 30]);
+        assert_eq!(state.made, [(0, 0), (1, 1)]);
+        assert_eq!(state.retired, [31]);
     }
 }

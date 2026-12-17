@@ -19,7 +19,7 @@ use gg_core::math::libm::{cosf, log2, log2f, log10f, powf, roundf, sinf};
 use kira::Frame;
 use kira::sound::static_sound::StaticSoundData;
 
-use super::decode::{MAX_SOUND_FRAMES, decode_file};
+use super::decode::{MAX_SOUND_FRAMES, decode_file, decode_file_within};
 use crate::package::Files;
 
 /// Samples a frame of the spectrum takes when the whole sound is drawn: 46 ms at 44.1 kHz, so
@@ -161,6 +161,32 @@ impl DecodedSound {
         })
     }
 
+    /// Like [`decode`](Self::decode), reading recordings through `files` and confining them to
+    /// `root`.
+    pub(crate) fn decode_within(
+        path: &Path,
+        bytes: Vec<u8>,
+        files: &Files,
+        root: &Path,
+    ) -> Result<Self> {
+        let name = path.file_stem().map(|stem| stem.to_string_lossy());
+        let name = name.unwrap_or_default();
+        let decoded = decode_file_within(&name, path, bytes, files, root, MAX_SOUND_FRAMES)?;
+        let mut data = decoded.data;
+        if let [first, _, ..] = *decoded.takes {
+            data.frames = data.frames[..first].into();
+        }
+        Ok(Self {
+            data,
+            files: decoded.files,
+        })
+    }
+
+    /// Checks that `given` resolves inside `root`, returning `root` joined with the relative path.
+    pub(crate) fn confine_to_root(root: &Path, given: &Path) -> Result<PathBuf> {
+        super::synth::confine_to_root(root, given)
+    }
+
     /// A sound of `frames` at `rate` frames a second, read from no file.
     pub fn from_frames(rate: u32, frames: Vec<Frame>) -> Self {
         Self {
@@ -214,15 +240,22 @@ impl DecodedSound {
 
     /// Its length in seconds.
     pub fn seconds(&self) -> f64 {
-        self.data.frames.len() as f64 / f64::from(self.rate())
+        let rate = self.rate();
+        if rate == 0 {
+            return 0.0;
+        }
+        self.data.frames.len() as f64 / f64::from(rate)
     }
 
     /// All of it: its length, from 20 Hz, or its window's bin if wider, to half its rate.
     pub fn whole(&self) -> SoundSpan {
-        let rate = self.rate() as f32;
+        let rate = self.rate().max(1) as f32;
+        let high = (rate / 2.0).max(f32::MIN_POSITIVE);
+        let cent = powf(2.0, 1.0 / 1_200.0);
+        let low = LOWEST.max(rate / WINDOW as f32).min(high / cent);
         SoundSpan {
             seconds: [0.0, self.seconds()],
-            hz: [LOWEST.max(rate / WINDOW as f32), rate / 2.0],
+            hz: [low, high],
         }
     }
 
@@ -235,9 +268,12 @@ impl DecodedSound {
     /// frequencies both have.
     pub fn shared(&self, against: &Self) -> SoundSpan {
         let [ours, theirs] = [self.whole(), against.whole()];
+        let cent = powf(2.0, 1.0 / 1_200.0);
+        let high = ours.hz[1].min(theirs.hz[1]).max(f32::MIN_POSITIVE);
+        let low = ours.hz[0].max(theirs.hz[0]).min(high / cent);
         SoundSpan {
             seconds: [0.0, ours.seconds[1].max(theirs.seconds[1])],
-            hz: [ours.hz[0].max(theirs.hz[0]), ours.hz[1].min(theirs.hz[1])],
+            hz: [low, high],
         }
     }
 
@@ -336,14 +372,48 @@ impl DecodedSound {
 
 /// `span`, kept within `whole`: at least a frame at `rate` long and a cent high.
 fn kept(span: SoundSpan, whole: SoundSpan, rate: u32) -> SoundSpan {
-    let frame = 1.0 / f64::from(rate);
-    let length = whole.seconds[1].max(frame);
-    let from = span.seconds[0].clamp(0.0, length - frame);
-    let to = span.seconds[1].clamp(from + frame, length);
+    let frame = 1.0 / f64::from(rate.max(1));
+    let length = if whole.seconds[1].is_finite() {
+        whole.seconds[1].max(frame)
+    } else {
+        frame
+    };
+    let max_from = (length - frame).max(0.0);
+    let from = if span.seconds[0].is_finite() {
+        span.seconds[0].clamp(0.0, max_from)
+    } else {
+        0.0
+    };
+    let min_to = (from + frame).min(length);
+    let to = if span.seconds[1].is_finite() {
+        span.seconds[1].clamp(min_to, length)
+    } else {
+        length
+    };
     // A cent is 1/1200 of an octave.
     let cent = powf(2.0, 1.0 / 1_200.0);
-    let low = span.hz[0].clamp(whole.hz[0], whole.hz[1] / cent);
-    let high = span.hz[1].clamp(low * cent, whole.hz[1]);
+    let high_bound = if whole.hz[1].is_finite() {
+        whole.hz[1].max(f32::MIN_POSITIVE)
+    } else {
+        LOWEST * cent
+    };
+    let max_low = (high_bound / cent).max(f32::MIN_POSITIVE).min(high_bound);
+    let low_bound = if whole.hz[0].is_finite() {
+        whole.hz[0].clamp(f32::MIN_POSITIVE, max_low)
+    } else {
+        max_low
+    };
+    let low = if span.hz[0].is_finite() {
+        span.hz[0].clamp(low_bound, max_low)
+    } else {
+        low_bound
+    };
+    let min_high = (low * cent).min(high_bound);
+    let high = if span.hz[1].is_finite() {
+        span.hz[1].clamp(min_high, high_bound)
+    } else {
+        high_bound
+    };
     SoundSpan {
         seconds: [from, to],
         hz: [low, high],
@@ -362,15 +432,27 @@ fn window(whole: SoundSpan, size: [u32; 2], span: SoundSpan) -> usize {
     let widest = (MOST_SAMPLES / size[0] as usize).max(WINDOWS[0]);
     let most = WINDOWS[1].min(1 << widest.ilog2());
     let [fewest, most] = [WINDOWS[0], most].map(|n| f64::from(n.trailing_zeros()));
-    1 << log2(samples).round().clamp(fewest, most) as u32
+    let log_samples = log2(samples);
+    let power = if log_samples.is_finite() {
+        log_samples.round().clamp(fewest, most)
+    } else {
+        fewest
+    };
+    1 << power as u32
 }
 
 /// The rows, top first, of an image `height` rows high over `hz` that the dashed lines mark.
 fn guide_rows([low_hz, high_hz]: [f32; 2], height: usize) -> Vec<usize> {
     let octaves = log2f(high_hz / low_hz);
+    if !(octaves > 0.0 && octaves.is_finite()) {
+        return Vec::new();
+    }
     (GUIDES.iter())
         .filter(|&&guide| (low_hz..high_hz).contains(&guide))
-        .map(|&guide| height - 1 - (log2f(guide / low_hz) / octaves * height as f32) as usize)
+        .map(|&guide| {
+            let row = ((log2f(guide / low_hz) / octaves * height as f32) as usize).min(height - 1);
+            height - 1 - row
+        })
         .collect()
 }
 
@@ -409,7 +491,8 @@ pub fn spectrogram(path: &Path, bytes: Vec<u8>, size: [u32; 2]) -> Result<SoundI
 fn draw(frames: &[Frame], rate: u32, size: [u32; 2], span: SoundSpan, n: usize) -> SoundImage {
     let [width, height] = size.map(|side| side as usize);
     let fft = Fft::new(n);
-    let hz = rate as f32 / n as f32;
+    let effective_rate = rate.max(1);
+    let hz = effective_rate as f32 / n as f32;
     let [low_hz, high_hz] = span.hz;
     // Each row's frequency, bottom up, spaced evenly in octaves.
     let octaves = log2f(high_hz / low_hz);
@@ -435,7 +518,7 @@ fn draw(frames: &[Frame], rate: u32, size: [u32; 2], span: SoundSpan, n: usize) 
     let mut energy = vec![0.0f64; n / 2 + 1];
     let mut loudest = vec![0.0f32; n / 2 + 1];
     let mut window = vec![(0.0, 0.0); n];
-    let rate_f = f64::from(rate);
+    let rate_f = f64::from(effective_rate);
     let [first, last] = span.seconds.map(|seconds| seconds * rate_f);
     let frame_at = |column: usize| first + (last - first) * column as f64 / width as f64;
     let most = (MOST_SAMPLES / (width * n)).clamp(1, PER_COLUMN);
@@ -694,7 +777,13 @@ fn facts(
     let audible = |frame: &Frame| frame.left.abs().max(frame.right.abs()) >= AUDIBLE;
     let first = frames.iter().position(audible).unwrap_or(frames.len());
     let last = frames.iter().rposition(audible).map_or(0, |last| last + 1);
-    let seconds = |frames: usize| frames as f64 / f64::from(rate);
+    let seconds = |frames: usize| {
+        if rate == 0 {
+            0.0
+        } else {
+            frames as f64 / f64::from(rate)
+        }
+    };
     let hz = rate as f32 / n as f32;
     // The bin at 0 Hz is an offset, not a sound.
     let heard = || energy.iter().enumerate().skip(1);
@@ -1089,5 +1178,28 @@ mod tests {
         );
         let error = spectrogram(Path::new("x.wav"), b"noise".to_vec(), [4, 4]).unwrap_err();
         assert_eq!(error.code(), "asset.bad_sound");
+    }
+
+    #[test]
+    fn degenerate_low_sample_rates_do_not_panic_in_spans_or_drawing() {
+        let standard = decoded(&sine(440.0, 0.25, 0.05));
+        for rate in [0, 1, 20, 40] {
+            let sound = DecodedSound::from_frames(rate, vec![Frame::from_mono(0.25); 64]);
+            let span = sound.whole();
+            assert!(
+                span.hz[0] > 0.0 && span.hz[0] <= span.hz[1],
+                "{rate}: {span:?}"
+            );
+            let clamped = sound.within(span);
+            assert!(clamped.hz[0] <= clamped.hz[1], "{rate}: {clamped:?}");
+            let image = sound.draw([16, 16], span);
+            assert_eq!(image.size, [16, 16]);
+            assert_eq!(image.pixels.len(), 16 * 16 * 4);
+
+            let self_cmp = sound.compare(&sound, [16, 16], sound.shared(&sound));
+            assert_eq!(self_cmp.pixels.len(), 16 * 16 * 4);
+            let mixed = sound.compare(&standard, [16, 16], sound.shared(&standard));
+            assert_eq!(mixed.pixels.len(), 16 * 16 * 4);
+        }
     }
 }

@@ -1128,13 +1128,21 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
     let grant = Grant::parse(["read", "input"]).expect("a grant");
     let aim = |at: Value| json!({"events": [{"aim": at}]});
     let asked = [
-        ("spectrogram", json!({"sound": "a.wav"}), None),
+        ("spectrogram", json!({"sound": "a.wav"}), Some("files")),
         (
             "spectrogram",
             json!({"sound": "a.wav", "path": path}),
             Some("files"),
         ),
         ("input", json!({"events": ["cursor_left"]}), None),
+        (
+            "input",
+            json!({"events": ["cursor_left"], "hold": 2}),
+            Some("play"),
+        ),
+        ("input", json!({"events": [{"wait": 2}]}), Some("play")),
+        ("press", json!({"node": "play"}), None),
+        ("press", json!({"node": "play", "ticks": 2}), Some("play")),
         ("input", aim(json!("Hero")), Some("view")),
         ("input", aim(json!([0, 0, 0])), Some("view")),
         ("apply", json!({"operations": []}), Some("write")),
@@ -1143,6 +1151,14 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
         ("note", Value::Null, Some("note")),
     ];
     granted_as(&grant, asked);
+    let grant = Grant::parse(["read", "files"]).expect("a grant");
+    granted_as(
+        &grant,
+        [
+            ("spectrogram", json!({"sound": "a.wav"}), None),
+            ("spectrogram", json!({"sound": "a.wav", "path": path}), None),
+        ],
+    );
     let grant = Grant::parse(["input", "view"]).expect("a grant");
     granted_as(&grant, [("input", aim(json!("Hero")), Some("read"))]);
     // Each method needs capabilities by their names.
@@ -1500,13 +1516,14 @@ fn a_kept_answer_goes_only_where_its_request_is_granted() {
 fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
     let keyed = Arc::new(Mutex::new(Keyed::default()));
     let (to, answers) = mpsc::channel();
+    let all = Grant::all();
     let take = |method: &str, key: &str, id| {
         Keyed::take(
             &keyed,
             method,
             key,
             &Value::Null,
-            true,
+            &all,
             false,
             reply(id, &to),
         )
@@ -1534,7 +1551,7 @@ fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
         let reply = take("step", &key.to_string(), 5).expect("not kept yet");
         reply.send(Ok("0".to_owned()));
     }
-    let again = Keyed::take(&keyed, "step", "k", &Value::Null, true, true, reply(6, &to));
+    let again = Keyed::take(&keyed, "step", "k", &Value::Null, &all, true, reply(6, &to));
     assert!(again.is_none(), "not done again");
     let refused = answers
         .try_iter()
@@ -4305,7 +4322,8 @@ fn a_point_is_listed_and_set_by_aiming_at_it() {
         name: "Move".to_owned(),
         value: at,
     };
-    super::hand(&mut cx, &mut stack, &[action], &mut handed).expect("handed");
+    let grant = Grant::all();
+    super::hand(&mut cx, &mut stack, &[action], &mut handed, Some(&grant)).expect("handed");
     assert_eq!(handed, [InputEvent::Cursor(shown.at.expect("in view"))]);
 }
 
@@ -6603,4 +6621,319 @@ fn narrow_grants_cannot_probe_names_or_read_cached_answers_across_params() {
     assert_eq!(named_pick.as_deref(), Some("SecretHero"));
     assert_eq!(unnamed_id.as_deref(), Some(hero_id.to_string().as_str()));
     assert_eq!(unnamed_name, None);
+}
+
+/// An `input`-only connection cannot step a paused simulation via `input` waits/`hold` or `press`
+/// `ticks`, while plain `input` and plain `press` still succeed.
+#[test]
+fn an_input_only_grant_cannot_step_a_paused_simulation_via_hold_wait_or_press_ticks() {
+    let scratch = Scratch::new("api-input-play-grant");
+    fs::create_dir_all(&scratch.0).expect("a directory");
+    let path = scratch.0.join("menu.ui");
+    let file = r#"
+        style wide { width: 400; height: 80 }
+        column {
+            button play { style: wide }
+        }
+    "#;
+    fs::write(&path, file).expect("written");
+    let (mut api, session) = started("Api Input Play Grant");
+    let mut cx = Context::seeded(5);
+    let ui = cx.add_ui("menu", &path).expect("added");
+    let pressed = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut stack = Stack::default();
+    stack.push_layer(Menu {
+        ui,
+        pressed: pressed.clone(),
+    });
+    let view = Viewport {
+        origin: [0, 0],
+        size: [1920, 1080],
+    };
+    let mut stepper = Stepper::default();
+    let other = session.clone();
+
+    let client = move |mut full: Client| {
+        let paused: Status = full.call_as("pause", ()).expect("paused");
+        let grant = Some(vec!["input".to_owned()]);
+        let mut input_only =
+            Client::connect_granted(&other, "input-only", grant, DEADLINE).expect("connects");
+
+        let hold_err = input_only
+            .call("input", json!({"events": ["cursor_left"], "hold": 3}))
+            .expect_err("hold needs play");
+        let wait_err = input_only
+            .call("input", json!({"events": [{"wait": 3}]}))
+            .expect_err("wait needs play");
+        let press_ticks_err = input_only
+            .call("press", json!({"node": "play", "ui": "menu", "ticks": 3}))
+            .expect_err("press with ticks needs play");
+
+        let plain_input: gg_api::Handed = input_only
+            .call_as("input", json!({"events": ["cursor_left"]}))
+            .expect("plain input allowed");
+        let plain_press: gg_api::Pressed = input_only
+            .call_as("press", json!({"node": "play", "ui": "menu"}))
+            .expect("plain press allowed");
+
+        let after: Status = full.call_as("status", ()).expect("status after");
+        (
+            paused.ticks,
+            after.ticks,
+            hold_err,
+            wait_err,
+            press_ticks_err,
+            plain_input,
+            plain_press,
+        )
+    };
+
+    let (before, after, hold_err, wait_err, press_ticks_err, _plain_input, plain_press) = serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        client,
+        |_, cx, _| {
+            ui.draw(cx);
+            cx.extract(&mut Extracted::default(), view);
+        },
+    );
+    assert_eq!(after, before, "paused simulation must not advance");
+    for err in [&hold_err, &wait_err, &press_ticks_err] {
+        assert_eq!(err.code, "api.ungranted", "{err:?}");
+        assert!(err.message.contains("`play`"), "{err:?}");
+    }
+    assert_eq!(plain_press.node, "play");
+    assert_eq!(*pressed.borrow(), ["play"]);
+}
+
+/// `spectrogram` requires `files`, and `spectrogram`, `fit_sound`, and `refine_sound` confine all
+/// asset paths and `.sound` `Layer::Recording` references inside the project's asset root.
+#[test]
+fn spectrogram_fit_and_refine_require_files_and_confine_paths_to_the_asset_root() {
+    let (mut api, session) = started("Api Sound Confine");
+    let dir = Scratch::new("api-sound-confine");
+    let root = dir.0.join("root");
+    let sounds = root.join("sounds");
+    fs::create_dir_all(&sounds).expect("sounds dir");
+
+    let samples: Vec<i16> = (0..4_800)
+        .map(|at| if at % 48 < 24 { 8_000 } else { -8_000 })
+        .collect();
+    let wav = crate::audio::tests::wav(&samples);
+    let outside_wav = dir.0.join("outside.wav");
+    fs::write(&outside_wav, &wav).expect("outside wav");
+    fs::write(sounds.join("ok.wav"), &wav).expect("inside wav");
+
+    let escape_rel = "Sound(seconds: 0.1, layers: [Recording(file: \"../../outside.wav\")])";
+    fs::write(sounds.join("escape_rel.sound"), escape_rel).expect("escape_rel");
+    let escape_abs = format!(
+        "Sound(seconds: 0.1, layers: [Recording(file: {:?})])",
+        outside_wav.to_string_lossy()
+    );
+    fs::write(sounds.join("escape_abs.sound"), escape_abs).expect("escape_abs");
+    let outside_sound = dir.0.join("escape-out.sound");
+
+    let mut cx = Context::seeded(2).root(root.clone());
+    let other = session.clone();
+    let outside_wav_arg = outside_wav.clone();
+    let client = move |mut full: Client| {
+        let grant = Some(vec!["read".to_owned()]);
+        let mut reader =
+            Client::connect_granted(&other, "read-only", grant, DEADLINE).expect("connects");
+        let no_files = reader
+            .call("spectrogram", json!({"sound": "sounds/ok.wav"}))
+            .expect_err("spectrogram requires files");
+
+        let cases = [
+            ("spectrogram", json!({"sound": "../outside.wav"})),
+            ("spectrogram", json!({"sound": outside_wav_arg})),
+            (
+                "spectrogram",
+                json!({"sound": "sounds/ok.wav", "against": "../outside.wav"}),
+            ),
+            ("spectrogram", json!({"sound": "sounds/escape_rel.sound"})),
+            ("spectrogram", json!({"sound": "sounds/escape_abs.sound"})),
+            (
+                "fit_sound",
+                json!({"sound": "../outside.wav", "path": "sounds/out.sound"}),
+            ),
+            (
+                "fit_sound",
+                json!({"sound": "sounds/ok.wav", "path": "../escape-out.sound"}),
+            ),
+            (
+                "refine_sound",
+                json!({
+                    "sound": "sounds/escape_rel.sound",
+                    "against": "sounds/ok.wav",
+                    "path": "sounds/out.sound",
+                    "tries": 1,
+                }),
+            ),
+            (
+                "refine_sound",
+                json!({
+                    "sound": "sounds/escape_rel.sound",
+                    "against": "../outside.wav",
+                    "path": "sounds/out.sound",
+                    "tries": 1,
+                }),
+            ),
+            (
+                "refine_sound",
+                json!({
+                    "sound": "sounds/escape_rel.sound",
+                    "against": "sounds/ok.wav",
+                    "path": "../escape-out.sound",
+                    "tries": 1,
+                }),
+            ),
+        ];
+        let refused: Vec<(String, String)> = cases
+            .into_iter()
+            .map(|(method, params)| {
+                let err = full.call(method, params).expect_err("must be confined");
+                (method.to_owned(), err.code)
+            })
+            .collect();
+        (no_files, refused)
+    };
+
+    let (no_files, refused) = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut Stepper::default(),
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert_eq!(no_files.code, "api.ungranted", "{no_files:?}");
+    assert!(no_files.message.contains("`files`"), "{no_files:?}");
+    for (method, code) in refused {
+        assert_eq!(code, "asset.outside_root", "{method}");
+    }
+    assert!(!outside_sound.exists());
+    assert!(!root.join("sounds/out.sound").exists());
+}
+
+/// An `ActionKind::Point` action resolves through `world_to_screen` and requires `view`, both for
+/// immediate `input` and held `input`, without leaking cached keyed answers across `view` grants.
+#[test]
+fn a_point_action_requires_the_view_grant() {
+    use std::f32::consts::FRAC_PI_2;
+
+    use gg_core::math::Quat;
+    use gg_renderer::Projection;
+
+    let (mut api, session) = started("Api Point Grant");
+    let mut cx = Context::seeded(5);
+    let mut stack = Stack::default();
+    let mut actions = crate::Actions::default();
+    actions
+        .bind_all([
+            (Act::Move, crate::Binding::Pointer),
+            (
+                Act::Jump,
+                crate::Binding::Button(crate::Source::Key(Key::Space)),
+            ),
+        ])
+        .expect("bound");
+    stack.push_layer(Controlled {
+        actions,
+        changes: Rc::default(),
+    });
+    cx.set_viewpoint(Viewpoint {
+        position: DVec3::new(0.0, 0.0, 10.0),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: FRAC_PI_2,
+            near: 0.1,
+        },
+    });
+    let view = Viewport {
+        origin: [10, 20],
+        size: [100, 50],
+    };
+    let mut stepper = Stepper::default();
+    let other = session.clone();
+
+    let client = move |mut full: Client| {
+        let point_params = json!({"events": [{"action": {"name": "Move", "value": [3.5, -4.5]}}]});
+        let mut viewer = Client::connect_granted(
+            &other,
+            "viewer",
+            Some(vec!["input".to_owned(), "view".to_owned()]),
+            DEADLINE,
+        )
+        .expect("viewer connects");
+        viewer
+            .call_keyed("input", point_params.clone(), Some("point-k"))
+            .expect("input+view can invoke point action");
+
+        let grant = Some(vec!["input".to_owned()]);
+        let mut input_only =
+            Client::connect_granted(&other, "input-only", grant, DEADLINE).expect("connects");
+        let cached_err = input_only
+            .call_keyed("input", point_params, Some("point-k"))
+            .expect_err("input-only must not bypass view via cached key");
+
+        let batch_err = input_only
+            .call(
+                "input",
+                json!({
+                    "events": [
+                        {"key": {"key": "Space", "pressed": true}},
+                        {"action": {"name": "Move", "value": [3.5, -4.5]}},
+                    ]
+                }),
+            )
+            .expect_err("batch containing point action requires view");
+        let after_batch: Status = full.call_as("status", ()).expect("status");
+
+        let mut input_play = Client::connect_granted(
+            &other,
+            "input-play",
+            Some(vec!["input".to_owned(), "play".to_owned()]),
+            DEADLINE,
+        )
+        .expect("input+play connects");
+        let held_err = input_play
+            .call(
+                "input",
+                json!({
+                    "events": [{"action": {"name": "Move", "value": [3.5, -4.5]}}],
+                    "hold": 2,
+                }),
+            )
+            .expect_err("held point action still requires view");
+
+        let button_ok: gg_api::Handed = input_only
+            .call_as("input", json!({"events": [{"action": {"name": "Jump"}}]}))
+            .expect("non-point action works with input-only");
+
+        (cached_err, batch_err, after_batch.held, held_err, button_ok)
+    };
+
+    let (cached_err, batch_err, held_after_batch, held_err, button_ok) = serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        client,
+        |_, cx, _| cx.extract(&mut Extracted::default(), view),
+    );
+    for err in [&cached_err, &batch_err, &held_err] {
+        assert_eq!(err.code, "api.ungranted", "{err:?}");
+        assert!(err.message.contains("`view`"), "{err:?}");
+    }
+    assert!(
+        held_after_batch.is_empty(),
+        "denied batch must hand no preceding events: {held_after_batch:?}"
+    );
+    assert_eq!(button_ok.held, ["Space"]);
 }

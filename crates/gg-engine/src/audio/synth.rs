@@ -94,7 +94,8 @@
 use std::collections::HashMap;
 use std::f32::consts::LOG2_10;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use gg_core::math::libm::{exp2f, log2f, sinf, tanf};
@@ -141,6 +142,18 @@ pub(super) fn render(
     files: &Files,
     most: usize,
 ) -> Result<Decoded> {
+    render_within(name, path, bytes, files, None, most)
+}
+
+/// Like [`render`], confining any `Recording` references inside `root` when `root` is `Some`.
+pub(super) fn render_within(
+    name: &str,
+    path: &Path,
+    bytes: &[u8],
+    files: &Files,
+    root: Option<&Path>,
+    most: usize,
+) -> Result<Decoded> {
     let zone = gg_core::zone!();
     zone.text(path.display());
     let bad = |problem: &dyn fmt::Display| {
@@ -151,19 +164,6 @@ pub(super) fn render(
     let options = ron::Options::default().with_default_extension(Extensions::IMPLICIT_SOME);
     let file: SoundFile = (options.from_str(text))
         .map_err(|error| bad(&format_args!("doesn't read as a sound file: {error}")))?;
-    let folder = path.parent().unwrap_or(Path::new(""));
-    let mut recordings = Recordings::default();
-    let mut read = vec![path.to_path_buf()];
-    for layer in &file.layers {
-        if let Layer::Recording { file: recorded, .. } = layer {
-            let at = folder.join(recorded);
-            if !recordings.0.contains_key(&at) {
-                let frames = recording(name, path, &at, files)?;
-                recordings.0.insert(at.clone(), frames);
-                read.push(at);
-            }
-        }
-    }
     let check = |problem: String| bad(&problem);
     if file.layers.len() > MOST_LAYERS {
         return Err(check(format!(
@@ -176,6 +176,42 @@ pub(super) fn render(
             "has {} variants: a sound file renders from 1 to {MOST_VARIANTS}",
             file.variants
         )));
+    }
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let mut recordings = Recordings::default();
+    let mut read = vec![path.to_path_buf()];
+    for layer in &file.layers {
+        if let Layer::Recording { file: recorded, .. } = layer {
+            let absolute = recorded.is_absolute()
+                || recorded
+                    .components()
+                    .any(|part| matches!(part, Component::Prefix(_) | Component::RootDir));
+            if absolute {
+                if root.is_some() {
+                    let message = format!(
+                        "sound {name:?} at {}: its recording {} is outside the asset root",
+                        path.display(),
+                        recorded.display()
+                    );
+                    return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message));
+                }
+                return Err(bad(&format_args!(
+                    "names recording {} by an absolute path: recordings are relative to the sound \
+                     file's folder",
+                    recorded.display()
+                )));
+            }
+            let at = folder.join(recorded);
+            if !recordings.0.contains_key(&at) {
+                let source = match root {
+                    Some(root) => confine_recording(root, &at, files)?,
+                    None => at.clone(),
+                };
+                let frames = recording(name, path, &source, files)?;
+                recordings.0.insert(at.clone(), frames);
+                read.push(if root.is_some() { source } else { at });
+            }
+        }
     }
     let mut frames = Vec::new();
     let mut takes = Vec::new();
@@ -207,6 +243,79 @@ pub(super) fn render(
     })
 }
 
+/// Checks that `given` resolves inside `root`, returning `root` joined with the relative path.
+///
+/// Resolves symlinks on existing ancestors and rejects dangling symlinks so a path can neither
+/// traverse out of `root` via `..` nor escape via a symlink.
+pub(super) fn confine_to_root(root: &Path, given: &Path) -> Result<PathBuf> {
+    let outside = || {
+        let (given, root) = (given.display(), root.display());
+        let message = format!("{given} is outside the asset root {root}");
+        Error::new(codes::ASSET_OUTSIDE_ROOT, message)
+    };
+    let base = fs::canonicalize(root).map_err(|error| outside().with_source(error))?;
+    let abs = std::path::absolute(given).map_err(|error| outside().with_source(error))?;
+    let resolved = match fs::canonicalize(&abs) {
+        Ok(path) => path,
+        Err(_) => {
+            // Normalize `.` and `..` lexically, canonicalize the deepest existing ancestor, and
+            // refuse any remaining component that is a dangling symlink.
+            let mut normalized = PathBuf::new();
+            for component in abs.components() {
+                match component {
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    part => normalized.push(part),
+                }
+            }
+            let mut existing = normalized.as_path();
+            let mut tail = Vec::new();
+            let mut canonical = loop {
+                if let Ok(path) = fs::canonicalize(existing) {
+                    break path;
+                }
+                let Some(name) = existing.file_name() else {
+                    return Err(outside());
+                };
+                tail.push(name.to_os_string());
+                let Some(parent) = existing.parent() else {
+                    return Err(outside());
+                };
+                existing = parent;
+            };
+            for part in tail.into_iter().rev() {
+                canonical.push(part);
+                let link = fs::symlink_metadata(&canonical)
+                    .is_ok_and(|meta| meta.file_type().is_symlink());
+                if link {
+                    return Err(outside());
+                }
+            }
+            canonical
+        }
+    };
+    let rest = resolved.strip_prefix(&base).map_err(|_| outside())?;
+    if rest.as_os_str().is_empty() {
+        return Err(outside());
+    }
+    Ok(root.join(rest))
+}
+
+/// Checks that recording path `at` stays inside `root`, for either a packaged run or the disk.
+fn confine_recording(root: &Path, at: &Path, files: &Files) -> Result<PathBuf> {
+    if files.packaged().is_some() {
+        if files.within(at).is_none() {
+            let (at, root) = (at.display(), root.display());
+            let message = format!("{at} is outside the asset root {root}");
+            return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message));
+        }
+        return Ok(at.to_path_buf());
+    }
+    confine_to_root(root, at)
+}
+
 /// Decodes the recording at `path` for sound `name`, whose file is at `sound`, resampled to
 /// [`RATE`].
 fn recording(name: &str, sound: &Path, path: &Path, files: &Files) -> Result<Arc<[Frame]>> {
@@ -229,16 +338,63 @@ fn recording(name: &str, sound: &Path, path: &Path, files: &Files) -> Result<Arc
         return Err(bad(format!("is more than {} MiB", MOST_RECORDING >> 20)));
     }
     let decoded = decode_bytes(name, path, bytes, super::decode::MAX_SOUND_FRAMES)?;
-    Ok(resampled(&decoded.frames, decoded.sample_rate, RATE))
+    let most = super::decode::MAX_SOUND_FRAMES;
+    resampled_within(&decoded.frames, decoded.sample_rate, RATE, most).ok_or_else(|| {
+        bad(format!(
+            "resamples to more than {most} frames, the most a sound holds"
+        ))
+    })
 }
 
 /// `frames` at `from` frames a second, at `to` instead, through cubic Hermite interpolation.
-pub(super) fn resampled(frames: &[Frame], from: u32, to: u32) -> Arc<[Frame]> {
-    if from == to || frames.is_empty() {
-        return frames.into();
+///
+/// Returns `None` if `from` or `to` is 0, or if resampling would produce more than `most` frames.
+fn resampled_within(frames: &[Frame], from: u32, to: u32, most: usize) -> Option<Arc<[Frame]>> {
+    if from == 0 || to == 0 {
+        return None;
+    }
+    if frames.is_empty() {
+        return Some(frames.into());
+    }
+    if from == to {
+        return (frames.len() <= most).then(|| frames.into());
     }
     let step = f64::from(from) / f64::from(to);
-    let count = (frames.len() as f64 / step) as usize;
+    let raw = frames.len() as f64 / step;
+    if !raw.is_finite() || raw < 0.0 || raw > most as f64 {
+        return None;
+    }
+    let count = raw as usize;
+    if count > most {
+        return None;
+    }
+    let out = (0..count)
+        .map(|at| hermite(frames, at as f64 * step))
+        .collect();
+    Some(out)
+}
+
+/// `frames` at `from` frames a second, at `to` instead, through cubic Hermite interpolation.
+///
+/// Returns empty frames if `from` or `to` is 0, and caps output at [`MAX_SOUND_FRAMES`].
+///
+/// [`MAX_SOUND_FRAMES`]: super::decode::MAX_SOUND_FRAMES
+#[cfg(any(feature = "dev", test))]
+pub(super) fn resampled(frames: &[Frame], from: u32, to: u32) -> Arc<[Frame]> {
+    if from == 0 || to == 0 {
+        return Arc::from([]);
+    }
+    let most = super::decode::MAX_SOUND_FRAMES;
+    if from == to || frames.is_empty() {
+        return frames[..frames.len().min(most)].into();
+    }
+    let step = f64::from(from) / f64::from(to);
+    let raw = frames.len() as f64 / step;
+    let count = if raw.is_finite() && raw >= 0.0 {
+        (raw.min(most as f64) as usize).min(most)
+    } else {
+        0
+    };
     (0..count)
         .map(|at| hermite(frames, at as f64 * step))
         .collect()
@@ -1088,3 +1244,120 @@ impl Svf {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::audio::decode::MAX_SOUND_FRAMES;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("gg-synth-bounds-{label}-{}-{n}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            fs::create_dir_all(&path).expect("temp dir created");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort test temp cleanup"
+            )]
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn excessive_layers_are_rejected_before_reading_recordings() {
+        let layers: Vec<String> = (0..=MOST_LAYERS)
+            .map(|i| format!("Recording(file: \"never-opened-{i}.wav\")"))
+            .collect();
+        let text = format!("Sound(seconds: 0.1, layers: [{}])", layers.join(", "));
+        let err = render(
+            "too-many",
+            Path::new("too-many.sound"),
+            text.as_bytes(),
+            &Files::default(),
+            MAX_SOUND_FRAMES,
+        )
+        .err()
+        .expect("more than MOST_LAYERS must fail");
+        assert_eq!(err.code(), codes::ASSET_BAD_SOUND, "{err}");
+        assert!(
+            err.to_string().contains("layers"),
+            "layer cap should fail before opening recordings: {err}"
+        );
+    }
+
+    #[test]
+    fn resampled_caps_amplification_and_guards_zero_rates() {
+        let frames = vec![Frame::ZERO; 1_000];
+        assert!(resampled_within(&frames, 0, RATE, 10_000).is_none());
+        assert!(resampled_within(&frames, RATE, 0, 10_000).is_none());
+        assert!(resampled_within(&frames, 1, RATE, 10_000).is_none());
+        assert!(resampled_within(&frames, 1, RATE, MAX_SOUND_FRAMES).is_none());
+        let ok = resampled_within(&frames[..10], 1, 10, 100).expect("within cap");
+        assert_eq!(ok.len(), 100);
+        assert!(resampled(&frames[..10], 0, RATE).is_empty());
+        assert!(resampled(&frames[..10], RATE, 0).is_empty());
+    }
+
+    #[test]
+    fn render_within_confines_recordings_to_root() {
+        let dir = TempDir::new("confine");
+        let root = dir.0.join("root");
+        let sounds = root.join("sounds");
+        fs::create_dir_all(&sounds).expect("sounds dir");
+        let outside = dir.0.join("outside.wav");
+        fs::write(&outside, b"not-a-wav").expect("outside file");
+
+        let sound_path = sounds.join("escape.sound");
+        let traversal = "Sound(seconds: 0.1, layers: [Recording(file: \"../../outside.wav\")])";
+        let err = render_within(
+            "escape",
+            &sound_path,
+            traversal.as_bytes(),
+            &Files::default(),
+            Some(&root),
+            MAX_SOUND_FRAMES,
+        )
+        .err()
+        .expect("traversal outside root must fail");
+        assert_eq!(err.code(), codes::ASSET_OUTSIDE_ROOT, "{err}");
+
+        let absolute_text = format!(
+            "Sound(seconds: 0.1, layers: [Recording(file: {:?})])",
+            outside.to_string_lossy()
+        );
+        let err = render_within(
+            "abs",
+            &sound_path,
+            absolute_text.as_bytes(),
+            &Files::default(),
+            Some(&root),
+            MAX_SOUND_FRAMES,
+        )
+        .err()
+        .expect("absolute recording path must fail");
+        assert_eq!(err.code(), codes::ASSET_OUTSIDE_ROOT, "{err}");
+
+        let err = render(
+            "abs-direct",
+            &sound_path,
+            absolute_text.as_bytes(),
+            &Files::default(),
+            MAX_SOUND_FRAMES,
+        )
+        .err()
+        .expect("absolute recording path must fail even without root");
+        assert_eq!(err.code(), codes::ASSET_BAD_SOUND, "{err}");
+    }
+}

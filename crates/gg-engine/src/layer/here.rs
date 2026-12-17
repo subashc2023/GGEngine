@@ -10,11 +10,15 @@
 use std::mem;
 
 use crate::World;
+use crate::asks::Asks;
+use crate::audio;
 use crate::cells::{CellState, WorldCellsInternal};
+use crate::game_ui;
 use crate::interpolation::Past;
 use crate::luau::Deadlines;
 use crate::player_input::PlayerInput;
 use crate::recording::Recorder;
+use crate::rumble;
 use gg_world::WorldInternal;
 
 use super::Context;
@@ -51,6 +55,58 @@ pub(crate) struct Away {
     seen: (u64, u64),
     /// The run's mods, whose deadlines a tick's end reads.
     pub(crate) deadlines: Deadlines,
+    /// Queued sounds, music and volumes drained at each tick's end, replayed on the main thread.
+    audio: Drained<audio::Queue>,
+    /// Queued run asks drained at each tick's end, replayed on the main thread.
+    asks: Drained<Asks>,
+    /// Queued rumbles drained at each tick's end, replayed on the main thread.
+    rumbles: Drained<rumble::Queue>,
+    /// Queued UI sets and reads drained at each tick's end, replayed on the main thread.
+    ui: Drained<game_ui::Sets>,
+}
+
+/// Side-effect queues drained from the world at each tick of a batch on the tick thread.
+///
+/// Reuses its slots' memory across frames so steady batches allocate nothing.
+struct Drained<T> {
+    slots: Vec<T>,
+    len: usize,
+}
+
+impl<T> Default for Drained<T> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<T: Default + Clone + Send + Sync + 'static> Drained<T> {
+    /// Swaps `world`'s resource `T` into the next slot, leaving an empty `T` in `world`.
+    fn drain(&mut self, world: &mut World) {
+        let Some(resource) = world.resource_mut::<T>() else {
+            return;
+        };
+        if self.len == self.slots.len() {
+            self.slots.push(T::default());
+        }
+        mem::swap(resource, &mut self.slots[self.len]);
+        self.len += 1;
+    }
+
+    /// Replays each drained slot through `cx`, keeping every slot's memory for later batches.
+    fn flush(&mut self, cx: &mut Context, mut flush: impl FnMut(&mut Context)) {
+        let count = mem::take(&mut self.len);
+        for slot in &mut self.slots[..count] {
+            if cx.world.resource::<T>().is_none() {
+                cx.world.insert_resource(T::default());
+            }
+            let resource = cx.world.resource_mut::<T>().expect("inserted");
+            mem::swap(resource, slot);
+            flush(cx);
+        }
+    }
 }
 
 /// A step of a tick that only the run's context does.
@@ -89,6 +145,11 @@ pub(crate) trait Hop {
     /// Has the main thread run `step` with `world` as the context's world, and gives the world
     /// back with what the step tells.
     fn hop(&mut self, world: World, step: Step, hopped: &mut Hopped) -> World;
+
+    /// Whether the main thread aborted the batch, so no further ticks should run.
+    fn aborted(&self) -> bool {
+        false
+    }
 }
 
 impl Away {
@@ -129,11 +190,38 @@ impl Away {
         mem::swap(&mut self.past, &mut cx.drawing.past);
         cx.drawing.tick_started = self.tick_started;
         cx.share_assets();
-        // What the batch's ticks queued for the main thread, in the order a tick's end has it.
+        // What the batch's ticks queued for the main thread, drained at each tick's end so a
+        // later tick's `step_rewind` neither drops nor snapshots them.
+        self.audio
+            .flush(cx, |cx| cx.output.audio.play_queued(&mut cx.world));
+        self.asks.flush(cx, Context::follow_asks);
+        self.rumbles.flush(cx, Context::rumble_queued);
+        self.ui.flush(cx, Context::set_queued_ui);
+        // Follow the world's time scale and flush anything left in `world` when no tick drained it.
         cx.play_queued();
         cx.rumble_queued();
         cx.set_queued_ui();
         shown
+    }
+
+    /// Drains the tick's queued sounds, asks and rumbles out of the lent world into the batch.
+    fn drain_queued(&mut self) {
+        let world = self
+            .world
+            .as_mut()
+            .expect("the world is back from the main thread");
+        self.audio.drain(world);
+        self.asks.drain(world);
+        self.rumbles.drain(world);
+    }
+
+    /// Drains the tick's queued UI sets and reads out of the lent world into the batch.
+    fn drain_ui(&mut self) {
+        let world = self
+            .world
+            .as_mut()
+            .expect("the world is back from the main thread");
+        self.ui.drain(world);
     }
 
     /// Hands `step` to the main thread through `hop`.
@@ -312,9 +400,9 @@ impl Here<'_> {
                 cx.play_queued();
                 cx.rumble_queued();
             }
-            // They wait in the world for the batch's end, which plays them on the main thread
-            // ([`Away::give_back`]).
-            Here::Away(..) => {}
+            // Drained at each tick's end so a later tick's `step_rewind` neither drops nor
+            // snapshots them; `Away::give_back` plays them on the main thread.
+            Here::Away(away, _) => away.drain_queued(),
         }
     }
 
@@ -322,9 +410,9 @@ impl Here<'_> {
     pub(crate) fn set_queued_ui(&mut self) {
         match self {
             Here::Main(cx) => cx.set_queued_ui(),
-            // They wait in the world for the batch's end, which applies them on the main thread
-            // ([`Away::give_back`]).
-            Here::Away(..) => {}
+            // Drained at each tick's end so a later tick's `step_rewind` neither drops nor
+            // snapshots them; `Away::give_back` applies them on the main thread.
+            Here::Away(away, _) => away.drain_ui(),
         }
     }
 

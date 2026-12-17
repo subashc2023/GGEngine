@@ -8,6 +8,7 @@ use gg_core::math::Vec2;
 
 use crate::actions::Slots;
 use crate::codes;
+use crate::grant::{Capability, Grant};
 use crate::layer::Stack;
 use crate::{
     Binding, Context, Control, Controls, Direction, MouseButton, PadButton, Source, Stick, Trigger,
@@ -203,15 +204,20 @@ pub(super) fn events(
     Ok(handed(&held))
 }
 
-/// Fails like [`events`] does, at the first action among `events` that the layers can't set so.
+/// Fails like [`events`] does, at the first action among `events` that the layers can't set so or
+/// that `grant` doesn't allow.
 pub(super) fn check<'a>(
     cx: &Context,
     stack: &Stack,
     events: impl IntoIterator<Item = &'a InputEvent>,
+    grant: &Grant,
 ) -> Result<(), Failure> {
     for given in events {
         if let InputEvent::Action { name, value } = given {
-            self::events(cx, stack, name, *value)?;
+            let made = self::events(cx, stack, name, *value)?;
+            if made.iter().any(|event| matches!(event, InputEvent::Aim(_))) {
+                super::connection::granted(grant, "input", &[Capability::View])?;
+            }
         }
     }
     Ok(())

@@ -84,6 +84,8 @@ pub(super) struct Png {
 
 /// A `spectrogram` for the PNG thread, which reads and decodes the sound's file too.
 pub(super) struct Hearing {
+    /// The asset root confining the sound files and any `.sound` recordings they name.
+    pub(super) root: PathBuf,
     /// The sound's file, and the one to compare it with, resolved from the asset root.
     pub(super) sound: PathBuf,
     pub(super) against: Option<PathBuf>,
@@ -100,6 +102,8 @@ pub(super) struct Hearing {
 
 /// A `fit_sound` for the PNG thread, which reads, decodes and fits the recording.
 pub(super) struct Fitting {
+    /// The asset root confining the recording and output sound file.
+    pub(super) root: PathBuf,
     /// The recording as given, which the fit's first line names.
     pub(super) source: String,
     /// The recording's file and the sound file's, resolved from the asset root.
@@ -113,6 +117,8 @@ pub(super) struct Fitting {
 
 /// A `refine_sound` for the PNG thread, which reads the sound file and recording, and refines it.
 pub(super) struct Refining {
+    /// The asset root confining the sound file, its recordings, the target, and the output.
+    pub(super) root: PathBuf,
     /// The sound file's, the recording's and the refined file's, resolved from the asset root.
     pub(super) sound: PathBuf,
     pub(super) against: PathBuf,
@@ -228,9 +234,9 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
 /// Fails with `asset.bad_sound` for a file that can't be read or decoded, and `api.capture_file`
 /// for a PNG that can't be written.
 fn heard(hearing: &Hearing) -> Result<Heard> {
-    let sound = decoded(&hearing.files, &hearing.sound)?;
+    let sound = decoded(&hearing.files, &hearing.root, &hearing.sound)?;
     let against = (hearing.against.as_deref())
-        .map(|against| decoded(&hearing.files, against))
+        .map(|against| decoded(&hearing.files, &hearing.root, against))
         .transpose()?;
     let whole = match &against {
         Some(against) => sound.shared(against),
@@ -276,7 +282,7 @@ fn heard(hearing: &Hearing) -> Result<Heard> {
 /// Fails with `asset.bad_sound` for a recording that can't be read, decoded or fitted, and
 /// `api.sound_file` for a sound file that can't be written.
 fn fitted(fitting: &Fitting) -> Result<Fitted> {
-    let recording = decoded(&fitting.files, &fitting.sound)?;
+    let recording = decoded(&fitting.files, &fitting.root, &fitting.sound)?;
     let fit = recording.fit(fitting.tones, fitting.bands, &fitting.source)?;
     fs::write(&fitting.path, &fit.text).map_err(|error| {
         let message = format!("can't write the sound file {}", fitting.path.display());
@@ -284,7 +290,12 @@ fn fitted(fitting: &Fitting) -> Result<Fitted> {
             .with_about(crate::assets::about_file(None, &fitting.path))
             .with_source(error)
     })?;
-    let sound = crate::DecodedSound::decode(&fitting.path, fit.text.into_bytes())?;
+    let sound = crate::DecodedSound::decode_within(
+        &fitting.path,
+        fit.text.into_bytes(),
+        &fitting.files,
+        &fitting.root,
+    )?;
     // As `spectrogram` compares at its size.
     let comparison = sound.compare(&recording, [512, 256], sound.shared(&recording));
     Ok(Fitted {
@@ -301,7 +312,7 @@ fn fitted(fitting: &Fitting) -> Result<Fitted> {
 /// Fails with `asset.bad_sound` for a file that can't be read, decoded or rendered, and
 /// `api.sound_file` for a sound file that can't be written.
 fn refined(refining: &Refining) -> Result<Refined> {
-    let recording = decoded(&refining.files, &refining.against)?;
+    let recording = decoded(&refining.files, &refining.root, &refining.against)?;
     let most = crate::audio::MAX_MUSIC;
     let unread = |problem: &str| {
         let message = format!("the sound file {} {problem}", refining.sound.display());
@@ -314,14 +325,26 @@ fn refined(refining: &Refining) -> Result<Refined> {
         return Err(unread(&format!("is past {most} bytes")));
     }
     let text = String::from_utf8(bytes).map_err(|_| unread("isn't UTF-8 text"))?;
+    // Confine any `Layer::Recording` references inside the asset root before refining.
+    crate::DecodedSound::decode_within(
+        &refining.sound,
+        text.as_bytes().to_vec(),
+        &refining.files,
+        &refining.root,
+    )?;
     let refined = crate::refine_sound(&refining.sound, &text, &recording, refining.tries)?;
+    let sound = crate::DecodedSound::decode_within(
+        &refining.path,
+        refined.text.as_bytes().to_vec(),
+        &refining.files,
+        &refining.root,
+    )?;
     fs::write(&refining.path, &refined.text).map_err(|error| {
         let message = format!("can't write the sound file {}", refining.path.display());
         Error::new(codes::API_SOUND_FILE, message)
             .with_about(crate::assets::about_file(None, &refining.path))
             .with_source(error)
     })?;
-    let sound = crate::DecodedSound::decode(&refining.path, refined.text.into_bytes())?;
     // As `spectrogram` compares at its size.
     let comparison = sound.compare(&recording, [512, 256], sound.shared(&recording));
     Ok(Refined {
@@ -334,11 +357,11 @@ fn refined(refining: &Refining) -> Result<Refined> {
     })
 }
 
-/// Reads and decodes the sound's file at `path`.
+/// Reads and decodes the sound's file at `path`, confining any `.sound` recordings to `root`.
 ///
 /// Fails with `asset.bad_sound` for a file that can't be read, is past the most music's file may
-/// hold, or doesn't decode.
-fn decoded(files: &Files, path: &Path) -> Result<crate::DecodedSound> {
+/// hold, or doesn't decode, and `asset.outside_root` if a recording escapes `root`.
+fn decoded(files: &Files, root: &Path, path: &Path) -> Result<crate::DecodedSound> {
     let most = crate::audio::MAX_MUSIC;
     // One byte past the most, so a longer file is refused.
     let bytes = files.read(path, most + 1).map_err(|error| {
@@ -353,7 +376,7 @@ fn decoded(files: &Files, path: &Path) -> Result<crate::DecodedSound> {
         );
         return Err(Error::new(codes::ASSET_BAD_SOUND, message));
     }
-    crate::DecodedSound::decode(path, bytes)
+    crate::DecodedSound::decode_within(path, bytes, files, root)
 }
 
 /// The PNG's RGBA bytes of the pixel `at` falls in (`[x, y]` from the view's top left). `None`

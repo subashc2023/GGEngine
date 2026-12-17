@@ -136,14 +136,19 @@ pub(super) fn check(text: &str) -> Result<Vec<String>> {
     let mut quoted = false;
     while i < bytes.len() {
         let c = bytes[i];
-        if c == b'\n' {
+        if c == b'\n' || (c == b'\r' && bytes.get(i + 1) != Some(&b'\n')) {
             line += 1;
         }
         if quoted {
             match c {
                 b'\\' => {
                     i += 1;
-                    line += usize::from(bytes.get(i) == Some(&b'\n'));
+                    if bytes.get(i) == Some(&b'\r') && bytes.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                        line += 1;
+                    } else if matches!(bytes.get(i), Some(b'\n' | b'\r')) {
+                        line += 1;
+                    }
                 }
                 b'`' => quoted = false,
                 b'{' => {
@@ -167,7 +172,9 @@ pub(super) fn check(text: &str) -> Result<Vec<String>> {
                     i = skip_long(bytes, i, level, &mut line);
                     continue;
                 }
-                let end = bytes[i..].iter().position(|&c| c == b'\n');
+                let end = bytes[i..]
+                    .iter()
+                    .position(|&c| matches!(c, b'\n' | b'\r' | b'\0'));
                 let comment = &bytes[i..end.map_or(bytes.len(), |end| i + end)];
                 if let Some(hot) = comment.strip_prefix(b"!")
                     && (hot.starts_with(b"optimize") || hot.starts_with(b"native"))
@@ -191,10 +198,15 @@ pub(super) fn check(text: &str) -> Result<Vec<String>> {
             }
             b'"' | b'\'' => {
                 i += 1;
-                while i < bytes.len() && bytes[i] != c && bytes[i] != b'\n' {
+                while i < bytes.len() && bytes[i] != c && !matches!(bytes[i], b'\n' | b'\r') {
                     if bytes[i] == b'\\' {
                         i += 1;
-                        line += usize::from(bytes.get(i) == Some(&b'\n'));
+                        if bytes.get(i) == Some(&b'\r') && bytes.get(i + 1) == Some(&b'\n') {
+                            i += 1;
+                            line += 1;
+                        } else if matches!(bytes.get(i), Some(b'\n' | b'\r')) {
+                            line += 1;
+                        }
                     }
                     i += 1;
                 }
@@ -251,7 +263,7 @@ fn required_at(bytes: &[u8], at: usize) -> Option<String> {
     let rest = &bytes[i + 1..];
     let end = rest
         .iter()
-        .position(|&c| c == quote || c == b'\\' || c == b'\n' || c == b'{')?;
+        .position(|&c| c == quote || c == b'\\' || c == b'\n' || c == b'\r' || c == b'{')?;
     if rest[end] != quote {
         return None;
     }
@@ -335,7 +347,9 @@ pub(super) fn scan_components(text: &str) -> (Option<String>, Vec<String>) {
                     i = skip_long(bytes, i, level, &mut line);
                     continue;
                 }
-                let end = bytes[i..].iter().position(|&b| b == b'\n');
+                let end = bytes[i..]
+                    .iter()
+                    .position(|&b| matches!(b, b'\n' | b'\r' | b'\0'));
                 i += end.unwrap_or(bytes.len() - i);
                 continue;
             }
@@ -347,7 +361,7 @@ pub(super) fn scan_components(text: &str) -> (Option<String>, Vec<String>) {
             }
             b'"' | b'\'' => {
                 i += 1;
-                while i < bytes.len() && bytes[i] != c && bytes[i] != b'\n' {
+                while i < bytes.len() && bytes[i] != c && !matches!(bytes[i], b'\n' | b'\r') {
                     if bytes[i] == b'\\' {
                         i += 1;
                     }
@@ -439,7 +453,7 @@ fn string_literal_at(bytes: &[u8], at: usize) -> Option<String> {
     let rest = &bytes[at + 1..];
     let end = rest
         .iter()
-        .position(|&c| c == quote || c == b'\\' || c == b'\n' || c == b'{')?;
+        .position(|&c| c == quote || c == b'\\' || c == b'\n' || c == b'\r' || c == b'{')?;
     if rest[end] != quote {
         return None;
     }

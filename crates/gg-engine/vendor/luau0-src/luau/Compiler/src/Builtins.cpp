@@ -421,7 +421,10 @@ struct BuiltinVisitor : AstVisitor
                     AstName library = names.getWithType(*ptr, dot - *ptr).first;
                     AstName name = names.get(dot + 1);
 
-                    if (library.value && name.value && getGlobalState(globals, name) == Global::Default)
+                    // GG: disable matching builtins unconditionally; checking `getGlobalState` on
+                    // the method name (`name`) let any unrelated global assignment to `sin`, `sub`,
+                    // `band`, etc. re-enable fastcalls that bypass `libm`, cast checks, and budgets.
+                    if (library.value && name.value)
                     {
                         Builtin builtin = Builtin{library, name};
 
@@ -431,7 +434,7 @@ struct BuiltinVisitor : AstVisitor
                 }
                 else
                 {
-                    if (AstName name = names.get(*ptr); name.value && getGlobalState(globals, name) == Global::Default)
+                    if (AstName name = names.get(*ptr); name.value)
                     {
                         Builtin builtin = Builtin{AstName(), name};
 

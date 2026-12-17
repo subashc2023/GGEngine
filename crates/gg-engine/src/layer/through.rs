@@ -4,6 +4,9 @@
 //! did is dropped. An edit of only the copy (the API's `play`) passes nothing. Undoing or redoing
 //! such an edit passes nothing either.
 
+use std::cmp::Ordering;
+use std::mem;
+
 use gg_core::{Error, Result};
 use tracing::warn;
 
@@ -28,6 +31,9 @@ pub(crate) struct Through {
     /// It is the log's place for the edit an apply logs or a redo steps. It is one past the place
     /// of the edit an undo steps.
     done: usize,
+    /// Total entries (`done + undone`) the author's log in the copy held before the edit, counted
+    /// from [`Log::first`].
+    held: usize,
     /// Whether the edit changes only the copy.
     play: bool,
 }
@@ -36,9 +42,40 @@ impl Through {
     /// Notes the copy's log before it takes `edit`.
     ///
     /// Returns `None` while no copy plays, and for an edit no author makes. `play` marks an edit of
-    /// only the copy.
-    pub(crate) fn before(cx: &Context, edit: &Edit, play: bool) -> Option<Self> {
+    /// only the copy. If an amend or append switches between the copy alone and both worlds, this
+    /// seals the prior gesture or converts the append into a standalone apply so it doesn't merge
+    /// into an entry belonging to only one side.
+    pub(crate) fn before(cx: &mut Context, edit: &mut Edit, play: bool) -> Option<Self> {
         cx.dev.edited.as_ref()?;
+        if matches!(edit, Edit::Script { .. } | Edit::Scene { .. } | Edit::Renew) {
+            return None;
+        }
+        let author = edit.author();
+        let (done, held) = log_of(cx, author).map_or((0, 0), |log| {
+            let done = log.first() + log.edits().len();
+            (done, done + log.undone().len())
+        });
+        let top_played = done.checked_sub(1).is_some_and(|at| {
+            let played = &cx.dev.edited.as_ref().expect("a copy plays").played;
+            played.iter().any(|(by, on)| by == author && *on == at)
+        });
+        if done > 0 && top_played != play {
+            match edit {
+                Edit::Amend { author, .. } => {
+                    cx.scene.authors.seal(author);
+                    if let Some(edited) = cx.dev.edited.as_mut() {
+                        edited.authors.seal(author);
+                    }
+                }
+                Edit::Append { author, operations } => {
+                    *edit = Edit::Apply {
+                        author: mem::take(author),
+                        operations: mem::take(operations),
+                    };
+                }
+                _ => {}
+            }
+        }
         let log = log_of(cx, edit.author());
         let next = match edit {
             Edit::Undo { .. } | Edit::Append { .. } => log.and_then(Log::undoable),
@@ -49,7 +86,8 @@ impl Through {
         Some(Self {
             edit: edit.clone(),
             next: next.map(<[Operation]>::to_vec),
-            done: log.map_or(0, |log| log.first() + log.edits().len()),
+            done,
+            held,
             play,
         })
     }
@@ -89,7 +127,8 @@ impl Through {
             edited.authors.seal(author);
         }
         // An entry keeps its place in its log as it's undone and redone. A new entry takes the
-        // place of the undone entries and drops them. A refused step may drop an entry.
+        // place of the undone entries and drops them. A refused step or append may drop an entry,
+        // shifting every later undone entry down by one.
         let played = &mut edited.played;
         let stepped = match self.edit {
             Edit::Undo { .. } => self.done.checked_sub(1),
@@ -106,6 +145,32 @@ impl Through {
         };
         let alone =
             stepped.is_some_and(|at| played.iter().any(|(by, on)| by == author && *on == at));
+        let dropped = if !took {
+            match self.edit {
+                Edit::Undo { .. } | Edit::Append { .. } if now < self.done => {
+                    self.done.checked_sub(1)
+                }
+                Edit::Redo { .. } if held < self.held => Some(self.done),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(dropped) = dropped {
+            played.retain_mut(|(by, at)| {
+                if by != author {
+                    return true;
+                }
+                match (*at).cmp(&dropped) {
+                    Ordering::Less => true,
+                    Ordering::Equal => false,
+                    Ordering::Greater => {
+                        *at -= 1;
+                        true
+                    }
+                }
+            });
+        }
         played.retain(|(by, at)| by != author || *at < held);
         if self.play || alone {
             return None;
@@ -227,4 +292,534 @@ fn steps(cx: &Context, author: &str, undo: bool, operations: &[Operation]) -> bo
 fn last(cx: &Context, author: &str) -> Vec<Operation> {
     let edit = log_of(cx, author).and_then(Log::undoable);
     edit.map(<[Operation]>::to_vec).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Offered, Stack};
+    use super::*;
+    use crate::reflect::Value;
+    use crate::{EntityId, Transform, World};
+
+    fn offer_now(stack: &mut Stack, cx: &mut Context, edit: Edit, play: bool) -> Result<Done> {
+        match stack.offer(cx, edit, play) {
+            Offered::Now(done) => done,
+            Offered::Later(_) => unreachable!("local stack applies immediately"),
+        }
+    }
+
+    fn set_x(entity: EntityId, x: f64) -> Operation {
+        Operation::Set {
+            entity,
+            component: "Transform".into(),
+            path: "translation.x".to_owned(),
+            value: Value::F64(x),
+        }
+    }
+
+    fn x_of(world: &World, id: EntityId) -> f64 {
+        let entity = world.entity(id).expect("alive");
+        let transform = world.get::<Transform>(entity).expect("transform");
+        transform.translation.x
+    }
+
+    /// Mixing `play = true` and `play = false` within one gesture (`Amend`) or across an `Append`
+    /// separates the entries cleanly instead of merging across the copy/edited boundary.
+    #[test]
+    fn mixed_play_flags_in_amend_and_append_keep_copy_and_edited_world_in_sync() {
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(1);
+        let entity = cx.world_mut().spawn(Transform::IDENTITY);
+        let id = cx.world().id(entity).expect("alive");
+        stack.attach(&mut cx).expect("attached");
+        stack.play(&mut cx, 0);
+
+        let edited_x = |cx: &Context| x_of(&cx.dev.edited.as_ref().expect("held").world, id);
+
+        // Direction 1: `play = true` gesture followed by `play = false` amend in same gesture.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Amend {
+                author: "a".to_owned(),
+                gesture: 1,
+                operations: vec![set_x(id, 1.0)],
+            },
+            true,
+        )
+        .expect("play amend");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (1.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Amend {
+                author: "a".to_owned(),
+                gesture: 1,
+                operations: vec![set_x(id, 2.0)],
+            },
+            false,
+        )
+        .expect("shared amend");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (2.0, 2.0));
+        assert!(stack.take_not_kept().is_none());
+
+        // Continuing the `play = false` gesture amends the shared entry in both worlds.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Amend {
+                author: "a".to_owned(),
+                gesture: 1,
+                operations: vec![set_x(id, 3.0)],
+            },
+            false,
+        )
+        .expect("shared amend continues");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (3.0, 3.0));
+        assert!(stack.take_not_kept().is_none());
+
+        // Undoing steps back the shared entry in both worlds, then the play-only entry in copy.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo shared");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (1.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo play-only");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (0.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+
+        // Direction 2: `play = false` gesture followed by `play = true` amend in same gesture.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Amend {
+                author: "a".to_owned(),
+                gesture: 2,
+                operations: vec![set_x(id, 4.0)],
+            },
+            false,
+        )
+        .expect("shared amend 2");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (4.0, 4.0));
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Amend {
+                author: "a".to_owned(),
+                gesture: 2,
+                operations: vec![set_x(id, 5.0)],
+            },
+            true,
+        )
+        .expect("play amend 2");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (5.0, 4.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo play-only 2");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (4.0, 4.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo shared 2");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (0.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+
+        // Mixed `Append`: `play = true` Apply followed by `play = false` Append.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "a".to_owned(),
+                operations: vec![set_x(id, 6.0)],
+            },
+            true,
+        )
+        .expect("play apply");
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Append {
+                author: "a".to_owned(),
+                operations: vec![set_x(id, 7.0)],
+            },
+            false,
+        )
+        .expect("shared append");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (7.0, 7.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo shared append");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (6.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo play apply");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (0.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+
+        // Mixed `Append`: `play = false` Apply followed by `play = true` Append.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "a".to_owned(),
+                operations: vec![set_x(id, 8.0)],
+            },
+            false,
+        )
+        .expect("shared apply");
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Append {
+                author: "a".to_owned(),
+                operations: vec![set_x(id, 9.0)],
+            },
+            true,
+        )
+        .expect("play append");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (9.0, 8.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo play append");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (8.0, 8.0));
+        assert!(stack.take_not_kept().is_none());
+
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo shared apply");
+        assert_eq!((x_of(cx.world(), id), edited_x(&cx)), (0.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+    }
+
+    /// A refused undo that drops E0 shifts undone entries (E1, E2) down by one, so redoing
+    /// play-only E1 stays in the copy and redoing normal E2 still passes through to `edited.world`.
+    #[test]
+    fn refused_undo_drop_shifts_played_indices_so_redo_reaches_edited_world() {
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(1);
+        let target = cx.world_mut().spawn(Transform::IDENTITY);
+        let child = cx.world_mut().spawn(Transform::IDENTITY);
+        let target_id = cx.world().id(target).expect("alive");
+        let child_id = cx.world().id(child).expect("alive");
+        stack.attach(&mut cx).expect("attached");
+        stack.play(&mut cx, 0);
+
+        let edited_x = |cx: &Context| {
+            let world = &cx.dev.edited.as_ref().expect("held").world;
+            x_of(world, target_id)
+        };
+
+        // E0 (normal): author "a" creates a parent entity.
+        let Done::Applied(created) = offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "a".to_owned(),
+                operations: vec![Operation::Create {
+                    entity: None,
+                    parent: None,
+                    components: Vec::new(),
+                }],
+            },
+            false,
+        )
+        .expect("E0 created") else {
+            unreachable!("apply returns Applied");
+        };
+        let parent_id = created[0];
+
+        // Author "b" parents `child` under `parent` in both worlds, making E0's undo fail & drop.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "b".to_owned(),
+                operations: vec![Operation::Reparent {
+                    entity: child_id,
+                    parent: Some(parent_id),
+                }],
+            },
+            false,
+        )
+        .expect("reparented");
+
+        // E1 (play-only) and E2 (normal).
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "a".to_owned(),
+                operations: vec![set_x(target_id, 1.0)],
+            },
+            true,
+        )
+        .expect("E1 play-only");
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "a".to_owned(),
+                operations: vec![set_x(target_id, 2.0)],
+            },
+            false,
+        )
+        .expect("E2 normal");
+        assert_eq!((x_of(cx.world(), target_id), edited_x(&cx)), (2.0, 2.0));
+
+        // Undo E2, then E1.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo E2");
+        assert_eq!((x_of(cx.world(), target_id), edited_x(&cx)), (1.0, 0.0));
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo E1");
+        assert_eq!((x_of(cx.world(), target_id), edited_x(&cx)), (0.0, 0.0));
+
+        // Undo E0: forced so it bypasses `ops.overwrites` and drops E0 because `parent` has a
+        // child in both worlds.
+        assert!(
+            offer_now(
+                &mut stack,
+                &mut cx,
+                Edit::Undo {
+                    author: "a".to_owned(),
+                    force: true,
+                },
+                false,
+            )
+            .is_err(),
+            "undo E0 fails and drops E0"
+        );
+        let log = log_of(&cx, "a").expect("author log");
+        assert_eq!((log.edits().len(), log.undone().len()), (0, 2));
+        assert_eq!(
+            cx.dev.edited.as_ref().expect("held").played,
+            vec![("a".to_owned(), 0)],
+            "E1 shifted from index 1 to index 0"
+        );
+
+        // Redo E1: must stay play-only (no change to `edited.world`, no `not_kept`).
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Redo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("redo E1");
+        assert_eq!((x_of(cx.world(), target_id), edited_x(&cx)), (1.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+
+        // Redo E2: must pass through to `edited.world`!
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Redo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("redo E2");
+        assert_eq!((x_of(cx.world(), target_id), edited_x(&cx)), (2.0, 2.0));
+        assert!(stack.take_not_kept().is_none());
+    }
+
+    /// A refused redo that drops an undone entry shifts later play-only undone entries down by one
+    /// instead of discarding their marker.
+    #[test]
+    fn refused_redo_drop_shifts_later_played_indices() {
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(1);
+        let doomed = cx.world_mut().spawn(Transform::IDENTITY);
+        let target = cx.world_mut().spawn(Transform::IDENTITY);
+        let doomed_id = cx.world().id(doomed).expect("alive");
+        let target_id = cx.world().id(target).expect("alive");
+        stack.attach(&mut cx).expect("attached");
+        stack.play(&mut cx, 0);
+
+        let edited_x = |cx: &Context| {
+            let world = &cx.dev.edited.as_ref().expect("held").world;
+            x_of(world, target_id)
+        };
+
+        // E0 (normal) on `doomed`, E1 (play-only) on `target`.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "a".to_owned(),
+                operations: vec![set_x(doomed_id, 1.0)],
+            },
+            false,
+        )
+        .expect("E0");
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "a".to_owned(),
+                operations: vec![set_x(target_id, 2.0)],
+            },
+            true,
+        )
+        .expect("E1");
+
+        // Undo E1, then undo E0.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo E1");
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Undo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("undo E0");
+
+        // Delete `doomed` in both worlds via author "b", so forced redo of E0 fails & drops E0.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Apply {
+                author: "b".to_owned(),
+                operations: vec![Operation::Delete { entity: doomed_id }],
+            },
+            false,
+        )
+        .expect("delete doomed");
+
+        assert!(
+            offer_now(
+                &mut stack,
+                &mut cx,
+                Edit::Redo {
+                    author: "a".to_owned(),
+                    force: true,
+                },
+                false,
+            )
+            .is_err(),
+            "forced redo of E0 fails and drops E0"
+        );
+        let log = log_of(&cx, "a").expect("author log");
+        assert_eq!((log.edits().len(), log.undone().len()), (0, 1));
+        assert_eq!(
+            cx.dev.edited.as_ref().expect("held").played,
+            vec![("a".to_owned(), 0)],
+            "E1 shifted from index 1 to index 0"
+        );
+
+        // Redoing E1 must stay play-only and not touch `edited.world`.
+        offer_now(
+            &mut stack,
+            &mut cx,
+            Edit::Redo {
+                author: "a".to_owned(),
+                force: false,
+            },
+            false,
+        )
+        .expect("redo E1");
+        assert_eq!((x_of(cx.world(), target_id), edited_x(&cx)), (2.0, 0.0));
+        assert!(stack.take_not_kept().is_none());
+    }
 }

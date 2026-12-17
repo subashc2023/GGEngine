@@ -76,6 +76,20 @@ const CATCH_UP: u64 = 4;
 /// instead.
 const WINDOW: u64 = 32;
 
+/// The longest round trip from hello to world counted toward what ticks the server can have run:
+/// 5 s.
+///
+/// A server that keeps the link alive before sending its world could otherwise raise `trip`
+/// without bound, letting its later states name ticks far in the future.
+const MAX_TRIP: Duration = Duration::from_secs(5);
+
+/// The most unapplied ticks of its own inputs a client keeps: 5 s of ticks.
+///
+/// A server that stalls `next`, jumps far ahead without advancing it, or sends states the client
+/// can't read could otherwise grow `ours` without bound and have each tick flood UDP packets.
+/// Past this, the client loses the server and reconnects.
+const MAX_OURS: usize = 320;
+
 /// How long the frame that starts a state's read waits for it: 4 ms, a quarter of a tick.
 ///
 /// So a small state's correction comes in that frame, as if read on the main thread. A larger
@@ -634,7 +648,7 @@ impl Client {
                             self.lose("the server sent a second world");
                             return None;
                         };
-                        self.trip = now - hello;
+                        self.trip = now.saturating_duration_since(hello).min(MAX_TRIP);
                         self.came = now;
                         self.player = Some(player);
                         if let Some(link) = &mut self.link {
@@ -733,6 +747,13 @@ impl Client {
         }
         self.ours.insert(tick, inputs);
         self.tagged = tick + 1;
+        if self.ours.len() > MAX_OURS {
+            self.lose(&format!(
+                "the server hasn't applied {} ticks of inputs, past the {MAX_OURS} a client keeps",
+                self.ours.len()
+            ));
+            return;
+        }
         self.send_packets();
     }
 
@@ -789,7 +810,8 @@ impl Client {
         // would hold back the server's later states until their ticks passed its tick.
         let ran = now.saturating_duration_since(self.came) + self.trip;
         let ran = (ran.as_secs_f64() / Tick::DT.as_secs_f64()) as u64;
-        if header.tick > self.since + ran + ran / 256 + WINDOW {
+        let most = self.since.saturating_add(ran).saturating_add(ran / 256);
+        if header.tick > most.saturating_add(WINDOW) {
             if let Some(unlogged) = self.bad_states.log(now) {
                 warn!(
                     code = codes::NET_BAD_STATE.as_str(),
@@ -972,8 +994,16 @@ impl Client {
             }
         };
         self.unread = false;
+        if tick.saturating_sub(state.next) >= MAX_OURS as u64 {
+            self.lose(&format!(
+                "the server's state after tick {tick} leaves {} ticks of inputs unapplied, past \
+                 the {MAX_OURS} a client keeps",
+                tick - state.next
+            ));
+            return None;
+        }
         // A read that took long would run too many ticks again, and its lead is of old timing.
-        let late = tick + WINDOW < next;
+        let late = tick.saturating_add(WINDOW) < next;
         if !late {
             self.late = false;
         } else if !mem::replace(&mut self.late, true) {
@@ -1011,11 +1041,20 @@ impl Client {
             // order. The ticks owed, catching up, are fewer by those gone past. The states until
             // the server applies the client's inputs from there say what came before.
             // `follow_lead` passes them over, unless a catch-up or a jump before already has them.
-            for skipped in next..=tick {
+            for skipped in next.max(state.next)..=tick {
                 self.ours.entry(skipped).or_default();
             }
-            self.behind = self.behind.saturating_sub(tick + 1 - next);
-            self.caught.get_or_insert(tick + 1);
+            self.tagged = self.tagged.max(tick.saturating_add(1));
+            let skipped = tick.saturating_sub(next).saturating_add(1);
+            self.behind = self.behind.saturating_sub(skipped);
+            self.caught.get_or_insert(tick.saturating_add(1));
+        }
+        if self.ours.len() > MAX_OURS {
+            self.lose(&format!(
+                "the server hasn't applied {} ticks of inputs, past the {MAX_OURS} a client keeps",
+                self.ours.len()
+            ));
+            return None;
         }
         self.played = self.played.split_off(&(tick + 1));
         let predicted = self.hashes.get(&tick) == Some(&state.hash);
@@ -1289,6 +1328,7 @@ impl Client {
         self.stalls.end(self.time.now());
         self.coming = None;
         self.hello = None;
+        self.ours.clear();
     }
 
     /// The client's numbers for the Network overlay.
@@ -2224,5 +2264,122 @@ mod tests {
             }
         });
         assert!(decoded > 50, "{decoded} states decoded");
+    }
+
+    /// A server that delays its world can't inflate `trip` to admit states far in the future.
+    #[test]
+    fn a_delayed_world_caps_trip_and_drops_far_future_states() {
+        let _real_time = crate::testing::real_time();
+        let now = Instant::now();
+        let mut client = tested(now);
+        let [(made, keys), _other] = super::super::secure::linked();
+        let link = Link::new(
+            made,
+            Vec::new(),
+            keys,
+            false,
+            None,
+            Clock::default(),
+            Reads::PEER,
+        );
+        (client.link, client.hello) = (Some(link.expect("a link")), Some(now));
+        let later = now + Duration::from_secs(3_600);
+        let packed = super::super::pack_world(b"a world").expect("packed");
+        client.read("world 100 1 9 7", later);
+        for line in packed.lines() {
+            client.read(line, later);
+        }
+        assert_eq!(client.read("end", later), Some((100, b"a world".to_vec())));
+        assert_eq!(client.trip, MAX_TRIP);
+        client.restored(100, &World::default());
+        let far = whole(100 + 10_000, "gg-snapshot 2\n");
+        assert_eq!(took(&mut client, &far, later), Some(()));
+        assert!(client.texts.is_empty(), "far-future state dropped");
+        let near = whole(101, "gg-snapshot 2\n");
+        assert_eq!(took(&mut client, &near, later), Some(()));
+        assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [101]);
+    }
+
+    /// A server that stalls `state.next`, jumps far ahead, or lets unapplied inputs pile up can't
+    /// grow `ours` past [`MAX_OURS`].
+    #[test]
+    fn a_server_that_stalls_next_or_jumps_far_ahead_bounds_ours() {
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let ours = World::seeded(4);
+        let mut text = String::new();
+        ours.save_whole(&mut text).expect("saved");
+        let hash = ours.hash();
+        let linked = || {
+            let [(made, keys), other] = super::super::secure::linked();
+            let link = Link::new(
+                made,
+                Vec::new(),
+                keys,
+                false,
+                None,
+                Clock::default(),
+                Reads::PEER,
+            );
+            (link.expect("a link"), other)
+        };
+
+        // A state whose `next` stalls at 0 loses the server and clears `ours`.
+        let mut client = waiting();
+        let (link, _other) = linked();
+        client.link = Some(link);
+        client.restored(0, &ours);
+        for tick in 0..50 {
+            client.ours.insert(tick, Inputs::default());
+        }
+        let stalled = MAX_OURS as u64 + 10;
+        client.texts.insert(stalled, Arc::new(text.clone()));
+        client.state = Some(Header {
+            tick: stalled,
+            base: None,
+            next: 0,
+            lead: 0,
+            hash,
+            part: 0,
+            parts: 1,
+            size: text.len(),
+        });
+        assert_eq!(client.settle(stalled + 1, &ours), None);
+        assert!(client.link.is_none(), "lost the server");
+        assert!(client.ours.is_empty(), "cleared inputs");
+        assert!(logged.codes.try_iter().any(|code| code == "net.lost"));
+
+        // A jump far ahead whose `next` kept up adds no entries below `state.next`.
+        let mut jumping = waiting();
+        jumping.restored(0, &ours);
+        let far = 10_000;
+        jumping.texts.insert(far, Arc::new(text.clone()));
+        jumping.state = Some(Header {
+            tick: far,
+            base: None,
+            next: far,
+            lead: 0,
+            hash,
+            part: 0,
+            parts: 1,
+            size: text.len(),
+        });
+        assert_eq!(jumping.settle(16, &ours), Some(far + 1));
+        assert_eq!(jumping.ours.keys().copied().collect::<Vec<_>>(), [far]);
+        assert_eq!(jumping.tagged, far + 1);
+
+        // Ticks whose inputs never get acknowledged stop at `MAX_OURS` and lose the server.
+        let mut unacked = waiting();
+        let (link, _other) = linked();
+        unacked.link = Some(link);
+        unacked.restored(0, &ours);
+        for tick in 0..MAX_OURS as u64 {
+            unacked.start_tick(tick, std::iter::empty(), &ours);
+            assert!(unacked.link.is_some(), "kept at tick {tick}");
+        }
+        assert_eq!(unacked.ours.len(), MAX_OURS);
+        unacked.start_tick(MAX_OURS as u64, std::iter::empty(), &ours);
+        assert!(unacked.link.is_none(), "lost past MAX_OURS");
+        assert!(unacked.ours.is_empty(), "cleared inputs");
     }
 }

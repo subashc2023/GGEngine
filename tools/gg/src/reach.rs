@@ -67,7 +67,8 @@ struct Print {
     /// A hash of:
     /// - its text, except doc comments;
     /// - the values of the constants it names, at any depth;
-    /// - what its module's `use`s bring in under the names it holds.
+    /// - what its module's `use`s bring in under the names it holds, and its anonymous (`as _`)
+    ///   trait imports.
     hash: u64,
     /// Which of [`MAIN`], [`STARTUP`], [`ATTACH`] and [`RUNTIME`] reach it.
     from: u8,
@@ -198,6 +199,9 @@ struct Module {
     consts: Vec<(String, u64, Vec<String>)>,
     /// What its `use`s bring in, under each name.
     uses: HashMap<String, Vec<String>>,
+    /// Paths brought in anonymously (`use ... as _`), sorted, which can affect method resolution
+    /// in any function of the module.
+    anonymous_uses: Vec<String>,
     /// The functions named as the app's own, `.hot(app)`. A restart in place calls them.
     hot: Vec<Name>,
 }
@@ -272,6 +276,10 @@ impl Collect {
             let Some(name) = binding.name else {
                 continue;
             };
+            if name == "_" {
+                collect.read.anonymous_uses.push(binding.path);
+                continue;
+            }
             let last = binding.path.rsplit("::").next().unwrap_or_default();
             if last != name && last != "self" {
                 collect.renames.insert(name.clone(), last.to_owned());
@@ -283,6 +291,7 @@ impl Collect {
                 .or_default()
                 .push(binding.path);
         }
+        collect.read.anonymous_uses.sort();
         collect.visit_file_mut(&mut file);
         Some(collect.read)
     }
@@ -396,6 +405,9 @@ fn prints_of(modules: &[Arc<Module>]) -> Prints {
             if let Some(paths) = module.uses.get(word) {
                 (word, paths).hash(&mut hasher);
             }
+        }
+        if !module.anonymous_uses.is_empty() {
+            ("_", &module.anonymous_uses).hash(&mut hasher);
         }
         let print = Print {
             hash: hasher.finish(),
@@ -1132,5 +1144,36 @@ fn step() {}
             body_edit.started(&closure_built),
             Some((&code("src/main.rs", "main::{closure}"), false))
         );
+    }
+
+    /// Anonymous trait imports (`use ... as _`) affect method resolution without appearing as words
+    /// in a function's body, so adding, removing or swapping one changes startup functions' prints.
+    #[test]
+    fn anonymous_trait_uses_affect_startup_prints() {
+        let built = game(GAME);
+        let with_trait = format!("use ship::Hull as _;\n{GAME}");
+        let with_other = format!("use ship::Mast as _;\n{GAME}");
+        let main = code("src/main.rs", "main");
+        let main = Some((&main, true));
+        let added = game(&with_trait);
+        assert_eq!(added.started(&built), main);
+        assert_eq!(built.started(&added), main);
+        assert_eq!(game(&with_other).started(&added), main);
+        // Unchanged `as _` beside a runtime-only edit leaves startup prints intact.
+        let runtime_edit = with_trait.replace("steer(SPEED);", "steer(SPEED * 2.0);");
+        assert_eq!(game(&runtime_edit).started(&added), None);
+        // Reordering identical `as _` imports leaves prints intact.
+        let ab = game(&format!("use ship::A as _;\nuse ship::B as _;\n{GAME}"));
+        let ba = game(&format!("use ship::B as _;\nuse ship::A as _;\n{GAME}"));
+        assert_eq!(ba.started(&ab), None);
+        // In another module, a `main`-only callee changes too.
+        let ship_with_trait = format!("use other::Trait as _;\n{SHIP}");
+        let modules = [
+            (Path::new("src/main.rs"), GAME),
+            (Path::new("src/ship.rs"), ship_with_trait.as_str()),
+        ];
+        let prints = prints(&modules).expect("prints");
+        let chart = code("src/ship.rs", "chart");
+        assert_eq!(prints.started(&built), Some((&chart, true)));
     }
 }

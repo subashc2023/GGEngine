@@ -2339,7 +2339,8 @@ impl<'a> Frame<'a> {
                 // This waits for what this frame or an earlier one wrote outside its passes, in a
                 // first batch, the graphics queue's, and for the copies they took over. A
                 // compute-queue pass may read them.
-                let (graphics, copies) = written.compute_waits(timelines);
+                let (graphics, copies) =
+                    written.compute_waits(plan.compute_waited_before, batch.waits, timelines);
                 waits_on = waits_on.max(graphics);
                 transfer = copies;
             }

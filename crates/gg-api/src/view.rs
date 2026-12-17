@@ -510,6 +510,10 @@ impl Writer {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         }
         let mut memory = Memory::open(name)?;
+        if memory.len < SLOTS_AT {
+            let message = format!("the memory {name:?} isn't laid out as a view's");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+        }
         let header = memory.header();
         let magic = header.magic.load(Ordering::Acquire).to_le_bytes();
         let ours = MAGIC.to_le_bytes();
@@ -935,8 +939,9 @@ unsafe impl Sync for Memory {}
 
 impl Memory {
     fn header(&self) -> &Header {
-        // SAFETY: the memory begins with a header's bytes, page-aligned, which live as long as
-        // `self`. Each field is atomic, so it may change underneath the reference.
+        // SAFETY: `Memory::create` and `Memory::open` guarantee `self.len >= SLOTS_AT`, which is
+        // at least `size_of::<Header>()`. The mapping is page-aligned and lives as long as `self`,
+        // and each field is atomic so it may change underneath the reference.
         unsafe { self.base.cast::<Header>().as_ref() }
     }
 
@@ -963,7 +968,7 @@ mod windows {
         UnmapViewOfFile, VirtualQuery,
     };
 
-    use super::{MADE, Memory};
+    use super::{MADE, Memory, SLOTS_AT};
 
     /// A file mapping's handle, closed as it drops.
     pub(super) struct Handle(HANDLE);
@@ -983,6 +988,7 @@ mod windows {
     impl Memory {
         /// Makes `len` bytes of memory, zeroed, named for this process.
         pub(super) fn create(len: usize) -> io::Result<Self> {
+            assert!(len >= SLOTS_AT, "a view's memory holds at least its header");
             let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let name = format!("gg-view-{}-{made}", std::process::id());
             let wide = wide(&name);
@@ -1009,14 +1015,22 @@ mod windows {
                 let message = format!("the memory {name:?} is there already");
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
             }
-            let (base, _) = map(&handle)?;
-            Ok(Self {
+            let (base, mapped) = map(&handle)?;
+            let memory = Self {
                 name,
                 base,
                 len,
                 capacity: 0,
                 _handle: handle,
-            })
+            };
+            if mapped < len {
+                let message = format!(
+                    "the mapping for {:?} is shorter than requested",
+                    memory.name
+                );
+                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+            }
+            Ok(memory)
         }
 
         /// Opens the memory named `name`.
@@ -1030,13 +1044,18 @@ mod windows {
             }
             let handle = Handle(handle);
             let (base, len) = map(&handle)?;
-            Ok(Self {
+            let memory = Self {
                 name: name.to_owned(),
                 base,
                 len,
                 capacity: 0,
                 _handle: handle,
-            })
+            };
+            if memory.len < SLOTS_AT {
+                let message = format!("the memory {name:?} isn't laid out as a view's");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+            }
+            Ok(memory)
         }
 
         /// Nothing: the mapping goes with its last handle.
@@ -1074,6 +1093,49 @@ mod windows {
             unsafe { UnmapViewOfFile(view) };
         }
     }
+
+    /// A shared-memory object of arbitrary byte size, kept alive until dropped.
+    #[cfg(test)]
+    pub(super) struct RawShm {
+        pub(super) name: String,
+        _handle: Handle,
+    }
+
+    #[cfg(test)]
+    pub(super) fn create_raw(len: usize) -> io::Result<RawShm> {
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("gg-view-{}-{made}", std::process::id());
+        let wide = wide(&name);
+        // Windows rejects a 0-byte paging-file mapping with `ERROR_INVALID_PARAMETER`, so map at
+        // least 1 byte to exercise undersized mappings.
+        let len64 = len.max(1) as u64;
+        // SAFETY: the name is a string ending in 0, which outlives the call. The paging file backs
+        // the mapping because `INVALID_HANDLE_VALUE` asks for that.
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                ptr::null(),
+                PAGE_READWRITE,
+                (len64 >> 32) as u32,
+                len64 as u32,
+                wide.as_ptr(),
+            )
+        };
+        if handle == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: called right after the call whose error it reads.
+        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let handle = Handle(handle);
+        if existed {
+            let message = format!("the memory {name:?} is there already");
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+        }
+        Ok(RawShm {
+            name,
+            _handle: handle,
+        })
+    }
 }
 
 #[cfg(not(windows))]
@@ -1087,7 +1149,7 @@ mod posix {
     use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
     use rustix::shm;
 
-    use super::{MADE, Memory};
+    use super::{MADE, Memory, SLOTS_AT};
 
     /// The object's POSIX name for `name`: `name` after a slash.
     fn path(name: &str) -> String {
@@ -1100,6 +1162,7 @@ mod posix {
         /// It replaces an object of that name left by another process. That process had this
         /// process's ID and has ended.
         pub(super) fn create(len: usize) -> io::Result<Self> {
+            assert!(len >= SLOTS_AT, "a view's memory holds at least its header");
             let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let name = format!("gg-view-{}-{made}", std::process::id());
             let flags = shm::OFlags::CREATE | shm::OFlags::EXCL | shm::OFlags::RDWR;
@@ -1139,6 +1202,10 @@ mod posix {
         pub(super) fn open(name: &str) -> io::Result<Self> {
             let fd = shm::open(path(name), shm::OFlags::RDWR, Mode::empty())?;
             let len = usize::try_from(fstat(&fd)?.st_size).unwrap_or(0);
+            if len < SLOTS_AT {
+                let message = format!("the memory {name:?} isn't laid out as a view's");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+            }
             let base = map(&fd, len)?;
             Ok(Self {
                 name: name.to_owned(),
@@ -1202,6 +1269,49 @@ mod posix {
                 let _ = munmap(self.base.as_ptr().cast(), self.len);
             }
         }
+    }
+
+    /// A shared-memory object of arbitrary byte size, unlinked when dropped.
+    #[cfg(test)]
+    pub(super) struct RawShm {
+        pub(super) name: String,
+    }
+
+    #[cfg(test)]
+    impl Drop for RawShm {
+        fn drop(&mut self) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a test object already gone needs no removing"
+            )]
+            let _ = shm::unlink(path(&self.name));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn create_raw(len: usize) -> io::Result<RawShm> {
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("gg-view-{}-{made}", std::process::id());
+        let flags = shm::OFlags::CREATE | shm::OFlags::EXCL | shm::OFlags::RDWR;
+        let mode = Mode::RUSR | Mode::WUSR;
+        let fd = match shm::open(path(&name), flags, mode) {
+            Err(Errno::EXIST) => {
+                shm::unlink(path(&name))?;
+                shm::open(path(&name), flags, mode)?
+            }
+            opened => opened?,
+        };
+        if len > 0
+            && let Err(error) = ftruncate(&fd, len as u64)
+        {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the truncation's own error is returned"
+            )]
+            let _ = shm::unlink(path(&name));
+            return Err(error.into());
+        }
+        Ok(RawShm { name })
     }
 }
 
@@ -1502,6 +1612,33 @@ mod tests {
         let refused = Writer::open(reader.name()).map(|_| ()).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
         assert!(refused.to_string().contains("version 1 "), "{refused}");
+    }
+
+    #[test]
+    fn a_tiny_shared_memory_object_is_refused_before_reading_its_header() {
+        #[cfg(windows)]
+        let make = windows::create_raw;
+        #[cfg(not(windows))]
+        let make = posix::create_raw;
+
+        for tiny in [0, 16, size_of::<Header>() - 1] {
+            let raw = make(tiny).expect("raw shared memory");
+            let refused = Writer::open(&raw.name).map(|_| ()).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                io::ErrorKind::InvalidData,
+                "tiny={tiny}: {refused}"
+            );
+        }
+
+        // A freshly created POSIX shm object without `ftruncate` has `st_size == 0` on both Linux
+        // and macOS (where `ftruncate` rounds up to a page), so `Memory::open` itself rejects it.
+        #[cfg(not(windows))]
+        {
+            let raw = make(0).expect("empty raw shared memory");
+            let refused = Memory::open(&raw.name).map(|_| ()).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        }
     }
 
     /// Concurrent `Reader::take` and repeated `Writer::open` + `publish` hand off slots atomically

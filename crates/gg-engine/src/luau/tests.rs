@@ -294,10 +294,54 @@ fn a_script_that_sets_how_it_compiles_is_refused() {
         refused("interpolated", "local s = `{2 --!native\n}`").code(),
         "script.header"
     );
+    assert_eq!(
+        refused("cr-optimize", "--\r--!optimize 2\nreturn 1").code(),
+        "script.header"
+    );
+    assert_eq!(
+        refused("cr-native", "--\r--!native\nreturn 1").code(),
+        "script.header"
+    );
+    assert_eq!(
+        refused("nul-optimize", "--\0--!optimize 2\nreturn 1").code(),
+        "script.header"
+    );
+    assert_eq!(
+        check("--\rrequire(\"./dep\")\n").expect("required after CR comment"),
+        vec!["./dep".to_owned()]
+    );
     let quoted = "--!strict\n-- a --!native in a comment\n--[==[ and\n--!native ]==]\n\
             local s = \"--!native\" .. '\\'--!native' .. [[--!native]]\n\
             local t = `--!native{\"}\"}--!native{ {1} }--!native`\n";
     check(quoted).expect("no header outside strings and comments");
+}
+
+#[test]
+fn global_writes_to_method_names_and_native_attribute_cannot_bypass_disabled_builtins() {
+    let text = "if false then sin = 1; band = 1; sub = 1; unpack = 1 end\n\
+        @native\n\
+        local function check_band()\n\
+            return bit32.band(1e30)\n\
+        end\n\
+        local _ = check_band()\n\
+        return gg.declare(\"Bypassed\", {})";
+    let message = refused("disabled-builtin-bypass", text).to_string();
+    assert!(
+        message.contains("every platform casts it to"),
+        "expected cast guard, got: {message}"
+    );
+    let dir = Scratch::new("luau-native-libm");
+    let script = "if false then sin = 1; pow = 1 end\n\
+        @native\n\
+        local function trig()\n\
+            return math.sin(1.2345)\n\
+        end\n\
+        return gg.declare(\"NativeLibm\", { sin = trig() })\n";
+    let (cx, _host) = loaded(&dir, &[("scripts/native_libm.luau", script)]);
+    assert_eq!(
+        default(cx.world(), "NativeLibm", "sin"),
+        Some(Value::F64(libm::sin(1.2345)))
+    );
 }
 
 #[test]
@@ -1312,7 +1356,7 @@ fn library_calls_pay_for_their_work_by_its_size() {
 /// - A back-reference to an empty capture moves along no text, but counts as an item each time.
 /// - An unpack that fails pays for the data from its start, so a loop catching failures runs out.
 /// - `X` packs nothing and reads no argument, so the `z` after it copies the first value.
-const CHARGED: [(&str, &str); 55] = [
+const CHARGED: [(&str, &str); 57] = [
     (
         "select",
         "local t = table.create(20000, 1)\nlocal function f(...) \
@@ -1474,6 +1518,18 @@ const CHARGED: [(&str, &str); 55] = [
         "format",
         "local t = table.create(250, 1e300)\n\
              local s = string.format(string.rep(\"%f\", 250), unpack(t))",
+    ),
+    (
+        "format-tostring",
+        "local s = string.rep(\"x\", 1048576) \
+         local t = setmetatable({}, { __tostring = function() return s end }) \
+         local args = table.create(32, t)\n\
+         local out = string.format(string.rep(\"%*\", 32), unpack(args))",
+    ),
+    (
+        "sub-global-write",
+        "if false then sub = 1 end local s = string.rep(\"x\", 4194304)\n\
+         for i = 1, 8 do local r = string.sub(s, 1, 4194304) end",
     ),
     (
         "pack",

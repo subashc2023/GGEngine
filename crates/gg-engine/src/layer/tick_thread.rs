@@ -31,7 +31,7 @@ use super::{Context, Tick};
 
 /// The main thread's end of the tick thread. Dropped, it ends the thread.
 pub(crate) struct TickThread {
-    to_tick: SyncSender<ToTick>,
+    to_tick: Option<SyncSender<ToTick>>,
     from_tick: Receiver<ToMain>,
     /// The batch between batches, kept for its memory. `None` while it's away.
     batch: Option<Box<Batch>>,
@@ -116,7 +116,7 @@ impl TickThread {
             _ => unreachable!("the tick thread starts by saying so"),
         }
         Ok(Self {
-            to_tick,
+            to_tick: Some(to_tick),
             from_tick,
             batch: Some(Box::default()),
             back: None,
@@ -124,6 +124,21 @@ impl TickThread {
             drawn: None,
             draws,
         })
+    }
+
+    /// Drops the stand-in world and cached batch state kept between batches, for a restart in
+    /// place.
+    ///
+    /// Any component or resource of the old code goes before the patch loads, while the tick
+    /// thread stays running for the restarted run.
+    #[cfg(feature = "dev")]
+    pub(crate) fn tear_down(&mut self) {
+        debug_assert!(!self.away(), "the batch is back before restart tears down");
+        self.stand_in = Some(World::default());
+        self.drawn = None;
+        if let Some(batch) = &mut self.batch {
+            **batch = Batch::default();
+        }
     }
 
     /// Whether frames draw a copy of the world while a batch runs.
@@ -248,21 +263,40 @@ impl TickThread {
     }
 
     fn send(&self, message: ToTick) {
-        let sent = self.to_tick.send(message);
+        let to_tick = self
+            .to_tick
+            .as_ref()
+            .expect("the tick thread runs until it drops");
+        let sent = to_tick.send(message);
         sent.unwrap_or_else(|_| {
             unreachable!("the tick thread runs while the main thread holds it")
         });
     }
 }
 
+impl Drop for TickThread {
+    fn drop(&mut self) {
+        // Close the command channel first so `gg-tick` unblocks whether it's waiting for the
+        // next batch or for a `Hop` reply (including if `here::run_step` panicked mid-hop), then
+        // drain `from_tick` until `gg-tick` leaves its loop and drops `to_main`.
+        self.to_tick = None;
+        while self.from_tick.recv().is_ok() {}
+    }
+}
+
 /// The tick thread's loop: it runs each batch sent, until the main thread lets go.
 fn run(from_main: &Receiver<ToTick>, to_main: &SyncSender<ToMain>, watch: Option<hang::Watch>) {
     let _sharing = watch.map(hang::share);
-    let mut hop = Channel { from_main, to_main };
+    let mut hop = Channel {
+        from_main,
+        to_main,
+        aborted: false,
+    };
     if to_main.send(ToMain::Started).is_err() {
         return;
     }
     while let Ok(ToTick::Batch(mut batch)) = from_main.recv() {
+        hop.aborted = false;
         let dispatch = batch.dispatch.take().expect("a batch says where to log");
         let ran = panic::catch_unwind(AssertUnwindSafe(|| {
             tracing::dispatcher::with_default(&dispatch, || batch.run(&mut hop));
@@ -290,7 +324,7 @@ impl Batch {
         let started = self.started.expect("a batch is given its frame's start");
         self.ran = 0;
         self.waiting = false;
-        while self.ran < self.most {
+        while self.ran < self.most && !hop.aborted() {
             let tick = Tick {
                 number: self.first + self.ran,
             };
@@ -300,6 +334,9 @@ impl Batch {
                 return;
             }
             self.ran += 1;
+            if hop.aborted() {
+                return;
+            }
             // Slower than real time: the ticks left would only fall further behind.
             let took = started.elapsed().mul_f64(self.scale);
             if took > Tick::DT * self.ran as u32 {
@@ -313,18 +350,218 @@ impl Batch {
 struct Channel<'a> {
     from_main: &'a Receiver<ToTick>,
     to_main: &'a SyncSender<ToMain>,
+    /// Set once the main thread aborts the batch or drops its channel, so remaining steps of the
+    /// tick return without blocking and the batch stops.
+    aborted: bool,
 }
 
 impl Hop for Channel<'_> {
     fn hop(&mut self, world: World, step: Step, hopped: &mut Hopped) -> World {
-        let sent = self.to_main.send(ToMain::Hop(world, step));
-        sent.unwrap_or_else(|_| unreachable!("the main thread waits for the batch"));
+        if self.aborted {
+            return world;
+        }
+        if self.to_main.send(ToMain::Hop(world, step)).is_err() {
+            self.aborted = true;
+            return World::default();
+        }
         match self.from_main.recv() {
             Ok(ToTick::Hopped(world, back)) => {
                 *hopped = back;
                 world
             }
-            _ => unreachable!("the main thread answers each step"),
+            Ok(ToTick::Batch(_)) => unreachable!("the main thread answers each step"),
+            Err(_) => {
+                self.aborted = true;
+                World::default()
+            }
         }
+    }
+
+    fn aborted(&self) -> bool {
+        self.aborted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::layer::{Layer, Stack, Ticker, Ticks};
+
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    /// Dropping a `TickThread` while a batch is blocked in a `Hop` (such as during a main-thread
+    /// panic unwind) aborts the hop cleanly, skips remaining ticks, and waits for `gg-tick` to
+    /// exit without deadlocking or double-panicking.
+    #[test]
+    fn drop_while_batch_hops_aborts_and_joins_without_deadlock() {
+        struct Hopping {
+            ran: Arc<AtomicUsize>,
+            alive: Arc<()>,
+        }
+
+        impl Layer for Hopping {
+            fn ticks(&mut self) -> Option<Ticks> {
+                Some(Ticks::new(Self {
+                    ran: Arc::clone(&self.ran),
+                    alive: Arc::clone(&self.alive),
+                }))
+            }
+        }
+
+        impl Ticker for Hopping {
+            fn tick(&mut self, world: &mut World, _: Tick) {
+                self.ran.fetch_add(1, Ordering::SeqCst);
+                // Triggers `Step::ChangeAskedScene` right after this tick, blocking in `Hop`.
+                world.change_scene("other.ron");
+            }
+        }
+
+        let (done, finished) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let ran = Arc::new(AtomicUsize::new(0));
+            let alive = Arc::new(());
+            let mut stack = Stack::default();
+            stack.push_layer(Hopping {
+                ran: Arc::clone(&ran),
+                alive: Arc::clone(&alive),
+            });
+            let mut cx = Context::seeded(1);
+            stack.attach(&mut cx).expect("attached");
+            stack.tick_away(true).expect("tick thread started");
+            let ran_now = stack.run_ticks(&mut cx, 0, 2, false, Instant::now(), 1.0);
+            assert!(ran_now.is_none(), "batch runs away");
+            let panic = panic::catch_unwind(AssertUnwindSafe(move || {
+                let _held = stack;
+                panic!("main panicked");
+            }))
+            .expect_err("main panic resumes");
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"main panicked"));
+            // `Drop` waited for `gg-tick` to finish and drop the batch and ticker.
+            assert_eq!(Arc::strong_count(&alive), 1, "ticker dropped");
+            assert_eq!(
+                ran.load(Ordering::SeqCst),
+                1,
+                "remaining ticks in the batch did not run after abort"
+            );
+            done.send(()).expect("sent");
+        });
+        assert_eq!(
+            finished.recv_timeout(DEADLINE),
+            Ok(()),
+            "dropping TickThread mid-hop deadlocked"
+        );
+    }
+
+    /// Dropping a `TickThread` after the main thread already popped `ToMain::Hop` (as when
+    /// `here::run_step` panics before sending `ToTick::Hopped`) must close `to_tick` first so
+    /// `gg-tick` unblocks from `from_main.recv()` without AB-BA deadlock.
+    #[test]
+    fn drop_after_popping_hop_unblocks_and_joins_without_deadlock() {
+        let (done, finished) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let mut thread = TickThread::start(true).expect("tick thread started");
+            let mut ticking = Ticking::default();
+            let mut cx = Context::seeded(1);
+            // Presence of `Cells` triggers `Step::StreamCells` at tick 0's end.
+            cx.world_mut().spawn(crate::Cells {
+                folder: String::from("cells"),
+                size: 256.0,
+            });
+            thread.launch(&mut ticking, &mut cx, 0, 2, false, Instant::now(), 1.0);
+            // Pop `ToMain::Hop` as `TickThread::take` does before `here::run_step` runs, leaving
+            // `gg-tick` blocked in `from_main.recv()` awaiting `Hopped`.
+            let hop = thread.from_tick.recv().expect("hop received");
+            assert!(matches!(hop, ToMain::Hop(..)), "expected hop");
+            let panic = panic::catch_unwind(AssertUnwindSafe(move || {
+                let _held = thread;
+                panic!("run_step panicked");
+            }))
+            .expect_err("panic resumes");
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"run_step panicked"));
+            done.send(()).expect("sent");
+        });
+        assert_eq!(
+            finished.recv_timeout(DEADLINE),
+            Ok(()),
+            "dropping TickThread after popping Hop deadlocked"
+        );
+    }
+
+    /// Dropping a `TickThread` while a tick is still running waits for the tick to finish and the
+    /// thread to exit before returning.
+    #[test]
+    fn drop_while_tick_runs_waits_for_thread_to_exit() {
+        struct Blocking {
+            started: Option<SyncSender<()>>,
+            release: Option<Receiver<()>>,
+            finished: Arc<AtomicBool>,
+            alive: Arc<()>,
+        }
+
+        impl Layer for Blocking {
+            fn ticks(&mut self) -> Option<Ticks> {
+                Some(Ticks::new(Self {
+                    started: self.started.take(),
+                    release: self.release.take(),
+                    finished: Arc::clone(&self.finished),
+                    alive: Arc::clone(&self.alive),
+                }))
+            }
+        }
+
+        impl Ticker for Blocking {
+            fn tick(&mut self, _: &mut World, _: Tick) {
+                if let Some(started) = &self.started {
+                    let _ = started.send(());
+                }
+                if let Some(release) = &self.release {
+                    let _ = release.recv();
+                }
+                self.finished.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let (done, joined) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            let (release_tx, release_rx) = mpsc::sync_channel(1);
+            let finished = Arc::new(AtomicBool::new(false));
+            let alive = Arc::new(());
+            let mut stack = Stack::default();
+            stack.push_layer(Blocking {
+                started: Some(started_tx),
+                release: Some(release_rx),
+                finished: Arc::clone(&finished),
+                alive: Arc::clone(&alive),
+            });
+            let mut cx = Context::seeded(1);
+            stack.attach(&mut cx).expect("attached");
+            stack.tick_away(true).expect("tick thread started");
+            let ran_now = stack.run_ticks(&mut cx, 0, 1, false, Instant::now(), 1.0);
+            assert!(ran_now.is_none(), "batch runs away");
+            assert_eq!(started_rx.recv_timeout(DEADLINE), Ok(()));
+            // Release the tick after drop begins waiting.
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(20));
+                let _ = release_tx.send(());
+            });
+            drop(stack);
+            assert!(
+                finished.load(Ordering::SeqCst),
+                "drop returned before the in-flight tick finished"
+            );
+            assert_eq!(Arc::strong_count(&alive), 1, "ticker dropped");
+            done.send(()).expect("sent");
+        });
+        assert_eq!(
+            joined.recv_timeout(DEADLINE),
+            Ok(()),
+            "dropping TickThread while tick ran deadlocked"
+        );
     }
 }

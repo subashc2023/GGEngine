@@ -836,9 +836,20 @@ impl Lockstep {
                 }
             }
             "joined" if self.hosts() => {
-                if let Some(link) = &mut self.link {
-                    link.joined = true;
-                    info!(tick = rest, "The joiner joined the lockstep session");
+                let ready = |link: &Link| link.unhello.is_none() && !link.joined;
+                let linked = self.link.as_ref().is_some_and(ready);
+                let waiting = linked && !self.owed && self.from.is_some();
+                match tick_of(rest) {
+                    Some(tick) if waiting => {
+                        if let Some(link) = &mut self.link {
+                            link.joined = true;
+                        }
+                        info!(tick, "The joiner joined the lockstep session");
+                    }
+                    _ if self.link.is_some() => {
+                        self.lose("the peer sent a `joined` that isn't one");
+                    }
+                    _ => {}
                 }
             }
             // Gathered whatever the joiner's world, so its lines aren't read as others.

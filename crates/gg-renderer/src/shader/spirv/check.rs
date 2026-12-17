@@ -9,7 +9,7 @@ use super::{
     ARRAY_STRIDE, BASE_INSTANCE, BASE_VERTEX, BINDING, BUFFER_BLOCK, BUILT_IN, DESCRIPTOR_SET,
     DRAW_INDEX, FRAG_DEPTH, FRAGMENT, INPUT, INSTANCE_INDEX, LOCATION, MATRIX_STRIDE, Module,
     OFFSET, OUTPUT, PHYSICAL_STORAGE_BUFFER, PUSH_CONSTANT, SAMPLE_MASK, STORAGE_BUFFER, Type,
-    UNIFORM, UNIFORM_CONSTANT, VERTEX, VERTEX_INDEX, Variable,
+    UNIFORM, UNIFORM_CONSTANT, VERTEX, VERTEX_INDEX, Variable, instructions, words,
 };
 use crate::mesh::{FrameData, Push};
 use crate::shader::Types;
@@ -25,6 +25,11 @@ const MOST_NESTED: u32 = 64;
 /// It's past any vertex, parameters or frame data. It's short of the time and memory billions of
 /// fields would take.
 const MOST_STEPS: u32 = 1 << 20;
+
+/// Decoration-group opcodes the contract checker and bindless patcher don't expand.
+const OP_DECORATION_GROUP: u32 = 73;
+const OP_GROUP_DECORATE: u32 = 74;
+const OP_GROUP_MEMBER_DECORATE: u32 = 75;
 
 /// Each member of a [`Push`] at its offset, in order, except the final padding word.
 const PUSHED: [(u32, &str, Pushed); 10] = [
@@ -151,6 +156,7 @@ pub(in crate::shader) fn breaches(spirv: &[u8], types: &Types) -> Vec<String> {
         return vec!["it isn't SPIR-V the engine can read".to_owned()];
     };
     let mut breaches = Vec::new();
+    check_decoration_groups(spirv, &mut breaches);
     module.check_entry_points(&mut breaches);
     module.check_push_constants(types, &mut breaches);
     module.check_resources(&mut breaches);
@@ -762,10 +768,111 @@ fn packed(scalars: &[Scalar]) -> Result<u32, String> {
     Ok(4 * scalars.len() as u32)
 }
 
+/// Refuses SPIR-V decoration groups (`OpDecorationGroup`, `OpGroupDecorate`,
+/// `OpGroupMemberDecorate`).
+///
+/// The checker and `bound_indices` inspect `OpDecorate` and `OpMemberDecorate` directly, so a
+/// decoration group could hide `NonUniform` or interface and layout decorations from them.
+fn check_decoration_groups(spirv: &[u8], breaches: &mut Vec<String>) {
+    let words = words(spirv).expect("read once already");
+    let grouped = instructions(&words).any(|instruction| {
+        let (_, opcode, _) = instruction.expect("read once already");
+        matches!(
+            opcode,
+            OP_DECORATION_GROUP | OP_GROUP_DECORATE | OP_GROUP_MEMBER_DECORATE
+        )
+    });
+    if grouped {
+        breaches.push(
+            "it uses SPIR-V decoration groups (`OpDecorationGroup`, `OpGroupDecorate` or \
+             `OpGroupMemberDecorate`), which the engine doesn't support"
+                .to_owned(),
+        );
+    }
+}
+
 /// Byte `at` plus `count` times `size`, if 32-bit offsets reach it. Otherwise, what a field there
 /// is, for a breach to name.
 fn past(at: u32, count: u32, size: u32) -> Result<u32, String> {
     (count.checked_mul(size))
         .and_then(|bytes| at.checked_add(bytes))
         .ok_or_else(|| "fields past 4 GiB".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        MAGIC, NON_UNIFORM, OP_DECORATE, OP_ENTRY_POINT, OP_TYPE_FLOAT, OP_TYPE_INT,
+        OP_TYPE_POINTER, OP_TYPE_VECTOR, OP_VARIABLE,
+    };
+    use super::*;
+
+    fn assemble(body: &[Vec<u32>]) -> Vec<u8> {
+        let mut out = vec![MAGIC, 0x0001_0500, 0, 64, 0];
+        for instruction in body {
+            let (opcode, operands) = instruction.split_first().expect("an opcode");
+            out.push(((1 + operands.len() as u32) << 16) | opcode);
+            out.extend_from_slice(operands);
+        }
+        out.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    /// Decoration groups (`OpDecorationGroup`, `OpGroupDecorate`, `OpGroupMemberDecorate`) break
+    /// the contract so `bound_indices` and the contract checks can never silently miss grouped
+    /// decorations such as `NonUniform`.
+    #[test]
+    fn decoration_groups_break_the_contract() {
+        let types = Types::of::<[f32; 3], ()>();
+        let base = vec![
+            vec![
+                OP_ENTRY_POINT,
+                VERTEX,
+                20,
+                u32::from_le_bytes(*b"vert"),
+                u32::from_le_bytes(*b"ex_m"),
+                u32::from_le_bytes(*b"ain\0"),
+            ],
+            vec![
+                OP_ENTRY_POINT,
+                FRAGMENT,
+                21,
+                u32::from_le_bytes(*b"frag"),
+                u32::from_le_bytes(*b"ment"),
+                u32::from_le_bytes(*b"_mai"),
+                u32::from_le_bytes(*b"n\0\0\0"),
+                10,
+                11,
+            ],
+            vec![OP_DECORATE, 10, LOCATION, 0],
+            vec![OP_DECORATE, 11, LOCATION, 1],
+            vec![OP_TYPE_FLOAT, 1, 32],
+            vec![OP_TYPE_VECTOR, 2, 1, 4],
+            vec![OP_TYPE_INT, 3, 32, 0],
+            vec![OP_TYPE_VECTOR, 4, 3, 2],
+            vec![OP_TYPE_POINTER, 5, OUTPUT, 2],
+            vec![OP_TYPE_POINTER, 6, OUTPUT, 4],
+            vec![OP_VARIABLE, 5, 10, OUTPUT],
+            vec![OP_VARIABLE, 6, 11, OUTPUT],
+        ];
+        assert!(breaches(&assemble(&base), &types).is_empty());
+
+        // Plain `OpDecorate` keeps passing.
+        let mut plain = base.clone();
+        plain.push(vec![OP_DECORATE, 30, NON_UNIFORM]);
+        assert!(breaches(&assemble(&plain), &types).is_empty());
+
+        // Each decoration-group opcode is explicitly refused.
+        let grouped = [
+            vec![OP_DECORATION_GROUP, 30],
+            vec![OP_GROUP_DECORATE, 30, 31],
+            vec![OP_GROUP_MEMBER_DECORATE, 30, 31, 0],
+        ];
+        for instruction in grouped {
+            let mut module = base.clone();
+            module.push(instruction);
+            let found = breaches(&assemble(&module), &types);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("decoration groups"), "{found:?}");
+        }
+    }
 }

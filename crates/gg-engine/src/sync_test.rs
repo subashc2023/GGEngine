@@ -115,6 +115,17 @@ impl SyncTest {
     pub(crate) fn matched(&self) -> u64 {
         self.matched
     }
+
+    /// Drops the world copy and queued commands kept from the last tick, for a restart in place.
+    ///
+    /// Any component or resource of the old code goes before the patch loads, while the SyncTest
+    /// stays for the restarted run.
+    #[cfg(feature = "dev")]
+    pub(crate) fn tear_down(&mut self) {
+        self.world = World::default();
+        self.commands.clear();
+        self.refused = None;
+    }
 }
 
 #[cfg(test)]

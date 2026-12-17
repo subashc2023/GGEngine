@@ -63,10 +63,19 @@ struct Symbol {
     address: u64,
     kind: SymbolKind,
     undefined: bool,
+    global: bool,
     weak: bool,
-    size: u64,
     /// Mach-O's `n_desc`, which a data symbol's stub copies.
     n_desc: Option<u16>,
+}
+
+impl Symbol {
+    /// Precedence when an object holds several entries of one name.
+    ///
+    /// Defined beats undefined, global beats local, and strong beats weak.
+    fn precedence(&self) -> (bool, bool, bool) {
+        (!self.undefined, self.global, !self.weak)
+    }
 }
 
 impl Symbols {
@@ -82,10 +91,14 @@ impl Symbols {
             .map_err(|error| format!("can't read the symbols of {}: {error}", exe.display()))
     }
 
-    /// A later symbol of a name replaces an earlier one, like in dx's cache.
+    /// Reads `bytes`'s symbol table into a map by name.
+    ///
+    /// When an object holds several entries of one name, higher [`Symbol::precedence`] wins
+    /// (defined over undefined, global over local, strong over weak); among ties, the later entry
+    /// wins.
     fn parse(bytes: &[u8]) -> object::Result<Self> {
         let file = object::File::parse(bytes)?;
-        let mut table = HashMap::new();
+        let mut table: HashMap<String, Symbol> = HashMap::new();
         for symbol in file.symbols() {
             let Ok(name) = symbol.name() else {
                 continue;
@@ -98,11 +111,17 @@ impl Symbols {
                 address: symbol.address(),
                 kind: symbol.kind(),
                 undefined: symbol.is_undefined(),
+                global: symbol.is_global(),
                 weak: symbol.is_weak(),
-                size: symbol.size(),
                 n_desc,
             };
-            table.insert(name.to_owned(), symbol);
+            if let Some(existing) = table.get_mut(name) {
+                if symbol.precedence() >= existing.precedence() {
+                    *existing = symbol;
+                }
+            } else {
+                table.insert(name.to_owned(), symbol);
+            }
         }
         Ok(Self {
             architecture: file.architecture(),
@@ -419,13 +438,14 @@ fn undefined(objects: &[PathBuf]) -> Result<Vec<String>, String> {
 /// `create_undefined_symbol_stub`.
 ///
 /// - A function is a jump to its address.
-/// - A thread-local is its initializer's address.
-/// - Anything else is an absolute symbol.
+/// - Anything else (except thread-locals) is an absolute symbol.
 ///
 /// # Errors
 ///
 /// - The executable has no `_main`, or `aslr_reference` is below it.
 /// - The executable is for neither ARM64 nor x86-64.
+/// - An undefined symbol is a base thread-local (`SymbolKind::Tls`), which a static Mach-O stub
+///   can't bind to the executable's storage.
 fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<Vec<u8>, String> {
     let architecture = symbols.architecture;
     if !matches!(architecture, Architecture::Aarch64 | Architecture::X86_64) {
@@ -442,6 +462,7 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
     (version.minos, version.sdk) = (11 << 16, 11 << 16);
     obj.set_macho_build_version(version);
     let main = (symbols.table.get(MAIN))
+        .filter(|main| !main.undefined && main.kind == SymbolKind::Text)
         .ok_or("the build has no `_main` symbol")?
         .address;
     if aslr_reference < main {
@@ -456,11 +477,8 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
         let Some(symbol) = symbols.table.get(name).filter(|symbol| !symbol.undefined) else {
             continue;
         };
-        let raw = name
-            .strip_prefix('\x01')
-            .unwrap_or(name)
-            .as_bytes()
-            .to_vec();
+        let shown = name.strip_prefix('\x01').unwrap_or(name);
+        let raw = shown.as_bytes().to_vec();
         let address = symbol.address + slide;
         match symbol.kind {
             SymbolKind::Text => {
@@ -488,26 +506,13 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
                     flags: SymbolFlags::None,
                 });
             }
-            // Rust's thread-local accessors read the initializer's address. An initializer
-            // already run isn't run again, and one a patch adds is run.
+            // Mach-O accesses thread-locals through `__DATA,__thread_vars` TLV descriptors bound
+            // by dyld; a static stub can't alias the base executable's TLS storage.
             SymbolKind::Tls => {
-                let tls = obj.section_id(StandardSection::Tls);
-                let size = if symbol.size == 0 { 8 } else { symbol.size };
-                let mut init = vec![0; usize::try_from(size).unwrap_or(8)];
-                for (byte, value) in init.iter_mut().zip(address.to_le_bytes()) {
-                    *byte = value;
-                }
-                let at = obj.append_section_data(tls, &init, size.min(8).next_power_of_two());
-                obj.add_symbol(Written {
-                    name: raw,
-                    value: at,
-                    size,
-                    kind: SymbolKind::Tls,
-                    scope: SymbolScope::Linkage,
-                    weak: false,
-                    section: SymbolSection::Section(tls),
-                    flags: SymbolFlags::None,
-                });
+                return Err(format!(
+                    "can't stub base thread-local symbol `{shown}`; referencing a base \
+                     thread-local requires a rebuild"
+                ));
             }
             kind => {
                 obj.add_symbol(Written {
@@ -635,8 +640,8 @@ fn thin_link_args(linked: &[String]) -> Vec<String> {
 /// The jump table of patch `bytes`, at path `lib`, for a process whose `main` is at
 /// `aslr_reference`.
 ///
-/// The table maps each of the executable's addresses to the patch's address of the same name, like
-/// dx's `create_native_jump_table` makes it.
+/// The table maps each of the executable's defined function addresses to the patch's address of
+/// the same name, like dx's `create_native_jump_table` makes it.
 ///
 /// `restart` holds the last restart in place's functions by name, and how far the process loaded
 /// that restart's patch. With `restart`, the table also maps where the process has those
@@ -662,7 +667,11 @@ fn jump_table(
         .collect();
     let mut map = Map::new();
     for (name, address) in &patched {
-        if let Some(old) = symbols.table.get(*name) {
+        if let Some(old) = symbols
+            .table
+            .get(*name)
+            .filter(|old| !old.undefined && old.kind == SymbolKind::Text)
+        {
             map.insert(old.address.to_string(), json!(address));
         }
     }
@@ -672,6 +681,7 @@ fn jump_table(
     let base = symbols
         .table
         .get(MAIN)
+        .filter(|base| !base.undefined && base.kind == SymbolKind::Text)
         .ok_or("the build has no `_main` symbol")?;
     if let Some((functions, loaded)) = restart {
         let slide = aslr_reference.wrapping_sub(base.address);
@@ -1543,23 +1553,21 @@ mod tests {
 
     /// Symbols like an executable at 0x1_0000_0000 has them.
     fn symbols() -> Symbols {
-        let symbol = |address, kind, undefined, size| Symbol {
+        let sym = |address, kind, undefined| Symbol {
             address,
             kind,
             undefined,
+            global: true,
             weak: false,
-            size,
             n_desc: Some(0),
         };
         let table = [
-            ("_main", symbol(0x1_0000_1000, SymbolKind::Text, false, 0)),
-            ("_grow", symbol(0x1_0000_2000, SymbolKind::Text, false, 0)),
-            (
-                "_POLLEN",
-                symbol(0x1_0000_8000, SymbolKind::Unknown, false, 0),
-            ),
-            ("_TICKS", symbol(0x1_0000_9000, SymbolKind::Tls, false, 24)),
-            ("_malloc", symbol(0, SymbolKind::Text, true, 0)),
+            ("_main", sym(0x1_0000_1000, SymbolKind::Text, false)),
+            ("_grow", sym(0x1_0000_2000, SymbolKind::Text, false)),
+            ("_POLLEN", sym(0x1_0000_8000, SymbolKind::Unknown, false)),
+            ("_NECTAR", sym(0x1_0000_8800, SymbolKind::Data, false)),
+            ("_TICKS", sym(0x1_0000_9000, SymbolKind::Tls, false)),
+            ("_malloc", sym(0, SymbolKind::Text, true)),
         ];
         Symbols {
             architecture: Architecture::Aarch64,
@@ -1574,7 +1582,7 @@ mod tests {
     fn the_stub_defines_the_executables_symbols_where_the_process_has_them() {
         let symbols = symbols();
         let slide = 0x4000;
-        let undefined = ["_POLLEN", "_TICKS", "_grow", "_malloc", "_nowhere"].map(str::to_owned);
+        let undefined = ["_POLLEN", "_grow", "_malloc", "_nowhere"].map(str::to_owned);
         let built = stub(&symbols, &undefined, 0x1_0000_1000 + slide).expect("a stub");
         let file = object::File::parse(&*built).expect("an object file");
         let defined: HashMap<String, (u64, SymbolKind, bool)> = (file.symbols())
@@ -1588,13 +1596,12 @@ mod tests {
         // An import and a name the executable lacks get nothing.
         let mut names: Vec<&str> = defined.keys().map(String::as_str).collect();
         names.sort();
-        assert_eq!(names, ["_POLLEN", "_TICKS", "_grow"]);
+        assert_eq!(names, ["_POLLEN", "_grow"]);
         // A static is absolute; Mach-O reads an absolute symbol's kind as unknown.
         assert_eq!(
             defined["_POLLEN"],
             (0x1_0000_8000 + slide, SymbolKind::Unknown, true)
         );
-        assert_eq!(defined["_TICKS"].1, SymbolKind::Tls);
         // A function is a jump to its address.
         let (at, kind, absolute) = defined["_grow"];
         assert_eq!((kind, absolute), (SymbolKind::Text, false));
@@ -1617,8 +1624,8 @@ mod tests {
                 address: 0x1_0000_3000,
                 kind: SymbolKind::Text,
                 undefined: false,
+                global: true,
                 weak: false,
-                size: 0,
                 n_desc: Some(0),
             },
         );
@@ -1628,8 +1635,8 @@ mod tests {
                 address: 0x1_0000_7000,
                 kind: SymbolKind::Data,
                 undefined: false,
+                global: true,
                 weak: false,
-                size: 0,
                 n_desc: Some(0),
             },
         );
@@ -1654,6 +1661,159 @@ mod tests {
         let mut no_main = symbols;
         no_main.table.remove("_main");
         assert!(stub(&no_main, &undefined, 0x1_0000_1000).is_err());
+    }
+
+    /// Referencing a base executable's thread-local symbol refuses hotpatching instead of emitting
+    /// a broken static TLS section.
+    #[test]
+    fn the_stub_refuses_undefined_base_thread_local_symbols() {
+        let mut syms = symbols();
+        let slide = 0x4000;
+        let error = stub(&syms, &["_TICKS".to_owned()], 0x1_0000_1000 + slide)
+            .expect_err("base TLS symbol must fail");
+        assert!(error.contains("_TICKS"), "{error}");
+        assert!(error.contains("thread-local"), "{error}");
+        assert!(error.contains("rebuild"), "{error}");
+        // A `\x01`-prefixed TLS symbol strips the control byte from its diagnostic.
+        syms.table.insert(
+            "\x01exact_tls".to_owned(),
+            Symbol {
+                address: 0x1_0000_9100,
+                kind: SymbolKind::Tls,
+                undefined: false,
+                global: true,
+                weak: false,
+                n_desc: Some(0),
+            },
+        );
+        let exact = ["\x01exact_tls".to_owned()];
+        let exact_err = stub(&syms, &exact, 0x1_0000_1000 + slide)
+            .expect_err("exact base TLS symbol must fail");
+        assert!(exact_err.contains("exact_tls"), "{exact_err}");
+        assert!(!exact_err.contains('\x01'), "{exact_err}");
+        // An external (undefined) TLS import is left for dyld rather than rejected.
+        syms.table.insert(
+            "_dylib_tls".to_owned(),
+            Symbol {
+                address: 0,
+                kind: SymbolKind::Tls,
+                undefined: true,
+                global: true,
+                weak: false,
+                n_desc: Some(0),
+            },
+        );
+        let dylib = ["_dylib_tls".to_owned()];
+        assert!(stub(&syms, &dylib, 0x1_0000_1000 + slide).is_ok());
+        // End-to-end with a parsed Mach-O object defining a `StandardSection::Tls` symbol.
+        let mut obj = macho();
+        let text = obj.section_id(StandardSection::Text);
+        let tls = obj.section_id(StandardSection::Tls);
+        obj.append_section_data(text, &[0; 16], 4);
+        obj.append_section_data(tls, &[0; 8], 8);
+        obj.add_symbol(symbol(
+            "main",
+            0,
+            SymbolKind::Text,
+            SymbolSection::Section(text),
+        ));
+        obj.add_symbol(symbol(
+            "TICKS",
+            0,
+            SymbolKind::Tls,
+            SymbolSection::Section(tls),
+        ));
+        let parsed = Symbols::parse(&obj.write().expect("written")).expect("parsed");
+        let entry = &parsed.table["_TICKS"];
+        assert_eq!((entry.kind, entry.undefined), (SymbolKind::Tls, false));
+        let main_addr = parsed.table["_main"].address;
+        let ticks = ["_TICKS".to_owned()];
+        assert!(stub(&parsed, &ticks, main_addr + slide).is_err());
+        // An unreferenced base TLS symbol doesn't block patching.
+        assert!(stub(&parsed, &[], main_addr + slide).is_ok());
+    }
+
+    /// `Symbols::parse` keeps higher-precedence entries (defined over undefined, global over
+    /// local, strong over weak) when a Mach-O symbol table holds duplicates of a name.
+    #[test]
+    fn symbol_parsing_prefers_defined_global_strong_entries_over_duplicates() {
+        let mut obj = macho();
+        let text = obj.section_id(StandardSection::Text);
+        obj.append_section_data(text, &[0; 128], 4);
+        obj.add_symbol(symbol(
+            "main",
+            0,
+            SymbolKind::Text,
+            SymbolSection::Section(text),
+        ));
+        // Defined + undefined of the same name: Mach-O emits undefined after defined.
+        obj.add_symbol(symbol(
+            "grow",
+            32,
+            SymbolKind::Text,
+            SymbolSection::Section(text),
+        ));
+        obj.add_symbol(symbol(
+            "grow",
+            0,
+            SymbolKind::Text,
+            SymbolSection::Undefined,
+        ));
+        // Local + global defined of the same name: global must win.
+        let mut local = symbol("help", 16, SymbolKind::Text, SymbolSection::Section(text));
+        local.scope = SymbolScope::Compilation;
+        obj.add_symbol(local);
+        obj.add_symbol(symbol(
+            "help",
+            48,
+            SymbolKind::Text,
+            SymbolSection::Section(text),
+        ));
+        // Strong + weak global defined of the same name: strong must stay.
+        obj.add_symbol(symbol(
+            "hook",
+            64,
+            SymbolKind::Text,
+            SymbolSection::Section(text),
+        ));
+        let mut weak = symbol("hook", 80, SymbolKind::Text, SymbolSection::Section(text));
+        weak.weak = true;
+        obj.add_symbol(weak);
+        // Undefined alone still records as undefined.
+        obj.add_symbol(symbol(
+            "only_undef",
+            0,
+            SymbolKind::Text,
+            SymbolSection::Undefined,
+        ));
+        let parsed = Symbols::parse(&obj.write().expect("written")).expect("parsed");
+        let main = parsed.table["_main"].address;
+        let grow = &parsed.table["_grow"];
+        assert!(!grow.undefined && grow.global);
+        assert_eq!(grow.address - main, 32);
+        let help = &parsed.table["_help"];
+        assert!(!help.undefined && help.global);
+        assert_eq!(help.address - main, 48);
+        let hook = &parsed.table["_hook"];
+        assert!(!hook.undefined && hook.global && !hook.weak);
+        assert_eq!(hook.address - main, 64);
+        assert!(parsed.table["_only_undef"].undefined);
+        // Verify full precedence ordering directly, including local appearing after global.
+        let rank = |undefined, global, weak| {
+            Symbol {
+                address: 0,
+                kind: SymbolKind::Text,
+                undefined,
+                global,
+                weak,
+                n_desc: None,
+            }
+            .precedence()
+        };
+        assert!(rank(false, true, false) > rank(false, true, true));
+        assert!(rank(false, true, true) > rank(false, false, false));
+        assert!(rank(false, false, false) > rank(false, false, true));
+        assert!(rank(false, false, true) > rank(true, true, false));
     }
 
     #[test]
@@ -1854,8 +2014,53 @@ mod tests {
         assert_eq!(map[&key(0x50)], 0x90);
         assert_eq!(map[&key(0x40)], 0x80);
         assert_eq!(map[&0x1_0000_2000u64.to_string()], 0x90);
-        // `_main`, `_grow` and `_POLLEN` from the executable; the restart's three functions.
-        assert_eq!(map.len(), 6);
+        // `_main` and `_grow` from the executable (not `_POLLEN`, which is data); the restart's
+        // three functions.
+        assert!(!map.contains_key(&0x1_0000_8000u64.to_string()));
+        assert_eq!(map.len(), 5);
+    }
+
+    /// Undefined base symbols (address 0) and non-text symbols (data, unknown, TLS) never enter
+    /// subsecond's function jump table.
+    #[test]
+    fn the_jump_table_skips_undefined_and_non_text_base_symbols() {
+        let mut obj = macho();
+        let text = obj.section_id(StandardSection::Text);
+        let data = obj.section_id(StandardSection::Data);
+        obj.append_section_data(text, &[0; 128], 4);
+        obj.append_section_data(data, &[0; 16], 8);
+        for (name, at) in [("main", 16), ("grow", 48), ("malloc", 64), ("TICKS", 80)] {
+            obj.add_symbol(symbol(
+                name,
+                at,
+                SymbolKind::Text,
+                SymbolSection::Section(text),
+            ));
+        }
+        for (name, at) in [("POLLEN", 0), ("NECTAR", 8)] {
+            obj.add_symbol(symbol(
+                name,
+                at,
+                SymbolKind::Data,
+                SymbolSection::Section(data),
+            ));
+        }
+        let lib = Path::new("/t/libgg-hive-patch-3.dylib");
+        let written = obj.write().expect("written");
+        let table = jump_table(&written, lib, &symbols(), None, 0).expect("a table");
+        let map = table["map"].as_object().expect("a map");
+        assert_eq!(map.len(), 2);
+        assert_eq!(map[&0x1_0000_1000u64.to_string()], 16);
+        assert_eq!(map[&0x1_0000_2000u64.to_string()], 48);
+        for excluded in [0u64, 0x1_0000_8000, 0x1_0000_8800, 0x1_0000_9000] {
+            assert!(!map.contains_key(&excluded.to_string()), "{excluded:#x}");
+        }
+        let mut undef_main = symbols();
+        if let Some(main) = undef_main.table.get_mut("_main") {
+            main.undefined = true;
+        }
+        assert!(jump_table(&written, lib, &undef_main, None, 0).is_err());
+        assert!(stub(&undef_main, &[], 0x1_0000_1000).is_err());
     }
 
     #[test]

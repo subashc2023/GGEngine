@@ -4494,3 +4494,359 @@ fn a_baked_sheets_description_loads_with_its_colors() {
         assert_eq!(cx.project.assets.sheet(texture), None, "{plain}");
     }
 }
+
+/// `Stack::drop_layers` drops pre-patch component and resource instances held by both
+/// `TickThread::stand_in` and `SyncTest::world`, and keeps the tick thread usable afterwards
+/// whether `draws` is enabled or not.
+#[cfg(feature = "dev")]
+#[test]
+fn drop_layers_drops_worlds_held_by_tick_thread_and_sync_test() {
+    #[derive(Clone, crate::Component)]
+    #[reflect(opaque)]
+    struct HeldComponent {
+        _token: Arc<()>,
+    }
+
+    #[derive(Clone)]
+    struct HeldResource {
+        _token: Arc<()>,
+    }
+
+    struct Noop;
+
+    impl Layer for Noop {
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::new(Self))
+        }
+    }
+
+    impl Ticker for Noop {
+        fn tick(&mut self, _: &mut World, _: Tick) {}
+    }
+
+    for draws in [true, false] {
+        let comp_token = Arc::new(());
+        let res_token = Arc::new(());
+        let mut stack = Stack::default();
+        stack.push_layer(Noop);
+        stack.sync_test();
+        stack.tick_away(draws).expect("tick thread started");
+
+        let mut cx = Context::seeded(1);
+        let comp = HeldComponent {
+            _token: Arc::clone(&comp_token),
+        };
+        cx.world_mut().spawn(comp);
+        let res = HeldResource {
+            _token: Arc::clone(&res_token),
+        };
+        cx.world_mut().insert_resource(res);
+        stack.attach(&mut cx).expect("attached");
+
+        let mut stepper = crate::main_loop::Stepper::default();
+        let ran = stepper.step_batch(Tick::DT, |first, most| {
+            stack.run_ticks(&mut cx, first, most, false, Instant::now(), 0.0)
+        });
+        if draws {
+            assert_eq!(ran, 0);
+            stack.collect(&mut cx, &mut stepper);
+        } else {
+            assert_eq!(ran, 1);
+        }
+        assert_eq!(stepper.ticks, 1);
+
+        // Drop the context's world as `Restart::tear_down` does; only SyncTest (and stand_in when
+        // `draws`) still hold copies.
+        stack.detach_to_restart(&mut cx);
+        drop(cx);
+        let expected = if draws { 3 } else { 2 };
+        assert_eq!(
+            Arc::strong_count(&comp_token),
+            expected,
+            "draws={draws}: pre-teardown component copies"
+        );
+        assert_eq!(
+            Arc::strong_count(&res_token),
+            expected,
+            "draws={draws}: pre-teardown resource copies"
+        );
+
+        stack.drop_layers();
+        assert_eq!(
+            Arc::strong_count(&comp_token),
+            1,
+            "draws={draws}: stand_in and sync_test dropped component"
+        );
+        assert_eq!(
+            Arc::strong_count(&res_token),
+            1,
+            "draws={draws}: stand_in and sync_test dropped resource"
+        );
+
+        // Both the tick thread (`stand_in` invariant) and SyncTest stay usable after teardown.
+        stack.push_layer(Noop);
+        let mut cx = Context::seeded(2);
+        stack.attach(&mut cx).expect("re-attached");
+        let ran = stepper.step_batch(Tick::DT, |first, most| {
+            stack.run_ticks(&mut cx, first, most, false, Instant::now(), 0.0)
+        });
+        if draws {
+            assert_eq!(ran, 0);
+            stack.collect(&mut cx, &mut stepper);
+        } else {
+            assert_eq!(ran, 1);
+        }
+        assert_eq!(stepper.ticks, 2);
+        assert!(!cx.exiting(), "draws={draws}: tick ran");
+    }
+}
+
+/// Restoring a snapshot taken during Play migrates Luau component schemas in the restored
+/// `edited.world` immediately upon `Stack::restore`, before `stop()` is called.
+#[cfg(feature = "dev")]
+#[test]
+fn restore_migrates_luau_component_schemas_in_held_edited_world() {
+    use crate::snapshot::{self, Run, Snapshot};
+
+    struct Scripted {
+        scripts: crate::Scripts,
+        reload_on_restore: Option<String>,
+    }
+
+    impl Layer for Scripted {
+        fn load(&mut self, cx: &mut Context) -> Result<()> {
+            self.scripts.load(cx, "counter.luau")?;
+            Ok(())
+        }
+
+        fn attach(&mut self, cx: &mut Context) {
+            let entity = cx.world_mut().spawn(Transform::IDENTITY);
+            cx.world_mut()
+                .add_default(entity, "Counter")
+                .expect("Counter added");
+            cx.world_mut()
+                .set_field(entity, "Counter", "a", &Value::F64(42.0))
+                .expect("a set");
+        }
+
+        fn restored(&mut self, cx: &mut Context) {
+            if let Some(text) = self.reload_on_restore.take() {
+                cx.apply_edit(Edit::Script {
+                    path: "counter.luau".to_owned(),
+                    text,
+                })
+                .expect("reloaded during restore");
+            }
+        }
+    }
+
+    let dir = crate::dirs::tests::Scratch::new("restore-migrates-held");
+    std::fs::create_dir_all(&dir.0).expect("dir");
+    let script_path = dir.0.join("counter.luau");
+    std::fs::write(
+        &script_path,
+        "local Counter = gg.declare(\"Counter\", { a = 1 })\nreturn Counter\n",
+    )
+    .expect("v1 written");
+
+    let mut stack = Stack::default();
+    stack.push_layer(Scripted {
+        scripts: crate::Scripts::new().expect("vm"),
+        reload_on_restore: None,
+    });
+    let mut cx = Context::seeded(1).root(dir.0.clone());
+    stack.attach(&mut cx).expect("attached");
+    let entity = cx
+        .world()
+        .entities(Some("Counter"))
+        .expect("query")
+        .next()
+        .expect("entity");
+    let id = cx.world().id(entity).expect("id");
+
+    stack.play(&mut cx, 0);
+    let edited = cx.dev.edited.as_ref().expect("held");
+    let held = Run::Held {
+        world: Box::new(edited.world.clone()),
+        scenes: Vec::new(),
+        open: scene_files::Open::default(),
+        ticks: 0,
+    };
+    let none = scene_files::Open::default();
+    let applied = cx.script.hosts.applied();
+    let of = snapshot::Of {
+        world: cx.world(),
+        scenes: &[],
+        cached: &[],
+        open: &none,
+        scripts: &applied,
+        mods: &[],
+        seen: None,
+        took: false,
+        sent: false,
+        exposure: None,
+    };
+    let text = snapshot::write_paused(&of, &held, false, &[], "Tested", &["Scripted"], 0)
+        .expect("snapshot written");
+    let snapshot = Snapshot::parse(text, "kept".to_owned(), "Tested").expect("snapshot parsed");
+
+    // Update the script on disk (adding field `b`), and also reload during `Layer::restored`
+    // (adding field `c` after `Stack::restore` cloned `loaded` for `restore_held`).
+    std::fs::write(
+        &script_path,
+        "local Counter = gg.declare(\"Counter\", { a = 1, b = 7 })\nreturn Counter\n",
+    )
+    .expect("v2 written");
+    let v3 = "local Counter = gg.declare(\"Counter\", { a = 1, b = 7, c = 9 })\nreturn Counter\n";
+
+    let mut restored_stack = Stack::default();
+    restored_stack.push_layer(Scripted {
+        scripts: crate::Scripts::new().expect("vm"),
+        reload_on_restore: Some(v3.to_owned()),
+    });
+    let mut restored_cx = Context::seeded(2).root(dir.0.clone());
+    restored_stack
+        .restore(&mut restored_cx, &snapshot, true)
+        .expect("restored");
+
+    let held = &restored_cx.dev.edited.as_ref().expect("held").world;
+    let at = held.entity(id).expect("entity in held world");
+    let field = |name: &str| held.get_field(at, "Counter", name).expect(name);
+    assert_eq!(field("a"), Value::F64(42.0));
+    assert_eq!(field("b"), Value::F64(7.0));
+    assert_eq!(
+        field("c"),
+        Value::F64(9.0),
+        "held edited.world migrated to current Luau schema during restore"
+    );
+}
+
+/// On a multi-tick batch on the tick thread, side effects queued in tick 0 (audio, asks, rumbles,
+/// UI sets) are drained at tick 0's end so `step_rewind` in tick 1 neither drops them when
+/// rewinding nor snapshots them into the rewind ring when recording forward.
+#[test]
+fn multi_tick_batch_drains_side_effects_across_step_rewind() {
+    use crate::audio::Bus;
+    use crate::game_ui::WorldUi;
+    use crate::player_input::PlayerInput;
+    use crate::{Rewind, Rumble, WorldRumble, step_rewind};
+
+    struct RewindSideEffects {
+        rewind_at: u64,
+    }
+
+    impl Layer for RewindSideEffects {
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::new(Self {
+                rewind_at: self.rewind_at,
+            }))
+        }
+    }
+
+    impl Ticker for RewindSideEffects {
+        fn tick(&mut self, world: &mut World, tick: Tick) {
+            let action = if tick.number == self.rewind_at {
+                "Held"
+            } else {
+                "Idle"
+            };
+            for rewind in world.query_mut::<&mut Rewind>() {
+                rewind.action.clear();
+                rewind.action.push_str(action);
+            }
+            if step_rewind(world) {
+                return;
+            }
+            if tick.number == 0 {
+                world.set_volume(Bus::Sounds, 0.25, Duration::ZERO);
+                world.set_unsaved(true);
+                world.rumble(
+                    0,
+                    Rumble {
+                        low: 0.75,
+                        high: 0.5,
+                        duration: Duration::from_secs(10),
+                    },
+                );
+                let mut ui = world.set_ui_for(None, "hud");
+                ui.focus("b");
+                ui.queue();
+            }
+        }
+    }
+
+    let setup = |rewind_at: u64| {
+        let mut cx = Context::seeded(1);
+        crate::rumble::tests::use_pad(&mut cx, 0);
+        let ui = cx
+            .add_ui_embedded(
+                "hud",
+                "ui/hud.ui",
+                "column { button a \"A\"; button b \"B\" }",
+            )
+            .expect("ui added");
+        ui.draw(&mut cx);
+        ui.focus(&mut cx, "a").expect("focused a");
+        ui.draw(&mut cx);
+        cx.world_mut().spawn(Rewind {
+            action: "Idle".to_owned(),
+            ..Rewind::default()
+        });
+        cx.player.queued.push(PlayerInput::Action {
+            player: 0,
+            action: "Held".to_owned(),
+            value: Vec2::X,
+        });
+        let mut stack = Stack::default();
+        stack.push_layer(RewindSideEffects { rewind_at });
+        stack.attach(&mut cx).expect("attached");
+        stack.tick_away(false).expect("tick thread started");
+        (stack, cx, ui)
+    };
+
+    // Case 1: tick 0 records and queues side effects; tick 1 in the SAME batch rewinds to tick 0.
+    // Tick 0's side effects must still reach `cx` instead of being overwritten by `step_rewind`.
+    {
+        let (mut stack, mut cx, ui) = setup(1);
+        let ran = stack.run_ticks(&mut cx, 0, 2, false, Instant::now(), 0.0);
+        assert_eq!(ran, Some((2, false)));
+        assert_eq!(cx.volume(Bus::Sounds), 0.25, "audio kept");
+        assert!(cx.unsaved(), "ask kept");
+        let strengths = cx
+            .mix_rumbles(true, Instant::now())
+            .map(|shake| shake.map(|(strength, _)| strength));
+        assert_eq!(strengths, [Some(0.75), Some(0.5)], "rumble kept");
+        ui.draw(&mut cx);
+        assert_eq!(ui.focused(&mut cx).as_deref(), Some("b"), "UI kept");
+    }
+
+    // Case 2: tick 0 records and queues side effects; tick 1 in the SAME batch records forward.
+    // Tick 1's rewind snapshot must NOT capture tick 0's side effects, so rewinding in tick 2
+    // must NOT replay them.
+    {
+        let (mut stack, mut cx, ui) = setup(2);
+        let ran = stack.run_ticks(&mut cx, 0, 2, false, Instant::now(), 0.0);
+        assert_eq!(ran, Some((2, false)));
+        // Reset main-thread state after batch 1 applied tick 0's effects.
+        cx.set_volume(Bus::Sounds, 1.0, Duration::ZERO);
+        cx.set_unsaved(false);
+        cx.player.rumbles.stop();
+        ui.focus(&mut cx, "a").expect("focused a");
+        ui.draw(&mut cx);
+
+        let ran = stack.run_ticks(&mut cx, 2, 1, false, Instant::now(), 0.0);
+        assert_eq!(ran, Some((1, false)));
+        assert_eq!(cx.volume(Bus::Sounds), 1.0, "audio not replayed");
+        assert!(!cx.unsaved(), "ask not replayed");
+        let strengths = cx
+            .mix_rumbles(true, Instant::now())
+            .map(|shake| shake.map(|(strength, _)| strength));
+        assert_eq!(strengths, [None, None], "rumble not replayed");
+        ui.draw(&mut cx);
+        assert_eq!(
+            ui.focused(&mut cx).as_deref(),
+            Some("a"),
+            "UI set not snapshotted into rewind ring"
+        );
+    }
+}

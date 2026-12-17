@@ -5623,12 +5623,6 @@ struct Compiler
     Exports exports;
 };
 
-static void setCompileOptionsForNativeCompilation(CompileOptions& options)
-{
-    options.optimizationLevel = 2; // note: this might be removed in the future in favor of --!optimize
-    options.typeInfoLevel = 1;
-}
-
 void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, AstNameTable& names, const CompileOptions& inputOptions)
 {
     LUAU_TIMETRACE_SCOPE("compileOrThrow", "Compiler");
@@ -5639,18 +5633,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     CompileOptions options = inputOptions;
     uint8_t mainFlags = 0;
 
-    for (const HotComment& hc : parseResult.hotcomments)
-    {
-        if (hc.header && hc.content.compare(0, 9, "optimize ") == 0)
-            options.optimizationLevel = std::max(0, std::min(2, atoi(hc.content.c_str() + 9)));
-
-        if (hc.header && hc.content == "native")
-        {
-            mainFlags |= LPF_NATIVE_MODULE;
-            setCompileOptionsForNativeCompilation(options);
-        }
-    }
-
+    // GG: ignore `--!optimize`, `--!native`, and `@native` overrides of `options.optimizationLevel`
+    // so scripts always compile with the engine's fixed level (no O2 constant folding of C math).
     AstStatBlock* root = parseResult.root;
 
     // gathers all functions with the invariant that all function references are to functions earlier in the list
@@ -5658,9 +5642,6 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     std::vector<AstExprFunction*> functions;
     Compiler::FunctionVisitor functionVisitor(functions);
     root->visit(&functionVisitor);
-
-    if (functionVisitor.hasNativeFunction)
-        setCompileOptionsForNativeCompilation(options);
 
     Compiler compiler(bytecode, options, names);
 

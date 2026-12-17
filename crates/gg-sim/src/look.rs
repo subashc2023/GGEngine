@@ -34,15 +34,16 @@ pub struct Look {
     #[reflect(min = 0.0)]
     pub yaw: f32,
     /// Its turn up, in radians, between `min_pitch` and `max_pitch`.
+    #[reflect(min = -1.553_343, max = 1.553_343)]
     pub pitch: f32,
     /// How far a unit of the mouse's motion turns it, in radians.
     #[reflect(min = 0.0, default = 0.0025)]
     pub sensitivity: f32,
     /// The furthest it looks down, in radians: below 0.
-    #[reflect(default = -1.553_343)]
+    #[reflect(min = -1.553_343, max = 1.553_343, default = -1.553_343)]
     pub min_pitch: f32,
     /// The furthest it looks up, in radians: above 0.
-    #[reflect(default = 1.553_343)]
+    #[reflect(min = -1.553_343, max = 1.553_343, default = 1.553_343)]
     pub max_pitch: f32,
     /// What it turns of its entity's transform.
     pub turns: LookTurns,
@@ -69,15 +70,33 @@ impl Look {
 
     /// Turns it by the mouse's motion `by`, right and down, `sensitivity` radians a unit.
     ///
-    /// The yaw wraps into [0, 2π), and the pitch stops at its limits.
+    /// The yaw wraps into [0, 2π), and the pitch stops at its limits. Non-finite limits fall back
+    /// to ±[`MAX_PITCH`](Self::MAX_PITCH), and inverted limits are swapped before clamping.
     pub fn turn(&mut self, by: Vec2) {
-        self.yaw = (self.yaw - by.x * self.sensitivity).rem_euclid(TAU);
+        let yaw = (self.yaw - by.x * self.sensitivity).rem_euclid(TAU);
         // `rem_euclid` can round up to 2π itself for a tiny negative yaw.
-        if self.yaw >= TAU {
-            self.yaw = 0.0;
-        }
+        self.yaw = if !yaw.is_finite() || yaw >= TAU {
+            0.0
+        } else {
+            yaw
+        };
+        let min = if self.min_pitch.is_finite() {
+            self.min_pitch
+        } else {
+            -Self::MAX_PITCH
+        };
+        let max = if self.max_pitch.is_finite() {
+            self.max_pitch
+        } else {
+            Self::MAX_PITCH
+        };
+        let (min, max) = if min <= max { (min, max) } else { (max, min) };
         let pitch = self.pitch - by.y * self.sensitivity;
-        self.pitch = pitch.clamp(self.min_pitch, self.max_pitch);
+        self.pitch = if pitch.is_nan() {
+            0.0_f32.clamp(min, max)
+        } else {
+            pitch.clamp(min, max)
+        };
     }
 
     /// Its whole turn: the yaw about the world's up, then the pitch about its right.
@@ -163,5 +182,78 @@ mod tests {
         assert_eq!(rotation(all), look.rotation());
         assert_eq!(rotation(yaw), look.heading());
         assert_eq!(rotation(nothing), Quat::IDENTITY);
+    }
+
+    /// Inverted or non-finite pitch limits and `NaN` angles never panic in [`Look::turn`].
+    #[test]
+    fn turn_handles_inverted_and_non_finite_pitch_limits() {
+        let mut inverted = Look {
+            min_pitch: 0.5,
+            max_pitch: -0.5,
+            ..Look::default()
+        };
+        inverted.turn(Vec2::new(0.0, -10_000.0));
+        assert_eq!(inverted.pitch, 0.5);
+        inverted.turn(Vec2::new(0.0, 10_000.0));
+        assert_eq!(inverted.pitch, -0.5);
+
+        for (min_pitch, max_pitch) in [
+            (f32::NAN, 0.5),
+            (-0.5, f32::NAN),
+            (f32::NAN, f32::NAN),
+            (f32::INFINITY, f32::NEG_INFINITY),
+            (f32::NAN, -2.0),
+        ] {
+            let mut look = Look {
+                min_pitch,
+                max_pitch,
+                ..Look::default()
+            };
+            look.turn(Vec2::new(10.0, -10_000.0));
+            assert!(
+                look.pitch.is_finite() && (0.0..TAU).contains(&look.yaw),
+                "min={min_pitch} max={max_pitch} -> yaw={} pitch={}",
+                look.yaw,
+                look.pitch
+            );
+        }
+
+        let mut nan_angles = Look {
+            yaw: f32::NAN,
+            pitch: f32::NAN,
+            min_pitch: 0.2,
+            max_pitch: 0.8,
+            ..Look::default()
+        };
+        nan_angles.turn(Vec2::new(1.0, 1.0));
+        assert_eq!(nan_angles.yaw, 0.0);
+        assert_eq!(nan_angles.pitch, 0.2);
+
+        let mut nan_input = Look::default();
+        nan_input.turn(Vec2::new(f32::NAN, f32::NAN));
+        assert_eq!((nan_input.yaw, nan_input.pitch), (0.0, 0.0));
+    }
+
+    /// Reflection bounds on `Look`'s pitch fields reject non-finite and out-of-range values.
+    #[test]
+    fn look_reflection_bounds_pitch_fields() {
+        use crate::reflect::Value;
+
+        let mut world = World::default();
+        world.register::<Look>().expect("registered");
+        let entity = world.spawn(Look::default());
+        for field in ["pitch", "min_pitch", "max_pitch"] {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2.0, -2.0] {
+                let err = world
+                    .set_field(entity, "Look", field, &Value::F32(bad))
+                    .expect_err("out of range");
+                assert_eq!(err.code(), "reflect.out_of_range", "{field}={bad}");
+            }
+            for good in [-Look::MAX_PITCH, 0.0, Look::MAX_PITCH] {
+                world
+                    .set_field(entity, "Look", field, &Value::F32(good))
+                    .expect("in range");
+            }
+        }
     }
 }

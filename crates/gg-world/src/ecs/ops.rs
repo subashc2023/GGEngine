@@ -2175,7 +2175,9 @@ impl World {
         }
         let subtrees = |ids: &[EntityId]| {
             let tops: Vec<Entity> = ids.iter().filter_map(|&id| self.entity(id)).collect();
-            Reach::Entities(self.subtree_ids(&tops).into_iter().collect())
+            let mut entities: Vec<EntityId> = self.subtree_ids(&tops).into_iter().collect();
+            entities.sort_unstable();
+            Reach::Entities(entities)
         };
         let mut undo = &inverse.undo;
         while let Undo::Exclusive { undo: inner, .. } = undo {
@@ -2455,3 +2457,37 @@ impl Inverse {
 
 #[cfg(test)]
 pub(super) mod tests;
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    /// `World::reach` returns a delete redo's subtree entities in deterministic sorted ID order.
+    #[test]
+    fn reach_returns_subtree_entities_in_sorted_order() {
+        let mut world = World::seeded(1);
+        let root = world.spawn(());
+        let mut expected = vec![world.id(root).expect("alive")];
+        for i in 0..8 {
+            let child = world.spawn(());
+            world.set_parent(child, Some(root)).expect("parented");
+            expected.push(world.id(child).expect("alive"));
+            if i % 2 == 0 {
+                let grand = world.spawn(());
+                world.set_parent(grand, Some(child)).expect("parented");
+                expected.push(world.id(grand).expect("alive"));
+            }
+        }
+        expected.sort_unstable();
+        let root_id = world.id(root).expect("alive");
+        let mut delete = Operation::Delete { entity: root_id };
+        let mut inverse = world.apply(&mut delete).expect("deleted");
+        world.undo(&mut inverse).expect("restored");
+        for _ in 0..16 {
+            let Some(Reach::Entities(ids)) = world.reach(&inverse) else {
+                panic!("expected entity reach for delete redo");
+            };
+            assert_eq!(ids, expected);
+        }
+    }
+}

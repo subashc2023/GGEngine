@@ -968,9 +968,13 @@ impl Remote {
                     Err(None)
                 }
             },
-            "joined" if self.hello => {
+            "joined" => {
+                let ready = self.hello && !self.owed && self.player.is_some();
+                let Some(tick) = tick_of(rest).filter(|_| ready && !self.link.joined) else {
+                    return Err(Some("the client sent a `joined` that isn't one".to_owned()));
+                };
                 self.link.joined = true;
-                info!(player = self.player, tick = rest, "A client joined");
+                info!(player = self.player, tick, "A client joined");
                 Ok(())
             }
             // A tick's inputs too large for a packet come on the stream instead.
@@ -1716,6 +1720,7 @@ mod tests {
         let (mut taken, mut read) = (0, 0);
         let most = |len: usize| (1 << 20) + 64 * len as u64;
         crate::mutation::fuzz(11, &corpus, 4_000, most, |input| {
+            client.link.joined = false;
             (client.inputs, client.stream) = (BTreeMap::new(), String::new());
             (client.next, client.held, client.newest, client.have) = (10, 0, None, None);
             let mut reader = input;
@@ -2349,6 +2354,117 @@ mod tests {
         assert_eq!(client.read("heard 0123456789abcdef", ours, 10), Ok(()));
         let why = "the other end's `heard` isn't one: heard 12".to_owned();
         assert_eq!(client.read("heard 12", ours, 10), Err(Some(why)));
+    }
+
+    /// A client's `joined` is taken only once after its world has gone, with a valid tick.
+    ///
+    /// Premature, duplicate, malformed, and oversized `joined` lines are rejected without setting
+    /// `joined` or interpolating the line's payload into logs.
+    #[test]
+    fn a_client_s_premature_duplicate_or_malformed_joined_is_rejected() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct MaxField(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for MaxField {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                struct Measure<'a>(&'a AtomicUsize);
+                impl tracing::field::Visit for Measure<'_> {
+                    fn record_str(&mut self, _: &tracing::field::Field, value: &str) {
+                        self.0.fetch_max(value.len(), Ordering::Relaxed);
+                    }
+                    fn record_debug(
+                        &mut self,
+                        _: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        let len = format!("{value:?}").len();
+                        self.0.fetch_max(len, Ordering::Relaxed);
+                    }
+                }
+                event.record(&mut Measure(&self.0));
+            }
+        }
+
+        let _real_time = crate::testing::real_time();
+        let max_logged = Arc::new(AtomicUsize::new(0));
+        let _logged = crate::testing::logged_with(MaxField(Arc::clone(&max_logged)));
+        let [_other, (stream, keys)] = secure::linked();
+        let hangup = Hangup::of(&stream).expect("a hangup");
+        let link = Link::new(
+            stream,
+            Vec::new(),
+            keys,
+            true,
+            None,
+            Clock::default(),
+            CLIENT_READS,
+        )
+        .expect("a link");
+        let mut client = Remote {
+            number: 0,
+            link,
+            hangup,
+            hello: false,
+            slot: None,
+            player: None,
+            owed: false,
+            due: None,
+            inputs: BTreeMap::new(),
+            next: 10,
+            stream: String::new(),
+            held: 0,
+            newest: None,
+            lead: 0,
+            have: None,
+            cells: BTreeSet::new(),
+            texts: BTreeMap::new(),
+        };
+        let ours = [""; 6];
+        let huge = format!("joined {}", "x".repeat(64 << 10));
+
+        // Pre-hello: rejected.
+        assert!(client.read("joined 10", ours, 10).is_err());
+        assert!(!client.link.joined);
+
+        // Post-hello, before world is sent (both before and after player assignment): rejected.
+        client.hello = true;
+        client.owed = true;
+        assert!(client.read("joined 10", ours, 10).is_err());
+        assert!(!client.link.joined);
+        client.player = Some(0);
+        assert!(client.read("joined 10", ours, 10).is_err());
+        assert!(!client.link.joined);
+
+        // After world is sent: malformed and oversized lines are rejected cleanly.
+        client.owed = false;
+        for bad in ["joined", "joined abc", "joined 9223372036854775808", &huge] {
+            let Err(Some(why)) = client.read(bad, ours, 10) else {
+                panic!("accepted bad joined");
+            };
+            assert!(why.len() < 256, "bounded reason: {}", why.len());
+            assert!(!client.link.joined);
+        }
+
+        // Valid `joined` transitions once.
+        assert_eq!(client.read("joined 10", ours, 10), Ok(()));
+        assert!(client.link.joined);
+
+        // Duplicate `joined` (normal or oversized) is rejected.
+        for dup in ["joined 10", &huge] {
+            let Err(Some(why)) = client.read(dup, ours, 10) else {
+                panic!("accepted duplicate joined");
+            };
+            assert!(why.len() < 256, "bounded reason: {}", why.len());
+        }
+        assert!(
+            max_logged.load(Ordering::Relaxed) < 1024,
+            "oversized payload reached logs: {}",
+            max_logged.load(Ordering::Relaxed)
+        );
     }
 
     /// A packet claiming a `have` tick the server doesn't keep for the client is ignored, leaving

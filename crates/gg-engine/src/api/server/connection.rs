@@ -124,23 +124,26 @@ impl Drop for KeyedGuard {
     }
 }
 
-/// What identifies a kept answer in [`Keyed`]: its method, client key, canonical parameters, and
-/// whether a method whose answer carries entity names (`pick` or `cast`) includes them.
+/// What identifies a kept answer in [`Keyed`]: its method, client key, canonical parameters,
+/// whether a method whose answer carries entity names (`pick` or `cast`) includes them, and
+/// whether an `input` caller holds `view` (for `ActionKind::Point` actions).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct KeptKey {
     method: String,
     key: String,
     params: String,
     names: bool,
+    view: bool,
 }
 
 impl KeptKey {
-    fn new(method: &str, key: &str, params: &Value, names: bool) -> Self {
+    fn new(method: &str, key: &str, params: &Value, grant: &Grant) -> Self {
         Self {
             method: method.to_owned(),
             key: key.to_owned(),
             params: canonical_params(params),
-            names: matches!(method, "pick" | "cast") && names,
+            names: matches!(method, "pick" | "cast") && grant.reads("Name"),
+            view: method == "input" && grant.has(&Capability::View),
         }
     }
 }
@@ -183,7 +186,7 @@ enum Keeping {
 }
 
 impl Keyed {
-    /// Takes `reply`, to a request of `method` with `key`, `params` and `names`.
+    /// Takes `reply`, to a request of `method` with `key`, `params` and `grant`.
     ///
     /// - For an entry kept, it answers `reply` like the first such request was answered, or holds
     ///   it until that one is answered. It returns `None`.
@@ -195,11 +198,11 @@ impl Keyed {
         method: &str,
         key: &str,
         params: &Value,
-        names: bool,
+        grant: &Grant,
         again: bool,
         mut reply: Reply,
     ) -> Option<Reply> {
-        let key = KeptKey::new(method, key, params, names);
+        let key = KeptKey::new(method, key, params, grant);
         let mut keyed = this.lock().expect("no thread panics holding it");
         match keyed.answers.get_mut(&key) {
             Some(Keeping::Answered(answer)) => {
@@ -467,6 +470,7 @@ fn connection(
         keyed: None,
     };
     reply.send(Ok(welcome.to_owned()));
+    let grant = Arc::new(grant);
     let names = grant.reads("Name");
     loop {
         let flight = in_flight.take();
@@ -504,7 +508,7 @@ fn connection(
                 method,
                 key,
                 &request.params,
-                names,
+                &grant,
                 request.again,
                 reply,
             ) {
@@ -533,6 +537,7 @@ fn connection(
             call,
             client,
             names,
+            grant: Arc::clone(&grant),
             reply,
         };
         if let Err(mpsc::SendError(Message::Request(incoming))) =
@@ -591,11 +596,12 @@ pub(super) fn method_needs(method: &str) -> Vec<Capability> {
 /// - `get`: `read` of its component's type;
 /// - `apply`: `write` of the type each operation on a component names, else of the whole world;
 /// - `read:Name` where an entity is named by its `Name` instead of its ID;
-/// - `files` for a path to write at;
+/// - `files` for `spectrogram` (which always writes a PNG) and any other path to write at;
+/// - `play` for `input` with waits or a hold and `press` with `ticks`;
 /// - `quit` for a snapshot that quits;
 /// - `view` for an `input`'s aim, and `read` for an aim at an entity or `world_to_screen`'s entity.
 pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
-    use Capability::{Files, Quit, Read, View, Write};
+    use Capability::{Files, Play, Quit, Read, View, Write};
 
     let mut needs = method_needs(method);
     let narrowed = |needs: &mut Vec<Capability>, whole: &Capability, to: Vec<Capability>| {
@@ -649,8 +655,14 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
         } => {
             needs.push(read_name());
         }
-        Call::Capture { path, .. } | Call::Spectrogram { path, .. } => {
+        Call::Capture { path, .. } => {
             needs.extend(path.as_ref().map(|_| Files));
+        }
+        Call::Spectrogram { .. } => {
+            needs.push(Files);
+        }
+        Call::Press { ticks: Some(_), .. } => {
+            needs.push(Play);
         }
         Call::Snapshot { path, quit } => {
             needs.extend(path.as_ref().map(|_| Files));
@@ -659,6 +671,9 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
         Call::WorldToScreen(WorldToScreenTarget::Entity(_)) => needs.push(Read(None)),
         // An aim reads where its entity is, like `world_to_screen` does.
         Call::Input(events, hold) => {
+            if hold.is_some() {
+                needs.push(Play);
+            }
             let runs = (hold.iter()).flat_map(|hold| hold.runs.iter().flat_map(|(_, run)| run));
             let aims = (events.iter().chain(runs)).filter_map(|given| match given {
                 InputEvent::Aim(aimed) => Some(matches!(aimed, Aimed::Entity(_))),
@@ -1147,13 +1162,15 @@ mod tests {
         let (to, answers) = mpsc::channel();
         let in_flight = Arc::new(InFlight::default());
 
+        let full = Grant::all();
+        let none = Grant::default();
         let secret = json!({"id": "00000000000000ff", "component": "Secret"});
         let first = Keyed::take(
             &keyed,
             "get",
             "k1",
             &secret,
-            true,
+            &full,
             false,
             test_reply(1, &to, &in_flight),
         )
@@ -1167,7 +1184,7 @@ mod tests {
             "get",
             "k1",
             &allowed,
-            false,
+            &none,
             false,
             test_reply(2, &to, &in_flight),
         );
@@ -1183,7 +1200,7 @@ mod tests {
             "get",
             "k1",
             &reordered,
-            false,
+            &none,
             true,
             test_reply(3, &to, &in_flight),
         );
@@ -1202,13 +1219,15 @@ mod tests {
         let (to, answers) = mpsc::channel();
         let in_flight = Arc::new(InFlight::default());
         let params = json!({"at": [10.0, 20.0]});
+        let full = Grant::all();
+        let none = Grant::default();
 
         let named = Keyed::take(
             &keyed,
             "pick",
             "p1",
             &params,
-            true,
+            &full,
             false,
             test_reply(1, &to, &in_flight),
         )
@@ -1223,7 +1242,7 @@ mod tests {
             "pick",
             "p1",
             &params,
-            false,
+            &none,
             true,
             test_reply(2, &to, &in_flight),
         );
@@ -1236,7 +1255,7 @@ mod tests {
             "pick",
             "p1",
             &params,
-            false,
+            &none,
             false,
             test_reply(3, &to, &in_flight),
         );
@@ -1250,13 +1269,14 @@ mod tests {
         let keyed = Arc::new(Mutex::new(Keyed::default()));
         let (to, answers) = mpsc::channel();
         let in_flight = Arc::new(InFlight::default());
+        let none = Grant::default();
 
         let leader = Keyed::take(
             &keyed,
             "step",
             "drop-me",
             &Value::Null,
-            false,
+            &none,
             false,
             test_reply(1, &to, &in_flight),
         )
@@ -1266,7 +1286,7 @@ mod tests {
             "step",
             "drop-me",
             &Value::Null,
-            false,
+            &none,
             false,
             test_reply(2, &to, &in_flight),
         );
@@ -1287,7 +1307,7 @@ mod tests {
             "step",
             "drop-me",
             &Value::Null,
-            false,
+            &none,
             false,
             test_reply(3, &to, &in_flight),
         );

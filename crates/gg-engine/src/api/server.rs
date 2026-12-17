@@ -60,6 +60,7 @@ use crate::cells::WorldCellsInternal;
 use crate::codes;
 use crate::ecs::Operation;
 use crate::edits::{Done, Edit};
+use crate::grant::{Capability, Grant};
 use crate::layer::Stack;
 use crate::luau::Debugger;
 use crate::main_loop::Stepper;
@@ -88,6 +89,7 @@ struct Holding {
     handed: Vec<InputEvent>,
     lets_go: bool,
     pressed: Option<gg_api::Pressed>,
+    grant: Arc<Grant>,
     reply: Reply,
 }
 
@@ -97,7 +99,7 @@ impl Holding {
     fn let_go(&self, cx: &mut Context, stack: &mut Stack, down: &mut Vec<InputEvent>) {
         if self.lets_go {
             let releases = parse::releases(&self.handed);
-            hand(cx, stack, &releases, &mut Vec::new()).expect("a release aims at nothing");
+            hand(cx, stack, &releases, &mut Vec::new(), None).expect("a release aims at nothing");
             parse::hold(down, &releases);
         }
     }
@@ -115,20 +117,27 @@ impl Holding {
 ///
 /// At a failure, no event after the failing one is handed. Fails:
 ///
-/// - at an aim, like `world_to_screen` does, or with `api.unseen` where the view doesn't show its
-///   entity's point;
+/// - at an aim, with `api.ungranted` when `grant` lacks `view` (or `read` for an entity aim), like
+///   `world_to_screen` does, or with `api.unseen` where the view doesn't show its entity's point;
 /// - at an action, like `actions::events` does.
 fn hand(
     cx: &mut Context,
     stack: &mut Stack,
     events: &[InputEvent],
     handed: &mut Vec<InputEvent>,
+    grant: Option<&Grant>,
 ) -> Result<(), Failure> {
     let origin = cx.view().map_or([0, 0], |view| view.origin);
     for given in events {
         let made;
         let given = match given {
             InputEvent::Aim(aimed) => {
+                if let Some(grant) = grant {
+                    connection::granted(grant, "input", &[Capability::View])?;
+                    if matches!(aimed, Aimed::Entity(_)) {
+                        connection::granted(grant, "input", &[Capability::Read(None)])?;
+                    }
+                }
                 let (target, what) = match aimed {
                     Aimed::Entity(name) => (
                         WorldToScreenTarget::Entity(Subject::of(name)),
@@ -151,7 +160,7 @@ fn hand(
             // A point's events are an aim, which goes through here as any other.
             InputEvent::Action { name, value } => {
                 let made = actions::events(cx, stack, name, *value)?;
-                hand(cx, stack, &made, handed)?;
+                hand(cx, stack, &made, handed, grant)?;
                 continue;
             }
             given => std::slice::from_ref(given),
@@ -310,6 +319,7 @@ struct Incoming {
     call: Call,
     client: Arc<str>,
     names: bool,
+    grant: Arc<Grant>,
     reply: Reply,
 }
 
@@ -644,7 +654,7 @@ impl Api {
         for mut holding in due.collect::<Vec<_>>() {
             let (_, run) = holding.runs.pop_front().expect("a holding waits for a run");
             let before = holding.handed.len();
-            let handed = hand(cx, stack, &run, &mut holding.handed);
+            let handed = hand(cx, stack, &run, &mut holding.handed, Some(&holding.grant));
             parse::hold(&mut self.down, &holding.handed[before..]);
             if let Err(failure) = handed {
                 holding.let_go(cx, stack, &mut self.down);
@@ -699,6 +709,7 @@ impl Api {
                 call,
                 client,
                 names,
+                grant,
                 reply,
             } = match message {
                 Message::Request(incoming) => *incoming,
@@ -739,7 +750,7 @@ impl Api {
                 | Call::Step(_)
                 | Call::Input(_, Some(_))
                 | Call::Press { .. }
-                | Call::Quit => quit = self.answer_control(cx, stack, stepper, call, reply),
+                | Call::Quit => quit = self.answer_control(cx, stack, stepper, call, grant, reply),
                 Call::Capture { .. }
                 | Call::Frames { .. }
                 | Call::View(_)
@@ -751,7 +762,7 @@ impl Api {
                 | Call::Cast(..)
                 | Call::WorldToScreen(_)
                 | Call::Images => {
-                    self.answer_view(cx, stack, call, (connection, &client, names), reply);
+                    self.answer_view(cx, stack, call, (connection, &client, names, &grant), reply);
                 }
                 Call::Entities { .. }
                 | Call::Entity(_)
@@ -789,6 +800,7 @@ impl Api {
         stack: &mut Stack,
         stepper: &mut Stepper,
         call: Call,
+        grant: Arc<Grant>,
         reply: Reply,
     ) -> bool {
         let mut quit = false;
@@ -841,10 +853,11 @@ impl Api {
                 self.steps.push((reply, until));
             }
             Call::Input(events, Some(Hold { runs, lets_go })) => {
-                // A misnamed action hands nothing, even though its bindings are read again as
-                // handed.
+                // A misnamed or ungranted action hands nothing, even though its bindings are read
+                // again as handed.
                 let after = runs.iter().flat_map(|(_, run)| run);
-                if let Err(failure) = actions::check(cx, stack, events.iter().chain(after)) {
+                let checked = actions::check(cx, stack, events.iter().chain(after), &grant);
+                if let Err(failure) = checked {
                     reply.send(Err(failure));
                     return quit;
                 }
@@ -854,10 +867,17 @@ impl Api {
                     handed: Vec::new(),
                     lets_go,
                     pressed: None,
+                    grant,
                     reply,
                 };
                 self.down.retain(|release| still_down(cx, release));
-                let handed = hand(cx, stack, &events, &mut holding.handed);
+                let handed = hand(
+                    cx,
+                    stack,
+                    &events,
+                    &mut holding.handed,
+                    Some(&holding.grant),
+                );
                 parse::hold(&mut self.down, &holding.handed);
                 match handed {
                     Ok(()) => {
@@ -885,7 +905,8 @@ impl Api {
                     ];
                     let mut hand = |cx: &mut Context, events: &[InputEvent]| {
                         cx.ui_heard(|cx| {
-                            hand(cx, stack, events, &mut Vec::new()).expect("it aims at nothing");
+                            hand(cx, stack, events, &mut Vec::new(), None)
+                                .expect("it aims at nothing");
                         })
                     };
                     let mut events = hand(cx, &click);
@@ -919,6 +940,7 @@ impl Api {
                                 handed: Vec::new(),
                                 lets_go: false,
                                 pressed: Some(pressed),
+                                grant,
                                 reply,
                             };
                             self.hold_for(stepper, holding, ticks);
@@ -964,7 +986,7 @@ impl Api {
         cx: &mut Context,
         stack: &mut Stack,
         call: Call,
-        (connection, client, names): (u64, &str, bool),
+        (connection, client, names, grant): (u64, &str, bool, &Grant),
         reply: Reply,
     ) {
         match call {
@@ -1047,13 +1069,13 @@ impl Api {
                 }
             },
             Call::Input(events, None) => {
-                if let Err(failure) = actions::check(cx, stack, &events) {
+                if let Err(failure) = actions::check(cx, stack, &events, grant) {
                     reply.send(Err(failure));
                     return;
                 }
                 let mut handed = Vec::new();
                 self.down.retain(|release| still_down(cx, release));
-                let given = hand(cx, stack, &events, &mut handed);
+                let given = hand(cx, stack, &events, &mut handed, Some(grant));
                 let already = parse::hold(&mut self.down, &handed);
                 match given {
                     Ok(()) => reply.result(&gg_api::Handed {
@@ -1180,6 +1202,24 @@ impl Api {
                 path,
                 size,
             } => {
+                let (root, sound) = match resolve_asset(cx, &sound, false) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        reply.send(Err(failure(&error)));
+                        return;
+                    }
+                };
+                let against = match against
+                    .as_deref()
+                    .map(|against| resolve_asset(cx, against, false).map(|(_, path)| path))
+                    .transpose()
+                {
+                    Ok(against) => against,
+                    Err(error) => {
+                        reply.send(Err(failure(&error)));
+                        return;
+                    }
+                };
                 let named = path.is_none();
                 let path = path.unwrap_or_else(|| {
                     self.numbered += 1;
@@ -1187,8 +1227,9 @@ impl Api {
                     self.captures.join(name)
                 });
                 let hearing = Hearing {
-                    sound: cx.resolve_path(sound),
-                    against: against.map(|against| cx.resolve_path(against)),
+                    root,
+                    sound,
+                    against,
                     seconds,
                     hz,
                     files: cx.project.files.clone(),
@@ -1210,10 +1251,26 @@ impl Api {
                 tones,
                 bands,
             } => {
+                let source = sound.display().to_string();
+                let (root, sound) = match resolve_asset(cx, &sound, false) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        reply.send(Err(failure(&error)));
+                        return;
+                    }
+                };
+                let (_, path) = match resolve_asset(cx, &path, true) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        reply.send(Err(failure(&error)));
+                        return;
+                    }
+                };
                 let fitting = Fitting {
-                    source: sound.display().to_string(),
-                    sound: cx.resolve_path(sound),
-                    path: cx.resolve_path(path),
+                    root,
+                    source,
+                    sound,
+                    path,
                     tones,
                     bands,
                     files: cx.project.files.clone(),
@@ -1232,10 +1289,32 @@ impl Api {
                 path,
                 tries,
             } => {
+                let (root, sound) = match resolve_asset(cx, &sound, false) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        reply.send(Err(failure(&error)));
+                        return;
+                    }
+                };
+                let (_, against) = match resolve_asset(cx, &against, false) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        reply.send(Err(failure(&error)));
+                        return;
+                    }
+                };
+                let (_, path) = match resolve_asset(cx, &path, true) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        reply.send(Err(failure(&error)));
+                        return;
+                    }
+                };
                 let refining = Refining {
-                    sound: cx.resolve_path(sound),
-                    against: cx.resolve_path(against),
-                    path: cx.resolve_path(path),
+                    root,
+                    sound,
+                    against,
+                    path,
                     tries,
                     files: cx.project.files.clone(),
                     reply,
@@ -1911,6 +1990,36 @@ fn taken(
 fn no_restart(why: &str) -> Failure {
     let message = format!("the game can't restart in place: {why}");
     Failure::new(gg_api::codes::API_RESTART, message)
+}
+
+/// Resolves `path` inside the project's asset root, returning `(root, resolved)`.
+///
+/// Fails with `engine.no_root` if the run has no asset root, and `asset.outside_root` if `path`
+/// escapes the asset root.
+fn resolve_asset(cx: &Context, path: &Path, writable: bool) -> Result<(PathBuf, PathBuf)> {
+    let Some(root) = cx.project.root.as_deref() else {
+        let message = "the run has no asset root: sounds can only be accessed under a project's \
+                       asset root";
+        return Err(Error::new(codes::ENGINE_NO_ROOT, message));
+    };
+    let given = if path.is_relative() {
+        root.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    if !writable && cx.project.files.packaged().is_some() {
+        if cx.project.files.within(&given).is_none() {
+            let message = format!(
+                "{} is outside the asset root {}",
+                path.display(),
+                root.display()
+            );
+            return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message));
+        }
+        return Ok((root.to_path_buf(), given));
+    }
+    let confined = crate::DecodedSound::confine_to_root(root, &given)?;
+    Ok((root.to_path_buf(), confined))
 }
 
 #[cfg(test)]

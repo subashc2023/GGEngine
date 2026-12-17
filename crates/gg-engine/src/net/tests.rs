@@ -7236,3 +7236,134 @@ fn hostile_commands_fail_without_a_panic() {
     });
     assert!(pushed > 100, "{pushed} commands pushed");
 }
+
+/// Records the largest field value logged by any tracing event.
+struct MaxField(Arc<std::sync::atomic::AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for MaxField {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Measure<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl tracing::field::Visit for Measure<'_> {
+            fn record_str(&mut self, _: &tracing::field::Field, value: &str) {
+                self.0.fetch_max(value.len(), Ordering::Relaxed);
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                let len = format!("{value:?}").len();
+                self.0.fetch_max(len, Ordering::Relaxed);
+            }
+        }
+        event.record(&mut Measure(&self.0));
+    }
+}
+
+/// A lockstep host takes `joined` only once after sending its world, with a valid tick.
+///
+/// Pre-hello, pre-world, duplicate, malformed, and oversized `joined` lines drop the peer without
+/// setting `joined` or logging unbounded payloads.
+#[test]
+fn a_lockstep_host_rejects_premature_duplicate_and_malformed_joined() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _real_time = crate::testing::real_time();
+    let max_logged = Arc::new(AtomicUsize::new(0));
+    let logged = crate::testing::logged_with(MaxField(Arc::clone(&max_logged)));
+    let hosting = Net::Host(Listen::at("127.0.0.1:0"));
+    let linked = || {
+        let [other, (stream, keys)] = super::secure::linked();
+        let link = Link::new(
+            stream,
+            Vec::new(),
+            keys,
+            true,
+            None,
+            Clock::default(),
+            Reads::PEER,
+        );
+        (link.expect("a link"), other)
+    };
+    let huge = format!("joined {}", "x".repeat(64 << 10));
+
+    // Pre-hello: rejected without setting `joined`.
+    let mut host = Lockstep::start(&hosting, TESTED, "Tested", BUILD, &[]).expect("started");
+    let (link, _other) = linked();
+    assert!(link.unhello.is_some());
+    host.link = Some(link);
+    host.read("joined 0");
+    assert!(host.link.is_none(), "pre-hello joined dropped");
+
+    // Post-hello, before world is sent (`owed == true`, `from == None`): rejected.
+    let mut host = Lockstep::start(&hosting, TESTED, "Tested", BUILD, &[]).expect("started");
+    let (mut link, _other) = linked();
+    link.hello_came();
+    host.link = Some(link);
+    host.owed = true;
+    host.read("joined 0");
+    assert!(host.link.is_none(), "pre-world joined dropped");
+
+    // After world is sent: malformed and oversized `joined` lines are rejected cleanly.
+    for bad in ["joined", "joined abc", "joined 9223372036854775808", &huge] {
+        let mut host = Lockstep::start(&hosting, TESTED, "Tested", BUILD, &[]).expect("started");
+        let (mut link, _other) = linked();
+        link.hello_came();
+        host.link = Some(link);
+        host.owed = false;
+        host.from = Some(4);
+        host.read(bad);
+        assert!(host.link.is_none(), "bad joined dropped");
+    }
+
+    // Valid `joined` sets `link.joined`; duplicate `joined` (normal or oversized) drops the peer.
+    for dup in ["joined 0", &huge] {
+        let mut host = Lockstep::start(&hosting, TESTED, "Tested", BUILD, &[]).expect("started");
+        let (mut link, _other) = linked();
+        link.hello_came();
+        host.link = Some(link);
+        host.owed = false;
+        host.from = Some(4);
+        host.read("joined 0");
+        assert!(host.link.as_ref().is_some_and(|link| link.joined));
+        host.read(dup);
+        assert!(host.link.is_none(), "duplicate joined dropped");
+    }
+    assert!(logged.codes.try_iter().any(|code| code == "net.lost"));
+    assert!(
+        max_logged.load(Ordering::Relaxed) < 1024,
+        "oversized payload reached logs: {}",
+        max_logged.load(Ordering::Relaxed)
+    );
+}
+
+/// A server drops clients that send `joined` before hello, before their world is sent, or with an
+/// oversized payload, without logging unbounded text.
+#[test]
+fn a_server_drops_clients_sending_premature_or_oversized_joined() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _real_time = crate::testing::real_time();
+    let max_logged = Arc::new(AtomicUsize::new(0));
+    let logged = crate::testing::logged_with(MaxField(Arc::clone(&max_logged)));
+    let listen = Listen::at("127.0.0.1:0");
+    let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+    let address = server.listening.expect("listening");
+    let valid_hello = hello(super::server::PROTOCOL, "Tested", BUILD, "", "-", 1);
+    let huge = format!("joined {}\n", "x".repeat(64 << 10));
+    let pipelined = format!("{valid_hello}joined 0\n");
+    let mut next = 0;
+    for payload in ["joined 0\n", &pipelined, &huge] {
+        let mut stream = TcpStream::connect(address).expect("connected");
+        let end = super::secure::End::Makes(&TESTED.code());
+        let keys = super::secure::handshake(&mut stream, end).expect("a handshake");
+        let mut sealer = Sealer::new(Arc::new(keys));
+        sealer.write(&mut stream, payload.as_bytes()).expect("sent");
+        until_closed(&stream, || {
+            let _ = server.turn(next);
+            next += 1;
+        });
+    }
+    assert!(logged.codes.try_iter().any(|code| code == "net.lost"));
+    assert!(
+        max_logged.load(Ordering::Relaxed) < 1024,
+        "oversized payload reached logs: {}",
+        max_logged.load(Ordering::Relaxed)
+    );
+}
