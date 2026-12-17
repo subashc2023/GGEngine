@@ -808,6 +808,11 @@ impl Layer for Scene {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        // While the world holds, the menu takes the input, as the front end's pause does. Presses
+        // queued then would wait for a tick that doesn't come, so their queue would grow.
+        if cx.world_held() {
+            return ControlFlow::Continue(());
+        }
         let Self {
             actions, commands, ..
         } = self;
