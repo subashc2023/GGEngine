@@ -2565,6 +2565,23 @@ fn relay() -> (gg_relay::Relay, String) {
     (relay, at)
 }
 
+/// A relay at `ip`, at a random port from 16384 to 32767, where no other socket takes the port.
+///
+/// No OS picks ports below 32768 for sockets bound to port 0, and relays pick from 49152
+/// ([`gg_relay::serve`]). At a dynamic port, another test's socket can take the port once it's
+/// free. Beside a relay at `[::]`, a socket at the loopback can take what's sent there.
+fn below_dynamic(ip: &str) -> gg_relay::Relay {
+    (0..32)
+        .find_map(|_| {
+            let mut bytes = [0; 2];
+            secure::random(&mut bytes).expect("random numbers");
+            // 0x4000 to 0x7FFF: the low 14 bits pick one.
+            let port = 0x4000 | (u16::from_le_bytes(bytes) & 0x3FFF);
+            gg_relay::serve(&format!("{ip}:{port}"), gg_relay::Limits::default()).ok()
+        })
+        .expect("a relay below the dynamic ports")
+}
+
 fn relayed(at: &str, game: impl Fn() -> Game) -> (Peer, Peer) {
     let listen = Listen {
         address: None,
@@ -3164,6 +3181,9 @@ fn a_run_starts_a_session_of_its_own_only_where_it_can() {
 ///
 /// Their packets cross between the families through the relay, because none goes direct. Skipped
 /// where the loopback has no IPv6.
+///
+/// The relay's port is [`below_dynamic`]'s. At a dynamic port, another test's relay at the loopback
+/// could take what the host sends there.
 #[test]
 fn peers_of_both_families_play_through_a_relay_at_both() {
     let _real_time = crate::testing::real_time();
@@ -3171,7 +3191,7 @@ fn peers_of_both_families_play_through_a_relay_at_both() {
         return;
     }
     let _unpunched = Unpunched::new();
-    let relay = gg_relay::serve("[::]:0", gg_relay::Limits::default()).expect("a relay");
+    let relay = below_dynamic("[::]");
     let port = relay.address().port();
     let listen = Listen {
         address: None,
@@ -3199,11 +3219,12 @@ fn peers_of_both_families_play_through_a_relay_at_both() {
 /// A session whose relay is replaced at its address goes on through the new relay.
 ///
 /// Both peers lose their link. The host registers again within [`REGISTER`], and the joiner joins
-/// again.
+/// again. The relay's port is [`below_dynamic`]'s, which no other socket takes while it's free.
 #[test]
 fn peers_meet_again_through_a_relay_replaced() {
     let _real_time = crate::testing::real_time();
-    let (relay, at) = relay();
+    let relay = below_dynamic("127.0.0.1");
+    let at = relay.address().to_string();
     let (mut host, mut joiner) = relayed(&at, Game::default);
     join(&mut host, &mut joiner);
     relay.stop();
