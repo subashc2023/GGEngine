@@ -65,8 +65,8 @@ My pick: B.
   format, which frames draw into at the window's size. `ready_presents` blits it (linear filter)
   into the acquired image, then moves that image to `PRESENT_SRC`. The display stretches the old
   size back over the window.
-- The stand-in grows in steps of 256 pixels a side, so a drag makes it a few times, not every
-  frame. Frames draw into its top left. The rebuild drops it, and frames retire it.
+- The stand-in grows in steps of 256 pixels a side, so a lag makes it one to three times, not
+  every frame. Frames draw into its top left. The rebuild drops it, and frames retire it.
 - A pure function decides when a lagging swapchain rebuilds: once the window's size has held
   100 ms, or the lag has lasted 500 ms. These are starting values; the end-to-end check tunes them.
 - `VK_ERROR_OUT_OF_DATE_KHR` still rebuilds at once. `VK_SUBOPTIMAL_KHR` waits for that function
@@ -227,4 +227,10 @@ process took more than 15% of the machine are kept (another session's Blender ra
   editor's.
 - The windowed frames check: 7 of 8 runs passed after the fence fix. HEAD passed 7 of 10. The
   failures are elsewhere: once painting the game UI's text, and three times in HEAD's map stage.
-- Not checked: the real drag; drivers other than NVIDIA's on Windows.
+- The real drag, by the real cursor, of the debug sandbox's corner with V-Sync: 300 by 150 pixels
+  out and back twice in 5.1 s.
+  - 10 rebuilds, against 136 in 8.6 s from a drag before the change: one each ~520 ms while the
+    corner moved, one 100 ms into a 150 ms hold, one 100 ms after the release.
+  - 14 stand-ins, one to three a lag. No validation message. Worst frame 32.7 ms, against 51 ms.
+  - Captures mid-lag and just after a rebuild show whole frames.
+- Not checked: drivers other than NVIDIA's on Windows.
