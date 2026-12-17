@@ -36,6 +36,23 @@ fn relay(limits: Limits) -> Relay {
     serve_within("127.0.0.1:0", limits, times).expect("a relay")
 }
 
+/// A relay at `ip`, at a random port from 16384 to 32767, where no other socket takes the port.
+///
+/// No OS picks ports below 32768 for sockets bound to port 0: Linux picks from 32768, Windows and
+/// macOS from 49152. Relays pick from [`DYNAMIC`]. At a dynamic port, another process's socket can
+/// take the port once it's free, as Windows hands those ports out in turn. Beside a relay at an
+/// unspecified address, a socket can take what's sent to the loopback at its port (`owns`).
+fn below_dynamic(ip: &str) -> Relay {
+    (0..PICKS)
+        .find_map(|_| {
+            let [low, high, ..] = random().expect("random numbers");
+            // 0x4000 to 0x7FFF: the low 14 bits pick one.
+            let port = 0x4000 | (u16::from_le_bytes([low, high]) & 0x3FFF);
+            serve(&format!("{ip}:{port}"), most(16)).ok()
+        })
+        .expect("a relay below the dynamic ports")
+}
+
 /// Waits until `done`, failing with `what` after [`PATIENCE`].
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
@@ -932,12 +949,15 @@ fn a_relay_holds_an_end_s_stream_to_its_rate() {
 /// Each bind's answer gives its socket's address in its own family, never IPv4-mapped. Datagrams
 /// cross between the families both ways, each from the relay's address in its receiver's family.
 /// Skipped where the loopback has no IPv6.
+///
+/// The relay's port is [`below_dynamic`]'s. At a dynamic port, another test's relay at the loopback
+/// could take what this test sends there, such as its host's take.
 #[test]
 fn a_relay_at_both_families_pairs_an_ipv4_end_with_an_ipv6_end() {
     if UdpSocket::bind("[::1]:0").is_err() {
         return;
     }
-    let relay = serve("[::]:0", most(16)).expect("a relay");
+    let relay = below_dynamic("[::]");
     assert_eq!(relay.address().ip(), IpAddr::V6(Ipv6Addr::UNSPECIFIED));
     let port = relay.address().port();
     let (v4, v6) = (
@@ -1043,21 +1063,10 @@ fn an_end_tries_each_of_a_relay_s_addresses_ipv4_first() {
     relay.stop();
 }
 
-/// Another relay can then take the port.
-///
-/// The port is below 32768, where no OS picks ports for sockets bound to port 0: Linux picks from
-/// 32768, Windows and macOS from 49152. At a dynamic port, another process's socket can take the
-/// port once it's free, as Windows hands those ports out in turn.
+/// Another relay can then take the port, which no other socket takes meanwhile ([`below_dynamic`]).
 #[test]
 fn a_relay_stopped_closes_its_connections_and_its_port() {
-    let relay = (0..PICKS)
-        .find_map(|_| {
-            let [low, high, ..] = random().expect("random numbers");
-            // 0x4000 to 0x7FFF: the low 14 bits pick one.
-            let port = 0x4000 | (u16::from_le_bytes([low, high]) & 0x3FFF);
-            serve(&format!("127.0.0.1:{port}"), most(16)).ok()
-        })
-        .expect("a relay below the dynamic ports");
+    let relay = below_dynamic("127.0.0.1");
     let at = relay.address();
     let mut hosting = Hosting::start(at, ROOM, None).expect("hosting");
     relay.stop();
