@@ -1210,7 +1210,13 @@ mod imp {
                             value: value(&edit.value)?,
                         })
                     });
-                    apply(sets.collect::<Option<_>>()?, Some(gesture), play)
+                    // An edit of only the copy has no history to join, and the server refuses a
+                    // gesture with `play`.
+                    apply(
+                        sets.collect::<Option<_>>()?,
+                        (!play).then_some(gesture),
+                        play,
+                    )
                 }
                 // Of several entities, as one edit.
                 &Ask::Operation {
@@ -2256,8 +2262,9 @@ mod imp {
         }
 
         /// While the link says edits change only the copy that plays, the link's sets and the
-        /// panels' operations go as `apply`s with `play`. A switch of how edits go ends the
-        /// gesture, so no apply mixes the two. A paste goes as one apply of whole-component sets.
+        /// panels' operations go as `apply`s with `play`, without a gesture, which the server
+        /// refuses with `play`. A switch of how edits go ends the gesture, so no apply mixes the
+        /// two. A paste goes as one apply of whole-component sets.
         #[test]
         fn edits_of_only_the_copy_go_with_play_and_a_paste_as_whole_sets() {
             let mut remote = Remote::new("editor");
@@ -2286,8 +2293,10 @@ mod imp {
                 .map(|apply| apply["play"].as_bool().unwrap_or(false))
                 .collect();
             assert_eq!(plays, [true, true, true, false], "{sent:?}");
-            let gestures: Vec<&JsonValue> = sent.iter().map(|apply| &apply["gesture"]).collect();
-            assert_ne!(gestures[2], gestures[3], "ended by the switch");
+            let gestures: Vec<bool> = (sent.iter())
+                .map(|apply| apply.get("gesture").is_some())
+                .collect();
+            assert_eq!(gestures, [false, false, false, true], "{sent:?}");
             let pasted = json!({"0": "Lamp"});
             let set = |of: EntityId| {
                 json!({"set": {"id": of.to_string(), "component": "Name", "path": "",

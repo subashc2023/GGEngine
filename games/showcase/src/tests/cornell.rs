@@ -57,31 +57,34 @@ const BOXES: [(&str, &str); 9] = [
 
 /// The showcase's Cornell scene shows the boxes gg-renderer's paths are held to, a view of each.
 ///
-/// - Each box's model is written from its file, a node and a mesh of each material's quads and
-///   spheres, each quad's triangles flat and each sphere's smooth, as the renderer's test draws
-///   them, its textures PNGs sampled at the nearest texel. `GG_UPDATE_REFERENCES=1` writes it
-///   again.
+/// - Each box's models are written from its file, one of each [`Part`], so tools move its blocks,
+///   panes and spheres. Each has a node and a mesh of each material's quads and spheres, each
+///   quad's triangles flat and each sphere's smooth, as the renderer's test draws them, its
+///   textures PNGs sampled at the nearest texel. `GG_UPDATE_REFERENCES=1` writes them again.
 /// - The scene is exposed at 1 under no sky.
-/// - A pick of a view puts its box in place of the last: the box's prefab alone, holding its model
-///   and nothing else to see, and its lights, as its file has them. The view sees through the
+/// - A pick of a view puts its box in place of the last: the box's prefab alone, holding its
+///   parts' models, each at its origin, and nothing else to see, and its lights, as its file has
+///   them. The view sees through the
 ///   file's camera. The test picks each view in turn, then the first again.
 #[test]
 fn the_cornell_scene_shows_the_renderers_boxes() {
     let update = std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1");
     let boxes = BOXES.map(|(name, text)| (name, Cornell::read(text)));
     for (name, boxed) in &boxes {
-        let path = dir().join("models").join(format!("{name}.glb"));
-        let model = model(name, boxed);
-        if update {
-            fs::write(&path, &model).expect("the model written");
+        for part in boxed.parts() {
+            let path = dir().join("models").join(part.file(name));
+            let model = model(name, boxed, &part);
+            if update {
+                fs::write(&path, &model).expect("the model written");
+            }
+            let written = fs::read(&path).unwrap_or_default();
+            let rewrite = "`GG_UPDATE_REFERENCES=1 cargo test -p showcase cornell` writes it again";
+            assert!(
+                written == model,
+                "{} isn't its box's: {rewrite}",
+                path.display()
+            );
         }
-        let written = fs::read(&path).unwrap_or_default();
-        let rewrite = "`GG_UPDATE_REFERENCES=1 cargo test -p showcase cornell` writes it again";
-        assert!(
-            written == model,
-            "{} isn't its box's: {rewrite}",
-            path.display()
-        );
     }
     // The context finds the models' IDs as it's made, so after they're written.
     let (mut cx, _showcase) = loaded();
@@ -146,11 +149,28 @@ fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
         assets.prefab_path(roots[0]),
         format!("prefabs/{name}.prefab")
     );
-    let models: Vec<_> = world.query::<&ModelRoot>().map(|root| root.0).collect();
-    let &[model] = models.as_slice() else {
-        panic!("{name}: one model, not {}", models.len());
-    };
-    assert_eq!(assets.model_path(model), format!("models/{name}.glb"));
+    let mut models: Vec<(&str, Vec3)> = (world.query::<(gg_engine::Entity, &ModelRoot)>())
+        .map(|(entity, root)| {
+            let global = world.global_transform(entity).expect("placed");
+            let at = global.matrix.translation.as_vec3();
+            (assets.model_path(root.0), at)
+        })
+        .collect();
+    for part in boxed.parts() {
+        let path = format!("models/{}", part.file(name));
+        let found = models.iter().position(|(of, _)| *of == path);
+        let found = found.unwrap_or_else(|| panic!("{name}: no model of {path}"));
+        let (_, at) = models.swap_remove(found);
+        assert!(
+            at.distance(part.at) < 1e-6,
+            "{name}: {path} at {at}, not {}",
+            part.at
+        );
+    }
+    assert!(
+        models.is_empty(),
+        "{name}: models its file lacks: {models:?}"
+    );
 
     let lit = world.query::<(gg_engine::Entity, &Light)>();
     let mut lights: Vec<(bool, Vec3, Vec3)> = lit
@@ -209,6 +229,92 @@ struct Cornell {
     quads: Vec<(String, [Vec3; 4], Option<[Vec2; 4]>)>,
     spheres: Vec<Sphere>,
     lights: Vec<Lamp>,
+}
+
+/// A part of a [`Cornell`] box that its prefab places as a model of its own, because tools change
+/// no model's nodes: the shell of its walls, ceiling and lights, or a block, a pane or a sphere.
+struct Part {
+    /// What its entity is named, as "White block 2". `None` for the shell.
+    name: Option<String>,
+    /// Its model's origin in the box, where its prefab places it: the middle of its bounds' bottom,
+    /// or a sphere's middle. The shell's is the box's.
+    at: Vec3,
+    /// Its quads and spheres, by index in the box's.
+    quads: Vec<usize>,
+    spheres: Vec<usize>,
+}
+
+impl Part {
+    /// Its model's file: the box's name, then its own in snake case, as
+    /// `cornell_box_white_block_2.glb`. The shell's is the box's name alone.
+    fn file(&self, boxed: &str) -> String {
+        match &self.name {
+            None => format!("{boxed}.glb"),
+            Some(name) => format!("{boxed}_{}.glb", name.to_lowercase().replace(' ', "_")),
+        }
+    }
+}
+
+impl Cornell {
+    /// Its parts, the shell first, then its other solids in the file's order, then its spheres.
+    ///
+    /// Quads sharing a corner are one solid's. The solid of the most quads is the shell. Another
+    /// is a block, or a pane if it's a quad alone, named by its first quad's material. A name
+    /// another part has already takes a number, from 2.
+    fn parts(&self) -> Vec<Part> {
+        let mut solids: Vec<Vec<usize>> = Vec::new();
+        for (i, (_, corners, _)) in self.quads.iter().enumerate() {
+            let touches = |solid: &Vec<usize>| {
+                (solid.iter()).any(|&j| self.quads[j].1.iter().any(|at| corners.contains(at)))
+            };
+            let mut solid = vec![i];
+            while let Some(at) = solids.iter().position(touches) {
+                solid.extend(solids.remove(at));
+            }
+            solid.sort_unstable();
+            solids.push(solid);
+        }
+        solids.sort_unstable_by_key(|solid| solid[0]);
+        let shell = (0..solids.len()).max_by_key(|&at| (solids[at].len(), usize::MAX - at));
+        let mut parts = vec![Part {
+            name: None,
+            at: Vec3::ZERO,
+            quads: shell.map(|at| solids.remove(at)).unwrap_or_default(),
+            spheres: Vec::new(),
+        }];
+        let mut names: Vec<String> = Vec::new();
+        let mut named = |material: &str, kind: &str| {
+            let mut name = format!("{material} {kind}");
+            name[..1].make_ascii_uppercase();
+            let taken = names.iter().filter(|other| **other == name).count();
+            names.push(name.clone());
+            if taken > 0 {
+                name += &format!(" {}", taken + 1);
+            }
+            Some(name)
+        };
+        for solid in solids {
+            let corners = solid.iter().flat_map(|&quad| self.quads[quad].1);
+            let low = corners.clone().reduce(Vec3::min).expect("a corner");
+            let high = corners.reduce(Vec3::max).expect("a corner");
+            let kind = if solid.len() == 1 { "pane" } else { "block" };
+            parts.push(Part {
+                name: named(&self.quads[solid[0]].0, kind),
+                at: Vec3::new((low.x + high.x) / 2.0, low.y, (low.z + high.z) / 2.0),
+                quads: solid,
+                spheres: Vec::new(),
+            });
+        }
+        for (i, sphere) in self.spheres.iter().enumerate() {
+            parts.push(Part {
+                name: named(&sphere.material, "sphere"),
+                at: sphere.center,
+                quads: Vec::new(),
+                spheres: vec![i],
+            });
+        }
+        parts
+    }
 }
 
 /// A smooth sphere of a [`Cornell`] box, laid out as `cornell_box_smooth.txt` says.
@@ -500,9 +606,10 @@ impl Cornell {
     }
 }
 
-/// The box's model, a GLB: a node and a mesh of each material's quads, its two triangles flat, and
-/// spheres, smooth, with their texture coordinates where its file gives them, and its textures as
-/// PNGs. A mesh with texture coordinates has them at every corner: 0 at a quad's that has none.
+/// The model of `part` of the box, a GLB, its corners less the part's origin: a node and a mesh of
+/// each material's quads, its two triangles flat, and spheres, smooth, with their texture
+/// coordinates where its file gives them, and the textures its materials map as PNGs. A mesh with
+/// texture coordinates has them at every corner: 0 at a quad's that has none.
 ///
 /// Matte materials are Lambertian, of specular factor 0, their light glTF's emission. Plastic is
 /// glTF's dielectric as it stands. Glass is a solid's: KHR_materials_transmission's factor 1, its
@@ -510,28 +617,36 @@ impl Cornell {
 /// paths traced don't read. Every material is double-sided. Every texture is sampled at the
 /// nearest texel, as the renderer's test samples it. A normal-mapped mesh has no TANGENTs, so the
 /// engine gives it MikkTSpace's, as glTF says.
-fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
+fn model(name: &str, boxed: &Cornell, part: &Part) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut nodes, mut meshes, mut materials) = (Vec::new(), Vec::new(), Vec::new());
     let (mut accessors, mut views) = (Vec::new(), Vec::new());
     let (mut glows, mut glass, mut solid) = (false, false, false);
+    let quads = || part.quads.iter().map(|&quad| &boxed.quads[quad]);
+    let spheres = || part.spheres.iter().map(|&sphere| &boxed.spheres[sphere]);
+    // The textures the part's materials map, in the box's order.
+    let shown = |material: &String| {
+        quads().any(|(of, ..)| of == material) || spheres().any(|of| of.material == *material)
+    };
+    let used: Vec<usize> = (0..boxed.textures.len())
+        .filter(|&texture| {
+            (boxed.maps.iter())
+                .any(|(material, _, of, _)| *of == boxed.textures[texture].0 && shown(material))
+        })
+        .collect();
     for (material, finish) in &boxed.materials {
         let (mut positions, mut normals, mut uvs) = (Vec::new(), Vec::new(), Vec::new());
-        for (_, corners, quad_uvs) in boxed.quads.iter().filter(|(of, ..)| of == material) {
+        for (_, corners, quad_uvs) in quads().filter(|(of, ..)| of == material) {
             for triangle in [[0, 1, 2], [0, 2, 3]] {
                 let [p, q, r] = triangle.map(|at| corners[at]);
-                positions.extend([p, q, r]);
+                positions.extend([p, q, r].map(|corner| corner - part.at));
                 normals.extend([(q - p).cross(r - p).normalize(); 3]);
                 uvs.extend(triangle.map(|at| quad_uvs.map(|quad_uvs| quad_uvs[at])));
             }
         }
-        for sphere in boxed
-            .spheres
-            .iter()
-            .filter(|sphere| sphere.material == *material)
-        {
+        for sphere in spheres().filter(|sphere| sphere.material == *material) {
             for (position, normal, uv) in sphere.corners() {
-                positions.push(position);
+                positions.push(position - part.at);
                 normals.push(normal);
                 uvs.push(Some(uv));
             }
@@ -598,7 +713,8 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
             let (.., texture, scale) =
                 (boxed.maps.iter()).find(|(of, filled, ..)| of == material && *filled == slot)?;
             let index = boxed.textures.iter().position(|(name, _)| name == texture);
-            Some((index.expect("a map's texture"), *scale))
+            let index = index.expect("a map's texture");
+            Some((used.binary_search(&index).expect("a used texture"), *scale))
         };
         let texture = |slot: Slot, key: &str| {
             mapped(slot).map_or(String::new(), |(index, _)| {
@@ -680,8 +796,8 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
     // The textures, past the meshes' floats: a PNG, a buffer view and a sampler each. Its sampler
     // takes the nearest texel of the nearest level.
     let (mut images, mut samplers, mut textures) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, (_, texture)) in boxed.textures.iter().enumerate() {
-        let png = texture.png();
+    for (i, &texture) in used.iter().enumerate() {
+        let png = boxed.textures[texture].1.png();
         views.push(format!(
             r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
             bin.len(),
@@ -695,7 +811,7 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
         ));
         samplers.push(format!(
             r#"{{"magFilter":9728,"minFilter":9984,"wrapS":{wrap},"wrapT":{wrap}}}"#,
-            wrap = texture.wrap
+            wrap = boxed.textures[texture].1.wrap
         ));
         textures.push(format!(r#"{{"source":{i},"sampler":{i}}}"#));
     }

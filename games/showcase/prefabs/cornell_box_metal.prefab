@@ -1,5 +1,25 @@
 (
     entities: {
+        "21ee460882f5f506": (
+            ModelRoot: ("9d0b87f0063f888e"),
+            Name: ("Silver block"),
+            Parent: ("8f963f23de1ad30d"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "8484e63de3606df5": (
+            ModelRoot: ("00c6280808b16cb3"),
+            Name: ("Gold block"),
+            Parent: ("8f963f23de1ad30d"),
+            Transform: (
+                translation: (0.186, 0.0, 0.1685),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "8f963f23de1ad30d": (
             ModelRoot: ("a9806ca636c4d4c4"),
             Name: ("Cornell box"),

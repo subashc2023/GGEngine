@@ -1,10 +1,40 @@
 (
     entities: {
+        "32afffe24753f526": (
+            ModelRoot: ("8f69bc9ede549061"),
+            Name: ("Cyan block"),
+            Parent: ("b00a654183e14844"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "468fbe45d6816053": (
+            ModelRoot: ("25f2030838a949d1"),
+            Name: ("Amber sphere"),
+            Parent: ("b00a654183e14844"),
+            Transform: (
+                translation: (0.41, 0.06, 0.13),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "b00a654183e14844": (
             ModelRoot: ("b6df75afb6965985"),
             Name: ("Cornell box"),
             Transform: (
                 translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "bae50c33f872958f": (
+            ModelRoot: ("e36e7f5bebb4e709"),
+            Name: ("Clear sphere"),
+            Parent: ("b00a654183e14844"),
+            Transform: (
+                translation: (0.186, 0.1, 0.169),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

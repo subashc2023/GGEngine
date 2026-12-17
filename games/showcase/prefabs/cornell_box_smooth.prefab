@@ -9,6 +9,36 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "2ecd945d3c9265fd": (
+            ModelRoot: ("48d5eb47d12f68ce"),
+            Name: ("Knobbly sphere"),
+            Parent: ("2ce4d2294217b9b4"),
+            Transform: (
+                translation: (0.41, 0.101, 0.18),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "3d73c0c7ccdccbdb": (
+            ModelRoot: ("a41bebd70315d723"),
+            Name: ("Chalk sphere"),
+            Parent: ("2ce4d2294217b9b4"),
+            Transform: (
+                translation: (0.15, 0.101, 0.17),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a8e18a38e0a4186a": (
+            ModelRoot: ("f079056a49803194"),
+            Name: ("Brass sphere"),
+            Parent: ("2ce4d2294217b9b4"),
+            Transform: (
+                translation: (0.27, 0.141, 0.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "c0ba880cfdd20bad": (
             Light: (
                 kind: Directional,

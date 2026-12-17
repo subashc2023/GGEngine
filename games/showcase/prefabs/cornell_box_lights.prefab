@@ -47,6 +47,16 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "96645696eb47274f": (
+            ModelRoot: ("6ac9eec6565e62e2"),
+            Name: ("White block"),
+            Parent: ("06fd092a93fd24d3"),
+            Transform: (
+                translation: (0.186, 0.0, 0.1685),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "ca8da360b3ffdc30": (
             Light: (
                 kind: Directional,
@@ -81,6 +91,16 @@
             Parent: ("06fd092a93fd24d3"),
             Transform: (
                 translation: (0.5, 0.25, 0.48),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f635e6981539397f": (
+            ModelRoot: ("499916df068be500"),
+            Name: ("White block 2"),
+            Parent: ("06fd092a93fd24d3"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

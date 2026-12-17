@@ -28,5 +28,25 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "9ba69f225baaff44": (
+            ModelRoot: ("36c711b495b47696"),
+            Name: ("Alloy block"),
+            Parent: ("57d4bcd6d69dc1e6"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f403117b3637b67d": (
+            ModelRoot: ("591020aba7342818"),
+            Name: ("Copper block"),
+            Parent: ("57d4bcd6d69dc1e6"),
+            Transform: (
+                translation: (0.186, 0.0, 0.1685),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
     },
 )

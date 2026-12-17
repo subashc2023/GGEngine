@@ -19,6 +19,46 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "5dd997a4c5b6fe95": (
+            ModelRoot: ("dee791ba27290fdd"),
+            Name: ("Frosted pane"),
+            Parent: ("c846592d0d42d232"),
+            Transform: (
+                translation: (0.4, 0.0, 0.165),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "8f6e7bd1d86ea6e0": (
+            ModelRoot: ("45e0f3679eb43f9d"),
+            Name: ("Tinted pane"),
+            Parent: ("c846592d0d42d232"),
+            Transform: (
+                translation: (0.17, 0.0, 0.14),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a5f3bf5f5af94fe3": (
+            ModelRoot: ("14f6c2bb465ecd67"),
+            Name: ("White block"),
+            Parent: ("c846592d0d42d232"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b33b32c8e643a675": (
+            ModelRoot: ("d8bdf99f59cb1a59"),
+            Name: ("Bubble sphere"),
+            Parent: ("c846592d0d42d232"),
+            Transform: (
+                translation: (0.15, 0.36, 0.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "c846592d0d42d232": (
             ModelRoot: ("add34dbea2825544"),
             Name: ("Cornell box"),

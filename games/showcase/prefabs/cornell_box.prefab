@@ -1,10 +1,30 @@
 (
     entities: {
+        "6cf434a7823eac27": (
+            ModelRoot: ("c6b40e62983d2133"),
+            Name: ("White block 2"),
+            Parent: ("d9dce2bd52db7fa2"),
+            Transform: (
+                translation: (0.3685, 0.0, 0.3515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "d9dce2bd52db7fa2": (
             ModelRoot: ("ffdf984eeafbf6fd"),
             Name: ("Cornell box"),
             Transform: (
                 translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "dd0ecef757c88b64": (
+            ModelRoot: ("d79da5861ea018e6"),
+            Name: ("White block"),
+            Parent: ("d9dce2bd52db7fa2"),
+            Transform: (
+                translation: (0.186, 0.0, 0.1685),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
