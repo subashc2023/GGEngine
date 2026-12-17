@@ -9,8 +9,11 @@
 -- `heading` is the walk as the last tick read it, across in x and forward as -z. `jump` is a press
 -- not yet taken.
 local Character = gg.component("CharacterController3D")
-local Look = gg.component("Look")
 local Transform = gg.component("Transform")
+-- The engine's `Look`, which only the game registers: none where nothing registers it, as in the
+-- player (`orbit.luau`).
+local registered, handles = pcall(gg.component, "Look")
+local Look = if registered then handles else nil
 
 local Walk = gg.declare("Walk", {
     heading = vector.create(0, 0, 0),
@@ -37,7 +40,7 @@ function Walk.tick(entity, dt)
     end
     local rotation = entity[Transform.rotation]
     local view = if entity[Walk.view] ~= "" then gg.find(entity[Walk.view]) else nil
-    local looked = view ~= nil and gg.has(view, "Look")
+    local looked = Look ~= nil and view ~= nil and gg.has(view, "Look")
     local frame = if looked then gg.quat.from_rotation_y(view[Look.yaw]) else rotation
     local way = gg.quat.rotate(frame, heading)
     if looked and vector.magnitude(way) > 1e-4 then

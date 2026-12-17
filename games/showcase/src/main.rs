@@ -1030,8 +1030,8 @@ impl Showcase {
 impl Layer for Showcase {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         // Each script declares the component it is. Development builds reload a script as it's
-        // saved, and load one added to the folder. The game's own types come first, because
-        // scripts name them, as the walker's and the orbit's name `Look`.
+        // saved, and load one added to the folder. The game's own types come first, because the
+        // walker and the orbit take `Look` as they load. The player loads them without it.
         register(cx.world_mut())?;
         let mut scripts = Scripts::new()?;
         scripts.load_folder(cx, "scripts")?;
