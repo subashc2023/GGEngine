@@ -672,11 +672,28 @@ enum Command {
 /// Rows of `Movers`' system that ran on the job system's threads, not the ticks' thread.
 static ON_WORKERS: AtomicU64 = AtomicU64::new(0);
 
+/// Set for the ticks' thread to hold its next row of `Movers`' system until another thread has run
+/// one ([`await_a_worker`]).
+///
+/// A loaded machine may run the pool's other threads only after the ticks' thread has run every row
+/// itself, tick after tick.
+static AWAITING: AtomicBool = AtomicBool::new(false);
+
 /// Whether this is a job system thread. The ticks' thread isn't one.
 fn on_a_worker() -> bool {
     thread::current()
         .name()
         .is_some_and(|name| name.starts_with("gg-job-"))
+}
+
+/// Holds the ticks' thread until another thread has run a row of `Movers`' system, or for 10 s.
+///
+/// The rows the ticks' thread offered wait meanwhile for the pool's other threads to take them.
+fn await_a_worker() {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ON_WORKERS.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+        thread::yield_now();
+    }
 }
 
 /// 5,000 movers, in tables of six chunks between them.
@@ -883,6 +900,8 @@ impl Ticker for Movers {
                 transform.translation += (velocity.0 * speed).as_dvec3();
                 if on_a_worker() {
                     ON_WORKERS.fetch_add(1, Ordering::Relaxed);
+                } else if AWAITING.swap(false, Ordering::Relaxed) {
+                    await_a_worker();
                 }
             });
         for (_, velocity) in world.query_mut::<(&Heavy, &mut Velocity)>() {
@@ -1181,6 +1200,8 @@ fn main() {
             "four threads"
         };
         ON_WORKERS.store(0, Ordering::Relaxed);
+        // So the count covers ticks whose thread waited for jobs the others took.
+        AWAITING.store(threads > 1, Ordering::Relaxed);
         let turned = movers.turned;
         movers.corners = 0;
         movers.faded = 0;
