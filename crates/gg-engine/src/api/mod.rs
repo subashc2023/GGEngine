@@ -85,6 +85,7 @@ pub(crate) fn leave_out(skip: &[gg_api::Pass], frame: &mut crate::render_thread:
     for pass in skip {
         match pass {
             Pass::AmbientOcclusion => frame.ambient_occlusion = None,
+            Pass::BounceLight => frame.bounce_light = None,
             Pass::Reflections => frame.reflections = None,
             Pass::Shadows => {
                 for light in &mut frame.lights {
@@ -134,6 +135,7 @@ impl ViewMode {
             Api::Reflection => Channel::Reflection,
             Api::DiffuseLight => Channel::DiffuseLight,
             Api::SpecularLight => Channel::SpecularLight,
+            Api::BounceLight => Channel::BounceLight,
             Api::TracedReflection => Channel::TracedReflection,
             Api::ReflectionRays => Channel::ReflectionRays,
         };

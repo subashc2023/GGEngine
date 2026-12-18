@@ -1738,6 +1738,10 @@ mod tests {
                 json!({"view_mode": "roughness"}),
             ),
             (
+                &["capture", "--view-mode", "bounce_light"],
+                json!({"view_mode": "bounce_light"}),
+            ),
+            (
                 &["capture", "--view-mode", "view depth", "--own", "view.png"],
                 json!({"path": png, "own": true, "view_mode": {"image": "view depth"}}),
             ),

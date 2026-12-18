@@ -125,12 +125,16 @@ float lighting(EmitterNode node, float3 p, float3 n, bool both) {
     if (facing <= 0.0) {
         return 0.0;
     }
-    // The least angle between `n` and a way to the box: θ_i less θ_b.
-    float cos_i = both ? abs(dot(n, away)) : -dot(n, away);
-    float sin_i = sqrt(max(1.0 - cos_i * cos_i, 0.0));
-    float lit = cos_i > cos_b ? 1.0 : cos_i * cos_b + sin_i * sin_b;
-    if (lit <= 0.0) {
-        return 0.0;
+    // The least angle between `n` and a way to the box: θ_i less θ_b. Omnidirectional probe queries
+    // pass `n = float3(0.0)` and bypass the surface-normal cosine factor.
+    float lit = 1.0;
+    if (dot(n, n) > 0.0) {
+        float cos_i = both ? abs(dot(n, away)) : -dot(n, away);
+        float sin_i = sqrt(max(1.0 - cos_i * cos_i, 0.0));
+        lit = cos_i > cos_b ? 1.0 : cos_i * cos_b + sin_i * sin_b;
+        if (lit <= 0.0) {
+            return 0.0;
+        }
     }
     return node.power * facing * lit;
 }

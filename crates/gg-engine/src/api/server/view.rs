@@ -209,9 +209,10 @@ impl Api {
     ///
     /// - Takes the view read back, if the view rode with captures and rendered. A thread writes
     ///   each capture's PNG and answers. This happens only if every texture and mesh added before
-    ///   is there, none decoding or streaming. Otherwise it happens only for captures that waited
-    ///   [`CAPTURE_WAIT`], saying so. A view showing paths traced is taken only once every pixel
-    ///   has taken [`gg_api::PATH_SAMPLES`]. Captures that waited [`TRACE_WAIT`] fail with
+    ///   is there, none decoding or streaming, and (except for path-traced views) bounce light has
+    ///   settled. Otherwise it happens only for captures that waited [`CAPTURE_WAIT`], saying so.
+    ///   A view showing paths traced is taken only once every pixel has taken
+    ///   [`gg_api::PATH_SAMPLES`]. Captures that waited [`TRACE_WAIT`] fail with
     ///   `api.path_traced`. The rest ride on with the next frame.
     /// - Answers picks whose answers came back into `cx`. It names each entity as `cx`'s world
     ///   does now.
@@ -262,7 +263,12 @@ impl Api {
         let back = (frame.dev.captured.take()).map(|shot| shot.map(Arc::new));
         let came_back = back.is_some();
         let streaming = frame.loading > 0 || !frame.streaming.is_empty();
-        self.film_back(back.as_ref(), streaming, frame.viewpoint);
+        // A non-path-traced capture waits for bounce light to settle too, so it shows the light a
+        // still view settles to. Path-traced views trace rays directly and ignore probes.
+        let path_traced =
+            frame.dev.view_mode == Some(ViewMode::PathTraced) || frame.dev.path_traced.is_some();
+        let settling = frame.dev.bounce_light_settling && !path_traced;
+        self.film_back(back.as_ref(), streaming, settling, frame.viewpoint);
         // Paths traced short of their samples.
         let tracing = (frame.dev.path_traced).filter(|&taken| taken < gg_api::PATH_SAMPLES);
         match back {
@@ -284,13 +290,16 @@ impl Api {
                     }
                 }
                 let taken = (self.riding).extract_if(.., |capturing| {
+                    let waits = streaming
+                        || (settling && capturing.view_mode != Some(ViewMode::PathTraced));
                     tracing.is_none()
-                        && (!streaming || now.duration_since(capturing.since) >= CAPTURE_WAIT)
+                        && (!waits || now.duration_since(capturing.since) >= CAPTURE_WAIT)
                 });
                 for Capturing {
                     reply,
                     path,
                     at,
+                    view_mode,
                     rect,
                     most_side,
                     ..
@@ -306,6 +315,8 @@ impl Api {
                             Some(self.captures.join(name))
                         }
                     };
+                    let unfinished =
+                        streaming || (settling && view_mode != Some(ViewMode::PathTraced));
                     let png = Png {
                         shot: shot.clone(),
                         path,
@@ -314,7 +325,7 @@ impl Api {
                         most_side,
                         named,
                         ticks: self.riding_ticks,
-                        streaming,
+                        streaming: unfinished,
                         reply,
                     };
                     // The thread runs until the API drops.
@@ -387,8 +398,13 @@ impl Api {
         if !self.riding.is_empty() {
             self.riding_ticks = ticks;
         }
-        self.warn_stuck(came_back, streaming, tracing.is_some());
-        let filming = self.film_hands(streaming, ticks);
+        let settling_riding = settling
+            && self
+                .riding
+                .iter()
+                .any(|capturing| capturing.view_mode != Some(ViewMode::PathTraced));
+        self.warn_stuck(came_back, streaming, settling_riding, tracing.is_some());
+        let filming = self.film_hands(streaming, settling, ticks);
         frame.dev.capture = !self.riding.is_empty() || filming;
         if let Some(images) = frame.dev.images.take() {
             let listed = ImageList {
@@ -406,7 +422,7 @@ impl Api {
     ///
     /// The warning says what the frame just back showed of why, so a client whose call timed out
     /// finds it in the log. Warns again only after no capture waits.
-    fn warn_stuck(&mut self, came_back: bool, streaming: bool, tracing: bool) {
+    fn warn_stuck(&mut self, came_back: bool, streaming: bool, settling: bool, tracing: bool) {
         let waiting = self.riding.iter().chain(&self.asked);
         let Some(since) = waiting.map(|capturing| capturing.since).min() else {
             self.capture_warned = false;
@@ -425,6 +441,8 @@ impl Api {
             "the view's paths traced are short of their samples"
         } else if streaming {
             "textures or meshes are still on their way"
+        } else if settling {
+            "bounce light is still settling"
         } else {
             "it rides the next frame handed off"
         };
@@ -446,6 +464,7 @@ impl Api {
         &mut self,
         back: Option<&Result<Arc<Shot>>>,
         streaming: bool,
+        settling: bool,
         viewpoint: Viewpoint,
     ) {
         let Some(film) = self.films.first_mut() else {
@@ -454,6 +473,7 @@ impl Api {
         if film.back.len() == film.handed.len() {
             return;
         }
+        let unfinished = streaming || (settling && film.view_mode != Some(ViewMode::PathTraced));
         let shot = match back {
             Some(Ok(shot)) => crop(shot, film.rect).ok_or_else(|| {
                 let message = format!(
@@ -473,7 +493,7 @@ impl Api {
             Ok(shot) => film.back.push(FilmShot {
                 shot,
                 ticks: film.handed[film.back.len()],
-                streaming,
+                streaming: unfinished,
                 viewpoint,
             }),
             Err(failure) => {
@@ -503,13 +523,15 @@ impl Api {
     /// film.
     ///
     /// It does only for a frame made as the film's ([`serve`](Self::serve)), once the film starts.
-    /// The film starts at the first frame back not `streaming`, or after [`CAPTURE_WAIT`].
-    fn film_hands(&mut self, streaming: bool, ticks: u64) -> bool {
+    /// The film starts at the first frame back neither `streaming` nor `settling` (for
+    /// non-path-traced views), or after [`CAPTURE_WAIT`].
+    fn film_hands(&mut self, streaming: bool, settling: bool, ticks: u64) -> bool {
         let film = (self.films.first_mut()).filter(|_| self.film_frame);
         let Some(film) = film else {
             return false;
         };
-        film.started |= !streaming || film.since.elapsed() >= CAPTURE_WAIT;
+        let waits = streaming || (settling && film.view_mode != Some(ViewMode::PathTraced));
+        film.started |= !waits || film.since.elapsed() >= CAPTURE_WAIT;
         if film.started {
             film.handed.push(ticks);
         }

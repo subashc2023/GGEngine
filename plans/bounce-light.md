@@ -1,6 +1,8 @@
 # Bounce light: probes that trace the world, in place of the sky's flat light
 
-Status: plan, awaiting approval (2026-12-15). Read in the source at 94861f08.
+Status: core DDGI implementation built and verified on walked BVH4 (2026-12-18). Remaining open
+work: RTX 4090 ray-query/micromap parity check (`walked_bounce_light_matches_queried`) and showcase
+scene adoption/exposure tuning (Step 10).
 
 ## Goal
 
@@ -79,11 +81,11 @@ sprites, which nothing traces. Shards' crystal is orthographic, with no environm
 1. **Opt-in per environment: `bounce_light: None` by default.** It changes a scene's light:
    interiors darken, shade warms. Each scene retunes its exposure as it adopts it. The other
    choice: on by default, as AO is.
-2. **A renderer `Settings::bounce_light`, on in gg-engine in every build.** The device then opens
-   with ray queries where it has them (about 10 MiB, per `Tracing::Off`'s doc). Without them, each
-   model mesh keeps its positions and level 0's indices on the CPU until its hierarchy is built:
-   Bistro's ~31 MB on a Mac. The other choices: read the sources back from the GPU when a frame
-   first asks, which holds nothing before but adds a readback path; or keep shipped builds walked.
+2. **Opt-in `Settings::bounce_light` (default `false`) and `App::bounce_light()`.** Development
+   builds enable it automatically (`app.bounce_light || cfg!(feature = "dev")`), and 3D apps
+   (`showcase`, `fps`, `rts`, `tps`, `player`) opt in while 2D apps (`sandbox`, `shards`, `cards`,
+   `platformer`, `topdown`) hold zero tracing memory. Probe atlases allocate lazily on first active
+   frame.
 3. **Emission bounces, as the paths take it**: radiance over the exposure. So Night's neon lights
    its floor. DEFECTS.md's row on emission's units applies: under adapting exposure, emitters'
    bounce changes with the view's light. The other choice: no emission until it has units.
@@ -96,9 +98,10 @@ sprites, which nothing traces. Shards' crystal is orthographic, with no environm
 6. **A player setting, "Global illumination"**: on/off, off in Performance, on from Balanced, as
    Volumetric fog is. Help: "Lets light bounce off surfaces into shade. Off is faster." The other
    choice: none.
-7. **Captures wait for settling.** The run counts bounce light as loading while any probe in the
-   volume has taken fewer than 8 updates, as glyphs waited for count. So an agent's capture after a
-   scene opens shows settled light. The other choice: agents wait themselves.
+7. **Non-path-traced API captures wait for settling (decoupled from `Loading`).** `bounce_light_settling`
+   is exposed to non-`PathTraced` tool API captures without inflating `Loading::is_empty()`, so
+   gameplay layers, fades and `PathTraced` captures never stall. Probes warm to `WARM_AGE = 10`
+   updates before settling clears.
 8. **One field, `spacing`.** Three cascades of 24 × 12 × 24 probes, fixed. The other choice: fields
    for cascades and rays.
 9. **Adopters: the audit's six (Sponza, Bistro, Sixteen Bistros, Night, Lab, Diorama) and the

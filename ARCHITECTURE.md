@@ -2665,7 +2665,7 @@ nothing.
 
 | Pass | What it does | Labels (images) | Code |
 |---|---|---|---|
-| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths: BLASes, instances and the TLAS, or without ray queries the meshes' and instances' hierarchies | `build BLAS`, `build TLAS` | `frame.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
+| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths and bounce light: BLASes, instances and the TLAS, or without ray queries the meshes' and instances' 4-wide hierarchies | `build BLAS`, `build TLAS` | `frame.rs`, `traced.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
 | Atmosphere | Its tables, each as what it's made from changes: the air, then the sun and the viewer's height, then the view's way | `atmosphere transmittance`, `… multiple scattering`, `… sky view`, `… aerial perspective` | `atmosphere.rs` |
 | Sky light | Finds an image sky's sun and reads it back. Only as the sky changes, prefilters it into diffuse and specular cubes; makes the split sum's table once | `sky sun`, `read sky sun`, `sky cube`, `sky levels`, `sky light`, `split sum` | `sky.rs` |
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
@@ -2673,6 +2673,7 @@ nothing.
 | Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade. Then, where glass casts, what it lets through, into a map of its own a cascade | `shadow cascade 0`–`3`, `shadow cascade 0 tiles`–`3 tiles`, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving`, `shadow cascade 0 passing`–`3 passing` (`shadow scratch`, `shadow cascade 0 passing`–`3 passing`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
+| Bounce light | Three toroidal cascades of 24×12×24 DDGI probes over the traced scene: clears or resets entering cells, schedules probes deterministically, traces 64 primary and 16 emitter-NEE rays, updates offsets and states, and integrates sqrt-encoded geometry irradiance, sky visibility and cell-normalized distance moments; reads opaque depth to track view focus | `bounce light clear`, `bounce light entering`, `bounce light schedule`, `bounce light trace`, `bounce light states`, `bounce light irradiance`, `bounce light distances`, `bounce light focus` (`bounce light irradiance`, `bounce light distances`, `bounce light states`) | `bounce_light.rs`, `traced.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
 | View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `frame/plan.rs`, `frame/record.rs` |
@@ -3198,9 +3199,12 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     opaque drawn straight down round the eye each frame, gives each froxel's point the share of
     the sky above its horizon, by solid angle: none under a roof. So shafts show in daylight fog
     indoors.
-    - A height map, not probes or distance fields, because the engine has neither. It can't see
-      under overhangs: air there sees no sky past the overhang's side.
-    - Surfaces keep the whole sky's light: without bounce light, covered rooms would go black.
+    - A height map, not distance fields or bounce probes, because fog runs independently of bounce
+      light. It can't see under overhangs: air there sees no sky past the overhang's side.
+    - Views without bounce light keep the whole sky's light on surfaces, so covered rooms don't go
+      black. Views with bounce light (`Environment::bounce_light`) replace flat sky diffuse and
+      specular with probe-weighted geometry bounce and sky visibility (`bounce_light.rs`,
+      `shaders/bounce.slang`), and cap AO's radius to a quarter of cascade 0's spacing.
 - Ambient occlusion and reflections need opaque depth before anything shades.
   - Without a visibility buffer, the view's two passes draw only depth, and a third draws everything
     shaded.
@@ -3248,11 +3252,14 @@ with.
   - Both find the same triangles, front faces and masks, and shadow rays pass the same glass and
     blends, so both show the same light. The GPU tests hold both to the same numbers and
     references.
-- Only builds with `dev` trace, because a renderer that traces holds memory before any view asks.
-  A shipped game's view that asks shows black and says so.
+- Builds with `dev`, and shipped apps that opt in with `App::bounce_light()`, open tracing
+  (`Settings::bounce_light`) so bounce light can run. Shipped apps that don't opt in hold no
+  tracing memory; asking for `path_traced` shows black and warns, and asking for bounce light warns
+  `renderer.no_bounce_light`.
   - A device with ray queries takes about 10 MiB more of the GPU's memory.
   - Without them, each unskinned model mesh keeps its positions and level 0's indices on the CPU
-    until its first trace.
+    until its hierarchy is built and uploaded.
+  - Probe atlases (~27 MiB) allocate lazily only when a frame renders with bounce light active.
 - Each model mesh's level 0 has a BLAS, which reads its packed vertices in place, as counts.
   Without ray queries, it has a hierarchy over the same triangles in the same counts.
   - Each instance's transform unpacks them.

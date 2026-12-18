@@ -3473,6 +3473,7 @@ fn options_holding_structs_keep_within_their_rows() {
     let mut world = World::default();
     let entity = world.spawn(crate::Environment {
         auto_exposure: Some(crate::AutoExposure::default()),
+        bounce_light: Some(crate::BounceLight::default()),
         fog: Some(crate::Fog::default()),
         reflections: Some(crate::Reflections::default()),
         depth_of_field: Some(crate::DepthOfField::default()),
@@ -3491,6 +3492,7 @@ fn options_holding_structs_keep_within_their_rows() {
         "auto_exposure",
         "tonemapper",
         "ambient_occlusion",
+        "bounce_light",
         "fog",
         "reflections",
         "depth_of_field",

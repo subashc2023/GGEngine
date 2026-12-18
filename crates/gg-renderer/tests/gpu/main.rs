@@ -10,6 +10,7 @@
 #![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 mod antialiasing;
+mod bounce_light;
 mod canvas_ui;
 mod cycles;
 mod fog_glass;
@@ -139,6 +140,7 @@ fn main() -> ExitCode {
         fog_glass::the_rasters_glass_passes_sunlight_as_paths_traced_do,
         path_tracing::path_traced_light_leaves_the_rasters_passes_alone,
         path_tracing::path_traced_light_accumulates_until_the_view_moves,
+        path_tracing::path_traced_scene_follows_a_floating_origin_rebase,
         path_tracing::path_traced_masks_cover_as_the_raster_draws_them,
         path_tracing::path_traced_micromaps_change_no_pixel,
         fog_glass::path_traced_glass_passes_its_share_of_whats_behind,
@@ -153,6 +155,17 @@ fn main() -> ExitCode {
         path_tracing::the_rasters_sky_light_on_bumps_matches_paths_traced,
         path_tracing::the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced,
         path_tracing::the_rasters_sky_reflections_on_bumps_match_paths_traced,
+        bounce_light::bounce_light_cornell_box_color_bleed_and_energy,
+        bounce_light::bounce_light_emissive_only_cornell_box_lights_without_direct_lights,
+        bounce_light::bounce_light_static_scene_pixel_percentile_stability,
+        bounce_light::bounce_light_extreme_spacing_fp16_no_nan_or_inf,
+        bounce_light::bounce_light_bright_specular_and_emissive_firefly_resistance,
+        bounce_light::bounce_light_solid_glass_transmits_without_blackout,
+        bounce_light::bounce_light_follows_floating_origin_rebase,
+        bounce_light::bounce_light_single_sided_slab_neither_blots_nor_leaks,
+        bounce_light::bounce_light_normal_mapped_wall_no_dark_bias_artifacts,
+        bounce_light::bounce_light_covered_glossy_floor_and_open_mirror_specular,
+        bounce_light::bounce_light_skyless_rough_metal_receives_specular_bounce,
         lighting_sky::specular_glossiness_shades_as_its_metallic_roughness_equal,
         lighting_sky::a_skys_sun_lights_once,
         lighting_sky::a_skys_bright_cloud_isnt_its_sun,
@@ -309,6 +322,7 @@ fn main() -> ExitCode {
         fog_glass::the_rasters_glass_passes_sunlight_as_paths_traced_do,
         path_tracing::path_traced_light_leaves_the_rasters_passes_alone,
         path_tracing::path_traced_light_accumulates_until_the_view_moves,
+        path_tracing::path_traced_scene_follows_a_floating_origin_rebase,
         path_tracing::path_traced_masks_cover_as_the_raster_draws_them,
         fog_glass::path_traced_glass_passes_its_share_of_whats_behind,
         fog_glass::path_traced_sunlight_passes_through_glass,
@@ -322,9 +336,24 @@ fn main() -> ExitCode {
         path_tracing::the_rasters_sky_light_on_bumps_matches_paths_traced,
         path_tracing::the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced,
         path_tracing::the_rasters_sky_reflections_on_bumps_match_paths_traced,
+        bounce_light::bounce_light_cornell_box_color_bleed_and_energy,
+        bounce_light::bounce_light_emissive_only_cornell_box_lights_without_direct_lights,
+        bounce_light::bounce_light_static_scene_pixel_percentile_stability,
+        bounce_light::bounce_light_extreme_spacing_fp16_no_nan_or_inf,
+        bounce_light::bounce_light_bright_specular_and_emissive_firefly_resistance,
+        bounce_light::bounce_light_solid_glass_transmits_without_blackout,
+        bounce_light::bounce_light_follows_floating_origin_rebase,
+        bounce_light::bounce_light_single_sided_slab_neither_blots_nor_leaks,
+        bounce_light::bounce_light_normal_mapped_wall_no_dark_bias_artifacts,
+        bounce_light::bounce_light_covered_glossy_floor_and_open_mirror_specular,
+        bounce_light::bounce_light_skyless_rough_metal_receives_specular_bounce,
     );
     support::WALKED.store(false, Ordering::Relaxed);
-    run!(tests, path_tracing::walked_paths_find_what_ray_queries_find);
+    run!(
+        tests,
+        path_tracing::walked_paths_find_what_ray_queries_find,
+        bounce_light::walked_bounce_light_matches_queried,
+    );
     tests.run("a_renderer_tracing_nothing_shows_black", || {
         path_tracing::a_renderer_tracing_nothing_shows_black(&log);
     });

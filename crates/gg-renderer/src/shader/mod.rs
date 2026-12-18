@@ -359,7 +359,7 @@ impl Shaders {
     ///   Clusters clusters; uint ambient_occlusion; uint view_mode; Fog fog; Aerial aerial;
     ///   Reflected reflections; float mip_bias; float alpha; uint sky_noise; float4
     ///   shadow_places[4]; float* coat; uint radiance; uint radiance_size; Behind behind; Split
-    ///   split; }`. A shader may instead declare a struct of only its first fields, because the
+    ///   split; Probes probes; }`. A shader may instead declare a struct of only its first fields, because the
     ///   engine adds fields at its end. `shaders/mesh.slang` declares it and its structs, and says
     ///   what each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
@@ -1572,7 +1572,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 884 bytes, past the 872 the engine's take",
+                "its frame's data, Frame, take 996 bytes, past the 984 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );
@@ -1857,6 +1857,7 @@ mod tests {
             "shading.slang",
             "common.slang",
             "mesh.slang",
+            "bounce.slang",
             "aerial.slang",
             "ggx_albedo.slang",
             "dielectric.slang",

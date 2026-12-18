@@ -20,6 +20,7 @@
                     power: (1.0, 1.0, 1.0),
                 ),
                 ambient_occlusion: None,
+                bounce_light: None,
                 fog: Some((
                     density: 0.035,
                     falloff: 1.1,

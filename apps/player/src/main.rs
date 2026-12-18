@@ -21,7 +21,12 @@ use std::process::ExitCode;
 use gg_engine::prelude::*;
 
 fn main() -> ExitCode {
-    gg_engine::run(App::new("Player").from_package().layer(Player::default()))
+    gg_engine::run(
+        App::new("Player")
+            .from_package()
+            .bounce_light()
+            .layer(Player::default()),
+    )
 }
 
 /// The player's layer.

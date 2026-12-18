@@ -11,6 +11,7 @@
 // - `Aerial`: `AerialData` in src/atmosphere.rs.
 // - `Reflected`: `ReflectionData` in src/reflections.rs.
 // - `Behind` and `Split`: `BehindData` and `SplitData` in src/behind.rs.
+// - `Probes`: `ProbesData` in src/bounce_light.rs.
 // - `Push` and `Frame`: `Push` and `FrameData` in src/mesh/draw.rs.
 
 #include "common.slang"
@@ -259,6 +260,27 @@ struct Split {
     uint side;
 };
 
+// How many cascades of bounce light's probes there are, and the probes across, up and deep in
+// each: `CASCADES` and `PROBES` in src/bounce_light.rs.
+static const uint3 PROBES = uint3(24, 12, 24);
+static const uint PROBE_CASCADES = 3;
+
+// Bounce light's probes round what the view shows nearest, as bounce.slang reads them. All 0 for
+// none, as in every pass but those that shade lit draws and those that trace the probes.
+struct Probes {
+    // Each cascade's first probe, in the frame's space, and the units between neighboring probes
+    // in W: 0 for an inactive cascade.
+    float4 corners[PROBE_CASCADES];
+    // Each cascade's toroidal wrap origin in [0, PROBES), and its image cascade slot (0..2) in W.
+    uint4 wraps[PROBE_CASCADES];
+    // Bindless sampled textures: irradiance (0 = bounce light inactive), distances and states.
+    uint irradiance;
+    uint distances;
+    uint states;
+    // Bit 0: has_sky.
+    uint flags;
+};
+
 // What every draw's shader may read of the frame.
 struct Frame {
     // Where the view sees from, in the world.
@@ -330,12 +352,13 @@ struct Frame {
     uint radiance_size;
     Behind behind;
     Split split;
+    Probes probes;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in
 // src/view_mode.rs: 0 its light; below `VIEW_MODE_DIRECT_LIGHT`, an input of shading
 // (shading.slang's `surface_in_mode`); from there, a part of its light; past
-// `VIEW_MODE_SPECULAR_LIGHT`, what its `reflection` returns, as it says.
+// `VIEW_MODE_BOUNCE_LIGHT`, what its `reflection` returns, as it says.
 static const uint VIEW_MODE_LIGHT = 0;
 static const uint VIEW_MODE_BASE_COLOR = 1;
 static const uint VIEW_MODE_NORMAL = 2;
@@ -350,8 +373,9 @@ static const uint VIEW_MODE_SKY_LIGHT = 10;
 static const uint VIEW_MODE_REFLECTION = 11;
 static const uint VIEW_MODE_DIFFUSE_LIGHT = 12;
 static const uint VIEW_MODE_SPECULAR_LIGHT = 13;
-static const uint VIEW_MODE_TRACED_REFLECTION = 14;
-static const uint VIEW_MODE_REFLECTION_RAYS = 15;
+static const uint VIEW_MODE_BOUNCE_LIGHT = 14;
+static const uint VIEW_MODE_TRACED_REFLECTION = 15;
+static const uint VIEW_MODE_REFLECTION_RAYS = 16;
 
 // What a color drawn unlit, as a sprite's, a circle's or a glyph's, shows where the view shows
 // `view_mode`: itself as its light or its base color, and black for the rest, which it doesn't

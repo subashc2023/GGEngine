@@ -1,0 +1,2665 @@
+//! GPU regression tests for rebuilt DDGI bounce lighting.
+
+use std::f32::consts::FRAC_PI_2;
+use std::sync::atomic::Ordering;
+
+use gg_core::math::{self, DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+use gg_gpu::harness;
+use gg_renderer::{
+    AlphaMode, BounceLight, Channel, Draws, Map, Material, MeshDraw, Mipmaps, Projection,
+    RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkyImage, Texels,
+    Tracing, ViewMode, Viewpoint, Viewport, Volume, Wrap,
+};
+
+use crate::cycles::{Finish, draw_triangles, flat};
+use crate::support::*;
+
+/// Upper frame cap for settling bounce light in GPU regression tests.
+const MAX_SETTLE_FRAMES: u32 = 120;
+
+/// Creates a bounce-light-enabled renderer matching [`WALKED`].
+fn bounce_renderer(width: u32, height: u32) -> Option<Renderer> {
+    let tracing = if WALKED.load(Ordering::Relaxed) {
+        Tracing::Walked
+    } else {
+        Tracing::Queried
+    };
+    bounce_renderer_with(width, height, tracing)
+}
+
+/// Creates a bounce-light-enabled renderer using an explicit [`Tracing`] mode.
+fn bounce_renderer_with(width: u32, height: u32, tracing: Tracing) -> Option<Renderer> {
+    let settings = Settings {
+        tracing,
+        bounce_light: true,
+        ..settings(None)
+    };
+    match Renderer::headless_on(&harness::instance(), &settings, width, height) {
+        Ok(renderer) => Some(renderer),
+        Err(error) => {
+            assert_eq!(error.code(), gg_gpu::codes::GPU_NO_RAY_QUERY, "{error:#}");
+            harness::skip(format!("no ray queries: {error}"));
+            None
+        }
+    }
+}
+
+/// Renders until `renderer.bounce_light_settling()` clears, returning frames used and HDR light.
+fn settle_bounce(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    light: BounceLight,
+    view_mode: Option<ViewMode<'static>>,
+    max_frames: u32,
+) -> (u32, Vec<Vec3>) {
+    settle_bounce_at(
+        renderer,
+        stores,
+        view,
+        DVec3::ZERO,
+        light,
+        view_mode,
+        1.0,
+        max_frames,
+    )
+}
+
+/// Renders at `origin` and `exposure` until bounce light settles or panics past `max_frames`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper mirrors RenderData fields explicitly"
+)]
+fn settle_bounce_at(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    origin: DVec3,
+    light: BounceLight,
+    view_mode: Option<ViewMode<'static>>,
+    exposure: f32,
+    max_frames: u32,
+) -> (u32, Vec<Vec3>) {
+    let (viewport, viewpoint, draws) = view;
+    renderer.read_light(true);
+    let mut saw_settling = false;
+    for frame in 1..=max_frames {
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            exposure,
+            origin,
+            bounce_light: Some(light),
+            view_mode,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+        if renderer.bounce_light_settling() {
+            saw_settling = true;
+        } else if frame >= 2 {
+            return (frame, light_read(renderer));
+        }
+    }
+    panic!(
+        "bounce light still settling after {max_frames} frames (saw_settling={saw_settling}, \
+         spacing={})",
+        light.spacing
+    );
+}
+
+/// Renders a fixed count of bounce-lit frames and returns the final linear HDR light.
+fn render_bounce_frames(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    light: BounceLight,
+    view_mode: Option<ViewMode<'static>>,
+    exposure: f32,
+    frames: u32,
+) -> Vec<Vec3> {
+    let (viewport, viewpoint, draws) = view;
+    renderer.read_light(true);
+    for _ in 0..frames {
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            exposure,
+            bounce_light: Some(light),
+            view_mode,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+    }
+    light_read(renderer)
+}
+
+/// Asserts every pixel in `light` is finite and non-negative.
+fn assert_all_finite(light: &[Vec3], label: &str) {
+    for (i, pixel) in light.iter().enumerate() {
+        assert!(
+            pixel.is_finite(),
+            "{label}: non-finite pixel at {i}: {pixel:?}"
+        );
+        assert!(
+            pixel.min_element() >= 0.0,
+            "{label}: negative pixel at {i}: {pixel:?}"
+        );
+    }
+}
+
+/// Converts a linear channel in `[0, 1]` to 8-bit sRGB levels in `[0, 255]`.
+fn srgb_level(linear: f32) -> f32 {
+    math::linear_to_srgb(linear.clamp(0.0, 1.0)) * 255.0
+}
+
+/// Returns `(mean, p99, max)` max-channel sRGB deltas between two linear HDR frames.
+fn srgb_delta_stats(a: &[Vec3], b: &[Vec3]) -> (f32, f32, f32) {
+    assert_eq!(a.len(), b.len(), "frames of matching size");
+    let mut deltas: Vec<f32> = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| {
+            let dr = (srgb_level(x.x) - srgb_level(y.x)).abs();
+            let dg = (srgb_level(x.y) - srgb_level(y.y)).abs();
+            let db = (srgb_level(x.z) - srgb_level(y.z)).abs();
+            dr.max(dg).max(db)
+        })
+        .collect();
+    deltas.sort_by(f32::total_cmp);
+    let mean = deltas.iter().sum::<f32>() / deltas.len().max(1) as f32;
+    let p99_idx = ((deltas.len() * 99) / 100).min(deltas.len().saturating_sub(1));
+    let p99 = deltas[p99_idx];
+    let max = deltas.last().copied().unwrap_or(0.0);
+    (mean, p99, max)
+}
+
+/// Builds a look-at perspective [`Viewpoint`] with vertical FOV in degrees.
+fn look_at(eye: Vec3, toward: Vec3, fov_deg: f32, near: f32) -> Viewpoint {
+    let forward = (toward - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&Mat3::from_cols(right, up, -forward)),
+        projection: Projection::Perspective {
+            fov: math::to_radians(fov_deg),
+            near,
+        },
+    }
+}
+
+/// Returns an unlit part-ID material encoded in red as `(part + 1) / 64`.
+fn part_material(part: usize) -> Material {
+    Material {
+        base_color: Vec4::new((part + 1) as f32 / 64.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        double_sided: true,
+        ..Material::default()
+    }
+}
+
+/// Identifies interior pixels for each part drawn with [`part_material`], eroding borders by 2 px.
+fn parts_inside(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+) -> Vec<i32> {
+    let (viewport, viewpoint, parts) = view;
+    renderer.read_light(true);
+    let data = RenderData {
+        clear_color: [0.0, 0.0, 0.0, 1.0],
+        ..stores.data(viewport, viewpoint, parts)
+    };
+    render_without_ui(renderer, data);
+    let part_of: Vec<i32> = light_read(renderer)
+        .iter()
+        .map(|shown| (shown.x * 64.0).round() as i32 - 1)
+        .collect();
+    let [width, height] = viewport.size.map(|side| side as i32);
+    (0..part_of.len())
+        .map(|i| {
+            let [x, y] = [i as i32 % width, i as i32 / width];
+            let alike = [(-2, 0), (2, 0), (0, -2), (0, 2)].iter().all(|(dx, dy)| {
+                let [nx, ny] = [x + dx, y + dy];
+                (0..width).contains(&nx)
+                    && (0..height).contains(&ny)
+                    && part_of[(ny * width + nx) as usize] == part_of[i]
+            });
+            if alike { part_of[i] } else { -1 }
+        })
+        .collect()
+}
+
+/// Computes the mean linear RGB and pixel count over all pixels matching `parts`.
+fn mean_over(light: &[Vec3], inside: &[i32], parts: &[i32]) -> (Vec3, usize) {
+    let mut sum = Vec3::ZERO;
+    let mut count = 0usize;
+    for (pixel, part) in light.iter().zip(inside) {
+        if parts.contains(part) {
+            sum += *pixel;
+            count += 1;
+        }
+    }
+    (sum / count.max(1) as f32, count)
+}
+
+/// Returns the 6 outward-facing CCW quads of an axis-aligned solid box from `min` to `max`.
+fn box_quads(min: Vec3, max: Vec3) -> [[Vec3; 4]; 6] {
+    let p000 = Vec3::new(min.x, min.y, min.z);
+    let p100 = Vec3::new(max.x, min.y, min.z);
+    let p110 = Vec3::new(max.x, max.y, min.z);
+    let p010 = Vec3::new(min.x, max.y, min.z);
+    let p001 = Vec3::new(min.x, min.y, max.z);
+    let p101 = Vec3::new(max.x, min.y, max.z);
+    let p111 = Vec3::new(max.x, max.y, max.z);
+    let p011 = Vec3::new(min.x, max.y, max.z);
+    [
+        [p001, p101, p111, p011], // +Z
+        [p100, p000, p010, p110], // -Z
+        [p101, p100, p110, p111], // +X
+        [p000, p001, p011, p010], // -X
+        [p011, p111, p110, p010], // +Y
+        [p000, p100, p101, p001], // -Y
+    ]
+}
+
+/// Pushes an axis-aligned closed box into `draws` (and optionally a part-ID pass).
+fn push_box(
+    stores: &mut Stores,
+    draws: &mut Draws,
+    part: Option<(&mut Draws, usize)>,
+    name: &str,
+    bounds: [Vec3; 2],
+    material: &Material,
+) {
+    let quads = box_quads(bounds[0], bounds[1]);
+    let unit_uv = [
+        Vec2::new(0.0, 1.0),
+        Vec2::new(1.0, 1.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(0.0, 0.0),
+    ];
+    let vertices = flat(quads.iter().map(|q| (q, &unit_uv)));
+    draw_triangles(stores, draws, name, &vertices, material);
+    if let Some((parts, part_id)) = part {
+        draw_triangles(stores, parts, name, &vertices, &part_material(part_id));
+    }
+}
+
+/// Minimal parser for the plain Cornell box text files (`cornell_box.txt`, `cornell_box_lights.txt`).
+struct SimpleBox {
+    size: [u32; 2],
+    camera: (Vec3, Vec3, f32),
+    materials: Vec<(String, Finish)>,
+    quads: Vec<(String, [Vec3; 4])>,
+    lights: Vec<RenderLight>,
+}
+
+impl SimpleBox {
+    fn read(text: &str) -> Self {
+        let mut size = None;
+        let mut camera = None;
+        let mut materials = Vec::new();
+        let mut quads = Vec::new();
+        let mut lights = Vec::new();
+        let nums = |words: &[&str]| -> Vec<f32> {
+            words
+                .iter()
+                .map(|w| w.parse().expect("a numeric token"))
+                .collect()
+        };
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or_default();
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let Some((&kind, rest)) = words.split_first() else {
+                continue;
+            };
+            match kind {
+                "size" => {
+                    size = Some([
+                        rest[0].parse().expect("width"),
+                        rest[1].parse().expect("height"),
+                    ]);
+                }
+                "camera" => {
+                    let v = nums(rest);
+                    camera = Some((Vec3::from_slice(&v[0..3]), Vec3::from_slice(&v[3..6]), v[6]));
+                }
+                "material" => {
+                    let v = nums(&rest[1..]);
+                    materials.push((
+                        rest[0].to_owned(),
+                        Finish::Matte {
+                            reflectance: Vec3::from_slice(&v[0..3]),
+                            emission: Vec3::from_slice(&v[3..6]),
+                        },
+                    ));
+                }
+                "quad" => {
+                    let v = nums(&rest[1..]);
+                    assert_eq!(v.len(), 12, "plain Cornell quad");
+                    let corners = std::array::from_fn(|i| Vec3::from_slice(&v[3 * i..3 * i + 3]));
+                    quads.push((rest[0].to_owned(), corners));
+                }
+                "point" | "sun" => {
+                    let v = nums(rest);
+                    let at = Vec3::from_slice(&v[0..3]);
+                    let color = Vec3::from_slice(&v[3..6]);
+                    let is_point = kind == "point";
+                    lights.push(RenderLight {
+                        kind: if is_point {
+                            RenderLightKind::Point
+                        } else {
+                            RenderLightKind::Directional
+                        },
+                        position: if is_point { at } else { Vec3::ZERO },
+                        direction: if is_point {
+                            Vec3::NEG_Y
+                        } else {
+                            at.normalize()
+                        },
+                        color,
+                        range: None,
+                        shadow_distance: None,
+                    });
+                }
+                other => panic!("unexpected Cornell box directive: {other}"),
+            }
+        }
+        Self {
+            size: size.expect("box size"),
+            camera: camera.expect("box camera"),
+            materials,
+            quads,
+            lights,
+        }
+    }
+
+    fn viewpoint(&self) -> Viewpoint {
+        let (eye, toward, fov) = self.camera;
+        look_at(eye, toward, fov, 0.01)
+    }
+
+    fn draws(&self, stores: &mut Stores) -> Draws {
+        let mut draws = Draws::default();
+        let zero_uv = [Vec2::ZERO; 4];
+        for (name, finish) in &self.materials {
+            let matching = self.quads.iter().filter(|(mat, _)| mat == name);
+            let vertices = flat(matching.map(|(_, corners)| (corners, &zero_uv)));
+            if vertices.is_empty() {
+                continue;
+            }
+            draw_triangles(stores, &mut draws, name, &vertices, &finish.material());
+        }
+        draws
+    }
+
+    fn parts_drawn(&self, stores: &mut Stores) -> Draws {
+        let mut draws = Draws::default();
+        let zero_uv = [Vec2::ZERO; 4];
+        for (i, (name, corners)) in self.quads.iter().enumerate() {
+            let vertices = flat(std::iter::once((corners, &zero_uv)));
+            draw_triangles(stores, &mut draws, name, &vertices, &part_material(i));
+        }
+        draws
+    }
+}
+
+/// Verifies Cornell box indirect color bleed, energy vs path tracing, leak freedom, and view modes.
+///
+/// Renders `cornell_box_lights.txt` with `Channel::BounceLight`, compares per-surface indirect
+/// energy against `traced_light(128, 8) - traced_light(128, 0)`, checks red/green color bleed on
+/// the white blocks, checks an exterior shadowed card outside the sealed back wall for zero light
+/// leaks, verifies `ViewMode::Image("bounce light irradiance")` renders cleanly, and verifies
+/// `ViewMode::PathTraced` with `bounce_light: Some(...)` reports `bounce_light_settling() == false`.
+pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
+    let scene = SimpleBox::read(include_str!("../references/cornell_box_lights.txt"));
+    let [width, height] = scene.size;
+    let Some(mut renderer) = bounce_renderer(width, height) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: scene.lights.clone(),
+        ..Stores::default()
+    };
+    let mut draws = scene.draws(&mut stores);
+    let parts = scene.parts_drawn(&mut stores);
+    // Sealed dark exterior compartment behind the back wall (z = 0.5592) to verify no light leak
+    // escapes through the box walls.
+    let dark_room_mat = Material {
+        base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        double_sided: false,
+        ..Material::default()
+    };
+    // Build a small sealed dark chamber outside the back wall (z in [0.62, 0.92]).
+    let chamber_quads = [
+        // Floor (+Y)
+        [
+            Vec3::new(0.10, 0.05, 0.92),
+            Vec3::new(0.45, 0.05, 0.92),
+            Vec3::new(0.45, 0.05, 0.62),
+            Vec3::new(0.10, 0.05, 0.62),
+        ],
+        // Ceiling (-Y)
+        [
+            Vec3::new(0.10, 0.45, 0.62),
+            Vec3::new(0.45, 0.45, 0.62),
+            Vec3::new(0.45, 0.45, 0.92),
+            Vec3::new(0.10, 0.45, 0.92),
+        ],
+        // Front inner wall near Cornell back wall (+Z)
+        [
+            Vec3::new(0.10, 0.05, 0.62),
+            Vec3::new(0.45, 0.05, 0.62),
+            Vec3::new(0.45, 0.45, 0.62),
+            Vec3::new(0.10, 0.45, 0.62),
+        ],
+        // Far inner wall (-Z)
+        [
+            Vec3::new(0.45, 0.05, 0.92),
+            Vec3::new(0.10, 0.05, 0.92),
+            Vec3::new(0.10, 0.45, 0.92),
+            Vec3::new(0.45, 0.45, 0.92),
+        ],
+        // Left inner wall (+X)
+        [
+            Vec3::new(0.10, 0.05, 0.92),
+            Vec3::new(0.10, 0.05, 0.62),
+            Vec3::new(0.10, 0.45, 0.62),
+            Vec3::new(0.10, 0.45, 0.92),
+        ],
+        // Right inner wall (-X)
+        [
+            Vec3::new(0.45, 0.05, 0.62),
+            Vec3::new(0.45, 0.05, 0.92),
+            Vec3::new(0.45, 0.45, 0.92),
+            Vec3::new(0.45, 0.45, 0.62),
+        ],
+    ];
+    let zero_uv = [Vec2::ZERO; 4];
+    let chamber_verts = flat(chamber_quads.iter().map(|q| (q, &zero_uv)));
+    draw_triangles(
+        &mut stores,
+        &mut draws,
+        "sealed exterior chamber",
+        &chamber_verts,
+        &dark_room_mat,
+    );
+
+    let (viewport, viewpoint) = (filling(scene.size), scene.viewpoint());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+
+    let light = BounceLight { spacing: 0.0625 };
+    let view = (viewport, viewpoint, &draws);
+    let (settle_frames, bounced) = settle_bounce(
+        &mut renderer,
+        &mut stores,
+        view,
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        MAX_SETTLE_FRAMES,
+    );
+    assert_all_finite(&bounced, "cornell bounce");
+
+    // Sample the tall block's red-facing side (quad 18) and short block's green-facing side
+    // (quad 15) while the settled probe volume is still warm (before `PathTraced` forgets it).
+    let red_side_view = look_at(
+        Vec3::new(0.52, 0.22, -0.15),
+        Vec3::new(0.42, 0.16, 0.34),
+        45.0,
+        0.01,
+    );
+    let red_side_img = render_bounce_frames(
+        &mut renderer,
+        &mut stores,
+        (viewport, red_side_view, &draws),
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        1.0,
+        1,
+    );
+    let green_side_view = look_at(
+        Vec3::new(0.03, 0.16, -0.25),
+        Vec3::new(0.11, 0.08, 0.16),
+        45.0,
+        0.01,
+    );
+    let green_side_img = render_bounce_frames(
+        &mut renderer,
+        &mut stores,
+        (viewport, green_side_view, &draws),
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        1.0,
+        1,
+    );
+
+    // Verify `ViewMode::Image("bounce light irradiance")` renders cleanly without validation errors.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: Some(light),
+            view_mode: Some(ViewMode::Image("bounce light irradiance")),
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    let atlas_pixels = frame_pixels(&mut renderer);
+    let atlas_nonzero = atlas_pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 0 || px[1] > 0 || px[2] > 0)
+        .count();
+    assert!(
+        atlas_nonzero > 64,
+        "bounce light irradiance debug view should show active probe texels, got {atlas_nonzero}"
+    );
+
+    // Check sealed exterior chamber behind the back wall for zero light leak.
+    let leak_view = look_at(
+        Vec3::new(0.275, 0.25, 0.86),
+        Vec3::new(0.275, 0.25, 0.62),
+        60.0,
+        0.01,
+    );
+    let leak_light = render_bounce_frames(
+        &mut renderer,
+        &mut stores,
+        (viewport, leak_view, &draws),
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        1.0,
+        4,
+    );
+    assert_all_finite(&leak_light, "cornell exterior leak");
+    let leak_mean = leak_light.iter().copied().sum::<Vec3>() / leak_light.len().max(1) as f32;
+    let leak_lum = luminance(leak_mean);
+    assert!(
+        leak_lum < 0.01,
+        "light leaked into sealed exterior chamber behind Cornell box: mean={leak_mean}, \
+         lum={leak_lum:.4}"
+    );
+
+    // Verify peeking non-bounce shading channels (`BaseColor`, `Occlusion`) retains warm probe
+    // atlases without triggering re-settling on the next bounce-lit frame.
+    for channel in [Channel::BaseColor, Channel::Occlusion] {
+        render_without_ui(
+            &mut renderer,
+            RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                bounce_light: Some(light),
+                view_mode: Some(ViewMode::Shading(channel)),
+                ..stores.data(viewport, viewpoint, &draws)
+            },
+        );
+    }
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: Some(light),
+            view_mode: Some(ViewMode::Shading(Channel::BounceLight)),
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    assert!(
+        !renderer.bounce_light_settling(),
+        "peeking BaseColor/Occlusion channels must retain warm probes without triggering re-settling"
+    );
+
+    // Verify `ViewMode::PathTraced` with `bounce_light: Some(...)` clears `bounce_light_settling()`
+    // even when probes were actively settling on the preceding frame.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            cut: true,
+            bounce_light: Some(light),
+            view_mode: Some(ViewMode::Shading(Channel::BounceLight)),
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    assert!(
+        renderer.bounce_light_settling(),
+        "a cut frame with bounce_light must begin settling before switching to PathTraced"
+    );
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: Some(light),
+            view_mode: Some(ViewMode::PathTraced {
+                samples: 1,
+                bounces: 1,
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    assert!(
+        !renderer.bounce_light_settling(),
+        "ViewMode::PathTraced with bounce_light: Some(...) must report bounce_light_settling() == false"
+    );
+
+    // Compare bounce light energy per surface against path-traced indirect light (paths(8) - paths(0)).
+    let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+    let red_side_inside = parts_inside(
+        &mut renderer,
+        &mut stores,
+        (viewport, red_side_view, &parts),
+    );
+    let (tall_red_side, tall_px) = mean_over(&red_side_img, &red_side_inside, &[18]);
+    let green_side_inside = parts_inside(
+        &mut renderer,
+        &mut stores,
+        (viewport, green_side_view, &parts),
+    );
+    let (short_green_side, short_px) = mean_over(&green_side_img, &green_side_inside, &[15]);
+    let all = traced_light(&mut renderer, &mut stores, view, 128, 8);
+    let direct = traced_light(&mut renderer, &mut stores, view, 128, 0);
+    let indirect: Vec<Vec3> = all
+        .iter()
+        .zip(&direct)
+        .map(|(a, d)| (*a - *d).max(Vec3::ZERO))
+        .collect();
+
+    let surfaces: [(&str, &[i32]); 7] = [
+        ("floor", &[0]),
+        ("ceiling", &[1, 2, 3, 4, 5, 6, 7, 8, 22]),
+        ("back wall", &[9]),
+        ("green wall", &[10]),
+        ("red wall", &[11]),
+        ("short block", &[12, 13, 14, 15, 16]),
+        ("tall block", &[17, 18, 19, 20, 21]),
+    ];
+    let mut worst_bright_err = 0.0f32;
+    let mut bounce_total = 0.0f64;
+    let mut paths_total = 0.0f64;
+    let mut missed = Vec::new();
+    for (name, quads) in surfaces {
+        let (bounce, count) = mean_over(&bounced, &inside, quads);
+        let (paths, _) = mean_over(&indirect, &inside, quads);
+        if count < 30 {
+            continue;
+        }
+        let bounce_lum = luminance(bounce);
+        let paths_lum = luminance(paths);
+        bounce_total += f64::from(bounce_lum) * count as f64;
+        paths_total += f64::from(paths_lum) * count as f64;
+        let ratio = bounce_lum / paths_lum.max(1e-6);
+        let err = (ratio - 1.0).abs();
+        let abs_err = (bounce_lum - paths_lum).abs();
+        println!(
+            "cornell {name}: bounce={bounce_lum:.4}, paths={paths_lum:.4}, ratio={ratio:.3} \
+             ({:+.1}%, abs={abs_err:.4}) over {count} px",
+            100.0 * (ratio - 1.0)
+        );
+        if paths_lum >= 0.08 {
+            worst_bright_err = worst_bright_err.max(err);
+            if err > 0.20 {
+                missed.push(format!("{name}: {:+.1}%", 100.0 * (ratio - 1.0)));
+            }
+        } else if abs_err > 0.025 || err > 0.40 {
+            missed.push(format!(
+                "{name}: {:+.1}% (abs={abs_err:.4})",
+                100.0 * (ratio - 1.0)
+            ));
+        }
+    }
+    let scene_err = ((bounce_total / paths_total.max(1e-9)) - 1.0).abs();
+    println!(
+        "cornell_box_color_bleed_and_energy: settled in {settle_frames} frames, \
+         worst_bright_err={:.1}%, scene_err={:.1}%, exterior_leak_lum={leak_lum:.5}",
+        100.0 * worst_bright_err,
+        100.0 * scene_err
+    );
+    // Verify red color bleed on the tall block's red-facing side (quad 18) and green color bleed on
+    // the short block's green-facing side (quad 15), captured right after settling above.
+    println!(
+        "cornell color bleed: tall_red_side={tall_red_side} ({tall_px} px), \
+         short_green_side={short_green_side} ({short_px} px)"
+    );
+    assert!(
+        tall_px >= 16,
+        "tall block red-facing side visible: {tall_px}"
+    );
+    assert!(
+        tall_red_side.x > tall_red_side.y * 1.15 && tall_red_side.x > tall_red_side.z * 1.15,
+        "expected red color bleed on white tall block facing red wall: {tall_red_side}"
+    );
+    assert!(
+        short_px >= 16,
+        "short block green-facing side visible: {short_px}"
+    );
+    assert!(
+        short_green_side.y > short_green_side.x * 1.10
+            && short_green_side.y > short_green_side.z * 1.15,
+        "expected green color bleed on white short block facing green wall: {short_green_side}"
+    );
+    assert!(
+        missed.is_empty() && scene_err <= 0.15,
+        "Cornell box bounce energy strayed from paths(8)-paths(0) (scene_err={:.1}%): {}",
+        100.0 * scene_err,
+        missed.join("; ")
+    );
+
+    shut_down(renderer);
+}
+
+/// Verifies an emissive-only Cornell box illuminates walls and floor with zero analytic lights.
+///
+/// Uses `cornell_box.txt` with zero lights and zero sky so all illumination arrives through the
+/// `frame.probes.irradiance != 0` unlit bypass and 16-ray MIS probe emitter NEE.
+pub(crate) fn bounce_light_emissive_only_cornell_box_lights_without_direct_lights() {
+    let mut scene = SimpleBox::read(include_str!("../references/cornell_box.txt"));
+    scene.camera = (
+        Vec3::new(0.278, 0.273, -0.25),
+        Vec3::new(0.278, 0.23, 0.30),
+        65.0,
+    );
+    let [width, height] = scene.size;
+    let Some(mut renderer) = bounce_renderer(width, height) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    assert!(stores.lights.is_empty() && stores.sky.is_none() && stores.atmosphere.is_none());
+    let draws = scene.draws(&mut stores);
+    let parts = scene.parts_drawn(&mut stores);
+    let (viewport, viewpoint) = (filling(scene.size), scene.viewpoint());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+
+    let light = BounceLight { spacing: 0.0625 };
+    let view = (viewport, viewpoint, &draws);
+    let (settle_frames, lit) = settle_bounce(
+        &mut renderer,
+        &mut stores,
+        view,
+        light,
+        None,
+        MAX_SETTLE_FRAMES,
+    );
+    assert_all_finite(&lit, "emissive cornell lit");
+
+    let bounce_channel = render_bounce_frames(
+        &mut renderer,
+        &mut stores,
+        view,
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        1.0,
+        1,
+    );
+    assert_all_finite(&bounce_channel, "emissive cornell bounce channel");
+
+    let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+    let paths = traced_light(&mut renderer, &mut stores, view, 128, 8);
+    let (floor_lit, floor_px) = mean_over(&lit, &inside, &[0]);
+    let (floor_paths, _) = mean_over(&paths, &inside, &[0]);
+    let (floor_bounce, _) = mean_over(&bounce_channel, &inside, &[0]);
+    let (back_lit, _) = mean_over(&lit, &inside, &[9]);
+    let (back_paths, _) = mean_over(&paths, &inside, &[9]);
+    let (green_wall, _) = mean_over(&lit, &inside, &[10]);
+    let (red_wall, _) = mean_over(&lit, &inside, &[11]);
+    let (short_lit, _) = mean_over(&lit, &inside, &[12, 13, 14, 15, 16]);
+    let (short_paths, _) = mean_over(&paths, &inside, &[12, 13, 14, 15, 16]);
+    let (tall_lit, _) = mean_over(&lit, &inside, &[17, 18, 19, 20, 21]);
+    let (tall_paths, _) = mean_over(&paths, &inside, &[17, 18, 19, 20, 21]);
+    println!(
+        "emissive_only_cornell: settled in {settle_frames} frames; floor={floor_lit} \
+         (paths={floor_paths}, bounce_ch={floor_bounce}, {floor_px} px), back={back_lit} \
+         (paths={back_paths}), green={green_wall}, red={red_wall}, short={short_lit} \
+         (paths={short_paths}), tall={tall_lit} (paths={tall_paths})"
+    );
+
+    // Without analytic lights or sky, normal lit view on non-emissive surfaces must come strictly
+    // from probes (not unlit raw base_color ~0.71 and not black) and track 8-bounce path tracing.
+    for (name, got, want) in [
+        ("floor", floor_lit, floor_paths),
+        ("back wall", back_lit, back_paths),
+        ("short block", short_lit, short_paths),
+        ("tall block", tall_lit, tall_paths),
+    ] {
+        let got_lum = luminance(got);
+        let want_lum = luminance(want);
+        let rel_err = (got_lum / want_lum.max(1e-6) - 1.0).abs();
+        assert!(
+            got_lum > 0.02 && got_lum < 0.60 && rel_err <= 0.20,
+            "emissive-only {name} strayed from paths(8): bounce={got} (lum={got_lum:.4}) vs \
+             paths={want} (lum={want_lum:.4}, err={:.1}%)",
+            100.0 * rel_err
+        );
+    }
+    let floor_match = (luminance(floor_lit) / luminance(floor_bounce).max(1e-6) - 1.0).abs();
+    assert!(
+        floor_match < 0.05,
+        "with zero direct lights, view_mode: None ({floor_lit}) must match Channel::BounceLight \
+         ({floor_bounce}), proving the unlit bypass fired"
+    );
+    assert!(
+        red_wall.x > red_wall.y * 2.5 && red_wall.x > red_wall.z * 2.5,
+        "red wall should be vividly red under emissive ceiling light: {red_wall}"
+    );
+    assert!(
+        green_wall.y > green_wall.x * 1.5 && green_wall.y > green_wall.z * 1.5,
+        "green wall should be vividly green under emissive ceiling light: {green_wall}"
+    );
+
+    shut_down(renderer);
+}
+
+/// Verifies temporal stability (p99 <= 4 sRGB levels), spatial wall smoothness, and determinism.
+pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
+    let mut scene = SimpleBox::read(include_str!("../references/cornell_box_lights.txt"));
+    scene.camera = (
+        Vec3::new(0.278, 0.273, 0.02),
+        Vec3::new(0.278, 0.273, 0.5),
+        80.0,
+    );
+    let [width, height] = scene.size;
+    let light = BounceLight { spacing: 0.125 };
+
+    struct StabilityRun {
+        settle_frames: u32,
+        sequence: Vec<Vec<Vec3>>,
+        final_pixels: Vec<u8>,
+        bounce_only: Vec<Vec3>,
+        inside: Vec<i32>,
+    }
+
+    let run_once = |target_frames: Option<u32>| -> Option<StabilityRun> {
+        let mut renderer = bounce_renderer(width, height)?;
+        let mut stores = Stores {
+            lights: scene.lights.clone(),
+            ..Stores::default()
+        };
+        let draws = scene.draws(&mut stores);
+        let parts = scene.parts_drawn(&mut stores);
+        let (viewport, viewpoint) = (filling(scene.size), scene.viewpoint());
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+
+        let view = (viewport, viewpoint, &draws);
+        let settle_frames = if let Some(exact) = target_frames {
+            let _ = render_bounce_frames(&mut renderer, &mut stores, view, light, None, 1.0, exact);
+            exact
+        } else {
+            let (frames, _) = settle_bounce(
+                &mut renderer,
+                &mut stores,
+                view,
+                light,
+                None,
+                MAX_SETTLE_FRAMES,
+            );
+            frames
+        };
+
+        let mut sequence = Vec::with_capacity(16);
+        let mut final_pixels = Vec::new();
+        renderer.read_light(true);
+        for step in 0..16 {
+            let data = RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                bounce_light: Some(light),
+                // Use `Channel::BounceLight` so `kept_view` never short-circuits probe updates
+                // and temporal jitter is measured directly on steady-state bounce light.
+                view_mode: Some(ViewMode::Shading(Channel::BounceLight)),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            sequence.push(light_read(&renderer));
+            if step == 15 {
+                final_pixels = frame_pixels(&mut renderer);
+            }
+        }
+        let bounce_only = render_bounce_frames(
+            &mut renderer,
+            &mut stores,
+            view,
+            light,
+            Some(ViewMode::Shading(Channel::BounceLight)),
+            1.0,
+            1,
+        );
+        let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+        shut_down(renderer);
+        Some(StabilityRun {
+            settle_frames,
+            sequence,
+            final_pixels,
+            bounce_only,
+            inside,
+        })
+    };
+
+    let Some(StabilityRun {
+        settle_frames,
+        sequence: seq_a,
+        final_pixels: pixels_a,
+        bounce_only,
+        inside,
+    }) = run_once(None)
+    else {
+        return;
+    };
+    let mut worst_step_p99 = 0.0f32;
+    let mut worst_step_max = 0.0f32;
+    for pair in seq_a.windows(2) {
+        let (_, p99, max) = srgb_delta_stats(&pair[0], &pair[1]);
+        worst_step_p99 = worst_step_p99.max(p99);
+        worst_step_max = worst_step_max.max(max);
+    }
+    let (span_mean, span_p99, span_max) = srgb_delta_stats(&seq_a[0], &seq_a[15]);
+    println!(
+        "static_stability: settled in {settle_frames} frames; consecutive p99={worst_step_p99:.2} \
+         (max={worst_step_max:.2}); 16-frame span mean={span_mean:.2}, p99={span_p99:.2}, \
+         max={span_max:.2} sRGB levels"
+    );
+    assert!(
+        worst_step_p99 <= 4.0,
+        "consecutive frame p99 sRGB delta {worst_step_p99:.2} exceeds 4.0 levels"
+    );
+    assert!(
+        span_p99 <= 4.0,
+        "16-frame span p99 sRGB delta {span_p99:.2} exceeds 4.0 levels (crawling mottling)"
+    );
+
+    // Spatial smoothness on a flat patch of the white back wall (quad 9) in Channel::BounceLight:
+    // check local high-frequency roughness against each pixel's 3x3 neighborhood mean.
+    let mut patch_lums = Vec::new();
+    let mut laplacian_sq = 0.0f32;
+    let mut laplacian_count = 0usize;
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let idx = (y * width + x) as usize;
+            if inside[idx] != 9 {
+                continue;
+            }
+            let mut neighbor_sum = 0.0f32;
+            let mut all_wall = true;
+            for dy in -1..=1i32 {
+                for dx in -1..=1i32 {
+                    let ni = ((y as i32 + dy) as u32 * width + (x as i32 + dx) as u32) as usize;
+                    if inside[ni] != 9 {
+                        all_wall = false;
+                        break;
+                    }
+                    neighbor_sum += luminance(bounce_only[ni]);
+                }
+            }
+            if !all_wall {
+                continue;
+            }
+            let lum = luminance(bounce_only[idx]);
+            patch_lums.push(lum);
+            let local_mean = neighbor_sum / 9.0;
+            let diff = lum - local_mean;
+            laplacian_sq += diff * diff;
+            laplacian_count += 1;
+        }
+    }
+    assert!(
+        laplacian_count >= 100,
+        "expected >= 100 interior back-wall pixels, got {laplacian_count}"
+    );
+    let patch_mean = patch_lums.iter().sum::<f32>() / patch_lums.len() as f32;
+    let local_rms = (laplacian_sq / laplacian_count as f32).sqrt();
+    let rel_roughness = local_rms / patch_mean.max(1e-6);
+    println!(
+        "static_stability wall patch ({laplacian_count} px): mean={patch_mean:.4}, \
+         local_rms={local_rms:.5}, rel_roughness={rel_roughness:.4}"
+    );
+    assert!(
+        rel_roughness < 0.025,
+        "back wall bounce light shows excessive spatial mottling: rel_roughness={rel_roughness:.4}"
+    );
+
+    // Determinism: a fresh second renderer executing identical frames must produce byte-identical pixels.
+    let StabilityRun {
+        sequence: seq_b,
+        final_pixels: pixels_b,
+        ..
+    } = run_once(Some(settle_frames)).expect("second renderer matches first");
+    assert_eq!(
+        pixels_a, pixels_b,
+        "two fresh renderers running identical bounce-light frames diverged in sRGB pixels"
+    );
+    assert_eq!(
+        seq_a[15], seq_b[15],
+        "two fresh renderers running identical bounce-light frames diverged in HDR light"
+    );
+}
+
+/// Verifies cell-normalized FP16 distance moments stay finite at extreme spacings (128 and 0.03125).
+pub(crate) fn bounce_light_extreme_spacing_fp16_no_nan_or_inf() {
+    const SIZE: u32 = 96;
+    let viewport = filling([SIZE, SIZE]);
+
+    // Case 1: Large spacing = 128.0 at macro scale so cascade 0 = 128, cascade 1 = 256,
+    // cascade 2 = 512 (old world-space moments overflowed FP16 65,504 to +Inf/NaN).
+    {
+        let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+            return;
+        };
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, y| {
+            if y < 2 {
+                [0.6, 0.7, 0.9]
+            } else {
+                [0.1, 0.1, 0.1]
+            }
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(3.0),
+            ..sun(Vec3::new(0.4, -0.8, -0.4), None)
+        }];
+        let mut draws = Draws::default();
+        let floor_mat = Material {
+            base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        };
+        let wall_mat = Material {
+            base_color: Vec4::new(0.8, 0.2, 0.15, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        };
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "macro floor",
+            [
+                Vec3::new(-12000.0, -50.0, -12000.0),
+                Vec3::new(12000.0, 0.0, 12000.0),
+            ],
+            &floor_mat,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "macro red wall",
+            [
+                Vec3::new(-6000.0, 0.0, -4000.0),
+                Vec3::new(6000.0, 3500.0, -3400.0),
+            ],
+            &wall_mat,
+        );
+        let viewpoint = look_at(
+            Vec3::new(0.0, 1200.0, 7500.0),
+            Vec3::new(0.0, 600.0, -3400.0),
+            60.0,
+            2.0,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let light = BounceLight { spacing: 128.0 };
+        let bounce = render_bounce_frames(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            light,
+            Some(ViewMode::Shading(Channel::BounceLight)),
+            1.0,
+            30,
+        );
+        assert_all_finite(&bounce, "spacing=128 bounce");
+        let max_lum = bounce.iter().copied().map(luminance).fold(0.0f32, f32::max);
+        let mean_lum = bounce.iter().copied().map(luminance).sum::<f32>() / bounce.len() as f32;
+        println!("extreme_spacing(128.0): 30 frames, mean_lum={mean_lum:.4}, max_lum={max_lum:.4}");
+        assert!(
+            mean_lum > 1e-4 && max_lum < 100.0,
+            "spacing=128.0 bounce light out of bounds: mean={mean_lum}, max={max_lum}"
+        );
+        shut_down(renderer);
+    }
+
+    // Case 2: Tiny spacing = 0.03125 in a miniature room (old FP16 subnormal underflow).
+    {
+        let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+            return;
+        };
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Point,
+                position: Vec3::new(0.0, 0.16, 0.0),
+                direction: Vec3::NEG_Y,
+                color: Vec3::splat(0.08),
+                range: None,
+                shadow_distance: None,
+            }],
+            ..Stores::default()
+        };
+        let mut draws = Draws::default();
+        let white = Material {
+            base_color: Vec4::new(0.75, 0.75, 0.75, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        };
+        let red = Material {
+            base_color: Vec4::new(0.85, 0.1, 0.1, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        };
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "mini floor",
+            [Vec3::new(-0.25, -0.05, -0.25), Vec3::new(0.25, 0.0, 0.25)],
+            &white,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "mini ceiling",
+            [Vec3::new(-0.25, 0.25, -0.25), Vec3::new(0.25, 0.30, 0.25)],
+            &white,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "mini back wall",
+            [Vec3::new(-0.25, 0.0, -0.30), Vec3::new(0.25, 0.25, -0.25)],
+            &white,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "mini red wall",
+            [Vec3::new(-0.30, 0.0, -0.25), Vec3::new(-0.25, 0.25, 0.25)],
+            &red,
+        );
+        let viewpoint = look_at(
+            Vec3::new(0.05, 0.12, 0.22),
+            Vec3::new(0.0, 0.10, -0.25),
+            65.0,
+            0.005,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let light = BounceLight { spacing: 0.03125 };
+        let bounce = render_bounce_frames(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            light,
+            Some(ViewMode::Shading(Channel::BounceLight)),
+            1.0,
+            30,
+        );
+        assert_all_finite(&bounce, "spacing=0.03125 bounce");
+        let max_lum = bounce.iter().copied().map(luminance).fold(0.0f32, f32::max);
+        let mean_lum = bounce.iter().copied().map(luminance).sum::<f32>() / bounce.len() as f32;
+        println!(
+            "extreme_spacing(0.03125): 30 frames, mean_lum={mean_lum:.4}, max_lum={max_lum:.4}"
+        );
+        assert!(
+            mean_lum > 1e-4 && max_lum < 100.0,
+            "spacing=0.03125 bounce light out of bounds: mean={mean_lum}, max={max_lum}"
+        );
+        shut_down(renderer);
+    }
+}
+
+/// Verifies diffuse-only probe hits and radiance clamping resist specular and emissive fireflies.
+pub(crate) fn bounce_light_bright_specular_and_emissive_firefly_resistance() {
+    const SIZE: u32 = 96;
+    let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: vec![RenderLight {
+            color: Vec3::splat(1.0e6),
+            ..sun(Vec3::new(0.25, -0.95, -0.18), None)
+        }],
+        ..Stores::default()
+    };
+    let mut draws = Draws::default();
+    let mut parts = Draws::default();
+    let mirror = Material {
+        base_color: Vec4::new(0.95, 0.95, 0.95, 1.0),
+        workflow: metallic(1.0, 0.045),
+        ..Material::default()
+    };
+    let dark_glossy = Material {
+        base_color: Vec4::new(0.01, 0.01, 0.01, 1.0),
+        workflow: metallic(0.0, 0.045),
+        ..Material::default()
+    };
+    let matte_receiver = Material {
+        base_color: Vec4::new(0.75, 0.75, 0.75, 1.0),
+        workflow: metallic(0.0, 0.95),
+        ..Material::default()
+    };
+    let hot_strip = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 1.0),
+        emissive: Vec3::splat(1.0e5),
+        ..Material::default()
+    };
+
+    // Smooth metallic mirror floor (`roughness = 0.045`) directly under the 1e6 lux sun.
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 0)),
+        "mirror floor",
+        [Vec3::new(-4.0, -0.2, -4.0), Vec3::new(4.0, 0.0, 4.0)],
+        &mirror,
+    );
+    // Smooth dark dielectric panel (`roughness = 0.045`) also hit by the 1e6 lux sun.
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 1)),
+        "glossy panel",
+        [Vec3::new(-1.5, 0.0, -0.8), Vec3::new(1.5, 0.1, 0.8)],
+        &dark_glossy,
+    );
+    // Matte white receiver wall facing the mirror and narrow 1e5 emissive strip.
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 2)),
+        "receiver wall",
+        [Vec3::new(-3.0, 0.0, -2.8), Vec3::new(3.0, 2.5, -2.5)],
+        &matte_receiver,
+    );
+    // Thin 1e5 bright emissive strip on the right side facing the receiver wall.
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 3)),
+        "emissive strip",
+        [Vec3::new(2.6, 0.8, -1.2), Vec3::new(2.7, 1.0, -1.1)],
+        &hot_strip,
+    );
+
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = look_at(
+        Vec3::new(-0.5, 1.3, 2.6),
+        Vec3::new(0.0, 1.1, -2.5),
+        60.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+
+    let light = BounceLight { spacing: 0.5 };
+    let bounce = render_bounce_frames(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        1.0,
+        30,
+    );
+    assert_all_finite(&bounce, "firefly resistance bounce");
+
+    let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+    let (wall_mean, wall_px) = mean_over(&bounce, &inside, &[2]);
+    let wall_max = bounce
+        .iter()
+        .zip(&inside)
+        .filter(|(_, p)| **p == 2)
+        .map(|(c, _)| luminance(*c))
+        .fold(0.0f32, f32::max);
+    let wall_lum = luminance(wall_mean);
+    let full_max = bounce.iter().copied().map(luminance).fold(0.0f32, f32::max);
+    println!(
+        "firefly_resistance: 30 frames, wall_mean_lum={wall_lum:.2}, wall_max_lum={wall_max:.2} \
+         ({wall_px} px), full_max_lum={full_max:.2}"
+    );
+    assert!(wall_px >= 100, "receiver wall visible: {wall_px} px");
+    // Bounded indirect luminance: well below FP16 saturation (65,504), no GGX specular explosion.
+    assert!(
+        wall_lum > 0.1 && wall_max < 20_000.0 && full_max <= 65_504.0,
+        "indirect luminance out of expected firefly-safe range: wall_mean={wall_lum}, \
+         wall_max={wall_max}, full_max={full_max}"
+    );
+    // Check wall does not have extreme isolated firefly spikes relative to its mean.
+    assert!(
+        wall_max < wall_lum * 8.0 + 10.0,
+        "firefly spike detected on receiver wall: max={wall_max} vs mean={wall_lum}"
+    );
+
+    shut_down(renderer);
+}
+
+/// Verifies single-sided solid glass transmits bounce light cleanly without blacking out probes.
+pub(crate) fn bounce_light_solid_glass_transmits_without_blackout() {
+    const SIZE: [u32; 2] = [128, 96];
+    let viewport = filling(SIZE);
+    let viewpoint = look_at(
+        Vec3::new(-1.35, 1.35, 1.35),
+        Vec3::new(-0.45, 0.25, 0.0),
+        60.0,
+        0.05,
+    );
+
+    let run_divider = |use_glass: bool| -> Option<(u32, Vec3, Vec3, f32, usize)> {
+        let mut renderer = bounce_renderer(SIZE[0], SIZE[1])?;
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Point,
+                position: Vec3::new(0.85, 1.1, 0.0),
+                direction: Vec3::NEG_Y,
+                color: Vec3::splat(16.0),
+                range: None,
+                shadow_distance: None,
+            }],
+            ..Stores::default()
+        };
+        let mut draws = Draws::default();
+        let mut parts = Draws::default();
+        let white = Material {
+            base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+            workflow: metallic(0.0, 0.95),
+            specular: 0.0,
+            double_sided: false,
+            ..Material::default()
+        };
+        let red = Material {
+            base_color: Vec4::new(0.9, 0.05, 0.04, 1.0),
+            workflow: metallic(0.0, 0.95),
+            specular: 0.0,
+            double_sided: false,
+            ..Material::default()
+        };
+        let divider = if use_glass {
+            Material {
+                base_color: Vec4::ONE,
+                workflow: metallic(0.0, 0.0),
+                transmission: 1.0,
+                ior: 1.5,
+                volume: Some(Volume {
+                    attenuation_color: Vec3::ONE,
+                    attenuation_distance: f32::INFINITY,
+                }),
+                double_sided: false,
+                ..Material::default()
+            }
+        } else {
+            Material {
+                base_color: Vec4::new(0.02, 0.02, 0.02, 1.0),
+                workflow: metallic(0.0, 1.0),
+                specular: 0.0,
+                double_sided: false,
+                ..Material::default()
+            }
+        };
+
+        // White floor on the receiving side (left of divider).
+        push_box(
+            &mut stores,
+            &mut draws,
+            Some((&mut parts, 0)),
+            "white floor",
+            [Vec3::new(-2.0, -0.2, -2.0), Vec3::new(1.5, 0.0, 2.0)],
+            &white,
+        );
+        // Brightly lit red wall on the right side (+X).
+        push_box(
+            &mut stores,
+            &mut draws,
+            Some((&mut parts, 1)),
+            "red wall",
+            [Vec3::new(1.2, 0.0, -2.0), Vec3::new(1.5, 2.2, 2.0)],
+            &red,
+        );
+        // Ceiling & side enclosure so light travels through the divider rather than around it.
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "ceiling",
+            [Vec3::new(-2.0, 2.2, -2.0), Vec3::new(1.5, 2.5, 2.0)],
+            &white,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "back wall",
+            [Vec3::new(-2.0, 0.0, -2.2), Vec3::new(1.5, 2.2, -2.0)],
+            &white,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "front wall",
+            [Vec3::new(-2.0, 0.0, 2.0), Vec3::new(1.5, 2.2, 2.2)],
+            &white,
+        );
+        // Single-sided solid glass block (or opaque control wall) between lit red wall and floor.
+        push_box(
+            &mut stores,
+            &mut draws,
+            Some((&mut parts, 5)),
+            "divider",
+            [Vec3::new(-0.15, 0.0, -2.0), Vec3::new(0.15, 2.2, 2.0)],
+            &divider,
+        );
+
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+
+        let light = BounceLight { spacing: 0.4 };
+        let (frames, bounce) = settle_bounce(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            light,
+            Some(ViewMode::Shading(Channel::BounceLight)),
+            MAX_SETTLE_FRAMES,
+        );
+        assert_all_finite(&bounce, "solid glass bounce");
+        let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+        let (floor_mean, floor_px) = mean_over(&bounce, &inside, &[0]);
+        // Floor pixels closest to the glass block (right half of visible floor pixels) check that
+        // adjacent probes stay active instead of blacking out.
+        let mut near_sum = Vec3::ZERO;
+        let mut near_px = 0usize;
+        let mut min_floor_lum = f32::INFINITY;
+        for y in 0..SIZE[1] {
+            for x in 0..SIZE[0] {
+                let i = (y * SIZE[0] + x) as usize;
+                if inside[i] == 0 {
+                    let lum = luminance(bounce[i]);
+                    min_floor_lum = min_floor_lum.min(lum);
+                    if x >= SIZE[0] / 2 {
+                        near_sum += bounce[i];
+                        near_px += 1;
+                    }
+                }
+            }
+        }
+        let near_mean = near_sum / near_px.max(1) as f32;
+        shut_down(renderer);
+        Some((frames, floor_mean, near_mean, min_floor_lum, floor_px))
+    };
+
+    let Some((glass_frames, glass_floor, glass_near, glass_min_lum, floor_px)) = run_divider(true)
+    else {
+        return;
+    };
+    let (opaque_frames, opaque_floor, _, _, _) =
+        run_divider(false).expect("opaque control matches glass renderer");
+
+    let glass_lum = luminance(glass_floor);
+    let opaque_lum = luminance(opaque_floor);
+    println!(
+        "solid_glass: glass settled in {glass_frames}f (floor={glass_floor}, near={glass_near}, \
+         min_lum={glass_min_lum:.4}, {floor_px} px); opaque settled in {opaque_frames}f \
+         (floor={opaque_floor})"
+    );
+    assert!(floor_px >= 200, "receiving white floor visible: {floor_px}");
+    assert!(
+        glass_lum > 0.05 && glass_lum > opaque_lum * 3.0,
+        "solid glass failed to transmit bounce light: glass={glass_floor} vs opaque={opaque_floor}"
+    );
+    assert!(
+        glass_floor.x > glass_floor.y * 1.4 && glass_floor.x > glass_floor.z * 1.4,
+        "transmitted bounce light through clear glass should carry red tint: {glass_floor}"
+    );
+    assert!(
+        luminance(glass_near) > glass_lum * 0.5 && glass_min_lum > glass_lum * 0.25,
+        "probes adjacent to solid glass blacked out: near={glass_near}, min_lum={glass_min_lum:.4}, \
+         mean_lum={glass_lum:.4}"
+    );
+}
+
+/// Verifies retained-scene bounce light stays accurate across a 1,024-unit floating-origin rebase.
+pub(crate) fn bounce_light_follows_floating_origin_rebase() {
+    const SIZE: u32 = 96;
+    let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: vec![RenderLight {
+            color: Vec3::splat(4.0),
+            ..sun(Vec3::new(0.4, -0.7, -0.6), None)
+        }],
+        ..Stores::default()
+    };
+    let square = model_square(&mut stores.meshes);
+    let white = stores.materials.add(&Material {
+        base_color: Vec4::new(0.75, 0.75, 0.75, 1.0),
+        workflow: metallic(0.0, 0.9),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let red = stores.materials.add(&Material {
+        base_color: Vec4::new(0.85, 0.08, 0.06, 1.0),
+        workflow: metallic(0.0, 0.9),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let green = stores.materials.add(&Material {
+        base_color: Vec4::new(0.1, 0.75, 0.12, 1.0),
+        workflow: metallic(0.0, 0.9),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let (mats, shaders) = (&stores.materials, &mut stores.shaders);
+    let white_draw = MeshDraw::with_material(square, white, mats, shaders);
+    let red_draw = MeshDraw::with_material(square, red, mats, shaders);
+    let green_draw = MeshDraw::with_material(square, green, mats, shaders);
+
+    // Retained Scene room (never re-submitted after rebase).
+    stores
+        .scene
+        .set(0, facing_up(4.0, Vec3::new(0.0, 0.0, 0.0)), &white_draw, 1);
+    stores.scene.set(
+        1,
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 4.0, 1.0),
+            Quat::from_rotation_x(FRAC_PI_2),
+            Vec3::new(0.0, 2.5, 0.0),
+        ),
+        &white_draw,
+        2,
+    );
+    stores.scene.set(
+        2,
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 2.5, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 1.25, -2.0),
+        ),
+        &white_draw,
+        3,
+    );
+    stores.scene.set(
+        3,
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 2.5, 1.0),
+            Quat::from_rotation_y(FRAC_PI_2),
+            Vec3::new(-2.0, 1.25, 0.0),
+        ),
+        &red_draw,
+        4,
+    );
+    stores.scene.set(
+        4,
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 2.5, 1.0),
+            Quat::from_rotation_y(-FRAC_PI_2),
+            Vec3::new(2.0, 1.25, 0.0),
+        ),
+        &green_draw,
+        5,
+    );
+
+    let mut draws = Draws::default();
+    draws.draw_scene();
+
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = look_at(
+        Vec3::new(0.0, 1.2, 2.6),
+        Vec3::new(0.0, 1.1, -2.0),
+        60.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+    let light = BounceLight { spacing: 0.5 };
+    let view = (viewport, viewpoint, &draws);
+    let (settle_frames, before) = settle_bounce(
+        &mut renderer,
+        &mut stores,
+        view,
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        MAX_SETTLE_FRAMES,
+    );
+    assert_all_finite(&before, "rebase before");
+    let before_mean = before.iter().copied().sum::<Vec3>() / before.len() as f32;
+    assert!(
+        luminance(before_mean) > 0.08,
+        "pre-rebase room should have strong bounce light: {before_mean}"
+    );
+
+    // Shift floating origin by (1024, 0, 0) without re-submitting retained Scene slots.
+    let rebased_origin = DVec3::new(1024.0, 0.0, 0.0);
+    renderer.read_light(true);
+    let mut after_immediate = Vec::new();
+    let mut after_traced = Vec::new();
+    for step in 1..=16 {
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            origin: rebased_origin,
+            bounce_light: Some(light),
+            view_mode: Some(ViewMode::Shading(Channel::BounceLight)),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if step == 1 {
+            after_immediate = light_read(&renderer);
+        }
+        if step == 16 {
+            after_traced = light_read(&renderer);
+        }
+    }
+    assert_all_finite(&after_immediate, "rebase immediate");
+    assert_all_finite(&after_traced, "rebase +16 frames");
+
+    let (imm_mean_d, imm_p99, imm_max) = srgb_delta_stats(&before, &after_immediate);
+    let (tr_mean_d, tr_p99, tr_max) = srgb_delta_stats(&before, &after_traced);
+    let after_mean = after_traced.iter().copied().sum::<Vec3>() / after_traced.len() as f32;
+    let energy_off = (luminance(after_mean) / luminance(before_mean) - 1.0).abs();
+    println!(
+        "floating_origin_rebase: settled in {settle_frames}f; +1f delta mean={imm_mean_d:.2} \
+         p99={imm_p99:.2} max={imm_max:.2}; +16f delta mean={tr_mean_d:.2} p99={tr_p99:.2} \
+         max={tr_max:.2}; energy_off={:.2}%",
+        100.0 * energy_off
+    );
+    assert!(
+        imm_p99 <= 4.0,
+        "immediate post-rebase frame drifted: p99={imm_p99:.2} sRGB levels"
+    );
+    assert!(
+        tr_p99 <= 6.0 && energy_off < 0.05,
+        "post-rebase probe tracing diverged after 16 frames: p99={tr_p99:.2}, \
+         energy_off={:.2}% (before={before_mean}, after={after_mean})",
+        100.0 * energy_off
+    );
+
+    shut_down(renderer);
+}
+
+/// Verifies a thick single-sided slab neither leaks light into a dark room nor blots the lit side.
+pub(crate) fn bounce_light_single_sided_slab_neither_blots_nor_leaks() {
+    const SIZE: [u32; 2] = [128, 96];
+    let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, y| {
+        if y < 2 {
+            [0.8, 0.85, 0.95]
+        } else {
+            [0.05, 0.05, 0.05]
+        }
+    });
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(6.0),
+        ..sun(Vec3::new(-0.75, -0.6, -0.25), None)
+    }];
+
+    // Strictly single-sided opaque matte material (`double_sided: false`).
+    let single_sided = Material {
+        base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+        workflow: metallic(0.0, 0.95),
+        specular: 0.0,
+        double_sided: false,
+        ..Material::default()
+    };
+    let mut draws = Draws::default();
+    let mut parts = Draws::default();
+
+    // Floor spanning both the sealed dark room (x in [-3.5, -0.15]) and bright sunlit exterior (x > 0.35).
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 0)),
+        "floor",
+        [Vec3::new(-4.0, -0.3, -3.0), Vec3::new(6.0, 0.0, 3.0)],
+        &single_sided,
+    );
+    // Thick opaque single-sided separating slab spanning x in [-0.15, 0.35].
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 1)),
+        "separating slab",
+        [Vec3::new(-0.15, 0.0, -3.0), Vec3::new(0.35, 2.5, 3.0)],
+        &single_sided,
+    );
+    // Watertight thick single-sided walls sealing the dark room (x in [-3.5, -0.15], y in [0, 2.5], z in [-2.5, 2.5]).
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 2)),
+        "dark ceiling",
+        [Vec3::new(-4.0, 2.5, -3.0), Vec3::new(0.35, 2.8, 3.0)],
+        &single_sided,
+    );
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 3)),
+        "dark far wall",
+        [Vec3::new(-4.0, 0.0, -3.0), Vec3::new(-3.5, 2.5, 3.0)],
+        &single_sided,
+    );
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 4)),
+        "dark back wall",
+        [Vec3::new(-3.5, 0.0, -3.0), Vec3::new(-0.15, 2.5, -2.5)],
+        &single_sided,
+    );
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 5)),
+        "dark front wall",
+        [Vec3::new(-3.5, 0.0, 2.5), Vec3::new(-0.15, 2.5, 3.0)],
+        &single_sided,
+    );
+
+    let viewport = filling(SIZE);
+    let dark_view = look_at(
+        Vec3::new(-2.8, 1.3, 1.7),
+        Vec3::new(-0.15, 0.9, -0.2),
+        65.0,
+        0.05,
+    );
+    let bright_view = look_at(
+        Vec3::new(3.2, 1.35, 1.4),
+        Vec3::new(0.35, 1.05, 0.0),
+        60.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, dark_view, &draws);
+    settle(&mut renderer, &mut stores, viewport, dark_view, &parts);
+
+    let light = BounceLight { spacing: 0.5 };
+    // 1. Sealed dark side: inspect SkyLight (sky visibility + bounce indirect) with zero direct lights
+    //    able to enter (also check full lit shading without shadow maps using Channel::SkyLight, which
+    //    includes both sky visibility AND indirect bounce).
+    let (dark_frames, dark_sky_and_bounce) = settle_bounce(
+        &mut renderer,
+        &mut stores,
+        (viewport, dark_view, &draws),
+        light,
+        Some(ViewMode::Shading(Channel::SkyLight)),
+        MAX_SETTLE_FRAMES,
+    );
+    assert_all_finite(&dark_sky_and_bounce, "single-sided dark room");
+    let dark_inside = parts_inside(&mut renderer, &mut stores, (viewport, dark_view, &parts));
+    let (dark_slab_mean, dark_slab_px) = mean_over(&dark_sky_and_bounce, &dark_inside, &[1]);
+    let (dark_floor_mean, dark_floor_px) = mean_over(&dark_sky_and_bounce, &dark_inside, &[0]);
+    let dark_max = dark_sky_and_bounce
+        .iter()
+        .copied()
+        .map(luminance)
+        .fold(0.0f32, f32::max);
+    println!(
+        "single_sided_slab (dark): settled in {dark_frames}f; dark_slab={dark_slab_mean} \
+         ({dark_slab_px} px), dark_floor={dark_floor_mean} ({dark_floor_px} px), \
+         max_lum={dark_max:.5}"
+    );
+    assert!(
+        dark_slab_px >= 200 && dark_floor_px >= 200,
+        "dark room floor ({dark_floor_px}) and slab ({dark_slab_px}) visible"
+    );
+    assert!(
+        luminance(dark_slab_mean) < 0.01 && luminance(dark_floor_mean) < 0.01 && dark_max < 0.03,
+        "sun/sky leaked through single-sided slab into sealed dark room: slab={dark_slab_mean}, \
+         floor={dark_floor_mean}, max={dark_max:.4}"
+    );
+
+    // 2. Bright sunlit side: trigger a cut so probes settle fresh on the bright side, then inspect
+    //    Channel::BounceLight on the slab's sunlit face (x = 0.35) for backface dark blotches.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            cut: true,
+            bounce_light: Some(light),
+            view_mode: Some(ViewMode::Shading(Channel::BounceLight)),
+            ..stores.data(viewport, bright_view, &draws)
+        },
+    );
+    let (bright_frames, bright_bounce) = settle_bounce(
+        &mut renderer,
+        &mut stores,
+        (viewport, bright_view, &draws),
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        MAX_SETTLE_FRAMES,
+    );
+    assert_all_finite(&bright_bounce, "single-sided bright side");
+    let bright_inside = parts_inside(&mut renderer, &mut stores, (viewport, bright_view, &parts));
+    let (bright_slab_mean, bright_slab_px) = mean_over(&bright_bounce, &bright_inside, &[1]);
+    let bright_slab_lum = luminance(bright_slab_mean);
+    let bright_slab_min = bright_bounce
+        .iter()
+        .zip(&bright_inside)
+        .filter(|(_, p)| **p == 1)
+        .map(|(c, _)| luminance(*c))
+        .fold(f32::INFINITY, f32::min);
+    println!(
+        "single_sided_slab (bright): settled in {bright_frames}f; bright_slab_lum={bright_slab_lum:.4}, \
+         min_lum={bright_slab_min:.4}, ratio={:.2} ({bright_slab_px} px)",
+        bright_slab_min / bright_slab_lum.max(1e-6)
+    );
+    assert!(
+        bright_slab_px >= 200,
+        "bright slab face visible: {bright_slab_px}"
+    );
+    assert!(
+        bright_slab_lum > 0.15,
+        "bright sunlit slab face should receive healthy indirect bounce from sunlit floor: \
+         {bright_slab_mean}"
+    );
+    assert!(
+        bright_slab_min > bright_slab_lum * 0.35,
+        "dark backface blotch detected on bright side of single-sided slab: \
+         min={bright_slab_min:.4} vs mean={bright_slab_lum:.4}"
+    );
+
+    shut_down(renderer);
+}
+
+/// Verifies a steep normal-mapped wall receives smooth bounce light without dark normal-bias stripes.
+pub(crate) fn bounce_light_normal_mapped_wall_no_dark_bias_artifacts() {
+    const SIZE: u32 = 128;
+    let Some(mut renderer) = bounce_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: vec![
+            RenderLight {
+                kind: RenderLightKind::Point,
+                position: Vec3::new(-1.3, 1.3, 0.2),
+                direction: Vec3::NEG_Y,
+                color: Vec3::splat(6.0),
+                range: None,
+                shadow_distance: None,
+            },
+            RenderLight {
+                kind: RenderLightKind::Point,
+                position: Vec3::new(1.3, 1.3, 0.2),
+                direction: Vec3::NEG_Y,
+                color: Vec3::splat(6.0),
+                range: None,
+                shadow_distance: None,
+            },
+        ],
+        ..Stores::default()
+    };
+
+    // Steep alternating left/right normal map (`nx = +-0.82`, `nz = sqrt(1 - 0.82^2) ~ 0.57`).
+    let map_w = 16u32;
+    let map_h = 16u32;
+    let mut normal_pixels = Vec::with_capacity((map_w * map_h * 4) as usize);
+    for _y in 0..map_h {
+        for x in 0..map_w {
+            let nx: f32 = if (x / 2).is_multiple_of(2) {
+                -0.82
+            } else {
+                0.82
+            };
+            let nz = (1.0 - nx * nx).sqrt();
+            let enc = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            normal_pixels.extend_from_slice(&[enc(nx), enc(0.0), enc(nz), 255]);
+        }
+    }
+    let normal_tex = stores
+        .textures
+        .add(
+            "steep stripes normal",
+            [map_w, map_h],
+            &normal_pixels,
+            Texels::Map(Map::Normal),
+        )
+        .expect("normal map");
+
+    let matte = Material {
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        workflow: metallic(0.0, 0.95),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let bumped = Material {
+        normal_texture: Some(Sampled {
+            texture: normal_tex,
+            nearest: true,
+            wrap: Wrap::Repeat,
+        }),
+        normal_scale: 1.0,
+        ..matte
+    };
+
+    let square = model_square(&mut stores.meshes);
+    let matte_id = stores.materials.add(&matte);
+    let bumped_id = stores.materials.add(&bumped);
+    let part_bumped = stores.materials.add(&part_material(0));
+    let part_flat = stores.materials.add(&part_material(1));
+    let (mats, shaders) = (&stores.materials, &mut stores.shaders);
+    let matte_draw = MeshDraw::with_material(square, matte_id, mats, shaders);
+    let bumped_draw = MeshDraw::with_material(square, bumped_id, mats, shaders);
+    let part_bumped_draw = MeshDraw::with_material(square, part_bumped, mats, shaders);
+    let part_flat_draw = MeshDraw::with_material(square, part_flat, mats, shaders);
+
+    let mut draws = Draws::default();
+    let mut parts = Draws::default();
+
+    // Symmetric room: floor, ceiling, left wall, right wall, and a split back wall:
+    // top half = steep normal-mapped wall, bottom half = flat control wall.
+    draws.push_draw(facing_up(4.0, Vec3::new(0.0, 0.0, 0.0)), &matte_draw, 0);
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 4.0, 1.0),
+            Quat::from_rotation_x(FRAC_PI_2),
+            Vec3::new(0.0, 2.6, 0.0),
+        ),
+        &matte_draw,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 2.6, 1.0),
+            Quat::from_rotation_y(FRAC_PI_2),
+            Vec3::new(-2.0, 1.3, 0.0),
+        ),
+        &matte_draw,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4.0, 2.6, 1.0),
+            Quat::from_rotation_y(-FRAC_PI_2),
+            Vec3::new(2.0, 1.3, 0.0),
+        ),
+        &matte_draw,
+        0,
+    );
+    let upper_back = Mat4::from_scale_rotation_translation(
+        Vec3::new(3.6, 1.1, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(0.0, 1.85, -1.8),
+    );
+    let lower_back = Mat4::from_scale_rotation_translation(
+        Vec3::new(3.6, 1.1, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(0.0, 0.75, -1.8),
+    );
+    draws.push_draw(upper_back, &bumped_draw, 1);
+    draws.push_draw(lower_back, &matte_draw, 2);
+    parts.push_draw(upper_back, &part_bumped_draw, 1);
+    parts.push_draw(lower_back, &part_flat_draw, 2);
+
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = look_at(
+        Vec3::new(0.0, 1.3, 1.4),
+        Vec3::new(0.0, 1.3, -1.8),
+        60.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+
+    let light = BounceLight { spacing: 0.5 };
+    let (settle_frames, bounce) = settle_bounce(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        MAX_SETTLE_FRAMES,
+    );
+    assert_all_finite(&bounce, "normal mapped bounce");
+
+    let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+    let (bumped_mean, bumped_px) = mean_over(&bounce, &inside, &[0]);
+    let (flat_mean, flat_px) = mean_over(&bounce, &inside, &[1]);
+    let bumped_lums: Vec<f32> = bounce
+        .iter()
+        .zip(&inside)
+        .filter(|(_, p)| **p == 0)
+        .map(|(c, _)| luminance(*c))
+        .collect();
+    let min_bumped = bumped_lums.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_bumped = bumped_lums.iter().copied().fold(0.0f32, f32::max);
+    let bumped_lum = luminance(bumped_mean);
+    let flat_lum = luminance(flat_mean);
+    println!(
+        "normal_mapped_wall: settled in {settle_frames}f; bumped_lum={bumped_lum:.4} \
+         (min={min_bumped:.4}, max={max_bumped:.4}, {bumped_px} px), flat_lum={flat_lum:.4} \
+         ({flat_px} px)"
+    );
+    assert!(bumped_px >= 500 && flat_px >= 500);
+    assert!(
+        bumped_lum > flat_lum * 0.65,
+        "steep normal-mapped wall lost too much bounce light compared to flat control: \
+         bumped={bumped_lum:.4} vs flat={flat_lum:.4}"
+    );
+    assert!(
+        min_bumped > bumped_lum * 0.55,
+        "dark normal-bias stripes detected on steep normal-mapped wall: min={min_bumped:.4} vs \
+         mean={bumped_lum:.4}"
+    );
+
+    shut_down(renderer);
+}
+
+/// Verifies specular sky occlusion crushes covered-floor sky leaks while keeping grazing mirrors bright.
+pub(crate) fn bounce_light_covered_glossy_floor_and_open_mirror_specular() {
+    const SIZE: [u32; 2] = [128, 96];
+    let viewport = filling(SIZE);
+
+    // Part A: Smooth (`roughness = 0.05`) glossy metallic floor under an opaque roof + 3 walls.
+    let covered_ratio = {
+        let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+            return;
+        };
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, y| {
+            if y < 4 {
+                [1.0, 1.0, 1.0]
+            } else {
+                [0.0, 0.0, 0.0]
+            }
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let glossy_floor = Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        };
+        let dark_shelter = Material {
+            base_color: Vec4::new(0.05, 0.05, 0.05, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        };
+        let mut draws = Draws::default();
+        let mut parts = Draws::default();
+        // Glossy floor inside shelter.
+        push_box(
+            &mut stores,
+            &mut draws,
+            Some((&mut parts, 0)),
+            "covered glossy floor",
+            [Vec3::new(-3.0, -0.2, -3.0), Vec3::new(3.0, 0.0, 3.0)],
+            &glossy_floor,
+        );
+        // Deep opaque roof + back/left/right walls blocking the upper sky hemisphere.
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "roof",
+            [Vec3::new(-3.2, 2.0, -3.2), Vec3::new(3.2, 2.3, 3.2)],
+            &dark_shelter,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "back wall",
+            [Vec3::new(-3.2, 0.0, -3.2), Vec3::new(3.2, 2.0, -2.9)],
+            &dark_shelter,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "left wall",
+            [Vec3::new(-3.2, 0.0, -3.2), Vec3::new(-2.9, 2.0, 3.2)],
+            &dark_shelter,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "right wall",
+            [Vec3::new(2.9, 0.0, -3.2), Vec3::new(3.2, 2.0, 3.2)],
+            &dark_shelter,
+        );
+
+        let viewpoint = look_at(
+            Vec3::new(0.0, 1.2, 2.4),
+            Vec3::new(0.0, 0.0, -1.2),
+            55.0,
+            0.05,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+        let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+
+        // Unoccluded baseline (`bounce_light: None`).
+        renderer.read_light(true);
+        render_without_ui(
+            &mut renderer,
+            RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                bounce_light: None,
+                ..stores.data(viewport, viewpoint, &draws)
+            },
+        );
+        let unbounced = light_read(&renderer);
+        let (unbounced_floor, floor_px) = mean_over(&unbounced, &inside, &[0]);
+
+        let light = BounceLight { spacing: 0.5 };
+        let (frames, bounced) = settle_bounce(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            light,
+            None,
+            MAX_SETTLE_FRAMES,
+        );
+        assert_all_finite(&bounced, "covered glossy floor");
+        let (bounced_floor, _) = mean_over(&bounced, &inside, &[0]);
+        let ratio = luminance(bounced_floor) / luminance(unbounced_floor).max(1e-6);
+        println!(
+            "covered_glossy_floor: settled in {frames}f; bounced={:.4} vs unbounced={:.4}, \
+             ratio={ratio:.3} ({floor_px} px)",
+            luminance(bounced_floor),
+            luminance(unbounced_floor)
+        );
+        assert!(floor_px >= 400, "covered floor visible: {floor_px}");
+        assert!(
+            luminance(unbounced_floor) > 0.7,
+            "unoccluded glossy baseline should reflect bright sky: {unbounced_floor}"
+        );
+        shut_down(renderer);
+        ratio
+    };
+    assert!(
+        covered_ratio < 0.25,
+        "covered glossy floor sky reflection was not strongly occluded: ratio={covered_ratio:.3}"
+    );
+
+    // Part B: Open-sky grazing mirror (`roughness = 0.05`, no roof) must stay bright and un-grayed.
+    let open_ratio = {
+        let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+            return;
+        };
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, y| {
+            if y < 4 {
+                [1.0, 1.0, 1.0]
+            } else {
+                [0.0, 0.0, 0.0]
+            }
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let mirror = Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        };
+        let mut draws = Draws::default();
+        let mut parts = Draws::default();
+        push_box(
+            &mut stores,
+            &mut draws,
+            Some((&mut parts, 0)),
+            "open mirror",
+            [Vec3::new(-12.0, -0.2, -12.0), Vec3::new(12.0, 0.0, 12.0)],
+            &mirror,
+        );
+        // Grazing viewpoint (~10 degrees above the plane).
+        let viewpoint = look_at(
+            Vec3::new(0.0, 0.9, 5.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            45.0,
+            0.05,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+        let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+
+        renderer.read_light(true);
+        render_without_ui(
+            &mut renderer,
+            RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                bounce_light: None,
+                ..stores.data(viewport, viewpoint, &draws)
+            },
+        );
+        let unbounced = light_read(&renderer);
+        let (unbounced_mirror, mirror_px) = mean_over(&unbounced, &inside, &[0]);
+
+        let light = BounceLight { spacing: 0.5 };
+        let (frames, bounced) = settle_bounce(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            light,
+            None,
+            MAX_SETTLE_FRAMES,
+        );
+        assert_all_finite(&bounced, "open grazing mirror");
+        let (bounced_mirror, _) = mean_over(&bounced, &inside, &[0]);
+        let ratio = luminance(bounced_mirror) / luminance(unbounced_mirror).max(1e-6);
+        println!(
+            "open_grazing_mirror: settled in {frames}f; bounced={:.4} vs unbounced={:.4}, \
+             ratio={ratio:.3} ({mirror_px} px)",
+            luminance(bounced_mirror),
+            luminance(unbounced_mirror)
+        );
+        assert!(mirror_px >= 400, "open mirror visible: {mirror_px}");
+        shut_down(renderer);
+        ratio
+    };
+    assert!(
+        open_ratio >= 0.90,
+        "open-sky grazing mirror was grayed out by specular sky occlusion: ratio={open_ratio:.3}"
+    );
+}
+
+/// Verifies a rough metallic block in a sky-less room receives colored specular bounce light.
+pub(crate) fn bounce_light_skyless_rough_metal_receives_specular_bounce() {
+    const SIZE: [u32; 2] = [128, 96];
+    let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: vec![RenderLight {
+            kind: RenderLightKind::Point,
+            position: Vec3::new(-1.1, 1.3, -0.4),
+            direction: Vec3::NEG_Y,
+            color: Vec3::splat(14.0),
+            range: None,
+            shadow_distance: None,
+        }],
+        ..Stores::default()
+    };
+    // Sky-less (`specular_levels == 0`).
+    assert!(stores.sky.is_none() && stores.atmosphere.is_none());
+
+    let charcoal = Material {
+        base_color: Vec4::new(0.12, 0.12, 0.12, 1.0),
+        workflow: metallic(0.0, 0.95),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let vivid_red = Material {
+        base_color: Vec4::new(0.95, 0.04, 0.03, 1.0),
+        workflow: metallic(0.0, 0.95),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let rough_metal = Material {
+        base_color: Vec4::new(0.95, 0.95, 0.95, 1.0),
+        workflow: metallic(1.0, 0.35),
+        ..Material::default()
+    };
+
+    let mut draws = Draws::default();
+    let mut parts = Draws::default();
+    // Room enclosure (dark charcoal floor/ceiling so the vivid red walls dominate indirect bounce).
+    push_box(
+        &mut stores,
+        &mut draws,
+        None,
+        "floor",
+        [Vec3::new(-2.2, -0.2, -2.2), Vec3::new(2.2, 0.0, 2.2)],
+        &charcoal,
+    );
+    push_box(
+        &mut stores,
+        &mut draws,
+        None,
+        "ceiling",
+        [Vec3::new(-2.2, 2.4, -2.2), Vec3::new(2.2, 2.6, 2.2)],
+        &charcoal,
+    );
+    push_box(
+        &mut stores,
+        &mut draws,
+        None,
+        "red left wall",
+        [Vec3::new(-2.4, 0.0, -2.2), Vec3::new(-2.0, 2.4, 2.2)],
+        &vivid_red,
+    );
+    push_box(
+        &mut stores,
+        &mut draws,
+        None,
+        "red back wall",
+        [Vec3::new(-2.2, 0.0, -2.4), Vec3::new(2.2, 2.4, -2.0)],
+        &vivid_red,
+    );
+    // Rough metallic block (`metallic = 1.0, roughness = 0.35`, zero diffuse reflectance).
+    push_box(
+        &mut stores,
+        &mut draws,
+        Some((&mut parts, 4)),
+        "rough metal block",
+        [Vec3::new(-0.35, 0.0, -0.55), Vec3::new(0.55, 1.1, 0.35)],
+        &rough_metal,
+    );
+
+    let viewport = filling(SIZE);
+    let viewpoint = look_at(
+        Vec3::new(1.35, 1.25, 1.55),
+        Vec3::new(0.05, 0.55, -0.1),
+        55.0,
+        0.05,
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+
+    let light = BounceLight { spacing: 0.4 };
+    let view = (viewport, viewpoint, &draws);
+    let (settle_frames, bounce) = settle_bounce(
+        &mut renderer,
+        &mut stores,
+        view,
+        light,
+        Some(ViewMode::Shading(Channel::BounceLight)),
+        MAX_SETTLE_FRAMES,
+    );
+    assert_all_finite(&bounce, "skyless rough metal bounce");
+
+    let spec_channel = render_bounce_frames(
+        &mut renderer,
+        &mut stores,
+        view,
+        light,
+        Some(ViewMode::Shading(Channel::SpecularLight)),
+        1.0,
+        1,
+    );
+    assert_all_finite(&spec_channel, "skyless rough metal specular");
+
+    // Control without bounce light (`Channel::BounceLight` is 0).
+    renderer.read_light(true);
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: None,
+            view_mode: Some(ViewMode::Shading(Channel::BounceLight)),
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    let no_bounce = light_read(&renderer);
+
+    let inside = parts_inside(&mut renderer, &mut stores, (viewport, viewpoint, &parts));
+    let (metal_bounce, metal_px) = mean_over(&bounce, &inside, &[4]);
+    let (metal_spec, _) = mean_over(&spec_channel, &inside, &[4]);
+    let (metal_none, _) = mean_over(&no_bounce, &inside, &[4]);
+    println!(
+        "skyless_rough_metal: settled in {settle_frames}f; bounce={metal_bounce}, \
+         spec={metal_spec}, no_bounce={metal_none} ({metal_px} px)"
+    );
+    assert!(metal_px >= 200, "rough metal block visible: {metal_px}");
+    assert!(
+        luminance(metal_none) < 1e-4,
+        "bounce channel without bounce light should be zero: {metal_none}"
+    );
+    assert!(
+        luminance(metal_bounce) > 0.05,
+        "rough metallic block in sky-less room received no specular bounce: {metal_bounce}"
+    );
+    assert!(
+        metal_bounce.x > metal_bounce.y * 2.0 && metal_bounce.x > metal_bounce.z * 2.0,
+        "specular bounce on white metal should pick up vivid red wall color: {metal_bounce}"
+    );
+    assert!(
+        luminance(metal_spec) >= luminance(metal_bounce) * 0.9,
+        "metallic bounce must flow into specular light: spec={metal_spec} vs bounce={metal_bounce}"
+    );
+
+    shut_down(renderer);
+}
+
+/// Verifies walked-BVH bounce lighting matches hardware ray queries on a multi-material scene.
+///
+/// Runs the walked leg on every GPU and compares against `Tracing::Queried` whenever the device
+/// supports ray queries (marking the queried comparison skipped otherwise, matching
+/// `walked_paths_find_what_ray_queries_find`).
+pub(crate) fn walked_bounce_light_matches_queried() {
+    const SIZE: u32 = 96;
+    const BARS: u32 = 8;
+
+    let render_mode = |tracing: Tracing| -> Option<(u32, Vec<Vec3>, Vec<u8>)> {
+        let mut renderer = bounce_renderer_with(SIZE, SIZE, tracing)?;
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, y| {
+            if y < 2 {
+                [0.45, 0.5, 0.6]
+            } else {
+                [0.05, 0.05, 0.05]
+            }
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(4.0),
+            ..sun(Vec3::new(-0.4, -0.9, -0.35), None)
+        }];
+
+        let gray = Material {
+            base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+            workflow: metallic(0.0, 0.85),
+            ..Material::default()
+        };
+        let red = Material {
+            base_color: Vec4::new(0.85, 0.1, 0.08, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        };
+        let green = Material {
+            base_color: Vec4::new(0.12, 0.75, 0.14, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        };
+        let emissive_mat = Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            workflow: metallic(0.0, 1.0),
+            emissive: Vec3::new(6.0, 4.5, 1.5),
+            ..Material::default()
+        };
+        let glass = Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(0.0, 0.0),
+            transmission: 1.0,
+            ior: 1.5,
+            volume: Some(Volume {
+                attenuation_color: Vec3::ONE,
+                attenuation_distance: f32::INFINITY,
+            }),
+            double_sided: false,
+            ..Material::default()
+        };
+        let blended = Material {
+            base_color: Vec4::new(0.9, 0.3, 0.2, 0.5),
+            alpha: AlphaMode::Blend,
+            double_sided: true,
+            ..Material::default()
+        };
+        let texels: Vec<u8> = (0..2 * BARS)
+            .flat_map(|x| [0, 0, 0, if x % 2 == 0 { 255 } else { 0 }])
+            .collect();
+        let bars = stores
+            .textures
+            .add(
+                "bounce bars",
+                [2 * BARS, 1],
+                &texels,
+                Texels::Color(Mipmaps::None),
+            )
+            .expect("bars texture");
+        let fence = Material {
+            base_color_texture: Sampled {
+                texture: bars,
+                nearest: true,
+                wrap: Wrap::Clamp,
+            },
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            double_sided: true,
+            ..Material::default()
+        };
+
+        let mut draws = Draws::default();
+        // Floor + colored walls + overhang roof.
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "floor",
+            [Vec3::new(-4.0, -1.2, -4.0), Vec3::new(4.0, -1.0, 4.0)],
+            &gray,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "red wall",
+            [Vec3::new(-3.2, -1.0, -3.5), Vec3::new(-2.9, 2.2, 1.5)],
+            &red,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "green wall",
+            [Vec3::new(2.9, -1.0, -3.5), Vec3::new(3.2, 2.2, 1.5)],
+            &green,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "back wall",
+            [Vec3::new(-3.2, -1.0, -3.5), Vec3::new(3.2, 2.2, -3.2)],
+            &gray,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "emissive bar",
+            [Vec3::new(-0.8, 1.6, -3.18), Vec3::new(0.8, 1.9, -3.05)],
+            &emissive_mat,
+        );
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "solid glass block",
+            [Vec3::new(-0.3, -1.0, -1.4), Vec3::new(0.3, 0.2, -0.8)],
+            &glass,
+        );
+
+        let square = model_square(&mut stores.meshes);
+        let ball = sphere(&mut stores.meshes, 0.75, 20, 40);
+        let gray_id = stores.materials.add(&gray);
+        let fence_id = stores.materials.add(&fence);
+        let blended_id = stores.materials.add(&blended);
+        let (mats, shaders) = (&stores.materials, &mut stores.shaders);
+        let ball_draw = MeshDraw::with_material(ball, gray_id, mats, shaders);
+        let fence_draw = MeshDraw::with_material(square, fence_id, mats, shaders);
+        let blended_draw = MeshDraw::with_material(square, blended_id, mats, shaders);
+
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(-1.5, -0.25, -1.0)),
+            &ball_draw,
+            6,
+        );
+        // Mirrored sphere (negative scale flips triangle winding in world space).
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(1.5, -0.2, -1.2))
+                * Mat4::from_scale(Vec3::new(-1.0, 1.1, 0.9)),
+            &ball_draw,
+            7,
+        );
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(-0.8, -0.2, 0.6))
+                * Mat4::from_rotation_y(0.4)
+                * Mat4::from_scale(Vec3::splat(1.6)),
+            &fence_draw,
+            8,
+        );
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(1.1, -0.1, 0.5))
+                * Mat4::from_rotation_y(-0.3)
+                * Mat4::from_scale(Vec3::splat(1.4)),
+            &blended_draw,
+            9,
+        );
+
+        let viewport = filling([SIZE, SIZE]);
+        let viewpoint = look_at(
+            Vec3::new(0.0, 1.5, 4.2),
+            Vec3::new(0.0, 0.0, -1.2),
+            55.0,
+            0.1,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let light = BounceLight { spacing: 0.5 };
+        let (frames, bounce) = settle_bounce(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            light,
+            Some(ViewMode::Shading(Channel::BounceLight)),
+            MAX_SETTLE_FRAMES,
+        );
+        assert_all_finite(&bounce, "walked vs queried bounce");
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        Some((frames, bounce, pixels))
+    };
+
+    let (walked_frames, walked_light, walked_pixels) =
+        render_mode(Tracing::Walked).expect("any GPU walks hierarchies");
+    let walked_mean = walked_light.iter().copied().sum::<Vec3>() / walked_light.len() as f32;
+    println!("walked_bounce_light: settled in {walked_frames}f, mean_bounce={walked_mean}");
+    assert!(
+        luminance(walked_mean) > 0.05,
+        "walked multi-material bounce light should be bright and non-zero: {walked_mean}"
+    );
+
+    let Some((queried_frames, queried_light, queried_pixels)) = render_mode(Tracing::Queried)
+    else {
+        return;
+    };
+    let queried_mean = queried_light.iter().copied().sum::<Vec3>() / queried_light.len() as f32;
+    let energy_off = (luminance(walked_mean) / luminance(queried_mean).max(1e-6) - 1.0).abs();
+    let dist = linear_distance(&walked_pixels, &queried_pixels);
+    let (mean_d, p99_d, max_d) = srgb_delta_stats(&walked_light, &queried_light);
+    println!(
+        "walked_vs_queried: walked={walked_frames}f ({walked_mean}), \
+         queried={queried_frames}f ({queried_mean}), energy_off={:.2}%, \
+         linear_dist={dist:.4}, srgb_delta mean={mean_d:.2} p99={p99_d:.2} max={max_d:.2}",
+        100.0 * energy_off
+    );
+    assert!(
+        energy_off < 0.10 && dist < 0.03 && p99_d <= 10.0,
+        "walked bounce light diverged from queried: energy_off={:.2}%, linear_dist={dist:.4}, \
+         p99={p99_d:.2}",
+        100.0 * energy_off
+    );
+}

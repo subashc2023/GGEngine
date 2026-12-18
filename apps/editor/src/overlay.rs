@@ -60,6 +60,7 @@ const CHANNELS: &[(&str, Option<ViewMode>)] = &[
     ("Specular color", Some(ViewMode::SpecularColor)),
     ("Direct light", Some(ViewMode::DirectLight)),
     ("Sky light", Some(ViewMode::SkyLight)),
+    ("Bounce light", Some(ViewMode::BounceLight)),
     ("Reflection", Some(ViewMode::Reflection)),
     ("Traced reflection", Some(ViewMode::TracedReflection)),
     ("Reflection rays", Some(ViewMode::ReflectionRays)),
@@ -105,6 +106,7 @@ fn kind_label(kind: ImageKind) -> &'static str {
 fn pass_label(pass: Pass) -> &'static str {
     match pass {
         Pass::AmbientOcclusion => "Ambient occlusion",
+        Pass::BounceLight => "Bounce light",
         Pass::Reflections => "Reflections",
         Pass::Shadows => "Shadows",
         Pass::Fog => "Fog",
@@ -1821,6 +1823,7 @@ mod tests {
         let ctx = egui::Context::default();
         for (view_mode, label) in [
             (ViewMode::SpecularColor, "Specular color"),
+            (ViewMode::BounceLight, "Bounce light"),
             (ViewMode::DiffuseLight, "Diffuse light"),
             (ViewMode::SpecularLight, "Specular light"),
             (ViewMode::TracedReflection, "Traced reflection"),

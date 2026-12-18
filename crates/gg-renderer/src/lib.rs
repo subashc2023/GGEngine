@@ -16,6 +16,8 @@
 //!   atmosphere hazes what's far.
 //! - Ambient occlusion from the view's depth, and reflections traced through that depth, in place
 //!   of specular light.
+//! - Bounce light: probes round what the view shows nearest that trace the view's models, whose
+//!   light lights shade from all around in place of the sky's.
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
 //! - Paths traced through the view's models in place of the view's light, as Cycles renders it:
 //!   through ray queries, or the renderer's own hierarchies on a GPU without them.
@@ -40,6 +42,7 @@ mod ao;
 mod atmosphere;
 mod behind;
 mod bloom;
+mod bounce_light;
 mod circle;
 mod cluster;
 /// The codes of gg-renderer's errors and log events.
@@ -89,6 +92,7 @@ mod text;
 mod texture;
 mod tonemap;
 mod trace;
+mod traced;
 mod upscale;
 mod view;
 mod view_blur;
@@ -110,6 +114,7 @@ use tracing::info;
 
 pub use ao::AmbientOcclusion;
 pub use atmosphere::Atmosphere;
+pub use bounce_light::BounceLight;
 pub use circle::Circle;
 pub use color_grading::ColorGrading;
 pub use data::{
@@ -199,6 +204,13 @@ pub struct Renderer {
     traces: bool,
     /// Whether frames asking to trace of a renderer that traces nothing were warned of.
     untraced_warned: bool,
+    /// Whether frames may take bounce light ([`Settings::bounce_light`]), and whether frames asking
+    /// for it of a renderer that may not were warned of.
+    bounces: bool,
+    unbounced_warned: bool,
+    /// Whether the last frame took bounce light whose probes settle still
+    /// ([`Renderer::bounce_light_settling`]).
+    bounce_settling: bool,
     /// What [`Renderer::images`] gives.
     images: Vec<FrameImage>,
     /// An image sky's sun, as frames find it and read it back.
@@ -310,7 +322,7 @@ impl Renderer {
             Some(&surface),
             settings.uploads,
             settings.mesh_shaders,
-            settings.tracing.ray_query(),
+            settings.ray_query(),
             settings.micromaps,
         )?;
         let swapchain = Swapchain::new(&device, surface, width, height, settings.vsync)?;
@@ -350,7 +362,7 @@ impl Renderer {
             None,
             settings.uploads,
             settings.mesh_shaders,
-            settings.tracing.ray_query(),
+            settings.ray_query(),
             settings.micromaps,
         )?;
         let image = ColorImage::new(&device, width, height, OFFSCREEN)?;
@@ -391,6 +403,9 @@ impl Renderer {
             traced: None,
             traces: settings.tracing != Tracing::Off,
             untraced_warned: false,
+            bounces: settings.bounce_light,
+            unbounced_warned: false,
+            bounce_settling: false,
             images: Vec::new(),
             sky_sun: SkySun::default(),
             carried: Carried::default(),
@@ -782,6 +797,14 @@ impl Renderer {
     /// texture added is drawable or removed. A test renders until then.
     pub fn streaming(&self) -> Streaming {
         self.passes.meshes.streaming()
+    }
+
+    /// Whether the last [`Renderer::render`] took bounce light whose probes settle still.
+    ///
+    /// True while the traced scene is still building hierarchies, entering probes remain
+    /// unsettled, or a post-cut or octave-step burst is active. Decoupled from asset streaming.
+    pub fn bounce_light_settling(&self) -> bool {
+        self.bounce_settling
     }
 
     /// Answers that came in during the last [`Renderer::render`]: each pick's tag, and the ID read,

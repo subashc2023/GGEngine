@@ -1100,6 +1100,7 @@ impl Context {
             .map_or(ColorGrading::IDENTITY, |seen| seen.color_grading);
         frame.ambient_occlusion =
             (self.drawing.environment).and_then(|seen| seen.ambient_occlusion);
+        frame.bounce_light = (self.drawing.environment).and_then(|seen| seen.bounce_light);
         let fog = self.drawing.environment.and_then(|seen| seen.fog);
         let broken = fog.and_then(|fog| Some((fog, fog.non_finite()?)));
         if let Some((fog, field)) = broken

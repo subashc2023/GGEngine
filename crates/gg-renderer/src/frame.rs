@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
+use gg_core::math::{Mat4, Vec2, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
 use gg_gpu::{
     ColorImage, Format, Frame, Frames, ImageId, PassId, Target, Texture as GpuTexture,
@@ -10,7 +10,9 @@ use gg_gpu::{
 };
 use tracing::warn;
 
+use crate::BounceLight;
 use crate::atmosphere::AtmospherePass;
+use crate::bounce_light::{self, BounceLightPass};
 use crate::cluster::{ClusterPlan, Lighting};
 use crate::display::OutputLight;
 use crate::egui_frame::EguiFrame;
@@ -25,6 +27,7 @@ use crate::sky::{SkyLit, SkyPass, Source};
 use crate::smaa::SmaaPass;
 use crate::tonemap::{self, Look};
 use crate::trace::{self, TracePass};
+use crate::traced::TracedScene;
 use crate::upscale;
 use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
@@ -63,31 +66,63 @@ fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
 
 /// The most bytes a frame takes of its arena for what the world can grow, and 1 MiB for the rest.
 ///
-/// That is the scene's changes and the texture writes. If the frame renders the `view` or shows a
-/// kept one, it's also the draws' and the canvas's arrays, the skins' joints, the lights and the
-/// emitters. If it renders the view, the culling's runs too. A frame that shows a kept view takes
-/// less, but leaves the room to the one that draws it again.
+/// That is the scene's changes and the texture writes. When raster passes run or the frame shows a
+/// kept view, it adds the draws' and canvas's arrays, culling runs and particles (for full raster).
+/// When the frame renders a view, it includes lights, skins' joints if skinned, and trace tables.
 fn arena_bytes(
     data: &RenderData<'_>,
     view: &ViewPlan<'_>,
     meshes: &MeshPass,
     lighting: &Lighting,
     particles: &ParticlePass,
+    traced: Option<&TracedScene>,
 ) -> u64 {
     let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
-    let mut bytes = meshes.upload_bytes(data.uploads) + (1 << 20);
-    if let ViewPlan::View(_) | ViewPlan::Kept(_) = view {
+    let draws_bytes = || {
+        let mut bytes = 0;
         for draws in [data.draws, data.canvas] {
             bytes += aligned(size_of_val(draws.transforms.as_slice()))
                 + aligned(size_of_val(draws.ids.as_slice()))
                 + aligned(draws.params.len());
         }
-        bytes += aligned(size_of_val(data.draws.joints.as_slice()))
-            + aligned(size_of_val(lighting.lights()))
-            + particles.upload_bytes();
-    }
-    if let ViewPlan::View(view) = view {
-        bytes += (view.before.cull.as_ref()).map_or(0, CullPlan::upload_bytes);
+        bytes
+    };
+    let mut bytes = meshes.upload_bytes(data.uploads) + (1 << 20);
+    match view {
+        ViewPlan::Kept(_) => {
+            bytes += draws_bytes()
+                + aligned(size_of_val(data.draws.joints.as_slice()))
+                + aligned(size_of_val(lighting.lights()))
+                + particles.upload_bytes();
+        }
+        ViewPlan::View(view) => {
+            bytes += aligned(size_of_val(lighting.lights()));
+            if view.skin.is_some() {
+                bytes += aligned(size_of_val(data.draws.joints.as_slice()));
+            }
+            let mut bounces = false;
+            match &view.raster {
+                ViewRaster::None => {}
+                ViewRaster::IdsOnly(ids) => {
+                    bytes += draws_bytes();
+                    bytes += ids.cull.as_ref().map_or(0, CullPlan::upload_bytes);
+                }
+                ViewRaster::Full(full) => {
+                    bytes += draws_bytes() + particles.upload_bytes();
+                    bytes += full.before.cull.as_ref().map_or(0, CullPlan::upload_bytes);
+                    if full.before.bounce.is_some() {
+                        bounces = true;
+                        bytes += BounceLightPass::upload_bytes();
+                    }
+                }
+            }
+            if (view.finish.trace.is_some() || bounces)
+                && let Some(traced) = traced
+            {
+                bytes += traced.upload_bytes(meshes, data.draws);
+            }
+        }
+        ViewPlan::Nothing | ViewPlan::Pixels(_) => {}
     }
     bytes
 }
@@ -157,10 +192,40 @@ pub(crate) fn canvas_projection(size: [u32; 2]) -> Mat4 {
 
 /// The game's view's images and passes in a frame's graph, by stage.
 struct ViewPasses {
+    skin: Option<SkinPlan>,
+    raster: ViewRaster,
+    finish: Finish,
+}
+
+/// The raster passes of a frame rendering the game's view.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "made on the stack each frame: boxing the view's raster passes would allocate"
+)]
+enum ViewRaster {
+    /// Skipped: paths traced show in the view's place and nothing reads IDs.
+    None,
+    /// Minimal passes at the view's own size to populate IDs for picks or an outline while paths
+    /// traced show in its place.
+    IdsOnly(IdsRaster),
+    /// The full raster pipeline.
+    Full(FullRaster),
+}
+
+/// Minimal raster passes that populate the view's IDs at its own size while paths traced show in
+/// its place.
+struct IdsRaster {
+    cull: Option<CullPlan>,
+    first: PassId,
+    second: Option<PassId>,
+    canvas: Option<Canvas>,
+}
+
+/// The full raster passes of a view.
+struct FullRaster {
     before: Before,
     drawn: Drawn,
     post: Post,
-    finish: Finish,
 }
 
 /// The passes of a view that shows the blurred colors an earlier frame left
@@ -182,12 +247,13 @@ enum ViewPlan<'a> {
     View(ViewPasses),
 }
 
-/// What comes before the view's first pass.
+/// What comes before the view's first pass, besides skinning.
 struct Before {
-    skin: Option<SkinPlan>,
     particles: Option<ParticlePlan>,
     /// Culls the view's batched runs, the shadows' casters and what covers the fog.
     cull: Option<CullPlan>,
+    /// Updates bounce light's probes, if the frame takes bounce light.
+    bounce: Option<bounce_light::Plan>,
     clusters: Option<ClusterPlan>,
     shadows: Option<ShadowPasses>,
     /// Draws what covers the fog from above, and its depth, if the frame fits a cover
@@ -204,6 +270,8 @@ struct Drawn {
     motion: ImageId,
     depth: ImageId,
     opaque: Opaque,
+    /// Finds what the view shows nearest from opaque depth, for bounce light's cascades.
+    focus: Option<bounce_light::FocusPlan>,
     /// Fogs what's opaque, the sky or clear color included, from the view's depth.
     fog: Option<fog::Plan>,
     blended: Option<Blended>,
@@ -519,9 +587,11 @@ struct Viewing<'a> {
     image_shown: Option<&'a str>,
     /// Whether the view shows paths traced: `Some(true)` if the renderer traces.
     path_traced: Option<bool>,
-    /// The emitters the path tracer plans its tree's room for ([`TracePass::room`]).
+    raster_skipped: bool,
+    ids_only: bool,
+    /// The emitters the traced scene plans its tree's room for ([`TracedScene::emitter_room`]).
     emitter_room: u32,
-    /// The bytes of micromaps the path tracer bakes ([`TracePass::baking`]).
+    /// The bytes of micromaps the traced scene bakes ([`TracedScene::baking`]).
     baking: u64,
     /// Whether the view's light is read back ([`Renderer::read_light`]). A frame reads one image
     /// back, so never in a frame reading its view back.
@@ -539,6 +609,10 @@ struct Viewing<'a> {
     fogged: bool,
     /// What the frame takes of the fog's volume, if it fogs through one.
     fog_volume: Option<fog::Volumed>,
+    /// Prepared bounce light state for this frame, if active.
+    bounce: Option<bounce_light::FrameState>,
+    /// Cascade 0 probe spacing retained for AO radius capping on non-bounce shading channels.
+    bounce_ao_spacing: Option<f32>,
     visibility_buffer: bool,
     /// Whether the view draws glass, before which its pass splits to copy what's behind it
     /// ([`crate::behind`]): what glass reflects, and what glass that bends light lets through.
@@ -621,6 +695,13 @@ struct Effects {
     traced: Option<(Reflections, (Mat4, f32))>,
     /// Whether the view fogs through a volume ([`fog::volumed`]).
     volumed: bool,
+    /// Whether the view retains bounce light probe atlases and AO capping (including on non-bounce
+    /// shading channels).
+    bounce_retained: bool,
+    /// Cascade 0 spacing retained for AO radius capping when `bounce_retained` is true.
+    bounce_ao_spacing: Option<f32>,
+    /// The bounce light the view dispatches this frame, if any.
+    bounced: Option<BounceLight>,
 }
 
 /// Reads what the frame two before `frame` found, which has finished: the IDs its `picks` asked
@@ -807,7 +888,10 @@ impl Renderer {
         let changed = self.passes.meshes.add_shaders(data.uploads, number)?
             || !data.uploads.is_empty()
             || !self.passes.meshes.streaming().is_empty();
-        let settled = self.kept_view.settled(&data, changed);
+        // A blurred view isn't kept while bounce light settles.
+        let settled = self
+            .kept_view
+            .settled(&data, changed || self.bounce_settling);
         self.capped.warn(data.draws, data.canvas);
         // Every frame, rendered or not, so a viewpoint that can't project always panics. A view
         // without an area draws nothing, so its aspect ratio doesn't matter.
@@ -833,6 +917,13 @@ impl Renderer {
             hdr_output: light.hdr(),
         };
         let decided = decide(&data, facts);
+        let path_traced = decided.path_traced.is_some();
+        // Path tracing skips upscaling; IDs-only raster renders directly at the view's size.
+        let rendered = if path_traced {
+            data.viewport.size
+        } else {
+            rendered
+        };
         let renders_view = decided.shows == Shows::View;
         let shows_kept = decided.shows == Shows::Kept;
         let antialiased = decided.antialiasing == Antialiasing::Taa;
@@ -866,14 +957,17 @@ impl Renderer {
             };
             let caster = shadow::caster(casters);
             self.passes.lighting.order(shining, caster, &data.viewpoint);
+            if path_traced {
+                self.passes.particles.forget();
+            }
         } else if !shows_kept {
             // The pool goes undeclared, so the graph lets go of it, unless the graph holds it.
             self.passes.particles.forget();
         }
-        // The shadows' cascades, where the view renders, a light casts and something casts: each
-        // placed in its kept map, with what the frame draws of the map. A view rendered without
-        // shadows lets the maps go.
-        let cascades = (renders_view
+        // The shadows' cascades, where the view renders without path tracing, a light casts and
+        // something casts: each placed in its kept map, with what the frame draws of the map. A
+        // view rendered without shadows lets the maps go.
+        let cascades = ((renders_view && !path_traced)
             .then(|| self.passes.lighting.caster())
             .flatten())
         .filter(|_| self.passes.meshes.casts(data.draws))
@@ -928,15 +1022,17 @@ impl Renderer {
         // The images frames carry, as the targets after the windows'.
         let bound = Bound {
             windows: windows_drawn,
-            taa: antialiased,
-            reflections: effects.reflected.is_some(),
-            ao: effects.occluded.is_some(),
+            taa: !path_traced && antialiased,
+            reflections: !path_traced && effects.reflected.is_some(),
+            ao: !path_traced && effects.occluded.is_some(),
             tables: atmosphere.is_some(),
             sky_light: self.carried.prefilters(sky),
-            fog: effects.volumed,
-            shadows: shadowed.is_some(),
-            moving_shadows: shadowed
-                .is_some_and(|(_, steps)| steps.iter().any(|step| step.moving.is_some())),
+            fog: !path_traced && effects.volumed,
+            bounce: !path_traced && effects.bounced.is_some(),
+            shadows: !path_traced && shadowed.is_some(),
+            moving_shadows: !path_traced
+                && shadowed
+                    .is_some_and(|(_, steps)| steps.iter().any(|step| step.moving.is_some())),
         };
         let ways = || data.viewpoint.ways_from_clip(data.viewport.aspect());
         let air = atmosphere.as_ref().map(|seen| seen.data(ways()));
@@ -947,8 +1043,43 @@ impl Renderer {
             plan,
             held,
         } = self.carried.plan(&self.device, graph, bound, air, sky)?;
-        let glassy =
-            !view_mode::shading(data.view_mode) && self.passes.meshes.passes_light(data.draws);
+        let full_raster = renders_view && !path_traced;
+        let partial_before = self
+            .passes
+            .traced
+            .as_ref()
+            .is_some_and(TracedScene::is_partial);
+        let streaming_empty_before =
+            !data.uploads.uploads_assets() && self.passes.meshes.streaming().is_empty();
+        let bounce_input = effects.bounced.map(|light| {
+            let pass = (self.passes.bounce_light.as_ref()).expect("made as the frame decided it");
+            // Only perspective frames take bounce light.
+            let width = match data.viewpoint.projection {
+                Projection::Perspective { fov, .. } => {
+                    2.0 * f64::from(libm::tanf(fov / 2.0)) * f64::from(data.viewport.aspect())
+                }
+                Projection::Orthographic { .. } => 0.0,
+            };
+            let seen = bounce_light::Seen {
+                number,
+                origin: data.origin,
+                eye: data.viewpoint.position,
+                width,
+                cut: data.forgets_history(),
+                has_sky: sky.is_some(),
+            };
+            pass.prepare_frame(
+                &self.carried.bounce,
+                light,
+                seen,
+                firsts.bounce,
+                partial_before,
+                streaming_empty_before,
+            )
+        });
+        let glassy = full_raster
+            && !view_mode::shading(data.view_mode)
+            && self.passes.meshes.passes_light(data.draws);
         let viewing = Viewing {
             size: rendered,
             view_size: size,
@@ -964,8 +1095,14 @@ impl Renderer {
             smaa: decided.antialiasing == Antialiasing::Smaa,
             image_shown: decided.image_shown,
             path_traced: decided.path_traced,
-            emitter_room: self.passes.trace.as_ref().map_or(1, TracePass::room),
-            baking: self.passes.trace.as_ref().map_or(0, TracePass::baking),
+            raster_skipped: decided.raster_skipped,
+            ids_only: decided.ids_only,
+            emitter_room: self
+                .passes
+                .traced
+                .as_ref()
+                .map_or(1, TracedScene::emitter_room),
+            baking: self.passes.traced.as_ref().map_or(0, TracedScene::baking),
             read_light: self.read_light && !data.read_view,
             atmosphere,
             shining,
@@ -974,7 +1111,7 @@ impl Renderer {
             tables: &tables,
             plan: &plan,
             held,
-            fogged: data.fog.is_some_and(|fog| fog.shows()),
+            fogged: full_raster && data.fog.is_some_and(|fog| fog.shows()),
             fog_volume: effects.volumed.then(|| {
                 let reach = data.fog.map_or(0.0, |fog| fog.volume);
                 // Only what casts shadows covers the fog.
@@ -983,9 +1120,13 @@ impl Renderer {
                 let forgets = data.forgets_history();
                 (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, forgets, cover)
             }),
+            bounce: bounce_input,
+            bounce_ao_spacing: effects.bounce_ao_spacing,
             visibility_buffer: self.visibility_buffer,
             glassy,
-            bends: !view_mode::shading(data.view_mode) && self.passes.meshes.bends(data.draws),
+            bends: full_raster
+                && !view_mode::shading(data.view_mode)
+                && self.passes.meshes.bends(data.draws),
             splits: glassy && self.passes.meshes.splits(data.draws),
             occluded: effects.occluded,
             occluded_against: effects.occluded_against,
@@ -1015,7 +1156,8 @@ impl Renderer {
                     images: &mut self.images,
                 };
                 let view = planner.plan_view(&data, &viewing, shadowed.as_ref());
-                // The kept maps are targets, which the graph doesn't list.
+                // The kept maps and bounce light's probe atlases are targets, which the graph
+                // doesn't list.
                 if let (true, Some(shadowed)) = (data.list_images, &shadowed) {
                     self.images
                         .extend(shadow::NAMES.map(|name| crate::FrameImage {
@@ -1023,6 +1165,26 @@ impl Renderer {
                             kind: gg_gpu::ImageKind::Depth,
                             size: shadowed.cascades.map_size(),
                         }));
+                }
+                if data.list_images
+                    && matches!(
+                        &view.raster,
+                        ViewRaster::Full(FullRaster {
+                            before: Before {
+                                bounce: Some(_),
+                                ..
+                            },
+                            ..
+                        })
+                    )
+                {
+                    self.images.extend(
+                        plan::BOUNCE_IMAGES.map(|(name, kind, size)| crate::FrameImage {
+                            name,
+                            kind,
+                            size,
+                        }),
+                    );
                 }
                 ViewPlan::View(view)
             }
@@ -1050,16 +1212,17 @@ impl Renderer {
         // Room for what the world can grow is found before anything is acquired. So a frame that
         // GPU memory has no room for is skipped whole, rather than failing midway.
         if let Err(error) = self.passes.meshes.grow_scene() {
-            let particles = renders_view.then_some(&mut self.passes.particles);
+            let particles = full_raster.then_some(&mut self.passes.particles);
             let (skips, most) = (&mut self.skips, self.most_skipped);
             return skipped(&mut self.frames, skips, most, particles, number, error);
         }
-        let (meshes, lighting, particles) = (
+        let (meshes, lighting, particles, traced) = (
             &self.passes.meshes,
             &self.passes.lighting,
             &self.passes.particles,
+            self.passes.traced.as_ref(),
         );
-        let bytes = arena_bytes(&data, &planned, meshes, lighting, particles);
+        let bytes = arena_bytes(&data, &planned, meshes, lighting, particles, traced);
         self.frames.reserve(bytes);
         let target = match &mut self.output {
             Output::Window(swapchain) => Target::Swapchain(swapchain),
@@ -1079,14 +1242,14 @@ impl Renderer {
                 begun.map_or_else(|error| (None, Some(error)), |begun| (begun, None));
             if let Some(error) = failed {
                 drop(begun);
-                let particles = renders_view.then_some(&mut self.passes.particles);
+                let particles = full_raster.then_some(&mut self.passes.particles);
                 let (skips, most) = (&mut self.skips, self.most_skipped);
                 return skipped(&mut self.frames, skips, most, particles, number, error);
             }
             let Some(frame) = begun else {
                 // The births the frame planned aren't written. One that shows a kept view planned
                 // none, and the graph still holds the pool.
-                if renders_view {
+                if full_raster {
                     self.passes.particles.forget();
                 }
                 return Ok(false);
@@ -1096,6 +1259,7 @@ impl Renderer {
         self.skips = 0;
         let (picks, adapting) = (&mut self.picks, &mut self.adapting);
         read_back(&frame, picks, &self.counted, &mut self.drawn, adapting);
+        let bounce_readbacks = bounce_light::Readbacks::from_frame(&frame);
         // Reports the image sky's sun that frame found. That sun lights from the next frame on.
         if let (Some(sun), Some((_, luminance))) = (self.sky_sun.read(&frame), sky) {
             sky::report(sun, luminance, data.lights);
@@ -1106,9 +1270,37 @@ impl Renderer {
         self.exposed = exposure;
         debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
         self.passes.meshes.upload(&mut frame, data.uploads)?;
-        if let (Some(samples), Some(true), Some(trace)) =
-            (decided.samples, decided.path_traced, &mut self.passes.trace)
-        {
+        let traces_paths = decided.path_traced == Some(true) && decided.samples.is_some();
+        let planned_bounce_state = match &planned {
+            ViewPlan::View(ViewPasses {
+                raster:
+                    ViewRaster::Full(FullRaster {
+                        before:
+                            Before {
+                                bounce: Some(plan), ..
+                            },
+                        ..
+                    }),
+                ..
+            }) => Some(*plan.state()),
+            _ => None,
+        };
+        let has_bounce_plan = planned_bounce_state.is_some();
+        // What rays trace, gathered once for paths and bounce light alike.
+        let gathered = match &mut self.passes.traced {
+            Some(traced) if traces_paths || has_bounce_plan => {
+                let uploaded = self.passes.meshes.uploaded();
+                Some(traced.gather(&mut frame, &mut self.passes.meshes, data.draws, uploaded)?)
+            }
+            _ => None,
+        };
+        if let (Some(samples), true, Some(trace), Some(traced), Some(gathered)) = (
+            decided.samples,
+            traces_paths,
+            &mut self.passes.trace,
+            &mut self.passes.traced,
+            gathered,
+        ) {
             // An image sky's sun lights paths from the sky's image, not as a light. `shining` puts
             // it first among the lights, and their order keeps it first.
             let lights = self.passes.lighting.lights();
@@ -1128,8 +1320,25 @@ impl Renderer {
                 glass_as_cycles: self.glass_as_cycles,
                 gpu_time: frame.gpu_time(),
             };
-            trace.prepare(&mut frame, &mut self.passes.meshes, data.draws, &seen)?;
+            trace.prepare(gathered, traced, &seen);
+        } else if let (true, Some(traced), Some(gathered)) =
+            (has_bounce_plan, &mut self.passes.traced, gathered)
+        {
+            let uploaded = self.passes.meshes.uploaded();
+            traced.prepare_emitters(number, gathered, uploaded);
         }
+        let has_emitters = self
+            .passes
+            .traced
+            .as_ref()
+            .is_some_and(|traced| traced.emitter_count() > 0);
+        let bounce_lit = has_bounce_plan && (sky.is_some() || !shining.is_empty() || has_emitters);
+        let partial_after = self
+            .passes
+            .traced
+            .as_ref()
+            .is_some_and(TracedScene::is_partial);
+        let streaming_empty_after = self.passes.meshes.streaming().is_empty();
         self.passes.ui.write_textures(&mut frame)?;
         if let Some(smaa) = &mut self.passes.smaa {
             smaa.write_textures(&mut frame)?;
@@ -1145,10 +1354,13 @@ impl Renderer {
         // it accumulates its ambient occlusion for the next frame. Both are noted once it's
         // submitted.
         let (keeps, accumulates) = match &planned {
-            ViewPlan::View(view) => (
-                view.post.keep.is_some(),
-                (view.drawn.opaque.early()).is_some_and(|early| early.ao.is_some()),
-            ),
+            ViewPlan::View(view) => match &view.raster {
+                ViewRaster::Full(full) => (
+                    full.post.keep.is_some(),
+                    (full.drawn.opaque.early()).is_some_and(|early| early.ao.is_some()),
+                ),
+                ViewRaster::None | ViewRaster::IdsOnly(_) => (false, false),
+            },
             ViewPlan::Kept(_) | ViewPlan::Pixels(_) | ViewPlan::Nothing => (false, false),
         };
         let recorder = Recorder {
@@ -1168,6 +1380,7 @@ impl Renderer {
                     exposure,
                     air,
                     occlusion_noise,
+                    bounce_lit,
                 };
                 let (counts, culled) = recorder.record_view(&mut frame, view, &inputs)?;
                 (counts, Some((shown, size)), culled)
@@ -1233,6 +1446,27 @@ impl Renderer {
             let reach = data.fog.map_or(0.0, |fog| fog.volume);
             let eye = data.viewpoint.position.as_vec3();
             (self.carried.fog).lit(drawing, rendered, reach, unjittered, eye);
+        }
+        if let (true, Some(plan_state), Some(pass)) = (
+            bounce_lit,
+            planned_bounce_state,
+            &mut self.passes.bounce_light,
+        ) {
+            pass.updated(
+                &mut self.carried.bounce,
+                &plan_state,
+                partial_after,
+                streaming_empty_after,
+                bounce_readbacks,
+            );
+            self.bounce_settling = pass.settling();
+        } else if renders_view {
+            if !effects.bounce_retained
+                && let Some(pass) = &mut self.passes.bounce_light
+            {
+                pass.inactive();
+            }
+            self.bounce_settling = false;
         }
         self.waited = self.frames.waited();
         Ok(true)
@@ -1321,7 +1555,7 @@ impl Renderer {
         if atmosphere.is_none() && renders_view {
             self.carried.tables.forget();
         }
-        let effects = self.effects(data, renders_view, sky.is_some(), rendered, drawing)?;
+        let effects = self.effects(data, decided, sky.is_some(), rendered, drawing)?;
         Ok(Ready {
             jitter,
             view_projection,
@@ -1346,17 +1580,22 @@ impl Renderer {
             self.carried.shadows.cache.forget();
             self.passes.meshes.casters_forgotten();
             self.passes.meshes.moved(moved);
+            if let Some(traced) = &mut self.passes.traced {
+                traced.invalidated();
+            }
             self.passes.particles.moved(moved);
             self.passes.taa.moved(moved);
             self.carried.ao.moved(moved);
             self.carried.reflections.moved(moved);
             self.carried.fog.moved(moved);
+            self.carried.bounce.moved(moved);
             self.passes.motion_blur.moved(moved);
         }
-        // TAA's history is of the view before the cut. It's forgotten even if this frame doesn't
-        // render, so the next frame doesn't resolve against it either.
+        // TAA's history and bounce light's probe history are of the view before the cut. They're
+        // forgotten even if this frame doesn't render, so the next frame doesn't reuse them either.
         if data.forgets_history() {
             self.passes.taa.forget();
+            self.carried.bounce.cut();
         }
         RenderData {
             viewpoint: data.viewpoint.relative_to(data.origin),
@@ -1427,27 +1666,103 @@ impl Renderer {
         } else {
             self.untraced_warned = false;
         }
-        if path_traced == Some(true) && self.passes.trace.is_none() {
-            self.passes.trace = Some(TracePass::new(&self.device)?);
+        if path_traced == Some(true)
+            && self.passes.trace.is_none()
+            && let Some(traced) = &self.passes.traced
+        {
+            self.passes.trace = Some(TracePass::new(&self.device, traced.uses_queries())?);
         }
         Ok(())
     }
 
-    /// The view's ambient occlusion and reflections, if it has a sky (`skied`), with the images
-    /// they keep across frames made, or let go of by a frame rendering the view without them.
+    /// The view's bounce light, ambient occlusion and reflections, with the images they keep
+    /// across frames made, or let go of by a frame rendering the view without them. Reflections
+    /// need a sky (`skied`), and ambient occlusion a sky or bounce light.
     fn effects(
         &mut self,
         data: &RenderData<'_>,
-        renders_view: bool,
+        decided: &Decided<'_>,
         skied: bool,
         rendered: [u32; 2],
         number: u64,
     ) -> Result<Effects> {
-        // Ambient occlusion darkens only light from all around, and only a sky gives that light.
-        // It needs a perspective, because it reads the perspective's depth.
+        let renders_view = decided.shows == Shows::View;
+        if data.bounce_light.is_some_and(|light| light.lights())
+            && !self.bounces
+            && !self.unbounced_warned
+        {
+            warn!(
+                code = codes::RENDERER_NO_BOUNCE_LIGHT.as_str(),
+                "the frame asks for bounce light, but the renderer doesn't keep what its rays \
+                 trace: it takes none"
+            );
+            self.unbounced_warned = true;
+        }
+        if decided.path_traced.is_some() {
+            self.carried.ao.forget();
+            self.carried.reflections.forget();
+            self.carried.fog.forget();
+            self.carried.bounce.forget();
+            if let Some(pass) = &mut self.passes.bounce_light {
+                pass.inactive();
+            }
+            self.bounce_settling = false;
+            self.passes.taa.forget();
+            return Ok(Effects {
+                occluded: None,
+                occlusion_size: [0, 0],
+                occluded_against: None,
+                reflected: None,
+                traced: None,
+                volumed: false,
+                bounce_retained: false,
+                bounce_ao_spacing: None,
+                bounced: None,
+            });
+        }
         let perspective = matches!(data.viewpoint.projection, Projection::Perspective { .. });
+        let might_light = skied
+            || !data.lights.is_empty()
+            || self
+                .passes
+                .traced
+                .as_ref()
+                .is_some_and(|traced| traced.emitter_count() > 0)
+            || !data.uploads.is_empty()
+            || !self.passes.meshes.streaming().is_empty()
+            || self.passes.meshes.traced_scene_emitters() > 0
+            || self.passes.meshes.traced_frame_emitters(data.draws) > 0;
+        let bounce_retained = decided.bounce_retained && self.bounces && might_light;
+        let bounced = (decided.bounce_active && self.bounces && might_light)
+            .then_some(data.bounce_light)
+            .flatten();
+        if bounced.is_some() {
+            self.carried.bounce.prepare(&self.device)?;
+            if self.passes.bounce_light.is_none() {
+                self.passes.bounce_light = Some(BounceLightPass::new(&self.device)?);
+            }
+            if self.passes.traced.is_none() {
+                self.passes.traced = Some(TracedScene::new(&self.device)?);
+            }
+        } else if renders_view && !bounce_retained {
+            self.carried.bounce.forget();
+            if let Some(pass) = &mut self.passes.bounce_light {
+                pass.inactive();
+            }
+            self.bounce_settling = false;
+        }
+        let bounce_ao_spacing = bounce_retained
+            .then(|| {
+                self.carried
+                    .bounce
+                    .last_cascade0_spacing()
+                    .or_else(|| data.bounce_light.map(|light| light.spacing))
+            })
+            .flatten();
+        // Ambient occlusion darkens only light from all around: a sky's, or bounce light's. It
+        // needs a perspective, because it reads the perspective's depth.
         let occluded = (data.ambient_occlusion)
-            .filter(|occlusion| occlusion.darkens() && skied && perspective);
+            .filter(|occlusion| occlusion.darkens() && (skied || bounce_retained) && perspective);
         // The occlusion is averaged over frames in a history of the occlusion's size. A frame
         // rendering the view without occlusion lets the history go. The average is against what
         // the frame before accumulated, if it did at this size and this frame keeps its history.
@@ -1486,6 +1801,9 @@ impl Renderer {
             reflected,
             traced,
             volumed,
+            bounce_retained,
+            bounce_ao_spacing,
+            bounced,
         })
     }
 }

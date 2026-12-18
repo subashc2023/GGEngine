@@ -2506,3 +2506,116 @@ pub(crate) fn a_renderer_tracing_nothing_shows_black(log: &Path) {
     );
     assert_eq!(warned() - before, 1, "warned once");
 }
+
+/// Path tracing across a 1,024-unit floating-origin rebase still hits the retained scene.
+///
+/// The sphere and floor stay in `Scene` without being re-submitted when `origin` jumps by
+/// 1,024 units. `MeshPass::moved` and `TracedScene::invalidated` invalidate the cached traced
+/// scene, rebuild the TLAS or walked BVH in the rebased frame, restart accumulation, and produce
+/// the same image as before the rebase.
+pub(crate) fn path_traced_scene_follows_a_floating_origin_rebase() {
+    const SIZE: u32 = 64;
+    const SAMPLES: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.3; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(3.0),
+        ..sun(Vec3::new(-0.4, -1.0, -0.3).normalize(), None)
+    }];
+    let gray = stores.materials.add(&Material {
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        workflow: metallic(0.0, 0.8),
+        ..Material::default()
+    });
+    let orange = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.35, 0.1, 1.0),
+        workflow: metallic(0.0, 0.5),
+        ..Material::default()
+    });
+    let square = model_square(&mut stores.meshes);
+    let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
+    let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+    let floor = MeshDraw::with_material(square, gray, materials, shaders);
+    let ball = MeshDraw::with_material(ball, orange, materials, shaders);
+    stores
+        .scene
+        .set(0, facing_up(12.0, Vec3::new(0.0, -1.0, 0.0)), &floor, 1);
+    stores.scene.set(
+        1,
+        Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+        &ball,
+        2,
+    );
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.8, 5.0),
+        rotation: Quat::from_rotation_x(-0.34),
+        projection: Projection::Perspective {
+            fov: 0.8,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+    let trace_at = |renderer: &mut Renderer, stores: &mut Stores, origin: DVec3, expect_restart| {
+        let frames = SAMPLES + 100;
+        for step in 0..frames {
+            let data = RenderData {
+                origin,
+                view_mode: Some(ViewMode::PathTraced {
+                    samples: SAMPLES,
+                    bounces: TRACED_BOUNCES,
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(renderer, data);
+            if step == 0 && expect_restart {
+                assert_ne!(
+                    renderer.path_traced(),
+                    Some(SAMPLES),
+                    "rebasing the floating origin restarts path accumulation"
+                );
+            }
+            if renderer.path_traced() == Some(SAMPLES) {
+                return frame_pixels(renderer);
+            }
+        }
+        panic!(
+            "{:?} of {SAMPLES} paths a pixel after {frames} frames at origin {origin}",
+            renderer.path_traced()
+        );
+    };
+
+    let before = trace_at(&mut renderer, &mut stores, DVec3::ZERO, false);
+    let center_before = linear_mean(&before, SIZE, [SIZE / 2, SIZE / 2], 4);
+    assert!(
+        center_before.x > center_before.z * 2.0,
+        "pre-rebase center hits the orange sphere: {center_before}"
+    );
+
+    // Jump origin by 1,024 units without re-submitting retained scene slots.
+    let rebased_origin = DVec3::new(1024.0, 0.0, 0.0);
+    let after = trace_at(&mut renderer, &mut stores, rebased_origin, true);
+    let center_after = linear_mean(&after, SIZE, [SIZE / 2, SIZE / 2], 4);
+    let distance = linear_distance(&before, &after);
+    assert!(
+        distance < 0.01,
+        "rebased path-traced frame differs by {distance:.4} (before {center_before}, after \
+         {center_after})"
+    );
+    let off = (center_after / center_before - 1.0).abs().max_element();
+    assert!(
+        off < 0.02,
+        "rebased center {center_after} diverges from pre-rebase {center_before} by {off:.4}"
+    );
+}

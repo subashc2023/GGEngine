@@ -5,11 +5,13 @@ use gg_core::label;
 use gg_gpu::{ComputePass, Graph, ImageId, ImageKind, PassId, RenderPass};
 
 use super::{
-    Before, Blended, Canvas, Drawn, EarlyPasses, Finish, Glass, KeptPasses, MovingDraw, Opaque,
-    Post, ShadowDraw, ShadowPasses, Shadowed, Upscale, ViewPasses, Viewing, show_missing,
+    Before, Blended, Canvas, Drawn, EarlyPasses, Finish, FullRaster, Glass, IdsRaster, KeptPasses,
+    MovingDraw, Opaque, Post, ShadowDraw, ShadowPasses, Shadowed, Upscale, ViewPasses, ViewRaster,
+    Viewing, show_missing,
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
+use crate::bounce_light::{self, BounceLightPass};
 use crate::cluster::ClusterPlan;
 use crate::depth_of_field::DepthOfFieldPass;
 use crate::exposure::ExposurePass;
@@ -69,6 +71,25 @@ fn binned<'g>(clusters: Option<&ClusterPlan>, pass: RenderPass<'g>) -> RenderPas
     }
 }
 
+/// Bounce light's kept probe atlases, by debug name, image kind and texel dimensions.
+pub(super) const BOUNCE_IMAGES: [(&str, ImageKind, [u32; 2]); bounce_light::TARGETS] = [
+    (
+        "bounce light irradiance",
+        ImageKind::Hdr,
+        [96 * 8, 72 * 8 * bounce_light::CASCADES as u32],
+    ),
+    (
+        "bounce light distances",
+        ImageKind::Hdr,
+        [48 * 16, 72 * 16 * bounce_light::CASCADES as u32],
+    ),
+    (
+        "bounce light states",
+        ImageKind::Motion,
+        [96, 72 * bounce_light::CASCADES as u32],
+    ),
+];
+
 /// What the view's passes that shade read besides their targets.
 #[derive(Clone, Copy)]
 struct Reads<'r> {
@@ -81,19 +102,22 @@ struct Reads<'r> {
     passing: Option<[ImageId; CASCADES]>,
     tables: Option<&'r atmosphere::Plan>,
     sky: Option<&'r sky::Plan>,
+    /// Bounce light's probes, where the frame takes it.
+    probes: Option<[ImageId; bounce_light::TARGETS]>,
 }
 
 impl<'r> Reads<'r> {
     fn new(
-        skin: &'r Option<SkinPlan>,
+        skin: Option<&'r SkinPlan>,
         particles: &'r Option<ParticlePlan>,
         clusters: &'r Option<ClusterPlan>,
         shadows: &Option<ShadowPasses>,
+        bounce: &Option<bounce_light::Plan>,
         data: &RenderData<'_>,
         viewing: &Viewing<'r>,
     ) -> Self {
         Self {
-            skin: skin.as_ref(),
+            skin,
             born: particles
                 .as_ref()
                 .filter(|_| !view_mode::shading(data.view_mode)),
@@ -104,17 +128,19 @@ impl<'r> Reads<'r> {
                 .map(|passing| passing.map(|(_, image)| image)),
             tables: viewing.tables.as_ref(),
             sky: viewing.plan.as_ref(),
+            probes: bounce.as_ref().map(bounce_light::Plan::images),
         }
     }
 
     /// What the draws light by: the sky's light as its prefiltering frame left it, the
-    /// atmosphere's tables, and the shadows, with what glass lets through.
+    /// atmosphere's tables, the shadows, with what glass lets through, and bounce light's probes.
     fn lit(self) -> impl Iterator<Item = ImageId> + 'r {
         let tables = self.tables.into_iter().flat_map(atmosphere::Plan::sampled);
         (self.sky.into_iter().flat_map(sky::Plan::sampled))
             .chain(tables)
             .chain(self.maps.into_iter().flatten())
             .chain(self.passing.into_iter().flatten())
+            .chain(self.probes.into_iter().flatten())
     }
 
     /// `pass`, reading all that shading needs: `kept`'s culled runs, the skinned vertices, the
@@ -155,37 +181,132 @@ impl Planner<'_> {
         shadowed: Option<&Shadowed>,
     ) -> ViewPasses {
         let _zone = gg_core::zone!();
-        let cover = viewing.fog_volume.and_then(|volumed| volumed.cover());
-        let mut before = self.plan_before(data, shadowed, cover);
-        let drawn = plan_draws(self.graph, &mut before, data, viewing);
-        let Before {
-            skin,
-            particles,
-            clusters,
-            shadows,
-            ..
-        } = &before;
-        let reads = Reads::new(skin, particles, clusters, shadows, data, viewing);
-        let (post, shown, ids) = self.plan_post(&drawn, reads, data, viewing);
-        let canvas = post.canvas.as_ref().map(|canvas| canvas.colors);
-        let shown = Showing {
-            colors: shown,
-            blurred: post.defocus.is_some(),
-            canvas,
-            bloom: post.bloom.as_ref().and_then(bloom::Plan::late),
-            ids,
-            maps: before.shadows.as_ref().map(|shadows| shadows.maps),
+        let skin = (self.passes.skinning).plan(self.graph, data.draws, &self.passes.meshes);
+        let (raster, shown) = if viewing.raster_skipped {
+            if data.list_images {
+                view_mode::list(self.images, self.graph, 0..0);
+            }
+            (
+                ViewRaster::None,
+                Showing {
+                    colors: None,
+                    blurred: false,
+                    canvas: None,
+                    bloom: None,
+                    ids: None,
+                    maps: None,
+                    probes: None,
+                },
+            )
+        } else if viewing.ids_only {
+            let (ids_raster, ids) = self.plan_ids_only(skin.as_ref(), data, viewing);
+            (
+                ViewRaster::IdsOnly(ids_raster),
+                Showing {
+                    colors: None,
+                    blurred: false,
+                    canvas: None,
+                    bloom: None,
+                    ids: Some(ids),
+                    maps: None,
+                    probes: None,
+                },
+            )
+        } else {
+            let cover = viewing.fog_volume.and_then(|volumed| volumed.cover());
+            let mut before = self.plan_before(skin.as_ref(), data, viewing, shadowed, cover);
+            let drawn = plan_draws(self.graph, skin.as_ref(), &mut before, data, viewing);
+            let Before {
+                particles,
+                bounce,
+                clusters,
+                shadows,
+                ..
+            } = &before;
+            let reads = Reads::new(
+                skin.as_ref(),
+                particles,
+                clusters,
+                shadows,
+                bounce,
+                data,
+                viewing,
+            );
+            let (post, colors, ids) = self.plan_post(&drawn, reads, data, viewing);
+            let canvas = post.canvas.as_ref().map(|canvas| canvas.colors);
+            let shown = Showing {
+                colors: Some(colors),
+                blurred: post.defocus.is_some(),
+                canvas,
+                bloom: post.bloom.as_ref().and_then(bloom::Plan::late),
+                ids: Some(ids),
+                maps: before.shadows.as_ref().map(|shadows| shadows.maps),
+                probes: before.bounce.as_ref().map(bounce_light::Plan::images),
+            };
+            (
+                ViewRaster::Full(FullRaster {
+                    before,
+                    drawn,
+                    post,
+                }),
+                shown,
+            )
         };
         let finish = plan_finish(self.graph, self.missing, shown, data, viewing);
         ViewPasses {
-            before,
-            drawn,
-            post,
+            skin,
+            raster,
             finish,
         }
     }
 
-    /// Plans what comes before the view's first pass, in order: the skinning and the particles'
+    /// Plans only the minimal raster passes needed to populate the view's IDs at its own size:
+    /// view culling (with no shadows or fog cover), forward draws and the canvas.
+    fn plan_ids_only(
+        &mut self,
+        skin: Option<&SkinPlan>,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+    ) -> (IdsRaster, ImageId) {
+        let graph = &mut *self.graph;
+        let size = viewing.view_size;
+        let mut cull = (self.passes.meshes.cull_bounds(data.draws))
+            .map(|bounds| CullPlan::new(graph, bounds, 0));
+        let hdr = graph.hdr("view colors", size);
+        let ids = view_ids(graph, size, false);
+        let motion = graph.motion("view motion", size);
+        let depth = graph.depth("view depth", size);
+        let first = culled(cull.as_ref(), skinned(skin, graph.render(label!("view"))))
+            .clear(hdr, data.clear_color)
+            .ids(ids)
+            .motion(motion)
+            .depth(depth)
+            .add();
+        let second = cull.as_mut().map(|cull| {
+            cull.second_pass(graph, depth, size);
+            cull.drawn(skinned(skin, graph.render(label!("view second"))))
+                .keep(hdr)
+                .keep(ids)
+                .keep(motion)
+                .keep(depth)
+                .add()
+        });
+        let canvas = plan_canvas(graph, data, viewing, ids, |pass| pass);
+        if data.list_images {
+            view_mode::list(self.images, graph, 0..0);
+        }
+        (
+            IdsRaster {
+                cull,
+                first,
+                second,
+                canvas,
+            },
+            ids,
+        )
+    }
+
+    /// Plans what comes before the view's first pass (besides skinning), in order: the particles'
     /// births, which the drawing passes read; the culling of the view's opaque runs, the cascades'
     /// casters and what covers the fog; the shadows; the fog's cover; then the lights' binning.
     ///
@@ -201,13 +322,14 @@ impl Planner<'_> {
     /// drawn whole is.
     fn plan_before(
         &mut self,
+        skin: Option<&SkinPlan>,
         data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
         shadowed: Option<&Shadowed>,
         cover: Option<Cover>,
     ) -> Before {
         let graph = &mut *self.graph;
         let passes = &mut *self.passes;
-        let skin = passes.skinning.plan(graph, data.draws, &passes.meshes);
         let particles = passes.particles.plan(graph, data.draws);
         // A frame culls only for the cascades whose maps it draws: once for a still map it draws,
         // and once for what moves over a moving map. Then once for the glass that casts in them
@@ -221,6 +343,10 @@ impl Planner<'_> {
         }) + usize::from(cover.is_some());
         let cull = (passes.meshes.cull_bounds(data.draws))
             .map(|bounds| CullPlan::new(graph, bounds, drawn));
+        let bounce = viewing.bounce.map(|state| {
+            let sky = viewing.plan.iter().flat_map(sky::Plan::sampled);
+            BounceLightPass::plan_before(graph, state, sky, viewing.emitter_room, viewing.baking)
+        });
         let shadows = shadowed.map(|shadowed| {
             let labels = [
                 label!("shadow cascade 0"),
@@ -250,7 +376,7 @@ impl Planner<'_> {
             let mut maps = std::array::from_fn(|i| graph.target(shadowed.first + i));
             let mut scratch = None;
             let draws = std::array::from_fn(|i| {
-                let drawing = |pass| culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                let drawing = |pass| culled(cull.as_ref(), skinned(skin, pass)).add();
                 match shadowed.steps[i].still {
                     Redraw::Hold => ShadowDraw::Held,
                     Redraw::Fresh => ShadowDraw::Map {
@@ -288,7 +414,7 @@ impl Planner<'_> {
                 shadow::pieces(&drawn, shadowed.cascades.origin(i), size[0], |piece| {
                     let pass = (graph.render(moving_labels[i]).keep_depth(maps[i]))
                         .within(piece.first, piece.size);
-                    let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                    let pass = culled(cull.as_ref(), skinned(skin, pass)).add();
                     *stretches.next().expect("a map has four stretches") = Some((pass, piece));
                 });
                 Some(MovingDraw {
@@ -313,7 +439,7 @@ impl Planner<'_> {
                     let pass = graph.render(labels[i]).clear(image, [0.0; 4]);
                     // Every cascade's, so the frame's data lists them all, as the view's does.
                     let pass = maps.into_iter().fold(pass, RenderPass::sample);
-                    let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                    let pass = culled(cull.as_ref(), skinned(skin, pass)).add();
                     (pass, image)
                 })
             });
@@ -328,14 +454,14 @@ impl Planner<'_> {
         let cover = cover.map(|cover| {
             let image = graph.depth("fog cover", cover.size());
             let pass = graph.render(label!("fog cover")).depth(image);
-            let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+            let pass = culled(cull.as_ref(), skinned(skin, pass)).add();
             (pass, image)
         });
         let clusters = passes.lighting.plan(graph);
         Before {
-            skin,
             particles,
             cull,
+            bounce,
             clusters,
             shadows,
             cover,
@@ -562,13 +688,14 @@ pub(super) fn plan_kept(
     let ids = view_ids(graph, view_size, upscaled);
     let canvas = plan_canvas(graph, data, viewing, ids, |pass| pass);
     let showing = Showing {
-        colors,
+        colors: Some(colors),
         blurred: true,
         canvas: canvas.as_ref().map(|canvas| canvas.colors),
         // The colors an earlier frame left bloomed before it blurred them.
         bloom: None,
-        ids,
+        ids: Some(ids),
         maps: None,
+        probes: None,
     };
     KeptPasses {
         canvas,
@@ -608,6 +735,7 @@ fn plan_canvas(
 /// and reflections it needs drawn first, its fog, and what blends.
 fn plan_draws(
     graph: &mut Graph,
+    skin: Option<&SkinPlan>,
     before: &mut Before,
     data: &RenderData<'_>,
     viewing: &Viewing<'_>,
@@ -630,15 +758,14 @@ fn plan_draws(
         ..
     } = *viewing;
     let Before {
-        skin,
         particles,
         cull,
+        bounce,
         clusters,
         shadows,
         cover,
     } = before;
-    let reads = Reads::new(skin, particles, clusters, shadows, data, viewing);
-    let skin = reads.skin;
+    let reads = Reads::new(skin, particles, clusters, shadows, bounce, data, viewing);
     let hdr = graph.hdr("view colors", size);
     let ids = view_ids(graph, size, false);
     // Motion is drawn every frame, antialiased or not, like the IDs, so one pipeline draws each
@@ -793,6 +920,10 @@ fn plan_draws(
             unreachable!("only a view that culls has a visibility buffer or early passes")
         }
     };
+    // Bounce light's cascades stand round what the view shows nearest, from opaque depth.
+    let focus = bounce
+        .as_ref()
+        .map(|_| BounceLightPass::plan_focus(graph, depth, size));
     // Soft particles fade by distances, where they draw and something is opaque: only what's
     // culled writes depth.
     let soft = reads.born.is_some() && cull.is_some() && particles::soft(data.draws);
@@ -861,6 +992,7 @@ fn plan_draws(
         motion,
         depth,
         opaque,
+        focus,
         fog,
         blended,
         glass,
@@ -869,15 +1001,19 @@ fn plan_draws(
 
 /// What the view shows at its own size after all its passes, for its tonemapping.
 struct Showing {
-    colors: ImageId,
+    /// The rasterized view colors, if raster ran.
+    colors: Option<ImageId>,
     /// Whether the view is blurred.
     blurred: bool,
     canvas: Option<ImageId>,
     /// The bloom the tonemapping blends into the colors.
     bloom: Option<bloom::Late>,
-    ids: ImageId,
+    /// The view's IDs at its own size, if drawn.
+    ids: Option<ImageId>,
     /// The frame's shadow maps, which are targets: the graph finds none of them by name.
     maps: Option<[ImageId; CASCADES]>,
+    /// Bounce light's probe atlases, which are targets: the graph finds none of them by name.
+    probes: Option<[ImageId; bounce_light::TARGETS]>,
 }
 
 /// Plans what the view shows: `showing` with its canvas over it, or an image the frame makes or
@@ -910,7 +1046,11 @@ fn plan_finish(
             // A kept shadow map shows as it's kept: its box from its place, round its edges.
             let map = shadow::NAMES.iter().position(|map| *map == name);
             let map = map.and_then(|i| Some((showing.maps?[i], ImageKind::Depth)));
-            let found = graph.image_named(name).or(map);
+            let probe = BOUNCE_IMAGES
+                .iter()
+                .position(|&(probe, ..)| probe == name)
+                .and_then(|i| Some((showing.probes?[i], BOUNCE_IMAGES[i].1)));
+            let found = graph.image_named(name).or(map).or(probe);
             show_missing(missing, name, found.is_some());
             Some(ViewModePass::plan(graph, found, view_size))
         }
@@ -942,10 +1082,16 @@ fn plan_finish(
                 sharpness: if sharpened { upscale::SHARPNESS } else { 0.0 },
                 ..own
             };
-            (showing.colors, showing.canvas, showing.bloom, look)
+            let colors = showing
+                .colors
+                .expect("a view showing its own colors drew them");
+            (colors, showing.canvas, showing.bloom, look)
         }
     };
-    let read_ids = (viewing.picks_read).then(|| graph.read_ids(label!("read ids"), ids));
+    let read_ids = (viewing.picks_read).then(|| {
+        let ids = ids.expect("picks read IDs the view drew");
+        graph.read_ids(label!("read ids"), ids)
+    });
     let tonemapped = |graph: &mut Graph, label, image| {
         // Cleared as a graph's own image is first written, though the pass writes every pixel.
         let tonemap = (graph.render(label))
@@ -966,8 +1112,10 @@ fn plan_finish(
     // The outline draws into the view's images, from the picks' IDs. So the view shows outlined
     // wherever it shows, and as it's read back.
     let images = [sdr, hdr].map(|kept| kept.map(|(image, _)| image));
-    let outline = (data.outline.as_ref().is_some_and(Outline::shows))
-        .then(|| OutlinePass::plan(graph, images, ids, view_size));
+    let outline = (data.outline.as_ref().is_some_and(Outline::shows)).then(|| {
+        let ids = ids.expect("an outline reads IDs the view drew");
+        OutlinePass::plan(graph, images, ids, view_size)
+    });
     let [color, floats] = images;
     let read_view = (data.read_view)
         .then(|| graph.read_image(label!("read view"), color.expect("kept to be read back")));

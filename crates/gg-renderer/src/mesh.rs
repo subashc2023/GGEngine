@@ -15,7 +15,7 @@ use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline};
 use tracing::warn;
 
 use crate::ggx_coat::CoatTables;
-use crate::trace::Source;
+use crate::traced::Source;
 use crate::{Draws, codes, model, parallel, shader};
 
 mod casters;
@@ -96,6 +96,9 @@ pub(crate) struct MeshPass {
     uploaded: bool,
     /// How many frames' uploads have changed what's drawn ([`changes`](Self::changes)).
     changes: u64,
+    /// How many frames' shaders, scene updates, or origin moves changed what's drawn
+    /// ([`scene_changes`](Self::scene_changes)).
+    scene_changes: u64,
     /// The regions of a written texture's writes this frame, kept so writes allocate nothing once
     /// grown.
     regions: Vec<([u32; 2], [u32; 2])>,
@@ -282,7 +285,7 @@ struct GpuMesh {
     meshlets: Option<PlacedMeshlets>,
     /// For a skinned model's mesh, its vertex count, which the skin pass moves.
     skinned: Option<u32>,
-    /// For an unskinned model's mesh, its positions, which the path tracer reads in place.
+    /// For a model's mesh, its positions, which the path tracer reads in place.
     positions: Option<Positions>,
     /// What the path tracer builds its hierarchy from, for such a mesh of a pass that keeps them
     /// ([`MeshPass::new`]), until the tracer takes it.
@@ -311,7 +314,7 @@ impl MeshPass {
     /// ([`Settings::shaders`](crate::Settings::shaders)).
     ///
     /// With `keeps_sources`, each unskinned model mesh keeps its [`Source`] from when it streams
-    /// until [`take_traced_source`](Self::take_traced_source): for a renderer that traces paths
+    /// until [`drop_traced_source`](Self::drop_traced_source): for a renderer that traces paths
     /// without ray queries.
     pub(crate) fn new(
         device: &Arc<Device>,
@@ -359,6 +362,7 @@ impl MeshPass {
             skinned_set: Vec::new(),
             uploaded: false,
             changes: 0,
+            scene_changes: 0,
             regions: Vec::new(),
             misfit_warned: AtomicBool::new(false),
             keeps_sources,
@@ -402,7 +406,10 @@ impl MeshPass {
     /// Moves the scene's records into a frame whose origin is `by` past the last frame's
     /// ([`Kept::moved`](scene::Kept::moved)).
     pub(crate) fn moved(&mut self, by: Vec3) {
-        self.scene.moved(by);
+        if by != Vec3::ZERO {
+            self.scene.moved(by);
+            self.scene_changes += 1;
+        }
     }
 
     /// Whether the last frame's uploads changed what's drawn: a mesh, texture or material came,
@@ -417,7 +424,17 @@ impl MeshPass {
         self.changes
     }
 
-    /// What the path tracer reads of drawable mesh `index`, if it's an unskinned model's.
+    /// How many frames' shaders, scene updates, or origin moves have changed what's drawn.
+    pub(crate) fn scene_changes(&self) -> u64 {
+        self.scene_changes
+    }
+
+    /// The per-frame byte budget for streaming buffers and textures to the GPU.
+    pub(crate) fn upload_budget(&self) -> u64 {
+        self.budget
+    }
+
+    /// What the path tracer reads of drawable mesh `index`, if it's a model's.
     pub(crate) fn traced_mesh(&self, index: u32) -> Option<TracedMesh<'_>> {
         let mesh = self.meshes.get(index as usize)?.ready()?;
         let level = mesh.lods.levels.first()?;
@@ -430,56 +447,194 @@ impl MeshPass {
         })
     }
 
-    /// Takes what the path tracer builds drawable mesh `index`'s hierarchy from, if the mesh
-    /// still keeps it.
-    pub(crate) fn take_traced_source(&mut self, index: u32) -> Option<Box<Source>> {
-        match self.meshes.get_mut(index as usize)? {
-            Held::Ready(mesh) => mesh.source.take(),
-            Held::Waiting | Held::Removed => None,
+    /// Borrows drawable mesh `index`'s hierarchy source if it is unskinned and still retained.
+    pub(crate) fn traced_source(&self, index: u32) -> Option<&Source> {
+        let mesh = self.meshes.get(index as usize)?.ready()?;
+        mesh.skinned.is_none().then_some(mesh.source.as_deref()?)
+    }
+
+    /// Releases drawable mesh `index`'s hierarchy source once its hierarchy is built and copied.
+    pub(crate) fn drop_traced_source(&mut self, index: u32) {
+        if let Some(Held::Ready(mesh)) = self.meshes.get_mut(index as usize) {
+            mesh.source = None;
         }
     }
 
-    /// Puts into `out` the instances the path tracer traces: the scene's, then `draws`', of the
-    /// engine's model shaders. A mesh not yet drawable is included, though
-    /// [`traced_mesh`](Self::traced_mesh) leaves it out.
-    pub(crate) fn traced_instances(&self, draws: &Draws, out: &mut Vec<TracedInstance>) {
+    /// Returns shader `shader` if it is one of the engine's model shaders whose instances trace.
+    fn traced_shader(&self, shader: u32) -> Option<&GpuShader> {
+        (self.shaders.get(shader as usize))
+            .and_then(Option::as_ref)
+            .filter(|shader| shader.model)
+    }
+
+    /// Writes a byte fingerprint of `draws`'s traced model runs into `out`.
+    pub(crate) fn traced_draws(&self, draws: &Draws, out: &mut Vec<u8>) {
         out.clear();
-        let traced = |shader: u32| {
-            (self.shaders.get(shader as usize))
-                .and_then(Option::as_ref)
-                .filter(|shader| shader.model)
-        };
-        let through = |material: u32| {
-            let entry = self.materials.entries.get(material as usize);
-            entry.is_some_and(model::Entry::lets_light_through)
-        };
+        for run in draws.runs.iter().filter(|run| run.particles.is_none()) {
+            if self.traced_shader(run.shader).is_none() {
+                continue;
+            }
+            let transforms = &draws.transforms[run.instances.clone()];
+            let params = &draws.params[run.params.clone()];
+            let faces = u32::from(run.faces == Faces::Both);
+            let counts = [transforms.len(), params.len()].map(|count| count as u32);
+            let head = [run.mesh, run.shader, faces, counts[0], counts[1]];
+            out.extend_from_slice(bytemuck::cast_slice(&head));
+            out.extend_from_slice(bytemuck::cast_slice(transforms));
+            out.extend_from_slice(params);
+        }
+    }
+
+    /// Upper-bounds total traced model instances across the retained scene and `draws`.
+    pub(crate) fn traced_instance_bound(&self, draws: &Draws) -> usize {
+        let scene: usize = self
+            .scene
+            .runs()
+            .iter()
+            .filter(|run| self.traced_shader(run.shader).is_some())
+            .map(|run| run.count as usize)
+            .sum();
+        let frame: usize = draws
+            .runs
+            .iter()
+            .filter(|run| run.particles.is_none())
+            .filter_map(|run| {
+                let shader = self.traced_shader(run.shader)?;
+                (run.params.len() == shader.params_size * run.instances.len())
+                    .then_some(run.instances.len())
+            })
+            .sum();
+        scene.saturating_add(frame)
+    }
+
+    /// Returns whether `pred` holds for any traced model mesh handle in the scene or `draws`.
+    pub(crate) fn traced_mesh_handles(
+        &self,
+        draws: &Draws,
+        mut pred: impl FnMut(u32) -> bool,
+    ) -> bool {
+        for run in self.scene.runs() {
+            if self.traced_shader(run.shader).is_some() && pred(run.mesh) {
+                return true;
+            }
+        }
+        for run in draws.runs.iter().filter(|run| run.particles.is_none()) {
+            let Some(shader) = self.traced_shader(run.shader) else {
+                continue;
+            };
+            if run.params.len() != shader.params_size * run.instances.len() {
+                continue;
+            }
+            if pred(run.mesh) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Upper-bounds emitting triangles across `instances` for arena sizing.
+    pub(crate) fn traced_instances_emitters(&self, instances: &[TracedInstance]) -> u64 {
+        let mut total = 0u64;
+        for inst in instances.iter().filter(|inst| inst.glows) {
+            if let Some(mesh) = self.traced_mesh(inst.mesh) {
+                total = total.saturating_add(u64::from(mesh.triangles));
+            }
+        }
+        total
+    }
+
+    /// Upper-bounds emitting triangles in the retained scene for arena sizing.
+    pub(crate) fn traced_scene_emitters(&self) -> u64 {
         let glows = |material: u32| {
             let entry = self.materials.entries.get(material as usize);
             entry.is_some_and(model::Entry::glows)
         };
-        // Rays leave a solid's glass through its back faces, whatever its sides.
-        let solid = |material: u32| {
-            let entry = self.materials.entries.get(material as usize);
-            entry.is_some_and(model::Entry::is_solid)
-        };
-        for (run, transform, params) in self.scene.instances() {
-            if let Some(shader) = traced(run.shader) {
-                let drawn = model::model_draw(params);
-                out.push(TracedInstance {
-                    mesh: run.mesh,
-                    transform,
-                    material: drawn.material,
-                    tint: drawn.tint,
-                    emissive: drawn.emissive,
-                    both_faces: run.faces == Faces::Both || solid(drawn.material),
-                    tested: shader.masked || through(drawn.material),
-                    masked: shader.masked && !through(drawn.material),
-                    glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,
-                });
+        let mut total = 0u64;
+        for (run, _, params) in self.scene.instances() {
+            if self.traced_shader(run.shader).is_none() {
+                continue;
+            }
+            let drawn = model::model_draw(params);
+            if (glows(drawn.material) || drawn.emissive != Vec3::ZERO)
+                && let Some(mesh) = self.traced_mesh(run.mesh)
+            {
+                total = total.saturating_add(u64::from(mesh.triangles));
             }
         }
+        total
+    }
+
+    /// Upper-bounds emitting triangles in per-frame `draws` for arena sizing.
+    pub(crate) fn traced_frame_emitters(&self, draws: &Draws) -> u64 {
+        let glows = |material: u32| {
+            let entry = self.materials.entries.get(material as usize);
+            entry.is_some_and(model::Entry::glows)
+        };
+        let mut total = 0u64;
         for run in draws.runs.iter().filter(|run| run.particles.is_none()) {
-            let Some(shader) = traced(run.shader) else {
+            let Some(shader) = self.traced_shader(run.shader) else {
+                continue;
+            };
+            if run.params.len() != shader.params_size * run.instances.len() {
+                continue;
+            }
+            let Some(mesh) = self.traced_mesh(run.mesh) else {
+                continue;
+            };
+            let params = &draws.params[run.params.clone()];
+            for i in 0..run.instances.len() {
+                let drawn = model::model_draw(&params[i * shader.params_size..]);
+                if glows(drawn.material) || drawn.emissive != Vec3::ZERO {
+                    total = total.saturating_add(u64::from(mesh.triangles));
+                }
+            }
+        }
+        total
+    }
+
+    /// Builds a [`TracedInstance`] from a model run's shader, mesh, faces, transform, and params.
+    fn traced_instance(
+        &self,
+        mesh: u32,
+        shader: &GpuShader,
+        faces: Faces,
+        transform: Mat4,
+        params: &[u8],
+    ) -> TracedInstance {
+        let drawn = model::model_draw(params);
+        let entry = self.materials.entries.get(drawn.material as usize);
+        let through = entry.is_some_and(model::Entry::lets_light_through);
+        let glows = entry.is_some_and(model::Entry::glows);
+        // Rays leave a solid's glass through its back faces, whatever its sides.
+        let solid = entry.is_some_and(model::Entry::is_solid);
+        TracedInstance {
+            mesh,
+            transform,
+            material: drawn.material,
+            tint: drawn.tint,
+            emissive: drawn.emissive,
+            both_faces: faces == Faces::Both || solid,
+            tested: shader.masked || through,
+            masked: shader.masked && !through,
+            glows: glows || drawn.emissive != Vec3::ZERO,
+        }
+    }
+
+    /// Fills `out` with traced model instances from the retained scene.
+    pub(crate) fn traced_scene_instances(&self, out: &mut Vec<TracedInstance>) {
+        out.clear();
+        for (run, transform, params) in self.scene.instances() {
+            if let Some(shader) = self.traced_shader(run.shader) {
+                out.push(self.traced_instance(run.mesh, shader, run.faces, transform, params));
+            }
+        }
+    }
+
+    /// Fills `out` with traced model instances from per-frame `draws`.
+    pub(crate) fn traced_frame_instances(&self, draws: &Draws, out: &mut Vec<TracedInstance>) {
+        out.clear();
+        for run in draws.runs.iter().filter(|run| run.particles.is_none()) {
+            let Some(shader) = self.traced_shader(run.shader) else {
                 continue;
             };
             // A run of other parameters draws nothing ([`drawable`]), so it isn't traced either.
@@ -489,25 +644,20 @@ impl MeshPass {
             let params = &draws.params[run.params.clone()];
             for (i, &transform) in draws.transforms[run.instances.clone()].iter().enumerate() {
                 let at = i * shader.params_size;
-                let drawn = model::model_draw(&params[at..]);
-                out.push(TracedInstance {
-                    mesh: run.mesh,
+                out.push(self.traced_instance(
+                    run.mesh,
+                    shader,
+                    run.faces,
                     transform,
-                    material: drawn.material,
-                    tint: drawn.tint,
-                    emissive: drawn.emissive,
-                    both_faces: run.faces == Faces::Both || solid(drawn.material),
-                    tested: shader.masked || through(drawn.material),
-                    masked: shader.masked && !through(drawn.material),
-                    glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,
-                });
+                    &params[at..],
+                ));
             }
         }
     }
 }
 
-/// What the path tracer reads of a drawable model mesh: its buffers, its level 0's indices, and its
-/// positions.
+/// What the path tracer reads of a drawable model mesh: its buffers, its level 0's indices, and
+/// its positions.
 pub(crate) struct TracedMesh<'a> {
     pub(crate) vertices: &'a GpuBuffer,
     pub(crate) indices: &'a GpuBuffer,

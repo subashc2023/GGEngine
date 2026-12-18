@@ -59,16 +59,24 @@ pub enum ShadowChoice {
 
 /// The graphics settings that a quality preset sets ([`PlayerSettings::custom`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Graphics {
     pub antialiasing: AntialiasingChoice,
     pub shadows: ShadowChoice,
     pub ambient_occlusion: bool,
+    pub global_illumination: bool,
     pub reflections: bool,
     pub volumetric_fog: bool,
     pub bloom: bool,
     pub depth_of_field: bool,
     pub motion_blur: bool,
     pub lens_effects: bool,
+}
+
+impl Default for Graphics {
+    fn default() -> Self {
+        PlayerSettings::default().graphics()
+    }
 }
 
 /// Colors shifted for a kind of color blindness.
@@ -131,6 +139,8 @@ pub struct PlayerSettings {
     /// Whether each of the scenes' effects shows. Off leaves it out wherever a scene has it.
     pub bloom: bool,
     pub ambient_occlusion: bool,
+    /// Light bounced into shade (`BounceLight` in gg-renderer).
+    pub global_illumination: bool,
     pub reflections: bool,
     /// Fog that takes the sun's shadows and lamps' light (`Fog::volume` in gg-renderer).
     pub volumetric_fog: bool,
@@ -220,6 +230,7 @@ impl Default for PlayerSettings {
             shadows: ShadowChoice::VeryHigh,
             bloom: true,
             ambient_occlusion: true,
+            global_illumination: true,
             reflections: true,
             volumetric_fog: true,
             depth_of_field: true,
@@ -273,6 +284,7 @@ impl PlayerSettings {
             antialiasing: self.antialiasing,
             shadows: self.shadows,
             ambient_occlusion: self.ambient_occlusion,
+            global_illumination: self.global_illumination,
             reflections: self.reflections,
             volumetric_fog: self.volumetric_fog,
             bloom: self.bloom,
@@ -287,6 +299,7 @@ impl PlayerSettings {
             antialiasing: self.antialiasing,
             shadows: self.shadows,
             ambient_occlusion: self.ambient_occlusion,
+            global_illumination: self.global_illumination,
             reflections: self.reflections,
             volumetric_fog: self.volumetric_fog,
             bloom: self.bloom,
@@ -387,6 +400,9 @@ impl PlayerSettings {
         }
         if !self.ambient_occlusion {
             frame.ambient_occlusion = None;
+        }
+        if !self.global_illumination {
+            frame.bounce_light = None;
         }
         if !self.reflections {
             frame.reflections = None;
@@ -741,6 +757,29 @@ mod tests {
         assert_eq!((wild.text_size, wild.main_volume), (1.0, 0.0));
         assert_eq!(read("(render_scale: Some(NaN))").render_scale, None);
         assert_eq!(read("(peak: 300.0)").peak, 300.0, "below a 450-nit panel's");
+        // Older saved Custom graphics structs without `global_illumination` keep their fields and
+        // default `global_illumination` to true instead of wiping all settings.
+        let legacy_custom = read(
+            "(music_volume: 0.4, custom: Some((antialiasing: Smaa, shadows: High, \
+             ambient_occlusion: false, reflections: false, volumetric_fog: false, bloom: true, \
+             depth_of_field: false, motion_blur: false, lens_effects: false)))",
+        );
+        assert_eq!(legacy_custom.music_volume, 0.4);
+        assert_eq!(
+            legacy_custom.custom,
+            Some(Graphics {
+                antialiasing: AntialiasingChoice::Smaa,
+                shadows: ShadowChoice::High,
+                ambient_occlusion: false,
+                global_illumination: true,
+                reflections: false,
+                volumetric_fog: false,
+                bloom: true,
+                depth_of_field: false,
+                motion_blur: false,
+                lens_effects: false,
+            })
+        );
         assert_eq!(read("not settings"), PlayerSettings::default());
     }
 
@@ -751,6 +790,7 @@ mod tests {
         let full = || Extracted {
             bloom: 0.04,
             ambient_occlusion: Some(gg_renderer::AmbientOcclusion::default()),
+            bounce_light: Some(gg_renderer::BounceLight::default()),
             fog: Some(gg_renderer::Fog::default()),
             antialiasing: Antialiasing::Taa,
             ..Extracted::default()
@@ -760,6 +800,7 @@ mod tests {
             (
                 frame.bloom,
                 frame.ambient_occlusion.is_some(),
+                frame.bounce_light.is_some(),
                 frame.fog.map(|fog| fog.volume),
                 frame.antialiasing,
             )
@@ -768,20 +809,21 @@ mod tests {
         let volume = gg_renderer::Fog::default().volume;
         assert_eq!(
             limited(&settings, full()),
-            (0.04, true, Some(volume), Antialiasing::Taa)
+            (0.04, true, true, Some(volume), Antialiasing::Taa)
         );
         settings.bloom = false;
         settings.ambient_occlusion = false;
+        settings.global_illumination = false;
         settings.volumetric_fog = false;
         settings.antialiasing = AntialiasingChoice::Smaa;
         assert_eq!(
             limited(&settings, full()),
-            (0.0, false, Some(0.0), Antialiasing::Smaa)
+            (0.0, false, false, Some(0.0), Antialiasing::Smaa)
         );
         let pixels = Extracted {
             antialiasing: Antialiasing::None,
             ..full()
         };
-        assert_eq!(limited(&settings, pixels).3, Antialiasing::None);
+        assert_eq!(limited(&settings, pixels).4, Antialiasing::None);
     }
 }

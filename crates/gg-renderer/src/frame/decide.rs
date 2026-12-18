@@ -1,7 +1,7 @@
 //! What a frame does with the game's view, decided from its data and what the renderer knows, with
 //! no effects.
 
-use crate::{Antialiasing, Outline, RenderData, ViewMode};
+use crate::{Antialiasing, Outline, Projection, RenderData, ViewMode};
 
 /// What a frame shows as the game's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +49,8 @@ pub(super) struct Decided<'a> {
     pub(super) upscaled: bool,
     /// TAA, SMAA or neither, as the data asks, where the view renders.
     pub(super) antialiasing: Antialiasing,
-    /// Whether a pass after the canvas reads the view's IDs: the picks', the outline's or a view
-    /// mode's.
+    /// Whether a pass after the canvas reads the view's IDs: the picks', the outline's or a
+    /// non-path-traced view mode's.
     pub(super) ids_read: bool,
     /// Whether the frame reads picks, because some wait.
     pub(super) picks_read: bool,
@@ -62,6 +62,20 @@ pub(super) struct Decided<'a> {
     pub(super) bounces: u32,
     /// Whether the view shows paths traced: `Some(true)` if the renderer traces.
     pub(super) path_traced: Option<bool>,
+    /// Whether the view skips its raster passes because paths traced show in its place and nothing
+    /// reads IDs.
+    pub(super) raster_skipped: bool,
+    /// Whether the view runs only minimal raster passes to populate IDs for picks or an outline
+    /// while paths traced show in its place.
+    pub(super) ids_only: bool,
+    /// Whether the view retains bounce light probe atlases and AO radius capping for this frame.
+    ///
+    /// True in perspective non-path-traced views with positive bounce light, including shading
+    /// channels that skip probe updates (so `gg pixel` and editor channel peeks preserve warm
+    /// probes and `Channel::Occlusion` matches the lit frame's AO cap).
+    pub(super) bounce_retained: bool,
+    /// Whether the frame dispatches bounce light probe updates and binds probes to shading.
+    pub(super) bounce_active: bool,
     /// Whether the frame keeps the view tonemapped in 8-bit sRGB: for a read back, and for an SDR
     /// output's outline, or UI that paints the view among its shapes.
     pub(super) sdr_kept: bool,
@@ -80,10 +94,16 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
     let has_view = width > 0 && height > 0;
     let picks_read = data.read_picks && facts.picks_waiting;
     let outlined = data.outline.as_ref().is_some_and(Outline::shows);
-    let ids_read = picks_read || outlined || data.view_mode.is_some() || data.list_images;
     // A view showing its kept colors draws none of its own, so nothing it would draw may differ:
-    // no IDs read after the canvas, and no lit sprites on the canvas, which read the view's light.
-    let kept = facts.settled && !ids_read && !data.canvas.has_lit_sprites() && facts.kept_held;
+    // no picks, outline, view mode or image list, and no lit sprites on the canvas, which read the
+    // view's light.
+    let kept = facts.settled
+        && !picks_read
+        && !outlined
+        && data.view_mode.is_none()
+        && !data.list_images
+        && !data.canvas.has_lit_sprites()
+        && facts.kept_held;
     let shows = if kept {
         Shows::Kept
     } else if has_view && data.pixels.is_none() {
@@ -98,6 +118,25 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
         Some(ViewMode::PathTraced { samples, bounces }) if renders => (Some(samples), bounces),
         _ => (None, 0),
     };
+    let path_traced = samples.map(|_| facts.traces);
+    let ids_read = renders
+        && (picks_read
+            || outlined
+            || (data.view_mode.is_some() && path_traced.is_none())
+            || (data.list_images && path_traced.is_none()));
+    let raster_skipped = path_traced.is_some() && !picks_read && !outlined;
+    let ids_only = path_traced.is_some() && (picks_read || outlined);
+    let mode_uses_bounce = match data.view_mode {
+        Some(ViewMode::Shading(channel)) => channel.uses_bounce_light(),
+        Some(ViewMode::PathTraced { .. }) => false,
+        None | Some(ViewMode::Image(_)) => true,
+    };
+    let perspective = matches!(data.viewpoint.projection, Projection::Perspective { .. });
+    let bounce_retained = renders
+        && path_traced.is_none()
+        && perspective
+        && data.bounce_light.is_some_and(|light| light.lights());
+    let bounce_active = bounce_retained && mode_uses_bounce;
     // The view's tonemapped image is kept only for what reads it after the tonemapping: the
     // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame pass
     // tonemaps the view as it draws it. An HDR output shows the image in floats. A read back is
@@ -106,9 +145,10 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
     Decided {
         shows,
         upscaled: renders
+            && path_traced.is_none()
             && facts.rendered != data.viewport.size
             && data.antialiasing != Antialiasing::Taa,
-        antialiasing: if renders {
+        antialiasing: if renders && path_traced.is_none() {
             data.antialiasing
         } else {
             Antialiasing::None
@@ -121,7 +161,11 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
         },
         samples,
         bounces,
-        path_traced: samples.map(|_| facts.traces),
+        path_traced,
+        raster_skipped,
+        ids_only,
+        bounce_retained,
+        bounce_active,
         sdr_kept: data.read_view || (composed && !facts.hdr_output),
         hdr_kept: composed && facts.hdr_output,
     }
@@ -133,8 +177,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        Channel, ColorGrading, DisplayOutput, Draws, Lens, Pixels, ShadowQuality, Sprite,
-        Tonemapper, Uploads, Viewpoint, Viewport,
+        BounceLight, Channel, ColorGrading, DisplayOutput, Draws, Lens, Pixels, ShadowQuality,
+        Sprite, Tonemapper, Uploads, Viewpoint, Viewport,
     };
 
     /// A change to a frame's data.
@@ -185,6 +229,7 @@ mod tests {
             bloom: 0.0,
             color_grading: ColorGrading::IDENTITY,
             ambient_occlusion: None,
+            bounce_light: None,
             fog: None,
             reflections: None,
             depth_of_field: None,
@@ -417,5 +462,203 @@ mod tests {
         assert_eq!(kept(outlined, hdr), (false, true));
         assert_eq!(kept(SAME, painted), (true, false));
         assert_eq!(kept(SAME, painted_hdr), (false, true));
+    }
+
+    /// A path-traced view skips its raster passes unless picks or an outline read its IDs, when it
+    /// runs only minimal ID passes. Listing images does not force raster passes during path
+    /// tracing.
+    #[test]
+    fn path_traced_skips_raster_unless_ids_are_read() {
+        let none = Draws::default();
+        const TRACED: Change = |data| RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: 4,
+                bounces: 8,
+            }),
+            ..data
+        };
+        let flags = |change, facts| {
+            decided(&none, change, facts, |d| {
+                (d.shows, d.ids_read, d.raster_skipped, d.ids_only)
+            })
+        };
+        assert_eq!(flags(TRACED, DRAWN), (Shows::View, false, true, false));
+        assert_eq!(flags(TRACED, SETTLED), (Shows::View, false, true, false));
+        let untraced = Facts {
+            traces: false,
+            ..DRAWN
+        };
+        assert_eq!(flags(TRACED, untraced), (Shows::View, false, true, false));
+
+        // Listing images does not read IDs or force raster passes while path tracing.
+        let listing: Change = |data| RenderData {
+            list_images: true,
+            ..TRACED(data)
+        };
+        assert_eq!(flags(listing, DRAWN), (Shows::View, false, true, false));
+
+        // Picks force minimal ID passes only when some are waiting.
+        let picking: Change = |data| RenderData {
+            read_picks: true,
+            ..TRACED(data)
+        };
+        assert_eq!(flags(picking, DRAWN), (Shows::View, false, true, false));
+        let waiting = Facts {
+            picks_waiting: true,
+            ..DRAWN
+        };
+        assert_eq!(flags(picking, waiting), (Shows::View, true, false, true));
+
+        // Outlines force minimal ID passes.
+        let outlined: Change = |data| RenderData {
+            outline: Some(OUTLINE),
+            ..TRACED(data)
+        };
+        assert_eq!(flags(outlined, DRAWN), (Shows::View, true, false, true));
+        let both: Change = |data| RenderData {
+            read_picks: true,
+            outline: Some(OUTLINE),
+            ..TRACED(data)
+        };
+        assert_eq!(flags(both, waiting), (Shows::View, true, false, true));
+
+        // A zero-area path-traced view renders nothing.
+        let flat_traced: Change = |data| TRACED(flat(data));
+        assert_eq!(
+            flags(flat_traced, DRAWN),
+            (Shows::Nothing, false, false, false)
+        );
+
+        // Path tracing never upscales or antialiases, even below native scale.
+        let below = Facts {
+            rendered: [32, 16],
+            ..DRAWN
+        };
+        let unaliased_traced: Change = |data| RenderData {
+            antialiasing: Antialiasing::None,
+            ..TRACED(data)
+        };
+        assert_eq!(
+            decided(&none, unaliased_traced, below, |d| (
+                d.upscaled,
+                d.antialiasing
+            )),
+            (false, Antialiasing::None)
+        );
+        assert_eq!(
+            decided(&none, TRACED, below, |d| (d.upscaled, d.antialiasing)),
+            (false, Antialiasing::None)
+        );
+
+        // Non-path-traced view modes and image listing still read IDs and run full raster.
+        let shading: Change = |data| RenderData {
+            view_mode: Some(ViewMode::Shading(Channel::Normal)),
+            ..data
+        };
+        let list_only: Change = |data| RenderData {
+            list_images: true,
+            ..data
+        };
+        assert_eq!(flags(shading, DRAWN), (Shows::View, true, false, false));
+        assert_eq!(flags(list_only, DRAWN), (Shows::View, true, false, false));
+    }
+
+    /// Bounce light runs only in rendered perspective views whose mode actually reads it.
+    #[test]
+    fn bounce_light_is_gated_by_view_mode_and_path_tracing() {
+        let none = Draws::default();
+        let active = |change, facts| decided(&none, change, facts, |d| d.bounce_active);
+        const BOUNCED: Change = |data| RenderData {
+            viewpoint: Viewpoint {
+                projection: Projection::Perspective {
+                    fov: 1.0,
+                    near: 0.1,
+                },
+                ..data.viewpoint
+            },
+            bounce_light: Some(BounceLight::default()),
+            ..data
+        };
+        assert!(!active(SAME, DRAWN), "off without BounceLight");
+        assert!(active(BOUNCED, DRAWN), "active in normal perspective view");
+        assert!(!active(BOUNCED, SETTLED), "off when showing kept view");
+        assert!(
+            !active(|data| flat(BOUNCED(data)), DRAWN),
+            "off with zero-area viewport"
+        );
+        let ortho: Change = |data| RenderData {
+            viewpoint: Viewpoint {
+                projection: Projection::Orthographic {
+                    height: 10.0,
+                    near: -10.0,
+                    far: 10.0,
+                },
+                ..data.viewpoint
+            },
+            ..BOUNCED(data)
+        };
+        assert!(!active(ortho, DRAWN), "off under orthographic projection");
+        let zero_spacing: Change = |data| RenderData {
+            bounce_light: Some(BounceLight { spacing: 0.0 }),
+            ..BOUNCED(data)
+        };
+        assert!(!active(zero_spacing, DRAWN), "off for non-positive spacing");
+
+        // Disabled while path tracing (whether or not the renderer traces).
+        let traced: Change = |data| RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: 4,
+                bounces: 8,
+            }),
+            ..BOUNCED(data)
+        };
+        assert!(!active(traced, DRAWN));
+        assert!(!active(
+            traced,
+            Facts {
+                traces: false,
+                ..DRAWN
+            }
+        ));
+
+        // Image inspection views render normally so debug images include bounce light.
+        let image: Change = |data| RenderData {
+            view_mode: Some(ViewMode::Image("view hdr")),
+            ..BOUNCED(data)
+        };
+        assert!(active(image, DRAWN));
+
+        // Shading channels gate bounce light by `Channel::uses_bounce_light`.
+        let channels = [
+            (Channel::BaseColor, false),
+            (Channel::Normal, false),
+            (Channel::VertexNormal, false),
+            (Channel::Metallic, false),
+            (Channel::Roughness, false),
+            (Channel::Occlusion, false),
+            (Channel::Emissive, false),
+            (Channel::SpecularColor, false),
+            (Channel::DirectLight, false),
+            (Channel::SkyLight, true),
+            (Channel::Reflection, false),
+            (Channel::DiffuseLight, true),
+            (Channel::SpecularLight, true),
+            (Channel::BounceLight, true),
+            (Channel::TracedReflection, false),
+            (Channel::ReflectionRays, false),
+        ];
+        for (channel, want) in channels {
+            let (mut uploads, draws) = (Uploads::default(), Draws::default());
+            let data = RenderData {
+                view_mode: Some(ViewMode::Shading(channel)),
+                ..BOUNCED(frame(&mut uploads, &draws, &none))
+            };
+            let decided = decide(&data, DRAWN);
+            assert!(
+                decided.bounce_retained,
+                "channel {channel:?} retains probes"
+            );
+            assert_eq!(decided.bounce_active, want, "channel {channel:?}");
+        }
     }
 }

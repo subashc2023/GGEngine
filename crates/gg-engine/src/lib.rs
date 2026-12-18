@@ -420,15 +420,15 @@ pub use gg_renderer::MeshDraw;
 ///   types (each added with its blend), textures and samplers.
 /// - The view's viewpoint and projection (a [`Camera`] has one too) and its place in the window.
 /// - An [`Environment`]'s tonemapper, antialiasing, auto exposure, atmosphere, color grading,
-///   ambient occlusion, fog, reflections, depth of field, motion blur and lens.
+///   ambient occlusion, bounce light, fog, reflections, depth of field, motion blur and lens.
 /// - The least render scale ([`Context::set_render_scale`]).
 /// - How the player's settings show it on their display ([`Context::display_output`]).
 /// - What's still streaming to the GPU ([`Context::loading`]).
 pub use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Blend, Circle, ColorGrading,
-    ColorVision, DepthOfField, DisplayLight, DisplayOutput, Fog, Hdr, Lens, MIN_RENDER_SCALE, Mesh,
-    MotionBlur, Panel, Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming,
-    Tells, Texture, TiltShift, Tonemapper, Viewpoint, Viewport,
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Blend, BounceLight, Circle,
+    ColorGrading, ColorVision, DepthOfField, DisplayLight, DisplayOutput, Fog, Hdr, Lens,
+    MIN_RENDER_SCALE, Mesh, MotionBlur, Panel, Projection, Reflections, Sampler, Shader, Sprite,
+    SpriteSheet, Streaming, Tells, Texture, TiltShift, Tonemapper, Viewpoint, Viewport,
 };
 #[doc(inline)]
 pub use grant::Grant;
@@ -658,6 +658,9 @@ pub struct App {
     own_sessions: layer::OwnSessions,
     /// Set by [`embeds_game`](Self::embeds_game).
     embeds_game: bool,
+    /// Whether frames may take bounce light in builds without `dev`
+    /// ([`bounce_light`](Self::bounce_light)).
+    bounce_light: bool,
     /// The function that builds the app, called again by a restart in place ([`hot`](Self::hot)).
     #[cfg(feature = "dev")]
     hot: Option<fn() -> App>,
@@ -704,6 +707,7 @@ impl App {
             launcher: false,
             own_sessions: layer::OwnSessions::default(),
             embeds_game: false,
+            bounce_light: false,
             #[cfg(feature = "dev")]
             hot: None,
         }
@@ -753,6 +757,17 @@ impl App {
     #[must_use]
     pub fn rollback(mut self) -> Self {
         self.own_sessions.rollback = true;
+        self
+    }
+
+    /// Enables bounce light for scenes that ask for it ([`Environment::bounce_light`]).
+    ///
+    /// Off by default in builds without `dev`, so 2D games and tools without bounce light pay no
+    /// ray-query or BVH memory overhead. Development builds always keep tracing ready so scenes
+    /// can toggle bounce light live.
+    #[must_use]
+    pub fn bounce_light(mut self) -> Self {
+        self.bounce_light = true;
         self
     }
 
@@ -1367,6 +1382,7 @@ impl App {
         }
         self.stack.take_layers(new.stack);
         self.front_end = new.front_end;
+        self.bounce_light = new.bounce_light;
         self.own_sessions.layers = self.stack.names().to_vec();
         Ok(())
     }

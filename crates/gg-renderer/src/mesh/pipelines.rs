@@ -493,6 +493,7 @@ impl MeshPass {
             casters.scene_settled(registered, mesh, shader, transform);
         };
         self.scene.settle(frame, &mut settled);
+        self.scene_changes += u64::from(changed);
         Ok(changed)
     }
 

@@ -1135,6 +1135,9 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         } else {
             Tracing::Off
         },
+        // Development builds keep tracing ready so scenes can toggle bounce light live; shipping
+        // builds only pay the ray-query and BVH cost when the app opts in.
+        bounce_light: app.bounce_light || cfg!(feature = "dev"),
         micromaps: None,
         visibility_buffer: true,
         half_size_occlusion: None,

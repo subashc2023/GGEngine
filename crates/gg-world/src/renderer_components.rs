@@ -1,8 +1,8 @@
 //! Reflection for what `gg-renderer` defines, and for `gg-gpu`'s sampler.
 //!
 //! It covers the sprite and circle components, a camera's projection, and a particle emitter's
-//! shape. It covers the tonemapper, antialiasing, color grading, ambient occlusion, fog and
-//! reflections an environment holds. Neither crate can derive it.
+//! shape. It covers the tonemapper, antialiasing, color grading, ambient occlusion, bounce light,
+//! fog and reflections an environment holds. Neither crate can derive it.
 
 use std::f32::consts::FRAC_PI_4;
 use std::fmt::Write as _;
@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 use gg_core::Error;
 use gg_core::math::{Vec2, Vec3, Vec4};
 use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Circle, ColorGrading, EmitterShape, Fog, MeshDraw, Projection,
-    Reflections, Sampler, Sprite, Texture, Tonemapper,
+    AmbientOcclusion, Antialiasing, BounceLight, Circle, ColorGrading, EmitterShape, Fog, MeshDraw,
+    Projection, Reflections, Sampler, Sprite, Texture, Tonemapper,
 };
 
 use crate::codes;
@@ -1349,6 +1349,90 @@ impl Reflect for AmbientOcclusion {
 }
 
 const AMBIENT_OCCLUSION_FIELDS: [&str; 2] = ["radius", "strength"];
+
+/// Taken apart whole, like ambient occlusion. The default is the renderer's.
+///
+/// Its spacing doesn't go below 0, which lights nothing.
+impl Reflect for BounceLight {
+    fn describe(types: &mut Types) -> Result<Type> {
+        let doc = "Light bounced off models into shade, from probes round what the view shows \
+                   nearest that trace the world's models, and the sky's light kept off what they \
+                   cover.";
+        types.add::<Self>("BounceLight".into(), doc.into(), |_| {
+            let fields = vec![Field {
+                name: "spacing".into(),
+                ty: Type::F32,
+                meta: Meta {
+                    min: Some(Bound::Float(0.0)),
+                    doc: "The world's units between neighboring probes nearest what the view \
+                          shows: light varies no faster than this. Each farther cascade doubles \
+                          it, and where the view looks far, all grow by octaves."
+                        .into(),
+                    ..Meta::default()
+                },
+                default: Some(BounceLight::default().spacing.to_value()),
+                aliases: &[],
+            }];
+            Ok(Shape::Struct {
+                fields,
+                tuple: false,
+            })
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        let BounceLight { spacing } = self;
+        Value::Struct(vec![("spacing".into(), spacing.to_value())])
+    }
+
+    fn from_value(value: &Value) -> Result<Self> {
+        Self::default().with_value(value)
+    }
+
+    fn with_value(&self, value: &Value) -> Result<Self> {
+        let BounceLight { spacing } = self;
+        let [new_spacing] = reflect::fields(value, ["spacing"])?;
+        let at = |name| move |error: Error| reflect::within(error, name);
+        Ok(BounceLight {
+            spacing: (spacing.with_value(new_spacing)).map_err(at("spacing"))?,
+        })
+    }
+
+    fn set_value(&mut self, value: &Value) -> Result<()> {
+        *self = self.with_value(value)?;
+        Ok(())
+    }
+
+    fn part(&self, index: u32) -> Option<&dyn Reflect> {
+        let BounceLight { spacing } = self;
+        (index == 0).then_some(spacing as &dyn Reflect)
+    }
+
+    fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+        let BounceLight { spacing } = self;
+        (index == 0).then_some(spacing as &mut dyn Reflect)
+    }
+
+    fn digest(&self, to: &mut Digest<'_>) {
+        let BounceLight { spacing } = self;
+        spacing.digest(to);
+    }
+
+    fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+}
 
 /// Taken apart whole, like ambient occlusion. Defaults are the default reflections'.
 ///

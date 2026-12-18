@@ -5,11 +5,12 @@ use gg_core::{Error, Result};
 use gg_gpu::{CopyRegion, Frame, ImageId, Pass};
 
 use super::{
-    EarlyPasses, Finish, KeptPasses, MovingDraw, Opaque, Recorder, ShadowDraw, ViewPasses, Viewing,
-    canvas_projection,
+    Before, EarlyPasses, Finish, FullRaster, IdsRaster, KeptPasses, MovingDraw, Opaque, Post,
+    Recorder, ShadowDraw, ViewPasses, ViewRaster, Viewing, canvas_projection,
 };
 use crate::atmosphere::AerialData;
 use crate::behind::{BehindData, SplitData};
+use crate::bounce_light::ProbesData;
 use crate::cluster::ClusterData;
 use crate::display::OutputLight;
 use crate::fog::FogData;
@@ -101,6 +102,8 @@ pub(super) struct ViewInputs<'a, 'd> {
     pub(super) exposure: f32,
     pub(super) air: Option<u64>,
     pub(super) occlusion_noise: u32,
+    /// Whether bounce light has at least one light source (sky, lights, or emitters) this frame.
+    pub(super) bounce_lit: bool,
 }
 
 impl Recorder<'_> {
@@ -113,25 +116,118 @@ impl Recorder<'_> {
         inputs: &ViewInputs<'_, '_>,
     ) -> Result<(DrawCounts, bool)> {
         let _zone = gg_core::zone!();
-        let prepared = self.record_before(frame, &view, inputs)?;
-        // Facing the view, along its right and its up.
-        let facing = inputs.data.viewpoint.rotation;
-        let (right, up) = (facing * Vec3::X, facing * Vec3::Y);
-        let born = (prepared
-            .emitted
-            .filter(|_| !view_mode::shading(inputs.data.view_mode)))
-        .map(|emitted| self.passes.particles.draws(emitted, right, up));
-        let lit = self.record_draws(frame, &view, inputs, &prepared, born.as_ref())?;
-        let mut counts = lit.counts;
-        counts += self.record_post(frame, &view, inputs, &prepared, &lit)?;
-        self.record_finish(
-            frame,
-            &view.finish,
-            inputs.data,
-            inputs.viewing,
-            &prepared.shared,
+        let (skinning, meshes) = (&self.passes.skinning, &mut self.passes.meshes);
+        skinning.record(frame, view.skin.as_ref(), inputs.data.draws, meshes)?;
+        let (counts, culled, shared) = match &view.raster {
+            ViewRaster::None => {
+                let shared = self.traced_frame_data(frame, inputs.data, inputs.exposure)?;
+                (DrawCounts::default(), false, shared)
+            }
+            ViewRaster::IdsOnly(ids) => {
+                let shared = self.traced_frame_data(frame, inputs.data, inputs.exposure)?;
+                let (counts, culled) = self.record_ids_only(frame, ids, inputs)?;
+                (counts, culled, shared)
+            }
+            ViewRaster::Full(full) => {
+                let prepared = self.record_before(frame, &full.before, inputs)?;
+                // Facing the view, along its right and its up.
+                let facing = inputs.data.viewpoint.rotation;
+                let (right, up) = (facing * Vec3::X, facing * Vec3::Y);
+                let born = (prepared
+                    .emitted
+                    .filter(|_| !view_mode::shading(inputs.data.view_mode)))
+                .map(|emitted| self.passes.particles.draws(emitted, right, up));
+                let lit = self.record_draws(frame, full, inputs, &prepared, born.as_ref())?;
+                let mut counts = lit.counts;
+                counts += self.record_post(frame, &full.post, inputs, &prepared, &lit)?;
+                (counts, prepared.culled, prepared.shared)
+            }
+        };
+        self.record_finish(frame, &view.finish, inputs.data, inputs.viewing, &shared)?;
+        Ok((counts, culled))
+    }
+
+    /// Uploads the frame's lights and returns the base [`FrameData`] for a path-traced view.
+    fn traced_frame_data(
+        &self,
+        frame: &mut Frame<'_>,
+        data: &RenderData<'_>,
+        exposure: f32,
+    ) -> Result<FrameData> {
+        let gpu_lights = self.passes.lighting.lights();
+        let lights = if gpu_lights.is_empty() {
+            0
+        } else {
+            frame.upload(bytemuck::cast_slice(gpu_lights))?.address()
+        };
+        Ok(self.frame_data(data, exposure, lights, gpu_lights.len() as u32))
+    }
+
+    /// Records the minimal raster passes that populate IDs at the view's own size while paths
+    /// traced show in its place.
+    fn record_ids_only(
+        &mut self,
+        frame: &mut Frame<'_>,
+        ids: &IdsRaster,
+        inputs: &ViewInputs<'_, '_>,
+    ) -> Result<(DrawCounts, bool)> {
+        let ViewInputs {
+            data,
+            viewing,
+            exposure,
+            ..
+        } = *inputs;
+        let uploaded = MeshPass::upload_draws(frame, data.draws)?;
+        let on_canvas = if ids.canvas.is_some() {
+            MeshPass::upload_draws(frame, data.canvas)?
+        } else {
+            Uploaded::default()
+        };
+        let size = viewing.view_size;
+        let culled = match &ids.cull {
+            Some(plan) => {
+                let seen = CullView {
+                    clip_from_world: viewing.view_projection,
+                    size,
+                    clamped: false,
+                    casters: [Vec4::W; OUTLINE],
+                    least: 0.0,
+                    tiles: None,
+                    casting: Casting::All,
+                };
+                (self.passes.meshes).cull(frame, plan, data.draws, uploaded, seen, &[])?
+            }
+            None => false,
+        };
+        // Unlit frame data: only IDs and depth matter, so skip lights, sky, shadows and effects.
+        let ids_frame = self.frame_data(data, exposure, 0, 0);
+        let ids_data = frame.upload(bytemuck::bytes_of(&ids_frame))?.address();
+        let meshes = &self.passes.meshes;
+        let (at, draws) = (viewing.view_projection, data.draws);
+        let way = Way::Shaded {
+            beside_visibility: false,
+            part: Part::Whole,
+        };
+        let mut pass = (frame.render(ids.first)).expect("the graph's own images are always there");
+        let first = runs(ids.cull.as_ref(), FIRST);
+        let mut counts = meshes.draw(
+            &mut pass, at, ids_data, false, size, draws, uploaded, first, way, None,
         )?;
-        Ok((counts, prepared.culled))
+        drop(pass);
+        if let (Some(plan), Some(second)) = (&ids.cull, ids.second) {
+            meshes.cull_second(frame, plan)?;
+            let mut pass = (frame.render(second)).expect("the graph's own images are always there");
+            let rest = Runs::CulledThenRest(plan, plan.second());
+            counts += meshes.draw(
+                &mut pass, at, ids_data, false, size, draws, uploaded, rest, way, None,
+            )?;
+        }
+        if let Some(canvas) = &ids.canvas {
+            let mut pass =
+                (frame.render(canvas.pass)).expect("the graph's own images are always there");
+            counts += draw_canvas(meshes, &mut pass, data, size, ids_data, on_canvas)?;
+        }
+        Ok((counts, culled))
     }
 
     /// Records the passes of a `kept` view into `frame`: its canvas, and what the view shows.
@@ -196,16 +292,16 @@ impl Recorder<'_> {
             radiance_size: 0,
             behind: BehindData::default(),
             split: SplitData::default(),
+            probes: ProbesData::default(),
         }
     }
 
-    /// Moves the skinned meshes and bears the particles, copies every pass's instances, culls them
-    /// for the view, the cascades and the fog's cover, draws the casters and the cover, and bins
-    /// the lights.
+    /// Bears the particles, copies every pass's instances, culls them for the view, the cascades
+    /// and the fog's cover, draws the casters and the cover, and bins the lights.
     fn record_before(
         &mut self,
         frame: &mut Frame<'_>,
-        view: &ViewPasses,
+        before: &Before,
         inputs: &ViewInputs<'_, '_>,
     ) -> Result<Prepared> {
         let ViewInputs {
@@ -214,9 +310,6 @@ impl Recorder<'_> {
             exposure,
             ..
         } = *inputs;
-        let before = &view.before;
-        let (skinning, meshes) = (&self.passes.skinning, &mut self.passes.meshes);
-        skinning.record(frame, before.skin.as_ref(), data.draws, meshes)?;
         let emitted = (before.particles.as_ref())
             .map(|plan| self.passes.particles.record(frame, plan, data.draws))
             .transpose()?;
@@ -352,6 +445,34 @@ impl Recorder<'_> {
         } else {
             partial
         };
+        // Bounce light's probes, before the view's draws: its rays share this frame's uploaded
+        // light array and take the unadapted scene exposure (`data.exposure`).
+        if let Some(plan) = &before.bounce {
+            let traced_data = |lights_addr: u64, sampled: &dyn Fn(ImageId) -> u32| {
+                let lit = sky_data(viewing, sampled);
+                let [radiance, radiance_size] = lit.map_or([0; 2], |sky| sky.radiance);
+                FrameData {
+                    lights: lights_addr,
+                    sky: lit.map(|sky| sky.data).unwrap_or_default(),
+                    radiance,
+                    radiance_size,
+                    probes: plan.data(sampled),
+                    ..shared
+                }
+            };
+            let bounce = (self.passes.bounce_light.as_ref()).expect("made as the frame decided it");
+            let traced = (self.passes.traced.as_mut()).expect("made as the frame decided it");
+            bounce.record_before(
+                frame,
+                plan,
+                traced,
+                &self.passes.meshes,
+                partial,
+                lights,
+                data.exposure,
+                traced_data,
+            )?;
+        }
         // The casters, each cascade's from the light.
         if let Some(shadows) = &before.shadows {
             let map = shadows.cascades.map_size();
@@ -476,7 +597,7 @@ impl Recorder<'_> {
     fn record_draws(
         &self,
         frame: &mut Frame<'_>,
-        view: &ViewPasses,
+        full: &FullRaster,
         inputs: &ViewInputs<'_, '_>,
         prepared: &Prepared,
         born: Option<&ParticleDraws<'_>>,
@@ -487,6 +608,7 @@ impl Recorder<'_> {
             exposure,
             air,
             occlusion_noise,
+            bounce_lit,
         } = *inputs;
         let Viewing {
             size,
@@ -510,7 +632,7 @@ impl Recorder<'_> {
             ..
         } = *prepared;
         let biased = shared.mip_bias != 0.0;
-        let (before, drawn) = (&view.before, &view.drawn);
+        let (before, drawn) = (&full.before, &full.drawn);
         let cull = before.cull.as_ref();
         let meshes = &self.passes.meshes;
         // The view's data. Its shading pass samples the sky's light, the shadows' maps, the
@@ -562,6 +684,11 @@ impl Recorder<'_> {
                 reflections: (reflections.zip(traced))
                     .map(|(plan, (settings, _))| plan.data(sampled, &settings))
                     .unwrap_or_default(),
+                probes: bounce_lit
+                    .then_some(before.bounce.as_ref())
+                    .flatten()
+                    .map(|plan| plan.data(sampled))
+                    .unwrap_or_default(),
                 ..shared
             };
             (shared, lit)
@@ -574,11 +701,25 @@ impl Recorder<'_> {
             data.viewpoint.rotation,
             data.viewpoint.position.as_vec3(),
         );
-        let occlusion_seen = occluded.map(|settings| ao::Seen {
-            clip_from_view,
-            world_from_view,
-            settings,
-            noise: occlusion_noise,
+        let occlusion_seen = occluded.map(|mut settings| {
+            let bounce_spacing = bounce_lit
+                .then(|| {
+                    before
+                        .bounce
+                        .as_ref()
+                        .map(crate::bounce_light::Plan::cascade0_spacing)
+                })
+                .flatten()
+                .or(viewing.bounce_ao_spacing);
+            if let Some(spacing) = bounce_spacing {
+                settings.radius = settings.radius.min(0.25 * spacing);
+            }
+            ao::Seen {
+                clip_from_view,
+                world_from_view,
+                settings,
+                noise: occlusion_noise,
+            }
         });
         let reflections_seen =
             traced.map(
@@ -817,12 +958,18 @@ impl Recorder<'_> {
                 &mut pass, at, shared, biased, size, draws, uploaded, rest, way, born,
             )?;
         }
+        drop(pass);
+        if let Some(focus) = &drawn.focus {
+            let bounce = (self.passes.bounce_light.as_ref()).expect("made as the frame decided it");
+            let world_from_clip = viewing.view_projection.inverse();
+            let eye = data.viewpoint.position.as_vec3();
+            bounce.record_focus(frame, focus, world_from_clip, eye)?;
+        }
         // Soft particles' distances are found from what's opaque. In fog, what's opaque is fogged,
         // the sky included. Then what blends draws over it in its own pass, and fogs itself. Where
         // it splits at glass, the nearest glass's depth draws first, and the pass then draws what
         // blends after the scene's place behind that glass, which glass covers.
         if let Some(blended) = &drawn.blended {
-            drop(pass);
             if let Some(distances) = blended.distances {
                 let projection = data.viewpoint.projection_matrix(aspect);
                 let particles = &self.passes.particles;
@@ -852,7 +999,8 @@ impl Recorder<'_> {
                     &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None,
                 )?;
             }
-            pass = (frame.render(blended.pass)).expect("the graph's own images are always there");
+            let mut pass =
+                (frame.render(blended.pass)).expect("the graph's own images are always there");
             let fading = (born.copied().zip(blended.distances))
                 .map(|(born, (_, distances))| born.fading(pass.sampled(distances)));
             let born = fading.as_ref().or(born);
@@ -883,7 +1031,6 @@ impl Recorder<'_> {
         // of solids' glass that bends light. What blends after the scene's place draws there too,
         // except what of it splits and is behind the nearest glass.
         if let Some(glass) = &drawn.glass {
-            drop(pass);
             let rest = match cull {
                 Some(plan) => Runs::Rest(plan),
                 None => Runs::All,
@@ -898,7 +1045,8 @@ impl Recorder<'_> {
                 )?;
             }
             self.passes.behind.record(frame, &glass.behind);
-            pass = (frame.render(glass.pass)).expect("the graph's own images are always there");
+            let mut pass =
+                (frame.render(glass.pass)).expect("the graph's own images are always there");
             let thickness = (data.reflections.filter(Reflections::reflects))
                 .map_or(Reflections::default().thickness, |reflections| {
                     reflections.thickness
@@ -934,10 +1082,12 @@ impl Recorder<'_> {
                 &mut pass, at, glassed, biased, size, draws, uploaded, rest, way, born,
             )?;
         }
-        // The canvas's data. It has no ambient occlusion or reflections, because those are of the
-        // view's own depth. It has no fog or haze, because it's in the view's own space. It shows
-        // its light whatever the view shows, like the tools' overlays, because it's the game's UI.
+        // The canvas's data. It has no ambient occlusion, bounce probes, or reflections, because
+        // those are in the 3D view's space and depth. It has no fog or haze, because it's in the
+        // view's own space. It shows its light whatever the view shows, like the tools' overlays,
+        // because it's the game's UI.
         let canvas_data = if frame_data.ambient_occlusion == 0
+            && frame_data.probes == ProbesData::default()
             && drawn.fog.is_none()
             && frame_data.aerial == AerialData::default()
             && frame_data.reflections == ReflectionData::default()
@@ -948,6 +1098,7 @@ impl Recorder<'_> {
         } else {
             let unoccluded = FrameData {
                 ambient_occlusion: 0,
+                probes: ProbesData::default(),
                 fog: FogData::default(),
                 aerial: AerialData::default(),
                 reflections: ReflectionData::default(),
@@ -955,7 +1106,7 @@ impl Recorder<'_> {
                 mip_bias: 0.0,
                 ..frame_data
             };
-            pass.upload(bytemuck::bytes_of(&unoccluded))?.address()
+            frame.upload(bytemuck::bytes_of(&unoccluded))?.address()
         };
         Ok(Lit {
             counts,
@@ -968,7 +1119,7 @@ impl Recorder<'_> {
     fn record_post(
         &mut self,
         frame: &mut Frame<'_>,
-        view: &ViewPasses,
+        post: &Post,
         inputs: &ViewInputs<'_, '_>,
         prepared: &Prepared,
         lit: &Lit,
@@ -979,7 +1130,6 @@ impl Recorder<'_> {
             exposure,
             ..
         } = *inputs;
-        let post = &view.post;
         let mut counts = DrawCounts::default();
         let drawn = taa::Drawn {
             unjittered: viewing.unjittered,
@@ -1087,8 +1237,15 @@ impl Recorder<'_> {
             // The micromaps' bake and the emitters' pass read only the materials of `shared`.
             let partial = frame.upload(bytemuck::bytes_of(shared))?.address();
             let trace = (self.passes.trace.as_mut()).expect("made by the frame that planned it");
-            *self.light_read =
-                trace.record(frame, plan, &self.passes.meshes, partial, traced_data)?;
+            let traced = (self.passes.traced.as_mut()).expect("made when tracing is enabled");
+            *self.light_read = trace.record(
+                frame,
+                plan,
+                traced,
+                &self.passes.meshes,
+                partial,
+                traced_data,
+            )?;
         }
         if let Some(read) = finish.read_ids {
             let picked = self.picks.take(frame.number(), Some(viewing.view_size));

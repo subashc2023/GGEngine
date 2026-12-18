@@ -922,6 +922,9 @@ pub(crate) struct FrameData {
     /// Where what blends splits at the view's nearest glass
     /// ([`SplitData`](crate::behind::SplitData)). None except in the two passes drawing it apart.
     pub(crate) split: crate::behind::SplitData,
+    /// Bounce light's probes ([`ProbesData`](crate::bounce_light::ProbesData)). All zeros without
+    /// bounce light, and in passes that don't shade the view or trace probe rays.
+    pub(crate) probes: crate::bounce_light::ProbesData,
 }
 
 const _: () = {
@@ -938,5 +941,6 @@ const _: () = {
     assert!(offset_of!(FrameData, coat) == 736);
     assert!(offset_of!(FrameData, behind) == 752);
     assert!(offset_of!(FrameData, split) == 864);
-    assert!(size_of::<FrameData>() == 872);
+    assert!(offset_of!(FrameData, probes) == 872);
+    assert!(size_of::<FrameData>() == 984);
 };

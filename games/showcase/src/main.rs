@@ -351,7 +351,7 @@ fn main() -> ExitCode {
 /// The game. `main` runs it, its recordings replay it, and a restart in place builds it again
 /// (`App::hot`).
 fn app() -> App {
-    let app = gg_engine::game!("Showcase").hot(app);
+    let app = gg_engine::game!("Showcase").hot(app).bounce_light();
     app.layer(Showcase::new())
         .debug_overlays()
         .front_end(front_end())

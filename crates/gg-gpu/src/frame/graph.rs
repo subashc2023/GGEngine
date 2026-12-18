@@ -31,7 +31,7 @@ pub struct PassId(pub(crate) u32);
 pub const MAX_BUFFER_READ: u64 = 256;
 
 /// The most buffers a frame reads back ([`Graph::read_back`]).
-pub const MAX_BUFFER_READS: usize = 4;
+pub const MAX_BUFFER_READS: usize = 8;
 
 /// What a frame runs: its passes, in order, each with the images it uses and how.
 ///

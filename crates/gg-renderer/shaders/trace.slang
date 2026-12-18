@@ -126,7 +126,7 @@ struct Trace {
     // From the view's clip space, unjittered, to the world.
     float4x4 world_from_clip;
     // What rays find their hits in, an address as two words: the TLAS, or for `walk_main` the
-    // nodes of the scene's hierarchy (`Node`).
+    // nodes of the scene's hierarchy (`Node4`).
     uint2 scene;
     // `walk_main`'s instances (`Instance`), an address as two words; else 0.
     uint2 instances;
@@ -178,6 +178,8 @@ struct TracePush {
     // For the emitters' pass: 1 to keep the tree's order and hierarchy, refitting its nodes, as the
     // emitters are those it was built over.
     uint refitting;
+    // For bounce light's probe rays: pointer to `ProbesPush` (bounce.slang), or 0 for path tracing.
+    ProbesPush* probes;
 };
 [[vk::push_constant]] ConstantBuffer<TracePush> push;
 
@@ -314,7 +316,7 @@ bool almost_specular(float alpha) {
 // and a rough wall's pass none, as Cycles' shadow rays pass only what's transparent.
 // `object_to_world` is the instance's transform.
 float3 passed(Material* materials, uint instance, uint primitive, float2 weights,
-              float3x4 object_to_world, float3 direction) {
+              float3x4 object_to_world, float3 direction, bool probing) {
     Corners corners = corners_of(instance, primitive);
     Material material = materials[corners.material];
     float3 w = float3(1.0 - weights.x - weights.y, weights);
@@ -325,12 +327,12 @@ float3 passed(Material* materials, uint instance, uint primitive, float2 weights
         return float3(1.0);
     }
     float left = (material.flags & BLENDED) != 0 ? 1.0 - saturate(color.a) : 0.0;
-    if (material.transmission <= 0.0 || (material.flags & SOLID) != 0) {
+    if (material.transmission <= 0.0 || (!probing && (material.flags & SOLID) != 0)) {
         return float3(left);
     }
     float4 surface = sampled_at(material, 1, uv);
     float roughness = glass_roughness(material, surface);
-    if (!almost_specular(through_alpha(roughness * roughness, material.ior))) {
+    if (!probing && !almost_specular(through_alpha(roughness * roughness, material.ior))) {
         return float3(left);
     }
     bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
@@ -340,7 +342,12 @@ float3 passed(Material* materials, uint instance, uint primitive, float2 weights
         + w.y * turned(corners.b, transform).normal + w.z * turned(corners.c, transform).normal);
     float3 reflected;
     float3 through;
-    slab(abs(dot(normal, direction)), material.ior, color.rgb, reflected, through);
+    if (probing) {
+        glass_faces(material, color.rgb, max(abs(dot(normal, direction)), 1e-4), reflected,
+                    through);
+    } else {
+        slab(abs(dot(normal, direction)), material.ior, color.rgb, reflected, through);
+    }
     return left + (1.0 - left) * (1.0 - metallic) * material.transmission * through;
 }
 
@@ -349,10 +356,15 @@ interface IScene {
     // The nearest front face `direction` finds from `origin`, or a double-sided material's back
     // face.
     Hit nearest(Material* materials, float3 origin, float3 direction);
+    // The nearest face `direction` finds from `origin`, front or back, as bounce light's probes
+    // find what they're inside.
+    Hit nearest_face(Material* materials, float3 origin, float3 direction);
     // What reaches `origin` of the light coming along `direction` from within `reach`: the product
     // of what each tested triangle lets through (`passed`), 0 behind an untested one. Each
     // triangle is met once.
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach);
+    // Visibility for bounce light's probe shadow and NEE rays, passing all glass via `glass_faces`.
+    float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach);
 };
 
 // Commits `query`'s candidates that cover, as `covers` says, until it ends. Inlined, as
@@ -398,6 +410,29 @@ struct Queried : IScene {
         return hit;
     }
 
+    // As `nearest`, culling no face.
+    Hit nearest_face(Material* materials, float3 origin, float3 direction) {
+        RaytracingAccelerationStructure tlas =
+            RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = direction;
+        ray.TMin = 0.0;
+        ray.TMax = FARTHEST;
+        RayQuery<RAY_FLAG_NONE> query;
+        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        proceed(query, materials);
+        Hit hit = {};
+        hit.found = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        if (hit.found) {
+            hit.instance = query.CommittedInstanceID();
+            hit.primitive = query.CommittedPrimitiveIndex();
+            hit.weights = query.CommittedTriangleBarycentrics();
+            hit.object_to_world = query.CommittedObjectToWorld3x4();
+        }
+        return hit;
+    }
+
     // A tested instance's candidates are non-opaque, met once each as their BLAS says (trace.rs);
     // an untested one's are opaque, and the first ends the search.
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
@@ -418,8 +453,34 @@ struct Queried : IScene {
             }
             through *= passed(materials, query.CandidateInstanceID(),
                               query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(),
-                              query.CandidateObjectToWorld3x4(), direction);
+                              query.CandidateObjectToWorld3x4(), direction, false);
             // Nothing passes: committed, it ends the search as an opaque triangle does.
+            if (!any(through > 0.0)) {
+                query.CommitNonOpaqueTriangleHit();
+            }
+        }
+        return query.CommittedStatus() == COMMITTED_NOTHING ? through : float3(0.0);
+    }
+
+    float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        RaytracingAccelerationStructure tlas =
+            RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = direction;
+        ray.TMin = 0.0;
+        ray.TMax = reach;
+        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH>
+            query;
+        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        float3 through = float3(1.0);
+        while (query.Proceed()) {
+            if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                continue;
+            }
+            through *= passed(materials, query.CandidateInstanceID(),
+                              query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(),
+                              query.CandidateObjectToWorld3x4(), direction, true);
             if (!any(through > 0.0)) {
                 query.CommitNonOpaqueTriangleHit();
             }
@@ -430,8 +491,11 @@ struct Queried : IScene {
 
 // In a node's link: the node is a leaf. gg-bvh's `LEAF`.
 static const uint LEAF = 0x80000000u;
-// The links a walk keeps at most: a node a level, down gg-bvh's `SCENE_DEPTH` and `MESH_DEPTH`.
-static const uint MOST_LINKS = 64;
+// In a node's child link: the slot holds no child. gg-bvh's `EMPTY`.
+static const uint EMPTY = 0xFFFFFFFFu;
+// The links a walk keeps at most: up to 3 per 4-wide level across gg-bvh's `SCENE_DEPTH` (12)
+// and `MESH_DEPTH` (16).
+static const uint MOST_LINKS = 84;
 // A part's first word: its instance's index, and above it, that rays find the instance's back
 // faces too, and that they test what they find of it (`covers` and `passed`).
 static const uint INSTANCE = 0x3FFFFFFFu;
@@ -439,31 +503,27 @@ static const uint BOTH_FACES = 0x40000000u;
 static const uint TESTED = 0x80000000u;
 // The middle of a hierarchy's counts.
 static const float3 MIDDLE = float3(32767.5);
-// What a walk is for: the nearest hit, or what passes along the ray (`IScene::visibility`).
+// What a walk is for: the nearest hit, what passes along the ray (`IScene::visibility`), the
+// nearest face front or back (`IScene::nearest_face`), or probe visibility (`IScene::probe_visibility`).
 static const uint NEAREST = 0;
 static const uint THROUGH = 1;
+static const uint FACES = 2;
+static const uint PROBE_THROUGH = 3;
 
-// A node of a hierarchy, as gg-bvh builds it: its box in the hierarchy's counts, as 16-bit
-// halves, and its link.
+// A 4-wide node of a hierarchy (BVH4), as gg-bvh builds it: up to four children's boxes in
+// structure-of-arrays 16-bit counts (`min | max << 16`), and their four links.
 //
+// - Unused slots have link `EMPTY`.
 // - A mesh's leaf's link is `LEAF`, one less than its triangle count in bits 28 to 30, and where
 //   its first triangle is among the mesh's `MeshTriangle`s in the low 28.
 // - The scene's leaf's link is `LEAF` and its part's index.
-// - Any other's is its first child's index, and its second child is the next node.
-struct Node {
-    uint least_xy;
-    uint least_z_most_x;
-    uint most_yz;
-    uint link;
+// - Any other non-empty link is its child `Node4`'s index.
+struct Node4 {
+    uint4 x;
+    uint4 y;
+    uint4 z;
+    uint4 links;
 };
-
-float3 least_of(Node node) {
-    return float3(node.least_xy & 0xFFFF, node.least_xy >> 16, node.least_z_most_x & 0xFFFF);
-}
-
-float3 most_of(Node node) {
-    return float3(node.least_z_most_x >> 16, node.most_yz & 0xFFFF, node.most_yz >> 16);
-}
 
 // A triangle of a mesh's hierarchy, in its leaves' order: its corners in the mesh's counts, as
 // 16-bit halves, and its number among its mesh's level 0's.
@@ -481,7 +541,7 @@ struct MeshTriangle {
 struct Instance {
     // From the world to its mesh's counts: a 3x4's rows.
     float4 counts_from_world[3];
-    // Its mesh's nodes (`Node`) and triangles (`MeshTriangle`): addresses, as two words each.
+    // Its mesh's nodes (`Node4`) and triangles (`MeshTriangle`): addresses, as two words each.
     uint2 nodes;
     uint2 triangles;
 };
@@ -490,23 +550,6 @@ struct Instance {
 // infinity, which is no number.
 float3 inverse_of(float3 direction) {
     return 1.0 / select(abs(direction) < 1.0e-20, float3(1.0e-20), direction);
-}
-
-// Whether `origin + t * direction` is in the box from `least` to `most` for some t from `first` to
-// `last`, by the slabs between its faces, and the least such t. `inverse` is `inverse_of` the
-// direction.
-bool crosses(float3 least, float3 most, float3 origin, float3 inverse, float first, float last,
-             out float entered) {
-    float3 a = (least - origin) * inverse;
-    float3 b = (most - origin) * inverse;
-    float3 near = min(a, b);
-    float3 far = max(a, b);
-    entered = max(max(near.x, near.y), max(near.z, first));
-    float left = min(min(far.x, far.y), far.z);
-    // Later by more than the ends round off: a ray along a face of the box is in it (Ize, "Robust
-    // BVH Ray Traversal", 2013).
-    left += abs(left) * 4.0e-7;
-    return entered <= min(left, last);
 }
 
 // Where along the ray from `o` along `d`, in a hierarchy's counts, a walk counts t from.
@@ -527,7 +570,7 @@ float started(float3 o, float3 d) {
 // A part is a subtree of an instance's mesh's hierarchy: its two words are its instance's index
 // with `BOTH_FACES` and `TESTED`, and the subtree's root's link.
 struct Walked : IScene {
-    Node* nodes;
+    Node4* nodes;
     uint2* parts;
     Instance* instances;
     uint count;
@@ -565,20 +608,14 @@ struct Walked : IScene {
         float3 scene_inverse = inverse_of(scene_d);
         float scene_start = started(scene_o, scene_d);
         float3 scene_from = scene_o + scene_d * scene_start;
-        Node root = nodes[0];
-        float entered;
-        if (!crosses(least_of(root), most_of(root), scene_from, scene_inverse, -scene_start,
-                     reach - scene_start, entered)) {
-            return hit;
-        }
         // Written before it's read: a link is kept before `kept` counts it.
         uint links[MOST_LINKS];
         uint kept = 0;
-        uint link = root.link;
+        uint link = 0u;
         // The ray where the walk is, in the scene's counts or a mesh's: from `o`, t counted from
         // `start`, `inv` its direction's `inverse_of`.
         bool in_mesh = false;
-        Node* at = nodes;
+        Node4* at = nodes;
         float3 o = scene_from;
         float3 inv = scene_inverse;
         float start = scene_start;
@@ -594,26 +631,42 @@ struct Walked : IScene {
         uint kz = 2;
         float3 shear = float3(0.0);
         for (;;) {
-            // Down the boxes to a leaf, or until no link is left.
+            // Down the 4-wide boxes to a leaf, or until no link is left.
             bool left = false;
             while ((link & LEAF) == 0) {
-                Node one = at[link];
-                Node other = at[link + 1];
-                float first;
-                float second;
-                bool in_first =
-                    crosses(least_of(one), most_of(one), o, inv, -start, reach - start, first);
-                bool in_second = crosses(least_of(other), most_of(other), o, inv, -start,
-                                         reach - start, second);
-                if (in_first && in_second) {
-                    bool first_nearer = first <= second;
-                    if (kept < MOST_LINKS) {
-                        links[kept++] = first_nearer ? other.link : one.link;
+                Node4 node = at[link];
+                float4 lx = float4(node.x & 0xFFFFu);
+                float4 hx = float4(node.x >> 16);
+                float4 ly = float4(node.y & 0xFFFFu);
+                float4 hy = float4(node.y >> 16);
+                float4 lz = float4(node.z & 0xFFFFu);
+                float4 hz = float4(node.z >> 16);
+                float4 ax = (lx - o.x) * inv.x;
+                float4 bx = (hx - o.x) * inv.x;
+                float4 ay = (ly - o.y) * inv.y;
+                float4 by = (hy - o.y) * inv.y;
+                float4 az = (lz - o.z) * inv.z;
+                float4 bz = (hz - o.z) * inv.z;
+                float4 near_t =
+                    max(max(min(ax, bx), min(ay, by)), max(min(az, bz), float4(-start)));
+                float4 far_t = min(min(max(ax, bx), max(ay, by)), max(az, bz));
+                // Later by more than the ends round off: a ray along a face of the box is in it
+                // (Ize, "Robust BVH Ray Traversal", 2013).
+                far_t += abs(far_t) * 4.0e-7;
+                bool4 crossed =
+                    (node.links != EMPTY) && (near_t <= min(far_t, float4(reach - start)));
+                uint hit_links[4];
+                float hit_t[4];
+                uint hits = 0;
+                [ForceUnroll]
+                for (uint slot = 0; slot < 4; slot++) {
+                    if (crossed[slot]) {
+                        hit_links[hits] = node.links[slot];
+                        hit_t[hits] = near_t[slot];
+                        hits++;
                     }
-                    link = first_nearer ? one.link : other.link;
-                } else if (in_first || in_second) {
-                    link = in_first ? one.link : other.link;
-                } else {
+                }
+                if (hits == 0) {
                     if (in_mesh && kept == floor_kept) {
                         in_mesh = false;
                         at = nodes;
@@ -626,6 +679,28 @@ struct Walked : IScene {
                         break;
                     }
                     link = links[--kept];
+                } else if (hits == 1) {
+                    link = hit_links[0];
+                } else {
+                    // Sort descending by entry t so farthest push first and nearest becomes `link`.
+                    for (uint i = 1; i < hits; i++) {
+                        uint cl = hit_links[i];
+                        float ct = hit_t[i];
+                        uint j = i;
+                        while (j > 0 && hit_t[j - 1] < ct) {
+                            hit_links[j] = hit_links[j - 1];
+                            hit_t[j] = hit_t[j - 1];
+                            j--;
+                        }
+                        hit_links[j] = cl;
+                        hit_t[j] = ct;
+                    }
+                    for (uint i = 0; i + 1 < hits; i++) {
+                        if (kept < MOST_LINKS) {
+                            links[kept++] = hit_links[i];
+                        }
+                    }
+                    link = hit_links[hits - 1];
                 }
             }
             if (left) {
@@ -645,7 +720,7 @@ struct Walked : IScene {
                 float3 d = float3(dot(to_counts[0].xyz, direction),
                                   dot(to_counts[1].xyz, direction),
                                   dot(to_counts[2].xyz, direction));
-                at = bit_cast<Node*>(instances[index].nodes);
+                at = bit_cast<Node4*>(instances[index].nodes);
                 triangles = bit_cast<MeshTriangle*>(instances[index].triangles);
                 start = started(mesh_o, d);
                 o = mesh_o + d * start;
@@ -690,7 +765,7 @@ struct Walked : IScene {
                     continue;
                 }
                 float sum = u + v + w;
-                if (sum == 0.0 || (sum < 0.0 && !both)) {
+                if (sum == 0.0 || (sum < 0.0 && !both && MODE != FACES)) {
                     continue;
                 }
                 float t = (u * a[kz] + v * b[kz] + w * c[kz]) * shear.z / sum + start;
@@ -698,11 +773,11 @@ struct Walked : IScene {
                     continue;
                 }
                 float2 weights = float2(v, w) / sum;
-                if (MODE == THROUGH) {
+                if (MODE == THROUGH || MODE == PROBE_THROUGH) {
                     if (tested) {
                         float3x4 world_from_unorm = world_from_unorm_of(push.traced[index]);
                         through *= passed(materials, index, primitive, weights, world_from_unorm,
-                                          direction);
+                                          direction, MODE == PROBE_THROUGH);
                     } else {
                         through = float3(0.0);
                     }
@@ -744,9 +819,24 @@ struct Walked : IScene {
         return hit;
     }
 
+    Hit nearest_face(Material* materials, float3 origin, float3 direction) {
+        float3 unused = float3(1.0);
+        Hit hit = walk<FACES>(materials, origin, direction, FARTHEST, unused);
+        if (hit.found) {
+            hit.object_to_world = world_from_unorm_of(push.traced[hit.instance]);
+        }
+        return hit;
+    }
+
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
         float3 through = float3(1.0);
         walk<THROUGH>(materials, origin, direction, reach, through);
+        return through;
+    }
+
+    float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        float3 through = float3(1.0);
+        walk<PROBE_THROUGH>(materials, origin, direction, reach, through);
         return through;
     }
 };
@@ -1912,6 +2002,347 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
     return light;
 }
 
+// The most glass and blends a probe ray passes through before terminating.
+static const uint PROBE_PASSES = 8;
+
+// Diffuse-only direct light from `frame.lights` at a probe hit via one-pass luminance WRS,
+// eliminating smooth GGX specular fireflies in 64-ray probe integration.
+float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin origin,
+                                      inout Random random) {
+    float total = 0.0;
+    float held = 0.0;
+    float3 unshadowed = float3(0.0);
+    float3 to_held = float3(0.0);
+    uint held_light = 0;
+    for (uint i = 0; i < frame.light_count; i++) {
+        Light shining = frame.lights[i];
+        float3 between = shining.position - origin.x;
+        float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
+        if (shining.kind != 0 && reach2 >= 1.0) {
+            continue;
+        }
+        float3 to_light;
+        float3 arrived = arriving(frame.lights, i, origin.x, to_light);
+        if (!any(arrived > 0.0)) {
+            continue;
+        }
+        float n_dot_l = dot(lit.normal, to_light);
+        if (n_dot_l <= 0.0 || dot(lit.vertex_normal, to_light) < 0.0) {
+            continue;
+        }
+        float3 kept_diff;
+        if (lit.glossy) {
+            float3 f0 = lit.metal;
+            kept_diff = 1.0 - f0 - (1.0 - f0) * diffuse_fresnel(n_dot_l);
+        } else {
+            float albedo = coat_albedo_at(lit.dielectric, n_dot_l, lit.roughness, push.coat);
+            kept_diff = float3(lit.through_coat * (1.0 - albedo));
+        }
+        float3 reflected = kept_diff * (lit.diffuse_color / PI) * (arrived * n_dot_l);
+        float share = luminance(reflected);
+        if ((asuint(share) & 0x7F800000u) == 0x7F800000u || !(share > 0.0)) {
+            continue;
+        }
+        total += share;
+        if (held == 0.0 || next(random) * total < share) {
+            held = share;
+            unshadowed = reflected;
+            to_held = to_light;
+            held_light = i;
+        }
+    }
+    if (!(held > 0.0)) {
+        return float3(0.0);
+    }
+    float3 from = shadow_start(origin, to_held);
+    float3 way = to_held;
+    float reach = FARTHEST;
+    Light shining = frame.lights[held_light];
+    if (shining.kind != 0) {
+        float3 between = shining.position - from;
+        reach = length(between);
+        way = between / max(reach, 1e-6);
+    }
+    float3 through = scene.probe_visibility(frame.materials, from, way, reach);
+    return unshadowed * through * (total / held);
+}
+
+// Traces one bounce-light probe ray from `origin` along `direction`.
+// - Unoccluded sky misses return `(0, 0, 0, SKY_MISS)`; sky misses after glass attenuation return
+//   `SKY_MISS` with probability `saturate(luminance(throughput))` so tinted/partial glass preserves
+//   accumulated light and attenuates sky visibility.
+// - Blended surfaces pass through stochastically with probability `1 - color.a`, matching `path()`.
+// - Solid-glass exit faces (`SOLID && !at.front`) attenuate `throughput` by the exit face's
+//   `glass_faces` before stepping through, matching `probe_visibility` without backface termination;
+//   double-sided thin glass shades both faces via `slab()`, and single-sided thin glass backfaces
+//   pass through. Opaque single-sided backfaces return `(0, 0, 0, -total_dist)`.
+// - Opaque hits evaluate diffuse-only direct light, physical emission (divided by `base_exposure`)
+//   with balance-heuristic MIS against probe emitter NEE, and multi-bounce probe lookup.
+float4 probe_light<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
+                               bool bouncing, float base_exposure, inout Random random) {
+    float3 throughput = float3(1.0);
+    float3 light = float3(0.0);
+    float3 start = origin;
+    float first_dist = 0.0;
+    bool hit_any = false;
+    float inv_base_exposure = 1.0 / max(base_exposure, 1e-6);
+    for (uint passes = 0; passes <= PROBE_PASSES; passes++) {
+        Hit hit = scene.nearest_face(frame.materials, origin, direction);
+        if (!hit.found) {
+            if (!hit_any) {
+                return float4(0.0, 0.0, 0.0, SKY_MISS);
+            }
+            float sky_p = saturate(luminance(throughput));
+            if (next(random) < sky_p) {
+                return float4(0.0, 0.0, 0.0, SKY_MISS);
+            }
+            float3 out_light = any(light > 0.0)
+                ? light / max(1.0 - sky_p, 0.05)
+                : float3(0.0);
+            return float4(min(finite(max(out_light, 0.0)), BRIGHTEST), first_dist);
+        }
+        Found at = found(frame.materials, hit, direction);
+        Material material = at.material;
+        float3 geometric = at.front ? at.geometric : -at.geometric;
+        bool is_glass = material.transmission > 0.0;
+        bool is_solid = (material.flags & SOLID) != 0u;
+        bool is_blended = (material.flags & BLENDED) != 0u;
+        bool is_two_sided = (push.traced[hit.instance].flags & TRACED_BOTH_FACES) != 0u;
+
+        // Check glass and blended passthrough BEFORE opaque backface termination.
+        if (is_blended && !at.front && !is_two_sided) {
+            origin = offset_ray(at.world, -geometric);
+            continue;
+        }
+        if (is_glass && !at.front) {
+            if (is_solid) {
+                float4 exit_color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
+                float4 exit_surface = sampled_at(material, 1, at.uv);
+                bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0u;
+                float exit_metallic = glossy ? 0.0 : saturate(material.metallic * exit_surface.b);
+                float3 exit_reflected;
+                float3 exit_through;
+                float c = max(abs(dot(geometric, direction)), 1e-4);
+                glass_faces(material, exit_color.rgb, c, exit_reflected, exit_through);
+                if (!hit_any) {
+                    hit_any = true;
+                    first_dist = distance(start, at.world);
+                }
+                throughput *= (1.0 - exit_metallic) * material.transmission * exit_through;
+                if (!any(throughput > 0.0)) {
+                    return float4(min(finite(max(light, 0.0)), BRIGHTEST), first_dist);
+                }
+                origin = offset_ray(at.world, -geometric);
+                continue;
+            }
+            if (!is_two_sided) {
+                origin = offset_ray(at.world, -geometric);
+                continue;
+            }
+        }
+        if (!at.front && !is_two_sided && !is_glass && !is_blended) {
+            return float4(0.0, 0.0, 0.0, -distance(start, at.world));
+        }
+
+        float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
+        if (is_blended && next(random) >= saturate(color.a)) {
+            origin = offset_ray(at.world, -geometric);
+            continue;
+        }
+        if (!hit_any) {
+            hit_any = true;
+            first_dist = distance(start, at.world);
+        }
+        float4 surface = sampled_at(material, 1, at.uv);
+        float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
+        float3 passed = float3(0.0);
+        float3 own = float3(0.0);
+
+        float3 given = emitted(material, color, at.uv, at.emissive) * inv_base_exposure;
+        if (any(given > 0.0)) {
+            float w_ray = 1.0;
+            uint first = push.traced[hit.instance].emitters;
+            if (push.emitter_count > 0u && first != NO_EMITTERS) {
+                float3 to = at.world - start;
+                float dist2 = max(dot(to, to), 1e-6);
+                float emit_facing = abs(dot(at.geometric, direction));
+                float solid_angle = min(at.area * emit_facing / dist2, 2.0 * PI);
+                float chance = emitter_chance(first + hit.primitive, start, float3(0.0), true);
+                float p_nee = solid_angle > 1e-12 ? chance / solid_angle : 0.0;
+                float p_ray = 1.0 / (4.0 * PI);
+                w_ray = p_ray / (p_ray + (float(NEE_RAYS) / float(RAYS)) * p_nee);
+            }
+            own += given * w_ray;
+        }
+
+        if ((material.flags & UNLIT) == 0u) {
+            float roughness = roughness_of(material, surface);
+            float metallic;
+            Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent,
+                                     at.front, color.rgb, surface, roughness, mapped, push.coat,
+                                     metallic);
+            if (at.flat) {
+                lit.vertex_normal = geometric;
+            }
+            if (is_glass) {
+                float3 reflected;
+                float3 through;
+                float c = max(abs(dot(lit.normal, direction)), 1e-4);
+                glass_faces(material, color.rgb, c, reflected, through);
+                passed += (1.0 - metallic) * material.transmission * through;
+            }
+            if (any(lit.diffuse_color > 0.0)) {
+                Origin from;
+                from.x = at.world;
+                from.geometric = geometric;
+                from.normal = lit.vertex_normal;
+                from.lifted = at.lifted;
+                from.lifted_far = at.lifted_far;
+                own += probe_direct_light(frame, scene, lit, from, random);
+
+                if (bouncing) {
+                    Ways ways;
+                    ways.world = at.world;
+                    ways.vertex_normal = lit.vertex_normal;
+                    ways.normal = lit.normal;
+                    ways.view = -direction;
+                    float4 probed = bounce_at(push.frame, ways);
+                    float3 geom_diff = probed.rgb;
+                    float sky_vis = probed.a;
+                    float3 sky_diff = float3(0.0);
+                    if (frame.specular_levels > 0u) {
+                        SamplerState clamp_ = samplers[LINEAR_CLAMP];
+                        float3 cube_irr =
+                            cubes[frame.irradiance].SampleLevel(clamp_, lit.normal, 0.0).rgb;
+                        sky_diff = cube_irr * sky_vis * frame.sky_luminance;
+                    }
+                    own += (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit);
+                }
+            }
+        }
+        light += throughput * own;
+        throughput *= passed;
+        if (!any(throughput > 0.0)) {
+            return float4(min(finite(max(light, 0.0)), BRIGHTEST), first_dist);
+        }
+        origin = offset_ray(at.world, -geometric);
+    }
+    return float4(min(finite(max(light, 0.0)), BRIGHTEST), hit_any ? first_dist : distance(start, origin));
+}
+
+// Omnidirectional emitter NEE sample for a probe at `probe_pos`, balance-MIS weighted against the
+// `RAYS` primary rays.
+void probe_nee<S : IScene>(Frame frame, S scene, float3 probe_pos, float base_exposure,
+                           inout Random random, out float3 out_dir, out float3 out_flux) {
+    out_dir = float3(0.0);
+    out_flux = float3(0.0);
+    float chance;
+    uint picked = picked_emitter(probe_pos, float3(0.0), true, random, chance);
+    if (!(chance > 0.0)) {
+        return;
+    }
+    uint2 emitter = push.emitters[picked];
+    Corners corners = corners_of(emitter.x, emitter.y);
+    float4x4 transform = world_from_traced(corners.header, emitter.x);
+    float3 pa = mul(transform, float4(corners.a.position, 1.0)).xyz;
+    float3 pb = mul(transform, float4(corners.b.position, 1.0)).xyz;
+    float3 pc = mul(transform, float4(corners.c.position, 1.0)).xyz;
+    float root = sqrt(next(random));
+    float u = next(random);
+    float3 w = float3(1.0 - root, root * (1.0 - u), root * u);
+    float3 crossed = cross(pb - pa, pc - pa);
+    float area = 0.5 * length(crossed);
+    if (!(area > 0.0)) {
+        return;
+    }
+    float3 front = normalize(crossed) * (determinant((float3x3)transform) < 0.0 ? -1.0 : 1.0);
+    float3 point = w.x * pa + w.y * pb + w.z * pc;
+    float3 to = point - probe_pos;
+    float dist2 = dot(to, to);
+    if (!(dist2 > 1e-8)) {
+        return;
+    }
+    float3 nee_dir = to * rsqrt(dist2);
+    float facing = -dot(front, nee_dir);
+    bool two_sided = (push.traced[emitter.x].flags & TRACED_BOTH_FACES) != 0u;
+    if (facing == 0.0 || (facing < 0.0 && !two_sided)) {
+        return;
+    }
+    Material material = frame.materials[corners.material];
+    float2 uv = w.x * corners.a.uv + w.y * corners.b.uv + w.z * corners.c.uv;
+    float4 vertices = w.x * corners.a.color + w.y * corners.b.color + w.z * corners.c.color;
+    float4 color = sampled_at(material, 0, uv) * material.base_color * vertices * corners.tint;
+    if (color.a < material.cutoff) {
+        return;
+    }
+    float covered = (material.flags & BLENDED) != 0u ? saturate(color.a) : 1.0;
+    float3 L_emit = emitted(material, color, uv, corners.emissive) * covered
+        / max(base_exposure, 1e-6);
+    if (!any(L_emit > 0.0)) {
+        return;
+    }
+    float3 short_of = offset_ray(point, facing > 0.0 ? front : -front) - probe_pos;
+    float3 through = float3(1.0);
+    if (dot(short_of, nee_dir) > 0.0) {
+        float reach = length(short_of);
+        if (reach > 1e-6) {
+            through = scene.probe_visibility(frame.materials, probe_pos, short_of / reach, reach);
+        }
+    }
+    if (!any(through > 0.0)) {
+        return;
+    }
+    float solid_angle = min(area * abs(facing) / max(dist2, 1e-6), 2.0 * PI);
+    float p_nee = solid_angle > 1e-12 ? chance / solid_angle : 0.0;
+    float p_ray = 1.0 / (4.0 * PI);
+    float w_nee = p_nee > 0.0 ? p_nee / (p_nee + (float(RAYS) / float(NEE_RAYS)) * p_ray) : 0.0;
+    out_dir = nee_dir;
+    out_flux = min(finite(max(L_emit * through * solid_angle * w_nee / max(chance, 1e-6), 0.0)),
+                   BRIGHTEST);
+}
+
+// Traces ray `ray_idx` (and emitter NEE sample if `ray_idx < NEE_RAYS`) for selected probe
+// `group_x` (`pair_idx = group_x >> 1`, `half = group_x & 1`) through `scene`.
+void probe_rays<S : IScene>(S scene, uint group_x, uint ray_idx) {
+    ProbesPush probes = loadAligned<8>(push.probes);
+    uint pair_idx = group_x >> 1u;
+    uint half = group_x & 1u;
+    if (pair_idx >= probes.control[0].x) {
+        return;
+    }
+    ProbeUpdate update = *probes.update;
+    // Loaded whole, as model.slang's `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    uint packed = probes.selected[pair_idx].x;
+    uint cascade = packed >> 16u;
+    uint pair_in_c = packed & 0xFFFFu;
+    uint probe_idx = pair_in_c * 2u + half;
+    float4 corner = update.corners[cascade];
+    uint3 wraps = update.wraps[cascade].xyz;
+    uint slot = update.wraps[cascade].w;
+    uint3 at_cell = (probe_slot(probe_idx) + PROBES - wraps % PROBES) % PROBES;
+    float4 state = textures[update.states_sampled].Load(int3(probe_texel(slot, probe_idx), 0));
+    bool state_finite = all((asuint(state) & 0x7F800000u) != 0x7F800000u);
+    float3 offset = state_finite ? state.xyz : float3(0.0);
+    float3 origin = corner.xyz + (float3(at_cell) + offset) * corner.w;
+
+    uint probe_global = cascade * (PROBE_PAIRS * 2u) + probe_idx;
+    Random random = seeded(uint2(probe_global, ray_idx), update.seed);
+    float3 dir = ray_way(update, ray_idx);
+    float4 found = probe_light(frame, scene, origin, dir, update.bouncing != 0u,
+                               update.spacings.w, random);
+    probes.rays[group_x * RAYS + ray_idx] = found;
+
+    if (push.emitter_count > 0u && ray_idx < NEE_RAYS) {
+        float3 nee_dir;
+        float3 nee_flux;
+        probe_nee(frame, scene, origin, update.spacings.w, random, nee_dir, nee_flux);
+        uint nee_base = group_x * NEE_RAYS * 2u + ray_idx * 2u;
+        probes.nee[nee_base] = float4(nee_dir, 0.0);
+        probes.nee[nee_base + 1u] = float4(nee_flux, 0.0);
+    }
+}
+
 // The half float nearest `x`, 0 to `BRIGHTEST`, as an f32. The view's colors hold halves, and a
 // store may round toward zero, as KosmicKrisp's does: every pixel half a step dark, 0.035% on
 // average. A half stores exactly.
@@ -1967,7 +2398,7 @@ void trace_main(uint3 pixel: SV_DispatchThreadID) {
 void walk_main(uint3 pixel: SV_DispatchThreadID) {
     Trace trace = *push.trace;
     Walked scene;
-    scene.nodes = bit_cast<Node*>(trace.scene);
+    scene.nodes = bit_cast<Node4*>(trace.scene);
     scene.parts = bit_cast<uint2*>(trace.parts);
     scene.instances = bit_cast<Instance*>(trace.instances);
     scene.count = trace.instance_count;
@@ -1975,6 +2406,42 @@ void walk_main(uint3 pixel: SV_DispatchThreadID) {
     scene.rows = trace.rows;
     traced(trace, scene, pixel.xy);
 }
+
+void probes_walk(uint3 group, uint3 local) {
+    Trace trace = *push.trace;
+    Walked scene;
+    scene.nodes = bit_cast<Node4*>(trace.scene);
+    scene.parts = bit_cast<uint2*>(trace.parts);
+    scene.instances = bit_cast<Instance*>(trace.instances);
+    scene.count = trace.instance_count;
+    scene.center = trace.center;
+    scene.rows = trace.rows;
+    probe_rays(scene, group.x, local.x);
+}
+
+#if defined(WALKED_PROBES)
+#define PROBES_USE_WALKED 1
+#elif defined(QUERIED)
+#if QUERIED == 0
+#define PROBES_USE_WALKED 1
+#endif
+#endif
+
+#if defined(PROBES_USE_WALKED)
+[shader("compute")]
+[numthreads(RAYS, 1, 1)]
+void probes_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
+    probes_walk(group, local);
+}
+#else
+[shader("compute")]
+[numthreads(RAYS, 1, 1)]
+void probes_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
+    Queried scene;
+    scene.address = push.trace->scene;
+    probe_rays(scene, group.x, local.x);
+}
+#endif
 
 // Emitter `emitter`'s corners, `transform` taking them to the world, and their places there, a row
 // each.

@@ -1,0 +1,1815 @@
+//! Bounce light: probes round what the view shows nearest that trace the world, whose light lit
+//! shading takes from all around in place of the sky's.
+//!
+//! `shaders/bounce.slang` defines how shading reads the probes and how their atlases store them.
+//! This module places the cascades, schedules probe updates, and plans and records the compute
+//! passes before the view's each frame that takes bounce light:
+//!
+//! 1. **`bounce light clear`** (only when images were freshly allocated) zeroes all three probe
+//!    atlases (`probes.slang`'s `clear_main`).
+//! 2. **`bounce light entering`** (only when `cascade_mask != 0`) resets newly wrapped or reset
+//!    cells in the states atlas (`probes.slang`'s `entering_main`).
+//! 3. **`bounce light schedule`** deterministically selects up to `pair_budget` pairs into
+//!    `selected` and writes stats into `control` (`probes.slang`'s `schedule_main`).
+//! 4. **`bounce light rays`** traces [`RAYS`] primary rays and [`NEE_RAYS`] emitter NEE rays per
+//!    probe through [`TracedScene`] (`trace.slang`'s `probes_main` / `probes_walk_main`).
+//! 5. **`bounce light states`** updates probe offsets and active/OFF states before blending and
+//!    packs per-half flags into `selected.y` (`probes.slang`'s `states_main`).
+//! 6. **`bounce light irradiance`** and **`bounce light distances`** blend rays for active probes
+//!    into the irradiance and distance atlases (`probes.slang`'s `irradiance_main`,
+//!    `distances_main`).
+//!
+//! The cascades anchor camera-forward using a damped near-median depth focus ([`Focus`]), which
+//! **`bounce light focus`** computes in post passes (`shaders/focus.slang`) and reads back two
+//! frames later.
+//!
+//! All pre-submit preparation is pure (`&self`, `&Images`); persistent pass and image state mutates
+//! only in [`BounceLightPass::updated`] after `frame.submit()` succeeds.
+
+use std::mem::offset_of;
+use std::sync::Arc;
+
+use bytemuck::NoUninit;
+use gg_core::math::{DVec3, IVec3, Mat3, Mat4, Quat, Vec3, Vec4, libm};
+use gg_core::{Result, label};
+use gg_gpu::{
+    BufferId, Compute, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId,
+    StorageImage, Target,
+};
+
+use crate::mesh::{FrameData, MeshPass};
+use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
+use crate::traced::{EmitterPlan, MicromapPlan, TracedScene, plan_emitters, plan_micromaps};
+
+static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/probes.spv"));
+static FOCUS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/focus.spv"));
+
+/// Light that bounces off the view's models into shade via cascades of irradiance probes.
+///
+/// Each probe holds the light reaching it from every way, from rays traced a few frames apart.
+/// Lit shading takes it in place of the sky's light, diffused and reflected, so what's covered
+/// loses the sky it can't see and gains the light round it. Only models bounce light or cover:
+/// not sprites, skinned meshes or games' shaders.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BounceLight {
+    /// World units between neighboring probes nearest what the view shows.
+    ///
+    /// 1 by default, for rooms a few meters across. Light varies no faster than this. Where the
+    /// view looks far, the probes stand farther apart by octaves, as the view's width there asks.
+    /// If it isn't positive and finite, nothing bounces and none of the passes run.
+    pub spacing: f32,
+}
+
+impl Default for BounceLight {
+    fn default() -> Self {
+        Self { spacing: 1.0 }
+    }
+}
+
+impl BounceLight {
+    /// Whether it lights anything: its spacing is positive and finite.
+    pub(crate) fn lights(&self) -> bool {
+        self.spacing.is_finite() && self.spacing > 0.0
+    }
+}
+
+/// Probes across, up and deep in a cascade, and cascades: `PROBES` and `PROBE_CASCADES` in
+/// `shaders/mesh.slang`.
+pub(crate) const PROBES: [i32; 3] = [24, 12, 24];
+pub(crate) const CASCADES: usize = 3;
+
+/// The images bounce light keeps: irradiance, distances and states.
+pub(crate) const TARGETS: usize = 3;
+
+/// Buffer readback name for the view's near-median focus ([`Readbacks::from_frame`]).
+pub(crate) const FOCUS: &str = "bounce light focus";
+
+/// Buffer readback name for scheduler control counters ([`Readbacks::from_frame`]).
+pub(crate) const CONTROL: &str = "bounce light control";
+
+/// Probes and pairs per cascade, and total pairs across all cascades.
+const PROBES_PER_CASCADE: u32 = (PROBES[0] * PROBES[1] * PROBES[2]) as u32;
+const PAIRS: u32 = PROBES_PER_CASCADE / 2;
+const TOTAL_PAIRS: u32 = PAIRS * CASCADES as u32;
+
+/// Primary rays and emitter NEE rays traced per probe update (`RAYS` and `NEE_RAYS` in
+/// `shaders/bounce.slang`).
+const RAYS: u32 = 64;
+const NEE_RAYS: u32 = 16;
+
+/// Base pairs updated per frame through ray queries and walked hierarchies.
+const QUERIED_PAIRS: u32 = 512;
+const WALKED_PAIRS: u32 = 256;
+
+/// Burst budget multiplier and duration on cuts, initial load completion, or octave steps.
+const BURST_MULTIPLIER: u32 = 2;
+const BURST_FRAMES: u32 = 6;
+
+/// Atlas dimensions in texels: irradiance (`768x1728`), distances (`768x3456`), states (`96x216`).
+const SIZES: [[u32; 2]; TARGETS] = [
+    [96 * 8, 72 * 8 * CASCADES as u32],
+    [48 * 16, 72 * 16 * CASCADES as u32],
+    [96, 72 * CASCADES as u32],
+];
+
+/// Workgroup side in `probes.slang`'s `clear_main` (`[numthreads(8, 8, 1)]`).
+const CLEAR_GROUP: u32 = 8;
+
+/// Workgroup threads in `probes.slang`'s `entering_main` (`[numthreads(64, 1, 1)]`).
+const ENTERING_GROUP: u32 = 64;
+
+/// Indices into the 4-word GPU control counter
+/// (`{ selected_pairs, unsettled_pairs, active_probes, entering_pairs }`).
+const CONTROL_ENTERING_INDEX: usize = 1;
+const CONTROL_ACTIVE_INDEX: usize = 2;
+const CONTROL_RAW_ENTERING_INDEX: usize = 3;
+
+/// `ProbesData::flags` bit 0: scene has a sky (`PROBE_FLAG_HAS_SKY` in `shaders/bounce.slang`).
+const PROBES_FLAG_HAS_SKY: u32 = 1;
+
+/// Focus histogram bins, stride and workgroup side (`BINS`, `STRIDE`, `GROUP` in `focus.slang`).
+const FOCUS_BINS: u64 = 96;
+const STRIDE: u32 = 8;
+const GROUP: u32 = 8;
+
+/// Exponential damping factor for focus distance and point (`lerp(prev, seen, FOCUS_DAMP)`).
+const FOCUS_DAMP: f64 = 0.15;
+
+/// Cell-stray hysteresis before a cascade shifts, in cells from its center cell's middle.
+const STRAY: f64 = 0.75;
+
+/// Symmetric octave hysteresis before `grown` steps by at most `±1`.
+const OCTAVE_HYSTERESIS: f64 = 0.75;
+
+/// Signed octave bounds for cascade spacing (`spacing * 2^grown`).
+///
+/// Never shrinks finer than the scene's requested [`BounceLight::spacing`] (`MIN_GROWN = 0`).
+const MIN_GROWN: i32 = 0;
+const MAX_GROWN: i32 = 14;
+
+/// Bounce light's probes as frame shaders read them: `Probes` in `shaders/mesh.slang`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, NoUninit)]
+pub(crate) struct ProbesData {
+    /// Cascade corner in frame space (`xyz`) and spacing (`w`, 0 = inactive).
+    pub(crate) corners: [Vec4; CASCADES],
+    /// Toroidal wrap origin (`xyz` in `0..PROBES`) and image cascade slot (`w` in `0..3`).
+    pub(crate) wraps: [[u32; 4]; CASCADES],
+    /// Bindless sampled irradiance texture slot (0 = bounce light inactive).
+    pub(crate) irradiance: u32,
+    /// Bindless sampled distances texture slot.
+    pub(crate) distances: u32,
+    /// Bindless sampled states texture slot.
+    pub(crate) states: u32,
+    /// Bit 0 = `has_sky`.
+    pub(crate) flags: u32,
+}
+
+const _: () = {
+    assert!(size_of::<ProbesData>() == 112);
+    assert!(offset_of!(ProbesData, corners) == 0);
+    assert!(offset_of!(ProbesData, wraps) == 48);
+    assert!(offset_of!(ProbesData, irradiance) == 96);
+    assert!(offset_of!(ProbesData, distances) == 100);
+    assert!(offset_of!(ProbesData, states) == 104);
+    assert!(offset_of!(ProbesData, flags) == 108);
+};
+
+/// Per-frame probe update parameters: `ProbeUpdate` in `shaders/bounce.slang`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, NoUninit)]
+pub(crate) struct ProbesUpdate {
+    /// 3x3 orthogonal ray rotation rows (`w = 0`).
+    pub(crate) turn: [Vec4; 3],
+    /// Cell delta per cascade (`xyz`), and `w = 1` for a full cascade reset.
+    pub(crate) moved: [[i32; 4]; CASCADES],
+    /// Toroidal wrap origin (`xyz`) and image cascade slot (`w` in `0..3`).
+    pub(crate) wraps: [[u32; 4]; CASCADES],
+    /// Cascade spacings (`xyz`) and unadapted `base_exposure` (`w`).
+    pub(crate) spacings: Vec4,
+    /// 1 when previous-frame probes hold valid light to bounce, else 0.
+    pub(crate) bouncing: u32,
+    /// Deterministic RNG seed.
+    pub(crate) seed: u32,
+    /// Maximum pairs scheduled this frame.
+    pub(crate) pair_budget: u32,
+    /// Round-robin start pair index in `0..TOTAL_PAIRS`.
+    pub(crate) cursor: u32,
+    /// Periodic recheck phase in `0..8`.
+    pub(crate) recheck_phase: u32,
+    /// Bindless storage texture slot for irradiance.
+    pub(crate) irradiance_storage: u32,
+    /// Bindless storage texture slot for distances.
+    pub(crate) distances_storage: u32,
+    /// Bindless storage texture slot for states.
+    pub(crate) states_storage: u32,
+    /// Bindless sampled texture slot for irradiance.
+    pub(crate) irradiance_sampled: u32,
+    /// Bindless sampled texture slot for distances.
+    pub(crate) distances_sampled: u32,
+    /// Bindless sampled texture slot for states.
+    pub(crate) states_sampled: u32,
+    /// Emitter triangle count for probe NEE.
+    pub(crate) emitter_count: u32,
+    /// Cascade corners in frame space (`xyz`) and spacing (`w`, 0 = inactive).
+    pub(crate) corners: [Vec4; CASCADES],
+}
+
+const _: () = {
+    assert!(size_of::<ProbesUpdate>() == 256);
+    assert!(offset_of!(ProbesUpdate, turn) == 0);
+    assert!(offset_of!(ProbesUpdate, moved) == 48);
+    assert!(offset_of!(ProbesUpdate, wraps) == 96);
+    assert!(offset_of!(ProbesUpdate, spacings) == 144);
+    assert!(offset_of!(ProbesUpdate, bouncing) == 160);
+    assert!(offset_of!(ProbesUpdate, seed) == 164);
+    assert!(offset_of!(ProbesUpdate, pair_budget) == 168);
+    assert!(offset_of!(ProbesUpdate, cursor) == 172);
+    assert!(offset_of!(ProbesUpdate, recheck_phase) == 176);
+    assert!(offset_of!(ProbesUpdate, irradiance_storage) == 180);
+    assert!(offset_of!(ProbesUpdate, distances_storage) == 184);
+    assert!(offset_of!(ProbesUpdate, states_storage) == 188);
+    assert!(offset_of!(ProbesUpdate, irradiance_sampled) == 192);
+    assert!(offset_of!(ProbesUpdate, distances_sampled) == 196);
+    assert!(offset_of!(ProbesUpdate, states_sampled) == 200);
+    assert!(offset_of!(ProbesUpdate, emitter_count) == 204);
+    assert!(offset_of!(ProbesUpdate, corners) == 208);
+};
+
+/// Push constants for `probes.slang` passes and target of `TracePush::probes`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, NoUninit)]
+pub(crate) struct ProbesPush {
+    /// Device address of [`ProbesUpdate`].
+    pub(crate) update: u64,
+    /// Device address of the primary ray results buffer.
+    pub(crate) rays: u64,
+    /// Device address of the emitter NEE ray buffer.
+    pub(crate) nee: u64,
+    /// Device address of the scheduled pairs buffer.
+    pub(crate) selected: u64,
+    /// Device address of the 16-byte control counters buffer.
+    pub(crate) control: u64,
+    /// Bitmask of cascades needing `entering_main`.
+    pub(crate) cascade_mask: u32,
+    pub(crate) _pad: u32,
+}
+
+const _: () = {
+    assert!(size_of::<ProbesPush>() <= 128);
+    assert!(size_of::<ProbesPush>() == 48);
+    assert!(offset_of!(ProbesPush, update) == 0);
+    assert!(offset_of!(ProbesPush, rays) == 8);
+    assert!(offset_of!(ProbesPush, nee) == 16);
+    assert!(offset_of!(ProbesPush, selected) == 24);
+    assert!(offset_of!(ProbesPush, control) == 32);
+    assert!(offset_of!(ProbesPush, cascade_mask) == 40);
+    assert!(offset_of!(ProbesPush, _pad) == 44);
+};
+
+/// `FocusPush` in `shaders/focus.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct FocusPush {
+    world_from_clip: Mat4,
+    eye: [f32; 3],
+    depth: u32,
+    size: [u32; 2],
+    bins: u64,
+    focus: u64,
+    unused: [u32; 2],
+}
+
+const _: () = {
+    assert!(size_of::<FocusPush>() <= 128);
+    assert!(size_of::<FocusPush>() == 112);
+    assert!(offset_of!(FocusPush, world_from_clip) == 0);
+    assert!(offset_of!(FocusPush, eye) == 64);
+    assert!(offset_of!(FocusPush, depth) == 76);
+    assert!(offset_of!(FocusPush, size) == 80);
+    assert!(offset_of!(FocusPush, bins) == 88);
+    assert!(offset_of!(FocusPush, focus) == 96);
+    assert!(offset_of!(FocusPush, unused) == 104);
+};
+
+/// Cascade probe volume snapped to integer world cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Volume {
+    /// Each cascade's first cell, in integer cells of its spacing from the world origin.
+    corners: [IVec3; CASCADES],
+    /// Requested base spacing from [`BounceLight::spacing`].
+    spacing: f32,
+    /// Signed octave exponent in `[MIN_GROWN, MAX_GROWN]`; cascade `c` spacing is
+    /// `spacing * 2^(grown + c)`.
+    grown: i32,
+    /// Image atlas cascade slot (`0..3`) owned by each logical cascade.
+    slots: [u32; CASCADES],
+}
+
+/// Cascade index of `last` whose spacing equals logical `cascade` at `grown`, if any.
+fn renamed(grown: i32, last: &Volume, cascade: usize) -> Option<usize> {
+    let from = cascade as i64 + i64::from(grown) - i64::from(last.grown);
+    usize::try_from(from).ok().filter(|&from| from < CASCADES)
+}
+
+impl Volume {
+    /// Fits the cascade volume around the damped focus point (or `eye`) in world space.
+    ///
+    /// - Uses `±0.75` octave hysteresis and clamps transitions from `last` to at most `±1` octave
+    ///   within `[MIN_GROWN, MAX_GROWN]`, rotating atlas slots so 2 of 3 cascades preserve their
+    ///   probes on every step.
+    /// - Centers each cascade on `origin + focus_point.unwrap_or(eye)` snapped in `f64` to whole
+    ///   world cells with [`STRAY`] hysteresis, so Cascade 0 stays centered on what the view shows.
+    pub(crate) fn fit(
+        light: BounceLight,
+        origin: DVec3,
+        eye: DVec3,
+        focus_point: Option<DVec3>,
+        damped_dist: Option<f64>,
+        width: f64,
+        last: Option<&Volume>,
+    ) -> Self {
+        let base_spacing = f64::from(light.spacing);
+        let held = last.map_or(0, |last| last.grown);
+        let grown = match damped_dist {
+            Some(dist) if dist.is_finite() && dist > 0.0 && width.is_finite() && width > 0.0 => {
+                // Size against Cascade 2's smaller vertical extent (`PROBES[1] << 2 = 48`) so the
+                // focused scene stays inside Cascade 2's interior away from `edge_fade`.
+                let across = f64::from(PROBES[1] << (CASCADES - 1)) * base_spacing;
+                let octaves = libm::log2(dist * width / across);
+                if !octaves.is_finite() {
+                    held
+                } else if let Some(last) = last {
+                    let base = f64::from(last.grown);
+                    if octaves > base + OCTAVE_HYSTERESIS {
+                        (last.grown + 1).min(MAX_GROWN)
+                    } else if octaves < base - OCTAVE_HYSTERESIS {
+                        (last.grown - 1).max(MIN_GROWN)
+                    } else {
+                        last.grown
+                    }
+                } else {
+                    libm::round(octaves).clamp(f64::from(MIN_GROWN), f64::from(MAX_GROWN)) as i32
+                }
+            }
+            _ => held,
+        };
+        let center = focus_point.filter(|point| point.is_finite()).unwrap_or(eye);
+        let world_center = origin + center;
+        let half = IVec3::from_array(PROBES.map(|probes| probes / 2));
+        let corners = std::array::from_fn(|cascade| {
+            let apart = base_spacing * libm::exp2(f64::from(grown + cascade as i32));
+            let cells = world_center / apart;
+            let mut middle = cells.floor();
+            let kept = last.and_then(|last| {
+                renamed(grown, last, cascade).map(|from| (last.corners[from] + half).as_dvec3())
+            });
+            if let Some(kept) = kept {
+                let near = (cells - (kept + 0.5)).abs().cmple(DVec3::splat(STRAY));
+                middle = DVec3::select(near, kept, middle);
+            }
+            let most = f64::from(i32::MAX / 2);
+            IVec3::new(
+                middle.x.clamp(-most, most) as i32,
+                middle.y.clamp(-most, most) as i32,
+                middle.z.clamp(-most, most) as i32,
+            ) - half
+        });
+        let mut slots = [u32::MAX; CASCADES];
+        if let Some(last) = last {
+            for (cascade, slot) in slots.iter_mut().enumerate() {
+                if let Some(from) = renamed(grown, last, cascade) {
+                    *slot = last.slots[from];
+                }
+            }
+        }
+        let taken = slots;
+        let mut free = (0..CASCADES as u32).filter(|slot| !taken.contains(slot));
+        for slot in slots.iter_mut().filter(|slot| **slot == u32::MAX) {
+            *slot = free.next().expect("as many slots as cascades");
+        }
+        Self {
+            corners,
+            spacing: light.spacing,
+            grown,
+            slots,
+        }
+    }
+
+    /// World units between neighboring probes of `cascade`.
+    pub(crate) fn spacing(&self, cascade: usize) -> f32 {
+        (f64::from(self.spacing) * libm::exp2(f64::from(self.grown + cascade as i32))) as f32
+    }
+
+    /// Cell delta of each cascade from `last`, or `None` for a cascade that resets.
+    fn moved(&self, last: &Volume) -> [Option<IVec3>; CASCADES] {
+        std::array::from_fn(|cascade| {
+            renamed(self.grown, last, cascade)
+                .map(|from| self.corners[cascade] - last.corners[from])
+        })
+    }
+
+    /// GPU representation in frame space relative to `origin`.
+    fn data(&self, origin: DVec3, images: [u32; TARGETS], has_sky: bool) -> ProbesData {
+        let mut data = ProbesData {
+            irradiance: images[0],
+            distances: images[1],
+            states: images[2],
+            flags: if has_sky { PROBES_FLAG_HAS_SKY } else { 0 },
+            ..ProbesData::default()
+        };
+        for cascade in 0..CASCADES {
+            let spacing = self.spacing(cascade);
+            let first = (self.corners[cascade].as_dvec3() + 0.5) * f64::from(spacing) - origin;
+            let first = first.as_vec3();
+            data.corners[cascade] = Vec4::new(first.x, first.y, first.z, spacing);
+            let wraps = self.corners[cascade].to_array();
+            data.wraps[cascade] = [
+                wraps[0].rem_euclid(PROBES[0]) as u32,
+                wraps[1].rem_euclid(PROBES[1]) as u32,
+                wraps[2].rem_euclid(PROBES[2]) as u32,
+                self.slots[cascade],
+            ];
+        }
+        data
+    }
+}
+
+/// Camera and world parameters for a frame that uses bounce light.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    /// The frame's number.
+    pub(crate) number: u64,
+    /// The frame's floating origin in world space.
+    pub(crate) origin: DVec3,
+    /// Eye position relative to `origin` (frame space).
+    pub(crate) eye: DVec3,
+    /// Horizontal view width one unit in front of the eye (`2 * tan(fov_x / 2)`).
+    pub(crate) width: f64,
+    /// Whether this frame cuts and forgets temporal probe history.
+    pub(crate) cut: bool,
+    /// Whether a sky (atmosphere or image sky) lights the scene.
+    pub(crate) has_sky: bool,
+}
+
+/// Completed GPU readbacks copied from [`Frame::buffer_read`] before `frame.submit()`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Readbacks {
+    /// `(frame_number, [mean_x, mean_y, mean_z, point_count])` from [`FOCUS`].
+    pub(crate) focus: Option<(u64, [f32; 4])>,
+    /// `(frame_number, [selected, unsettled_pairs, active_probes, entering_pairs])` from [`CONTROL`].
+    pub(crate) control: Option<(u64, [u32; 4])>,
+}
+
+impl Readbacks {
+    /// Parses completed [`FOCUS`] and [`CONTROL`] buffer readbacks from `frame`.
+    pub(crate) fn from_frame(frame: &Frame<'_>) -> Self {
+        Self {
+            focus: parse_f32x4(frame.buffer_read(FOCUS)),
+            control: parse_u32x4(frame.buffer_read(CONTROL)),
+        }
+    }
+}
+
+/// Parses a 16-byte buffer readback into four `f32` words.
+fn parse_f32x4((frame, bytes): (u64, &[u8])) -> Option<(u64, [f32; 4])> {
+    if frame == 0 {
+        return None;
+    }
+    let words = bytes.as_chunks::<4>().0.first_chunk::<4>()?;
+    Some((frame, words.map(f32::from_ne_bytes)))
+}
+
+/// Parses a 16-byte buffer readback into four `u32` words.
+fn parse_u32x4((frame, bytes): (u64, &[u8])) -> Option<(u64, [u32; 4])> {
+    if frame == 0 {
+        return None;
+    }
+    let words = bytes.as_chunks::<4>().0.first_chunk::<4>()?;
+    Some((frame, words.map(u32::from_ne_bytes)))
+}
+
+/// Exponentially damped near-median view focus tracked in frame space across frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Focus {
+    /// Recent submitted frames' `(frame_number, frame_space_eye)`.
+    eyes: [(u64, DVec3); 4],
+    /// Highest frame number committed via [`Focus::saw`].
+    last_seen: u64,
+    /// Earliest frame number whose focus readback counts (advances on cuts).
+    since: u64,
+    /// Damped focus point in frame space.
+    point: Option<DVec3>,
+    /// Damped focus distance from the eye in world units.
+    damped_dist: Option<f64>,
+}
+
+impl Focus {
+    /// Records that `seen.number` submitted from frame-space `seen.eye`.
+    fn saw(&mut self, seen: Seen) {
+        if seen.cut {
+            self.since = seen.number;
+            self.point = None;
+            self.damped_dist = None;
+        }
+        self.last_seen = self.last_seen.max(seen.number);
+        self.eyes[(seen.number % 4) as usize] = (seen.number, seen.eye);
+    }
+
+    /// Resets focus state immediately on a cut so skipped frames never accept pre-cut reads.
+    fn cut(&mut self) {
+        self.since = self.last_seen.saturating_add(1);
+        self.point = None;
+        self.damped_dist = None;
+    }
+
+    /// Rebases frame-space focus point and saved eyes when the floating origin shifts by `by`.
+    fn moved(&mut self, by: Vec3) {
+        let shift = by.as_dvec3();
+        if let Some(point) = &mut self.point {
+            *point -= shift;
+        }
+        for (number, eye) in &mut self.eyes {
+            if *number != 0 {
+                *eye -= shift;
+            }
+        }
+    }
+
+    /// Applies a focus readback from `frame`, snapping on first read or damping with [`FOCUS_DAMP`].
+    fn apply(&mut self, frame: u64, [x, y, z, points]: [f32; 4]) {
+        let from_eye = DVec3::new(f64::from(x), f64::from(y), f64::from(z));
+        // NaN fails `>` too.
+        let found = points > 0.0 && from_eye.is_finite();
+        if frame == 0 || frame < self.since || !found {
+            return;
+        }
+        let Some(&(_, eye)) = self.eyes.iter().find(|&&(number, _)| number == frame) else {
+            return;
+        };
+        let seen_point = eye + from_eye;
+        let seen_dist = from_eye.length();
+        match (self.point, self.damped_dist) {
+            (Some(prev_point), Some(prev_dist)) => {
+                self.point = Some(prev_point.lerp(seen_point, FOCUS_DAMP));
+                self.damped_dist = Some(prev_dist + (seen_dist - prev_dist) * FOCUS_DAMP);
+            }
+            _ => {
+                self.point = Some(seen_point);
+                self.damped_dist = Some(seen_dist);
+            }
+        }
+    }
+}
+
+/// Probe atlas images and carried cross-frame state held by [`Carried`](crate::frame::Carried).
+#[derive(Default)]
+pub(crate) struct Images {
+    images: Option<[StorageImage; TARGETS]>,
+    /// Last committed cascade volume (integer world cells).
+    last: Option<Volume>,
+    /// True after allocation until the first frame clearing the atlases submits.
+    needs_clear: bool,
+    /// Latched on [`Images::cut`] so a skipped frame right after a cut never drops the reset.
+    cut_pending: bool,
+    /// Latched true once initial scene streaming and BVH building finish; never resets mid-play.
+    initial_load_complete: bool,
+    /// Damped view focus tracked in frame space.
+    focus: Focus,
+}
+
+impl Images {
+    /// Lazily allocates the three `Rgba16Float` probe atlases on first active frame.
+    pub(crate) fn prepare(&mut self, device: &Arc<Device>) -> Result<()> {
+        if self.images.is_some() {
+            return Ok(());
+        }
+        let names = [
+            "bounce light irradiance",
+            "bounce light distances",
+            "bounce light states",
+        ];
+        let [irradiance, distances, states] =
+            [0, 1, 2].map(|i| StorageImage::new(device, SIZES[i], 1, false, names[i]));
+        self.images = Some([irradiance?, distances?, states?]);
+        self.last = None;
+        self.needs_clear = true;
+        Ok(())
+    }
+
+    /// Latches a cut reset and clears carried volume and focus state so skipped frames keep it.
+    pub(crate) fn cut(&mut self) {
+        self.cut_pending = true;
+        self.last = None;
+        self.focus.cut();
+    }
+
+    /// Rebases frame-space focus coordinates when the floating origin shifts by `by`.
+    ///
+    /// Cascade corners live in integer absolute world cells (`origin + center`), so they stay
+    /// invariant under origin shifts without resetting probes.
+    pub(crate) fn moved(&mut self, by: Vec3) {
+        self.focus.moved(by);
+    }
+
+    /// Drops the probe images and resets all carried volume, focus, and initial-load state.
+    pub(crate) fn forget(&mut self) {
+        self.images = None;
+        self.last = None;
+        self.needs_clear = false;
+        self.cut_pending = false;
+        self.initial_load_complete = false;
+        self.focus = Focus::default();
+    }
+
+    /// Returns cascade 0 probe spacing from the last committed volume, if any.
+    pub(crate) fn last_cascade0_spacing(&self) -> Option<f32> {
+        self.last.map(|volume| volume.spacing(0))
+    }
+
+    /// Returns the probe images as frame targets.
+    ///
+    /// # Panics
+    ///
+    /// - [`Images::prepare`] has not allocated them.
+    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+        let images = (self.images.as_mut()).expect("a frame binds the probes it prepared");
+        images.each_mut().map(Target::Storage)
+    }
+}
+
+/// Pure pre-submit computation of next-frame bounce-light state.
+///
+/// Built by [`BounceLightPass::prepare_frame`] without mutating pass or image state, and committed
+/// by [`BounceLightPass::updated`] only after `frame.submit()` succeeds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameState {
+    volume: Volume,
+    seen: Seen,
+    first: usize,
+    max_pairs: u32,
+    needs_clear: bool,
+    cascade_mask: u32,
+    resets_all: bool,
+    octave_stepped: bool,
+    next_cursor: u32,
+    next_seed: u32,
+    next_recheck_phase: u32,
+    next_burst_frames: u32,
+    next_initial_load_complete: bool,
+    /// GPU `ProbesData` template with `corners`, `wraps`, and `flags` populated.
+    probes: ProbesData,
+    /// GPU `ProbesUpdate` template (slot indices, `emitter_count`, and `base_exposure` set at record).
+    update: ProbesUpdate,
+}
+
+impl FrameState {
+    /// Cascade 0 probe spacing for this frame, used to cap ambient occlusion radius.
+    pub(crate) fn cascade0_spacing(&self) -> f32 {
+        self.volume.spacing(0)
+    }
+}
+
+/// Pure CPU scheduler and settling state owned by [`BounceLightPass`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SchedulerState {
+    base_pairs: u32,
+    cursor: u32,
+    seed: u32,
+    recheck_phase: u32,
+    burst_frames: u32,
+    unsettled_entering: u32,
+    initial_sweep_pending: bool,
+    active_probes: u32,
+    control_since: u64,
+    active: bool,
+    partial: bool,
+}
+
+impl SchedulerState {
+    fn new(base_pairs: u32) -> Self {
+        Self {
+            base_pairs,
+            cursor: 0,
+            seed: 0,
+            recheck_phase: 0,
+            burst_frames: 0,
+            unsettled_entering: 0,
+            initial_sweep_pending: false,
+            active_probes: TOTAL_PAIRS * 2,
+            control_since: 0,
+            active: false,
+            partial: false,
+        }
+    }
+
+    /// Computes next-frame probe state without mutating `self` or `images`.
+    fn prepare_frame(
+        &self,
+        images: &Images,
+        light: BounceLight,
+        seen: Seen,
+        first: usize,
+        partial: bool,
+        streaming_empty: bool,
+    ) -> FrameState {
+        let load_just_completed = !images.initial_load_complete && !partial && streaming_empty;
+        let next_initial_load_complete = images.initial_load_complete || load_just_completed;
+        let is_cut = seen.cut || images.cut_pending;
+        let last = images.last.filter(|last| {
+            !is_cut && !load_just_completed && !images.needs_clear && last.spacing == light.spacing
+        });
+        let (focus_point, damped_dist) = if is_cut {
+            (None, None)
+        } else {
+            (images.focus.point, images.focus.damped_dist)
+        };
+        let volume = Volume::fit(
+            light,
+            seen.origin,
+            seen.eye,
+            focus_point,
+            damped_dist,
+            seen.width,
+            last.as_ref(),
+        );
+        let moved_cells = last.as_ref().map(|prev| volume.moved(prev));
+        let resets_all =
+            last.is_none() || moved_cells.is_some_and(|m| m.iter().all(Option::is_none));
+        let octave_stepped = last.as_ref().is_some_and(|prev| prev.grown != volume.grown);
+
+        let mut moved = [[0i32; 4]; CASCADES];
+        let mut cascade_mask = 0u32;
+        if resets_all {
+            moved = [[0, 0, 0, 1]; CASCADES];
+            cascade_mask = (1u32 << CASCADES) - 1;
+        } else if let Some(diffs) = moved_cells {
+            for (cascade, diff) in diffs.into_iter().enumerate() {
+                match diff {
+                    Some(delta) => {
+                        moved[cascade] = [delta.x, delta.y, delta.z, 0];
+                        if delta != IVec3::ZERO {
+                            cascade_mask |= 1u32 << cascade;
+                        }
+                    }
+                    None => {
+                        moved[cascade] = [0, 0, 0, 1];
+                        cascade_mask |= 1u32 << cascade;
+                    }
+                }
+            }
+        }
+
+        let trigger_burst =
+            is_cut || load_just_completed || images.needs_clear || octave_stepped || resets_all;
+        let active_burst = if trigger_burst {
+            BURST_FRAMES
+        } else {
+            self.burst_frames
+        };
+        let max_pairs = self.base_pairs * BURST_MULTIPLIER;
+        let pair_budget = if active_burst > 0 || self.unsettled_entering > 0 {
+            max_pairs
+        } else {
+            self.base_pairs
+        };
+        let next_burst_frames = active_burst.saturating_sub(1);
+
+        let seed = if resets_all { 0 } else { self.seed };
+        let next_seed = seed.wrapping_add(1);
+        let cursor = if resets_all { 0 } else { self.cursor };
+        let active_pairs = self.active_probes.div_ceil(2).max(pair_budget);
+        let mut stride = (u64::from(TOTAL_PAIRS) * u64::from(pair_budget) / u64::from(active_pairs))
+            .clamp(u64::from(pair_budget), u64::from(TOTAL_PAIRS / 4))
+            as u32;
+        // Force `stride` coprime to `TOTAL_PAIRS = 10368 = 2^7 * 3^4` so steady-state cursor
+        // visits every probe pair without locking into a short periodic orbit.
+        if stride.is_multiple_of(2) {
+            stride += 1;
+        }
+        if stride.is_multiple_of(3) {
+            stride += 2;
+        }
+        let next_cursor = (cursor + stride) % TOTAL_PAIRS;
+        let recheck_phase = if resets_all { 0 } else { self.recheck_phase };
+        let next_recheck_phase = (recheck_phase + 1) & 7;
+
+        let rot = turn(u64::from(seed));
+        let turn_rows = [0, 1, 2].map(|row| {
+            let r = rot.row(row);
+            Vec4::new(r.x, r.y, r.z, 0.0)
+        });
+        let probes = volume.data(seen.origin, [0; TARGETS], seen.has_sky);
+        // Hold multi-bounce off ONLY during the one-time initial cold-start sweep after a full
+        // reset so Cascade 0 dark-room probes never read coarse outdoor Cascade 2 sky on update 1,
+        // without re-disabling multi-bounce on routine 1-cell cascade scrolls.
+        let bouncing = u32::from(!images.needs_clear && !resets_all && !self.initial_sweep_pending);
+        let update = ProbesUpdate {
+            turn: turn_rows,
+            moved,
+            wraps: probes.wraps,
+            spacings: Vec4::new(volume.spacing(0), volume.spacing(1), volume.spacing(2), 0.0),
+            bouncing,
+            seed,
+            pair_budget,
+            cursor,
+            recheck_phase,
+            irradiance_storage: 0,
+            distances_storage: 0,
+            states_storage: 0,
+            irradiance_sampled: 0,
+            distances_sampled: 0,
+            states_sampled: 0,
+            emitter_count: 0,
+            corners: probes.corners,
+        };
+
+        FrameState {
+            volume,
+            seen,
+            first,
+            max_pairs,
+            needs_clear: images.needs_clear,
+            cascade_mask,
+            resets_all,
+            octave_stepped,
+            next_cursor,
+            next_seed,
+            next_recheck_phase,
+            next_burst_frames,
+            next_initial_load_complete,
+            probes,
+            update,
+        }
+    }
+
+    /// Commits `state`, post-gather readiness, and `readbacks` after `frame.submit()` succeeds.
+    fn updated(
+        &mut self,
+        images: &mut Images,
+        state: &FrameState,
+        partial_after: bool,
+        streaming_empty_after: bool,
+        readbacks: Readbacks,
+    ) {
+        self.cursor = state.next_cursor;
+        self.seed = state.next_seed;
+        self.recheck_phase = state.next_recheck_phase;
+        self.burst_frames = state.next_burst_frames;
+        self.active = true;
+        self.partial = partial_after;
+        if state.resets_all || state.cascade_mask != 0 {
+            self.control_since = state.seen.number;
+            if state.resets_all || state.octave_stepped {
+                self.unsettled_entering = TOTAL_PAIRS;
+            }
+            if state.resets_all || state.needs_clear {
+                self.initial_sweep_pending = true;
+            }
+        }
+        images.last = Some(state.volume);
+        images.needs_clear = false;
+        images.cut_pending = false;
+        let after_is_ready = !partial_after && streaming_empty_after;
+        let load_completed =
+            after_is_ready && (state.needs_clear || state.next_initial_load_complete);
+        images.initial_load_complete = images.initial_load_complete || load_completed;
+        images.focus.saw(state.seen);
+        if let Some((frame, words)) = readbacks.focus {
+            images.focus.apply(frame, words);
+        }
+        if let Some((frame, words)) = readbacks.control
+            && frame >= self.control_since
+        {
+            self.unsettled_entering = words[CONTROL_ENTERING_INDEX];
+            self.active_probes = words[CONTROL_ACTIVE_INDEX];
+            if words[CONTROL_RAW_ENTERING_INDEX] == 0 {
+                self.initial_sweep_pending = false;
+            }
+        }
+    }
+
+    fn inactive(&mut self) {
+        self.active = false;
+    }
+
+    fn settling(&self) -> bool {
+        self.active && (self.partial || self.unsettled_entering > 0 || self.burst_frames > 0)
+    }
+}
+
+/// Focus histogram passes planned into the view's post stage ([`BounceLightPass::plan_focus`]).
+pub(crate) struct FocusPlan {
+    depth: ImageId,
+    size: [u32; 2],
+    bins: BufferId,
+    focus: BufferId,
+    clear: PassId,
+    find: PassId,
+    band: PassId,
+    read: PassId,
+}
+
+/// Probe update passes planned before the view's draws ([`BounceLightPass::plan_before`]).
+pub(crate) struct Plan {
+    micromaps: Option<MicromapPlan>,
+    emitters: EmitterPlan,
+    clear: Option<PassId>,
+    entering: Option<PassId>,
+    schedule: PassId,
+    rays: PassId,
+    states: PassId,
+    irradiance: PassId,
+    distances: PassId,
+    read_control: PassId,
+    rays_buf: BufferId,
+    nee_buf: BufferId,
+    selected: BufferId,
+    control: BufferId,
+    images: [ImageId; TARGETS],
+    state: FrameState,
+}
+
+impl Plan {
+    /// Probe atlas images that view shading passes sample.
+    pub(crate) fn images(&self) -> [ImageId; TARGETS] {
+        self.images
+    }
+
+    /// Prepared frame state to pass into [`BounceLightPass::updated`] after submit succeeds.
+    pub(crate) fn state(&self) -> &FrameState {
+        &self.state
+    }
+
+    /// Cascade 0 probe spacing for this frame, used to cap ambient occlusion radius.
+    pub(crate) fn cascade0_spacing(&self) -> f32 {
+        self.state.cascade0_spacing()
+    }
+
+    /// GPU probe data for shading passes, reading bindless slots through `sampled`.
+    pub(crate) fn data(&self, sampled: &dyn Fn(ImageId) -> u32) -> ProbesData {
+        ProbesData {
+            irradiance: sampled(self.images[0]),
+            distances: sampled(self.images[1]),
+            states: sampled(self.images[2]),
+            ..self.state.probes
+        }
+    }
+}
+
+/// Updates bounce light's irradiance and distance probe atlases each frame.
+pub(crate) struct BounceLightPass {
+    clear: ComputePipeline,
+    entering: ComputePipeline,
+    schedule: ComputePipeline,
+    emitting: ComputePipeline,
+    rays: ComputePipeline,
+    states: ComputePipeline,
+    irradiance: ComputePipeline,
+    distances: ComputePipeline,
+    focus_clear: ComputePipeline,
+    focus_find: ComputePipeline,
+    focus_band: ComputePipeline,
+    state: SchedulerState,
+}
+
+impl BounceLightPass {
+    /// Creates pipelines for probe management, focus binning, and ray tracing on `device`.
+    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
+        let (ray_spirv, base_pairs) = if device.ray_query() {
+            (QUERIED, QUERIED_PAIRS)
+        } else {
+            (WALKED, WALKED_PAIRS)
+        };
+        Ok(Self {
+            clear: ComputePipeline::new(device, "bounce light clear", SPIRV, c"clear_main")?,
+            entering: ComputePipeline::new(
+                device,
+                "bounce light entering",
+                SPIRV,
+                c"entering_main",
+            )?,
+            schedule: ComputePipeline::new(
+                device,
+                "bounce light schedule",
+                SPIRV,
+                c"schedule_main",
+            )?,
+            emitting: ComputePipeline::new(
+                device,
+                "bounce light emitters",
+                ray_spirv,
+                c"emitters_main",
+            )?,
+            rays: ComputePipeline::new(device, "bounce light rays", ray_spirv, c"probes_main")?,
+            states: ComputePipeline::new(device, "bounce light states", SPIRV, c"states_main")?,
+            irradiance: ComputePipeline::new(
+                device,
+                "bounce light irradiance",
+                SPIRV,
+                c"irradiance_main",
+            )?,
+            distances: ComputePipeline::new(
+                device,
+                "bounce light distances",
+                SPIRV,
+                c"distances_main",
+            )?,
+            focus_clear: ComputePipeline::new(
+                device,
+                "bounce light focus clear",
+                FOCUS_SPIRV,
+                c"clear_main",
+            )?,
+            focus_find: ComputePipeline::new(
+                device,
+                "bounce light focus",
+                FOCUS_SPIRV,
+                c"focus_main",
+            )?,
+            focus_band: ComputePipeline::new(
+                device,
+                "bounce light focus band",
+                FOCUS_SPIRV,
+                c"band_main",
+            )?,
+            state: SchedulerState::new(base_pairs),
+        })
+    }
+
+    /// Upper-bounds frame-arena bytes uploaded by [`record_before`](Self::record_before).
+    pub(crate) fn upload_bytes() -> u64 {
+        let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
+        7 * aligned(size_of::<ProbesUpdate>())
+            + aligned(size_of::<ProbesPush>())
+            + aligned(size_of::<TraceData>())
+            + 2 * aligned(size_of::<FrameData>())
+    }
+
+    /// Computes next-frame bounce-light state without mutating `self` or `images`.
+    pub(crate) fn prepare_frame(
+        &self,
+        images: &Images,
+        light: BounceLight,
+        seen: Seen,
+        first: usize,
+        partial: bool,
+        streaming_empty: bool,
+    ) -> FrameState {
+        let _zone = gg_core::zone!("bounce light prepare");
+        self.state
+            .prepare_frame(images, light, seen, first, partial, streaming_empty)
+    }
+
+    /// Commits `state`, post-gather readiness, and `readbacks` after `frame.submit()` succeeds.
+    pub(crate) fn updated(
+        &mut self,
+        images: &mut Images,
+        state: &FrameState,
+        partial_after: bool,
+        streaming_empty_after: bool,
+        readbacks: Readbacks,
+    ) {
+        self.state.updated(
+            images,
+            state,
+            partial_after,
+            streaming_empty_after,
+            readbacks,
+        );
+    }
+
+    /// Marks bounce light inactive when a frame renders without it.
+    pub(crate) fn inactive(&mut self) {
+        self.state.inactive();
+    }
+
+    /// Whether bounce light's probes are still settling.
+    pub(crate) fn settling(&self) -> bool {
+        self.state.settling()
+    }
+
+    /// Declares the probe update passes and transient buffers in `graph` before the view's draws.
+    ///
+    /// Pass order: optional micromaps, emitter tree (`emitter_room`), optional `clear_main`,
+    /// optional `entering_main`, `schedule_main`, `probes_main`, `states_main`, `irradiance_main`,
+    /// `distances_main`, and `control` readback.
+    pub(crate) fn plan_before(
+        graph: &mut Graph,
+        state: FrameState,
+        sky: impl Iterator<Item = ImageId>,
+        emitter_room: u32,
+        baking: u64,
+    ) -> Plan {
+        let micromaps = plan_micromaps(graph, baking);
+        let emitters = plan_emitters(graph, emitter_room);
+        let images = std::array::from_fn(|i| graph.target(state.first + i));
+        let [irradiance, distances, states] = images;
+
+        let max_pairs = u64::from(state.max_pairs);
+        let rays_bytes = max_pairs * 2 * u64::from(RAYS) * 16;
+        let nee_bytes = max_pairs * 2 * u64::from(NEE_RAYS) * 2 * 16;
+        let selected_bytes = max_pairs * 8;
+        let control_bytes = 16;
+
+        let rays_buf = graph.buffer("bounce light rays", rays_bytes);
+        let nee_buf = graph.buffer("bounce light nee", nee_bytes);
+        let selected = graph.buffer("bounce light selected", selected_bytes);
+        let control = graph.buffer(CONTROL, control_bytes);
+
+        let clear = state.needs_clear.then(|| {
+            graph
+                .compute(label!("bounce light clear"))
+                .overwrite(irradiance)
+                .overwrite(distances)
+                .overwrite(states)
+                .add()
+        });
+        let entering = (state.cascade_mask != 0).then(|| {
+            graph
+                .compute(label!("bounce light entering"))
+                .write(states)
+                .add()
+        });
+        let schedule = graph
+            .compute(label!("bounce light schedule"))
+            .sample(states)
+            .write_buffer(selected)
+            .write_buffer(control)
+            .add();
+        let rays = sky.fold(
+            graph.compute(label!("bounce light rays")),
+            ComputePass::sample,
+        );
+        let rays = rays
+            .sample(irradiance)
+            .sample(distances)
+            .sample(states)
+            .read_buffer(emitters.tree)
+            .read_buffer(selected)
+            .read_buffer(control)
+            .write_buffer(rays_buf)
+            .write_buffer(nee_buf)
+            .add();
+        let states_pass = graph
+            .compute(label!("bounce light states"))
+            .read_buffer(rays_buf)
+            .read_buffer(control)
+            .write_buffer(selected)
+            .write(states)
+            .add();
+        let irradiance_pass = graph
+            .compute(label!("bounce light irradiance"))
+            .read_buffer(rays_buf)
+            .read_buffer(nee_buf)
+            .read_buffer(selected)
+            .read_buffer(control)
+            .write(irradiance)
+            .add();
+        let distances_pass = graph
+            .compute(label!("bounce light distances"))
+            .read_buffer(rays_buf)
+            .read_buffer(selected)
+            .read_buffer(control)
+            .write(distances)
+            .add();
+        let read_control = graph.read_back(label!("read bounce light control"), control);
+
+        Plan {
+            micromaps,
+            emitters,
+            clear,
+            entering,
+            schedule,
+            rays,
+            states: states_pass,
+            irradiance: irradiance_pass,
+            distances: distances_pass,
+            read_control,
+            rays_buf,
+            nee_buf,
+            selected,
+            control,
+            images,
+            state,
+        }
+    }
+
+    /// Records `plan`'s probe update passes into `frame`, tracing through `traced`.
+    ///
+    /// `lights_addr` is the frame's single shared GPU light-array address, forwarded into
+    /// `frame_data` so probe rays never re-upload the light array. `base_exposure` is the
+    /// unadapted scene exposure written to `ProbesUpdate::spacings.w`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each recording input is borrowed separately from the frame"
+    )]
+    pub(crate) fn record_before(
+        &self,
+        frame: &mut Frame<'_>,
+        plan: &Plan,
+        traced: &mut TracedScene,
+        meshes: &MeshPass,
+        partial: u64,
+        lights_addr: u64,
+        base_exposure: f32,
+        frame_data: impl Fn(u64, &dyn Fn(ImageId) -> u32) -> FrameData,
+    ) -> Result<()> {
+        let _zone = gg_core::zone!("bounce light record");
+        if let Some(micromaps) = plan.micromaps {
+            traced.bake(frame, meshes, micromaps, partial)?;
+        }
+        traced.record_emitters(
+            frame,
+            plan.emitters,
+            &self.emitting,
+            meshes.coat_address(),
+            partial,
+        );
+        let state = &plan.state;
+        let [irradiance, distances, states] = plan.images;
+        let emitter_count = traced.picked_emitters();
+        let mut base_update = state.update;
+        base_update.spacings.w = base_exposure;
+        base_update.emitter_count = emitter_count;
+        let pair_budget = base_update.pair_budget;
+
+        // 1. Optional clear of newly allocated probe atlases.
+        if let Some(clear_pass) = plan.clear {
+            let mut pass = frame.compute(clear_pass);
+            let mut update = base_update;
+            update.irradiance_storage = pass.storage(irradiance, 0);
+            update.distances_storage = pass.storage(distances, 0);
+            update.states_storage = pass.storage(states, 0);
+            let push = ProbesPush {
+                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                cascade_mask: state.cascade_mask,
+                ..ProbesPush::default()
+            };
+            pass.set_pipeline(&self.clear);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            let groups = SIZES[1].map(|side| side.div_ceil(CLEAR_GROUP));
+            pass.dispatch([groups[0], groups[1], 1]);
+        }
+
+        // 2. Optional entering reset for cascades that wrapped or reset.
+        if let Some(entering_pass) = plan.entering {
+            let mut pass = frame.compute(entering_pass);
+            let mut update = base_update;
+            update.states_storage = pass.storage(states, 0);
+            let push = ProbesPush {
+                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                cascade_mask: state.cascade_mask,
+                ..ProbesPush::default()
+            };
+            pass.set_pipeline(&self.entering);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            let groups = (PROBES_PER_CASCADE * CASCADES as u32).div_ceil(ENTERING_GROUP);
+            pass.dispatch([groups, 1, 1]);
+        }
+
+        // 3. Deterministic priority pair scheduler.
+        {
+            let mut pass = frame.compute(plan.schedule);
+            let mut update = base_update;
+            update.states_sampled = pass.sampled(states);
+            let push = ProbesPush {
+                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                selected: pass.address(plan.selected),
+                control: pass.address(plan.control),
+                cascade_mask: state.cascade_mask,
+                ..ProbesPush::default()
+            };
+            pass.set_pipeline(&self.schedule);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([1, 1, 1]);
+        }
+
+        // 4. Primary + NEE ray tracing for selected pairs.
+        {
+            let mut pass = frame.compute(plan.rays);
+            let mut update = base_update;
+            update.irradiance_sampled = pass.sampled(irradiance);
+            update.distances_sampled = pass.sampled(distances);
+            update.states_sampled = pass.sampled(states);
+            let shared = frame_data(lights_addr, &|image| pass.sampled(image));
+            let trace = TraceData::scene(traced.data());
+            let probes_push = ProbesPush {
+                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                rays: pass.address(plan.rays_buf),
+                nee: pass.address(plan.nee_buf),
+                selected: pass.address(plan.selected),
+                control: pass.address(plan.control),
+                cascade_mask: state.cascade_mask,
+                _pad: 0,
+            };
+            let push = TracePush {
+                trace: pass.upload(bytemuck::bytes_of(&trace))?.address(),
+                frame: pass.upload(bytemuck::bytes_of(&shared))?.address(),
+                traced: traced.traced_address(),
+                sums: 0,
+                emitters: traced.emitters_address(),
+                tree: pass.address(plan.emitters.tree),
+                sky: 0,
+                coat: meshes.coat_address(),
+                emitter_count,
+                refitting: 0,
+                probes: pass.upload(bytemuck::bytes_of(&probes_push))?.address(),
+            };
+            pass.set_pipeline(&self.rays);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([pair_budget * 2, 1, 1]);
+        }
+
+        // 5. Probe offset and active/OFF state update (runs BEFORE irradiance & distances).
+        {
+            let mut pass = frame.compute(plan.states);
+            let mut update = base_update;
+            update.states_storage = pass.storage(states, 0);
+            let push = ProbesPush {
+                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                rays: pass.address(plan.rays_buf),
+                nee: 0,
+                selected: pass.address(plan.selected),
+                control: pass.address(plan.control),
+                cascade_mask: state.cascade_mask,
+                _pad: 0,
+            };
+            pass.set_pipeline(&self.states);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([pair_budget, 1, 1]);
+        }
+
+        // 6. Irradiance integration (one workgroup per selected probe).
+        {
+            let mut pass = frame.compute(plan.irradiance);
+            let mut update = base_update;
+            update.irradiance_storage = pass.storage(irradiance, 0);
+            let push = ProbesPush {
+                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                rays: pass.address(plan.rays_buf),
+                nee: pass.address(plan.nee_buf),
+                selected: pass.address(plan.selected),
+                control: pass.address(plan.control),
+                cascade_mask: state.cascade_mask,
+                _pad: 0,
+            };
+            pass.set_pipeline(&self.irradiance);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([pair_budget * 2, 1, 1]);
+        }
+
+        // 7. Radial distance moment integration (one workgroup per selected pair).
+        {
+            let mut pass = frame.compute(plan.distances);
+            let mut update = base_update;
+            update.distances_storage = pass.storage(distances, 0);
+            let push = ProbesPush {
+                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                rays: pass.address(plan.rays_buf),
+                nee: 0,
+                selected: pass.address(plan.selected),
+                control: pass.address(plan.control),
+                cascade_mask: state.cascade_mask,
+                _pad: 0,
+            };
+            pass.set_pipeline(&self.distances);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([pair_budget, 1, 1]);
+        }
+
+        frame.read_back(plan.read_control)
+    }
+
+    /// Declares the view focus histogram passes and readback in `graph` over `depth` (`size`).
+    pub(crate) fn plan_focus(graph: &mut Graph, depth: ImageId, size: [u32; 2]) -> FocusPlan {
+        let bins = graph.buffer("bounce light focus bins", FOCUS_BINS * 16);
+        let focus = graph.buffer(FOCUS, 16);
+        let clear = (graph.compute(label!("bounce light focus clear")))
+            .write_buffer(bins)
+            .add();
+        let find = (graph.compute(label!("bounce light focus")))
+            .sample(depth)
+            .write_buffer(bins)
+            .add();
+        let band = (graph.compute(label!("bounce light focus band")))
+            .read_buffer(bins)
+            .write_buffer(focus)
+            .add();
+        let read = graph.read_back(label!("read bounce light focus"), focus);
+        FocusPlan {
+            depth,
+            size,
+            bins,
+            focus,
+            clear,
+            find,
+            band,
+            read,
+        }
+    }
+
+    /// Records `plan`'s focus passes for depth rendered by `world_from_clip`'s inverse from `eye`.
+    pub(crate) fn record_focus(
+        &self,
+        frame: &mut Frame<'_>,
+        plan: &FocusPlan,
+        world_from_clip: Mat4,
+        eye: Vec3,
+    ) -> Result<()> {
+        let _zone = gg_core::zone!("bounce light focus");
+        let push = |pass: &Compute<'_, '_>, depth, focus| FocusPush {
+            world_from_clip,
+            eye: eye.to_array(),
+            depth,
+            size: plan.size,
+            bins: pass.address(plan.bins),
+            focus,
+            unused: [0; 2],
+        };
+        let mut pass = frame.compute(plan.clear);
+        pass.set_pipeline(&self.focus_clear);
+        pass.push_constants(bytemuck::bytes_of(&push(&pass, 0, 0)));
+        pass.dispatch([1, 1, 1]);
+        drop(pass);
+        let mut pass = frame.compute(plan.find);
+        let depth = pass.sampled(plan.depth);
+        pass.set_pipeline(&self.focus_find);
+        pass.push_constants(bytemuck::bytes_of(&push(&pass, depth, 0)));
+        let [across, down] = plan.size.map(|side| side.div_ceil(STRIDE * GROUP));
+        pass.dispatch([across, down, 1]);
+        drop(pass);
+        let mut pass = frame.compute(plan.band);
+        let focus = pass.address(plan.focus);
+        pass.set_pipeline(&self.focus_band);
+        pass.push_constants(bytemuck::bytes_of(&push(&pass, 0, focus)));
+        pass.dispatch([1, 1, 1]);
+        drop(pass);
+        frame.read_back(plan.read)
+    }
+}
+
+/// Deterministic orthogonal ray rotation for `update` drawn via Shoemake (1992).
+fn turn(update: u64) -> Mat3 {
+    let mut state = update.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        (z >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let [u1, u2, u3] = [next(), next(), next()];
+    let tau = std::f32::consts::TAU;
+    let (a, b) = ((1.0 - u1).sqrt(), u1.sqrt());
+    let quat = Quat::from_xyzw(
+        a * libm::sinf(tau * u2),
+        a * libm::cosf(tau * u2),
+        b * libm::sinf(tau * u3),
+        b * libm::cosf(tau * u3),
+    );
+    Mat3::from_quat(quat.normalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whole-cell snapping, floating-origin invariance, 1-cell slab move, and `±1` slot reuse.
+    #[test]
+    fn a_volume_holds_its_cascades_on_the_worlds_cells() {
+        let light = BounceLight { spacing: 0.5 };
+        let world_eyes = [
+            DVec3::new(0.3, 1.7, -2.2),
+            DVec3::new(1.0e6 + 0.3, 1025.0, -1.0e6 + 3.3),
+        ];
+        for world_eye in world_eyes {
+            let reference = Volume::fit(light, DVec3::ZERO, world_eye, None, None, 1.0, None);
+            for origin in [
+                DVec3::ZERO,
+                world_eye - DVec3::new(0.7, 0.0, -3.1),
+                world_eye,
+            ] {
+                let frame_eye = world_eye - origin;
+                let volume = Volume::fit(light, origin, frame_eye, None, None, 1.0, None);
+                assert_eq!(volume.corners, reference.corners);
+                let data = volume.data(origin, [1, 2, 3], true);
+                assert_eq!(data.flags, PROBES_FLAG_HAS_SKY);
+                for cascade in 0..CASCADES {
+                    let spacing = f64::from(volume.spacing(cascade));
+                    let corner = data.corners[cascade];
+                    assert_eq!(f64::from(corner.w), spacing);
+                    let first = origin
+                        + DVec3::new(
+                            f64::from(corner.x),
+                            f64::from(corner.y),
+                            f64::from(corner.z),
+                        );
+                    let cells = first / spacing - 0.5;
+                    let off = (cells - cells.round()).abs().max_element();
+                    assert!(
+                        off < 1e-3,
+                        "{world_eye} from {origin}: corner is {off} off a cell"
+                    );
+                    let eye_cell = (world_eye / spacing).floor();
+                    let middle = cells.round() + DVec3::new(12.0, 6.0, 12.0);
+                    assert_eq!(
+                        eye_cell, middle,
+                        "{world_eye} from {origin}, cascade {cascade}"
+                    );
+                }
+                assert_eq!(data.irradiance, 1);
+                assert_eq!(data.distances, 2);
+                assert_eq!(data.states, 3);
+            }
+            // Focus-point centering snaps each cascade to the focus point's whole world cell.
+            let focused = world_eye + DVec3::new(0.0, 0.0, -10.0);
+            let anchored = Volume::fit(
+                light,
+                DVec3::ZERO,
+                world_eye,
+                Some(focused),
+                Some(10.0),
+                1.0,
+                None,
+            );
+            for cascade in 0..CASCADES {
+                let apart = f64::from(anchored.spacing(cascade));
+                let expected_middle = (focused / apart).floor();
+                let middle = (anchored.corners[cascade] + IVec3::new(12, 6, 12)).as_dvec3();
+                assert_eq!(middle, expected_middle, "cascade {cascade}");
+            }
+            // A 1-cell move in cascade 0 moves only cascade 0 by 1 slab and advances its wrap by 1.
+            let moved = Volume::fit(
+                light,
+                DVec3::ZERO,
+                world_eye + DVec3::new(0.5, 0.0, 0.0),
+                None,
+                None,
+                1.0,
+                Some(&reference),
+            );
+            assert_eq!(
+                moved.moved(&reference),
+                [Some(IVec3::X), Some(IVec3::ZERO), Some(IVec3::ZERO)]
+            );
+            let before = reference.data(DVec3::ZERO, [0; 3], false).wraps[0];
+            let after = moved.data(DVec3::ZERO, [0; 3], false).wraps[0];
+            assert_eq!((before[0] + 1) % 24, after[0]);
+            assert_eq!(before[1], after[1]);
+            assert_eq!(before[2], after[2]);
+            assert_eq!(before[3], after[3]);
+        }
+
+        // Stepping `grown` by +1 or -1 reuses 2 of 3 cascade image slots.
+        let unit = BounceLight { spacing: 1.0 };
+        let base = Volume::fit(unit, DVec3::ZERO, DVec3::ZERO, None, Some(48.0), 1.0, None);
+        assert_eq!((base.grown, base.slots), (0, [0, 1, 2]));
+        let up = Volume::fit(
+            unit,
+            DVec3::ZERO,
+            DVec3::ZERO,
+            None,
+            Some(500.0),
+            1.0,
+            Some(&base),
+        );
+        assert_eq!(up.grown, 1);
+        assert_eq!(up.slots, [base.slots[1], base.slots[2], base.slots[0]]);
+        let up_moved = up.moved(&base);
+        assert!(up_moved[0].is_some() && up_moved[1].is_some() && up_moved[2].is_none());
+
+        let down = Volume::fit(
+            unit,
+            DVec3::ZERO,
+            DVec3::ZERO,
+            None,
+            Some(10.0),
+            1.0,
+            Some(&up),
+        );
+        assert_eq!(down.grown, 0);
+        assert_eq!(down.slots, [up.slots[2], up.slots[0], up.slots[1]]);
+        let down_moved = down.moved(&up);
+        assert!(down_moved[0].is_none() && down_moved[1].is_some() && down_moved[2].is_some());
+    }
+
+    /// Focus damping snaps on first read/cut, damps subsequent reads by 0.15, and octave
+    /// hysteresis holds within `±0.75` and clamps transitions to `±1` step in `[0, 14]`.
+    #[test]
+    fn focus_damping_and_octave_hysteresis_clamp_to_one_step() {
+        let mut focus = Focus::default();
+        let make_seen = |number, eye, cut| Seen {
+            number,
+            origin: DVec3::ZERO,
+            eye,
+            width: 1.0,
+            cut,
+            has_sky: true,
+        };
+        focus.saw(make_seen(1, DVec3::new(10.0, 0.0, 0.0), true));
+        focus.saw(make_seen(2, DVec3::new(10.0, 0.0, 0.0), false));
+        focus.saw(make_seen(3, DVec3::new(10.0, 0.0, 0.0), false));
+
+        // First read after cut snaps immediately.
+        focus.apply(1, [0.0, 0.0, -10.0, 32.0]);
+        assert_eq!(focus.point, Some(DVec3::new(10.0, 0.0, -10.0)));
+        assert_eq!(focus.damped_dist, Some(10.0));
+
+        // Next read damps by 0.15 toward the new focus.
+        focus.apply(2, [0.0, 0.0, -110.0, 32.0]);
+        let expected_dist = 10.0 + (110.0 - 10.0) * FOCUS_DAMP;
+        assert!((focus.damped_dist.expect("damped") - expected_dist).abs() < 1e-9);
+        let expected_z = -10.0 + (-110.0 - -10.0) * FOCUS_DAMP;
+        assert!((focus.point.expect("point").z - expected_z).abs() < 1e-9);
+
+        // Sky-only and unknown frames leave focus untouched.
+        focus.apply(3, [0.0, 0.0, 0.0, 0.0]);
+        focus.apply(99, [1.0, 2.0, 3.0, 10.0]);
+        assert!((focus.damped_dist.expect("damped") - expected_dist).abs() < 1e-9);
+
+        // Floating-origin rebase shifts point and eyes without altering damped distance.
+        focus.moved(Vec3::new(10.0, 0.0, 0.0));
+        assert!((focus.point.expect("rebased").x - 0.0).abs() < 1e-9);
+        assert!((focus.damped_dist.expect("invariant") - expected_dist).abs() < 1e-9);
+
+        // Cut forgets focus and ignores pre-cut frame reads; post-cut frame snaps again.
+        focus.cut();
+        assert_eq!(focus.point, None);
+        assert_eq!(focus.damped_dist, None);
+        focus.apply(3, [0.0, 0.0, -5.0, 12.0]);
+        assert_eq!(focus.point, None);
+        focus.saw(make_seen(4, DVec3::ZERO, false));
+        focus.apply(4, [0.0, 0.0, -5.0, 12.0]);
+        assert_eq!(focus.damped_dist, Some(5.0));
+
+        // Octave hysteresis (`±0.75`) and `±1` clamp over `[0, 14]` (`across = 48 * spacing`).
+        let light = BounceLight { spacing: 1.0 };
+        let fit = |dist: f64, last: Option<&Volume>| {
+            Volume::fit(light, DVec3::ZERO, DVec3::ZERO, None, Some(dist), 1.0, last)
+        };
+        let mut vol = fit(48.0, None);
+        assert_eq!(vol.grown, 0);
+        // `log2(75/48) = 0.644 <= 0.75` holds 0.
+        assert_eq!(fit(75.0, Some(&vol)).grown, 0);
+        // `log2(30/48) = -0.678 >= -0.75` holds 0, and close views never shrink below `MIN_GROWN = 0`.
+        assert_eq!(fit(30.0, Some(&vol)).grown, 0);
+        assert_eq!(fit(0.5, Some(&vol)).grown, 0);
+        // Huge distance jump clamps to +1 per step.
+        vol = fit(1.0e8, Some(&vol));
+        assert_eq!(vol.grown, 1);
+        // Returning inside `1.0 - 0.75 = 0.25` (`log2(60/48) = 0.322`) holds 1 (no oscillation).
+        assert_eq!(fit(60.0, Some(&vol)).grown, 1);
+        // Stepping repeatedly upward clamps at `MAX_GROWN = 14`.
+        for _ in 0..30 {
+            vol = fit(1.0e9, Some(&vol));
+        }
+        assert_eq!(vol.grown, MAX_GROWN);
+        // Huge downward jump clamps to -1 per step, down to `MIN_GROWN = 0`.
+        let stepped_down = fit(0.01, Some(&vol));
+        assert_eq!(stepped_down.grown, MAX_GROWN - 1);
+        for _ in 0..30 {
+            vol = fit(0.01, Some(&vol));
+        }
+        assert_eq!(vol.grown, MIN_GROWN);
+    }
+
+    /// Pre-submit `prepare_frame` mutates nothing until `updated`, handles cuts across skipped
+    /// frames, skips `entering_main` when stationary, and latches `initial_load_complete` once.
+    #[test]
+    fn pre_submit_prepare_does_not_mutate_until_updated() {
+        let mut sched = SchedulerState::new(QUERIED_PAIRS);
+        let mut images = Images {
+            needs_clear: true,
+            ..Images::default()
+        };
+        let light = BounceLight { spacing: 1.0 };
+        let seen = |number, cut| Seen {
+            number,
+            origin: DVec3::ZERO,
+            eye: DVec3::new(0.2, 1.5, 0.2),
+            width: 1.0,
+            cut,
+            has_sky: true,
+        };
+
+        // Repeated pre-submit prepares (simulating skipped frames) leave all state untouched.
+        let before_sched = sched;
+        let state_a = sched.prepare_frame(&images, light, seen(1, false), 1, true, false);
+        let state_b = sched.prepare_frame(&images, light, seen(1, false), 1, true, false);
+        assert_eq!(sched, before_sched);
+        assert!(images.needs_clear);
+        assert!(images.last.is_none());
+        assert!(!images.initial_load_complete);
+        assert!(state_a.needs_clear);
+        assert_eq!(state_a.update.pair_budget, QUERIED_PAIRS * BURST_MULTIPLIER);
+        assert_eq!(state_a.update.bouncing, 0);
+        assert_eq!(state_a.cascade_mask, 0b111);
+        assert_eq!(state_b.update.seed, state_a.update.seed);
+
+        // Committing frame 1 (still partial/streaming) clears `needs_clear` but keeps initial load open.
+        sched.updated(&mut images, &state_a, true, false, Readbacks::default());
+        assert!(!images.needs_clear);
+        assert!(!images.initial_load_complete);
+        assert!(sched.settling());
+        assert_eq!(state_a.cascade0_spacing(), 1.0);
+
+        // Frame 2: stationary camera while still loading -> `entering_main` skipped (`cascade_mask == 0`).
+        let state_2 = sched.prepare_frame(&images, light, seen(2, false), 1, true, false);
+        assert!(!state_2.needs_clear);
+        assert_eq!(state_2.cascade_mask, 0);
+        // Multi-bounce waits for Tier-0 entering sweep (`raw_entering == 0`) to finish.
+        assert_eq!(state_2.update.bouncing, 0);
+        sched.updated(&mut images, &state_2, true, false, Readbacks::default());
+
+        // Frame 3a: pre-gather looks ready, but gather discovers an unbuilt mesh (`partial_after == true`)
+        // -> must NOT latch `initial_load_complete` yet.
+        let state_3a = sched.prepare_frame(&images, light, seen(3, false), 1, false, true);
+        assert!(state_3a.resets_all);
+        assert_eq!(state_3a.cascade_mask, 0b111);
+        sched.updated(&mut images, &state_3a, true, true, Readbacks::default());
+        assert!(!images.initial_load_complete);
+        assert!(sched.settling());
+
+        // Frame 3b: initial load actually completes (`!partial_after && streaming_empty_after`) ->
+        // resets probes once + burst and latches `initial_load_complete`.
+        let state_3 = sched.prepare_frame(&images, light, seen(4, false), 1, false, true);
+        assert!(state_3.resets_all);
+        assert_eq!(state_3.cascade_mask, 0b111);
+        assert_eq!(state_3.update.pair_budget, QUERIED_PAIRS * BURST_MULTIPLIER);
+        sched.updated(&mut images, &state_3, false, true, Readbacks::default());
+        assert!(images.initial_load_complete);
+
+        // Mid-gameplay streaming later never triggers an initial-load reset.
+        let state_4 = sched.prepare_frame(&images, light, seen(5, false), 1, false, false);
+        assert!(!state_4.resets_all);
+        assert_eq!(state_4.cascade_mask, 0);
+        sched.updated(&mut images, &state_4, false, false, Readbacks::default());
+        let state_5 = sched.prepare_frame(&images, light, seen(6, false), 1, false, true);
+        assert!(!state_5.resets_all);
+        assert_eq!(state_5.cascade_mask, 0);
+        sched.updated(&mut images, &state_5, false, true, Readbacks::default());
+
+        // Drain remaining burst frames and verify control readback clears `settling()`.
+        let mut frame_num = 7;
+        while sched.burst_frames > 0 {
+            let st = sched.prepare_frame(&images, light, seen(frame_num, false), 1, false, true);
+            // Stale readback from before frame 4 reset is ignored.
+            let stale = Readbacks {
+                focus: None,
+                control: Some((3, [512, 0, 100, 0])),
+            };
+            sched.updated(&mut images, &st, false, true, stale);
+            assert!(sched.settling());
+            frame_num += 1;
+        }
+        let settle_state =
+            sched.prepare_frame(&images, light, seen(frame_num, false), 1, false, true);
+        // Burst remains active while unsettled entering/warming pairs are pending.
+        assert_eq!(
+            settle_state.update.pair_budget,
+            QUERIED_PAIRS * BURST_MULTIPLIER
+        );
+        let settled_readback = Readbacks {
+            focus: None,
+            control: Some((frame_num - 2, [512, 0, 100, 0])),
+        };
+        sched.updated(&mut images, &settle_state, false, true, settled_readback);
+        assert!(!sched.settling());
+        let steady_state =
+            sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
+        assert_eq!(steady_state.update.pair_budget, QUERIED_PAIRS);
+        assert_eq!(steady_state.update.bouncing, 1);
+
+        // A cut latched via `Images::cut()` survives a skipped frame even if next frame has `cut: false`.
+        images.cut();
+        assert!(images.cut_pending);
+        let after_skip =
+            sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
+        assert!(after_skip.resets_all);
+        assert_eq!(after_skip.cascade_mask, 0b111);
+        assert_eq!(
+            after_skip.update.pair_budget,
+            QUERIED_PAIRS * BURST_MULTIPLIER
+        );
+        // Still latched before `updated`.
+        assert!(images.cut_pending);
+        sched.updated(&mut images, &after_skip, false, true, Readbacks::default());
+        assert!(!images.cut_pending);
+        assert!(sched.settling());
+    }
+
+    /// Each update's ray rotation is a deterministic proper orthogonal matrix.
+    #[test]
+    fn each_update_turns_its_rays_another_way() {
+        for update in [0, 1, 2, 1000] {
+            let rot = turn(update);
+            assert!((rot.determinant() - 1.0).abs() < 1e-5);
+            let identity = rot * rot.transpose();
+            assert!(identity.abs_diff_eq(Mat3::IDENTITY, 1e-5));
+            assert_eq!(rot, super::turn(update));
+            assert_ne!(rot, super::turn(update + 1));
+        }
+    }
+}

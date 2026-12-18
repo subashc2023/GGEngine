@@ -692,13 +692,14 @@ fn the_viewports_render_scale_replaces_the_games_own_in_the_frame() {
 #[test]
 fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
     use gg_renderer::{
-        AmbientOcclusion, AutoExposure, DepthOfField, Lens, MotionBlur, Reflections,
+        AmbientOcclusion, AutoExposure, BounceLight, DepthOfField, Lens, MotionBlur, Reflections,
     };
 
     /// Each pass of a frame, in [`gg_api::Pass::ALL`]'s order. Shadows are given by the light's
     /// shadow distance.
     type Passes = (
         Option<AmbientOcclusion>,
+        Option<BounceLight>,
         Option<Reflections>,
         Option<f32>,
         Option<Fog>,
@@ -714,6 +715,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
     fn passes(frame: &Extracted) -> Passes {
         (
             frame.ambient_occlusion,
+            frame.bounce_light,
             frame.reflections,
             frame.lights[0].shadow_distance,
             frame.fog,
@@ -735,6 +737,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
             contrast: 1.5,
             ..ColorGrading::IDENTITY
         },
+        bounce_light: Some(BounceLight::default()),
         fog: Some(Fog::default()),
         reflections: Some(Reflections::default()),
         depth_of_field: Some(crate::DepthOfField::default()),
@@ -752,6 +755,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
     let shadows = crate::Light::default().shadow_distance;
     let game = (
         everything.ambient_occlusion,
+        everything.bounce_light,
         everything.reflections,
         Some(shadows),
         everything.fog,
@@ -770,6 +774,7 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
         None,
         None,
         None,
+        None,
         0.0,
         None,
         None,
@@ -781,8 +786,16 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
     assert_eq!(passes(&handed_off(&mut cx)), none, "every pass left out");
     cx.dev.viewport.skip = vec![gg_api::Pass::Reflections];
     let mut reflectionless = game;
-    reflectionless.1 = None;
+    reflectionless.2 = None;
     assert_eq!(passes(&handed_off(&mut cx)), reflectionless, "one left out");
+    cx.dev.viewport.skip = vec![gg_api::Pass::BounceLight];
+    let mut unbounced = game;
+    unbounced.1 = None;
+    assert_eq!(
+        passes(&handed_off(&mut cx)),
+        unbounced,
+        "bounce light left out"
+    );
     cx.dev.viewport.skip = gg_api::Pass::ALL.to_vec();
     cx.dev.viewport.bare = true;
     assert_eq!(passes(&handed_off(&mut cx)), game, "a bare frame");

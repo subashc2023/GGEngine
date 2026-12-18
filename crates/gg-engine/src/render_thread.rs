@@ -59,6 +59,7 @@ pub(crate) struct Extracted {
     pub(crate) bloom: f32,
     pub(crate) color_grading: gg_renderer::ColorGrading,
     pub(crate) ambient_occlusion: Option<gg_renderer::AmbientOcclusion>,
+    pub(crate) bounce_light: Option<gg_renderer::BounceLight>,
     pub(crate) fog: Option<gg_renderer::Fog>,
     pub(crate) reflections: Option<gg_renderer::Reflections>,
     pub(crate) atmosphere: Option<gg_renderer::Atmosphere>,
@@ -123,6 +124,9 @@ pub(crate) struct ExtractedDev {
     /// How many paths each pixel had taken, if the frame showed paths traced
     /// ([`Renderer::path_traced`]).
     pub(crate) path_traced: Option<u32>,
+    /// Whether bounce light's probes were still settling after the frame
+    /// ([`Renderer::bounce_light_settling`]).
+    pub(crate) bounce_light_settling: bool,
     /// The client the view is published to, as the tool API's `view` asked.
     pub(crate) publish: Option<Publish>,
     /// The revision of the tool API's viewport the frame drew with.
@@ -181,6 +185,7 @@ impl Default for Extracted {
             bloom: 0.0,
             color_grading: gg_renderer::ColorGrading::IDENTITY,
             ambient_occlusion: None,
+            bounce_light: None,
             fog: None,
             reflections: None,
             atmosphere: None,
@@ -348,6 +353,7 @@ impl Render for Renderer {
             bloom: frame.bloom,
             color_grading: frame.color_grading,
             ambient_occlusion: frame.ambient_occlusion,
+            bounce_light: frame.bounce_light,
             fog: frame.fog,
             reflections: frame.reflections,
             atmosphere: frame.atmosphere,
@@ -404,6 +410,7 @@ impl Render for Renderer {
         #[cfg(feature = "dev")]
         {
             frame.dev.path_traced = self.path_traced().filter(|_| rendered);
+            frame.dev.bounce_light_settling = self.bounce_light_settling();
         }
         #[cfg(feature = "dev")]
         let (waited, publish) = if read_view && rendered {

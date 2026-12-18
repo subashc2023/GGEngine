@@ -126,8 +126,8 @@ pub enum Channel {
     SpecularColor,
     /// The frame's lights' shading, shadows and all.
     DirectLight,
-    /// The sky's diffuse and specular light, as occlusion darkens it and the view's reflections
-    /// replace it.
+    /// The light from all around, diffused and reflected: the sky's, and bounce light's probes' where
+    /// the view takes them, as occlusion darkens it and the view's reflections replace it.
     SkyLight,
     /// The view's reflections, as much as replaces the sky's specular light.
     Reflection,
@@ -136,6 +136,10 @@ pub enum Channel {
     /// Reflected light: the frame's lights' highlights, the sky's specular light and the view's
     /// reflections.
     SpecularLight,
+    /// Indirect diffuse and specular light from bounce light's probes
+    /// ([`BounceLight`](crate::BounceLight)), darkened by occlusion and excluding direct sky light.
+    /// Black where the view takes none.
+    BounceLight,
     /// The view's reflection as traced, before its blur: the light its ray found times its trust.
     /// It covers every opaque point, at any roughness.
     TracedReflection,
@@ -168,10 +172,25 @@ impl Channel {
                 | Self::Reflection
                 | Self::DiffuseLight
                 | Self::SpecularLight
+                | Self::BounceLight
                 | Self::TracedReflection
         )
     }
+
+    /// Whether this channel displays light from bounce light's probes.
+    pub(crate) fn uses_bounce_light(self) -> bool {
+        matches!(
+            self,
+            Self::SkyLight | Self::DiffuseLight | Self::SpecularLight | Self::BounceLight
+        )
+    }
 }
+
+const _: () = {
+    assert!(Channel::BounceLight as u32 == 14);
+    assert!(Channel::TracedReflection as u32 == 15);
+    assert!(Channel::ReflectionRays as u32 == 16);
+};
 
 /// `data` as a frame renders it to show something in place of the view's light, as
 /// [`RenderData::view_mode`] says.

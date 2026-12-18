@@ -327,7 +327,9 @@ float4 glass_reflection(Frame* frame, Material material, Varyings input, bool sh
 float3 glass_passing(Frame* frame, Material material, Varyings input, bool shows_front,
                      float4 color, float4 surface, float2 mapped) {
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
-    if (input_shown || (frame.light_count == 0 && frame.specular_levels == 0)) {
+    bool unlit = frame.light_count == 0 && frame.specular_levels == 0
+        && frame.probes.irradiance == 0;
+    if (input_shown || unlit) {
         return float3(0.0);
     }
     return passing(frame, material, input.world, input.normal, input.tangent, shows_front,
@@ -451,7 +453,8 @@ Through refracting(Frame* frame, Material material, Varyings input, bool shows_f
                    float4 color, float4 surface, float2 mapped) {
     Through none = none_through();
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
-    bool unlit = frame.light_count == 0 && frame.specular_levels == 0;
+    bool unlit = frame.light_count == 0 && frame.specular_levels == 0
+        && frame.probes.irradiance == 0;
     if (input_shown || unlit || frame.behind.levels == 0) {
         return none;
     }

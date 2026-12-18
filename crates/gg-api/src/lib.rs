@@ -1022,6 +1022,7 @@ mod tests {
             (r#""specular_color""#, ViewMode::SpecularColor),
             (r#""diffuse_light""#, ViewMode::DiffuseLight),
             (r#""specular_light""#, ViewMode::SpecularLight),
+            (r#""bounce_light""#, ViewMode::BounceLight),
             (r#""traced_reflection""#, ViewMode::TracedReflection),
             (r#""reflection_rays""#, ViewMode::ReflectionRays),
             (r#""path_traced""#, ViewMode::PathTraced),
@@ -1053,6 +1054,7 @@ mod tests {
         let names = Pass::ALL.map(|pass| serde_json::to_value(pass).unwrap());
         let expected = [
             "ambient_occlusion",
+            "bounce_light",
             "reflections",
             "shadows",
             "fog",

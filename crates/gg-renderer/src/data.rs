@@ -7,11 +7,11 @@ use std::path::Path;
 use gg_core::math::DVec3;
 
 use crate::{
-    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField,
-    DisplayOutput, Draws, Fog, GpuChoice, ImagePlacement, KeptSprite, KeptSprites, Lens, Materials,
-    Meshes, MotionBlur, Outline, PixelPick, Reflections, RenderLight, Scene, Shaders,
-    ShadowQuality, SkyImage, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model,
-    shader, texture,
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, BounceLight, ColorGrading,
+    DepthOfField, DisplayOutput, Draws, Fog, GpuChoice, ImagePlacement, KeptSprite, KeptSprites,
+    Lens, Materials, Meshes, MotionBlur, Outline, PixelPick, Reflections, RenderLight, Scene,
+    Shaders, ShadowQuality, SkyImage, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh,
+    model, shader, texture,
 };
 #[cfg(doc)]
 use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer};
@@ -312,10 +312,17 @@ pub struct RenderData<'a> {
     pub bloom: f32,
     /// How the view's light is graded ([`ColorGrading`]). The identity costs nothing.
     pub color_grading: ColorGrading,
-    /// How ambient occlusion darkens the sky's light from all around ([`AmbientOcclusion`]).
-    /// It's computed only in a frame where a sky lights the view through a perspective, and
-    /// something opaque draws.
+    /// How ambient occlusion darkens the light from all around ([`AmbientOcclusion`]).
+    ///
+    /// It's computed only in a frame where a sky or bounce light lights the view through a
+    /// perspective, and something opaque draws.
     pub ambient_occlusion: Option<AmbientOcclusion>,
+    /// Light bounced off the view's models into shade, and sky light kept off what they cover.
+    ///
+    /// Only a perspective frame takes [`BounceLight`], where the renderer keeps what it traces
+    /// ([`Settings::bounce_light`]); else it takes none, and a renderer that doesn't keep it
+    /// warns `renderer.no_bounce_light` once.
+    pub bounce_light: Option<BounceLight>,
     /// The view's height fog ([`Fog`]).
     ///
     /// A pass fogs what's opaque, the sky or clear color included, from the view's depth. What
@@ -481,7 +488,8 @@ impl Pixels<'_> {
 pub enum Tracing {
     /// It traces nothing, so such a view shows black, warning `renderer.no_tracing`.
     ///
-    /// A shipped game's, because a renderer that traces holds memory before any view asks:
+    /// A shipped game's, because a renderer that traces holds memory before any view asks, as one
+    /// that keeps what bounce light traces does ([`Settings::bounce_light`]):
     ///
     /// - A device with ray queries takes about 10 MiB more of the GPU's memory.
     /// - Without them, each unskinned model mesh's positions and level 0's indices stay on the CPU
@@ -497,14 +505,20 @@ pub enum Tracing {
     Walked,
 }
 
-impl Tracing {
+impl Settings<'_> {
     /// Whether the device opens with ray queries, or `None` for as the GPU can.
-    pub(crate) fn ray_query(self) -> Option<bool> {
-        match self {
-            Self::Off | Self::Walked => Some(false),
-            Self::Best => None,
-            Self::Queried => Some(true),
+    pub(crate) fn ray_query(&self) -> Option<bool> {
+        match self.tracing {
+            Tracing::Off if self.bounce_light => None,
+            Tracing::Off | Tracing::Walked => Some(false),
+            Tracing::Best => None,
+            Tracing::Queried => Some(true),
         }
+    }
+
+    /// Whether the renderer keeps what rays trace through: for paths, for bounce light, or both.
+    pub(crate) fn traces(&self) -> bool {
+        self.tracing != Tracing::Off || self.bounce_light
     }
 }
 
@@ -526,6 +540,15 @@ pub struct Settings<'a> {
     pub mesh_shaders: Option<bool>,
     /// How views that show [`ViewMode::PathTraced`] trace their paths.
     pub tracing: Tracing,
+    /// Whether frames may take bounce light, which rays traced through the view's models bring.
+    ///
+    /// Off (`false`) by default so games without bounce light pay no ray-query or BVH source
+    /// overhead. When enabled, the renderer keeps what rays trace through, as one that traces
+    /// paths does ([`Tracing`]): the device opens with ray queries where the GPU has them, about
+    /// 10 MiB more of its memory, and without them each unskinned model mesh keeps its positions
+    /// and level 0's indices on the CPU until it's first traced. Under [`Tracing::Walked`] or
+    /// [`Tracing::Queried`], rays find hits as it says.
+    pub bounce_light: bool,
     /// Let rays skip masked triangles' alpha tests through opacity micromaps or not, rather than
     /// as the GPU can, to test or measure each: they change no image. Micromaps the GPU lacks, or
     /// asked for without ray queries ([`Tracing`]), keep the renderer from starting

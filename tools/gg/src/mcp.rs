@@ -57,7 +57,8 @@ roughness, black where its ray found nothing), `reflection_rays` (why each ray f
 green trusted, red passed behind what's there, orange out of the last frame's view, magenta from \
 behind a surface no back face bounds, gray nothing opaque, yellow its own surface, cyan turned \
 back, navy past its reach, blue off the view, white out of steps), `diffuse_light` and \
-`specular_light` (the light it diffuses and reflects, of all three), each light exposed and \
+`specular_light` (the light it diffuses and reflects, of all three), `bounce_light` (the light \
+from all around that bounce light's probes bring, black without it), each light exposed and \
 tonemapped as the view's. An \
 unlit material, a sprite, a circle or text shows its base color, and black for the rest; \
 particles don't show. Or `path_traced`: the light as \
@@ -78,8 +79,8 @@ are there, as `bloom 1` or `depth of field near`.";
 const VIEW_MODES: &str = "\
 A part of shading: `base_color`, `normal`, `vertex_normal`, `metallic`, `roughness`, `occlusion`, \
 `emissive`, `specular_color`, `direct_light`, `sky_light`, `reflection`, `traced_reflection`, \
-`reflection_rays`, `diffuse_light`, `specular_light` or `path_traced`; or an image the frame makes, \
-by debug name, as `view depth`, or `{\"image\": name}`. `help` says how each reads";
+`reflection_rays`, `diffuse_light`, `specular_light`, `bounce_light` or `path_traced`; or an image \
+the frame makes, by debug name, as `view depth`, or `{\"image\": name}`. `help` says how each reads";
 
 /// The tools whose `help` adds how each view mode reads.
 const VIEW_MODE_TOOLS: [&str; 3] = ["capture", "frames", "viewport"];
@@ -592,7 +593,7 @@ const TOOLS: &[Tool] = &[
                     "enum": ["base_color", "normal", "vertex_normal", "metallic", "roughness",
                              "occlusion", "emissive", "specular_color", "direct_light",
                              "sky_light", "reflection", "diffuse_light", "specular_light",
-                             "traced_reflection", "reflection_rays", null],
+                             "bounce_light", "traced_reflection", "reflection_rays", null],
                     "description": "The part of shading the view shows, as the bar's Render menu \
                                     picks it; the viewport's `view_mode` wins over it",
                 },
@@ -2192,6 +2193,7 @@ mod tests {
             ViewMode::Reflection,
             ViewMode::DiffuseLight,
             ViewMode::SpecularLight,
+            ViewMode::BounceLight,
             ViewMode::TracedReflection,
             ViewMode::ReflectionRays,
             ViewMode::PathTraced,
@@ -2206,11 +2208,13 @@ mod tests {
         }
         let view_modes = view_modes_of(&[
             json!("roughness"),
+            json!("bounce_light"),
             json!("view depth"),
             json!({"image": "id"}),
         ]);
         let want = [
             json!("roughness"),
+            json!("bounce_light"),
             json!({"image": "view depth"}),
             json!({"image": "id"}),
         ];

@@ -5312,6 +5312,96 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
     assert!(!frame.dev.capture, "nothing rides once both are answered");
 }
 
+/// A non-path-traced capture waits for bounce light to settle within [`CAPTURE_WAIT`], while
+/// `Context::loading().is_empty()` stays unaffected and path-traced captures never stall on
+/// bounce light.
+#[test]
+fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced() {
+    let (mut api, _) = started("Api Bounce Settling");
+    let mut cx = Context::seeded(19);
+    let mut stepper = Stepper::default();
+    let mut frame = Extracted::default();
+    let dir = Scratch::new("api-bounce-settling");
+    fs::create_dir_all(&dir.0).expect("a directory");
+    let (to, answers) = mpsc::channel();
+    let past = CAPTURE_WAIT + Duration::from_secs(1);
+    let long_ago = Instant::now()
+        .checked_sub(past)
+        .expect("a time that long ago");
+    for (id, since) in [(1, long_ago), (2, Instant::now())] {
+        api.asked.push(Capturing {
+            reply: reply(id, &to),
+            path: Some(dir.0.join(format!("{id}.png"))),
+            at: None,
+            own: false,
+            view_mode: None,
+            rect: None,
+            most_side: None,
+            since,
+        });
+    }
+    let answer = |timeout| {
+        let (line, _) = answers.recv_timeout(timeout).ok()?;
+        let answer: Value = serde_json::from_str(&line).expect("an answer's JSON");
+        let id = answer["id"].as_u64().expect("its ID");
+        Some((id, answer["result"]["streaming"].as_bool()))
+    };
+    // Bounce light settling does not stall `Context::loading()`.
+    assert!(cx.loading().is_empty());
+    api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+    api.frame_back(&mut frame, &cx, &stepper);
+    assert!(frame.dev.capture);
+    frame.dev.bounce_light_settling = true;
+    frame.dev.captured = Some(Ok(Shot {
+        size: [1, 1],
+        pixels: vec![0; 4],
+    }));
+    api.frame_back(&mut frame, &cx, &stepper);
+    // Past CAPTURE_WAIT takes the frame even while settling, reporting streaming=true; the fresh
+    // capture keeps riding.
+    assert_eq!(answer(DEADLINE), Some((1, Some(true))), "timed out");
+    assert_eq!(answer(Duration::from_millis(30)), None, "still settling");
+    assert!(frame.dev.capture, "fresh capture still rides");
+    // Once bounce light finishes settling, the waiting capture answers cleanly.
+    frame.dev.bounce_light_settling = false;
+    frame.dev.captured = Some(Ok(Shot {
+        size: [1, 1],
+        pixels: vec![0; 4],
+    }));
+    api.frame_back(&mut frame, &cx, &stepper);
+    assert_eq!(answer(DEADLINE), Some((2, Some(false))), "settled");
+    assert!(!frame.dev.capture);
+
+    // Path-traced captures ignore bounce_light_settling completely once all path samples arrive.
+    api.asked.push(Capturing {
+        reply: reply(3, &to),
+        path: Some(dir.0.join("3.png")),
+        at: None,
+        own: false,
+        view_mode: Some(ViewMode::PathTraced),
+        rect: None,
+        most_side: None,
+        since: Instant::now(),
+    });
+    api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+    api.frame_back(&mut frame, &cx, &stepper);
+    assert!(frame.dev.capture);
+    frame.dev.view_mode = Some(ViewMode::PathTraced);
+    frame.dev.path_traced = Some(gg_api::PATH_SAMPLES);
+    frame.dev.bounce_light_settling = true;
+    frame.dev.captured = Some(Ok(Shot {
+        size: [1, 1],
+        pixels: vec![0; 4],
+    }));
+    api.frame_back(&mut frame, &cx, &stepper);
+    assert_eq!(
+        answer(DEADLINE),
+        Some((3, Some(false))),
+        "path traced ignores bounce light settling"
+    );
+    assert!(!frame.dev.capture);
+}
+
 /// A capture of paths traced rides on while the frames' pixels have taken fewer than
 /// [`gg_api::PATH_SAMPLES`].
 ///

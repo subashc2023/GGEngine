@@ -34,7 +34,7 @@ const SHADERS: [&str; 19] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 28] = [
+const COMPUTE: [(&str, &[&str]); 30] = [
     (
         "ao",
         &[
@@ -73,6 +73,7 @@ const COMPUTE: [(&str, &[&str]); 28] = [
         ],
     ),
     ("emit", &["emit_main", "grow_main", "moved_main"]),
+    ("focus", &["clear_main", "focus_main", "band_main"]),
     (
         "exposure",
         &["clear_main", "histogram_main", "average_main"],
@@ -93,6 +94,17 @@ const COMPUTE: [(&str, &[&str]); 28] = [
         ],
     ),
     ("outline_distances", &["distances_main"]),
+    (
+        "probes",
+        &[
+            "clear_main",
+            "entering_main",
+            "schedule_main",
+            "states_main",
+            "irradiance_main",
+            "distances_main",
+        ],
+    ),
     ("pyramid", &["depth_main", "reduce_main"]),
     (
         "reflections",
@@ -114,6 +126,7 @@ const COMPUTE: [(&str, &[&str]); 28] = [
         "trace",
         &[
             "trace_main",
+            "probes_main",
             "emitters_main",
             "sky_weights_main",
             "sky_main",
@@ -228,11 +241,12 @@ fn main() {
     // that trace nothing. So a device without them takes no SPIR-V that needs them.
     let walked = &[
         ("walk_main", "compute"),
+        ("probes_main", "compute"),
         ("emitters_main", "compute"),
         ("sky_weights_main", "compute"),
         ("sky_main", "compute"),
     ];
-    jobs.add("trace", "trace_walked", walked);
+    jobs.add_defined("trace", "trace_walked", walked, &["WALKED_PROBES"]);
     jobs.run(&slangc, &out);
 }
 
@@ -245,16 +259,28 @@ struct Job {
     shader: String,
     spirv: String,
     entries: Vec<(String, String)>,
+    defines: Vec<String>,
 }
 
 impl Jobs {
     fn add(&mut self, shader: &str, spirv: &str, entries: &[(&str, &str)]) {
+        self.add_defined(shader, spirv, entries, &[]);
+    }
+
+    fn add_defined(
+        &mut self,
+        shader: &str,
+        spirv: &str,
+        entries: &[(&str, &str)],
+        defines: &[&str],
+    ) {
         let entries = entries.iter();
         let entries = entries.map(|&(entry, stage)| (entry.to_owned(), stage.to_owned()));
         self.0.push(Job {
             shader: shader.to_owned(),
             spirv: spirv.to_owned(),
             entries: entries.collect(),
+            defines: defines.iter().map(|&d| d.to_owned()).collect(),
         });
     }
 
@@ -312,6 +338,9 @@ fn compile(slangc: &Path, out: &Path, job: &Job) -> Result<(), String> {
         .arg("-matrix-layout-column-major")
         .args(["-warnings-as-errors", "38006"])
         .args(["-warnings-disable", "39001"]);
+    for define in &job.defines {
+        command.arg(format!("-D{define}"));
+    }
     for (entry, stage) in &job.entries {
         command.args(["-entry", entry, "-stage", stage]);
     }

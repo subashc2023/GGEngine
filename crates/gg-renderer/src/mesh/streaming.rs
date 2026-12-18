@@ -11,7 +11,7 @@ use super::registry::{MeshletParts, Positions};
 use super::{Change, GpuMesh, Held, Lods, MeshPass};
 use crate::packed::MeshletBounds;
 use crate::texture::{self, Map, Texels};
-use crate::trace::Source;
+use crate::traced::Source;
 use crate::{Streaming, Uploads, codes, model};
 
 /// A texture's slot.

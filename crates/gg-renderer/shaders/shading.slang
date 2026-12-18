@@ -37,6 +37,7 @@
 
 #include "common.slang"
 #include "mesh.slang"
+#include "bounce.slang"
 #include "aerial.slang"
 #include "ggx_albedo.slang"
 #include "dielectric.slang"
@@ -879,15 +880,27 @@ float3 split_sum_light(Frame* frame, float* tables, Surface surface, bool solid,
     return select(looked > 0.0, scaled, seen);
 }
 
-// The sky's light that `surface` diffuses, as luminance before the exposure, and reflects, in
-// `specular_light`, by the split sum: `dielectric` of it its dielectric's coat and base, 1 less how
-// metallic it is, less its glass's share, as `brdf` mixes them. Specular takes
-// `specular_occlusion` and 1 less `taken`, the reflection's share. `reflectance`: how much of a
-// reflection's light it reflects, by `Surface::specular_weight`, so none where a normal map turns
-// the normal from the view. Under TAA, with `taps`, the specular's light is `sky_lobe`'s, turned by
-// `pixel`, in place of the split sum's (`split_sum_light`, from GGX's tables `tables`). Where
-// `solid`, as `lit` says, neither takes light from below the interpolated normal's horizon: the
-// diffuse by `hidden_sky`, the specular by `sky_tap` and `split_sum_light`.
+// How much of the light that reaches `surface` from all around it diffuses: 1 less its coat's
+// albedo, or for a specular-glossiness material 1 less its mean Fresnel.
+float3 diffuse_kept(Surface surface) {
+    if (surface.glossy) {
+        // 1 less the mean Fresnel, F0 + (1 - F0)(1 - v.h)^5, over the ways in.
+        float3 f0 = surface.metal;
+        return 1.0 - f0 - (1.0 - f0) * diffuse_fresnel(surface.n_dot_v);
+    }
+    return float3(1.0 - surface.coat);
+}
+
+// The indirect light (sky and bounce probes) that `surface` diffuses, as luminance before the
+// exposure, and reflects, in `specular_light`, plus the geometry-only bounce component in
+// `bounce_only`: `dielectric` of it its dielectric's coat and base, 1 less how metallic it is,
+// less its glass's share, as `brdf` mixes them. Specular takes `specular_occlusion` and 1 less
+// `taken`, the reflection's share. `reflectance`: how much of a reflection's light it reflects, by
+// `Surface::specular_weight`, so none where a normal map turns the normal from the view. Under
+// TAA, with `taps`, the specular's light is `sky_lobe`'s, turned by `pixel`, in place of the split
+// sum's (`split_sum_light`, from GGX's tables `tables`). Where `solid`, as `lit` says, neither
+// takes light from below the interpolated normal's horizon: the diffuse by `hidden_sky`, the
+// specular by `sky_tap` and `split_sum_light`.
 // - A metallic-roughness material's dielectric reflects its coat's albedo toward the view, A(v),
 //   which Multiscatter GGX's scattering more than once already scales. Its base takes the sky's
 //   irradiance times 1 less A(v), as the coat's base takes a uniform sky. Under any other sky it
@@ -898,43 +911,94 @@ float3 split_sum_light(Frame* frame, float* tables, Surface surface, bool solid,
 // - The taps' grain scales with how much of the sky's light the point shows by reflection. So it
 //   takes all of `sky_lobe`'s taps only where that's `SKY_TAPS_ALL` or more, and half elsewhere.
 //   No tap decides, so both counts' mean is the same. Where none of it shows, it takes no tap.
+// - When `frame.probes.irradiance != 0`, probes supply geometry-only bounce and linear sky
+//   visibility (`bounce_diffuse_specular`): diffuse multiplies sky irradiance by `sky_vis_N` and
+//   adds `geom_diff`; specular scales prefiltered sky by lune-normalized roughness-scaled
+//   `sky_vis_R` and adds `geom_spec`. When inactive, the pre-existing sky path runs unchanged.
 float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric, float occlusion,
                  float taken, uint2 pixel, bool taps, bool solid, out float3 reflectance,
-                 out float3 specular_light) {
+                 out float3 specular_light, out float3 bounce_only) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 normal = surface.normal;
     float n_dot_v = surface.n_dot_v;
     float roughness = surface.roughness;
-    float3 irradiance = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
-    if (solid) {
-        irradiance = max(irradiance - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
-    }
-    float3 diffuse = irradiance * surface.diffuse_color * occlusion;
+    float3 kept = diffuse_kept(surface);
+    float shown = specular_occlusion(n_dot_v, occlusion, roughness) * (1.0 - taken);
     // The metal's GGX's reflectance scattering once, its head-on color's scale and bias by the
     // split sum's table, by its weight; the coat's albedo, by the dielectric's share; and the
-    // glass's lobe of Fresnel 1, by its weight.
-    float2 table = textures[frame.brdf].SampleLevel(clamp_, float2(n_dot_v, roughness), 0.0).rg;
-    reflectance = ((surface.metal * table.x + table.y) * surface.metal_weight
-        + dielectric * surface.coat + surface.glass * (table.x + table.y))
-        * surface.specular_weight;
-    float shown = specular_occlusion(n_dot_v, occlusion, roughness) * (1.0 - taken);
-    float3 prefiltered;
-    if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
-        || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
-                     solid, prefiltered)) {
-        float level = roughness * float(frame.specular_levels - 1);
-        prefiltered = split_sum_light(frame, tables, surface, solid, level);
-    }
-    specular_light = prefiltered * shown * reflectance * frame.sky_luminance;
-    float3 kept;
-    if (surface.glossy) {
-        // 1 less the mean Fresnel, F0 + (1 - F0)(1 - v.h)^5, over the ways in.
-        float3 f0 = surface.metal;
-        kept = 1.0 - f0 - (1.0 - f0) * diffuse_fresnel(n_dot_v);
+    // glass's lobe of Fresnel 1, by its weight. Without a sky (`frame.brdf == 0`), fall back to
+    // the always-present GGX albedo table.
+    if (frame.brdf != 0) {
+        float2 table = textures[frame.brdf].SampleLevel(clamp_, float2(n_dot_v, roughness), 0.0).rg;
+        reflectance = ((surface.metal * table.x + table.y) * surface.metal_weight
+            + dielectric * surface.coat + surface.glass * (table.x + table.y))
+            * surface.specular_weight;
     } else {
-        kept = float3(1.0 - surface.coat);
+        float e = ggx_albedo(n_dot_v, roughness, tables);
+        reflectance = (schlick(surface.metal, 1.0, n_dot_v) * e * surface.metal_weight
+            + dielectric * surface.coat + surface.glass * e)
+            * surface.specular_weight;
     }
-    return diffuse * kept * frame.sky_luminance;
+    if (frame.probes.irradiance == 0) {
+        bounce_only = float3(0.0);
+        float3 irradiance = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
+        if (solid) {
+            irradiance = max(irradiance - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
+        }
+        float3 diffuse = irradiance * surface.diffuse_color * occlusion;
+        float3 prefiltered;
+        if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
+            || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
+                         solid, prefiltered)) {
+            float level = roughness * float(frame.specular_levels - 1);
+            prefiltered = split_sum_light(frame, tables, surface, solid, level);
+        }
+        specular_light = prefiltered * shown * reflectance * frame.sky_luminance;
+        return diffuse * kept * frame.sky_luminance;
+    }
+
+    float3 R = reflect(-surface.view, normal);
+    Ways ways;
+    ways.world = surface.world;
+    ways.vertex_normal = surface.vertex_normal;
+    ways.normal = normal;
+    ways.view = surface.view;
+    float4 diff_probe;
+    float4 spec_probe;
+    bounce_diffuse_specular(frame, ways, R, diff_probe, spec_probe);
+    float3 geom_diff = diff_probe.rgb;
+    float sky_vis_N = diff_probe.a;
+    float3 geom_spec = spec_probe.rgb;
+    float sky_vis_R = spec_probe.a;
+
+    float3 sky_diff = float3(0.0);
+    float3 sky_spec = float3(0.0);
+    if (frame.specular_levels > 0) {
+        float3 cube_irr = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
+        if (solid) {
+            cube_irr = max(cube_irr - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
+        }
+        sky_diff = cube_irr * sky_vis_N * frame.sky_luminance;
+
+        float3 prefiltered;
+        if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
+            || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
+                         solid, prefiltered)) {
+            float level = roughness * float(frame.specular_levels - 1);
+            prefiltered = split_sum_light(frame, tables, surface, solid, level);
+        }
+        // Lune-normalized roughness-scaled specular sky occlusion.
+        float above = max(0.5 * (1.0 + max(dot(surface.vertex_normal, R), 0.0)), 0.25);
+        float norm_vis_R = saturate(sky_vis_R / above);
+        float spec_sky_vis = lerp(smoothstep(0.0, 0.35, norm_vis_R), norm_vis_R, roughness);
+        sky_spec = prefiltered * frame.sky_luminance * spec_sky_vis;
+    }
+
+    float3 diffuse_indirect = (sky_diff + geom_diff) * surface.diffuse_color * occlusion * kept;
+    specular_light = (sky_spec + geom_spec) * shown * reflectance;
+    bounce_only = geom_diff * surface.diffuse_color * occlusion * kept
+        + geom_spec * shown * reflectance;
+    return diffuse_indirect;
 }
 
 // How much of the frame's shadow-casting light reaches `surface`, by `shadowed`; 1 without one, or
@@ -1132,7 +1196,7 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
     }
     // Shown as traced, whatever the roughness: the first level, light times trust, unblurred, or
     // each ray's outcome.
-    if (frame.view_mode > VIEW_MODE_SPECULAR_LIGHT) {
+    if (frame.view_mode > VIEW_MODE_BOUNCE_LIGHT) {
         return textures[reflected.colors].Load(int3(int2(pixel), 0));
     }
     float most = reflected.max_roughness;
@@ -1423,11 +1487,13 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
         return surface_in_mode(frame.view_mode, material, interpolated, tangent, front, color,
                                surface, roughness, mapped, occlusion, emission);
     }
-    if (frame.view_mode > VIEW_MODE_SPECULAR_LIGHT) {
+    if (frame.view_mode > VIEW_MODE_BOUNCE_LIGHT) {
         bool unlit = (material.flags & UNLIT) != 0;
         return float4(unlit ? float3(0.0) : min(reflection.rgb, BRIGHTEST), color.a);
     }
-    if ((frame.light_count == 0 && frame.specular_levels == 0) || (material.flags & UNLIT) != 0) {
+    bool unlit = frame.light_count == 0 && frame.specular_levels == 0
+        && frame.probes.irradiance == 0;
+    if (unlit || (material.flags & UNLIT) != 0) {
         return frame.view_mode == VIEW_MODE_LIGHT ? color : float4(0.0, 0.0, 0.0, color.a);
     }
     float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
@@ -1454,11 +1520,12 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     float3 mirrored = float3(0.0);
     float3 sky_diffused = float3(0.0);
     float3 sky_reflected = float3(0.0);
-    if (frame.specular_levels > 0) {
+    float3 bounce_indirect = float3(0.0);
+    if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
         float3 reflectance;
         float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
         sky_diffused = sky_light(frame, coat, lit, dielectric, occlusion, reflection.a, pixel,
-                                 taps, solid, reflectance, sky_reflected);
+                                 taps, solid, reflectance, sky_reflected, bounce_indirect);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
     float exposure = frame.exposure;
@@ -1475,6 +1542,9 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
         rest = sky_diffused * exposure;
     } else if (frame.view_mode == VIEW_MODE_SPECULAR_LIGHT) {
         rest = sky_reflected * exposure + mirrored;
+    } else if (frame.view_mode == VIEW_MODE_BOUNCE_LIGHT) {
+        rest = bounce_indirect * exposure;
+        direct_scale = 0.0;
     } else {
         rest = mirrored;
         direct_scale = 0.0;

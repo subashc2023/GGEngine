@@ -522,6 +522,8 @@ impl Baker {
             uploads: None,
             mesh_shaders: None,
             tracing: gg_renderer::Tracing::Off,
+            // Sheets are drawn under the look's lights alone.
+            bounce_light: false,
             micromaps: None,
             visibility_buffer: true,
             half_size_occlusion: None,
@@ -1160,6 +1162,7 @@ impl Drawing {
             bloom: 0.0,
             color_grading: ColorGrading::IDENTITY,
             ambient_occlusion: None,
+            bounce_light: None,
             fog: None,
             reflections: None,
             depth_of_field: None,

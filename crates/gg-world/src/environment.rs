@@ -5,8 +5,8 @@
 //! auto exposure for reflection.
 
 use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Fog,
-    Lens, MotionBlur, Reflections, Tonemapper,
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, BounceLight, ColorGrading,
+    DepthOfField, Fog, Lens, MotionBlur, Reflections, Tonemapper,
 };
 use tracing::warn;
 
@@ -77,12 +77,22 @@ pub struct Environment {
     ///
     /// A game's canvas isn't graded. The default, identity, changes nothing.
     pub color_grading: ColorGrading,
-    /// How nearby geometry darkens the sky's light (never the lights') at each point.
+    /// How nearby geometry darkens the light from all around (never the lights') at each point:
+    /// the sky's, or bounce light's.
     ///
     /// It uses XeGTAO's ambient occlusion from the view's depth. On by default, at XeGTAO's radius
-    /// of half a unit. `None` for none. Only perspective views with a sky use it.
+    /// of half a unit. `None` for none. Only perspective views with a sky or bounce light use it.
     #[reflect(default = Some(AmbientOcclusion::default()))]
     pub ambient_occlusion: Option<AmbientOcclusion>,
+    /// Light bounced off models into shade, and the sky's light kept off what they cover
+    /// ([`BounceLight`]).
+    ///
+    /// Probes round what the view shows nearest trace the world's models and hold the light
+    /// reaching them from every way, which lit shading takes in place of the sky's. `None`
+    /// (default) for none. Only perspective views use it, lit by the sky, lights or emitters
+    /// alone. It settles over a few seconds, and follows lights and what moves about a second
+    /// behind.
+    pub bounce_light: Option<BounceLight>,
     /// Height fog, densest low and thinning upward ([`Fog`]).
     ///
     /// The sky lights it (without a sky, its own luminance does), and so does the sun, the
@@ -120,6 +130,7 @@ impl Default for Environment {
             bloom: 0.04,
             color_grading: ColorGrading::IDENTITY,
             ambient_occlusion: Some(AmbientOcclusion::default()),
+            bounce_light: None,
             fog: None,
             reflections: None,
             depth_of_field: None,
@@ -322,6 +333,31 @@ mod tests {
         assert_eq!(made.expect("made"), foggy);
         let clear = Environment::from_value(&Environment::default().to_value());
         assert_eq!(clear.expect("made").fog, None);
+    }
+
+    /// Bounce light reflects whole.
+    ///
+    /// Its description's default is the default bounce light, which switching an environment's
+    /// bounce light on takes. An environment with bounce light round-trips through its value,
+    /// while the default environment keeps it `None`.
+    #[test]
+    fn bounce_light_reflects_whole() {
+        use crate::reflect::Reflect;
+
+        assert_eq!(described_default::<BounceLight>(), BounceLight::default());
+        assert_eq!(
+            described_default::<Environment>().bounce_light,
+            None,
+            "opt-in per scene"
+        );
+        let bounced = Environment {
+            bounce_light: Some(BounceLight { spacing: 2.5 }),
+            ..Environment::default()
+        };
+        let made = Environment::from_value(&bounced.to_value());
+        assert_eq!(made.expect("made"), bounced);
+        let plain = Environment::from_value(&Environment::default().to_value());
+        assert_eq!(plain.expect("made").bounce_light, None);
     }
 
     /// Reflections reflect whole.

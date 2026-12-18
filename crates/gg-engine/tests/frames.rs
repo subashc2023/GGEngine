@@ -19,8 +19,8 @@
 //! - A tile world, its chunks made where the view sees them.
 //!
 //! A pivot carries a camera round. The camera sees the scene under an environment with every effect
-//! on: temporal antialiasing, bloom, color grading, ambient occlusion, fog, reflections, auto
-//! exposure, depth of field, motion blur, lens, and an atmosphere. The ticks raise the atmosphere's
+//! on: temporal antialiasing, bloom, color grading, ambient occlusion, bounce light, fog,
+//! reflections, auto exposure, depth of field, motion blur, lens, and an atmosphere. The ticks raise the atmosphere's
 //! sun, and its light is prefiltered again each degree. The view is blurred, as behind a menu, and
 //! shown by a player's display settings. In a window whose display takes it, that's in HDR. Then
 //! the environment switches to SMAA, and frames are counted again once the switch has settled.
@@ -74,13 +74,13 @@ use std::time::Duration;
 use gg_engine::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_engine::{
     Actions, Align, AnimationPlayer, Antialiasing, App, Atmosphere, AutoExposure, Belt, Binding,
-    Blend, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorFilter, ColorGrading,
-    Commands, Component, Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi,
-    ItemLooks, Key, Layer, Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton,
-    ParticleBlend, ParticleEmitter, Pick, Play, PlayerSettings, Projection, Queue, Queued, Reflect,
-    Reflections, Shader, Sky, SoundLoop, Source, Sprite, SpriteSheet, Text, TextStyle, Texture,
-    Tick, Ticker, Ticks, Tile, TileGen, TileWorld, Transform, Viewpoint, World, step_animation,
-    step_belts,
+    Blend, BounceLight, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorFilter,
+    ColorGrading, Commands, Component, Context, DepthOfField, Entity, Environment, Event, Fog,
+    Font, GameUi, ItemLooks, Key, Layer, Lens, Light, Mesh, MeshDraw, Model, MotionBlur,
+    MouseButton, ParticleBlend, ParticleEmitter, Pick, Play, PlayerSettings, Projection, Queue,
+    Queued, Reflect, Reflections, Shader, Sky, SoundLoop, Source, Sprite, SpriteSheet, Text,
+    TextStyle, Texture, Tick, Ticker, Ticks, Tile, TileGen, TileWorld, Transform, Viewpoint, World,
+    step_animation, step_belts,
 };
 use serde_json::json;
 
@@ -586,8 +586,10 @@ impl Layer for Scene {
         // Every effect is on, each in passes of its own. Color grading bakes its table each frame.
         // The occlusion needs the atmosphere as a sky. Reflections trace the view's depth against
         // the colors each frame keeps for the next. Exposure is metered and read back each frame.
+        // Bounce light gathers what it traces again each frame, as something moves each tick.
         let environment = world.spawn(Environment {
             auto_exposure: Some(AutoExposure::default()),
+            bounce_light: Some(BounceLight::default()),
             sky: Sky::Atmosphere(Atmosphere::default()),
             color_grading: ColorGrading {
                 saturation: 1.2,
@@ -1093,6 +1095,7 @@ fn main() {
         ..Scene::default()
     };
     let app = App::new("Frames")
+        .bounce_light()
         .root(&dir)
         .seeded(SEED)
         .headless_step(Tick::DT * 3 / 5)

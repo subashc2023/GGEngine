@@ -3,14 +3,16 @@
 //! gg-renderer's path tracer walks them on a GPU without ray queries: one over each traced mesh's
 //! triangles ([`triangles`]), and one over a scene's instances of those meshes ([`scene`]).
 //!
-//! - A hierarchy is a binary tree of boxes. A node's two children are neighbors, so a node holds
-//!   one link. A box's corners are 16-bit counts: a mesh's positions' own, or a scene's, which
-//!   span its instances.
-//! - A build splits where the surface area heuristic costs least, over 16 bins an axis (Wald, "On
-//!   fast Construction of SAH-based Bounding Volume Hierarchies", 2007).
-//! - No node is deeper than its hierarchy's depth ([`MESH_DEPTH`], [`SCENE_DEPTH`]). So a shader's
-//!   stack of that many links holds any walk. A split that would leave a side more items than the
-//!   depth left holds gives way to one at the median.
+//! - A hierarchy is a 4-wide tree of boxes (BVH4). Each 64-byte node holds up to four children's
+//!   boxes in structure-of-arrays layout and their four links. A box's corners are 16-bit counts:
+//!   a mesh's positions' own, or a scene's, which span its instances.
+//! - A build first builds a binary tree by the surface area heuristic over 16 bins an axis (Wald,
+//!   "On fast Construction of SAH-based Bounding Volume Hierarchies", 2007), stopping early into a
+//!   leaf when no split beats testing its triangles, then collapses it into 4-wide nodes.
+//! - No leaf is deeper than its hierarchy's depth ([`MESH_DEPTH`], [`SCENE_DEPTH`]). So a shader's
+//!   stack of three links per level holds any walk. A split that would leave a side more items
+//!   than the depth left holds gives way to one at the median, and collapsing expands any child
+//!   whose remaining height would overflow the 4-wide depth.
 //! - A scene's hierarchy is over parts of its instances' meshes, where it opens an instance, and
 //!   in the world turned to its largest instances' axes, where that makes boxes smaller
 //!   ([`Scene`]).
@@ -21,22 +23,28 @@
 //! It's a crate of its own so that development builds compile it optimized, as the workspace's
 //! `.cargo/config.toml` says why. A package's optimization level can't be set for one module.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
 use gg_core::math::{DMat3, DMat4, DVec3};
 
-/// In a node's link: the node is a leaf.
+/// In a node's child link: the child is a leaf.
 pub const LEAF: u32 = 1 << 31;
 
-/// The deepest node of a mesh's hierarchy, the root being at 0.
-pub const MESH_DEPTH: u32 = 40;
+/// In a node's child link: the slot holds no child.
+pub const EMPTY: u32 = u32::MAX;
 
-/// The deepest node of a hierarchy of boxes, the root being at 0.
-pub const SCENE_DEPTH: u32 = 24;
+/// The deepest level of a mesh's 4-wide hierarchy, built from a binary tree twice as deep.
+pub const MESH_DEPTH: u32 = 16;
+
+/// The deepest level of a scene's 4-wide hierarchy, built from a binary tree twice as deep.
+pub const SCENE_DEPTH: u32 = 12;
 
 /// The most triangles a mesh's leaf holds. A leaf's link has 3 bits for one less.
-const LEAF_TRIANGLES: usize = 4;
+const LEAF_TRIANGLES: usize = 8;
+
+/// The cost of traversing a split relative to intersecting one triangle (exact binary fraction 5/4).
+const TRAVERSAL_COST: f32 = 1.25;
 
 /// How many bins a split sorts a node's items into along each axis.
 const BINS: usize = 16;
@@ -79,15 +87,17 @@ impl Bounds {
 /// A mesh's triangles as a shader's rays find them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mesh {
-    /// Its nodes, the root first: `Node` in gg-renderer's `shaders/trace.slang`.
+    /// Its 4-wide nodes, the root first: `Node4` in gg-renderer's `shaders/trace.slang`.
     ///
-    /// The first three words are the node's box in the positions' counts, as 16-bit halves, low
-    /// first: its least corner's X, Y and Z, then its most corner's. The fourth is its link.
+    /// Each 64-byte node holds up to four children in structure-of-arrays layout, in the
+    /// positions' 16-bit counts: words `0..4` hold `min_x | max_x << 16`, words `4..8` hold
+    /// `min_y | max_y << 16`, words `8..12` hold `min_z | max_z << 16`, and words `12..16` hold
+    /// each slot's link. Unused slots have bounds of 0 and link [`EMPTY`].
     ///
     /// - A leaf's link is [`LEAF`], one less than its triangle count in bits 28 to 30, and where
     ///   its first triangle is in `triangles` in the low 28.
-    /// - Any other's is its first child's index. Its second child is the next node.
-    pub nodes: Vec<[u32; 4]>,
+    /// - Any other non-empty slot's link is its child node's index in `nodes`.
+    pub nodes: Vec<[u32; 16]>,
     /// The triangles, in the leaves' order: `MeshTriangle` in gg-renderer's `shaders/trace.slang`.
     ///
     /// The first five words are the triangle's corners in the positions' counts, as 16-bit halves,
@@ -120,20 +130,29 @@ pub fn triangles(positions: &[[u16; 3]], indices: &[u32]) -> Mesh {
         })
         .collect();
     assert!(!items.is_empty(), "a mesh's hierarchy has a triangle");
-    let raw = build(&mut items, LEAF_TRIANGLES, MESH_DEPTH);
+    let (mut raw, mut tasks) = (Vec::new(), Vec::new());
+    build(
+        &mut items,
+        LEAF_TRIANGLES,
+        2 * MESH_DEPTH,
+        &mut raw,
+        &mut tasks,
+    );
     // The boxes' corners are counts, so they're whole and fit 16 bits.
-    let halves = |low: f32, high: f32| low as u32 | (high as u32) << 16;
-    let nodes = (raw.iter())
-        .map(|node| {
-            let Bounds { least, most } = node.bounds;
-            [
-                halves(least[0], least[1]),
-                halves(least[2], most[0]),
-                halves(most[1], most[2]),
-                node.link,
-            ]
-        })
-        .collect();
+    let (mut heights, mut collapse_tasks, mut nodes) = (Vec::new(), Vec::new(), Vec::new());
+    collapse(
+        &raw,
+        MESH_DEPTH,
+        |bounds| {
+            (
+                bounds.least.map(|at| at as u32),
+                bounds.most.map(|at| at as u32),
+            )
+        },
+        &mut heights,
+        &mut collapse_tasks,
+        &mut nodes,
+    );
     let triangles = (items.iter())
         .map(|item| {
             let [a, b, c] = corners[item.index as usize].map(|corner| positions[corner as usize]);
@@ -156,7 +175,7 @@ pub fn triangles(positions: &[[u16; 3]], indices: &[u32]) -> Mesh {
 /// [`Mesh::top`] makes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Top {
-    /// The root first. A node's two children are neighbors.
+    /// The root first. An expanded node's children are contiguous from `children`.
     nodes: Vec<TopNode>,
 }
 
@@ -170,14 +189,20 @@ struct TopNode {
     link: u32,
     /// Its first child among the top's nodes, or 0 where the top ends at it.
     children: u32,
+    /// How many children it expands into (`2..=4`), or 0 where the top ends at it.
+    child_count: u8,
 }
 
-/// A mesh node's box and link.
-fn unpacked(node: [u32; 4]) -> ([u16; 3], [u16; 3], u32) {
-    let [a, b, c, link] = node;
+/// Slot `slot` of a 4-wide node: its box's least and most corners, and its link.
+fn unpacked_slot(node: &[u32; 16], slot: usize) -> ([u16; 3], [u16; 3], u32) {
     let low = |word: u32| word as u16;
     let high = |word: u32| (word >> 16) as u16;
-    ([low(a), high(a), low(b)], [high(b), low(c), high(c)], link)
+    let [x, y, z] = [node[slot], node[4 + slot], node[8 + slot]];
+    (
+        [low(x), low(y), low(z)],
+        [high(x), high(y), high(z)],
+        node[12 + slot],
+    )
 }
 
 impl Mesh {
@@ -185,13 +210,39 @@ impl Mesh {
     ///
     /// It opens the node with the largest box first, until there are `parts` or only leaves.
     pub fn top(&self, parts: usize) -> Top {
-        let top = |index: u32| {
-            let (least, most, link) = unpacked(self.nodes[index as usize]);
+        let root_node = &self.nodes[0];
+        let non_empty = (0..4).filter(|&slot| root_node[12 + slot] != EMPTY).count();
+        let root = if non_empty == 1 {
+            let slot = (0..4)
+                .find(|&slot| root_node[12 + slot] != EMPTY)
+                .expect("a root holds a child");
+            let (least, most, link) = unpacked_slot(root_node, slot);
             TopNode {
                 least,
                 most,
                 link,
                 children: 0,
+                child_count: 0,
+            }
+        } else {
+            let mut least = [u16::MAX; 3];
+            let mut most = [0u16; 3];
+            for slot in 0..4 {
+                let (slot_least, slot_most, link) = unpacked_slot(root_node, slot);
+                if link == EMPTY {
+                    continue;
+                }
+                for axis in 0..3 {
+                    least[axis] = least[axis].min(slot_least[axis]);
+                    most[axis] = most[axis].max(slot_most[axis]);
+                }
+            }
+            TopNode {
+                least,
+                most,
+                link: 0,
+                children: 0,
+                child_count: 0,
             }
         };
         // Half the area of a node's box: exact, so the order is the same everywhere.
@@ -199,7 +250,7 @@ impl Mesh {
             let [x, y, z] = [0, 1, 2].map(|axis| u64::from(node.most[axis] - node.least[axis]));
             x * y + y * z + z * x
         };
-        let mut nodes = vec![top(0)];
+        let mut nodes = vec![root];
         let mut largest = BinaryHeap::from([(area(&nodes[0]), Reverse(0))]);
         let mut count = 1;
         while count < parts {
@@ -210,13 +261,29 @@ impl Mesh {
             if link & LEAF != 0 {
                 continue;
             }
+            let node4 = &self.nodes[link as usize];
+            let child_count = (0..4).filter(|&slot| node4[12 + slot] != EMPTY).count();
+            if count + (child_count - 1) > parts {
+                continue;
+            }
             nodes[at].children = nodes.len() as u32;
-            for child in [link, link + 1] {
-                let child = top(child);
+            nodes[at].child_count = child_count as u8;
+            for slot in 0..4 {
+                let (least, most, child_link) = unpacked_slot(node4, slot);
+                if child_link == EMPTY {
+                    continue;
+                }
+                let child = TopNode {
+                    least,
+                    most,
+                    link: child_link,
+                    children: 0,
+                    child_count: 0,
+                };
                 largest.push((area(&child), Reverse(nodes.len())));
                 nodes.push(child);
             }
-            count += 1;
+            count += child_count - 1;
         }
         Top { nodes }
     }
@@ -281,15 +348,15 @@ const TURNS_TRIED: usize = 8;
 /// smaller: a box turned from its axes is loose around what it holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
-    /// Its nodes, the root first, as [`Mesh::nodes`] are, their boxes in the scene's counts:
-    /// `Node` in gg-renderer's `shaders/trace.slang`.
+    /// Its 4-wide nodes, the root first, as [`Mesh::nodes`] are, their boxes in the scene's
+    /// counts: `Node4` in gg-renderer's `shaders/trace.slang`.
     ///
     /// A leaf holds one part: its link is [`LEAF`] and the part's index in `parts`. A box is out
     /// by a count or more on every side, so that it holds its part however a shader rounds a ray
     /// into the scene's counts and the mesh's.
     ///
     /// Without instances, there's no node: a slab test finds no box that no ray crosses.
-    pub nodes: Vec<[u32; 4]>,
+    pub nodes: Vec<[u32; 16]>,
     /// The parts, in the leaves' order.
     ///
     /// A part's first word is its instance's index in the low 30 bits and its instance's
@@ -299,49 +366,89 @@ pub struct Scene {
     /// From the world to the scene's counts: `rows * (world - center) + 32767.5`.
     pub center: [f32; 3],
     pub rows: [[f32; 3]; 3],
+    /// What [`scene`] builds in, kept so a build allocates nothing once grown.
+    scratch: Scratch,
 }
 
-/// Builds into `scene` the hierarchy over `placed`'s instances, opened into `most_parts` parts at
-/// most.
+/// What [`scene`] builds a [`Scene`] in: each instance's pad, the parts and their items, the parts
+/// by their areas, the instances by their sizes, the build's nodes and tasks, and collapse scratch.
+/// It's equal to any other, as it holds nothing between builds.
+#[derive(Clone, Debug, Default)]
+struct Scratch {
+    pads: Vec<f64>,
+    parts: Vec<(u32, u32)>,
+    items: Vec<Item>,
+    largest: BinaryHeap<(u32, Reverse<usize>)>,
+    sizes: Vec<(f64, usize)>,
+    nodes: Vec<Raw>,
+    tasks: Vec<Task>,
+    heights: Vec<u8>,
+    collapse: Vec<(usize, usize, u32)>,
+}
+
+impl PartialEq for Scratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Builds into `scene` the hierarchy over `count` instances, `placed` giving each by its index,
+/// opened into `most_parts` parts at most.
 ///
-/// It opens the part with the largest box first, into the two its mesh's [`Top`] splits it into,
-/// until there are `most_parts`, or no part its top splits. There's a part an instance at least,
-/// and 2^[`SCENE_DEPTH`] parts at most.
+/// Once `scene` has held as many instances and parts, it allocates nothing.
+///
+/// It opens the part with the largest box first, into the children its mesh's [`Top`] splits it
+/// into, until there are `most_parts`, or no part fits. There's a part an instance at least, and
+/// 4^[`SCENE_DEPTH`] parts at most.
 ///
 /// # Panics
 ///
 /// - There are more than [`MOST_INSTANCES`] instances.
-/// - There are more than 2^[`SCENE_DEPTH`] instances.
-pub fn scene(placed: &[Placed<'_>], most_parts: usize, scene: &mut Scene) {
+/// - There are more than 4^[`SCENE_DEPTH`] instances.
+pub fn scene<'a>(
+    count: usize,
+    placed: impl Fn(usize) -> Placed<'a>,
+    most_parts: usize,
+    scene: &mut Scene,
+) {
     let _zone = gg_core::zone!();
     scene.nodes.clear();
     scene.parts.clear();
     scene.center = [0.0; 3];
     scene.rows = [[0.0; 3]; 3];
-    if placed.is_empty() {
+    if count == 0 {
         return;
     }
     assert!(
-        placed.len() <= MOST_INSTANCES,
-        "a scene's hierarchy is of up to 2^30 instances, not {}",
-        placed.len()
+        count <= MOST_INSTANCES,
+        "a scene's hierarchy is of up to 2^30 instances, not {count}"
     );
-    let most_parts = most_parts.min(1 << SCENE_DEPTH);
-    let turn = turn(placed);
+    let Scratch {
+        pads,
+        parts,
+        items,
+        largest,
+        sizes,
+        nodes,
+        tasks,
+        heights,
+        collapse: collapse_tasks,
+    } = &mut scene.scratch;
+    let most_parts = most_parts.min(1 << (2 * SCENE_DEPTH));
+    let turn = turn(count, &placed, sizes);
     // The instances' boxes in the turned world, and how far each is out so that it holds what a
     // shader's rounding moves: by more than a ray rounds into its mesh's counts by.
     let mut all = (DVec3::INFINITY, DVec3::NEG_INFINITY);
-    let pads: Vec<f64> = (placed.iter())
-        .map(|placed| {
-            let root = &placed.top.nodes[0];
-            let (least, most) = corners(&(turn * placed.world_from_counts), root);
-            all = (all.0.min(least), all.1.max(most));
-            let (least, most) = corners(&placed.world_from_counts, root);
-            let size = (most - least).max_element();
-            let far = least.abs().max(most.abs()).max_element();
-            size * 1.0e-5 + far * 1.0e-6
-        })
-        .collect();
+    pads.clear();
+    pads.extend((0..count).map(&placed).map(|placed| {
+        let root = &placed.top.nodes[0];
+        let (least, most) = corners(&(turn * placed.world_from_counts), root);
+        all = (all.0.min(least), all.1.max(most));
+        let (least, most) = corners(&placed.world_from_counts, root);
+        let size = (most - least).max_element();
+        let far = least.abs().max(most.abs()).max_element();
+        size * 1.0e-5 + far * 1.0e-6
+    }));
     // The boxes take counts 4 to 65531 along the widest axis, which leaves counts around them
     // for the boxes' margins.
     let widest = (all.1 - all.0).max_element();
@@ -356,7 +463,7 @@ pub fn scene(placed: &[Placed<'_>], most_parts: usize, scene: &mut Scene) {
         * DMat4::from_mat3(rows.transpose().as_dmat3())
         * DMat4::from_translation(-center.as_dvec3());
     let item_of = |&(instance, node): &(u32, u32), at: usize| {
-        let placed = &placed[instance as usize];
+        let placed = placed(instance as usize);
         let scene_from_counts = scene_from_world * placed.world_from_counts;
         let (least, most) = corners(&scene_from_counts, &placed.top.nodes[node as usize]);
         let pad = pads[instance as usize] * scale;
@@ -368,13 +475,12 @@ pub fn scene(placed: &[Placed<'_>], most_parts: usize, scene: &mut Scene) {
             index: at as u32,
         }
     };
-    // Each part's instance and its node in the instance's top, by the part's item's index.
-    let mut parts: Vec<(u32, u32)> = Vec::with_capacity(placed.len());
-    let mut items: Vec<Item> = Vec::with_capacity(placed.len());
-    // The parts by their boxes' areas. A float that isn't negative sorts as its bits do.
-    let mut largest: BinaryHeap<(u32, Reverse<usize>)> =
-        BinaryHeap::with_capacity(parts.capacity());
-    for instance in 0..placed.len() {
+    // Each part's instance and its node in the instance's top, by the part's item's index, and
+    // the parts by their boxes' areas. A float that isn't negative sorts as its bits do.
+    parts.clear();
+    items.clear();
+    largest.clear();
+    for instance in 0..count {
         let part = (instance as u32, 0);
         let item = item_of(&part, instance);
         largest.push((item.bounds.half_area().to_bits(), Reverse(instance)));
@@ -386,24 +492,29 @@ pub fn scene(placed: &[Placed<'_>], most_parts: usize, scene: &mut Scene) {
             break;
         };
         let (instance, node) = parts[at];
-        let children = placed[instance as usize].top.nodes[node as usize].children;
-        if children == 0 {
+        let top_node = placed(instance as usize).top.nodes[node as usize];
+        let child_count = usize::from(top_node.child_count);
+        if child_count == 0 || parts.len() + (child_count - 1) > most_parts {
             continue;
         }
-        // The first child takes the part's place, and the second is a part more.
-        let end = parts.len();
+        // The first child takes the part's place, and the rest extend `parts`.
+        let children = top_node.children;
+        let first_added = parts.len();
         parts[at] = (instance, children);
-        parts.push((instance, children + 1));
         items[at] = item_of(&parts[at], at);
-        items.push(item_of(&parts[end], end));
-        for at in [at, end] {
-            largest.push((items[at].bounds.half_area().to_bits(), Reverse(at)));
+        largest.push((items[at].bounds.half_area().to_bits(), Reverse(at)));
+        for offset in 1..child_count {
+            let slot = first_added + offset - 1;
+            let part = (instance, children + offset as u32);
+            parts.push(part);
+            items.push(item_of(&part, slot));
+            largest.push((items[slot].bounds.half_area().to_bits(), Reverse(slot)));
         }
     }
-    let raw = build(&mut items, 1, SCENE_DEPTH);
+    build(items, 1, 2 * SCENE_DEPTH, nodes, tasks);
     scene.parts.extend(items.iter().map(|item| {
         let (instance, node) = parts[item.index as usize];
-        let placed = &placed[instance as usize];
+        let placed = placed(instance as usize);
         [
             instance | placed.bits << 30,
             placed.top.nodes[node as usize].link,
@@ -411,20 +522,27 @@ pub fn scene(placed: &[Placed<'_>], most_parts: usize, scene: &mut Scene) {
     }));
     let low = |at: f32| (f64::from(at).floor() - 1.0).clamp(0.0, 65535.0) as u32;
     let high = |at: f32| (f64::from(at).ceil() + 1.0).clamp(0.0, 65535.0) as u32;
-    scene.nodes.extend(raw.iter().map(|raw| {
-        let [x, y, z] = raw.bounds.least.map(low);
-        let [u, v, w] = raw.bounds.most.map(high);
-        // A leaf holds one item, so its link is `LEAF` and where the item is.
-        [x | y << 16, z | u << 16, v | w << 16, raw.link]
-    }));
+    collapse(
+        nodes,
+        SCENE_DEPTH,
+        |bounds| (bounds.least.map(low), bounds.most.map(high)),
+        heights,
+        collapse_tasks,
+        &mut scene.nodes,
+    );
 }
 
-/// The turn of the world, a rotation, that a scene of `placed` builds its hierarchy in.
+/// The turn of the world, a rotation, that a scene of `count` instances, `placed` giving each,
+/// builds its hierarchy in. `sizes` is what it ranks the instances in.
 ///
 /// It's the turn to the axes of one of the [`TURNS_TRIED`] instances with the largest boxes, or
 /// none: whichever makes the instances' boxes' areas sum least. No turn wins a near tie, and
 /// then the earliest instance.
-fn turn(placed: &[Placed<'_>]) -> DMat4 {
+fn turn<'a>(
+    count: usize,
+    placed: &impl Fn(usize) -> Placed<'a>,
+    sizes: &mut Vec<(f64, usize)>,
+) -> DMat4 {
     // Half the extents of each instance's root's box, and its transform's three axes.
     let half = |placed: &Placed<'_>| {
         let root = &placed.top.nodes[0];
@@ -432,10 +550,10 @@ fn turn(placed: &[Placed<'_>]) -> DMat4 {
     };
     // The sum of the instances' boxes' half areas in the world turned by `turn`.
     let cost = |turn: &DMat3| -> f64 {
-        (placed.iter())
+        ((0..count).map(placed))
             .map(|placed| {
                 let axes = *turn * DMat3::from_mat4(placed.world_from_counts);
-                let half = half(placed);
+                let half = half(&placed);
                 let reach = axes.x_axis.abs() * half.x
                     + axes.y_axis.abs() * half.y
                     + axes.z_axis.abs() * half.z;
@@ -453,17 +571,16 @@ fn turn(placed: &[Placed<'_>]) -> DMat4 {
         ) * half(placed);
         reach.x * reach.y + reach.y * reach.z + reach.z * reach.x
     };
-    let mut largest: Vec<(f64, usize)> = (placed.iter().enumerate())
-        .map(|(index, placed)| (size(placed), index))
-        .collect();
-    let tried = TURNS_TRIED.min(largest.len());
-    largest.select_nth_unstable_by(tried - 1, |a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    largest.truncate(tried);
-    largest.sort_unstable_by_key(|&(_, index)| index);
+    sizes.clear();
+    sizes.extend((0..count).map(|index| (size(&placed(index)), index)));
+    let tried = TURNS_TRIED.min(sizes.len());
+    sizes.select_nth_unstable_by(tried - 1, |a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    sizes.truncate(tried);
+    sizes.sort_unstable_by_key(|&(_, index)| index);
     let mut best = (cost(&DMat3::IDENTITY), DMat3::IDENTITY);
-    for &(_, index) in &largest {
+    for &(_, index) in sizes.iter() {
         // The instance's axes, squared up: the turn to them is their inverse, their transpose.
-        let axes = DMat3::from_mat4(placed[index].world_from_counts);
+        let axes = DMat3::from_mat4(placed(index).world_from_counts);
         let x = axes.x_axis.normalize_or_zero();
         let y = (axes.y_axis - x * x.dot(axes.y_axis)).normalize_or_zero();
         let z = x.cross(y);
@@ -483,7 +600,7 @@ fn turn(placed: &[Placed<'_>]) -> DMat4 {
 const FIRST: u32 = (1 << 28) - 1;
 
 /// What a build sorts: a box, and its number among those given.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Item {
     bounds: Bounds,
     index: u32,
@@ -497,12 +614,14 @@ impl Item {
 }
 
 /// A built node: its box, and its link as [`Mesh::nodes`] says, the items in their built order.
+#[derive(Clone, Debug)]
 struct Raw {
     bounds: Bounds,
     link: u32,
 }
 
 /// A node still to build: the items from `first` to `end`, at `depth`.
+#[derive(Clone, Debug)]
 struct Task {
     node: usize,
     first: usize,
@@ -510,14 +629,17 @@ struct Task {
     depth: u32,
 }
 
-/// Builds the hierarchy over `items`, sorting them into its leaves' order.
+/// Builds into `nodes` the binary hierarchy over `items`, sorting them into its leaves' order,
+/// its tasks kept in `tasks`.
 ///
-/// A leaf holds up to `leaf` items, and no node is deeper than `depth`.
+/// A leaf holds up to `leaf` items, and no node is deeper than `depth`. When `leaf > 1`, a node
+/// with at most `leaf` items stays a leaf unless a split beats testing its items directly by the
+/// surface area heuristic.
 ///
 /// # Panics
 ///
 /// If there's no item, 2^28 of them or more, or more than a hierarchy of that depth holds.
-fn build(items: &mut [Item], leaf: usize, depth: u32) -> Vec<Raw> {
+fn build(items: &mut [Item], leaf: usize, depth: u32, nodes: &mut Vec<Raw>, tasks: &mut Vec<Task>) {
     assert!(
         !items.is_empty() && items.len() <= FIRST as usize,
         "a hierarchy is of 1 to 2^28 - 1 items, not {}",
@@ -532,14 +654,15 @@ fn build(items: &mut [Item], leaf: usize, depth: u32) -> Vec<Raw> {
         bounds: Bounds::EMPTY,
         link: 0,
     };
-    let mut nodes = Vec::with_capacity(items.len().div_ceil(leaf) * 2);
+    nodes.clear();
     nodes.push(empty());
-    let mut tasks = vec![Task {
+    tasks.clear();
+    tasks.push(Task {
         node: 0,
         first: 0,
         end: items.len(),
         depth: 0,
-    }];
+    });
     while let Some(task) = tasks.pop() {
         let items = &mut items[task.first..task.end];
         let mut bounds = Bounds::EMPTY;
@@ -550,16 +673,28 @@ fn build(items: &mut [Item], leaf: usize, depth: u32) -> Vec<Raw> {
         }
         nodes[task.node].bounds = bounds;
         let count = items.len();
-        if count <= leaf {
+        if count <= 1 || task.depth == depth {
+            debug_assert!(count <= leaf);
             nodes[task.node].link = LEAF | (count as u32 - 1) << 28 | task.first as u32;
             continue;
         }
         // What each child holds at most. The node holds no more than twice that, as each split
         // keeps to it from the root down.
         let room = held(leaf, depth - task.depth - 1);
-        let middle = split(items, &centers)
-            .filter(|&middle| middle.max(count - middle) <= room)
-            .unwrap_or_else(|| halve(items, &centers));
+        let middle = if count <= leaf {
+            let max_cost = bounds.half_area() * (count as f32 - TRAVERSAL_COST);
+            let Some(middle) = split(items, &centers, Some(max_cost))
+                .filter(|&middle| middle.max(count - middle) <= room)
+            else {
+                nodes[task.node].link = LEAF | (count as u32 - 1) << 28 | task.first as u32;
+                continue;
+            };
+            middle
+        } else {
+            split(items, &centers, None)
+                .filter(|&middle| middle.max(count - middle) <= room)
+                .unwrap_or_else(|| halve(items, &centers))
+        };
         let child = nodes.len();
         nodes[task.node].link = child as u32;
         nodes.push(empty());
@@ -578,7 +713,112 @@ fn build(items: &mut [Item], leaf: usize, depth: u32) -> Vec<Raw> {
             depth,
         });
     }
-    nodes
+}
+
+/// Collapses binary `raw` nodes (depth at most `2 * depth4`) into 4-wide SOA nodes in `out`,
+/// depth at most `depth4`, using `quantize` to convert each child's box to 16-bit counts.
+fn collapse(
+    raw: &[Raw],
+    depth4: u32,
+    quantize: impl Fn(&Bounds) -> ([u32; 3], [u32; 3]),
+    heights: &mut Vec<u8>,
+    tasks: &mut Vec<(usize, usize, u32)>,
+    out: &mut Vec<[u32; 16]>,
+) {
+    out.clear();
+    if raw.is_empty() {
+        return;
+    }
+    if raw[0].link & LEAF != 0 {
+        let (least, most) = quantize(&raw[0].bounds);
+        let mut root = [0u32; 16];
+        root[0] = least[0] | (most[0] << 16);
+        root[4] = least[1] | (most[1] << 16);
+        root[8] = least[2] | (most[2] << 16);
+        root[12] = raw[0].link;
+        root[13] = EMPTY;
+        root[14] = EMPTY;
+        root[15] = EMPTY;
+        out.push(root);
+        return;
+    }
+    heights.clear();
+    heights.resize(raw.len(), 0);
+    for idx in (0..raw.len()).rev() {
+        let link = raw[idx].link;
+        if link & LEAF == 0 {
+            let child = link as usize;
+            heights[idx] = 1 + heights[child].max(heights[child + 1]);
+        }
+    }
+    debug_assert!(u32::from(heights[0]) <= 2 * depth4);
+
+    out.push([0u32; 16]);
+    tasks.clear();
+    tasks.push((0, 0, 0));
+    while let Some((out_idx, raw_idx, d4)) = tasks.pop() {
+        debug_assert!(d4 < depth4);
+        let limit = (2 * (depth4 - d4 - 1)) as u8;
+        let first_child = raw[raw_idx].link as usize;
+        let mut slots = [first_child, first_child + 1, 0, 0];
+        let mut len = 2;
+        while len < 4 {
+            // Urgent pass: expand any child whose binary height exceeds what the remaining 4-wide
+            // levels can absorb.
+            let mut pick: Option<(usize, f32)> = None;
+            for (i, &slot) in slots[..len].iter().enumerate() {
+                if heights[slot] > limit {
+                    let area = raw[slot].bounds.half_area();
+                    if pick.is_none_or(|(_, best)| area > best) {
+                        pick = Some((i, area));
+                    }
+                }
+            }
+            // Greedy pass: otherwise expand the internal child with the largest surface area.
+            if pick.is_none() {
+                for (i, &slot) in slots[..len].iter().enumerate() {
+                    if heights[slot] > 0 {
+                        let area = raw[slot].bounds.half_area();
+                        if pick.is_none_or(|(_, best)| area > best) {
+                            pick = Some((i, area));
+                        }
+                    }
+                }
+            }
+            let Some((pick_i, _)) = pick else {
+                break;
+            };
+            let child = raw[slots[pick_i]].link as usize;
+            slots[pick_i] = child;
+            slots[len] = child + 1;
+            len += 1;
+        }
+
+        let mut packed = [0u32; 16];
+        packed[12..16].fill(EMPTY);
+        let mut child_tasks = [(0usize, 0usize); 4];
+        let mut child_task_len = 0;
+        for (i, &slot) in slots[..len].iter().enumerate() {
+            let (least, most) = quantize(&raw[slot].bounds);
+            packed[i] = least[0] | (most[0] << 16);
+            packed[4 + i] = least[1] | (most[1] << 16);
+            packed[8 + i] = least[2] | (most[2] << 16);
+            let link = raw[slot].link;
+            if link & LEAF != 0 {
+                packed[12 + i] = link;
+            } else {
+                let child_out = out.len();
+                out.push([0u32; 16]);
+                packed[12 + i] = child_out as u32;
+                child_tasks[child_task_len] = (child_out, slot);
+                child_task_len += 1;
+            }
+        }
+        out[out_idx] = packed;
+        for &(child_out, raw_child) in child_tasks[..child_task_len].iter().rev() {
+            tasks.push((child_out, raw_child, d4 + 1));
+        }
+    }
 }
 
 /// How many items a hierarchy `depth` deep holds in leaves of `leaf`.
@@ -599,8 +839,9 @@ struct Bin {
 /// Sorts `items` to either side of the split that costs least, and returns how many came first.
 ///
 /// `centers` is the box of twice their centers. A side's cost is its box's area times its count.
-/// `None`, with the items left as they were, if every center is the same.
-fn split(items: &mut [Item], centers: &Bounds) -> Option<usize> {
+/// `None`, with the items left as they were, if every center is the same or `max_cost` is given
+/// and no split costs strictly less than it.
+fn split(items: &mut [Item], centers: &Bounds, max_cost: Option<f32>) -> Option<usize> {
     let empty = Bin {
         count: 0,
         bounds: Bounds::EMPTY,
@@ -653,7 +894,10 @@ fn split(items: &mut [Item], centers: &Bounds) -> Option<usize> {
             }
         }
     }
-    let (_, axis, at) = best?;
+    let (best_cost, axis, at) = best?;
+    if max_cost.is_some_and(|limit| best_cost.partial_cmp(&limit) != Some(Ordering::Less)) {
+        return None;
+    }
     let (mut first, mut end) = (0, items.len());
     while first < end {
         if bin_of(&items[first], axis) < at {

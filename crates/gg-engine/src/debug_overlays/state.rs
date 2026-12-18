@@ -163,7 +163,7 @@ impl Overlay {
 }
 
 /// The parts of shading the Render menu offers, in its order, with their names there.
-pub(crate) const CHANNELS: [(Channel, &str); 15] = [
+pub(crate) const CHANNELS: [(Channel, &str); 16] = [
     (Channel::BaseColor, "Base color"),
     (Channel::Normal, "Normal"),
     (Channel::VertexNormal, "Vertex normal"),
@@ -177,13 +177,15 @@ pub(crate) const CHANNELS: [(Channel, &str); 15] = [
     (Channel::Reflection, "Reflection"),
     (Channel::DiffuseLight, "Diffuse light"),
     (Channel::SpecularLight, "Specular light"),
+    (Channel::BounceLight, "Bounce light"),
     (Channel::TracedReflection, "Traced reflection"),
     (Channel::ReflectionRays, "Reflection rays"),
 ];
 
 /// The passes' names in the Render menu, in [`Pass::ALL`]'s order.
-pub(crate) const PASSES: [&str; 11] = [
+pub(crate) const PASSES: [&str; 12] = [
     "Ambient occlusion",
+    "Bounce light",
     "Reflections",
     "Shadows",
     "Fog",
@@ -482,6 +484,7 @@ pub(crate) fn view_mode_of(channel: Channel) -> ViewMode {
         Channel::Reflection => ViewMode::Reflection,
         Channel::DiffuseLight => ViewMode::DiffuseLight,
         Channel::SpecularLight => ViewMode::SpecularLight,
+        Channel::BounceLight => ViewMode::BounceLight,
         Channel::TracedReflection => ViewMode::TracedReflection,
         Channel::ReflectionRays => ViewMode::ReflectionRays,
     }

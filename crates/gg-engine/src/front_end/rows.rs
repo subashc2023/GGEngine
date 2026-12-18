@@ -94,6 +94,7 @@ impl Tab {
                 (
                     "Lighting",
                     &[
+                        S::GlobalIllumination,
                         S::AmbientOcclusion,
                         S::Reflections,
                         S::VolumetricFog,
@@ -235,6 +236,7 @@ pub(super) enum Setting {
     RenderScale,
     Antialiasing,
     Shadows,
+    GlobalIllumination,
     AmbientOcclusion,
     Reflections,
     VolumetricFog,
@@ -536,6 +538,7 @@ macro_rules! flag {
             Setting::Launcher => Some(&$($mut)? $settings.launcher),
             Setting::Hdr => Some(&$($mut)? $settings.hdr),
             Setting::ShowFps => Some(&$($mut)? $settings.show_fps),
+            Setting::GlobalIllumination => Some(&$($mut)? $settings.global_illumination),
             Setting::AmbientOcclusion => Some(&$($mut)? $settings.ambient_occlusion),
             Setting::Reflections => Some(&$($mut)? $settings.reflections),
             Setting::VolumetricFog => Some(&$($mut)? $settings.volumetric_fog),
@@ -568,6 +571,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             antialiasing: AntialiasingChoice::Smaa,
             shadows: ShadowChoice::Low,
             ambient_occlusion: false,
+            global_illumination: false,
             reflections: false,
             volumetric_fog: false,
             bloom: true,
@@ -582,6 +586,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::High,
             ambient_occlusion: true,
+            global_illumination: true,
             reflections: false,
             volumetric_fog: true,
             bloom: true,
@@ -596,6 +601,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::High,
             ambient_occlusion: true,
+            global_illumination: true,
             reflections: true,
             volumetric_fog: true,
             bloom: true,
@@ -610,6 +616,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::VeryHigh,
             ambient_occlusion: true,
+            global_illumination: true,
             reflections: true,
             volumetric_fog: true,
             bloom: true,
@@ -712,6 +719,7 @@ impl Setting {
             Self::RenderScale => "render_scale",
             Self::Antialiasing => "antialiasing",
             Self::Shadows => "shadows",
+            Self::GlobalIllumination => "global_illumination",
             Self::AmbientOcclusion => "ambient_occlusion",
             Self::Reflections => "reflections",
             Self::VolumetricFog => "volumetric_fog",
@@ -768,6 +776,7 @@ impl Setting {
             Self::RenderScale => "Render resolution",
             Self::Antialiasing => "Anti-aliasing",
             Self::Shadows => "Shadow quality",
+            Self::GlobalIllumination => "Global illumination",
             Self::AmbientOcclusion => "Ambient occlusion",
             Self::Reflections => "Screen-space reflections",
             Self::VolumetricFog => "Volumetric fog",
@@ -819,6 +828,7 @@ impl Setting {
             Self::RenderScale => "Scales the 3D resolution. Lower values improve performance.",
             Self::Antialiasing => "Smooths jagged edges. TAA is smoothest; SMAA is sharpest.",
             Self::Shadows => "Sets shadow detail. Ultra uses 256 MB of video memory.",
+            Self::GlobalIllumination => "Lets light bounce off surfaces into shade. Off is faster.",
             Self::AmbientOcclusion => "Adds soft shadows where surfaces meet.",
             Self::Reflections => "Adds reflections to shiny surfaces. High performance cost.",
             Self::VolumetricFog => "Lets light shafts and lamps show in fog. Off is faster.",
@@ -1445,7 +1455,7 @@ mod tests {
             setting.write(&settings, &windowed, &mut value);
             assert!(!value.is_empty(), "{setting:?} shows no value");
         }
-        assert_eq!(labels.len(), 45);
+        assert_eq!(labels.len(), 46);
         // Without a window there's none to change, nor HDR.
         let none = Screens::default();
         let hidden = all().filter(|setting| !setting.shows(&settings, &none));

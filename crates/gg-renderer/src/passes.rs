@@ -10,6 +10,7 @@ use crate::ao::AoPass;
 use crate::atmosphere::AtmospherePass;
 use crate::behind::BehindPass;
 use crate::bloom::BloomPass;
+use crate::bounce_light::BounceLightPass;
 use crate::cluster::Lighting;
 use crate::depth_of_field::DepthOfFieldPass;
 use crate::egui_frame::UiPass;
@@ -26,11 +27,12 @@ use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
 use crate::tonemap::TonemapPass;
 use crate::trace::TracePass;
+use crate::traced::TracedScene;
 use crate::upscale::UpscalePass;
 use crate::view::{OutlinePass, ViewPass};
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
-use crate::{Settings, Tracing, parallel};
+use crate::{Settings, parallel};
 
 /// The renderer's passes: their pipelines, and what each keeps for itself between frames.
 ///
@@ -51,6 +53,10 @@ pub(crate) struct Passes {
     pub(crate) view_mode: Option<ViewModePass>,
     /// Made by the first frame that traces paths.
     pub(crate) trace: Option<TracePass>,
+    /// Shared traced scene (acceleration structures and hit tables), made when tracing is enabled.
+    pub(crate) traced: Option<TracedScene>,
+    /// Made by the first frame that takes bounce light.
+    pub(crate) bounce_light: Option<BounceLightPass>,
     pub(crate) sky: SkyPass,
     pub(crate) atmosphere: AtmospherePass,
     /// The frame's lights as shaders read them, and their binning into the view's clusters.
@@ -83,21 +89,24 @@ impl Passes {
     /// - The upscale's, the sky's and the atmosphere's are made here, even for games that never
     ///   use them. Made by the first frame that needed them, each held a first start's first frame
     ///   about 0.1 s on an M5 Max. Here they're made beside view shading's, which takes 0.64 s.
-    /// - SMAA's, the path tracer's and the view modes' wait for the first frame that uses them.
+    /// - SMAA's, the path tracer's, bounce light's and the view modes' wait for the first frame
+    ///   that uses them.
     pub(crate) fn new(
         device: &Arc<Device>,
         format: Format,
         settings: &Settings<'_>,
     ) -> Result<Self> {
         let upload_budget = settings.upload_budget;
-        // Without ray queries, the path tracer builds each mesh's hierarchy from what the mesh
-        // pass keeps of it.
-        let keeps_sources = settings.tracing != Tracing::Off && !device.ray_query();
+        let traces = settings.traces();
+        // Without ray queries, the path tracer and bounce light build each mesh's hierarchy from
+        // what the mesh pass keeps of it.
+        let keeps_sources = traces && !device.ray_query();
         thread::scope(|scope| {
             let shaders = settings.shaders;
             let meshes = parallel::make(scope, || {
                 MeshPass::new(device, upload_budget, shaders, keeps_sources)
             });
+            let traced = traces.then(|| parallel::make(scope, || TracedScene::new(device)));
             let view = parallel::make(scope, || ViewPass::new(device, format));
             let bloom = parallel::make(scope, || BloomPass::new(device));
             let tonemap = parallel::make(scope, || TonemapPass::new(device, format));
@@ -130,6 +139,8 @@ impl Passes {
                 upscale: upscale.made()?,
                 view_mode: None,
                 trace: None,
+                traced: traced.map(parallel::Making::made).transpose()?,
+                bounce_light: None,
                 sky: sky.made()?,
                 atmosphere: atmosphere.made()?,
                 lighting: lighting.made()?,

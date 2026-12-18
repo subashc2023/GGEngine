@@ -17,9 +17,9 @@
 use gg_core::math::DVec3;
 
 use crate::{
-    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Draws,
-    Fog, Lens, MotionBlur, Reflections, RenderData, RenderLight, ShadowQuality, SkyImage,
-    Tonemapper, Viewpoint,
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, BounceLight, ColorGrading,
+    DepthOfField, Draws, Fog, Lens, MotionBlur, Reflections, RenderData, RenderLight,
+    ShadowQuality, SkyImage, Tonemapper, Viewpoint,
 };
 
 /// How many frames in a row draw the view from the same inputs before it's kept.
@@ -48,6 +48,7 @@ struct Inputs {
     bloom: f32,
     color_grading: ColorGrading,
     ambient_occlusion: Option<AmbientOcclusion>,
+    bounce_light: Option<BounceLight>,
     fog: Option<Fog>,
     reflections: Option<Reflections>,
     atmosphere: Option<Atmosphere>,
@@ -78,6 +79,7 @@ impl Inputs {
             bloom,
             color_grading,
             ambient_occlusion,
+            bounce_light,
             fog,
             reflections,
             atmosphere,
@@ -123,6 +125,7 @@ impl Inputs {
             bloom,
             color_grading,
             ambient_occlusion,
+            bounce_light,
             fog,
             reflections,
             atmosphere,
@@ -233,6 +236,7 @@ mod tests {
             bloom: 0.0,
             color_grading: ColorGrading::IDENTITY,
             ambient_occlusion: None,
+            bounce_light: None,
             fog: None,
             reflections: None,
             depth_of_field: None,
@@ -317,7 +321,7 @@ mod tests {
         for (i, change) in over.into_iter().enumerate() {
             assert_eq!(settle(&mut kept, change), Some(0), "change {i}");
         }
-        let under: [Change; 24] = [
+        let under: [Change; 25] = [
             |data| RenderData {
                 clear_color: [0.1; 4],
                 ..data
@@ -361,6 +365,10 @@ mod tests {
             },
             |data| RenderData {
                 ambient_occlusion: Some(AmbientOcclusion::default()),
+                ..data
+            },
+            |data| RenderData {
+                bounce_light: Some(BounceLight::default()),
                 ..data
             },
             |data| RenderData {

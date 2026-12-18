@@ -143,6 +143,10 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Paths traced as Cycles renders them**: textbook paths, emitters lighting what they face and
   nothing clamped, held pixel by pixel to Cycles' renders of the Cornell box;
   KHR_materials_specular's factor (2026-12-14)
+- **Bounce light (DDGI probes)**: shared `TracedScene` over 4-wide walked BVH or ray queries,
+  three toroidal 24×12×24 probe cascades with geometry-only irradiance, sky visibility and specular
+  occlusion, `Environment::bounce_light`, opt-in `App::bounce_light()`, `"Global illumination"`
+  setting, `bounce_light` view mode and pass, and GPU regression tests (2026-12-18)
 - **Paths ended and lit by chance, exactly**: pbrt's Russian roulette and one light a point, held to
   Cycles in the box lit by point lights and the sun (2026-12-15)
 - **Rough metals as Cycles renders them**: a metal's light scattered more than once, as Cycles'
@@ -341,7 +345,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
 | Fog: local volumes, fog that drifts, lamps' shadows in it, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue; its cover kept between frames, or one per band of distance for long reaches; a floor on the sky's light it keeps from covered air | A game needs mist or shadowed lamps, cheaper fog, a reach past 500, or covered fog reads as black smoke |
-| AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced; the sky's light kept off covered surfaces, once there's bounce light | A look, projection or device needs it |
+| AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
 | The tile grid drawn in 3D at scale: machines, belts and items as instanced models, culled by chunk, measured first at 100,000 machines; walls cut away near the cursor | A 3D flagship begins |
@@ -353,7 +357,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
-| Ray-traced GI and reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
+| Ray-traced reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
 | The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures, smooth meshes, glass and image skies, a scene each: spots' cones and lights' ranges | Traced views must stand for Blender's light past those |
 
 ### Text, a game's UI and audio

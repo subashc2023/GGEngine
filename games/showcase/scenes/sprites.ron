@@ -841,6 +841,7 @@
                     power: (1.0, 1.0, 1.0),
                 ),
                 ambient_occlusion: None,
+                bounce_light: None,
                 fog: None,
                 reflections: None,
                 depth_of_field: None,

@@ -306,6 +306,8 @@ pub struct ViewportSettings {
 pub enum Pass {
     /// Ambient occlusion: the light from all around reaches every point whole.
     AmbientOcclusion,
+    /// Bounce light: the sky lights every point whole, as without it.
+    BounceLight,
     /// Reflections: what's opaque shows the sky's specular light in their place.
     Reflections,
     /// The lights' shadows: none casts any.
@@ -331,8 +333,9 @@ pub enum Pass {
 
 impl Pass {
     /// Every pass, in the order of its variants.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::AmbientOcclusion,
+        Self::BounceLight,
         Self::Reflections,
         Self::Shadows,
         Self::Fog,
@@ -397,8 +400,10 @@ pub enum ViewMode {
     /// The light the frame's lights shade it with, the sun's among them, shadows and all, exposed
     /// and tonemapped as the view's light is.
     DirectLight,
-    /// The sky's diffuse and specular light, darkened by occlusion. This and the next three read as
-    /// [`ViewMode::DirectLight`].
+    /// The light from all around, diffused and reflected, darkened by occlusion: the sky's, and
+    /// bounce light's probes' where the view takes them.
+    ///
+    /// This and the next three read as [`ViewMode::DirectLight`].
     SkyLight,
     /// The view's reflection. It takes the place of as much of the sky's specular light.
     Reflection,
@@ -410,6 +415,11 @@ pub enum ViewMode {
     /// The light it reflects: the frame's lights' highlights, the sky's specular light and the
     /// view's reflection.
     SpecularLight,
+    /// Indirect diffuse and specular light from bounce light's probes, darkened by occlusion and
+    /// excluding direct sky light; black where the view takes no bounce light.
+    ///
+    /// Read as [`ViewMode::DirectLight`].
+    BounceLight,
     /// The view's reflection as its ray found it, before the blur by roughness.
     ///
     /// It's the light found times how far it's trusted, black where it found nothing. It covers
