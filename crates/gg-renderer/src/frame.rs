@@ -587,6 +587,8 @@ struct Viewing<'a> {
     image_shown: Option<&'a str>,
     /// Whether the view shows paths traced: `Some(true)` if the renderer traces.
     path_traced: Option<bool>,
+    /// Whether the traced scene uses hardware ray queries ([`TracedScene::uses_queries`]).
+    uses_queries: bool,
     raster_skipped: bool,
     ids_only: bool,
     /// The emitters the traced scene plans its tree's room for ([`TracedScene::emitter_room`]).
@@ -1095,6 +1097,11 @@ impl Renderer {
             smaa: decided.antialiasing == Antialiasing::Smaa,
             image_shown: decided.image_shown,
             path_traced: decided.path_traced,
+            uses_queries: self
+                .passes
+                .traced
+                .as_ref()
+                .is_some_and(TracedScene::uses_queries),
             raster_skipped: decided.raster_skipped,
             ids_only: decided.ids_only,
             emitter_room: self
@@ -1286,11 +1293,22 @@ impl Renderer {
             _ => None,
         };
         let has_bounce_plan = planned_bounce_state.is_some();
+        let skin_buffer = match &planned {
+            ViewPlan::View(view) => view.skin.as_ref().map(SkinPlan::buffer),
+            ViewPlan::Kept(_) | ViewPlan::Pixels(_) | ViewPlan::Nothing => None,
+        };
         // What rays trace, gathered once for paths and bounce light alike.
         let gathered = match &mut self.passes.traced {
             Some(traced) if traces_paths || has_bounce_plan => {
                 let uploaded = self.passes.meshes.uploaded();
-                Some(traced.gather(&mut frame, &mut self.passes.meshes, data.draws, uploaded)?)
+                Some(traced.gather(
+                    &mut frame,
+                    &mut self.passes.meshes,
+                    &self.passes.skinning,
+                    skin_buffer,
+                    data.draws,
+                    uploaded,
+                )?)
             }
             _ => None,
         };
@@ -1667,10 +1685,12 @@ impl Renderer {
             self.untraced_warned = false;
         }
         if path_traced == Some(true)
-            && self.passes.trace.is_none()
-            && let Some(traced) = &self.passes.traced
+            && let Some(traced) = &mut self.passes.traced
         {
-            self.passes.trace = Some(TracePass::new(&self.device, traced.uses_queries())?);
+            traced.ensure_emitter_pipelines()?;
+            if self.passes.trace.is_none() {
+                self.passes.trace = Some(TracePass::new(&self.device, traced.uses_queries())?);
+            }
         }
         Ok(())
     }
@@ -1743,6 +1763,9 @@ impl Renderer {
             }
             if self.passes.traced.is_none() {
                 self.passes.traced = Some(TracedScene::new(&self.device)?);
+            }
+            if let Some(traced) = &mut self.passes.traced {
+                traced.ensure_emitter_pipelines()?;
             }
         } else if renders_view && !bounce_retained {
             self.carried.bounce.forget();

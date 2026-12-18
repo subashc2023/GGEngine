@@ -6,8 +6,8 @@
 //!
 //! | | Ray queries | Without them |
 //! |---|---|---|
-//! | A model mesh's level 0 | A BLAS, reading its packed vertices in place | A hierarchy of boxes gg-bvh builds over its triangles, from its [`Source`], with the triangles' corners in its leaves' order |
-//! | The instances | A TLAS | [`Instance`]s, and gg-bvh's [`Scene`](gg_bvh::Scene): a hierarchy over the instances' parts |
+//! | A model mesh's level 0 | A BLAS, reading its packed vertices in place (compacted after two frames); skinned meshes use a [`DynamicBlas`] over the frame's skinned vertices | A 4-wide hierarchy of boxes (`Node4`) gg-bvh builds over unskinned triangles, from its [`Source`], with the triangles' corners in its leaves' order |
+//! | The instances | A TLAS (refit while topology holds, rebuilt when settled) | [`Instance`]s, and gg-bvh's [`Scene`](gg_bvh::Scene): a 4-wide hierarchy over the instances' parts |
 //!
 //! Either way:
 //!
@@ -17,26 +17,30 @@
 //!   one left out. Beside them sits a table of what hits on each read.
 //! - Geometry keys are tracked separately from hit-shading rows. When only material, tint or
 //!   emissive fields change, only the hit (and emitter) tables upload, with no TLAS or scene-BVH
-//!   rebuild.
+//!   rebuild. Pure BLAS compactions and settling rebuilds update acceleration structures without
+//!   reporting a geometry change.
 //! - Rays test what they find of an instance whose material masks or lets light through
 //!   (`TracedInstance::tested`), and take the rest as found. Through ray queries, a mesh's BLAS
 //!   meets each triangle once while an instance of it is tested, as shadow rays passing glass and
 //!   blends need.
-//! - Through ray queries on a device with micromaps, a mesh traced under a masked material also
-//!   has a BLAS over opacity micromaps, by which rays skip the alpha test where its answer is
-//!   certain, as [`Micromaps`] says.
+//! - Through ray queries on a device with micromaps, an unskinned mesh traced under a masked
+//!   material also has a BLAS over opacity micromaps, by which rays skip the alpha test where its
+//!   answer is certain, as [`Micromaps`] says.
 //! - The emitters, every triangle of the instances that give off light, are in a table written as
-//!   they change, with an emitter tree built over them in a frame's graph buffer.
+//!   they change, with a multi-workgroup chain of compute passes building or refitting an emitter
+//!   light tree over them in a frame's graph buffer.
 //!
 //! A frame gathers the instances again only where what they're gathered from changed since the
 //! last gather: the scene's instances, the shaders, the meshes, textures and materials, the
-//! floating origin, or the frame's model draws. Retained scene instances are cached across frames
-//! that change only dynamic draws. A frame that doesn't trace costs nothing.
+//! floating origin, active skins, or the frame's model draws. Retained scene instances are cached
+//! across frames that change only dynamic draws or skins. A frame that doesn't trace costs
+//! nothing.
 //!
 //! [`Tracing`]: crate::Tracing
 
 use std::collections::{HashMap, HashSet};
 use std::mem::offset_of;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -47,14 +51,15 @@ use gg_bvh::{Placed, Scene as Parts, Top};
 use gg_core::math::{DMat4, DVec3, Mat4, Vec3};
 use gg_core::{Result, label};
 use gg_gpu::{
-    Blas, BufferId, ComputePipeline, Device, Frame, GpuBuffer, Graph, Opacity, PassId, Tlas,
-    TlasInstance, Triangles,
+    Blas, BufferId, ComputePipeline, Device, DynamicBlas, Frame, GpuBuffer, Graph, GraphTriangles,
+    Opacity, PassId, Tlas, TlasInstance, Triangles,
 };
 use tracing::debug;
 
 use crate::mesh::{MeshPass, TracedInstance, TracedMesh};
 use crate::packed::HEADER_VERTICES;
-use crate::trace::TracePush;
+use crate::skin::Skinning;
+use crate::trace::{QUERIED, TracePush, WALKED};
 use crate::{Draws, PackedVertex, codes, halves};
 
 static OPACITY_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/opacity.spv"));
@@ -69,16 +74,33 @@ const MICROMAP_LEVEL: u32 = 5;
 /// The most bytes of micromaps' [`Opacity`] a frame bakes past its first mesh's: the rest wait.
 const MOST_BAKED: u64 = 64 << 20;
 
-/// The most workgroups across a dispatch of `opacity_main` (`shaders/opacity.slang`).
+/// The most workgroups across a dispatch of `opacity_main` (`shaders/opacity.slang`) and the
+/// emitter passes.
 ///
 /// Matches Vulkan's minimum `maxComputeWorkGroupCount`; remaining triangles dispatch along Y.
 const MOST_GROUPS: u32 = 65_535;
 
-/// The bytes the emitters' tree takes for each emitter it has room for, at most.
-///
-/// Holds two nodes of 48 bytes, a key of 8 bytes and three words, as `parts_of` in
-/// `shaders/emitter_tree.slang` lays them out.
-const TREE_BYTES: u64 = 116;
+/// Threads per workgroup in the emitter tree's build passes: `BUILDING` in
+/// `shaders/emitter_tree.slang`.
+const BUILDING: u32 = 256;
+
+/// Most workgroups in a radix-sort pass: `MAX_SORT_GROUPS` in `shaders/emitter_tree.slang`.
+const MAX_SORT_GROUPS: u32 = 256;
+
+/// Per-emitter bytes of the emitters' tree buffer before radix-sort scratch: `parts_of` in
+/// `shaders/emitter_tree.slang`.
+const TREE_BYTES: u64 = 136;
+
+/// Consecutive in-place refits a [`DynamicBlas`] performs before a full rebuild restores BVH
+/// quality.
+const MAX_BLAS_UPDATES: u32 = 16;
+
+/// Consecutive in-place refits a [`Tlas`] performs before a full rebuild restores BVH quality.
+const MAX_TLAS_UPDATES: u32 = 16;
+
+/// Bit 31 of a compaction tag's low half distinguishes a micromap BLAS tag from a static mesh
+/// handle.
+const MICROMAP_TAG_BIT: u32 = 1 << 31;
 
 /// Unfinished transfer submissions past which walked BVH streaming pauses for a frame.
 const MAX_UPLOADS_BEHIND: u64 = 2;
@@ -94,6 +116,47 @@ const BUILD_TIME: Duration = Duration::from_millis(50);
 /// Past a few tens, more take nothing off a walk: on Sponza and Bistro, 16 a mesh and 256 walk
 /// within a twentieth of each other.
 const TOP_PARTS: usize = 32;
+
+/// How many workgroups the centroid, Morton and radix-sort passes dispatch for `count` emitters:
+/// `sort_groups` in `shaders/emitter_tree.slang`.
+fn sort_groups(count: u32) -> u32 {
+    count.div_ceil(BUILDING).clamp(1, MAX_SORT_GROUPS)
+}
+
+/// Returns the emitter tree buffer byte size for up to `room` emitters.
+///
+/// Strictly bounds `parts_of` in `shaders/emitter_tree.slang` for every count in `1..=room.max(1)`.
+fn tree_bytes(room: u32) -> u64 {
+    let room = room.max(1);
+    u64::from(room) * TREE_BYTES + 1024 * (u64::from(sort_groups(room)) + 1)
+}
+
+/// Encodes a compaction query tag for static mesh `mesh` at `generation`.
+fn static_tag(generation: u32, mesh: u32) -> u64 {
+    debug_assert!(mesh & MICROMAP_TAG_BIT == 0);
+    (u64::from(generation) << 32) | u64::from(mesh)
+}
+
+/// Encodes a compaction query tag for a micromap BLAS with `tag_id` at `generation`.
+fn micromap_tag(generation: u32, tag_id: u32) -> u64 {
+    (u64::from(generation) << 32) | u64::from(tag_id | MICROMAP_TAG_BIT)
+}
+
+/// Advances a non-zero compaction generation counter.
+fn next_gen(counter: &mut u32) -> u32 {
+    *counter = counter.wrapping_add(1);
+    if *counter == 0 {
+        *counter = 1;
+    }
+    *counter
+}
+
+/// Advances a 31-bit micromap tag identifier.
+fn next_tag_id(counter: &mut u32) -> u32 {
+    let id = *counter & !MICROMAP_TAG_BIT;
+    *counter = counter.wrapping_add(1) & !MICROMAP_TAG_BIT;
+    id
+}
 
 /// The most parts a scene of `instances` opens them into.
 ///
@@ -237,6 +300,35 @@ impl GeometryKey {
     }
 }
 
+/// Patches compacted BLAS `(old, new)` addresses in both committed `instances` and `geometry` keys.
+///
+/// Returns whether any committed instance's BLAS address changed and needs a TLAS sync rebuild.
+fn patch_compacted_swaps(
+    instances: &mut [TlasInstance],
+    geometry: &mut [GeometryKey],
+    swaps: &[(u64, u64)],
+) -> bool {
+    let mut patched = false;
+    for instance in instances {
+        for &(old, new) in swaps {
+            if instance.blas == old {
+                instance.blas = new;
+                patched = true;
+                break;
+            }
+        }
+    }
+    for key in geometry {
+        for &(old, new) in swaps {
+            if key.accel_address == old {
+                key.accel_address = new;
+                break;
+            }
+        }
+    }
+    patched
+}
+
 /// An instance as a walk finds it: `Instance` in `shaders/trace.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -296,7 +388,179 @@ const _: () = {
     assert!(offset_of!(OpacityPush, padding) == 52);
 };
 
-/// BLASes over opacity micromaps for masked instances on devices that support micromaps.
+/// The 10 compute pipelines building and refitting the multi-workgroup emitter light tree
+/// (`shaders/trace.slang`).
+struct EmitterPipelines {
+    centroids: ComputePipeline,
+    morton: ComputePipeline,
+    radix_hist: ComputePipeline,
+    radix_scan: ComputePipeline,
+    radix_scatter: ComputePipeline,
+    topology: ComputePipeline,
+    partition: ComputePipeline,
+    leaves: ComputePipeline,
+    subtrees: ComputePipeline,
+    trunk: ComputePipeline,
+}
+
+impl EmitterPipelines {
+    fn new(device: &Arc<Device>, spirv: &[u8]) -> Result<Self> {
+        let make = |name, entry| ComputePipeline::new(device, name, spirv, entry);
+        Ok(Self {
+            centroids: make("path traced emitters centroids", c"emitters_centroids_main")?,
+            morton: make("path traced emitters morton", c"emitters_morton_main")?,
+            radix_hist: make(
+                "path traced emitters radix hist",
+                c"emitters_radix_hist_main",
+            )?,
+            radix_scan: make(
+                "path traced emitters radix scan",
+                c"emitters_radix_scan_main",
+            )?,
+            radix_scatter: make(
+                "path traced emitters radix scatter",
+                c"emitters_radix_scatter_main",
+            )?,
+            topology: make("path traced emitters topology", c"emitters_topology_main")?,
+            partition: make("path traced emitters partition", c"emitters_partition_main")?,
+            leaves: make("path traced emitters leaves", c"emitters_leaves_main")?,
+            subtrees: make("path traced emitters subtrees", c"emitters_subtrees_main")?,
+            trunk: make("path traced emitters trunk", c"emitters_trunk_main")?,
+        })
+    }
+}
+
+/// The 18 compute passes and tree buffer for the emitter light tree in a frame's graph.
+#[derive(Clone, Copy)]
+struct EmitterPlan {
+    tree: BufferId,
+    centroids: PassId,
+    morton: PassId,
+    radix_scan: [PassId; 4],
+    radix_scatter: [PassId; 4],
+    radix_hist: [PassId; 3],
+    topology: PassId,
+    partition: PassId,
+    leaves: PassId,
+    subtrees: PassId,
+    trunk: PassId,
+}
+
+impl EmitterPlan {
+    /// Declares all 18 emitter-tree passes writing `tree` in strict pipeline order, reading `skin`
+    /// where shaders read `Traced::vertices` (`centroids`, `morton`, `leaves`).
+    fn new(graph: &mut Graph, tree: BufferId, skin: Option<BufferId>) -> Self {
+        let add = |graph: &mut Graph, label, reads_skin: bool| {
+            let mut pass = graph.compute(label).write_buffer(tree);
+            if reads_skin && let Some(skin) = skin {
+                pass = pass.read_buffer(skin);
+            }
+            pass.add()
+        };
+        let centroids = add(graph, label!("path traced emitters centroids"), true);
+        let morton = add(graph, label!("path traced emitters morton"), true);
+        let scan_labels = [
+            label!("path traced emitters radix scan 0"),
+            label!("path traced emitters radix scan 1"),
+            label!("path traced emitters radix scan 2"),
+            label!("path traced emitters radix scan 3"),
+        ];
+        let scatter_labels = [
+            label!("path traced emitters radix scatter 0"),
+            label!("path traced emitters radix scatter 1"),
+            label!("path traced emitters radix scatter 2"),
+            label!("path traced emitters radix scatter 3"),
+        ];
+        let hist_labels = [
+            label!("path traced emitters radix hist 1"),
+            label!("path traced emitters radix hist 2"),
+            label!("path traced emitters radix hist 3"),
+        ];
+        let mut radix_scan = [centroids; 4];
+        let mut radix_scatter = [centroids; 4];
+        let mut radix_hist = [centroids; 3];
+        for p in 0..4 {
+            if p > 0 {
+                radix_hist[p - 1] = add(graph, hist_labels[p - 1], false);
+            }
+            radix_scan[p] = add(graph, scan_labels[p], false);
+            radix_scatter[p] = add(graph, scatter_labels[p], false);
+        }
+        let topology = add(graph, label!("path traced emitters topology"), false);
+        let partition = add(graph, label!("path traced emitters partition"), false);
+        let leaves = add(graph, label!("path traced emitters leaves"), true);
+        let subtrees = add(graph, label!("path traced emitters subtrees"), false);
+        let trunk = add(graph, label!("path traced emitters trunk"), false);
+        Self {
+            tree,
+            centroids,
+            morton,
+            radix_scan,
+            radix_scatter,
+            radix_hist,
+            topology,
+            partition,
+            leaves,
+            subtrees,
+            trunk,
+        }
+    }
+}
+
+/// Where a static or micromap BLAS sits in its two-frame delayed compaction lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compaction {
+    /// Waiting for a frame with spare compaction query slots.
+    PendingQuery,
+    /// Query recorded in `frame` under `generation`; results arrive two frames later.
+    Queried { generation: u32, frame: u64 },
+    /// Compacted size received; scheduled for `Build::compact_blas` in this frame's build pass.
+    PendingCopy,
+    /// Compacted, or compaction could not shrink the BLAS.
+    Done,
+}
+
+/// Which BLAS entry a queued or in-flight compaction tracks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompactionTarget {
+    Static(u32),
+    Micromap((u32, u32)),
+}
+
+/// A compaction copy scheduled for this frame's build pass.
+#[derive(Clone, Copy)]
+enum PendingCompact {
+    Static {
+        mesh: u32,
+        generation: u32,
+        compacted_size: u64,
+    },
+    Micromap {
+        key: (u32, u32),
+        generation: u32,
+        compacted_size: u64,
+    },
+}
+
+/// A static mesh's BLAS and compaction state.
+struct StaticBlas {
+    built_from: u64,
+    opaque: bool,
+    blas: Blas,
+    generation: u32,
+    compaction: Compaction,
+}
+
+/// A micromap BLAS and compaction state.
+struct MicromapBlas {
+    built_from: u64,
+    blas: Blas,
+    generation: u32,
+    tag_id: u32,
+    compaction: Compaction,
+}
+
+/// BLASes over opacity micromaps for masked unskinned instances on devices that support micromaps.
 ///
 /// Rays skip the alpha test where the micromap's answer is certain. `shaders/opacity.slang` says
 /// how they're baked.
@@ -313,8 +577,17 @@ struct Micromaps {
     level: u32,
     /// The meshes' [`changes`](MeshPass::changes) the rest were found at.
     changes: u64,
-    /// By mesh and material: the address of the vertices baked, and the BLAS.
-    built: HashMap<(u32, u32), (u64, Blas)>,
+    /// By mesh and material: the baked BLAS and its compaction state.
+    built: HashMap<(u32, u32), MicromapBlas>,
+    /// Maps active 31-bit compaction tag IDs back to `(mesh, material)` keys in `built`.
+    tag_keys: HashMap<u32, (u32, u32)>,
+    next_tag_id: u32,
+    /// Set when the last recorded frame installed new micromap BLASes, forcing a gather next frame.
+    just_built: bool,
+    /// Set when a masked instance skipped queuing due to an upload in that frame.
+    needs_queue: bool,
+    /// Candidate `needs_queue` discovered during the current gather, committed on success.
+    next_needs_queue: bool,
     /// By mesh and material: found since the last frame planned its bakes, in order.
     queued: Vec<(u32, u32)>,
     /// Candidates discovered during the current gather, merged into `queued` on commit.
@@ -346,12 +619,66 @@ impl Micromaps {
             level: MICROMAP_LEVEL.min(device.most_micromap_level()),
             changes: 0,
             built: HashMap::new(),
+            tag_keys: HashMap::new(),
+            next_tag_id: 0,
+            just_built: false,
+            needs_queue: false,
+            next_needs_queue: false,
             queued: Vec::new(),
             next_queued: Vec::new(),
             planned: Vec::new(),
             baking: Vec::new(),
         })
     }
+}
+
+/// A skinned mesh's dynamic BLAS and the joint pose it currently holds.
+struct SkinnedBlas {
+    source_addr: u64,
+    blas: DynamicBlas,
+    updates: u32,
+    last_joints: Vec<Mat4>,
+    was_skinned: bool,
+}
+
+/// Per-frame deduplication state for skinned meshes during [`Queried::gather`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkinnedState {
+    Unseen,
+    /// Initial [`DynamicBlas`] build is scheduled this frame; instances wait until the next frame.
+    Building,
+    /// Existing [`DynamicBlas`] was checked and is ready for tracing this frame.
+    Ready,
+}
+
+/// What a frame's build pass records for one skinned mesh.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkinnedWork {
+    Build,
+    Update,
+    Rebuild,
+}
+
+/// A skinned mesh's dynamic BLAS work scheduled for this frame's build pass.
+struct SkinnedTask {
+    mesh: u32,
+    offset: u64,
+    vertex_count: u32,
+    triangles: u32,
+    opaque: bool,
+    source_addr: u64,
+    work: SkinnedWork,
+    /// Staged joint range in `Queried::staged_joints` for pose-updating tasks, or `None` for
+    /// settling rebuilds.
+    joints: Option<Range<usize>>,
+}
+
+/// What this frame's build pass records for the TLAS.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TlasAction {
+    None,
+    Build,
+    Update,
 }
 
 /// A model mesh's level 0 as its hierarchy is built from.
@@ -406,11 +733,11 @@ fn build_mesh(index: u32, source: &Source) -> gg_bvh::Mesh {
     mesh
 }
 
-/// A mesh's hierarchy on the GPU.
+/// A mesh's 4-wide hierarchy on the GPU.
 struct Hierarchy {
     /// The address of the vertices it was built from.
     built_from: u64,
-    /// `Node`s and `MeshTriangle`s in `shaders/trace.slang`.
+    /// `Node4`s (`[u32; 16]`) and `MeshTriangle`s in `shaders/trace.slang`.
     nodes: GpuBuffer,
     triangles: GpuBuffer,
     /// What frames have yet to copy into them.
@@ -487,12 +814,33 @@ impl Hierarchy {
     }
 }
 
+/// Inputs to [`Queried::gather`].
+struct GatherInputs<'a> {
+    meshes: &'a MeshPass,
+    skinning: &'a Skinning,
+    skin_buffer: Option<BufferId>,
+    draws: &'a Draws,
+    uploaded: bool,
+    found: &'a [TracedInstance],
+}
+
+/// What [`Queried::gather`] found beyond the instance lists.
+struct GatherOutcome {
+    /// True if an instance was omitted while its initial [`DynamicBlas`] builds or swaps.
+    waiting: bool,
+    /// True if any skinned mesh's pose or skinning state changed (restarts accumulation).
+    skinned_pose_changed: bool,
+    /// True if a skinned [`DynamicBlas`] settled with a rebuild (rebuilds TLAS without restarting).
+    settling_tlas: bool,
+    /// True if this gather traced or scheduled any actively skinned mesh.
+    has_active_skinned: bool,
+}
+
 /// What rays find hits in through ray queries.
 struct Queried {
     tlas: Tlas,
-    /// By mesh handle: the address of the vertices it was built from, whether it's opaque, and
-    /// its BLAS.
-    blases: Vec<Option<(u64, bool, Blas)>>,
+    /// By mesh handle: the static BLAS and its compaction state.
+    blases: Vec<Option<StaticBlas>>,
     /// By mesh handle: whether rays test what they find of an instance of it, this frame.
     tested: Vec<bool>,
     micromaps: Option<Micromaps>,
@@ -501,28 +849,243 @@ struct Queried {
     next: Vec<TlasInstance>,
     /// Their table, and how many rows it holds.
     table: Option<(GpuBuffer, usize)>,
+    /// What this frame's build pass records for `tlas`, and consecutive refits since a full build.
+    tlas_action: TlasAction,
+    tlas_updates: u32,
+    /// Latched by [`TracedScene::invalidated`] so floating-origin rebases force a full TLAS build.
+    force_tlas_build: bool,
+    /// Latched when compaction swaps patched committed BLAS addresses and `table` + `tlas` still
+    /// need a sync upload and rebuild.
+    pending_compaction_sync: bool,
+    /// Monotonic generation for compaction tags.
+    compaction_gen: u32,
+    /// BLASes waiting for a frame with compaction query slots.
+    compaction_queue: Vec<CompactionTarget>,
+    /// BLASes with in-flight compaction queries (used to self-heal across skipped frames).
+    compaction_in_flight: Vec<CompactionTarget>,
+    /// Compaction copies scheduled for this frame's build pass.
+    pending_compacts: Vec<PendingCompact>,
+    /// `(old_address, new_address)` pairs from compactions recorded in the previous frame, patched
+    /// into `instances` and `geometry` at the start of the next frame without restarting samples.
+    compacted_swaps: Vec<(u64, u64)>,
+    /// By mesh handle: skinned meshes' dynamic BLASes.
+    skinned_blases: Vec<Option<SkinnedBlas>>,
+    /// Per-gather deduplication state indexed by mesh handle.
+    skinned_state: Vec<SkinnedState>,
+    /// Skinned dynamic BLAS builds, updates and rebuilds scheduled for this frame's build pass.
+    skinned_work: Vec<SkinnedTask>,
+    /// Flat staging buffer for pose-updating `SkinnedTask` joint arrays.
+    staged_joints: Vec<Mat4>,
+    /// Skinned mesh handles that fell back to unskinned tracing this gather, cleared on commit.
+    unskinned_meshes: Vec<u32>,
+    /// Whether the previous committed gather traced or built any actively skinned mesh.
+    has_active_skinned: bool,
 }
 
 impl Queried {
+    /// Patches BLAS addresses compacted in the previous frame into `instances` and `geometry`.
+    ///
+    /// Returns whether any live instance's address changed and needs a TLAS sync rebuild.
+    fn apply_compacted_swaps(&mut self, geometry: &mut [GeometryKey]) -> bool {
+        if self.compacted_swaps.is_empty() {
+            return false;
+        }
+        let patched = patch_compacted_swaps(&mut self.instances, geometry, &self.compacted_swaps);
+        self.compacted_swaps.clear();
+        patched
+    }
+
+    /// Consumes compacted BLAS sizes ready from two frames ago and self-heals timed-out queries.
+    fn poll_compactions(&mut self, frame: &Frame<'_>) {
+        // Recover entries if a prior frame prepared compactions without finishing `record`.
+        for compact in self.pending_compacts.drain(..) {
+            match compact {
+                PendingCompact::Static {
+                    mesh, generation, ..
+                } => {
+                    if let Some(Some(entry)) = self.blases.get_mut(mesh as usize)
+                        && entry.generation == generation
+                        && entry.compaction == Compaction::PendingCopy
+                    {
+                        entry.compaction = Compaction::PendingQuery;
+                        self.compaction_queue.push(CompactionTarget::Static(mesh));
+                    }
+                }
+                PendingCompact::Micromap {
+                    key, generation, ..
+                } => {
+                    if let Some(micromaps) = &mut self.micromaps
+                        && let Some(entry) = micromaps.built.get_mut(&key)
+                        && entry.generation == generation
+                        && entry.compaction == Compaction::PendingCopy
+                    {
+                        entry.compaction = Compaction::PendingQuery;
+                        self.compaction_queue.push(CompactionTarget::Micromap(key));
+                    }
+                }
+            }
+        }
+        for &(tag, compacted_size) in frame.compacted_sizes() {
+            let generation = (tag >> 32) as u32;
+            let low = tag as u32;
+            if low & MICROMAP_TAG_BIT == 0 {
+                if let Some(Some(entry)) = self.blases.get_mut(low as usize)
+                    && matches!(
+                        entry.compaction,
+                        Compaction::Queried { generation: g, .. } if g == generation
+                    )
+                {
+                    if compacted_size == 0 || compacted_size >= entry.blas.size() {
+                        entry.compaction = Compaction::Done;
+                    } else {
+                        entry.compaction = Compaction::PendingCopy;
+                        self.pending_compacts.push(PendingCompact::Static {
+                            mesh: low,
+                            generation,
+                            compacted_size,
+                        });
+                    }
+                }
+            } else if let Some(micromaps) = &mut self.micromaps {
+                let tag_id = low & !MICROMAP_TAG_BIT;
+                if let Some(&key) = micromaps.tag_keys.get(&tag_id)
+                    && let Some(entry) = micromaps.built.get_mut(&key)
+                    && matches!(
+                        entry.compaction,
+                        Compaction::Queried { generation: g, .. } if g == generation
+                    )
+                {
+                    if compacted_size == 0 || compacted_size >= entry.blas.size() {
+                        entry.compaction = Compaction::Done;
+                        micromaps.tag_keys.remove(&tag_id);
+                    } else {
+                        entry.compaction = Compaction::PendingCopy;
+                        self.pending_compacts.push(PendingCompact::Micromap {
+                            key,
+                            generation,
+                            compacted_size,
+                        });
+                    }
+                }
+            }
+        }
+        if !self.compaction_in_flight.is_empty() {
+            let frame_number = frame.number();
+            let blases = &mut self.blases;
+            let micromaps = &mut self.micromaps;
+            let queue = &mut self.compaction_queue;
+            self.compaction_in_flight.retain(|&target| {
+                let compaction = match target {
+                    CompactionTarget::Static(mesh) => blases
+                        .get_mut(mesh as usize)
+                        .and_then(Option::as_mut)
+                        .map(|entry| &mut entry.compaction),
+                    CompactionTarget::Micromap(key) => micromaps
+                        .as_mut()
+                        .and_then(|m| m.built.get_mut(&key))
+                        .map(|entry| &mut entry.compaction),
+                };
+                let Some(compaction) = compaction else {
+                    return false;
+                };
+                match *compaction {
+                    Compaction::Queried { frame, .. } => {
+                        if frame_number > frame.saturating_add(2) {
+                            *compaction = Compaction::PendingQuery;
+                            queue.push(target);
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    Compaction::PendingQuery | Compaction::PendingCopy | Compaction::Done => false,
+                }
+            });
+        }
+    }
+
+    /// Submits queued compacted-size queries before passes begin, stopping if the frame reaches
+    /// `MAX_COMPACTION_QUERIES`.
+    fn submit_compaction_queries(&mut self, frame: &mut Frame<'_>) -> Result<()> {
+        if self.compaction_queue.is_empty() {
+            return Ok(());
+        }
+        let frame_number = frame.number();
+        while let Some(&target) = self.compaction_queue.first() {
+            let queued = match target {
+                CompactionTarget::Static(mesh) => {
+                    if let Some(Some(entry)) = self.blases.get_mut(mesh as usize)
+                        && entry.compaction == Compaction::PendingQuery
+                    {
+                        let tag = static_tag(entry.generation, mesh);
+                        if frame.query_compacted_size(&entry.blas, tag)? {
+                            entry.compaction = Compaction::Queried {
+                                generation: entry.generation,
+                                frame: frame_number,
+                            };
+                            self.compaction_in_flight.push(target);
+                            Some(true)
+                        } else {
+                            Some(false)
+                        }
+                    } else {
+                        None
+                    }
+                }
+                CompactionTarget::Micromap(key) => {
+                    if let Some(micromaps) = &mut self.micromaps
+                        && let Some(entry) = micromaps.built.get_mut(&key)
+                        && entry.compaction == Compaction::PendingQuery
+                    {
+                        let tag = micromap_tag(entry.generation, entry.tag_id);
+                        if frame.query_compacted_size(&entry.blas, tag)? {
+                            entry.compaction = Compaction::Queried {
+                                generation: entry.generation,
+                                frame: frame_number,
+                            };
+                            self.compaction_in_flight.push(target);
+                            Some(true)
+                        } else {
+                            Some(false)
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            match queued {
+                Some(true) | None => {
+                    self.compaction_queue.swap_remove(0);
+                }
+                Some(false) => break,
+            }
+        }
+        Ok(())
+    }
+
     /// Gathers candidate TLAS instances, hit rows, geometry keys, and emitters.
     ///
-    /// Builds BLASes for newly drawn meshes or meshes whose testing flag changed, and records
-    /// newly discovered micromap candidates without mutating committed micromap state.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "gather writes into caller-owned reusable scratch vectors"
-    )]
+    /// Builds static BLASes for newly drawn meshes or meshes whose testing flag changed, schedules
+    /// dynamic BLAS builds/updates/rebuilds for posed skinned meshes without mutating committed
+    /// pose history until `record_accel_build`, and records newly discovered micromap candidates
+    /// without mutating committed micromap state.
     fn gather(
         &mut self,
         frame: &mut Frame<'_>,
-        meshes: &MeshPass,
-        uploaded: bool,
-        found: &[TracedInstance],
+        inputs: &GatherInputs<'_>,
         traced: &mut Vec<Traced>,
         geometry: &mut Vec<GeometryKey>,
         emitters: &mut Vec<[u32; 2]>,
-    ) -> Result<()> {
+    ) -> Result<GatherOutcome> {
         let _zone = gg_core::zone!("traced queried gather");
+        let GatherInputs {
+            meshes,
+            skinning,
+            skin_buffer,
+            draws,
+            uploaded,
+            found,
+        } = *inputs;
         // A mesh gone or streamed anew has another BLAS made when next traced.
         for (index, held) in self.blases.iter_mut().enumerate() {
             let address = meshes
@@ -530,19 +1093,35 @@ impl Queried {
                 .map(|mesh| mesh.vertices.address());
             if held
                 .as_ref()
-                .is_some_and(|&(built, _, _)| Some(built) != address)
+                .is_some_and(|built| Some(built.built_from) != address)
+            {
+                *held = None;
+            }
+        }
+        for (index, held) in self.skinned_blases.iter_mut().enumerate() {
+            let address = meshes
+                .traced_mesh(index as u32)
+                .filter(|mesh| mesh.skinned)
+                .map(|mesh| mesh.vertices.address());
+            if held
+                .as_ref()
+                .is_some_and(|built| Some(built.source_addr) != address)
             {
                 *held = None;
             }
         }
         if let Some(micromaps) = &mut self.micromaps {
             micromaps.next_queued.clear();
+            micromaps.next_needs_queue = false;
             if micromaps.changes != meshes.changes() {
                 micromaps.changes = meshes.changes();
                 micromaps.built.clear();
+                micromaps.tag_keys.clear();
                 micromaps.queued.clear();
                 micromaps.planned.clear();
                 micromaps.baking.clear();
+                micromaps.just_built = false;
+                micromaps.needs_queue = false;
             }
         }
         self.tested.clear();
@@ -555,6 +1134,15 @@ impl Queried {
         }
         let uses_micromaps = self.micromaps.is_some();
         self.next.clear();
+        self.skinned_work.clear();
+        self.staged_joints.clear();
+        self.unskinned_meshes.clear();
+        self.skinned_state.fill(SkinnedState::Unseen);
+        let skin_base = skin_buffer.map(|buffer| frame.address(buffer));
+        let mut waiting = false;
+        let mut skinned_pose_changed = false;
+        let mut settling_tlas = false;
+        let mut has_active_skinned = false;
         for found in found {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
@@ -563,40 +1151,9 @@ impl Queried {
                 continue;
             }
             let index = found.mesh as usize;
-            if self.blases.len() <= index {
-                self.blases.resize_with(index + 1, || None);
-            }
             // A mesh is opaque unless rays test an instance of it, whose triangles they then meet
             // each once (`NO_DUPLICATE_ANY_HIT`). Opaque, Bistro's paths took 2.5% less time.
             let opaque = !self.tested.get(index).is_some_and(|&tested| tested);
-            let held = self.blases[index].as_ref();
-            if held.is_none_or(|&(_, built_opaque, _)| built_opaque != opaque) {
-                let blas = frame.build_blas(&triangles_of(&mesh, opaque), "traced mesh")?;
-                self.blases[index] = Some((mesh.vertices.address(), opaque, blas));
-            }
-            let Some((_, _, plain)) = self.blases[index].as_ref() else {
-                unreachable!("BLAS built or validated above");
-            };
-            let mut blas = plain;
-            // A micromap is baked for its material's alpha alone: an instance whose tint changes its
-            // alpha is tested by its own, in full.
-            let micromapped = found.masked && found.tint.w == 1.0;
-            if let (Some(micromaps), true) = (&mut self.micromaps, micromapped) {
-                let key = (found.mesh, found.material);
-                match micromaps.built.get(&key) {
-                    Some((baked, over)) if *baked == mesh.vertices.address() => blas = over,
-                    _ => {
-                        let planned = |bake: &Bake| (bake.mesh, bake.material) == key;
-                        let waiting = micromaps.queued.contains(&key)
-                            || micromaps.next_queued.contains(&key)
-                            || micromaps.planned.iter().any(planned);
-                        if !uploaded && !waiting {
-                            micromaps.next_queued.push(key);
-                        }
-                    }
-                }
-            }
-            let row = traced.len() as u32;
             let faces = if found.both_faces {
                 TlasInstance::BOTH_FACES
             } else {
@@ -604,11 +1161,184 @@ impl Queried {
             };
             // Rays test what they find of a tested instance (`covers`, `passed`). They take the rest
             // as found, even where another instance made their mesh's BLAS non-opaque.
-            let opaque = if found.tested {
+            let instance_opaque = if found.tested {
                 0
             } else {
                 TlasInstance::OPAQUE
             };
+            if mesh.skinned
+                && let Some(base) = skin_base
+                && let Some((planned_source, offset, vertex_count, joints_range)) =
+                    skinning.planned_skin(found.mesh)
+                && vertex_count > 0
+            {
+                let source_addr = mesh.vertices.address();
+                // A mesh replacement can finish streaming between `Skinning::plan` and
+                // `TracedScene::gather`; skip this transition frame rather than mixing the old
+                // mesh's skinned vertices with the new mesh's indices.
+                if planned_source != source_addr || vertex_count != mesh.positions.count {
+                    waiting = true;
+                    continue;
+                }
+                has_active_skinned = true;
+                if self.skinned_blases.len() <= index {
+                    self.skinned_blases.resize_with(index + 1, || None);
+                }
+                if self.skinned_state.len() <= index {
+                    self.skinned_state.resize(index + 1, SkinnedState::Unseen);
+                }
+                match self.skinned_state[index] {
+                    SkinnedState::Building => {
+                        waiting = true;
+                        continue;
+                    }
+                    SkinnedState::Ready => {}
+                    SkinnedState::Unseen => {
+                        let joints = &draws.joints[joints_range];
+                        let matches_existing =
+                            self.skinned_blases[index].as_ref().is_some_and(|entry| {
+                                entry.source_addr == source_addr
+                                    && entry.blas.opaque() == opaque
+                                    && entry.blas.vertices() == vertex_count
+                                    && entry.blas.triangles() == mesh.triangles
+                            });
+                        if !matches_existing {
+                            let start = self.staged_joints.len();
+                            self.staged_joints.extend_from_slice(joints);
+                            let end = self.staged_joints.len();
+                            self.skinned_work.push(SkinnedTask {
+                                mesh: found.mesh,
+                                offset,
+                                vertex_count,
+                                triangles: mesh.triangles,
+                                opaque,
+                                source_addr,
+                                work: SkinnedWork::Build,
+                                joints: Some(start..end),
+                            });
+                            self.skinned_state[index] = SkinnedState::Building;
+                            waiting = true;
+                            continue;
+                        }
+                        let Some(entry) = self.skinned_blases[index].as_ref() else {
+                            unreachable!("matched dynamic BLAS exists");
+                        };
+                        let pose_changed = bytemuck::cast_slice::<Mat4, u32>(joints)
+                            != bytemuck::cast_slice::<Mat4, u32>(&entry.last_joints)
+                            || !entry.was_skinned;
+                        if pose_changed {
+                            skinned_pose_changed = true;
+                            let start = self.staged_joints.len();
+                            self.staged_joints.extend_from_slice(joints);
+                            let end = self.staged_joints.len();
+                            let work = if entry.updates < MAX_BLAS_UPDATES {
+                                SkinnedWork::Update
+                            } else {
+                                SkinnedWork::Rebuild
+                            };
+                            self.skinned_work.push(SkinnedTask {
+                                mesh: found.mesh,
+                                offset,
+                                vertex_count,
+                                triangles: mesh.triangles,
+                                opaque,
+                                source_addr,
+                                work,
+                                joints: Some(start..end),
+                            });
+                        } else if entry.updates > 0 {
+                            settling_tlas = true;
+                            self.skinned_work.push(SkinnedTask {
+                                mesh: found.mesh,
+                                offset,
+                                vertex_count,
+                                triangles: mesh.triangles,
+                                opaque,
+                                source_addr,
+                                work: SkinnedWork::Rebuild,
+                                joints: None,
+                            });
+                        }
+                        self.skinned_state[index] = SkinnedState::Ready;
+                    }
+                }
+                let Some(entry) = self.skinned_blases[index].as_ref() else {
+                    unreachable!("ready dynamic BLAS exists");
+                };
+                let row = traced.len() as u32;
+                let hits = Traced {
+                    vertices: halves(base + offset),
+                    emitters: emitting(found, row, mesh.triangles, emitters),
+                    ..Traced::new(found, &mesh)
+                };
+                let blas_address = entry.blas.address();
+                self.next.push(TlasInstance {
+                    transform: hits.world_from_unorm,
+                    index_and_mask: row | 0xFF << 24,
+                    offset_and_flags: faces | instance_opaque,
+                    blas: blas_address,
+                });
+                geometry.push(GeometryKey::new(found, blas_address, false));
+                traced.push(hits);
+                continue;
+            }
+            if mesh.skinned
+                && self
+                    .skinned_blases
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|entry| entry.was_skinned)
+            {
+                skinned_pose_changed = true;
+                self.unskinned_meshes.push(found.mesh);
+            }
+            if self.blases.len() <= index {
+                self.blases.resize_with(index + 1, || None);
+            }
+            if self.blases[index]
+                .as_ref()
+                .is_none_or(|built| built.opaque != opaque)
+            {
+                let blas = frame.build_blas(&triangles_of(&mesh, opaque), "traced mesh")?;
+                let generation = next_gen(&mut self.compaction_gen);
+                self.blases[index] = Some(StaticBlas {
+                    built_from: mesh.vertices.address(),
+                    opaque,
+                    blas,
+                    generation,
+                    compaction: Compaction::PendingQuery,
+                });
+                self.compaction_queue
+                    .push(CompactionTarget::Static(found.mesh));
+            }
+            let Some(plain) = self.blases[index].as_ref().map(|entry| &entry.blas) else {
+                unreachable!("BLAS built or validated above");
+            };
+            let mut blas = plain;
+            // A micromap is baked for an unskinned mesh's material alpha alone: an instance whose
+            // tint changes its alpha is tested by its own, in full.
+            let micromapped = !mesh.skinned && found.masked && found.tint.w == 1.0;
+            if let (Some(micromaps), true) = (&mut self.micromaps, micromapped) {
+                let key = (found.mesh, found.material);
+                match micromaps.built.get(&key) {
+                    Some(over) if over.built_from == mesh.vertices.address() => blas = &over.blas,
+                    _ => {
+                        let planned = |bake: &Bake| (bake.mesh, bake.material) == key;
+                        let pending = micromaps.queued.contains(&key)
+                            || micromaps.next_queued.contains(&key)
+                            || micromaps.planned.iter().any(planned)
+                            || micromaps.baking.iter().any(planned);
+                        if !pending {
+                            if uploaded {
+                                micromaps.next_needs_queue = true;
+                            } else {
+                                micromaps.next_queued.push(key);
+                            }
+                        }
+                    }
+                }
+            }
+            let row = traced.len() as u32;
             let hits = Traced {
                 emitters: emitting(found, row, mesh.triangles, emitters),
                 ..Traced::new(found, &mesh)
@@ -618,24 +1348,51 @@ impl Queried {
             self.next.push(TlasInstance {
                 transform: hits.world_from_unorm,
                 index_and_mask: row | 0xFF << 24,
-                offset_and_flags: faces | opaque,
+                offset_and_flags: faces | instance_opaque,
                 blas: blas_address,
             });
-            geometry.push(GeometryKey::new(found, blas_address, uses_micromaps));
+            geometry.push(GeometryKey::new(
+                found,
+                blas_address,
+                uses_micromaps && !mesh.skinned,
+            ));
             traced.push(hits);
         }
-        Ok(())
+        Ok(GatherOutcome {
+            waiting,
+            skinned_pose_changed,
+            settling_tlas,
+            has_active_skinned,
+        })
+    }
+
+    fn instances_changed(&self) -> bool {
+        bytemuck::cast_slice::<TlasInstance, u8>(&self.next)
+            != bytemuck::cast_slice::<TlasInstance, u8>(&self.instances)
+    }
+
+    fn micromaps_active(&self, mesh_changes: u64, uploaded: bool) -> bool {
+        self.micromaps.as_ref().is_some_and(|m| {
+            m.changes != mesh_changes
+                || m.just_built
+                || (m.needs_queue && !uploaded)
+                || !m.planned.is_empty()
+                || !m.queued.is_empty()
+                || !m.baking.is_empty()
+        })
     }
 
     fn needs_initial_write(&self) -> bool {
         self.table.is_none() || self.tlas.address() == 0
     }
 
-    /// Uploads candidate instances and rebuilds the TLAS without swapping committed host state.
+    /// Uploads candidate instances without swapping committed host state.
+    ///
+    /// The TLAS build or refit executes later inside the frame's `"build accel"` pass.
     fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
         let table = &mut self.table;
-        let instances = write_table(device, frame, table, &self.next, "traced instances")?;
-        frame.build_tlas(&mut self.tlas, instances, 0, self.next.len() as u32)
+        write_table(device, frame, table, &self.next, "traced instances")?;
+        Ok(())
     }
 
     /// Commits candidate instances after all fallible GPU writes succeed.
@@ -643,22 +1400,40 @@ impl Queried {
         std::mem::swap(&mut self.instances, &mut self.next);
     }
 
+    /// Clears `was_skinned` on skinned meshes that fell back to unskinned tracing this gather.
+    fn commit_unskinned(&mut self) {
+        for mesh in self.unskinned_meshes.drain(..) {
+            if let Some(Some(entry)) = self.skinned_blases.get_mut(mesh as usize) {
+                entry.was_skinned = false;
+            }
+        }
+    }
+
     /// Commits queued and planned micromaps, returning whether further micromap work remains.
     fn commit_micromaps(&mut self, meshes: &MeshPass) -> bool {
         let Some(micromaps) = &mut self.micromaps else {
             return false;
         };
+        // Re-queue any bakes promoted for a prior frame that never reached `record_accel_build`.
+        for bake in micromaps.baking.drain(..) {
+            let key = (bake.mesh, bake.material);
+            if !micromaps.built.contains_key(&key) && !micromaps.queued.contains(&key) {
+                micromaps.queued.push(key);
+            }
+        }
         micromaps.queued.append(&mut micromaps.next_queued);
         std::mem::swap(&mut micromaps.baking, &mut micromaps.planned);
         micromaps.planned.clear();
         plan_bakes(micromaps, meshes);
+        micromaps.just_built = false;
+        micromaps.needs_queue = micromaps.next_needs_queue;
         !(micromaps.queued.is_empty()
             && micromaps.planned.is_empty()
             && micromaps.baking.is_empty())
     }
 }
 
-/// What rays find hits in by walking hierarchies.
+/// What rays find hits in by walking 4-wide hierarchies.
 struct Walked {
     /// By mesh handle.
     hierarchies: Vec<Option<Hierarchy>>,
@@ -667,7 +1442,7 @@ struct Walked {
     next: Vec<Instance>,
     /// Each candidate instance's mesh, [`Placed::bits`] and transform from counts to world.
     placed: Vec<(u32, u32, DMat4)>,
-    /// The hierarchy over the instances as last written.
+    /// The 4-wide hierarchy over the instances as last written.
     scene: Parts,
     /// The instances' table, the scene's nodes' and its parts', and how many rows each holds.
     instance_table: Option<(GpuBuffer, usize)>,
@@ -680,12 +1455,13 @@ struct Walked {
 }
 
 impl Walked {
-    /// Gathers candidate walked instances, hit rows, geometry keys, and emitters.
+    /// Gathers candidate walked unskinned instances, hit rows, geometry keys, and emitters.
     ///
     /// Builds missing mesh hierarchies within [`BUILD_TIME`] (in parallel when more than one mesh
     /// needs building), streams them within the upload budget, and releases each mesh's [`Source`]
-    /// only after its hierarchy is created and fully uploaded. Returns whether any instance was
-    /// omitted while waiting for its hierarchy.
+    /// only after its hierarchy is created and fully uploaded. Skinned meshes are skipped so
+    /// walked tracing stays scoped to unskinned meshes. Returns whether any instance was omitted
+    /// while waiting for its hierarchy.
     #[expect(
         clippy::too_many_arguments,
         reason = "gather writes into caller-owned reusable scratch vectors"
@@ -701,10 +1477,11 @@ impl Walked {
         emitters: &mut Vec<[u32; 2]>,
     ) -> Result<bool> {
         let _zone = gg_core::zone!("traced walked gather");
-        // A mesh gone or streamed anew has another hierarchy built when next traced.
+        // A mesh gone, skinned, or streamed anew has another hierarchy built when next traced.
         for (index, held) in self.hierarchies.iter_mut().enumerate() {
             let address = meshes
                 .traced_mesh(index as u32)
+                .filter(|mesh| !mesh.skinned)
                 .map(|mesh| mesh.vertices.address());
             if held
                 .as_ref()
@@ -713,13 +1490,13 @@ impl Walked {
                 *held = None;
             }
         }
-        // Collect unique unbuilt meshes that still have their CPU source.
+        // Collect unique unbuilt unskinned meshes that still have their CPU source.
         self.to_build.clear();
         for found in found {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
             };
-            if mesh.triangles == 0 || mesh.positions.count == 0 {
+            if mesh.skinned || mesh.triangles == 0 || mesh.positions.count == 0 {
                 continue;
             }
             let index = found.mesh as usize;
@@ -752,7 +1529,7 @@ impl Walked {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
             };
-            if mesh.triangles == 0 || mesh.positions.count == 0 {
+            if mesh.skinned || mesh.triangles == 0 || mesh.positions.count == 0 {
                 continue;
             }
             let positions = mesh.positions;
@@ -943,13 +1720,14 @@ impl Walked {
         std::mem::swap(&mut self.instances, &mut self.next);
     }
 
-    /// Returns whether any drawable model mesh in `meshes` or `draws` still needs BVH streaming.
+    /// Returns whether any unskinned drawable model mesh in `meshes` or `draws` still needs BVH
+    /// streaming.
     fn needs_streaming(&self, meshes: &MeshPass, draws: &Draws) -> bool {
         let missing_or_copying = |mesh: u32| {
             let Some(traced) = meshes.traced_mesh(mesh) else {
                 return false;
             };
-            if traced.triangles == 0 || traced.positions.count == 0 {
+            if traced.skinned || traced.triangles == 0 || traced.positions.count == 0 {
                 return false;
             }
             let address = traced.vertices.address();
@@ -1016,28 +1794,28 @@ fn plan_bakes(micromaps: &mut Micromaps, meshes: &MeshPass) {
     micromaps.queued.drain(..taken);
 }
 
-/// Records the micromap opacity bake and BLAS build passes.
-fn bake(
-    micromaps: &mut Micromaps,
+/// Records the opacity bake pass, writing the [`Opacity`] of what `micromaps` bakes into `opacity`.
+fn bake_opacity(
+    micromaps: &Micromaps,
     frame: &mut Frame<'_>,
     meshes: &MeshPass,
     baking: PassId,
-    building: PassId,
     opacity: BufferId,
     partial: u64,
-) -> Result<()> {
-    // The frame that queued them, and this one, uploaded nothing, or this one would bake nothing.
-    let traced = |bake: &Bake| {
-        (meshes.traced_mesh(bake.mesh))
-            .filter(|mesh| mesh.triangles == bake.triangles)
-            .expect("a mesh baked is as it was queued")
-    };
+) {
     let level = micromaps.level;
     let mut pass = frame.compute(baking);
+    if micromaps.baking.is_empty() {
+        return;
+    }
     pass.set_pipeline(&micromaps.pipeline);
     let start = pass.address(opacity);
     for bake in &micromaps.baking {
-        let mesh = traced(bake);
+        // The frame that queued them, and this one, uploaded nothing, or `baking` was cleared.
+        let mesh = meshes
+            .traced_mesh(bake.mesh)
+            .filter(|mesh| mesh.triangles == bake.triangles)
+            .expect("a mesh baked is as it was queued");
         let push = OpacityPush {
             vertices: mesh.vertices.address(),
             indices: mesh.indices.address() + u64::from(mesh.first_index) * 4,
@@ -1054,21 +1832,215 @@ fn bake(
         let groups = mesh.triangles.min(MOST_GROUPS);
         pass.dispatch([groups, mesh.triangles.div_ceil(MOST_GROUPS), 1]);
     }
-    drop(pass);
-    let mut build = frame.build(building);
-    for bake in micromaps.baking.drain(..) {
-        let mesh = traced(&bake);
-        let over = Opacity {
-            buffer: opacity,
-            offset: bake.offset,
-            triangles: mesh.triangles,
-            level,
-        };
-        let blas = build.blas(&triangles_of(&mesh, false), &over, "traced masked mesh")?;
-        let key = (bake.mesh, bake.material);
-        micromaps.built.insert(key, (mesh.vertices.address(), blas));
+}
+
+/// Records the unified acceleration-structure build pass.
+///
+/// Runs BLAS compactions, skinned dynamic BLAS builds/updates/rebuilds, newly baked micromap
+/// BLASes (plus their compaction queries), and the TLAS build or refit in order. Returns whether
+/// any micromap BLAS was installed during this pass.
+fn record_accel_build(
+    queried: &mut Queried,
+    frame: &mut Frame<'_>,
+    meshes: &MeshPass,
+    accel_build: PassId,
+    opacity: Option<BufferId>,
+    skin_buffer: Option<BufferId>,
+) -> Result<bool> {
+    let frame_number = frame.number();
+    let mut build = frame.build(accel_build);
+    // 1. Compact BLASes whose two-frame-delayed size queries arrived.
+    while let Some(&compact) = queried.pending_compacts.last() {
+        match compact {
+            PendingCompact::Static {
+                mesh,
+                generation,
+                compacted_size,
+            } => {
+                if let Some(Some(entry)) = queried.blases.get_mut(mesh as usize)
+                    && entry.generation == generation
+                    && entry.compaction == Compaction::PendingCopy
+                {
+                    let old_addr = entry.blas.address();
+                    let compacted =
+                        build.compact_blas(&entry.blas, compacted_size, "traced mesh")?;
+                    let new_addr = compacted.address();
+                    entry.blas = compacted;
+                    entry.compaction = Compaction::Done;
+                    queried.compacted_swaps.push((old_addr, new_addr));
+                }
+            }
+            PendingCompact::Micromap {
+                key,
+                generation,
+                compacted_size,
+            } => {
+                if let Some(micromaps) = &mut queried.micromaps
+                    && let Some(entry) = micromaps.built.get_mut(&key)
+                    && entry.generation == generation
+                    && entry.compaction == Compaction::PendingCopy
+                {
+                    let old_addr = entry.blas.address();
+                    let compacted =
+                        build.compact_blas(&entry.blas, compacted_size, "traced masked mesh")?;
+                    let new_addr = compacted.address();
+                    let tag_id = entry.tag_id;
+                    entry.blas = compacted;
+                    entry.compaction = Compaction::Done;
+                    micromaps.tag_keys.remove(&tag_id);
+                    queried.compacted_swaps.push((old_addr, new_addr));
+                }
+            }
+        }
+        queried.pending_compacts.pop();
     }
-    Ok(())
+    // 2. Build, update or rebuild skinned dynamic BLASes from the frame's skinned vertex buffer.
+    if !queried.skinned_work.is_empty() {
+        let skin_buf = skin_buffer.expect("skinned work requires skin buffer");
+        let stride = size_of::<PackedVertex>() as u64;
+        for task in queried.skinned_work.drain(..) {
+            let mesh = meshes
+                .traced_mesh(task.mesh)
+                .expect("a skinned mesh scheduled is drawable");
+            let tris = GraphTriangles {
+                vertices: skin_buf,
+                first_vertex: task.offset + HEADER_VERTICES as u64 * stride,
+                vertex_stride: stride,
+                vertex_count: task.vertex_count,
+                indices: mesh.indices,
+                first_index: u64::from(mesh.first_index) * 4,
+                triangles: task.triangles,
+                opaque: task.opaque,
+            };
+            let index = task.mesh as usize;
+            match task.work {
+                SkinnedWork::Build => {
+                    let blas = build.build_dynamic_blas(tris, "traced skinned mesh")?;
+                    let joints = &queried.staged_joints[task.joints.expect("build stages joints")];
+                    let slot = &mut queried.skinned_blases[index];
+                    let mut last_joints = slot.take().map_or_else(Vec::new, |old| old.last_joints);
+                    last_joints.clear();
+                    last_joints.extend_from_slice(joints);
+                    *slot = Some(SkinnedBlas {
+                        source_addr: task.source_addr,
+                        blas,
+                        updates: 0,
+                        last_joints,
+                        was_skinned: true,
+                    });
+                }
+                SkinnedWork::Update => {
+                    let entry = queried.skinned_blases[index]
+                        .as_mut()
+                        .expect("updated dynamic BLAS exists");
+                    build.update_dynamic_blas(&mut entry.blas, tris);
+                    if let Some(range) = task.joints {
+                        let joints = &queried.staged_joints[range];
+                        entry.last_joints.clear();
+                        entry.last_joints.extend_from_slice(joints);
+                        entry.was_skinned = true;
+                    }
+                    entry.updates = entry.updates.saturating_add(1);
+                }
+                SkinnedWork::Rebuild => {
+                    let entry = queried.skinned_blases[index]
+                        .as_mut()
+                        .expect("rebuilt dynamic BLAS exists");
+                    build.rebuild_dynamic_blas(&mut entry.blas, tris);
+                    if let Some(range) = task.joints {
+                        let joints = &queried.staged_joints[range];
+                        entry.last_joints.clear();
+                        entry.last_joints.extend_from_slice(joints);
+                        entry.was_skinned = true;
+                    }
+                    entry.updates = 0;
+                }
+            }
+        }
+    }
+    // 3. Build newly baked opacity-micromap BLASes and query their compacted sizes.
+    let mut built_micromaps = false;
+    if let (Some(opacity), Some(micromaps)) = (opacity, &mut queried.micromaps) {
+        let level = micromaps.level;
+        let queued_start = queried.compaction_queue.len();
+        for bake in micromaps.baking.drain(..) {
+            let mesh = meshes
+                .traced_mesh(bake.mesh)
+                .filter(|mesh| mesh.triangles == bake.triangles)
+                .expect("a mesh baked is as it was queued");
+            let over = Opacity {
+                buffer: opacity,
+                offset: bake.offset,
+                triangles: mesh.triangles,
+                level,
+            };
+            let blas = build.blas(&triangles_of(&mesh, false), &over, "traced masked mesh")?;
+            let key = (bake.mesh, bake.material);
+            let generation = next_gen(&mut queried.compaction_gen);
+            let tag_id = next_tag_id(&mut micromaps.next_tag_id);
+            if let Some(old) = micromaps.built.insert(
+                key,
+                MicromapBlas {
+                    built_from: mesh.vertices.address(),
+                    blas,
+                    generation,
+                    tag_id,
+                    compaction: Compaction::PendingQuery,
+                },
+            ) {
+                micromaps.tag_keys.remove(&old.tag_id);
+            }
+            micromaps.tag_keys.insert(tag_id, key);
+            queried
+                .compaction_queue
+                .push(CompactionTarget::Micromap(key));
+            micromaps.just_built = true;
+            built_micromaps = true;
+        }
+        // Issue compaction queries for the freshly built micromap BLASes behind one barrier.
+        let mut i = queued_start;
+        while i < queried.compaction_queue.len() {
+            let target = queried.compaction_queue[i];
+            let CompactionTarget::Micromap(key) = target else {
+                i += 1;
+                continue;
+            };
+            if let Some(entry) = micromaps.built.get_mut(&key)
+                && entry.compaction == Compaction::PendingQuery
+            {
+                let tag = micromap_tag(entry.generation, entry.tag_id);
+                if build.query_compacted_size(&entry.blas, tag)? {
+                    entry.compaction = Compaction::Queried {
+                        generation: entry.generation,
+                        frame: frame_number,
+                    };
+                    queried.compaction_in_flight.push(target);
+                    queried.compaction_queue.swap_remove(i);
+                    continue;
+                }
+                break;
+            }
+            queried.compaction_queue.swap_remove(i);
+        }
+    }
+    // 4. Build or refit the TLAS after all BLAS updates and builds complete.
+    match queried.tlas_action {
+        TlasAction::None => {}
+        TlasAction::Build => {
+            let (table, _) = queried.table.as_ref().expect("written as the frame began");
+            build.build_tlas(&mut queried.tlas, table, 0, queried.instances.len() as u32)?;
+            queried.tlas_action = TlasAction::None;
+            queried.tlas_updates = 0;
+            queried.force_tlas_build = false;
+        }
+        TlasAction::Update => {
+            let (table, _) = queried.table.as_ref().expect("written as the frame began");
+            build.update_tlas(&mut queried.tlas, table, 0, queried.instances.len() as u32)?;
+            queried.tlas_action = TlasAction::None;
+            queried.tlas_updates = queried.tlas_updates.saturating_add(1);
+        }
+    }
+    Ok(built_micromaps)
 }
 
 /// Writes `rows` (or a single zeroed row if empty) into `buffer`.
@@ -1122,38 +2094,62 @@ impl Scene {
     }
 }
 
-/// The micromaps' bake and build passes and opacity buffer in a frame's graph.
-pub(crate) type MicromapPlan = (PassId, PassId, BufferId);
-
-/// Declares micromap bake and BLAS build passes in `graph` if `baking` is non-zero.
-pub(crate) fn plan_micromaps(graph: &mut Graph, baking: u64) -> Option<MicromapPlan> {
-    (baking > 0).then(|| {
-        let opacity = graph.buffer("path traced opacity", baking);
-        let baking = graph.compute(label!("path traced opacity"));
-        let baking = baking.write_buffer(opacity).add();
-        let building = graph.build(label!("build BLAS")).read_buffer(opacity).add();
-        (baking, building, opacity)
-    })
-}
-
-/// The emitter tree build pass and buffer in a frame's graph.
+/// The traced scene's passes in a frame's graph: optional opacity bake, optional acceleration
+/// structure build pass, and the 18-pass emitter light tree chain.
 #[derive(Clone, Copy)]
-pub(crate) struct EmitterPlan {
-    pub(crate) pass: PassId,
-    pub(crate) tree: BufferId,
+pub(crate) struct TracedPlan {
+    opacity: Option<(PassId, BufferId)>,
+    accel_build: Option<PassId>,
+    emitters: EmitterPlan,
 }
 
-/// Declares the emitter tree pass and buffer in `graph` with room for `room` emitters.
+impl TracedPlan {
+    /// Returns the emitter light tree buffer read by path-tracing and probe passes.
+    pub(crate) fn emitter_tree(&self) -> BufferId {
+        self.emitters.tree
+    }
+}
+
+/// Declares the traced scene's graph passes: optional opacity bake, unified accel build, and the
+/// 18-pass emitter light tree chain.
 ///
-/// Added every frame that traces so frames keep the named tree buffer across frames; the pass
-/// dispatches only when emitters or geometry change.
-pub(crate) fn plan_emitters(graph: &mut Graph, room: u32) -> EmitterPlan {
-    let tree = graph.buffer("path traced emitters", u64::from(room) * TREE_BYTES);
-    let pass = graph
-        .compute(label!("path traced emitters"))
-        .write_buffer(tree)
-        .add();
-    EmitterPlan { pass, tree }
+/// Adds the opacity bake pass when `baking > 0`, `"build accel"` (`PassKind::Build`) when
+/// `uses_queries`, and all 18 emitter passes over a tree buffer sized for `room` emitters. Reads
+/// `skin` where shaders or dynamic BLAS builds consume skinned vertices.
+pub(crate) fn plan_traced(
+    graph: &mut Graph,
+    skin: Option<BufferId>,
+    room: u32,
+    baking: u64,
+    uses_queries: bool,
+) -> TracedPlan {
+    let opacity = (baking > 0).then(|| {
+        let buffer = graph.buffer("path traced opacity", baking);
+        let pass = graph
+            .compute(label!("path traced opacity"))
+            .write_buffer(buffer)
+            .add();
+        (pass, buffer)
+    });
+    let accel_build = uses_queries.then(|| {
+        let mut build = graph.build(label!("build accel"));
+        if let Some((_, opacity_buf)) = opacity {
+            build = build.read_buffer(opacity_buf);
+        }
+        if let Some(skin_buf) = skin {
+            build = build.read_buffer(skin_buf);
+        }
+        build.add()
+    });
+    // Added every frame that traces so frames keep the named tree buffer across frames; passes
+    // dispatch only when emitters or geometry change.
+    let tree = graph.buffer("path traced emitters", tree_bytes(room));
+    let emitters = EmitterPlan::new(graph, tree, skin);
+    TracedPlan {
+        opacity,
+        accel_build,
+        emitters,
+    }
 }
 
 /// What a frame's gather changed of a [`TracedScene`].
@@ -1165,7 +2161,7 @@ pub(crate) struct Gathered {
     pub(crate) table_changed: bool,
     /// Whether the emitter triangle table changed.
     pub(crate) emitters_changed: bool,
-    /// Whether any instance was left out until its hierarchy finishes building or copying.
+    /// Whether any instance was left out until its hierarchy or initial dynamic BLAS builds.
     pub(crate) partial: bool,
 }
 
@@ -1212,7 +2208,8 @@ struct Since {
     next: Vec<u8>,
     /// Whether work remains from an earlier gather, failure, micromap bake, or origin rebase.
     pending: bool,
-    /// Whether the last committed gather left out an instance while its hierarchy built or copied.
+    /// Whether the last committed gather left out an instance while its hierarchy or dynamic BLAS
+    /// built or copied.
     left_out: bool,
 }
 
@@ -1242,16 +2239,19 @@ impl Since {
 pub(crate) struct TracedScene {
     device: Arc<Device>,
     scene: Scene,
+    emitter_pipelines: Option<EmitterPipelines>,
     since: Since,
-    /// Cached retained-scene model instances, re-scanned only when scene/mesh state changes.
+    /// Cached deduplicated retained-scene model instances and their [`Bits`], re-scanned only when
+    /// scene or mesh state changes.
     scene_found: Vec<TracedInstance>,
+    scene_bits: HashSet<Bits>,
     /// Cached glowing triangle bound for `scene_found`, for `upload_bytes`.
     scene_emitters: u64,
-    /// Per-frame dynamic model draws, reused across frames.
+    /// Per-frame dynamic model draws and their [`Bits`], reused across frames.
     frame_found: Vec<TracedInstance>,
-    /// Deduplicated combined instances for the frame, and their [`Bits`].
+    frame_bits: HashSet<Bits>,
+    /// Deduplicated combined instances (`scene_found` + `frame_found`) for the frame.
     found: Vec<TracedInstance>,
-    kept: HashSet<Bits>,
     /// What hits on each instance read, as last committed, and the next frame's candidates.
     traced: Vec<Traced>,
     next_traced: Vec<Traced>,
@@ -1296,6 +2296,21 @@ impl TracedScene {
                 instances: Vec::new(),
                 next: Vec::new(),
                 table: None,
+                tlas_action: TlasAction::None,
+                tlas_updates: 0,
+                force_tlas_build: false,
+                pending_compaction_sync: false,
+                compaction_gen: 0,
+                compaction_queue: Vec::new(),
+                compaction_in_flight: Vec::new(),
+                pending_compacts: Vec::new(),
+                compacted_swaps: Vec::new(),
+                skinned_blases: Vec::new(),
+                skinned_state: Vec::new(),
+                skinned_work: Vec::new(),
+                staged_joints: Vec::new(),
+                unskinned_meshes: Vec::new(),
+                has_active_skinned: false,
             })
         } else {
             Scene::Walked(Walked {
@@ -1314,12 +2329,14 @@ impl TracedScene {
         Ok(Self {
             device: device.clone(),
             scene,
+            emitter_pipelines: None,
             since: Since::default(),
             scene_found: Vec::new(),
+            scene_bits: HashSet::new(),
             scene_emitters: 0,
             frame_found: Vec::new(),
+            frame_bits: HashSet::new(),
             found: Vec::new(),
-            kept: HashSet::new(),
             traced: Vec::new(),
             next_traced: Vec::new(),
             geometry: Vec::new(),
@@ -1337,11 +2354,25 @@ impl TracedScene {
         })
     }
 
+    /// Lazily builds the 10 emitter-tree compute pipelines once for this device's tracing mode.
+    pub(crate) fn ensure_emitter_pipelines(&mut self) -> Result<()> {
+        if self.emitter_pipelines.is_some() {
+            return Ok(());
+        }
+        let spirv = if self.uses_queries() { QUERIED } else { WALKED };
+        self.emitter_pipelines = Some(EmitterPipelines::new(&self.device, spirv)?);
+        Ok(())
+    }
+
     /// Marks the traced scene stale so the next gather re-scans retained instances.
     ///
-    /// Called when the floating origin rebases so acceleration structures track the moved frame.
+    /// Called when the floating origin rebases so acceleration structures perform a full rebuild
+    /// rather than an in-place refit over moved frame coordinates.
     pub(crate) fn invalidated(&mut self) {
         self.since.invalidate();
+        if let Scene::Queried(queried) = &mut self.scene {
+            queried.force_tlas_build = true;
+        }
     }
 
     /// Returns opacity bytes planned to bake in the next frame, or 0 for none.
@@ -1401,22 +2432,74 @@ impl TracedScene {
         bytes
     }
 
-    /// Gathers traced instances from `meshes` and `draws` and updates GPU tables if stale.
+    /// Gathers traced instances from `meshes`, `skinning`, and `draws` and updates GPU tables.
     ///
-    /// Commits host state and `since` atomically only after every fallible GPU call returns `Ok`.
-    /// On material-only changes (`table_changed && !geometry_changed`), uploads only the hit and
-    /// emitter tables with no TLAS or scene-BVH rebuild.
+    /// Drives delayed BLAS compaction and settling TLAS rebuilds even on still frames without
+    /// reporting a geometry change. Commits host state and `since` atomically only after every
+    /// fallible GPU call returns `Ok`. On material-only changes (`table_changed &&
+    /// !geometry_changed`), uploads only the hit and emitter tables with no TLAS or scene-BVH
+    /// rebuild.
     pub(crate) fn gather(
         &mut self,
         frame: &mut Frame<'_>,
         meshes: &mut MeshPass,
+        skinning: &Skinning,
+        skin_buffer: Option<BufferId>,
         draws: &Draws,
         uploaded: bool,
     ) -> Result<Gathered> {
         let _zone = gg_core::zone!("traced scene");
         meshes.traced_draws(draws, &mut self.since.next);
         let counts = [meshes.changes(), meshes.scene_changes()];
-        if !self.since.is_stale(counts) {
+        let mut pending_tlas = false;
+        if let Scene::Queried(queried) = &mut self.scene {
+            queried.skinned_work.clear();
+            queried.staged_joints.clear();
+            if queried.apply_compacted_swaps(&mut self.geometry) {
+                queried.pending_compaction_sync = true;
+            }
+            queried.poll_compactions(frame);
+            pending_tlas = queried.tlas_action != TlasAction::None;
+        }
+        let has_skins = !draws.skins.is_empty()
+            || matches!(&self.scene, Scene::Queried(q) if q.has_active_skinned);
+        let (micromaps_active, force_tlas_build) = match &self.scene {
+            Scene::Queried(q) => (q.micromaps_active(counts[0], uploaded), q.force_tlas_build),
+            Scene::Walked(_) => (false, false),
+        };
+        let can_fast_path = !self.since.is_stale(counts)
+            && !has_skins
+            && !micromaps_active
+            && !pending_tlas
+            && !force_tlas_build
+            && !self.gpu_dirty
+            && !self.scene.needs_initial_write()
+            && self.traced_table.is_some()
+            && self.emitter_table.is_some();
+        if can_fast_path {
+            if let Scene::Queried(queried) = &mut self.scene {
+                queried.submit_compaction_queries(frame)?;
+                if queried.pending_compaction_sync {
+                    self.gpu_dirty = true;
+                    self.since.pending = true;
+                    write_table(
+                        &self.device,
+                        frame,
+                        &mut queried.table,
+                        &queried.instances,
+                        "traced instances",
+                    )?;
+                    self.gpu_dirty = false;
+                    self.since.pending = false;
+                    queried.pending_compaction_sync = false;
+                    queried.tlas_action = TlasAction::Build;
+                } else if queried.tlas_updates > 0 {
+                    // First static frame after refits: rebuild TLAS without restarting samples.
+                    queried.tlas_action = TlasAction::Build;
+                } else {
+                    queried.tlas_action = TlasAction::None;
+                }
+            }
             return Ok(Gathered {
                 geometry_changed: false,
                 table_changed: false,
@@ -1425,24 +2508,28 @@ impl TracedScene {
             });
         }
         // Re-scan retained scene instances only when scene, shaders, meshes/materials, or pending
-        // state changed; dynamic-only draw updates reuse cached `scene_found`.
+        // state changed; dynamic-only draw and skin updates reuse cached `scene_found`.
         let rescan_scene = self.since.pending || self.since.counts != Some(counts);
         // Latch pending before any fallible GPU work so an OOM error leaves the scene stale.
         self.since.pending = true;
         if rescan_scene {
             meshes.traced_scene_instances(&mut self.scene_found);
+            // An exact copy is traced once. A path finds only one of two coincident surfaces, but
+            // emitters picked from both would count its light twice, and shadow rays pass both.
+            self.scene_bits.clear();
+            self.scene_found
+                .retain(|inst| self.scene_bits.insert(bits(inst)));
             self.scene_emitters = meshes.traced_instances_emitters(&self.scene_found);
         }
         meshes.traced_frame_instances(draws, &mut self.frame_found);
-        // An exact copy is traced once. A path finds only one of two coincident surfaces, but
-        // emitters picked from both would count its light twice, and shadow rays pass both.
+        self.frame_bits.clear();
+        self.frame_found.retain(|inst| {
+            let key = bits(inst);
+            !self.scene_bits.contains(&key) && self.frame_bits.insert(key)
+        });
         self.found.clear();
-        self.kept.clear();
-        for &inst in self.scene_found.iter().chain(self.frame_found.iter()) {
-            if self.kept.insert(bits(&inst)) {
-                self.found.push(inst);
-            }
-        }
+        self.found.extend_from_slice(&self.scene_found);
+        self.found.extend_from_slice(&self.frame_found);
         let (device, found) = (&self.device, &self.found);
         let (traced, geometry, emitters) = (
             &mut self.next_traced,
@@ -1452,28 +2539,95 @@ impl TracedScene {
         traced.clear();
         geometry.clear();
         emitters.clear();
-        let waiting = match &mut self.scene {
-            Scene::Queried(queried) => {
-                queried.gather(frame, meshes, uploaded, found, traced, geometry, emitters)?;
-                false
-            }
-            Scene::Walked(walked) => {
-                walked.gather(device, frame, meshes, found, traced, geometry, emitters)?
-            }
-        };
-        let geometry_changed = self.gpu_dirty
+        let (waiting, skinned_pose_changed, settling_tlas, has_active_skinned) =
+            match &mut self.scene {
+                Scene::Queried(queried) => {
+                    let inputs = GatherInputs {
+                        meshes,
+                        skinning,
+                        skin_buffer,
+                        draws,
+                        uploaded,
+                        found,
+                    };
+                    let outcome = queried.gather(frame, &inputs, traced, geometry, emitters)?;
+                    queried.submit_compaction_queries(frame)?;
+                    (
+                        outcome.waiting,
+                        outcome.skinned_pose_changed,
+                        outcome.settling_tlas,
+                        outcome.has_active_skinned,
+                    )
+                }
+                Scene::Walked(walked) => {
+                    let waiting =
+                        walked.gather(device, frame, meshes, found, traced, geometry, emitters)?;
+                    (waiting, false, false, false)
+                }
+            };
+        let was_gpu_dirty = self.gpu_dirty;
+        let needs_initial = self.scene.needs_initial_write();
+        let geometry_changed = was_gpu_dirty
             || self.next_geometry != self.geometry
-            || self.scene.needs_initial_write();
-        let table_changed = self.gpu_dirty
+            || skinned_pose_changed
+            || needs_initial;
+        let table_changed = was_gpu_dirty
             || bytemuck::cast_slice::<Traced, u8>(&self.next_traced)
                 != bytemuck::cast_slice::<Traced, u8>(&self.traced)
             || self.traced_table.is_none();
         let emitters_changed =
-            self.gpu_dirty || self.next_emitters != self.emitters || self.emitter_table.is_none();
-        if table_changed || geometry_changed || emitters_changed {
+            was_gpu_dirty || self.next_emitters != self.emitters || self.emitter_table.is_none();
+        let (instances_changed, write_queried_table, desired_tlas_action) = match &self.scene {
+            Scene::Queried(queried) => {
+                let instances_changed = queried.instances_changed();
+                let write_queried_table = instances_changed
+                    || queried.pending_compaction_sync
+                    || queried.table.is_none()
+                    || was_gpu_dirty;
+                let needs_tlas = geometry_changed
+                    || queried.pending_compaction_sync
+                    || pending_tlas
+                    || queried.force_tlas_build;
+                let action = if needs_tlas {
+                    let topology_same = !queried.next.is_empty()
+                        && queried.next.len() == queried.instances.len()
+                        && queried.next.iter().zip(&queried.instances).all(|(a, b)| {
+                            a.blas == b.blas
+                                && a.index_and_mask == b.index_and_mask
+                                && a.offset_and_flags == b.offset_and_flags
+                        });
+                    let can_refit = topology_same
+                        && !queried.pending_compaction_sync
+                        && !needs_initial
+                        && !pending_tlas
+                        && !queried.force_tlas_build
+                        && !was_gpu_dirty
+                        && !settling_tlas
+                        && queried.tlas_updates < MAX_TLAS_UPDATES;
+                    if can_refit {
+                        TlasAction::Update
+                    } else {
+                        TlasAction::Build
+                    }
+                } else if queried.tlas_updates > 0 || settling_tlas {
+                    TlasAction::Build
+                } else {
+                    TlasAction::None
+                };
+                (instances_changed, write_queried_table, action)
+            }
+            Scene::Walked(_) => (false, false, TlasAction::None),
+        };
+        if table_changed || geometry_changed || emitters_changed || write_queried_table {
             self.gpu_dirty = true;
         }
-        self.write_tables(frame, table_changed, geometry_changed, emitters_changed)?;
+        self.write_tables(
+            frame,
+            table_changed,
+            geometry_changed,
+            emitters_changed,
+            write_queried_table,
+        )?;
         self.gpu_dirty = false;
         // Atomic commit: every fallible GPU call succeeded.
         if table_changed {
@@ -1481,18 +2635,28 @@ impl TracedScene {
         }
         if geometry_changed {
             std::mem::swap(&mut self.geometry, &mut self.next_geometry);
-            match &mut self.scene {
-                Scene::Queried(queried) => queried.commit_write(),
-                Scene::Walked(walked) => walked.commit_write(),
-            }
         }
+        let micromapping = match &mut self.scene {
+            Scene::Queried(queried) => {
+                if instances_changed {
+                    queried.commit_write();
+                }
+                queried.pending_compaction_sync = false;
+                queried.tlas_action = desired_tlas_action;
+                queried.has_active_skinned = has_active_skinned;
+                queried.commit_unskinned();
+                queried.commit_micromaps(meshes)
+            }
+            Scene::Walked(walked) => {
+                if geometry_changed {
+                    walked.commit_write();
+                }
+                false
+            }
+        };
         if emitters_changed {
             std::mem::swap(&mut self.emitters, &mut self.next_emitters);
         }
-        let micromapping = match &mut self.scene {
-            Scene::Queried(queried) => queried.commit_micromaps(meshes),
-            Scene::Walked(_) => false,
-        };
         self.since.commit(counts, waiting || micromapping, waiting);
         Ok(Gathered {
             geometry_changed,
@@ -1509,6 +2673,7 @@ impl TracedScene {
         table_changed: bool,
         geometry_changed: bool,
         emitters_changed: bool,
+        write_queried_table: bool,
     ) -> Result<()> {
         let _zone = gg_core::zone!("traced write tables");
         let device = &self.device;
@@ -1516,11 +2681,14 @@ impl TracedScene {
             let table = &mut self.traced_table;
             write_table(device, frame, table, &self.next_traced, "traced hits")?;
         }
-        if geometry_changed {
-            match &mut self.scene {
-                Scene::Queried(queried) => queried.write(device, frame)?,
-                Scene::Walked(walked) => walked.write(device, frame)?,
+        match &mut self.scene {
+            Scene::Queried(queried) if write_queried_table => {
+                queried.write(device, frame)?;
             }
+            Scene::Walked(walked) if geometry_changed => {
+                walked.write(device, frame)?;
+            }
+            Scene::Queried(_) | Scene::Walked(_) => {}
         }
         if emitters_changed {
             let table = &mut self.emitter_table;
@@ -1556,62 +2724,160 @@ impl TracedScene {
         picked_changed
     }
 
-    /// Records the emitter tree build or refit pass when scheduled.
-    pub(crate) fn record_emitters(
-        &self,
-        frame: &mut Frame<'_>,
-        plan: EmitterPlan,
-        pipeline: &ComputePipeline,
-        coat: u64,
-        partial: u64,
-    ) {
-        let mut pass = frame.compute(plan.pass);
-        if self.emitter_building || self.emitter_refitting {
-            let push = TracePush {
-                trace: 0,
-                frame: partial,
-                traced: self.traced_address(),
-                sums: 0,
-                emitters: self.emitters_address(),
-                tree: pass.address(plan.tree),
-                sky: 0,
-                coat,
-                emitter_count: self.emitter_picked,
-                refitting: u32::from(self.emitter_refitting),
-                probes: 0,
-            };
-            pass.set_pipeline(pipeline);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([1, 1, 1]);
-        }
-    }
-
-    /// Records the micromaps' bake and build passes as `plan` planned them.
+    /// Records `plan`'s opacity bake, acceleration-structure build, and 18 emitter-tree passes.
+    ///
+    /// Opens every planned pass in exact graph order, skipping dispatches or builds when inactive.
     ///
     /// # Panics
     ///
-    /// - If the device has no micromaps.
-    pub(crate) fn bake(
+    /// - If `plan.opacity` is planned on a device without micromaps.
+    /// - If `plan.accel_build` is planned on a device without ray queries.
+    pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,
+        plan: &TracedPlan,
         meshes: &MeshPass,
-        plan: MicromapPlan,
+        skin_buffer: Option<BufferId>,
+        coat: u64,
         partial: u64,
     ) -> Result<()> {
-        let Scene::Queried(Queried {
-            micromaps: Some(micromaps),
-            ..
-        }) = &mut self.scene
-        else {
-            panic!("only a device with micromaps bakes");
+        let _zone = gg_core::zone!("traced record");
+        let build = self.emitter_building;
+        let reduce = self.emitter_building || self.emitter_refitting;
+        if reduce {
+            self.ensure_emitter_pipelines()?;
+        }
+        if let Some((baking, opacity)) = plan.opacity {
+            let Scene::Queried(Queried {
+                micromaps: Some(micromaps),
+                ..
+            }) = &self.scene
+            else {
+                panic!("only a device with micromaps bakes");
+            };
+            bake_opacity(micromaps, frame, meshes, baking, opacity, partial);
+        }
+        if let Some(accel_build) = plan.accel_build {
+            let Scene::Queried(queried) = &mut self.scene else {
+                panic!("only a device with ray queries records an accel build pass");
+            };
+            let opacity = plan.opacity.map(|(_, buffer)| buffer);
+            if record_accel_build(queried, frame, meshes, accel_build, opacity, skin_buffer)? {
+                // The next gather takes the BLASes built over the newly baked micromaps.
+                self.since.pending = true;
+            }
+        }
+        let mut push = TracePush {
+            trace: 0,
+            frame: partial,
+            traced: self.traced_address(),
+            sums: 0,
+            emitters: self.emitters_address(),
+            tree: 0,
+            sky: 0,
+            coat,
+            emitter_count: self.emitter_picked,
+            pass_param: 0,
+            probes: 0,
         };
-        let (baking, building, opacity) = plan;
-        // The next gather takes the BLASes built over them.
-        self.since.pending = true;
-        bake(micromaps, frame, meshes, baking, building, opacity, partial)
+        let g = sort_groups(self.emitter_picked);
+        let elem = self.emitter_picked.div_ceil(BUILDING).clamp(1, MOST_GROUPS);
+        let tree_buf = plan.emitters.tree;
+        let pipelines = self.emitter_pipelines.as_ref();
+        let mut run_emitter = |pass_id: PassId,
+                               active: bool,
+                               pipeline: Option<&ComputePipeline>,
+                               groups: u32,
+                               pass_param: u32| {
+            let mut pass = frame.compute(pass_id);
+            if active && let Some(pipeline) = pipeline {
+                push.tree = pass.address(tree_buf);
+                push.pass_param = pass_param;
+                pass.set_pipeline(pipeline);
+                pass.push_constants(bytemuck::bytes_of(&push));
+                pass.dispatch([groups, 1, 1]);
+            }
+        };
+        run_emitter(
+            plan.emitters.centroids,
+            build,
+            pipelines.map(|p| &p.centroids),
+            g,
+            0,
+        );
+        run_emitter(
+            plan.emitters.morton,
+            build,
+            pipelines.map(|p| &p.morton),
+            g,
+            0,
+        );
+        for p in 0..4 {
+            let shift = (p as u32) * 8;
+            if p > 0 {
+                run_emitter(
+                    plan.emitters.radix_hist[p - 1],
+                    build,
+                    pipelines.map(|p| &p.radix_hist),
+                    g,
+                    shift,
+                );
+            }
+            run_emitter(
+                plan.emitters.radix_scan[p],
+                build,
+                pipelines.map(|p| &p.radix_scan),
+                1,
+                0,
+            );
+            run_emitter(
+                plan.emitters.radix_scatter[p],
+                build,
+                pipelines.map(|p| &p.radix_scatter),
+                g,
+                shift,
+            );
+        }
+        run_emitter(
+            plan.emitters.topology,
+            build,
+            pipelines.map(|p| &p.topology),
+            elem,
+            elem,
+        );
+        run_emitter(
+            plan.emitters.partition,
+            build,
+            pipelines.map(|p| &p.partition),
+            elem,
+            elem,
+        );
+        run_emitter(
+            plan.emitters.leaves,
+            reduce,
+            pipelines.map(|p| &p.leaves),
+            elem,
+            elem,
+        );
+        run_emitter(
+            plan.emitters.subtrees,
+            reduce,
+            pipelines.map(|p| &p.subtrees),
+            g,
+            g,
+        );
+        run_emitter(
+            plan.emitters.trunk,
+            reduce,
+            pipelines.map(|p| &p.trunk),
+            1,
+            0,
+        );
+        Ok(())
     }
 
-    /// Returns whether the last committed gather omitted an instance awaiting its hierarchy.
+    /// Returns whether the last committed gather omitted an instance awaiting its hierarchy or
+    /// initial dynamic BLAS.
     pub(crate) fn is_partial(&self) -> bool {
         self.since.left_out
     }
@@ -1863,5 +3129,91 @@ mod tests {
     #[test]
     fn unwritten_table_address_is_zero() {
         assert_eq!(table_address(&None), 0);
+    }
+
+    /// `tree_bytes` strictly bounds the shader's `parts_of` layout for every count up to `room`.
+    #[test]
+    fn tree_bytes_bounds_emitter_tree_layout() {
+        // Exact byte size of `parts_of` in `shaders/emitter_tree.slang` for `count >= 1`:
+        // nodes (2*c - 1) * 48 + keys (2*c) * 8 + 6 * (c * 4) + header 16 + scratch 4 * (256 * G + 256).
+        let exact = |count: u32| -> u64 {
+            let c = u64::from(count);
+            let groups = u64::from(sort_groups(count));
+            let nodes = (2 * c - 1) * 48;
+            let keys = 2 * c * 8;
+            let arrays = 6 * c * 4;
+            let header = 4 * 4;
+            let scratch = (256 * groups + 256) * 4;
+            nodes + keys + arrays + header + scratch
+        };
+        for room in [1u32, 2, 256, 513, 131_072] {
+            let allocated = tree_bytes(room);
+            assert!(
+                allocated >= exact(room),
+                "room={room}: allocated {allocated} < exact {}",
+                exact(room)
+            );
+            for count in [1, room / 2, room.saturating_sub(1), room] {
+                if count >= 1 {
+                    assert!(
+                        allocated >= exact(count),
+                        "room={room}, count={count}: allocated {allocated} < exact {}",
+                        exact(count)
+                    );
+                }
+            }
+        }
+        assert!(tree_bytes(0) >= exact(1));
+    }
+
+    /// Patching compacted BLAS addresses updates both TLAS instances and `GeometryKey`s so
+    /// subsequent gathers match without setting `geometry_changed`.
+    #[test]
+    fn compaction_swap_patches_geometry_keys_without_restarting() {
+        let inst_a = instance();
+        let inst_b = TracedInstance { mesh: 7, ..inst_a };
+        let mut instances = [
+            TlasInstance {
+                transform: [[0.0; 4]; 3],
+                index_and_mask: 0xFF << 24,
+                offset_and_flags: TlasInstance::OPAQUE,
+                blas: 0x1000,
+            },
+            TlasInstance {
+                transform: [[0.0; 4]; 3],
+                index_and_mask: 1 | (0xFF << 24),
+                offset_and_flags: TlasInstance::OPAQUE,
+                blas: 0x2000,
+            },
+        ];
+        let mut geometry = [
+            GeometryKey::new(&inst_a, 0x1000, true),
+            GeometryKey::new(&inst_b, 0x2000, true),
+        ];
+
+        assert!(
+            !patch_compacted_swaps(&mut instances, &mut geometry, &[(0x9000, 0xA000)]),
+            "unrelated compacted BLAS does not schedule a TLAS sync"
+        );
+        assert_eq!(instances[0].blas, 0x1000);
+        assert_eq!(geometry[0].accel_address, 0x1000);
+
+        assert!(
+            patch_compacted_swaps(&mut instances, &mut geometry, &[(0x1000, 0x3000)]),
+            "live compacted BLAS schedules a TLAS sync"
+        );
+        assert_eq!(instances[0].blas, 0x3000);
+        assert_eq!(instances[1].blas, 0x2000);
+        assert_eq!(geometry[0].accel_address, 0x3000);
+        assert_eq!(geometry[1].accel_address, 0x2000);
+
+        let next_geometry = [
+            GeometryKey::new(&inst_a, 0x3000, true),
+            GeometryKey::new(&inst_b, 0x2000, true),
+        ];
+        assert_eq!(
+            next_geometry, geometry,
+            "compaction swap preserves GeometryKey equality so accumulation does not restart"
+        );
     }
 }

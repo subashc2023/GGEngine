@@ -62,6 +62,11 @@ pub(crate) struct Timer {
     timeline: Option<(GpuTimeline, Instant)>,
     /// The first and the last timestamp of the last frame whose timestamps came back.
     span: Option<(u64, u64)>,
+    /// Whether frame boundary timestamps on non-render passes need an empty render pass to latch
+    /// (KosmicKrisp on the graphics queue).
+    flush_with_render_pass: bool,
+    /// Whether the pass currently open on this queue is a render pass.
+    in_render: bool,
 }
 
 impl Timer {
@@ -101,6 +106,9 @@ impl Timer {
             mask,
             timeline,
             span: None,
+            flush_with_render_pass: queue == Queue::Graphics
+                && device.timestamps_need_render_pass(),
+            in_render: false,
         })
     }
 
@@ -264,14 +272,19 @@ impl Timer {
         commands: vk::CommandBuffer,
         slot: usize,
         label: Label,
+        is_render: bool,
     ) {
+        self.in_render = is_render;
         if !self.each_pass() && self.written[slot] > 0 {
             return;
         }
-        if let Some(query) = self.write(device, commands, slot)
-            && let Some((timeline, _)) = &self.timeline
-        {
-            timeline.begin(label, id(slot, query));
+        if let Some(query) = self.write(device, commands, slot) {
+            if self.flush_with_render_pass && !is_render && !self.each_pass() && query == 0 {
+                flush_render_pass(device, commands);
+            }
+            if let Some((timeline, _)) = &self.timeline {
+                timeline.begin(label, id(slot, query));
+            }
         }
     }
 
@@ -282,10 +295,13 @@ impl Timer {
         if !self.each_pass() && self.left[slot] > 0 {
             return;
         }
-        if let Some(query) = self.write(device, commands, slot)
-            && let Some((timeline, _)) = &self.timeline
-        {
-            timeline.end(id(slot, query));
+        if let Some(query) = self.write(device, commands, slot) {
+            if self.flush_with_render_pass && !self.in_render && !self.each_pass() {
+                flush_render_pass(device, commands);
+            }
+            if let Some((timeline, _)) = &self.timeline {
+                timeline.end(id(slot, query));
+            }
         }
     }
 
@@ -328,6 +344,26 @@ impl Timer {
             // SAFETY: the caller guarantees nothing uses it; null pools are allowed.
             unsafe { device.raw().destroy_query_pool(pool, None) };
         }
+    }
+}
+
+/// Begins and immediately ends a zero-attachment 1×1 dynamic render pass so KosmicKrisp latches a
+/// preceding `vkCmdWriteTimestamp2` before or after compute-only stretches of a frame.
+fn flush_render_pass(device: &Device, commands: vk::CommandBuffer) {
+    let info = vk::RenderingInfo::default()
+        .render_area(vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
+            extent: vk::Extent2D {
+                width: 1,
+                height: 1,
+            },
+        })
+        .layer_count(1);
+    // SAFETY: commands are recording on the graphics queue outside a render pass; Vulkan 1.3+
+    // dynamic rendering permits zero attachments with `layer_count >= 1`.
+    unsafe {
+        device.raw().cmd_begin_rendering(commands, &info);
+        device.raw().cmd_end_rendering(commands);
     }
 }
 

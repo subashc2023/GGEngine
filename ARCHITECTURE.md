@@ -2665,7 +2665,7 @@ nothing.
 
 | Pass | What it does | Labels (images) | Code |
 |---|---|---|---|
-| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths and bounce light: BLASes, instances and the TLAS, or without ray queries the meshes' and instances' 4-wide hierarchies | `build BLAS`, `build TLAS` | `frame.rs`, `traced.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
+| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths and bounce light: static BLASes and compaction queries, instances, or without ray queries the meshes' and instances' 4-wide hierarchies | `build BLAS`, `build accel` | `frame.rs`, `traced.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
 | Atmosphere | Its tables, each as what it's made from changes: the air, then the sun and the viewer's height, then the view's way | `atmosphere transmittance`, `… multiple scattering`, `… sky view`, `… aerial perspective` | `atmosphere.rs` |
 | Sky light | Finds an image sky's sun and reads it back. Only as the sky changes, prefilters it into diffuse and specular cubes; makes the split sum's table once | `sky sun`, `read sky sun`, `sky cube`, `sky levels`, `sky light`, `split sum` | `sky.rs` |
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
@@ -2697,7 +2697,7 @@ nothing.
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
-| Path trace | Masked meshes' opacity micromaps and BLASes over them, as they come; the emitters' tree, only as they change; the sky's distribution, its cells' weights then their sums, only as the sky changes; paths through the models, in place of the view's light | `path traced opacity`, `build BLAS`, `path traced emitters`, `path traced sky weights`, `path traced sky`, `path trace` (`path traced`) | `trace.rs` |
+| Path trace | Skips raster view, shadow, bounce light and effect passes (keeping skinning, sky prefiltering, and a minimal ID pass only when picks or outlines need IDs); runs opacity bakes, unified BLAS compaction, skinned refit and TLAS builds, parallel emitter light-tree build or refit, sky distribution, and paths in place of the view's light | `path traced opacity`, `build accel`, `path traced emitters *`, `path traced sky weights`, `path traced sky`, `path trace` (`path traced`) | `traced.rs`, `trace.rs`, `frame/plan.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over, after sharpening what the upscale drew; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
@@ -3232,23 +3232,27 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
 ### Reference path tracer
 
 A path tracer over the scene the raster draws renders light as it travels, as Cycles does
-([`trace.rs`](crates/gg-renderer/src/trace.rs)). The GPU tests hold it to Cycles pixel by pixel,
-and tests and agents check the raster's light against it by numbers. It's not a mode games ship
-with.
+([`trace.rs`](crates/gg-renderer/src/trace.rs)), sharing the traced scene structures (`TracedScene`
+in [`traced.rs`](crates/gg-renderer/src/traced.rs)) with bounce light. The GPU tests hold it to
+Cycles pixel by pixel, and tests and agents check the raster's light against it by numbers. It's not
+a mode games ship with.
 
 - Its rays find what they hit in a compute pass, one of two ways.
   - Through ray queries, on a device that has them. The TLAS is reached by address, like buffers
     are, so nothing is bound. That needs `shaderInt64`.
-  - Else by walking hierarchies of boxes in the shader, which [gg-bvh](crates/gg-bvh/src/lib.rs)
-    builds on the CPU. No macOS driver has ray queries.
-    - A mesh's hierarchy is over its triangles. The scene's is over parts of its instances'
-      meshes: where instances' boxes overlap, as a building's meshes by material do, it opens an
-      instance into subtrees of its mesh, so a ray enters only those near it.
+  - Else by walking 4-wide hierarchies of boxes (`Node4`) in the shader, which
+    [gg-bvh](crates/gg-bvh/src/lib.rs) builds on the CPU with SAH leaf early-out and height-safe
+    collapse. No macOS driver has ray queries.
+    - A mesh's hierarchy is over its triangles, with up to eight per leaf. The scene's is over
+      parts of its instances' meshes: where instances' boxes overlap, as a building's meshes by
+      material do, it opens an instance into subtrees of its mesh, so a ray enters only those near
+      it.
     - The scene's hierarchy is built in the world turned to its largest instances' axes, where
       that makes boxes smaller. A box turned from its axes is loose around what it holds.
-    - A walk is one loop over both hierarchies, with a loop of boxes inside it. A GPU's threads
-      run in step, so a loop of a mesh inside a loop of the scene cost every thread its
-      neighbors' meshes: scattered rays took 5 times as long as neighbors'.
+    - A walk is one loop over both 4-wide hierarchies, sorting hit children front-to-back and
+      skipping stacked nodes past `reach` on pop. A GPU's threads run in step, so a loop of a mesh
+      inside a loop of the scene cost every thread its neighbors' meshes: scattered rays took 5
+      times as long as neighbors'.
   - Both find the same triangles, front faces and masks, and shadow rays pass the same glass and
     blends, so both show the same light. The GPU tests hold both to the same numbers and
     references.
@@ -3261,14 +3265,24 @@ with.
     until its hierarchy is built and uploaded.
   - Probe atlases (~27 MiB) allocate lazily only when a frame renders with bounce light active.
 - Each model mesh's level 0 has a BLAS, which reads its packed vertices in place, as counts.
-  Without ray queries, it has a hierarchy over the same triangles in the same counts.
+  Without ray queries, it has a 4-wide hierarchy over the same triangles in the same counts.
   - Each instance's transform unpacks them.
+  - Static and micromap BLASes compact asynchronously after a two-frame-delayed size query without
+    restarting accumulation.
+  - Skinned meshes trace through ray queries by building and refitting a `DynamicBlas` directly
+    over `"skinned vertices"`; walked hierarchies stay scoped to unskinned meshes.
+  - During animation or instance moves, the TLAS and skinned dynamic BLASes refit in place and
+    rebuild once motion settles (or after a refit cap) without restarting settled samples.
   - A walk meets a mesh's triangles from its ray's origin, or from far off, from where the ray
-    passes nearest the mesh's middle, sheared so the ray runs along an axis. A corner shears the
-    same for every triangle that has it, so no ray passes between two triangles that share an
-    edge.
-  - The CPU gathers the instances, the scene's and the frame's draws', each frame that traces. A
-    frame that doesn't trace costs nothing.
+    passes nearest the mesh's middle, sheared by a precomputed permuted basis so the ray runs
+    along an axis. A corner shears the same for every triangle that has it, so no ray passes
+    between two triangles that share an edge.
+  - Static scene instances cache across unchanged frames, so unchanged frames skip gathering and
+    rebuilds. A frame that doesn't trace costs nothing.
+- Tracing a view (`ViewRaster::None` or `ViewRaster::IdsOnly`) skips redundant raster passes
+  (culling, shadows, bounce light, ambient occlusion, reflections, fog, shading and post effects),
+  freeing their targets and measuring only tracing time for sample pacing. Skinning, sky
+  prefiltering, and a minimal ID-only pass (when picks or entity outlines need IDs) still run.
 - On devices with opacity micromaps, a mesh under a masked material gets a BLAS over one, baked on
   the GPU from its alpha (`opacity.slang`).
   - Each triangle is cut into 1,024 micro-triangles. One is marked opaque or transparent only
@@ -3280,10 +3294,13 @@ with.
   `PathIntegrator` traces them. Nothing is clamped or blurred, and what's taken by chance, a light,
   a lobe or a path's going on, is weighed by 1 over its chance. So the mean of the paths is the
   light, and their only error is noise.
-  - At each point, one light by a shadow ray, because lights are deltas. It's picked by its share
-    of the light they all would reflect there unshadowed, in one pass over them.
-  - One emitter, picked by a light tree by where it is and faces; and the sky, by a way drawn by
-    its light.
+  - At each point, next-event estimation proposes up to three unshadowed candidates — one delta
+    light picked in one pass by luminance, one emitter picked by a light tree, and one sky
+    direction — chooses one by streaming weighted reservoir sampling, and traces at most one
+    shadow ray per bounce.
+  - The emitter light tree (shared with bounce light via `TracedScene`) builds and refits on the
+    GPU in 10 multi-workgroup compute stages using at most 16 KiB of workgroup shared memory per
+    pass, with a deterministic 30-bit radix sort and Karras wavefront reduction.
   - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them,
     weighed by the power heuristic.
   - Emission lights what it faces, and an unlit material's color is its emission. The raster lights
@@ -3412,14 +3429,15 @@ with.
     view, and shows that cube 5% too bright at roughness 0.5. The box's test holds the rest of
     rough glass to Cycles by tracing it as Cycles evaluates it, through a switch only the GPU
     tests set.
-  - Inside, light falls by Beer and Lambert's law, by the volume's attenuation. A path carries the
-    absorption of the solid it last refracted into, as Cycles' volume stack does, so the floor
-    under a block without a bottom lies inside it.
+  - Inside, light falls by Beer and Lambert's law, by the volume's attenuation. A path tracks up to
+    four nested solids in a register-only volume stack (`VolumeStack`), computing relative IOR
+    across interfaces and restoring the enclosing medium on exit. Matched-index (`ior == 1`) solid
+    boundaries pass straight through without singular half-vectors.
   - Shadow rays pass none of it, as Cycles' pass nothing that refracts.
   - Rays find its back faces whatever its sides, because paths leave it through them.
-- Next-event estimation takes light through rough glass, by shadow rays from its far side, and
-  picks emitters on both sides of it. Light comes through smooth glass by bounces alone, so none
-  of a light that's a delta does.
+- Next-event estimation takes light through rough glass (`l.z < 0`), by shadow rays from its far
+  side, and picks emitters on both sides of it. Light comes through smooth glass by bounces alone,
+  so none of a light that's a delta does.
 - A blended surface covers its alpha's share. Paths pass it by that chance, and shadow rays times
   the rest. Passing a blend or a smooth wall isn't a bounce, as Cycles' transparent bounces
   aren't.
@@ -3433,7 +3451,8 @@ with.
     measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
     the frame rate, and dear ones don't hold the frames up.
   - The image is the same however frames share the paths.
-- It sees only models: no fog, haze, skinned meshes or games' own shaders.
+- It sees models (including skinned meshes under ray queries), without fog, haze or games' own
+  shaders. Walked hierarchies trace unskinned models only.
 
 ### Antialiasing and post-processing
 

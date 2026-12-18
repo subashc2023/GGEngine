@@ -85,6 +85,14 @@ pub(crate) struct SkinPlan {
     pass: PassId,
 }
 
+impl SkinPlan {
+    /// The graph buffer holding this frame's skinned vertices, each mesh at its planned byte
+    /// offset.
+    pub(crate) fn buffer(&self) -> BufferId {
+        self.buffer
+    }
+}
+
 /// The pipeline and the frame's plan, kept across frames so it allocates nothing once grown.
 pub(crate) struct Skinning {
     pipeline: ComputePipeline,
@@ -129,6 +137,13 @@ impl Skinning {
         let buffer = graph.buffer("skinned vertices", bytes);
         let pass = graph.compute(label!("skin")).write_buffer(buffer).add();
         Some(SkinPlan { buffer, pass })
+    }
+
+    /// The planned skin for `mesh` in this frame's buffer: its source vertex buffer address, its
+    /// byte offset (starting at the mesh's header), its vertex count, and its joints' range in
+    /// [`Draws::joints`].
+    pub(crate) fn planned_skin(&self, mesh: u32) -> Option<(u64, u64, u32, Range<usize>)> {
+        find_planned(&self.planned, mesh)
     }
 
     /// Records `plan`'s pass as the frame's next, moving each planned mesh by its joints' matrices
@@ -213,6 +228,14 @@ fn plan_skins(
     (bytes, asked)
 }
 
+/// Looks up the last planned skin for `mesh` in `planned`, matching [`MeshPass::set_skinned`].
+fn find_planned(planned: &[Planned], mesh: u32) -> Option<(u64, u64, u32, Range<usize>)> {
+    let entry = planned.iter().rev().find(|entry| entry.mesh == mesh)?;
+    let start = entry.joints.0 as usize;
+    let end = start + entry.joints.1 as usize;
+    Some((entry.source, entry.offset, entry.vertices, start..end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +262,17 @@ mod tests {
         assert_eq!(bytes, small + large);
         assert!(bytes <= MOST_SKINNED);
         assert_eq!(asked, small + 2 * large + small);
+        assert_eq!(find_planned(&planned, 0), Some((100, 0, 10, 0..1)));
+        assert_eq!(
+            find_planned(&planned, 1),
+            Some((201, small, 12_000_000, 2..4))
+        );
+        assert_eq!(find_planned(&planned, 2), None);
+        assert_eq!(find_planned(&planned, 3), None);
+
+        // When a mesh appears more than once and both fit, the last entry wins.
+        let dup = [(0, 0..2), (0, 2..5)];
+        plan_skins(&dup, skinned, &mut planned);
+        assert_eq!(find_planned(&planned, 0), Some((100, small, 10, 2..5)));
     }
 }

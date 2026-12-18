@@ -1,6 +1,6 @@
 // A light tree over the path tracer's emitters (Conty Estevez and Kulla, "Importance Sampling of
-// Many Lights with Adaptive Tree Splitting", 2018), which trace.slang builds in `emitters_main` and
-// walks to pick an emitter.
+// Many Lights with Adaptive Tree Splitting", 2018), which trace.slang's `emitters_*_main` passes
+// build and paths walk to pick an emitter.
 //
 // - A Karras tree ("Maximizing Parallelism in the Construction of BVHs, Octrees, and k-d Trees",
 //   2012) over the emitters' centroids, ordered by their Morton codes. Inner node 0 is the root.
@@ -38,33 +38,65 @@ static const uint RIGHT_LEAF = 1u << 31;
 // The deepest a walk goes: the keys' 64 bits each split at most once on a way down.
 static const uint MOST_DEPTH = 64;
 
+// Threads per workgroup in the emitters' build passes and `sky_main`.
+static const uint BUILDING = 256;
+// Most workgroups in a radix-sort pass (256 buckets * 256 groups scanned by one 256-thread group).
+static const uint MAX_SORT_GROUPS = 256;
+// Largest subtree (in inner-node count) reduced by one workgroup in `emitters_subtrees_main`.
+static const uint SUBTREE_CAP = 512;
+
+// How many workgroups the centroid, Morton and radix-sort passes dispatch for `count` emitters:
+// 1 to `MAX_SORT_GROUPS`.
+uint sort_groups(uint count) {
+    uint groups = (count + BUILDING - 1u) / BUILDING;
+    return clamp(groups, 1u, MAX_SORT_GROUPS);
+}
+
+// The half-open range `[x, y)` of keys that workgroup `group` of `groups` owns.
+uint2 sort_slice(uint count, uint group, uint groups) {
+    uint per = (count + groups - 1u) / groups;
+    uint first = min(group * per, count);
+    uint last = min(first + per, count);
+    return uint2(first, last);
+}
+
 // Where the tree of `count` emitters keeps its parts in one buffer, each after the one before:
-// - its 2 count - 1 nodes;
-// - each sorted position's key, the emitter's index and its Morton code (`key_after`), and past
-//   `count`, the largest key, to `sorted_rows`;
-// - each emitter's sorted position;
-// - each inner node's parent and depth, which only the build reads, a refit the depths.
-// `TREE_BYTES` in src/trace.rs bounds their size.
+// - `nodes` (2 count - 1): inner nodes 0..count-2, leaves count-1..2*count-2;
+// - `keys` (2 count): ping-pong (index, Morton code) during radix sort; sorted keys end in
+//   0..count-1, and count..2*count-1 aliases `queue_a`/`queue_b` (2 count uints) in the trunk pass;
+// - `positions` (count): each emitter's sorted position;
+// - `parents` (count): each inner node's parent;
+// - `sub_lo` (count): lowest inner-node index in each inner node's contiguous subtree;
+// - `sub_size` (count): inner-node count of each inner node's subtree;
+// - `list` (count): frontier roots up from 0, trunk nodes down from count-1;
+// - `ready` (count): remaining unreduced trunk-child count per trunk node;
+// - `header` (4): [0] frontier count, [1] trunk count, [2..3] reserved;
+// - `scratch` (256 * sort_groups(count) + 256): per-group 8-bit radix histograms and offsets.
 struct TreeParts {
     EmitterNode* nodes;
     uint2* keys;
     uint* positions;
     uint* parents;
-    uint* depths;
+    uint* sub_lo;
+    uint* sub_size;
+    uint* list;
+    uint* ready;
+    uint* header;
+    uint* scratch;
 };
-
-// The keys the sort orders: `count` to the next power of two.
-uint sorted_rows(uint count) {
-    return count <= 1 ? 1 : 1u << (firstbithigh(count - 1) + 1);
-}
 
 TreeParts parts_of(EmitterNode* tree, uint count) {
     TreeParts parts;
     parts.nodes = tree;
-    parts.keys = (uint2*)(tree + (2 * count - 1));
-    parts.positions = (uint*)(parts.keys + sorted_rows(count));
+    parts.keys = (uint2*)(tree + (2u * count - 1u));
+    parts.positions = (uint*)(parts.keys + 2u * count);
     parts.parents = parts.positions + count;
-    parts.depths = parts.parents + count;
+    parts.sub_lo = parts.parents + count;
+    parts.sub_size = parts.sub_lo + count;
+    parts.list = parts.sub_size + count;
+    parts.ready = parts.list + count;
+    parts.header = parts.ready + count;
+    parts.scratch = parts.header + 4u;
     return parts;
 }
 
@@ -230,11 +262,6 @@ uint morton(float3 p, float3 lo, float3 hi) {
     float3 unit = select(hi > lo, (p - lo) / (hi - lo), 0.0);
     uint3 q = uint3(clamp(unit * 1024.0, 0.0, 1023.0));
     return (spread_bits(q.x) << 2) | (spread_bits(q.y) << 1) | spread_bits(q.z);
-}
-
-// Whether key `a` sorts after key `b`: by their codes, then their indices.
-bool key_after(uint2 a, uint2 b) {
-    return a.y != b.y ? a.y > b.y : a.x > b.x;
 }
 
 // The bits keys `i` and `j` share before they differ, code first, or -1 where `j` is past the

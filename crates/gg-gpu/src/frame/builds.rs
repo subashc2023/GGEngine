@@ -1,5 +1,5 @@
-//! Acceleration structures built before a frame's passes, and BLASes over opacity micromaps built in
-//! build passes, from what earlier passes wrote.
+//! Acceleration structures built before a frame's passes, and builds, compactions and updates
+//! recorded in build passes.
 
 use std::ops::Range;
 use std::slice;
@@ -8,16 +8,43 @@ use std::sync::Arc;
 use ash::vk;
 use gg_core::Result;
 
-use super::Frame;
 use super::graph::{BufferUse, PassId, PassKind};
-use crate::accel::{Blas, Built, Micromap, Opacity, Scratch, Structure, TlasInstance, Triangles};
-use crate::{Device, GpuBuffer, Tlas};
+use super::{Frame, Frames, MAX_COMPACTION_QUERIES};
+use crate::accel::{
+    Blas, Built, DynamicBlas, GraphTriangles, Micromap, Opacity, Scratch, Structure, TlasInstance,
+    Triangles, TrianglesInput,
+};
+use crate::{Device, GpuBuffer, Tlas, vk_failed};
 
 /// What reads the structures frames build: compute shaders' ray queries.
 const TRACERS: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::COMPUTE_SHADER;
 
+/// Flags for static BLAS builds: fast tracing and eligible for compaction.
+const STATIC_BLAS_FLAGS: vk::BuildAccelerationStructureFlagsKHR =
+    vk::BuildAccelerationStructureFlagsKHR::from_raw(
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE.as_raw()
+            | vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION.as_raw(),
+    );
+
+/// Flags for [`DynamicBlas`] builds and updates: fast builds and in-place updates.
+const DYNAMIC_BLAS_FLAGS: vk::BuildAccelerationStructureFlagsKHR =
+    vk::BuildAccelerationStructureFlagsKHR::from_raw(
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD.as_raw()
+            | vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE.as_raw(),
+    );
+
+/// Flags for [`Tlas`] builds and updates: fast tracing and in-place updates.
+const TLAS_FLAGS: vk::BuildAccelerationStructureFlagsKHR =
+    vk::BuildAccelerationStructureFlagsKHR::from_raw(
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE.as_raw()
+            | vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE.as_raw(),
+    );
+
 impl<'a> Frame<'a> {
     /// Builds a BLAS of `triangles` before the frame's passes, so the passes' shaders find it.
+    ///
+    /// Built with `PREFER_FAST_TRACE | ALLOW_COMPACTION`, so its compacted size may be queried
+    /// ([`Frame::query_compacted_size`]) and compacted ([`Build::compact_blas`]).
     ///
     /// # Panics
     ///
@@ -44,10 +71,39 @@ impl<'a> Frame<'a> {
         let structure =
             unsafe { record_blas(&device, commands, &geometry, triangles.triangles, name) }?;
         self.built = true;
+        self.needs_query_barrier = true;
         Ok(Blas {
             structure,
             _micromap: None,
+            compactable: true,
         })
+    }
+
+    /// Queries the compacted byte size of `blas` before the frame's passes, tagged with `tag`.
+    ///
+    /// Returns `Ok(true)` if recorded, or `Ok(false)` if this frame has already recorded
+    /// [`MAX_COMPACTION_QUERIES`] queries. The result arrives two frames later through
+    /// [`Frame::compacted_sizes`].
+    ///
+    /// # Panics
+    ///
+    /// - The device has no ray queries, a forgotten pass is open, or a pass has begun.
+    /// - Another device made `blas`, or `blas` was already compacted.
+    pub fn query_compacted_size(&mut self, blas: &Blas, tag: u64) -> Result<bool> {
+        let commands = self.before_passes();
+        let slot = self.slot;
+        // SAFETY: the commands are recording before passes, on the graphics queue, outside a
+        // render pass.
+        unsafe {
+            record_compaction_query(
+                self.frames,
+                slot,
+                commands,
+                blas,
+                tag,
+                &mut self.needs_query_barrier,
+            )
+        }
     }
 
     /// Builds `tlas` over the `count` [`TlasInstance`]s from byte `first` of `instances`.
@@ -70,82 +126,38 @@ impl<'a> Frame<'a> {
     ) -> Result<()> {
         let commands = self.before_passes();
         let device = self.frames.device.clone();
-        assert!(
-            device.ray_query(),
-            "only a device with ray queries builds acceleration structures"
-        );
-        device.check_made("a TLAS built", tlas.device.handle());
-        device.check_made("a TLAS's instances", instances.device());
-        assert!(
-            instances.written(),
-            "a TLAS is built from instances frames have taken for drawing"
-        );
-        assert!(
-            first.is_multiple_of(16),
-            "a TLAS's instances start at a multiple of 16, not {first}"
-        );
-        let end = (u64::from(count) * size_of::<TlasInstance>() as u64).checked_add(first);
-        assert!(
-            end.is_some_and(|end| end <= instances.size()),
-            "{count} instances from {first} overflow a buffer of {}",
-            instances.size()
-        );
-        let data = vk::AccelerationStructureGeometryInstancesDataKHR::default().data(
-            vk::DeviceOrHostAddressConstKHR {
-                device_address: instances.address() + first,
-            },
-        );
-        let geometry = vk::AccelerationStructureGeometryKHR::default()
-            .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-            .geometry(vk::AccelerationStructureGeometryDataKHR { instances: data });
-        let ty = vk::AccelerationStructureTypeKHR::TOP_LEVEL;
-        let info = build_info(ty, &geometry);
-        if tlas.built.as_ref().is_none_or(|built| built.room < count) {
-            let room = count.max(1).next_power_of_two();
-            let sizes = build_sizes(&device, &info, room);
-            let size = sizes.acceleration_structure_size;
-            let structure = Structure::new(&device, ty, size, &tlas.name)?;
-            let scratch = Scratch::new(&device, sizes.build_scratch_size, &tlas.name)?;
-            // The old structure retires until the frames that traced it have finished.
-            tlas.built = Some(Built {
-                structure,
-                scratch,
-                room,
-            });
-        }
-        let built = tlas.built.as_ref().expect("just built");
-        let info = info
-            .dst_acceleration_structure(built.structure.raw)
-            .scratch_data(vk::DeviceOrHostAddressKHR {
-                device_address: built.scratch.address,
-            });
-        // The build follows earlier frames' traces of the TLAS and builds into it and its scratch.
-        // It also follows the builds of the BLASes the TLAS holds: this frame's, and earlier
-        // frames' build passes', on this queue too.
-        let before = vk::MemoryBarrier2::default()
-            .src_stage_mask(TRACERS | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
-            .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
-            .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
-            .dst_access_mask(
-                vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
-                    | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR,
-            );
-        // SAFETY: as in `build_blas`. The barrier orders the build after what else used the
-        // structure and its scratch.
-        unsafe {
-            device.begin_label(commands, c"build TLAS");
-            device.raw().cmd_pipeline_barrier2(
-                commands,
-                &vk::DependencyInfo::default().memory_barriers(slice::from_ref(&before)),
-            );
-            record_build(&device, commands, &info, count);
-            device.end_label(commands);
-        }
+        // SAFETY: the commands are recording before passes, on the graphics queue, outside a
+        // render pass.
+        unsafe { record_tlas(&device, commands, tlas, instances, first, count, false) }?;
         self.built = true;
+        self.needs_query_barrier = true;
         Ok(())
     }
 
-    /// Makes what the frame built visible to the ray queries of its passes and of later frames.
+    /// Refits `tlas` in place over the `count` [`TlasInstance`]s from byte `first` of `instances`,
+    /// falling back to a full build when `tlas` wasn't built for `count` or `count` is 0.
+    ///
+    /// # Panics
+    ///
+    /// As [`Frame::build_tlas`].
+    pub fn update_tlas(
+        &mut self,
+        tlas: &mut Tlas,
+        instances: &GpuBuffer,
+        first: u64,
+        count: u32,
+    ) -> Result<()> {
+        let commands = self.before_passes();
+        let device = self.frames.device.clone();
+        // SAFETY: the commands are recording before passes, on the graphics queue, outside a
+        // render pass.
+        unsafe { record_tlas(&device, commands, tlas, instances, first, count, true) }?;
+        self.built = true;
+        self.needs_query_barrier = true;
+        Ok(())
+    }
+
+    /// Makes what the frame built visible to ray queries and build passes of this and later frames.
     ///
     /// It acts only if a build has been recorded. It runs before the first pass, or as the frame
     /// is submitted if the frame has no pass.
@@ -154,12 +166,13 @@ impl<'a> Frame<'a> {
             return;
         }
         self.built = false;
+        self.needs_query_barrier = false;
         // A pass on the compute queue waits for the batch the builds are in.
         self.frames.buffers_written = true;
         let after = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
             .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
-            .dst_stage_mask(TRACERS)
+            .dst_stage_mask(TRACERS | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
             .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR);
         let device = &self.frames.device;
         // SAFETY: the frame's first batch is recording, outside a pass: no pass has begun.
@@ -176,9 +189,14 @@ impl<'a> Frame<'a> {
     ///
     /// # Panics
     ///
+    /// - The device has no ray queries.
     /// - A forgotten pass is still open.
     /// - `pass` isn't the graph's next, or doesn't build.
     pub fn build(&mut self, pass: PassId) -> Build<'_, 'a> {
+        assert!(
+            self.frames.device.ray_query(),
+            "only a device with ray queries builds acceleration structures"
+        );
         let decl = self.take_pass(pass, PassKind::Build);
         self.open_pass(pass);
         // A pass is open until it's dropped, whatever it records.
@@ -186,23 +204,31 @@ impl<'a> Frame<'a> {
         Build {
             frame: self,
             buffer_uses: decl.buffer_uses.clone(),
+            wrote_as: false,
+            needs_query_barrier: false,
         }
     }
 }
 
-/// Building BLASes over opacity micromaps in a frame's pass, which ends when it's dropped. A
-/// forgotten pass stays open, which the frame's next call catches.
+/// Building, compacting and updating acceleration structures in a frame's pass, which ends when
+/// it's dropped. A forgotten pass stays open, which the frame's next call catches.
 pub struct Build<'p, 'a> {
     frame: &'p mut Frame<'a>,
     /// Its buffer uses, in its graph's.
     buffer_uses: Range<usize>,
+    /// Whether this pass recorded any acceleration structure build, update or copy, so dropping it
+    /// must make those writes visible to ray queries and later builds.
+    wrote_as: bool,
+    /// Whether an acceleration structure write earlier in this pass needs a barrier before a
+    /// compaction query or copy reads it.
+    needs_query_barrier: bool,
 }
 
 impl Build<'_, '_> {
     /// Builds a micromap from `opacity`, then a BLAS of `triangles` over it, each triangle taking
-    /// the micromap's triangle its index says. The BLAS keeps the micromap. Rays find it through
-    /// TLASes later frames build. Its instances mustn't be [`TlasInstance::OPAQUE`], which would
-    /// take unknown states as opaque.
+    /// the micromap's triangle its index says. The BLAS keeps the micromap. Built with
+    /// `PREFER_FAST_TRACE | ALLOW_COMPACTION`, so it may be queried and compacted. Its instances
+    /// mustn't be [`TlasInstance::OPAQUE`], which would take unknown states as opaque.
     ///
     /// # Panics
     ///
@@ -229,12 +255,7 @@ impl Build<'_, '_> {
             triangles: count,
             level,
         } = *opacity;
-        let uses = &self.frame.graph.buffer_uses[self.buffer_uses.clone()];
-        assert!(
-            uses.contains(&(buffer, BufferUse::BuildRead)),
-            "a pass builds only from the buffers it was added reading, and not buffer {}",
-            buffer.0
-        );
+        self.check_build_read(buffer);
         let (start, size) = self.frame.buffer_parts(buffer);
         let bytes = Opacity::bytes(count, level);
         assert!(
@@ -334,15 +355,364 @@ impl Build<'_, '_> {
             .flags(vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION);
         // SAFETY: as in `Frame::build_blas`, inside the pass, after the barrier above.
         let structure = unsafe { record_blas(&device, commands, &geometry, count, name) }?;
+        self.wrote_as = true;
+        self.needs_query_barrier = true;
         Ok(Blas {
             structure,
-            _micromap: Some(micromap),
+            _micromap: Some(Arc::new(micromap)),
+            compactable: true,
         })
+    }
+
+    /// Queries the compacted byte size of `blas`, tagged with `tag`.
+    ///
+    /// Returns `Ok(true)` if recorded, or `Ok(false)` if this frame has already recorded
+    /// [`MAX_COMPACTION_QUERIES`] queries. The result arrives two frames later through
+    /// [`Frame::compacted_sizes`].
+    ///
+    /// # Panics
+    ///
+    /// - The device has no ray queries.
+    /// - Another device made `blas`, or `blas` was already compacted.
+    pub fn query_compacted_size(&mut self, blas: &Blas, tag: u64) -> Result<bool> {
+        let commands = self.frame.commands();
+        let slot = self.frame.slot;
+        // SAFETY: the commands are recording inside the build pass, on the graphics queue, outside
+        // a render pass.
+        unsafe {
+            record_compaction_query(
+                self.frame.frames,
+                slot,
+                commands,
+                blas,
+                tag,
+                &mut self.needs_query_barrier,
+            )
+        }
+    }
+
+    /// Compacts `src` into a new BLAS of `compacted_size` bytes, named `name`.
+    ///
+    /// `compacted_size` must be at least the byte size reported for `src` by
+    /// [`Frame::compacted_sizes`]. The compacted BLAS shares any opacity micromap owned by `src`.
+    ///
+    /// # Panics
+    ///
+    /// - The device has no ray queries.
+    /// - Another device made `src`, `src` was already compacted, or `compacted_size` is 0.
+    pub fn compact_blas(&mut self, src: &Blas, compacted_size: u64, name: &str) -> Result<Blas> {
+        let device = self.frame.frames.device.clone();
+        assert!(
+            device.ray_query(),
+            "only a device with ray queries compacts acceleration structures"
+        );
+        device.check_made("a BLAS compacted", src.structure.device());
+        assert!(
+            src.compactable,
+            "only a BLAS built with compaction allowed can be compacted"
+        );
+        assert!(
+            compacted_size > 0,
+            "a compacted BLAS has a non-zero size, not 0"
+        );
+        let structure = Structure::new(
+            &device,
+            vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
+            compacted_size,
+            name,
+        )?;
+        let info = vk::CopyAccelerationStructureInfoKHR::default()
+            .src(src.structure.raw)
+            .dst(structure.raw)
+            .mode(vk::CopyAccelerationStructureModeKHR::COMPACT);
+        let commands = self.frame.commands();
+        // SAFETY: the commands are recording inside the build pass, outside a render pass. `src`
+        // was built with `ALLOW_COMPACTION`, and any write to it earlier in this pass is ordered
+        // by the barrier below (earlier passes and frames already made AS writes visible to
+        // `ACCELERATION_STRUCTURE_BUILD_KHR`). Both `src` and `structure` retire by frames, so
+        // they live until this frame finishes. `VK_KHR_ray_tracing_maintenance1` is not enabled,
+        // so the copy executes in `ACCELERATION_STRUCTURE_BUILD_KHR`.
+        unsafe {
+            device.begin_label(commands, c"compact BLAS");
+            if self.needs_query_barrier {
+                record_as_build_read_barrier(&device, commands);
+                self.needs_query_barrier = false;
+            }
+            device
+                .acceleration_structure_fn()
+                .cmd_copy_acceleration_structure(commands, &info);
+            device.end_label(commands);
+        }
+        self.wrote_as = true;
+        Ok(Blas {
+            structure,
+            _micromap: src._micromap.clone(),
+            compactable: false,
+        })
+    }
+
+    /// Builds a [`DynamicBlas`] from `triangles`, keeping scratch sized for both rebuilds and
+    /// updates.
+    ///
+    /// Accepts [`Triangles`], [`GraphTriangles`], or [`TrianglesInput`]. When vertices live in a
+    /// graph buffer, the build pass must declare that buffer with
+    /// [`BuildPass::read_buffer`](crate::BuildPass::read_buffer).
+    ///
+    /// # Panics
+    ///
+    /// - The device has no ray queries.
+    /// - For graph vertices, the pass doesn't read the vertex buffer.
+    /// - Another device made a buffer, or frames haven't taken a [`GpuBuffer`] for drawing.
+    /// - There's no vertex or triangle, or ranges reach past their buffers.
+    /// - The first vertex isn't on a 2-byte boundary, or the first index on a 4-byte one.
+    pub fn build_dynamic_blas<'b>(
+        &mut self,
+        triangles: impl Into<TrianglesInput<'b>>,
+        name: &str,
+    ) -> Result<DynamicBlas> {
+        let device = self.frame.frames.device.clone();
+        let (geometry, vertices, count, opaque) = self.triangles_input_data(triangles.into());
+        let ty = vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL;
+        let info = build_info(ty, DYNAMIC_BLAS_FLAGS, &geometry);
+        let sizes = build_sizes(&device, &info, count);
+        let structure = Structure::new(&device, ty, sizes.acceleration_structure_size, name)?;
+        let scratch_size = sizes.build_scratch_size.max(sizes.update_scratch_size);
+        let scratch = Scratch::new(&device, scratch_size, name)?;
+        let info = info.dst_acceleration_structure(structure.raw).scratch_data(
+            vk::DeviceOrHostAddressKHR {
+                device_address: scratch.address,
+            },
+        );
+        let commands = self.frame.commands();
+        // SAFETY: the commands are recording inside the build pass, outside a render pass.
+        // `structure` and `scratch` are new and retire by frames; vertex and index ranges fit,
+        // retire by frames, and their writes are visible to acceleration structure builds (via the
+        // pass's barrier for a graph buffer or `buffer_readers` for a `GpuBuffer`).
+        unsafe {
+            device.begin_label(commands, c"build dynamic BLAS");
+            record_build(&device, commands, &info, count);
+            device.end_label(commands);
+        }
+        self.wrote_as = true;
+        self.needs_query_barrier = true;
+        Ok(DynamicBlas {
+            structure,
+            scratch,
+            vertices,
+            triangles: count,
+            opaque,
+        })
+    }
+
+    /// Rebuilds `blas` from scratch in place with zero allocations.
+    ///
+    /// # Panics
+    ///
+    /// - As [`Build::build_dynamic_blas`].
+    /// - Another device made `blas`, or `triangles`' vertex count, triangle count or opacity
+    ///   differs from `blas`.
+    pub fn rebuild_dynamic_blas<'b>(
+        &mut self,
+        blas: &mut DynamicBlas,
+        triangles: impl Into<TrianglesInput<'b>>,
+    ) {
+        self.record_dynamic_blas(blas, triangles.into(), false);
+    }
+
+    /// Refits `blas` in place (`MODE_UPDATE`) with zero allocations.
+    ///
+    /// # Panics
+    ///
+    /// - As [`Build::build_dynamic_blas`].
+    /// - Another device made `blas`, or `triangles`' vertex count, triangle count or opacity
+    ///   differs from `blas`.
+    pub fn update_dynamic_blas<'b>(
+        &mut self,
+        blas: &mut DynamicBlas,
+        triangles: impl Into<TrianglesInput<'b>>,
+    ) {
+        self.record_dynamic_blas(blas, triangles.into(), true);
+    }
+
+    /// Builds `tlas` over the `count` [`TlasInstance`]s from byte `first` of `instances` inside
+    /// this build pass.
+    ///
+    /// # Panics
+    ///
+    /// - The device has no ray queries.
+    /// - Another device made `tlas` or `instances`, or frames haven't taken `instances` for
+    ///   drawing.
+    /// - `first` isn't a multiple of 16, or the instances reach past `instances`' end.
+    pub fn build_tlas(
+        &mut self,
+        tlas: &mut Tlas,
+        instances: &GpuBuffer,
+        first: u64,
+        count: u32,
+    ) -> Result<()> {
+        let device = self.frame.frames.device.clone();
+        let commands = self.frame.commands();
+        // SAFETY: the commands are recording inside the build pass, on the graphics queue, outside
+        // a render pass.
+        unsafe { record_tlas(&device, commands, tlas, instances, first, count, false) }?;
+        self.wrote_as = true;
+        self.needs_query_barrier = true;
+        Ok(())
+    }
+
+    /// Refits `tlas` in place inside this build pass, falling back to a full build when `tlas`
+    /// wasn't built for `count` or `count` is 0.
+    ///
+    /// # Panics
+    ///
+    /// As [`Build::build_tlas`].
+    pub fn update_tlas(
+        &mut self,
+        tlas: &mut Tlas,
+        instances: &GpuBuffer,
+        first: u64,
+        count: u32,
+    ) -> Result<()> {
+        let device = self.frame.frames.device.clone();
+        let commands = self.frame.commands();
+        // SAFETY: the commands are recording inside the build pass, on the graphics queue, outside
+        // a render pass.
+        unsafe { record_tlas(&device, commands, tlas, instances, first, count, true) }?;
+        self.wrote_as = true;
+        self.needs_query_barrier = true;
+        Ok(())
+    }
+
+    fn record_dynamic_blas(
+        &mut self,
+        blas: &mut DynamicBlas,
+        triangles: TrianglesInput<'_>,
+        update: bool,
+    ) {
+        let device = self.frame.frames.device.clone();
+        let (geometry, vertex_count, count, opaque) = self.triangles_input_data(triangles);
+        device.check_made("a dynamic BLAS", blas.structure.device());
+        assert_eq!(
+            (vertex_count, count, opaque),
+            (blas.vertices, blas.triangles, blas.opaque),
+            "a dynamic BLAS built for {} vertices, {} triangles (opaque: {}) can't be {} with \
+             {vertex_count} vertices, {count} triangles (opaque: {opaque})",
+            blas.vertices,
+            blas.triangles,
+            blas.opaque,
+            if update { "updated" } else { "rebuilt" },
+        );
+        let ty = vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL;
+        let mut info = build_info(ty, DYNAMIC_BLAS_FLAGS, &geometry)
+            .dst_acceleration_structure(blas.structure.raw)
+            .scratch_data(vk::DeviceOrHostAddressKHR {
+                device_address: blas.scratch.address,
+            });
+        let label = if update {
+            info = info
+                .mode(vk::BuildAccelerationStructureModeKHR::UPDATE)
+                .src_acceleration_structure(blas.structure.raw);
+            c"update dynamic BLAS"
+        } else {
+            c"rebuild dynamic BLAS"
+        };
+        let commands = self.frame.commands();
+        // SAFETY: the commands are recording inside the build pass, outside a render pass. The
+        // barrier orders this build or update after earlier frames' traces and builds that used
+        // `blas` or its scratch. `blas`'s structure and scratch were sized for these exact vertex
+        // count, triangle count and flags, and retire by frames. Vertex and index ranges fit,
+        // retire by frames, and their writes are visible to builds.
+        unsafe {
+            device.begin_label(commands, label);
+            record_as_pre_barrier(&device, commands);
+            record_build(&device, commands, &info, count);
+            device.end_label(commands);
+        }
+        self.wrote_as = true;
+        self.needs_query_barrier = true;
+    }
+
+    fn check_build_read(&self, buffer: super::graph::BufferId) {
+        let uses = &self.frame.graph.buffer_uses[self.buffer_uses.clone()];
+        assert!(
+            uses.contains(&(buffer, BufferUse::BuildRead)),
+            "a pass builds only from the buffers it was added reading, and not buffer {}",
+            buffer.0
+        );
+    }
+
+    fn triangles_input_data(
+        &self,
+        input: TrianglesInput<'_>,
+    ) -> (
+        vk::AccelerationStructureGeometryKHR<'static>,
+        u32,
+        u32,
+        bool,
+    ) {
+        let device = &self.frame.frames.device;
+        let (data, vertex_count, triangles, opaque) = match input {
+            TrianglesInput::Buffer(tris) => {
+                let data = triangles_data(device, &tris);
+                (data, tris.vertex_count, tris.triangles, tris.opaque)
+            }
+            TrianglesInput::Graph(GraphTriangles {
+                vertices,
+                first_vertex,
+                vertex_stride,
+                vertex_count,
+                indices,
+                first_index,
+                triangles,
+                opaque,
+            }) => {
+                self.check_build_read(vertices);
+                let (vertex_address, vertex_size) = self.frame.buffer_parts(vertices);
+                let data = triangles_data_from(
+                    device,
+                    vertex_address,
+                    vertex_size,
+                    first_vertex,
+                    vertex_stride,
+                    vertex_count,
+                    indices,
+                    first_index,
+                    triangles,
+                );
+                (data, vertex_count, triangles, opaque)
+            }
+        };
+        let flags = if opaque {
+            vk::GeometryFlagsKHR::OPAQUE
+        } else {
+            vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION
+        };
+        let geometry = vk::AccelerationStructureGeometryKHR::default()
+            .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+            .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: data })
+            .flags(flags);
+        (geometry, vertex_count, triangles, opaque)
     }
 }
 
 impl Drop for Build<'_, '_> {
     fn drop(&mut self) {
+        if self.wrote_as {
+            let after = vk::MemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+                .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
+                .dst_stage_mask(TRACERS | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+                .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR);
+            let commands = self.frame.commands();
+            let device = &self.frame.frames.device;
+            // SAFETY: the commands are recording inside the build pass, outside a render pass.
+            unsafe {
+                device.raw().cmd_pipeline_barrier2(
+                    commands,
+                    &vk::DependencyInfo::default().memory_barriers(slice::from_ref(&after)),
+                );
+            }
+        }
         self.frame.rendering = false;
         self.frame.close_pass();
     }
@@ -368,20 +738,60 @@ fn triangles_data(
         "only a device with ray queries builds acceleration structures"
     );
     device.check_made("a BLAS's vertices", vertices.device());
+    assert!(
+        vertices.written(),
+        "a BLAS is built from buffers frames have taken for drawing"
+    );
+    triangles_data_from(
+        device,
+        vertices.address(),
+        vertices.size(),
+        first_vertex,
+        vertex_stride,
+        vertex_count,
+        indices,
+        first_index,
+        count,
+    )
+}
+
+/// Checks vertex/index ranges and builds a triangles geometry descriptor from a vertex buffer
+/// address and byte size (either a [`GpuBuffer`] or a graph buffer).
+#[allow(clippy::too_many_arguments)]
+fn triangles_data_from(
+    device: &Device,
+    vertex_address: u64,
+    vertex_size: u64,
+    first_vertex: u64,
+    vertex_stride: u64,
+    vertex_count: u32,
+    indices: &GpuBuffer,
+    first_index: u64,
+    count: u32,
+) -> vk::AccelerationStructureGeometryTrianglesDataKHR<'static> {
+    assert!(
+        device.ray_query(),
+        "only a device with ray queries builds acceleration structures"
+    );
     device.check_made("a BLAS's indices", indices.device());
     assert!(
-        vertices.written() && indices.written(),
+        indices.written(),
         "a BLAS is built from buffers frames have taken for drawing"
     );
     assert!(vertex_count > 0 && count > 0, "a BLAS has a triangle");
-    let vertices_end = u64::from(vertex_count - 1)
-        .checked_mul(vertex_stride)
-        .and_then(|last| last.checked_add(first_vertex + 8));
     assert!(
-        vertices_end.is_some_and(|end| end <= vertices.size()),
+        vertex_stride <= u64::from(u32::MAX) && vertex_stride.is_multiple_of(2),
+        "a BLAS's vertex stride is a 2-byte multiple up to u32::MAX, not {vertex_stride}"
+    );
+    let vertices_end = first_vertex.checked_add(8).and_then(|first_end| {
+        u64::from(vertex_count - 1)
+            .checked_mul(vertex_stride)
+            .and_then(|last| last.checked_add(first_end))
+    });
+    assert!(
+        vertices_end.is_some_and(|end| end <= vertex_size),
         "{vertex_count} vertices of {vertex_stride} bytes from {first_vertex} overflow a buffer of \
-         {}",
-        vertices.size()
+         {vertex_size}"
     );
     let indices_end = (u64::from(count) * 12).checked_add(first_index);
     assert!(
@@ -397,7 +807,7 @@ fn triangles_data(
     vk::AccelerationStructureGeometryTrianglesDataKHR::default()
         .vertex_format(vk::Format::R16G16B16A16_UNORM)
         .vertex_data(vk::DeviceOrHostAddressConstKHR {
-            device_address: vertices.address() + first_vertex,
+            device_address: vertex_address + first_vertex,
         })
         .vertex_stride(vertex_stride)
         .max_vertex(vertex_count - 1)
@@ -407,8 +817,223 @@ fn triangles_data(
         })
 }
 
-/// Builds a BLAS of `geometry`'s `count` triangles, named `name`, into a new structure, recorded
-/// into `commands`.
+/// Orders an in-place acceleration structure build or update after earlier traces and builds.
+///
+/// # Safety
+///
+/// `commands` must be recording outside a render pass on a device with ray queries.
+unsafe fn record_as_pre_barrier(device: &Device, commands: vk::CommandBuffer) {
+    let before = vk::MemoryBarrier2::default()
+        .src_stage_mask(TRACERS | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+        .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
+        .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+        .dst_access_mask(
+            vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
+                | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR,
+        );
+    // SAFETY: the caller guarantees `commands` is recording outside a render pass.
+    unsafe {
+        device.raw().cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().memory_barriers(slice::from_ref(&before)),
+        );
+    }
+}
+
+/// Makes acceleration structure writes visible to compaction queries and copies.
+///
+/// # Safety
+///
+/// `commands` must be recording outside a render pass on a device with ray queries.
+unsafe fn record_as_build_read_barrier(device: &Device, commands: vk::CommandBuffer) {
+    let barrier = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+        .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
+        .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+        .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR);
+    // SAFETY: the caller guarantees `commands` is recording outside a render pass.
+    unsafe {
+        device.raw().cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().memory_barriers(slice::from_ref(&barrier)),
+        );
+    }
+}
+
+/// Records a compaction size query for `blas` tagged with `tag` into `slot_index`'s pool.
+///
+/// Lazily creates and resets the slot's compaction query pool on first use, emits a build-to-read
+/// barrier when `*needs_barrier` is set, and returns `Ok(false)` once [`MAX_COMPACTION_QUERIES`]
+/// queries have been recorded this frame.
+///
+/// # Safety
+///
+/// `commands` must be recording outside a render pass on the graphics queue.
+unsafe fn record_compaction_query(
+    frames: &mut Frames,
+    slot_index: usize,
+    commands: vk::CommandBuffer,
+    blas: &Blas,
+    tag: u64,
+    needs_barrier: &mut bool,
+) -> Result<bool> {
+    let device = &frames.device;
+    assert!(
+        device.ray_query(),
+        "only a device with ray queries queries acceleration structures"
+    );
+    device.check_made("a BLAS queried for compaction", blas.structure.device());
+    assert!(
+        blas.compactable,
+        "only a BLAS built with compaction allowed can be queried for its compacted size"
+    );
+    let slot = &mut frames.slots[slot_index];
+    if slot.compaction_used as usize >= MAX_COMPACTION_QUERIES {
+        return Ok(false);
+    }
+    if slot.compaction_pool == vk::QueryPool::null() {
+        let name = format!("frame {slot_index} compaction queries");
+        let info = vk::QueryPoolCreateInfo::default()
+            .query_type(vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR)
+            .query_count(MAX_COMPACTION_QUERIES as u32);
+        // SAFETY: the device is live and has acceleration structures.
+        let pool = unsafe { device.raw().create_query_pool(&info, None) }.map_err(vk_failed(
+            "vkCreateQueryPool",
+            format_args!("query pool {name:?}"),
+        ))?;
+        // SAFETY: the pool is live; the commands are recording outside a render pass, so resetting
+        // the freshly created pool makes all queries available to write this frame.
+        unsafe {
+            device.set_name(pool, &name);
+            device
+                .raw()
+                .cmd_reset_query_pool(commands, pool, 0, MAX_COMPACTION_QUERIES as u32);
+        }
+        slot.compaction_pool = pool;
+    }
+    let pool = slot.compaction_pool;
+    let query = slot.compaction_used;
+    // SAFETY: the caller guarantees `commands` is recording outside a render pass. `blas` was
+    // built with `ALLOW_COMPACTION` and retires by frames, so it outlives the command buffer.
+    // `query` lies within `pool` and was reset earlier in this frame on the same queue.
+    unsafe {
+        device.begin_label(commands, c"query compacted BLAS size");
+        if *needs_barrier {
+            record_as_build_read_barrier(device, commands);
+            *needs_barrier = false;
+        }
+        device
+            .acceleration_structure_fn()
+            .cmd_write_acceleration_structures_properties(
+                commands,
+                slice::from_ref(&blas.structure.raw),
+                vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+                pool,
+                query,
+            );
+        device.end_label(commands);
+    }
+    slot.compaction_tags.push(tag);
+    slot.compaction_used += 1;
+    Ok(true)
+}
+
+/// Builds or updates `tlas` over `count` [`TlasInstance`]s from byte `first` of `instances`,
+/// recorded into `commands`.
+///
+/// # Safety
+///
+/// `commands` must be recording outside a render pass on the graphics queue.
+unsafe fn record_tlas(
+    device: &Arc<Device>,
+    commands: vk::CommandBuffer,
+    tlas: &mut Tlas,
+    instances: &GpuBuffer,
+    first: u64,
+    count: u32,
+    update: bool,
+) -> Result<()> {
+    assert!(
+        device.ray_query(),
+        "only a device with ray queries builds acceleration structures"
+    );
+    device.check_made("a TLAS built", tlas.device.handle());
+    device.check_made("a TLAS's instances", instances.device());
+    assert!(
+        instances.written(),
+        "a TLAS is built from instances frames have taken for drawing"
+    );
+    assert!(
+        first.is_multiple_of(16),
+        "a TLAS's instances start at a multiple of 16, not {first}"
+    );
+    let end = (u64::from(count) * size_of::<TlasInstance>() as u64).checked_add(first);
+    assert!(
+        end.is_some_and(|end| end <= instances.size()),
+        "{count} instances from {first} overflow a buffer of {}",
+        instances.size()
+    );
+    let data = vk::AccelerationStructureGeometryInstancesDataKHR::default().data(
+        vk::DeviceOrHostAddressConstKHR {
+            device_address: instances.address() + first,
+        },
+    );
+    let geometry = vk::AccelerationStructureGeometryKHR::default()
+        .geometry_type(vk::GeometryTypeKHR::INSTANCES)
+        .geometry(vk::AccelerationStructureGeometryDataKHR { instances: data });
+    let ty = vk::AccelerationStructureTypeKHR::TOP_LEVEL;
+    let info = build_info(ty, TLAS_FLAGS, &geometry);
+    let can_update = update
+        && tlas
+            .built
+            .as_ref()
+            .is_some_and(|built| count > 0 && count == built.built_count && count <= built.room);
+    if !can_update && tlas.built.as_ref().is_none_or(|built| built.room < count) {
+        let room = count.max(1).next_power_of_two();
+        let sizes = build_sizes(device, &info, room);
+        let size = sizes.acceleration_structure_size;
+        let structure = Structure::new(device, ty, size, &tlas.name)?;
+        let scratch_size = sizes.build_scratch_size.max(sizes.update_scratch_size);
+        let scratch = Scratch::new(device, scratch_size, &tlas.name)?;
+        // The old structure retires until the frames that traced it have finished.
+        tlas.built = Some(Built {
+            structure,
+            scratch,
+            room,
+            built_count: 0,
+        });
+    }
+    let built = tlas.built.as_mut().expect("just built");
+    let mut info = info
+        .dst_acceleration_structure(built.structure.raw)
+        .scratch_data(vk::DeviceOrHostAddressKHR {
+            device_address: built.scratch.address,
+        });
+    let label = if can_update {
+        info = info
+            .mode(vk::BuildAccelerationStructureModeKHR::UPDATE)
+            .src_acceleration_structure(built.structure.raw);
+        c"update TLAS"
+    } else {
+        c"build TLAS"
+    };
+    // SAFETY: the caller guarantees `commands` is recording outside a render pass. `instances`
+    // lives until the frame has finished (retires by frames), its range fits, and its writes are
+    // visible to builds via `buffer_readers`. The barrier orders the build or update after earlier
+    // frames' traces of the TLAS and earlier builds of it, its scratch, and the BLASes it
+    // references.
+    unsafe {
+        device.begin_label(commands, label);
+        record_as_pre_barrier(device, commands);
+        record_build(device, commands, &info, count);
+        device.end_label(commands);
+    }
+    built.built_count = count;
+    Ok(())
+}
+
+/// Builds a static BLAS of `geometry`'s `count` triangles, named `name`, into a new structure,
+/// recorded into `commands`.
 ///
 /// # Safety
 ///
@@ -422,7 +1047,7 @@ unsafe fn record_blas(
     name: &str,
 ) -> Result<Structure> {
     let ty = vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL;
-    let info = build_info(ty, geometry);
+    let info = build_info(ty, STATIC_BLAS_FLAGS, geometry);
     let sizes = build_sizes(device, &info, count);
     let structure = Structure::new(device, ty, sizes.acceleration_structure_size, name)?;
     // The scratch is dropped once recorded, and it retires until the frame has finished.
@@ -442,14 +1067,16 @@ unsafe fn record_blas(
     Ok(structure)
 }
 
-/// A build of a structure of `ty` from `geometry`, without its destination and scratch.
+/// A build of a structure of `ty` with `flags` from `geometry`, without its destination and
+/// scratch.
 fn build_info<'a>(
     ty: vk::AccelerationStructureTypeKHR,
+    flags: vk::BuildAccelerationStructureFlagsKHR,
     geometry: &'a vk::AccelerationStructureGeometryKHR<'a>,
 ) -> vk::AccelerationStructureBuildGeometryInfoKHR<'a> {
     vk::AccelerationStructureBuildGeometryInfoKHR::default()
         .ty(ty)
-        .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+        .flags(flags)
         .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
         .geometries(slice::from_ref(geometry))
 }

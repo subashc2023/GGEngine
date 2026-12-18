@@ -39,7 +39,7 @@ use gg_gpu::{
 
 use crate::mesh::{FrameData, MeshPass};
 use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
-use crate::traced::{EmitterPlan, MicromapPlan, TracedScene, plan_emitters, plan_micromaps};
+use crate::traced::{TracedPlan, TracedScene, plan_traced};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/probes.spv"));
 static FOCUS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/focus.spv"));
@@ -49,7 +49,7 @@ static FOCUS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/focus.spv"
 /// Each probe holds the light reaching it from every way, from rays traced a few frames apart.
 /// Lit shading takes it in place of the sky's light, diffused and reflected, so what's covered
 /// loses the sky it can't see and gains the light round it. Only models bounce light or cover:
-/// not sprites, skinned meshes or games' shaders.
+/// not sprites or games' shaders (skinned meshes are traced under ray queries, not walked BVHs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BounceLight {
     /// World units between neighboring probes nearest what the view shows.
@@ -912,8 +912,7 @@ pub(crate) struct FocusPlan {
 
 /// Probe update passes planned before the view's draws ([`BounceLightPass::plan_before`]).
 pub(crate) struct Plan {
-    micromaps: Option<MicromapPlan>,
-    emitters: EmitterPlan,
+    traced: TracedPlan,
     clear: Option<PassId>,
     entering: Option<PassId>,
     schedule: PassId,
@@ -962,7 +961,6 @@ pub(crate) struct BounceLightPass {
     clear: ComputePipeline,
     entering: ComputePipeline,
     schedule: ComputePipeline,
-    emitting: ComputePipeline,
     rays: ComputePipeline,
     states: ComputePipeline,
     irradiance: ComputePipeline,
@@ -994,12 +992,6 @@ impl BounceLightPass {
                 "bounce light schedule",
                 SPIRV,
                 c"schedule_main",
-            )?,
-            emitting: ComputePipeline::new(
-                device,
-                "bounce light emitters",
-                ray_spirv,
-                c"emitters_main",
             )?,
             rays: ComputePipeline::new(device, "bounce light rays", ray_spirv, c"probes_main")?,
             states: ComputePipeline::new(device, "bounce light states", SPIRV, c"states_main")?,
@@ -1091,18 +1083,19 @@ impl BounceLightPass {
 
     /// Declares the probe update passes and transient buffers in `graph` before the view's draws.
     ///
-    /// Pass order: optional micromaps, emitter tree (`emitter_room`), optional `clear_main`,
-    /// optional `entering_main`, `schedule_main`, `probes_main`, `states_main`, `irradiance_main`,
+    /// Pass order: traced-scene passes ([`plan_traced`]), optional `clear_main`, optional
+    /// `entering_main`, `schedule_main`, `probes_main`, `states_main`, `irradiance_main`,
     /// `distances_main`, and `control` readback.
     pub(crate) fn plan_before(
         graph: &mut Graph,
         state: FrameState,
         sky: impl Iterator<Item = ImageId>,
+        skin: Option<BufferId>,
         emitter_room: u32,
         baking: u64,
+        uses_queries: bool,
     ) -> Plan {
-        let micromaps = plan_micromaps(graph, baking);
-        let emitters = plan_emitters(graph, emitter_room);
+        let traced = plan_traced(graph, skin, emitter_room, baking, uses_queries);
         let images = std::array::from_fn(|i| graph.target(state.first + i));
         let [irradiance, distances, states] = images;
 
@@ -1137,15 +1130,18 @@ impl BounceLightPass {
             .write_buffer(selected)
             .write_buffer(control)
             .add();
-        let rays = sky.fold(
+        let mut rays = sky.fold(
             graph.compute(label!("bounce light rays")),
             ComputePass::sample,
         );
+        if let Some(skin) = skin {
+            rays = rays.read_buffer(skin);
+        }
         let rays = rays
             .sample(irradiance)
             .sample(distances)
             .sample(states)
-            .read_buffer(emitters.tree)
+            .read_buffer(traced.emitter_tree())
             .read_buffer(selected)
             .read_buffer(control)
             .write_buffer(rays_buf)
@@ -1176,8 +1172,7 @@ impl BounceLightPass {
         let read_control = graph.read_back(label!("read bounce light control"), control);
 
         Plan {
-            micromaps,
-            emitters,
+            traced,
             clear,
             entering,
             schedule,
@@ -1210,22 +1205,21 @@ impl BounceLightPass {
         plan: &Plan,
         traced: &mut TracedScene,
         meshes: &MeshPass,
+        skin_buffer: Option<BufferId>,
         partial: u64,
         lights_addr: u64,
         base_exposure: f32,
         frame_data: impl Fn(u64, &dyn Fn(ImageId) -> u32) -> FrameData,
     ) -> Result<()> {
         let _zone = gg_core::zone!("bounce light record");
-        if let Some(micromaps) = plan.micromaps {
-            traced.bake(frame, meshes, micromaps, partial)?;
-        }
-        traced.record_emitters(
+        traced.record(
             frame,
-            plan.emitters,
-            &self.emitting,
+            &plan.traced,
+            meshes,
+            skin_buffer,
             meshes.coat_address(),
             partial,
-        );
+        )?;
         let state = &plan.state;
         let [irradiance, distances, states] = plan.images;
         let emitter_count = traced.picked_emitters();
@@ -1309,11 +1303,11 @@ impl BounceLightPass {
                 traced: traced.traced_address(),
                 sums: 0,
                 emitters: traced.emitters_address(),
-                tree: pass.address(plan.emitters.tree),
+                tree: pass.address(plan.traced.emitter_tree()),
                 sky: 0,
                 coat: meshes.coat_address(),
                 emitter_count,
-                refitting: 0,
+                pass_param: 0,
                 probes: pass.upload(bytemuck::bytes_of(&probes_push))?.address(),
             };
             pass.set_pipeline(&self.rays);

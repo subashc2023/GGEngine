@@ -62,7 +62,9 @@ use std::fmt;
 use ash::vk;
 use gg_core::Error;
 
-pub use accel::{Blas, Opacity, Tlas, TlasInstance, Triangles};
+pub use accel::{
+    Blas, DynamicBlas, GraphTriangles, Opacity, Tlas, TlasInstance, Triangles, TrianglesInput,
+};
 pub use bindless::{COMPARISON_SAMPLER, PLACED_TEXTURES, SAMPLERS, Sampler, TEXTURES, Wrap};
 pub use buffer::GpuBuffer;
 pub use capture::Capture;
@@ -71,8 +73,8 @@ pub use device::{Device, GpuChoice, MemoryBudget, SHADER_CAPABILITIES, UploadPat
 pub use display_light::DisplayLight;
 pub use frame::{
     Arenas, BufferId, Build, BuildPass, Compute, ComputePass, CopyRegion, Frame, Frames, Graph,
-    ImageId, ImageKind, ImageRead, Indices, MAX_BUFFER_READ, MAX_BUFFER_READS, MAX_READS, Pass,
-    PassId, RenderPass, Target, UNDECLARED_FRAMES, Upload,
+    ImageId, ImageKind, ImageRead, Indices, MAX_BUFFER_READ, MAX_BUFFER_READS,
+    MAX_COMPACTION_QUERIES, MAX_READS, Pass, PassId, RenderPass, Target, UNDECLARED_FRAMES, Upload,
 };
 pub use image::{ColorImage, DepthImage};
 pub use instance::{Instance, InstanceDesc, Validation};

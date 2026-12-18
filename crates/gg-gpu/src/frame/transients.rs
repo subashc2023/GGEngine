@@ -247,10 +247,12 @@ impl Transients {
                 | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
                 | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::TRANSFER_DST;
-            // For build passes, which read an `Opacity` in place.
+            // For build passes, which read dynamic vertices or an `Opacity` in place.
+            if self.device.ray_query() {
+                usage |= vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
+            }
             if self.device.micromaps() {
-                usage |= vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT
-                    | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
+                usage |= vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT;
             }
             let size = buffer_size(decl.size, self.device.buffer_limit());
             let buffer = match Buffer::new(&self.device, size, usage, Memory::Gpu, decl.name) {

@@ -19,9 +19,9 @@ use gg_gpu::ColorSpace;
 use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, Draws, Hdr, Map, Material, MeshDraw,
-    Mipmaps, ModelVertex, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled,
-    Settings, SkyImage, TRACED_BOUNCES, Texels, Textures, Tracing, ViewMode, Viewpoint, Workflow,
-    Wrap, codes,
+    Mipmaps, ModelMesh, ModelVertex, Outline, PixelPick, Projection, Reflections, RenderData,
+    RenderLight, RenderLightKind, Renderer, Sampled, Settings, SkinVertex, SkyImage,
+    TRACED_BOUNCES, Texels, Textures, Tracing, ViewMode, Viewpoint, Workflow, Wrap, codes,
 };
 
 use crate::support::*;
@@ -2618,4 +2618,573 @@ pub(crate) fn path_traced_scene_follows_a_floating_origin_rebase() {
         off < 0.02,
         "rebased center {center_after} diverges from pre-rebase {center_before} by {off:.4}"
     );
+}
+
+/// A point light just above a diffuse surface (inside `offset_ray`'s step) and an emitting quad
+/// intersecting the surface produce finite, positive light without NaN or +Inf.
+pub(crate) fn coincident_light_and_emitter_produce_no_nan() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let floor = Material {
+        base_color: Vec4::new(0.6, 0.6, 0.6, 1.0),
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    };
+    let emitter = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        emissive: Vec3::splat(4.0),
+        double_sided: true,
+        ..Material::default()
+    };
+    let [floor, emitter] = [floor, emitter].map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(8.0, Vec3::ZERO), &floor, 0);
+    // Tilted 45 degrees through the floor plane so emitter triangles cross y = 0 with l.z > 0 and
+    // facing > 0 right down to zero distance.
+    draws.push_draw(
+        Mat4::from_rotation_x(FRAC_PI_4) * Mat4::from_scale(Vec3::splat(0.5)),
+        &emitter,
+        0,
+    );
+    // Strictly above y = 0 (l.z > 0) yet below `offset_ray`'s 1/65536 step (~1.53e-5), so the
+    // shadow-ray zero-length / reversed-direction guard triggers deterministically.
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::new(0.0, 5.0e-6, 0.0),
+        direction: Vec3::NEG_Y,
+        color: Vec3::splat(10.0),
+        range: Some(5.0),
+        shadow_distance: None,
+    }];
+    let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 2.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let light = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        32,
+        2,
+    );
+    let mut sum = Vec3::ZERO;
+    for (i, pixel) in light.iter().enumerate() {
+        assert!(pixel.is_finite(), "pixel {i} is non-finite: {pixel}");
+        assert!(
+            pixel.max_element() < 65504.0,
+            "pixel {i} clamped to BRIGHTEST (likely NaN/+Inf): {pixel}"
+        );
+        sum += *pixel;
+    }
+    let mean = sum / light.len() as f32;
+    assert!(
+        mean.y > 0.05,
+        "expected positive floor illumination beside coincident light/emitter, got {mean}"
+    );
+    shut_down(renderer);
+}
+
+/// Path-traced views skip raster color, depth, ID, shadow and effect targets when IDs are unused,
+/// and still answer picks and render entity outlines through the minimal ID pass (skipping
+/// shadows, ambient occlusion and visibility) when requested.
+pub(crate) fn path_traced_keeps_picks_and_outline_working() {
+    const SIZE: u32 = 64;
+    const ENTITY_ID: u64 = 42;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: vec![sun(Vec3::new(0.2, -1.0, -0.3).normalize(), Some(20.0))],
+        ambient_occlusion: Some(AmbientOcclusion::default()),
+        ..Stores::default()
+    };
+    let square = model_square(&mut stores.meshes);
+    let gray = Material {
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        workflow: metallic(0.0, 0.8),
+        ..Material::default()
+    };
+    let gray = stores.materials.add(&gray);
+    let box_draw = MeshDraw::with_material(square, gray, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(
+        Mat4::from_scale(Vec3::new(1.5, 1.5, 1.0)),
+        &box_draw,
+        ENTITY_ID,
+    );
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 0.1,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mode = Some(ViewMode::PathTraced {
+        samples: 4,
+        bounces: 2,
+    });
+    // Without picks or outlines, path tracing skips all raster color/depth/id/shadow/AO targets.
+    for _ in 0..3 {
+        let data = RenderData {
+            view_mode: mode,
+            list_images: true,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let names: Vec<&str> = renderer.images().iter().map(|i| i.name).collect();
+    for forbidden in [
+        "view colors",
+        "view depth",
+        "view ids",
+        "shadow cascade 0",
+        "ambient occlusion",
+    ] {
+        assert!(
+            !names.contains(&forbidden),
+            "path-traced frame allocated unused raster target {forbidden:?}: {names:?}"
+        );
+    }
+    // With picks requested, the minimal ID pass runs without allocating shadow, AO or visibility
+    // targets, and picks answer the cube's entity ID two frames later.
+    let picks = [
+        PixelPick {
+            tag: 1,
+            pixel: [SIZE / 2, SIZE / 2],
+        },
+        PixelPick {
+            tag: 2,
+            pixel: [4, 4],
+        },
+    ];
+    let mut got_picks = Vec::new();
+    let mut saw_ids = false;
+    for frame_i in 0..4 {
+        let frame_picks: &[PixelPick] = if frame_i == 0 { &picks } else { &[] };
+        let data = RenderData {
+            view_mode: mode,
+            picks: frame_picks,
+            list_images: true,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if frame_i == 0 {
+            let names: Vec<&str> = renderer.images().iter().map(|i| i.name).collect();
+            saw_ids = names.contains(&"view ids");
+            for forbidden in ["shadow cascade 0", "ambient occlusion", "view visibility"] {
+                assert!(
+                    !names.contains(&forbidden),
+                    "ID-only path-traced frame should not allocate {forbidden:?}: {names:?}"
+                );
+            }
+        }
+        got_picks.extend_from_slice(renderer.picked());
+    }
+    assert!(saw_ids, "picks under PathTraced must allocate view ids");
+    assert!(
+        got_picks.contains(&(1, ENTITY_ID)) && got_picks.contains(&(2, 0)),
+        "expected picks [(1, {ENTITY_ID}), (2, 0)], got {got_picks:?}"
+    );
+    // With an entity outline active, outline pixels show around the cube's edge over the traced
+    // view. Square spans 1.5 / 4.0 * 64 = 24 pixels centered at 32 -> [20..44).
+    let outline = Outline {
+        ids: &[ENTITY_ID],
+        color: Vec4::new(1.0, 0.2, 0.0, 1.0),
+        width: 3.0,
+    };
+    let data = RenderData {
+        view_mode: mode,
+        outline: Some(outline),
+        ..stores.data(viewport, viewpoint, &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let frame = frame_pixels(&mut renderer);
+    let edge = pixel_at(&frame, SIZE, [19, SIZE / 2]);
+    let bg = pixel_at(&frame, SIZE, [4, 4]);
+    assert!(
+        edge[0] > 180 && edge[2] < 80,
+        "expected orange outline just outside cube edge, got {edge:?}"
+    );
+    assert!(
+        bg[0] < 10 && bg[1] < 10 && bg[2] < 10,
+        "expected black background far from cube, got {bg:?}"
+    );
+    shut_down(renderer);
+}
+
+/// Unified next-event estimation (one shadow ray per bounce via WRS over lights, emitters and sky)
+/// matches the linear sum of tracing each light class independently.
+pub(crate) fn unified_nee_matches_lights_emitters_and_sky_together() {
+    const SIZE: u32 = 32;
+    const SAMPLES: u32 = 256;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    // Pure Lambertian floor (no specular coat) so every class has a clean diffuse integral.
+    let floor = Material {
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        workflow: Workflow::SpecularGlossiness {
+            specular: Vec3::ZERO,
+            glossiness: 0.0,
+        },
+        ..Material::default()
+    };
+    let black_quad = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 1.0),
+        double_sided: true,
+        ..Material::default()
+    };
+    let [floor, black_quad] = [floor, black_quad].map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let lit_quad = black_quad.emitting(Vec3::new(0.2, 4.0, 0.2), &stores.shaders);
+    let sky_tex = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.1, 0.2, 0.8]);
+    let sky = SkyImage {
+        texture: sky_tex,
+        luminance: 1.0,
+        rotation: 0.0,
+    };
+    // Angled directional sun that misses the small overhead emitter quad at the center.
+    let sun_light = RenderLight {
+        color: Vec3::new(2.0, 0.3, 0.2),
+        ..sun(Vec3::new(0.6, -0.8, 0.0).normalize(), None)
+    };
+    let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 1.5, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    let make_draws = |emitting: bool| {
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        // Overhead emitter/occluder offset slightly so camera rays from above see the floor
+        // directly while NEE sees the quad.
+        let quad = if emitting { &lit_quad } else { &black_quad };
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(1.5, 1.8, 0.0))
+                * Mat4::from_rotation_x(FRAC_PI_2)
+                * Mat4::from_scale(Vec3::new(1.2, 1.2, 1.0)),
+            quad,
+            0,
+        );
+        draws
+    };
+    let mean_of = |renderer: &mut Renderer, stores: &mut Stores, draws: &Draws| {
+        settle(renderer, stores, viewport, viewpoint, draws);
+        let light = traced_light(renderer, stores, (viewport, viewpoint, draws), SAMPLES, 0);
+        let sum: Vec3 = light.iter().copied().sum();
+        sum / light.len() as f32
+    };
+    // Measure each class alone with identical scene geometry (occluder always present).
+    let occluder_draws = make_draws(false);
+    let emitter_draws = make_draws(true);
+    stores.lights = vec![sun_light];
+    stores.sky = None;
+    let only_sun = mean_of(&mut renderer, &mut stores, &occluder_draws);
+    stores.lights.clear();
+    stores.sky = Some(sky);
+    let only_sky = mean_of(&mut renderer, &mut stores, &occluder_draws);
+    stores.sky = None;
+    let only_emitter = mean_of(&mut renderer, &mut stores, &emitter_draws);
+    // Measure all three classes simultaneously through unified WRS NEE.
+    stores.lights = vec![sun_light];
+    stores.sky = Some(sky);
+    let combined = mean_of(&mut renderer, &mut stores, &emitter_draws);
+    let expected = only_sun + only_emitter + only_sky;
+    let off = (combined / expected - Vec3::ONE).abs().max_element();
+    assert!(
+        off < 0.03,
+        "unified NEE {combined} strays from sum {expected} (sun={only_sun}, emitter={only_emitter}, sky={only_sky}), {off:.4} off"
+    );
+    shut_down(renderer);
+}
+
+/// The parallel GPU emitter light tree builds deterministically across 1, 513 and 4,096 emitters
+/// (spanning single- and multi-workgroup radix sort + Karras wavefront passes) and updates
+/// non-uniform emitter weights accurately on a single refit frame (including `emitters_trunk_main`).
+pub(crate) fn many_emitters_build_deterministically_and_refit() {
+    const SIZE: u32 = 24;
+    let make_grid_mesh = |stores: &mut Stores, name: &str, count: u32| {
+        let side = (count as f32).sqrt().ceil() as u32;
+        let span = 2.0f32;
+        let cell = span / side as f32;
+        let mut vertices = Vec::with_capacity(count as usize * 3);
+        let mut indices = Vec::with_capacity(count as usize * 3);
+        for i in 0..count {
+            let gx = i % side;
+            let gy = i / side;
+            let x0 = -span * 0.5 + gx as f32 * cell;
+            let z0 = -span * 0.5 + gy as f32 * cell;
+            let base = i * 3;
+            let tri = [
+                Vec3::new(x0, 0.0, z0),
+                Vec3::new(x0 + cell * 0.9, 0.0, z0),
+                Vec3::new(x0, 0.0, z0 + cell * 0.9),
+            ];
+            for pos in tri {
+                vertices.push(ModelVertex {
+                    position: pos,
+                    uv: Vec2::ZERO,
+                    color: Vec4::ONE,
+                    normal: Vec3::NEG_Y,
+                    tangent: Vec4::X,
+                });
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+        let mesh = ModelMesh::pack(name, &vertices, indices, Vec::new()).expect("emitter grid");
+        stores.meshes.add_model(name, &mesh).expect("add grid")
+    };
+    let render_build = |count: u32| -> Option<Vec<Vec3>> {
+        let mut renderer = tracing_renderer(SIZE, SIZE)?;
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let grid = make_grid_mesh(&mut stores, &format!("emitters_{count}"), count);
+        let floor = stores.materials.add(&Material {
+            base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+            workflow: metallic(0.0, 1.0),
+            ..Material::default()
+        });
+        let emitter_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            emissive: Vec3::splat(2.0),
+            double_sided: true,
+            ..Material::default()
+        });
+        let floor = MeshDraw::with_material(square, floor, &stores.materials, &mut stores.shaders);
+        let grid_draw =
+            MeshDraw::with_material(grid, emitter_mat, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 2.5, 0.0)),
+            &grid_draw,
+            1,
+        );
+        let viewpoint = looking_down(Vec3::new(0.0, 2.0, 0.0), 2.0, 10.0);
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let light = traced_light(
+            &mut renderer,
+            &mut stores,
+            (viewport, viewpoint, &draws),
+            32,
+            0,
+        );
+        shut_down(renderer);
+        Some(light)
+    };
+    for count in [1u32, 513, 4096] {
+        let Some(run_a) = render_build(count) else {
+            return;
+        };
+        let mean_a: Vec3 = run_a.iter().copied().sum::<Vec3>() / run_a.len() as f32;
+        assert!(
+            mean_a.is_finite() && mean_a.y > 0.02,
+            "emitter count {count}: expected positive finite illumination, got {mean_a}"
+        );
+        if count >= 513 {
+            let run_b = render_build(count).expect("second deterministic run");
+            assert_eq!(
+                run_a, run_b,
+                "emitter count {count}: parallel light tree build was not bit-exact deterministic"
+            );
+        }
+    }
+    // Non-uniform refit test at 4,096 emitters (`4094` dim grid + `2` beacon quad triangles, so
+    // `trunk_count > 0` and `emitters_trunk_main` runs during refit). Turning the beacon from near
+    // zero to bright in a single refit frame (before any settled full rebuild can run) must update
+    // the tree's importance weights so NEE immediately picks and illuminates from the beacon.
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let grid = make_grid_mesh(&mut stores, "emitters_4094", 4094);
+    let floor_mat = stores.materials.add(&Material {
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    });
+    let dim_mat = stores.materials.add(&Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        emissive: Vec3::splat(0.1),
+        double_sided: true,
+        ..Material::default()
+    });
+    let beacon_mat = stores.materials.add(&Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        emissive: Vec3::splat(1.0e-5),
+        double_sided: true,
+        ..Material::default()
+    });
+    let floor = MeshDraw::with_material(square, floor_mat, &stores.materials, &mut stores.shaders);
+    let grid_draw = MeshDraw::with_material(grid, dim_mat, &stores.materials, &mut stores.shaders);
+    let beacon_dim =
+        MeshDraw::with_material(square, beacon_mat, &stores.materials, &mut stores.shaders);
+    let beacon_bright = beacon_dim.emitting(Vec3::splat(200.0), &stores.shaders);
+    let make_draws = |beacon: &MeshDraw| {
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+            &grid_draw,
+            1,
+        );
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 2.5, 0.0))
+                * Mat4::from_rotation_x(FRAC_PI_2)
+                * Mat4::from_scale(Vec3::splat(1.5)),
+            beacon,
+            2,
+        );
+        draws
+    };
+    let base_draws = make_draws(&beacon_dim);
+    let refit_draws = make_draws(&beacon_bright);
+    let viewpoint = looking_down(Vec3::new(0.0, 2.0, 0.0), 2.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &base_draws);
+    // Build the initial 4,096-emitter tree with the beacon nearly off (~1e-5).
+    let before = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &base_draws),
+        4,
+        0,
+    );
+    let mean_before: Vec3 = before.iter().copied().sum::<Vec3>() / before.len() as f32;
+    // Render exactly ONE frame with the brighter beacon: same 4,096 emitters -> refit only, no
+    // settled full rebuild can run.
+    let refit_frame = RenderData {
+        view_mode: Some(ViewMode::PathTraced {
+            samples: 4,
+            bounces: 0,
+        }),
+        ..stores.data(viewport, viewpoint, &refit_draws)
+    };
+    render_without_ui(&mut renderer, refit_frame);
+    assert!(
+        renderer.path_traced().is_some_and(|n| n >= 1),
+        "single refit frame traced no samples: {:?}",
+        renderer.path_traced()
+    );
+    let after = light_read(&renderer);
+    let mean_after: Vec3 = after.iter().copied().sum::<Vec3>() / after.len() as f32;
+    let lit_pixels = after.iter().filter(|p| p.y > 2.0).count();
+    assert!(
+        mean_before.y < 0.1 && mean_after.y > 5.0 && lit_pixels * 2 > after.len(),
+        "4,096-emitter trunk refit did not update beacon importance weights: before={mean_before}, after={mean_after}, lit={lit_pixels}/{}",
+        after.len()
+    );
+    shut_down(renderer);
+}
+
+/// Skinned meshes build and refit dynamic BLASes under ray queries so traced geometry follows
+/// animated joint poses across frames.
+pub(crate) fn path_traced_skinned_mesh_follows_animated_pose() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let rows = [-1.0, -0.5, 0.0, 0.5, 1.0];
+    let mut vertices = Vec::new();
+    let mut skin = Vec::new();
+    for (row, y) in rows.into_iter().enumerate() {
+        let weights = match row {
+            0 | 1 => [1.0, 0.0, 0.0, 0.0],
+            2 => [0.5, 0.5, 0.0, 0.0],
+            _ => [0.0, 1.0, 0.0, 0.0],
+        };
+        for x in [-0.25, 0.25] {
+            vertices.push(ModelVertex {
+                position: Vec3::new(x, y, 0.0),
+                uv: Vec2::ZERO,
+                color: Vec4::ONE,
+                normal: Vec3::Z,
+                tangent: Vec4::X,
+            });
+            skin.push(SkinVertex::new([0, 1, 0, 0], weights));
+        }
+    }
+    let indices: Vec<u32> = (0..4)
+        .flat_map(|row| {
+            let at = 2 * row;
+            [at, at + 1, at + 3, at + 3, at + 2, at]
+        })
+        .collect();
+    let reach = [Vec3::new(-1.5, -1.5, -0.5), Vec3::new(1.5, 1.5, 0.5)];
+    let strip =
+        ModelMesh::pack_skinned("traced strip", &vertices, indices, Vec::new(), skin, reach)
+            .expect("skinned mesh");
+    let mesh = stores
+        .meshes
+        .add_model("traced strip", &strip)
+        .expect("add skinned");
+    let orange = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        unlit: true,
+        double_sided: true,
+        ..Material::default()
+    });
+    let draw = MeshDraw::with_material(mesh, orange, &stores.materials, &mut stores.shaders);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 5.0),
+        projection: Projection::Orthographic {
+            height: 3.0,
+            near: 0.1,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let pose_draws = |joint1: Mat4| {
+        let mut draws = Draws::default();
+        draws.push_draw(Mat4::IDENTITY, &draw, 1);
+        draws.skin(mesh, [Mat4::IDENTITY, joint1]);
+        draws
+    };
+    let straight = pose_draws(Mat4::IDENTITY);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &straight);
+    let straight_frame = traced(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &straight,
+        4,
+    );
+    // Top of straight strip is at (x=0, y=0.8) -> pixel (32, 15).
+    // Bent left by +45 deg puts (0, 0.8) at (-0.566, 0.566) -> pixel (20, 20).
+    let top_straight = pixel_at(&straight_frame, SIZE, [32, 15]);
+    let left_straight = pixel_at(&straight_frame, SIZE, [20, 20]);
+    assert!(
+        top_straight[0] > 180 && left_straight[0] < 10,
+        "straight skinned pose wrong: top={top_straight:?}, left={left_straight:?}"
+    );
+    let bent = pose_draws(Mat4::from_rotation_z(FRAC_PI_4));
+    let bent_frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &bent, 4);
+    let top_bent = pixel_at(&bent_frame, SIZE, [32, 15]);
+    let left_bent = pixel_at(&bent_frame, SIZE, [20, 20]);
+    assert!(
+        left_bent[0] > 180 && top_bent[0] < 10,
+        "bent skinned pose did not update dynamic BLAS: top={top_bent:?}, left={left_bent:?}"
+    );
+    shut_down(renderer);
 }

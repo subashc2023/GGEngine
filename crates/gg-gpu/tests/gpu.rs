@@ -28,10 +28,10 @@ use gg_gpu::codes;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
     Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace, ComputePipeline, CopyRegion,
-    DepthImage, Device, Format, Frame, Frames, GpuBuffer, GpuChoice, Graph, GraphicsDesc, ImageId,
-    Instance, InstanceDesc, MAX_READS, Opacity, PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler,
-    StorageImage, Target, Texture, TextureFormat, Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES,
-    UploadPath, mip_sizes,
+    DepthImage, Device, DynamicBlas, Format, Frame, Frames, GpuBuffer, GpuChoice, Graph,
+    GraphTriangles, GraphicsDesc, ImageId, Instance, InstanceDesc, MAX_READS, Opacity,
+    PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler, StorageImage, Target, Texture, TextureFormat,
+    Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES, UploadPath, mip_sizes,
 };
 
 /// Runs each test through `tests` by its name, with the arguments written after it, if any.
@@ -64,6 +64,9 @@ fn main() -> ExitCode {
         graph_buffers_hold_zeros_where_nothing_wrote,
         compute_queue_passes_run_beside_the_graphics_queues,
         rays_find_a_blas_of_packed_vertices,
+        compacted_blases_trace_the_same_triangles,
+        tlas_updates_refit_moved_instances_and_fall_back_on_count_change,
+        dynamic_blases_update_and_rebuild_from_graph_buffers,
         rays_find_what_micromaps_say,
         passes_over_keep_what_their_target_holds,
         images_read_back_once_their_frame_has_finished,
@@ -1184,6 +1187,657 @@ fn rays_find_a_blas_of_packed_vertices() {
 
     drop((frames, image, trace, tlas, blas, instances, index_buffer));
     drop((vertex_buffer, device));
+}
+
+/// A ray's expected hit from `tests/shaders/trace.slang`: custom index, triangle, distance, u, v.
+type TraceHit = Option<(u32, u32, f32, f32, f32)>;
+
+/// Checks 8 rays read back from `tests/shaders/trace.slang` against `expected`.
+fn check_trace_hits(label: &str, bytes: &[u8], expected: &[TraceHit; 8]) {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let words: &[u32] = bytemuck::cast_slice(bytes);
+    for (ray, (words, expected)) in words.chunks(6).zip(expected).enumerate() {
+        let &[is_hit, index, primitive, t, u, v] = words else {
+            unreachable!("6 words a ray")
+        };
+        let [t, u, v] = [t, u, v].map(f32::from_bits);
+        let found = (is_hit == 1).then_some((index, primitive, t, u, v));
+        let matches = match (found, expected) {
+            (None, None) => true,
+            (Some((i, p, t, u, v)), Some((ei, ep, et, eu, ev))) => {
+                i == *ei && p == *ep && near(t, *et) && near(u, *eu) && near(v, *ev)
+            }
+            _ => false,
+        };
+        assert!(
+            matches,
+            "{label}: ray {ray} found {found:?}, not {expected:?}"
+        );
+    }
+}
+
+/// Static BLASes built with `ALLOW_COMPACTION` report compacted sizes two frames later (whether
+/// queried before passes or in a build pass) and trace the same triangles once compacted and the
+/// uncompacted source is dropped. Under synchronization validation.
+fn compacted_blases_trace_the_same_triangles() {
+    const RAYS: usize = 8;
+    let device = device();
+    if !device.ray_query() {
+        harness::skip(format!("{} has no ray queries", device.name()));
+        return;
+    }
+    let spirv = spirv("trace", &[("trace_main", "compute")]);
+    let trace = ComputePipeline::new(&device, "trace", &spirv, c"trace_main").expect("a pipeline");
+    let mut image = ColorImage::new(&device, 1, 1, "compact target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+
+    let mut building = Graph::default();
+    let build_pass = building.build(label!("compact BLAS")).add();
+    let mut tracing = Graph::default();
+    let hits = tracing.buffer("test hits", RAYS as u64 * 24);
+    let traced = tracing.compute(label!("trace")).write_buffer(hits).add();
+    let read = tracing.read_back(label!("read hits"), hits);
+
+    let full = u16::MAX;
+    let vertices: Vec<u8> = [[0, 0], [full, 0], [full, full], [0, full]]
+        .iter()
+        .flat_map(|&[x, y]| {
+            let mut vertex = [0xff; 24];
+            vertex[..8].copy_from_slice(bytemuck::cast_slice(&[x, y, 0, 0]));
+            vertex
+        })
+        .collect();
+    let indices: &[u32] = &[0, 1, 2, 0, 2, 3];
+    let indices_bytes: &[u8] = bytemuck::cast_slice(indices);
+    let buffer =
+        |bytes: usize, name| GpuBuffer::new(&device, bytes as u64, name).expect("a buffer");
+    let mut vertex_buffer = buffer(vertices.len(), "compact quad vertices");
+    let mut index_buffer = buffer(indices_bytes.len(), "compact quad indices");
+    let mut instances = buffer(2 * size_of::<TlasInstance>(), "compact instances");
+    let mut tlas = Tlas::new(&device, "compact TLAS").expect("a TLAS");
+    let mut blas = None;
+    let mut blas2 = None;
+    let mut compacted = None;
+    let mut found = Vec::new();
+
+    for i in 0..6 {
+        let graph = if i < 3 { &building } else { &tracing };
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        let (_, bytes) = frame.buffer_read("test hits");
+        if !bytes.is_empty() {
+            found.push(bytes.to_vec());
+        }
+        match i {
+            0 => {
+                assert!(frame.compacted_sizes().is_empty());
+                frame
+                    .write_buffer(&mut vertex_buffer, 0, &vertices)
+                    .expect("vertices");
+                frame
+                    .write_buffer(&mut index_buffer, 0, indices_bytes)
+                    .expect("indices");
+                let quad = Triangles {
+                    vertices: &vertex_buffer,
+                    first_vertex: 0,
+                    vertex_stride: 24,
+                    vertex_count: 4,
+                    indices: &index_buffer,
+                    first_index: 0,
+                    triangles: 2,
+                    opaque: true,
+                };
+                let b0 = frame.build_blas(&quad, "uncompacted quad").expect("a BLAS");
+                assert!(b0.size() > 0);
+                assert!(
+                    frame
+                        .query_compacted_size(&b0, 0xCAFE)
+                        .expect("frame compaction query")
+                );
+                let b1 = frame.build_blas(&quad, "second quad").expect("a BLAS");
+                assert!(b1.size() > 0);
+                let mut build = frame.build(build_pass);
+                assert!(
+                    build
+                        .query_compacted_size(&b1, 0xBEEF)
+                        .expect("build compaction query")
+                );
+                drop(build);
+                blas = Some(b0);
+                blas2 = Some(b1);
+            }
+            1 => {
+                assert!(frame.compacted_sizes().is_empty());
+                drop(frame.build(build_pass));
+            }
+            2 => {
+                let sizes = frame.compacted_sizes().to_vec();
+                assert_eq!(sizes.len(), 2, "both queries returned two frames later");
+                assert_eq!(sizes[0].0, 0xCAFE);
+                assert_eq!(sizes[1].0, 0xBEEF);
+                let src = blas.as_ref().expect("built in frame 0");
+                let src2 = blas2.as_ref().expect("built in frame 0");
+                let compacted_size = sizes[0].1;
+                assert!(
+                    compacted_size > 0 && compacted_size <= src.size(),
+                    "compacted size {compacted_size} within original {}",
+                    src.size()
+                );
+                assert!(
+                    sizes[1].1 > 0 && sizes[1].1 <= src2.size(),
+                    "second compacted size {} within original {}",
+                    sizes[1].1,
+                    src2.size()
+                );
+                let mut build = frame.build(build_pass);
+                let c = build
+                    .compact_blas(src, compacted_size, "compacted quad")
+                    .expect("compacted BLAS");
+                assert_eq!(c.size(), compacted_size);
+                assert_ne!(c.address(), 0);
+                drop(build);
+                compacted = Some(c);
+                // Drop the uncompacted sources to verify the compacted BLAS stands on its own.
+                blas = None;
+                blas2 = None;
+            }
+            _ => {
+                assert!(
+                    frame.compacted_sizes().is_empty(),
+                    "no compaction queries were submitted two frames earlier"
+                );
+                let addr = compacted.as_ref().expect("compacted in frame 2").address();
+                let placed = [
+                    TlasInstance {
+                        transform: [
+                            [2.0, 0.0, 0.0, -1.0],
+                            [0.0, 2.0, 0.0, -1.0],
+                            [0.0, 0.0, 2.0, -5.0],
+                        ],
+                        index_and_mask: 5 | 0xff << 24,
+                        offset_and_flags: 0,
+                        blas: addr,
+                    },
+                    TlasInstance {
+                        transform: [
+                            [2.0, 0.0, 0.0, 9.0],
+                            [0.0, 2.0, 0.0, -1.0],
+                            [0.0, 0.0, 2.0, -5.0],
+                        ],
+                        index_and_mask: 6,
+                        offset_and_flags: 0,
+                        blas: addr,
+                    },
+                ];
+                frame
+                    .write_buffer(&mut instances, 0, bytemuck::cast_slice(&placed))
+                    .expect("instances");
+                frame
+                    .build_tlas(&mut tlas, &instances, 0, 2)
+                    .expect("a TLAS");
+                {
+                    let mut pass = frame.compute(traced);
+                    pass.set_pipeline(&trace);
+                    let addresses = [tlas.address(), pass.address(hits)];
+                    pass.push_constants(&addresses.map(u64::to_ne_bytes).concat());
+                    pass.dispatch([1, 1, 1]);
+                }
+                frame.read_back(read).expect("a read back");
+            }
+        }
+        frame.submit().expect("the frame's submission");
+    }
+
+    assert_eq!(found.len(), 1, "one tracing frame's hits read back");
+    let hit = |primitive, t, u, v| Some((5, primitive, t, u, v));
+    let expected = [
+        hit(0, 5.0, 0.5, 0.25),
+        hit(1, 5.0, 0.375, 0.375),
+        None,
+        None,
+        None,
+        None,
+        hit(1, 5.0, 0.05, 0.35),
+        hit(1, 5.0, 0.6, 0.35),
+    ];
+    check_trace_hits("compacted BLAS", &found[0], &expected);
+
+    // Querying an already-compacted BLAS is refused.
+    let empty = Graph::default();
+    let refused = tries(|| {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &empty)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        let _ = frame.query_compacted_size(compacted.as_ref().expect("compacted"), 1);
+    });
+    let refused = refused.expect_err("already compacted");
+    assert!(refused.contains("compaction allowed"), "{refused}");
+
+    drop((frames, image, trace, tlas, compacted, instances));
+    drop((index_buffer, vertex_buffer, device));
+}
+
+/// TLAS updates refit moved instances in place (both before passes and inside build passes) and
+/// transparently fall back to a full build on first build or when the instance count changes.
+/// Under synchronization validation.
+fn tlas_updates_refit_moved_instances_and_fall_back_on_count_change() {
+    const RAYS: usize = 8;
+    let device = device();
+    if !device.ray_query() {
+        harness::skip(format!("{} has no ray queries", device.name()));
+        return;
+    }
+    let spirv = spirv("trace", &[("trace_main", "compute")]);
+    let trace = ComputePipeline::new(&device, "trace", &spirv, c"trace_main").expect("a pipeline");
+    let mut image = ColorImage::new(&device, 1, 1, "tlas update target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+
+    let mut graph = Graph::default();
+    let hits = graph.buffer("test hits", RAYS as u64 * 24);
+    let build_pass = graph.build(label!("update TLAS")).add();
+    let traced = graph.compute(label!("trace")).write_buffer(hits).add();
+    let read = graph.read_back(label!("read hits"), hits);
+
+    let full = u16::MAX;
+    let vertices: Vec<u8> = [[0, 0], [full, 0], [full, full], [0, full]]
+        .iter()
+        .flat_map(|&[x, y]| {
+            let mut vertex = [0xff; 24];
+            vertex[..8].copy_from_slice(bytemuck::cast_slice(&[x, y, 0, 0]));
+            vertex
+        })
+        .collect();
+    let indices: &[u32] = &[0, 1, 2, 0, 2, 3];
+    let indices_bytes: &[u8] = bytemuck::cast_slice(indices);
+    let buffer =
+        |bytes: usize, name| GpuBuffer::new(&device, bytes as u64, name).expect("a buffer");
+    let mut vertex_buffer = buffer(vertices.len(), "tlas update vertices");
+    let mut index_buffer = buffer(indices_bytes.len(), "tlas update indices");
+    let mut instances = buffer(2 * size_of::<TlasInstance>(), "tlas update instances");
+    let mut tlas = Tlas::new(&device, "updated TLAS").expect("a TLAS");
+    let mut blas = None;
+    let mut addr0 = 0;
+
+    let placed = |[x, y, z]: [f32; 3], blas_addr: u64| {
+        let at = |[px, py, pz]: [f32; 3], index: u32, mask: u32| TlasInstance {
+            transform: [
+                [2.0, 0.0, 0.0, px - 1.0],
+                [0.0, 2.0, 0.0, py - 1.0],
+                [0.0, 0.0, 2.0, pz + 2.0],
+            ],
+            index_and_mask: index | mask << 24,
+            offset_and_flags: 0,
+            blas: blas_addr,
+        };
+        [at([x, y, z], 5, 0xff), at([10.0, 0.0, -7.0], 6, 0)]
+    };
+
+    let pos0 = [0.0, 0.0, -7.0];
+    let pos1 = [0.5, 0.0, -8.0];
+    let mut found = Vec::new();
+    for i in 0..6 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        let (_, bytes) = frame.buffer_read("test hits");
+        if !bytes.is_empty() {
+            found.push(bytes.to_vec());
+        }
+        if i == 0 {
+            frame
+                .write_buffer(&mut vertex_buffer, 0, &vertices)
+                .expect("vertices");
+            frame
+                .write_buffer(&mut index_buffer, 0, indices_bytes)
+                .expect("indices");
+            let quad = Triangles {
+                vertices: &vertex_buffer,
+                first_vertex: 0,
+                vertex_stride: 24,
+                vertex_count: 4,
+                indices: &index_buffer,
+                first_index: 0,
+                triangles: 2,
+                opaque: true,
+            };
+            blas = Some(frame.build_blas(&quad, "tlas update quad").expect("a BLAS"));
+        }
+        let blas_addr = blas.as_ref().expect("built in frame 0").address();
+        let (pos, count) = match i {
+            0 | 2 => (pos0, 2),
+            1 => (pos1, 2),
+            _ => (pos1, 1),
+        };
+        let rows = placed(pos, blas_addr);
+        frame
+            .write_buffer(&mut instances, 0, bytemuck::cast_slice(&rows))
+            .expect("instances");
+        match i {
+            0 => {
+                // First call falls back from update to full build.
+                frame
+                    .update_tlas(&mut tlas, &instances, 0, count)
+                    .expect("initial fallback TLAS build");
+                addr0 = tlas.address();
+                assert_ne!(addr0, 0);
+                drop(frame.build(build_pass));
+            }
+            1 => {
+                // In-place refit before passes keeps the TLAS address.
+                frame
+                    .update_tlas(&mut tlas, &instances, 0, count)
+                    .expect("frame TLAS update");
+                assert_eq!(tlas.address(), addr0);
+                drop(frame.build(build_pass));
+            }
+            2 => {
+                // In-place refit inside a build pass keeps the TLAS address.
+                let mut build = frame.build(build_pass);
+                build
+                    .update_tlas(&mut tlas, &instances, 0, count)
+                    .expect("build pass TLAS update");
+                assert_eq!(tlas.address(), addr0);
+            }
+            3 => {
+                // Count changed (2 -> 1): transparently falls back to a full build.
+                let mut build = frame.build(build_pass);
+                build
+                    .update_tlas(&mut tlas, &instances, 0, count)
+                    .expect("count-change fallback TLAS build");
+            }
+            4 => {
+                let mut build = frame.build(build_pass);
+                build
+                    .build_tlas(&mut tlas, &instances, 0, count)
+                    .expect("build pass TLAS build");
+            }
+            _ => {
+                let mut build = frame.build(build_pass);
+                build
+                    .update_tlas(&mut tlas, &instances, 0, count)
+                    .expect("build pass TLAS update at count 1");
+            }
+        }
+        {
+            let mut pass = frame.compute(traced);
+            pass.set_pipeline(&trace);
+            let addresses = [tlas.address(), pass.address(hits)];
+            pass.push_constants(&addresses.map(u64::to_ne_bytes).concat());
+            pass.dispatch([1, 1, 1]);
+        }
+        frame.read_back(read).expect("a read back");
+        frame.submit().expect("the frame's submission");
+    }
+
+    assert_eq!(found.len(), 4, "four frames' hits read back");
+    let hit = |primitive, t, u, v| Some((5, primitive, t, u, v));
+    let expected_pos0 = [
+        hit(0, 5.0, 0.5, 0.25),
+        hit(1, 5.0, 0.375, 0.375),
+        None,
+        None,
+        None,
+        None,
+        hit(1, 5.0, 0.05, 0.35),
+        hit(1, 5.0, 0.6, 0.35),
+    ];
+    let expected_pos1 = [
+        hit(0, 6.0, 0.25, 0.25),
+        hit(1, 6.0, 0.125, 0.625),
+        hit(0, 6.0, 0.375, 0.5),
+        None,
+        None,
+        None,
+        None,
+        hit(1, 6.0, 0.35, 0.6),
+    ];
+    check_trace_hits("initial fallback TLAS build", &found[0], &expected_pos0);
+    check_trace_hits("Frame::update_tlas refit", &found[1], &expected_pos1);
+    check_trace_hits("Build::update_tlas refit", &found[2], &expected_pos0);
+    check_trace_hits(
+        "Build::update_tlas count-change fallback",
+        &found[3],
+        &expected_pos1,
+    );
+
+    drop((frames, image, trace, tlas, blas, instances, index_buffer));
+    drop((vertex_buffer, device));
+}
+
+/// A [`DynamicBlas`] built, updated in place, and rebuilt in place from a graph buffer written by
+/// a compute pass traces each pose in the same frame with a constant address. Under
+/// synchronization validation (and without requiring opacity micromaps).
+fn dynamic_blases_update_and_rebuild_from_graph_buffers() {
+    const RAYS: usize = 8;
+    let device = device();
+    if !device.ray_query() {
+        harness::skip(format!("{} has no ray queries", device.name()));
+        return;
+    }
+    let copy_spirv = spirv("micromap", &[("copy_main", "compute")]);
+    let copy = ComputePipeline::new(&device, "copy", &copy_spirv, c"copy_main").expect("copy");
+    let trace_spirv = spirv("trace", &[("trace_main", "compute")]);
+    let trace = ComputePipeline::new(&device, "trace", &trace_spirv, c"trace_main").expect("trace");
+    let mut image = ColorImage::new(&device, 1, 1, "dynamic blas target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+
+    let mut graph = Graph::default();
+    let verts = graph.buffer("test dynamic vertices", 4 * 24);
+    let hits = graph.buffer("test hits", RAYS as u64 * 24);
+    let write_verts = graph
+        .compute(label!("write dynamic vertices"))
+        .write_buffer(verts)
+        .add();
+    let build_pass = graph
+        .build(label!("build dynamic BLAS"))
+        .read_buffer(verts)
+        .add();
+    let traced = graph.compute(label!("trace")).write_buffer(hits).add();
+    let read = graph.read_back(label!("read hits"), hits);
+
+    let full = u16::MAX;
+    let quad_pose = |x0: u16, x1: u16, z: u16| -> Vec<u8> {
+        [[x0, 0], [x1, 0], [x1, full], [x0, full]]
+            .iter()
+            .flat_map(|&[x, y]| {
+                let mut vertex = [0u8; 24];
+                vertex[..8].copy_from_slice(bytemuck::cast_slice(&[x, y, z, 0]));
+                vertex
+            })
+            .collect()
+    };
+    // Transform maps UNORM [0, 1]^3 to world [-1, 1] x [-1, 1] x [-7, -5].
+    // Pose A: full quad at z = -7.0 (t = 7.0).
+    // Pose B: full quad at z = -5.0 (t = 5.0).
+    // Pose C: x in [-0.2, 1.0] (26214 / 65535 = 0.4), z = -5.8 (39321 / 65535 = 0.6, t = 5.8).
+    let pose_a = quad_pose(0, full, 0);
+    let pose_b = quad_pose(0, full, full);
+    let pose_c = quad_pose(26_214, full, 39_321);
+
+    let indices: &[u32] = &[0, 1, 2, 0, 2, 3];
+    let indices_bytes: &[u8] = bytemuck::cast_slice(indices);
+    let mut index_buffer =
+        GpuBuffer::new(&device, indices_bytes.len() as u64, "dynamic quad indices")
+            .expect("a buffer");
+    let mut instances = GpuBuffer::new(&device, size_of::<TlasInstance>() as u64, "dynamic tlas")
+        .expect("a buffer");
+    let mut tlas = Tlas::new(&device, "dynamic TLAS").expect("a TLAS");
+    let mut dyn_blas: Option<DynamicBlas> = None;
+    let mut dyn_addr = 0;
+    let mut found = Vec::new();
+
+    for i in 0..6 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        let (_, bytes) = frame.buffer_read("test hits");
+        if !bytes.is_empty() {
+            found.push(bytes.to_vec());
+        }
+        if i == 0 {
+            frame
+                .write_buffer(&mut index_buffer, 0, indices_bytes)
+                .expect("indices");
+            let dummy = TlasInstance {
+                transform: [
+                    [2.0, 0.0, 0.0, -1.0],
+                    [0.0, 2.0, 0.0, -1.0],
+                    [0.0, 0.0, 2.0, -7.0],
+                ],
+                index_and_mask: 5 | 0xff << 24,
+                offset_and_flags: 0,
+                blas: 0,
+            };
+            frame
+                .write_buffer(&mut instances, 0, bytemuck::bytes_of(&dummy))
+                .expect("dummy instance");
+        } else if i == 1 {
+            let inst = TlasInstance {
+                transform: [
+                    [2.0, 0.0, 0.0, -1.0],
+                    [0.0, 2.0, 0.0, -1.0],
+                    [0.0, 0.0, 2.0, -7.0],
+                ],
+                index_and_mask: 5 | 0xff << 24,
+                offset_and_flags: 0,
+                blas: dyn_addr,
+            };
+            frame
+                .write_buffer(&mut instances, 0, bytemuck::bytes_of(&inst))
+                .expect("dynamic instance");
+        }
+
+        let pose = match i {
+            0 | 1 => &pose_a,
+            2 => &pose_b,
+            _ => &pose_c,
+        };
+        {
+            let mut pass = frame.compute(write_verts);
+            pass.set_pipeline(&copy);
+            let from = pass.upload(pose).expect("pose upload").address();
+            let to = pass.address(verts);
+            let words = (pose.len() / 4) as u32;
+            let push = [0, from, to, 0, 0].map(u64::to_ne_bytes);
+            pass.push_constants(&[&push.concat()[..], &words.to_ne_bytes()].concat());
+            pass.dispatch([words.div_ceil(64), 1, 1]);
+        }
+        {
+            let graph_tris = GraphTriangles {
+                vertices: verts,
+                first_vertex: 0,
+                vertex_stride: 24,
+                vertex_count: 4,
+                indices: &index_buffer,
+                first_index: 0,
+                triangles: 2,
+                opaque: true,
+            };
+            let mut build = frame.build(build_pass);
+            match i {
+                0 => {
+                    let built = build
+                        .build_dynamic_blas(graph_tris, "dynamic quad")
+                        .expect("dynamic BLAS");
+                    dyn_addr = built.address();
+                    assert_ne!(dyn_addr, 0);
+                    assert!(built.size() > 0);
+                    assert_eq!(
+                        (built.vertices(), built.triangles(), built.opaque()),
+                        (4, 2, true)
+                    );
+                    dyn_blas = Some(built);
+                    build
+                        .build_tlas(&mut tlas, &instances, 0, 0)
+                        .expect("empty TLAS");
+                }
+                1 => {
+                    // Trace Pose A as built by `build_dynamic_blas` without updating it first.
+                    build
+                        .build_tlas(&mut tlas, &instances, 0, 1)
+                        .expect("TLAS over dynamic BLAS");
+                }
+                2 => {
+                    let db = dyn_blas.as_mut().expect("built in frame 0");
+                    build.update_dynamic_blas(db, graph_tris);
+                    assert_eq!(db.address(), dyn_addr, "in-place update keeps address");
+                    build
+                        .update_tlas(&mut tlas, &instances, 0, 1)
+                        .expect("TLAS update");
+                }
+                3 => {
+                    let db = dyn_blas.as_mut().expect("built in frame 0");
+                    build.rebuild_dynamic_blas(db, graph_tris);
+                    assert_eq!(db.address(), dyn_addr, "in-place rebuild keeps address");
+                    build
+                        .update_tlas(&mut tlas, &instances, 0, 1)
+                        .expect("TLAS update");
+                }
+                _ => {
+                    let db = dyn_blas.as_mut().expect("built in frame 0");
+                    build.update_dynamic_blas(db, graph_tris);
+                    build
+                        .update_tlas(&mut tlas, &instances, 0, 1)
+                        .expect("TLAS update");
+                }
+            }
+        }
+        {
+            let mut pass = frame.compute(traced);
+            pass.set_pipeline(&trace);
+            let addresses = [tlas.address(), pass.address(hits)];
+            pass.push_constants(&addresses.map(u64::to_ne_bytes).concat());
+            pass.dispatch([1, 1, 1]);
+        }
+        frame.read_back(read).expect("a read back");
+        frame.submit().expect("the frame's submission");
+    }
+
+    assert_eq!(found.len(), 4, "four frames' hits read back");
+    let hit = |primitive, t, u, v| Some((5, primitive, t, u, v));
+    let expected_empty = [None; RAYS];
+    let expected_a = [
+        hit(0, 7.0, 0.5, 0.25),
+        hit(1, 7.0, 0.375, 0.375),
+        None,
+        None,
+        None,
+        None,
+        hit(1, 7.0, 0.05, 0.35),
+        hit(1, 7.0, 0.6, 0.35),
+    ];
+    let expected_b = [
+        hit(0, 5.0, 0.5, 0.25),
+        hit(1, 5.0, 0.375, 0.375),
+        None,
+        None,
+        None,
+        None,
+        hit(1, 5.0, 0.05, 0.35),
+        hit(1, 5.0, 0.6, 0.35),
+    ];
+    let expected_c = [
+        hit(0, 5.8, 1.0 / 3.0, 0.25),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        hit(1, 5.8, 1.0 / 3.0, 0.95 - 1.0 / 3.0),
+    ];
+    check_trace_hits("empty TLAS", &found[0], &expected_empty);
+    check_trace_hits("build_dynamic_blas Pose A", &found[1], &expected_a);
+    check_trace_hits("update_dynamic_blas Pose B", &found[2], &expected_b);
+    check_trace_hits("rebuild_dynamic_blas Pose C", &found[3], &expected_c);
+
+    drop((frames, image, copy, trace, tlas, dyn_blas, instances));
+    drop((index_buffer, device));
 }
 
 /// Rays find what opacity micromaps say of a BLAS's two triangles, built over them in a build pass

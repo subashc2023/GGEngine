@@ -4,8 +4,8 @@
 //! hits in [`TracedScene`]. This module plans the paths' passes and keeps what they sum.
 //!
 //! - The emitters, every triangle of the traced scene's instances that gives off light, live in a
-//!   table on [`TracedScene`]. A pass builds or refits a tree over them in a graph buffer as they
-//!   change.
+//!   table on [`TracedScene`]. A multi-workgroup chain of compute passes builds or refits a light
+//!   tree over them in a graph buffer as they change.
 //! - The sky's distribution, by which paths draw ways toward its light, is in a graph buffer that
 //!   two passes make as the sky changes: its cells' weights, then their sums.
 //! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
@@ -13,8 +13,8 @@
 //!   ([`Pace`]), until the requested samples finish.
 //! - Tracing starts over as what it reads changes: the viewpoint or view size, the traced scene,
 //!   the lights, the sky, exposure, bounces, uploads, or an untraced frame in between.
-//! - A frame that omits an instance whose hierarchy is still building or copying shows what it
-//!   traced, but its paths don't count: the next frame starts over.
+//! - A frame that omits an instance whose hierarchy or initial dynamic BLAS is still building or
+//!   copying shows what it traced, but its paths don't count: the next frame starts over.
 //!
 //! [`ViewMode::PathTraced`]: crate::ViewMode::PathTraced
 
@@ -28,9 +28,7 @@ use gg_core::{Result, label};
 use gg_gpu::{BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
 use crate::mesh::{FrameData, MeshPass};
-use crate::traced::{
-    EmitterPlan, Gathered, MicromapPlan, SceneData, TracedScene, plan_emitters, plan_micromaps,
-};
+use crate::traced::{Gathered, SceneData, TracedPlan, TracedScene, plan_traced};
 
 pub(crate) static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
 pub(crate) static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
@@ -204,7 +202,7 @@ pub(crate) struct TracePush {
     pub(crate) sky: u64,
     pub(crate) coat: u64,
     pub(crate) emitter_count: u32,
-    pub(crate) refitting: u32,
+    pub(crate) pass_param: u32,
     pub(crate) probes: u64,
 }
 
@@ -220,7 +218,7 @@ const _: () = {
     assert!(offset_of!(TracePush, sky) == 48);
     assert!(offset_of!(TracePush, coat) == 56);
     assert!(offset_of!(TracePush, emitter_count) == 64);
-    assert!(offset_of!(TracePush, refitting) == 68);
+    assert!(offset_of!(TracePush, pass_param) == 68);
     assert!(offset_of!(TracePush, probes) == 72);
 };
 
@@ -256,16 +254,15 @@ pub(crate) struct Seen<'a> {
 
 /// The tracer's passes in a frame's graph.
 ///
-/// - Where it bakes micromaps, the bake and BLAS build passes ([`MicromapPlan`]).
-/// - The emitters' pass and tree buffer ([`EmitterPlan`]).
+/// - The traced scene's passes: optional opacity bake, unified acceleration-structure build, and
+///   the emitter light-tree passes ([`TracedPlan`]).
 /// - The sky's two passes, which make its distribution, `sky`: cell weights, then their sums.
 /// - The paths' pass, with view size, light accumulation buffer, and output colors.
 /// - Where asked, the read of those colors back ([`Renderer::light_read`]).
 ///
 /// [`Renderer::light_read`]: crate::Renderer::light_read
 pub(crate) struct Plan {
-    micromaps: Option<MicromapPlan>,
-    emitters: EmitterPlan,
+    traced: TracedPlan,
     weighing: PassId,
     summing: PassId,
     sky: BufferId,
@@ -285,7 +282,6 @@ impl Plan {
 /// Accumulating path-tracing pass sharing geometry and tables from [`TracedScene`].
 pub(crate) struct TracePass {
     pipeline: ComputePipeline,
-    emitting: ComputePipeline,
     weighing: ComputePipeline,
     summing: ComputePipeline,
     /// What the last frame that traced read besides its instances.
@@ -319,12 +315,6 @@ impl TracePass {
         };
         Ok(Self {
             pipeline: ComputePipeline::new(device, "path trace", spirv, entry)?,
-            emitting: ComputePipeline::new(
-                device,
-                "path traced emitters",
-                spirv,
-                c"emitters_main",
-            )?,
             weighing: ComputePipeline::new(
                 device,
                 "path traced sky weights",
@@ -356,18 +346,24 @@ impl TracePass {
 
     /// Declares in `graph` the passes tracing a view of `size` pixels.
     ///
-    /// Adds micromap bake/build passes when `baking > 0`, the emitter tree pass sized for `room`
-    /// emitters, the sky distribution passes, the trace pass, and an optional readback pass.
+    /// Adds the traced-scene passes via [`plan_traced`], the sky distribution passes, the trace
+    /// pass, and an optional readback pass. When `skin` is present, passes that read skinned
+    /// vertices declare buffer reads on it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each graph planning input is passed separately"
+    )]
     pub(crate) fn plan(
         graph: &mut Graph,
         size: [u32; 2],
         sky: impl Iterator<Item = ImageId> + Clone,
+        skin: Option<BufferId>,
         room: u32,
         baking: u64,
+        uses_queries: bool,
         read: bool,
     ) -> Plan {
-        let micromaps = plan_micromaps(graph, baking);
-        let emitters = plan_emitters(graph, room);
+        let traced = plan_traced(graph, skin, room, baking, uses_queries);
         let shown = graph.hdr("path traced", size);
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let sums = graph.buffer("path traced light", pixels * 16);
@@ -384,17 +380,19 @@ impl TracePass {
             ComputePass::sample,
         );
         let summing = summing.write_buffer(weights).add();
-        let pass = sky.fold(graph.compute(label!("path trace")), ComputePass::sample);
+        let mut pass = sky.fold(graph.compute(label!("path trace")), ComputePass::sample);
+        if let Some(skin) = skin {
+            pass = pass.read_buffer(skin);
+        }
         let pass = pass
-            .read_buffer(emitters.tree)
+            .read_buffer(traced.emitter_tree())
             .read_buffer(weights)
             .write_buffer(sums)
             .overwrite(shown)
             .add();
         let read = read.then(|| graph.read_image(label!("read path traced"), shown));
         Plan {
-            micromaps,
-            emitters,
+            traced,
             weighing,
             summing,
             sky: weights,
@@ -460,28 +458,31 @@ impl TracePass {
 
     /// Records `plan`'s passes through `traced`, returning the readback frame number or 0.
     ///
-    /// The bake's and the emitters' read only the materials of the frame's data that `partial`
-    /// uploaded, the bake's `meshes` too. The sky's and the paths' read the frame's data that
-    /// `frame_data` gives from the indices of the images each samples.
+    /// The opacity bake and the emitter tree passes read only the materials of the frame's data
+    /// that `partial` uploaded, the bake `meshes` too. The sky's and the paths' read the frame's
+    /// data that `frame_data` gives from the indices of the images each samples.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each recording input is borrowed separately from the frame"
+    )]
     pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,
         plan: &Plan,
         traced: &mut TracedScene,
         meshes: &MeshPass,
+        skin_buffer: Option<BufferId>,
         partial: u64,
         frame_data: impl Fn(&dyn Fn(ImageId) -> u32) -> FrameData,
     ) -> Result<u64> {
-        if let Some(micromaps) = plan.micromaps {
-            traced.bake(frame, meshes, micromaps, partial)?;
-        }
-        traced.record_emitters(
+        traced.record(
             frame,
-            plan.emitters,
-            &self.emitting,
+            &plan.traced,
+            meshes,
+            skin_buffer,
             meshes.coat_address(),
             partial,
-        );
+        )?;
         let mut push = TracePush {
             trace: 0,
             frame: 0,
@@ -492,7 +493,7 @@ impl TracePass {
             sky: 0,
             coat: meshes.coat_address(),
             emitter_count: traced.picked_emitters(),
-            refitting: 0,
+            pass_param: 0,
             probes: 0,
         };
         // The weights of the grid's cells, a thread a cell of the largest grid, then their sums.
@@ -537,7 +538,7 @@ impl TracePass {
         push.trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
         push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
         push.sums = pass.address(plan.sums);
-        push.tree = pass.address(plan.emitters.tree);
+        push.tree = pass.address(plan.traced.emitter_tree());
         push.sky = pass.address(plan.sky);
         pass.set_pipeline(&self.pipeline);
         pass.push_constants(bytemuck::bytes_of(&push));

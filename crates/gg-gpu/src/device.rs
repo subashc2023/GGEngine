@@ -230,6 +230,8 @@ pub struct Device {
     /// a queue that writes none.
     timestamp_bits: u32,
     compute_timestamp_bits: u32,
+    /// Whether `vkCmdWriteTimestamp2` only latches at render pass boundaries (KosmicKrisp).
+    timestamps_need_render_pass: bool,
     /// Reads the GPU's clock at once, for Tracy's timelines: `vkGetCalibratedTimestampsKHR`, or
     /// its EXT twin. Present with gg-core's `tracy` feature, on a device whose driver can do it.
     calibrated: Option<vk::PFN_vkGetCalibratedTimestampsKHR>,
@@ -562,6 +564,7 @@ impl Device {
             copy_granularity,
             timestamp_bits: chosen.timestamp_bits,
             compute_timestamp_bits: chosen.compute_timestamp_bits,
+            timestamps_need_render_pass: chosen.timestamps_need_render_pass,
             calibrated: calibrated.map(|name| {
                 loader::walking(|| {
                     if name == vk::KHR_CALIBRATED_TIMESTAMPS_NAME {
@@ -1349,6 +1352,11 @@ impl Device {
     /// none, and without a compute queue.
     pub(crate) fn compute_timestamp_bits(&self) -> u32 {
         self.compute_timestamp_bits
+    }
+
+    /// Whether `vkCmdWriteTimestamp2` only latches at render pass boundaries (KosmicKrisp).
+    pub(crate) fn timestamps_need_render_pass(&self) -> bool {
+        self.timestamps_need_render_pass
     }
 
     /// The transfer queue's family, for a device that uploads through one.

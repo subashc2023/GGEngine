@@ -4,15 +4,12 @@
 // the mean, exposed, into the view's colors for the tonemap pass.
 //
 // Unidirectional path tracing with next-event estimation, as pbrt-v4's `PathIntegrator` has it:
-// - At each point a path reaches, the light of one of the frame's lights, by a shadow ray: lights
-//   are deltas. It's picked by its share of the light they all would reflect there unshadowed
-//   (`light_reaching`). An image sky's sun isn't among them: it lights from the sky's image.
-// - The light of one emitter, a triangle whose material gives off light: one a light tree picks by
-//   where it is and faces (emitter_tree.slang), a point uniform on it, and a shadow ray.
-// - The sky's light: a way drawn by its light (`sky_direction`), and a shadow ray. An image sky's
-//   light is its image's, sun and all, as Cycles' world reads an Environment Texture
-//   (`sky_light`). The atmosphere's is its cube's, which leaves out the sun's disk: its sun is a
-//   light.
+// - At each point a path reaches, next-event estimation (`direct_light`) proposes up to three
+//   unshadowed direct-light estimates — one delta light (`light_proposal`), one emitter triangle
+//   picked by the light tree (`emitter_proposal`), and one sky direction (`sky_proposal`) — selects
+//   one by streaming WRS weighted by luminance (`consider_proposal`), and traces at most one shadow
+//   ray per bounce. An image sky's sun isn't among the frame's lights: it lights from the sky's
+//   image. The atmosphere's cube leaves out the sun's disk: its sun is a light.
 // - Then a bounce by one of the point's lobes (`Lobes`): diffuse, specular, or its glass's.
 // - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them.
 //   Each way's light is weighed against the other's density by the power heuristic (Veach, 1997,
@@ -38,9 +35,10 @@
 //   OpenPBR's, which reflects what its two faces return and lets the rest through. Each reflection
 //   and refraction is a bounce. Smooth, each lobe is a delta.
 //   - Inside a solid, light falls by Beer and Lambert's law, as Cycles' volume stack takes it: a
-//     path carries the absorption of the solid it last refracted into. Shadow rays pass none of a
-//     solid, as Cycles' pass nothing that refracts, and take no absorption: only a light inside
-//     glass would reach a point there.
+//     path tracks up to four nested solids in a register-only `VolumeStack` (absorption and IOR),
+//     computing relative IOR across boundaries and restoring the outer volume on exit. Shadow rays
+//     pass none of a solid, as Cycles' pass nothing that refracts, and take no absorption: only a
+//     light inside glass would reach a point there.
 //   - Past the camera's ray, a smooth thin wall's light passes straight through, as Cycles'
 //     transparent closure passes it: that isn't a bounce. Shadow rays pass it times what it lets
 //     through (`visibility`), so lights behind a pane reach a path by the shadow rays of points
@@ -154,8 +152,8 @@ struct Trace {
 };
 
 // What the passes read: the paths' (`trace_main`, `walk_main`) all; the emitters'
-// (`emitters_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the sky's
-// (`sky_weights_main`, `sky_main`) `frame`'s sky and `sky`.
+// (`emitters_*_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the
+// sky's (`sky_weights_main`, `sky_main`) `frame`'s sky and `sky`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
@@ -165,7 +163,7 @@ struct TracePush {
     // Each emitter, a triangle whose material gives off light: its instance's index in `traced`
     // and its index in the instance's mesh.
     uint2* emitters;
-    // The emitters' tree (emitter_tree.slang), which `emitters_main` builds.
+    // The emitters' tree (emitter_tree.slang), which `emitters_*_main` build.
     EmitterNode* tree;
     // The sky's distribution, which `sky_weights_main` and `sky_main` make: its grid's cells across
     // and down, 0 to draw none, then each cell's count of 2^32ths before it, a cell's count its
@@ -175,9 +173,11 @@ struct TracePush {
     float* coat;
     // How many emitters there are: 0 for none, or where `tree` holds too few rows for them.
     uint emitter_count;
-    // For the emitters' pass: 1 to keep the tree's order and hierarchy, refitting its nodes, as the
-    // emitters are those it was built over.
-    uint refitting;
+    // Per-pass parameter for the emitters' build passes: radix bit shift (`0`, `8`, `16`, `24`) for
+    // `emitters_radix_hist_main` and `emitters_radix_scatter_main`, or dispatched workgroup count
+    // for `emitters_topology_main`, `emitters_partition_main`, `emitters_leaves_main` and
+    // `emitters_subtrees_main` (0 falls back to `sort_groups(emitter_count)` in `subtrees`).
+    uint pass_param;
     // For bounce light's probe rays: pointer to `ProbesPush` (bounce.slang), or 0 for path tracing.
     ProbesPush* probes;
 };
@@ -578,23 +578,18 @@ struct Walked : IScene {
     float3 rows[3];
 
     // What `direction` finds from `origin` before `reach`: front faces, or a double-sided
-    // material's back faces.
+    // material's back faces (`FACES` tests all faces).
     //
-    // - `NEAREST`: the nearest, where a tested instance's material covers. Each hit shortens
-    //   `reach`.
-    // - `THROUGH`: every triangle within `reach`, each once, as gg-bvh holds each triangle in one
-    //   leaf and a walk visits each leaf once. `through` is multiplied by what each tested one lets
-    //   through (`passed`), and set to 0 at an untested one. The walk ends once it's 0, and finds
-    //   no hit.
+    // - `NEAREST` / `FACES`: the nearest hit, where a tested instance's material covers. Each hit
+    //   shortens `reach`, and stacked nodes whose entry distance exceeds `reach` are skipped on
+    //   pop.
+    // - `THROUGH` / `PROBE_THROUGH`: every triangle within `reach`, each once, as gg-bvh holds
+    //   each triangle in one leaf and a walk visits each leaf once. `through` is multiplied by
+    //   what each tested one lets through (`passed`), and set to 0 at an untested one. The walk
+    //   ends once it's 0, and finds no hit.
     //
-    // A walk goes down the scene's hierarchy, and from each part whose box the ray crosses down
-    // the part's mesh's, nearer child first. It keeps the farther child's link for later: a
-    // node's link, read with its box, is all a walk needs of a node it comes back to.
-    //
-    // It walks both hierarchies in one loop, the ray in the counts of the one it's in. Boxes have
-    // a loop of their own inside it, and then comes a leaf. A GPU's threads run in step: in one
-    // loop of boxes and leaves, each turn would cost every thread its neighbors' leaves, and in a
-    // loop of meshes inside one of the scene, their whole meshes.
+    // A walk descends both 4-wide hierarchies in one loop, nearer children first, pushing farther
+    // hits onto the stack. Boxes have an inner loop of their own, and then comes a leaf.
     Hit walk<let MODE : uint>(Material* materials, float3 origin, float3 direction, float reach,
                               inout float3 through) {
         Hit hit = {};
@@ -608,8 +603,11 @@ struct Walked : IScene {
         float3 scene_inverse = inverse_of(scene_d);
         float scene_start = started(scene_o, scene_d);
         float3 scene_from = scene_o + scene_d * scene_start;
-        // Written before it's read: a link is kept before `kept` counts it.
+        // Written before it's read: a link is kept before `kept` counts it. `enters` is guarded by
+        // `MODE == NEAREST || MODE == FACES` so NIR dead-eliminates it from `THROUGH` and
+        // `PROBE_THROUGH`.
         uint links[MOST_LINKS];
+        float enters[MOST_LINKS];
         uint kept = 0;
         uint link = 0u;
         // The ray where the walk is, in the scene's counts or a mesh's: from `o`, t counted from
@@ -619,88 +617,112 @@ struct Walked : IScene {
         float3 o = scene_from;
         float3 inv = scene_inverse;
         float start = scene_start;
-        // The mesh the walk is in: the links its part's walk began over, its instance, and how
-        // the ray meets its triangles.
+        // The mesh the walk is in: the links its part's walk began over, its instance, and the
+        // precomputed permuted shear basis for Woop's watertight triangle test.
         uint floor_kept = 0;
         uint index = 0;
         MeshTriangle* triangles = (MeshTriangle*)nodes;
         bool both = false;
         bool tested = false;
-        uint kx = 0;
-        uint ky = 1;
-        uint kz = 2;
-        float3 shear = float3(0.0);
+        float3 basis_x = float3(1.0, 0.0, 0.0);
+        float3 basis_y = float3(0.0, 1.0, 0.0);
+        float3 basis_z = float3(0.0, 0.0, 1.0);
         for (;;) {
             // Down the 4-wide boxes to a leaf, or until no link is left.
             bool left = false;
-            while ((link & LEAF) == 0) {
-                Node4 node = at[link];
-                float4 lx = float4(node.x & 0xFFFFu);
-                float4 hx = float4(node.x >> 16);
-                float4 ly = float4(node.y & 0xFFFFu);
-                float4 hy = float4(node.y >> 16);
-                float4 lz = float4(node.z & 0xFFFFu);
-                float4 hz = float4(node.z >> 16);
-                float4 ax = (lx - o.x) * inv.x;
-                float4 bx = (hx - o.x) * inv.x;
-                float4 ay = (ly - o.y) * inv.y;
-                float4 by = (hy - o.y) * inv.y;
-                float4 az = (lz - o.z) * inv.z;
-                float4 bz = (hz - o.z) * inv.z;
-                float4 near_t =
-                    max(max(min(ax, bx), min(ay, by)), max(min(az, bz), float4(-start)));
-                float4 far_t = min(min(max(ax, bx), max(ay, by)), max(az, bz));
+            while ((link & LEAF) == 0u) {
+                Node4 n = at[link];
+                float tmin_ray = -start;
+                float tmax_ray = reach - start;
+                float4 tx0 = (float4(n.x & 0xFFFFu) - o.x) * inv.x;
+                float4 tx1 = (float4(n.x >> 16u) - o.x) * inv.x;
+                float4 tnear = max(min(tx0, tx1), float4(tmin_ray));
+                float4 tfar = max(tx0, tx1);
+
+                float4 ty0 = (float4(n.y & 0xFFFFu) - o.y) * inv.y;
+                float4 ty1 = (float4(n.y >> 16u) - o.y) * inv.y;
+                tnear = max(tnear, min(ty0, ty1));
+                tfar = min(tfar, max(ty0, ty1));
+
+                float4 tz0 = (float4(n.z & 0xFFFFu) - o.z) * inv.z;
+                float4 tz1 = (float4(n.z >> 16u) - o.z) * inv.z;
+                tnear = max(tnear, min(tz0, tz1));
+                tfar = min(tfar, max(tz0, tz1));
+
                 // Later by more than the ends round off: a ray along a face of the box is in it
                 // (Ize, "Robust BVH Ray Traversal", 2013).
-                far_t += abs(far_t) * 4.0e-7;
-                bool4 crossed =
-                    (node.links != EMPTY) && (near_t <= min(far_t, float4(reach - start)));
-                uint hit_links[4];
-                float hit_t[4];
-                uint hits = 0;
-                [ForceUnroll]
-                for (uint slot = 0; slot < 4; slot++) {
-                    if (crossed[slot]) {
-                        hit_links[hits] = node.links[slot];
-                        hit_t[hits] = near_t[slot];
-                        hits++;
-                    }
-                }
-                if (hits == 0) {
-                    if (in_mesh && kept == floor_kept) {
-                        in_mesh = false;
-                        at = nodes;
-                        o = scene_from;
-                        inv = scene_inverse;
-                        start = scene_start;
-                    }
-                    if (kept == 0) {
-                        left = true;
+                tfar += abs(tfar) * 4.0e-7;
+                bool h0 = n.links.x != EMPTY && tnear.x <= tfar.x && tnear.x <= tmax_ray;
+                bool h1 = n.links.y != EMPTY && tnear.y <= tfar.y && tnear.y <= tmax_ray;
+                bool h2 = n.links.z != EMPTY && tnear.z <= tfar.z && tnear.z <= tmax_ray;
+                bool h3 = n.links.w != EMPTY && tnear.w <= tfar.w && tnear.w <= tmax_ray;
+                uint mask = (h0 ? 1u : 0u) | (h1 ? 2u : 0u) | (h2 ? 4u : 0u) | (h3 ? 8u : 0u);
+                if (mask == 0u) {
+                    for (;;) {
+                        if (in_mesh && kept == floor_kept) {
+                            in_mesh = false;
+                            at = nodes;
+                            o = scene_from;
+                            inv = scene_inverse;
+                            start = scene_start;
+                        }
+                        if (kept == 0u) {
+                            left = true;
+                            break;
+                        }
+                        kept--;
+                        if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
+                            continue;
+                        }
+                        link = links[kept];
                         break;
                     }
-                    link = links[--kept];
-                } else if (hits == 1) {
-                    link = hit_links[0];
+                    if (left) {
+                        break;
+                    }
+                } else if ((mask & (mask - 1u)) == 0u) {
+                    link = h0 ? n.links.x : (h1 ? n.links.y : (h2 ? n.links.z : n.links.w));
                 } else {
-                    // Sort descending by entry t so farthest push first and nearest becomes `link`.
-                    for (uint i = 1; i < hits; i++) {
-                        uint cl = hit_links[i];
-                        float ct = hit_t[i];
-                        uint j = i;
-                        while (j > 0 && hit_t[j - 1] < ct) {
-                            hit_links[j] = hit_links[j - 1];
-                            hit_t[j] = hit_t[j - 1];
-                            j--;
+                    float4 te = tnear + start;
+                    // Finite float keys instead of bit-reinterpreted `EMPTY` (`0xFFFFFFFF`, a NaN):
+                    // KosmicKrisp canonicalizes NaN payloads to `0x7FC00000`, which would fail
+                    // `!= EMPTY` and push empty slots. Missed lanes carry `l = EMPTY` directly.
+                    float k0 = h0 ? max(te.x, 0.0) : 3.4e38;
+                    float k1 = h1 ? max(te.y, 0.0) : 3.4e38;
+                    float k2 = h2 ? max(te.z, 0.0) : 3.4e38;
+                    float k3 = h3 ? max(te.w, 0.0) : 3.4e38;
+                    uint l0 = h0 ? n.links.x : EMPTY;
+                    uint l1 = h1 ? n.links.y : EMPTY;
+                    uint l2 = h2 ? n.links.z : EMPTY;
+                    uint l3 = h3 ? n.links.w : EMPTY;
+                    // 5-comparator sorting network on finite entry distances (misses sort last).
+                    if (k0 > k1) { float tk = k0; k0 = k1; k1 = tk; uint tl = l0; l0 = l1; l1 = tl; }
+                    if (k2 > k3) { float tk = k2; k2 = k3; k3 = tk; uint tl = l2; l2 = l3; l3 = tl; }
+                    if (k0 > k2) { float tk = k0; k0 = k2; k2 = tk; uint tl = l0; l0 = l2; l2 = tl; }
+                    if (k1 > k3) { float tk = k1; k1 = k3; k3 = tk; uint tl = l1; l1 = l3; l3 = tl; }
+                    if (k1 > k2) { float tk = k1; k1 = k2; k2 = tk; uint tl = l1; l1 = l2; l2 = tl; }
+                    if (l3 != EMPTY && kept < MOST_LINKS) {
+                        links[kept] = l3;
+                        if (MODE == NEAREST || MODE == FACES) {
+                            enters[kept] = k3;
                         }
-                        hit_links[j] = cl;
-                        hit_t[j] = ct;
+                        kept++;
                     }
-                    for (uint i = 0; i + 1 < hits; i++) {
-                        if (kept < MOST_LINKS) {
-                            links[kept++] = hit_links[i];
+                    if (l2 != EMPTY && kept < MOST_LINKS) {
+                        links[kept] = l2;
+                        if (MODE == NEAREST || MODE == FACES) {
+                            enters[kept] = k2;
                         }
+                        kept++;
                     }
-                    link = hit_links[hits - 1];
+                    if (kept < MOST_LINKS) {
+                        links[kept] = l1;
+                        if (MODE == NEAREST || MODE == FACES) {
+                            enters[kept] = k1;
+                        }
+                        kept++;
+                    }
+                    link = l0;
                 }
             }
             if (left) {
@@ -710,8 +732,8 @@ struct Walked : IScene {
                 // A part: the walk goes on in its mesh's counts, from its subtree's root.
                 uint2 part = parts[link & ~LEAF];
                 index = part.x & INSTANCE;
-                both = (part.x & BOTH_FACES) != 0;
-                tested = (part.x & TESTED) != 0;
+                both = (part.x & BOTH_FACES) != 0u;
+                tested = (part.x & TESTED) != 0u;
                 float4 to_counts[3] = instances[index].counts_from_world;
                 // The direction keeps its length there, so a t is the same t in the world.
                 float3 mesh_o = float3(dot(to_counts[0].xyz, origin) + to_counts[0].w,
@@ -725,36 +747,57 @@ struct Walked : IScene {
                 start = started(mesh_o, d);
                 o = mesh_o + d * start;
                 inv = inverse_of(d);
-                // Triangles are met in the space where the ray runs along +Z from `o`, sheared
-                // there, each edge by which side of it `o` is on. A corner shears the same for
-                // every triangle that has it, so no ray passes between two triangles that share
-                // an edge (Woop et al., "Watertight Ray/Triangle Intersection", 2013).
+                // Precomputed permuted shear basis where the ray runs along +Z from `o` (Woop et
+                // al., "Watertight Ray/Triangle Intersection", 2013): each triangle subtracts `o`
+                // from its corners before projecting, so shared edges shear identically.
                 float3 size = abs(d);
-                kz = size.x > size.y ? (size.x > size.z ? 0 : 2) : (size.y > size.z ? 1 : 2);
-                kx = kz == 2 ? 0 : kz + 1;
-                ky = kx == 2 ? 0 : kx + 1;
-                if (d[kz] < 0.0) {
-                    uint swapped = kx;
-                    kx = ky;
-                    ky = swapped;
+                if (size.x > size.y && size.x > size.z) {
+                    float inv_z = 1.0 / d.x;
+                    basis_x = float3(-d.y * inv_z, 1.0, 0.0);
+                    basis_y = float3(-d.z * inv_z, 0.0, 1.0);
+                    basis_z = float3(inv_z, 0.0, 0.0);
+                    if (d.x < 0.0) {
+                        float3 swapped = basis_x;
+                        basis_x = basis_y;
+                        basis_y = swapped;
+                    }
+                } else if (size.y > size.z) {
+                    float inv_z = 1.0 / d.y;
+                    basis_x = float3(0.0, -d.z * inv_z, 1.0);
+                    basis_y = float3(1.0, -d.x * inv_z, 0.0);
+                    basis_z = float3(0.0, inv_z, 0.0);
+                    if (d.y < 0.0) {
+                        float3 swapped = basis_x;
+                        basis_x = basis_y;
+                        basis_y = swapped;
+                    }
+                } else {
+                    float inv_z = 1.0 / d.z;
+                    basis_x = float3(1.0, 0.0, -d.x * inv_z);
+                    basis_y = float3(0.0, 1.0, -d.y * inv_z);
+                    basis_z = float3(0.0, 0.0, inv_z);
+                    if (d.z < 0.0) {
+                        float3 swapped = basis_x;
+                        basis_x = basis_y;
+                        basis_y = swapped;
+                    }
                 }
-                shear = float3(d[kx], d[ky], 1.0) / d[kz];
                 in_mesh = true;
                 floor_kept = kept;
                 link = part.y;
                 continue;
             }
-            uint first = link & 0x0FFFFFFF;
-            uint held = ((link >> 28) & 7) + 1;
-            for (uint i = 0; i < held; i++) {
+            uint first = link & 0x0FFFFFFFu;
+            uint held = ((link >> 28u) & 7u) + 1u;
+            for (uint i = 0u; i < held; i++) {
                 MeshTriangle met = triangles[first + i];
                 uint primitive = met.number;
-                float3 a = float3(met.a_xy & 0xFFFF, met.a_xy >> 16, met.a_z_b_x & 0xFFFF) - o;
-                float3 b = float3(met.a_z_b_x >> 16, met.b_yz & 0xFFFF, met.b_yz >> 16) - o;
-                float3 c = float3(met.c_xy & 0xFFFF, met.c_xy >> 16, met.c_z & 0xFFFF) - o;
-                float2 sa = float2(a[kx], a[ky]) - shear.xy * a[kz];
-                float2 sb = float2(b[kx], b[ky]) - shear.xy * b[kz];
-                float2 sc = float2(c[kx], c[ky]) - shear.xy * c[kz];
+                float3 a = float3(met.a_xy & 0xFFFFu, met.a_xy >> 16u, met.a_z_b_x & 0xFFFFu) - o;
+                float3 b = float3(met.a_z_b_x >> 16u, met.b_yz & 0xFFFFu, met.b_yz >> 16u) - o;
+                float3 c = float3(met.c_xy & 0xFFFFu, met.c_xy >> 16u, met.c_z & 0xFFFFu) - o;
+                float2 sa = float2(dot(basis_x, a), dot(basis_y, a));
+                float2 sb = float2(dot(basis_x, b), dot(basis_y, b));
+                float2 sc = float2(dot(basis_x, c), dot(basis_y, c));
                 // Twice the areas `o` makes with each edge: the weights of the corners across
                 // from them, scaled alike. All positive from a front face, wound
                 // counterclockwise, and all negative from a back.
@@ -768,7 +811,8 @@ struct Walked : IScene {
                 if (sum == 0.0 || (sum < 0.0 && !both && MODE != FACES)) {
                     continue;
                 }
-                float t = (u * a[kz] + v * b[kz] + w * c[kz]) * shear.z / sum + start;
+                float t =
+                    (u * dot(basis_z, a) + v * dot(basis_z, b) + w * dot(basis_z, c)) / sum + start;
                 if (!(t > 0.0 && t < reach)) {
                     continue;
                 }
@@ -795,17 +839,28 @@ struct Walked : IScene {
                 hit.primitive = primitive;
                 hit.weights = weights;
             }
-            if (kept == floor_kept) {
-                in_mesh = false;
-                at = nodes;
-                o = scene_from;
-                inv = scene_inverse;
-                start = scene_start;
-            }
-            if (kept == 0) {
+            for (;;) {
+                if (in_mesh && kept == floor_kept) {
+                    in_mesh = false;
+                    at = nodes;
+                    o = scene_from;
+                    inv = scene_inverse;
+                    start = scene_start;
+                }
+                if (kept == 0u) {
+                    left = true;
+                    break;
+                }
+                kept--;
+                if ((MODE == NEAREST || MODE == FACES) && enters[kept] > reach) {
+                    continue;
+                }
+                link = links[kept];
                 break;
             }
-            link = links[--kept];
+            if (left) {
+                break;
+            }
         }
         return hit;
     }
@@ -1037,7 +1092,19 @@ Glass no_glass() {
 // glass scatters nothing.
 Glass solid_glass(float weight, float roughness, float eta, float3 tint, float3 v, float* tables) {
     Glass glass = no_glass();
-    if (!(v.z > 0.0) || !(weight > 0.0)) {
+    if (!(v.z > 0.0) || !(weight > 0.0) || !(eta > 0.0)) {
+        return glass;
+    }
+    if (abs(eta - 1.0) < 1e-4) {
+        glass.weight = weight;
+        glass.alpha = 0.0;
+        glass.alpha_through = 0.0;
+        glass.eta = 1.0;
+        glass.tint = tint;
+        glass.again = float3(1.0);
+        glass.reflected = float3(0.0);
+        glass.passed = weight * tint;
+        glass.way_in = -v;
         return glass;
     }
     glass.weight = weight;
@@ -1137,6 +1204,9 @@ float3 glass_scattered(Glass glass, float3 v, float3 l, out float density) {
     }
     float3 toward = v + glass.eta * l;
     float length2 = dot(toward, toward);
+    if (!(length2 > 1e-12)) {
+        return float3(0.0);
+    }
     float3 h = -toward * rsqrt(length2);
     h = h.z < 0.0 ? -h : h;
     float v_dot_h = dot(v, h);
@@ -1173,9 +1243,12 @@ float3 glass_way(Glass glass, float3 v, inout Random random, out bool delta, out
         bool through = u >= share;
         if (almost_specular(through ? glass.alpha_through : glass.alpha)) {
             delta = true;
-            weight = through ? glass.passed * glass.again.y / (1.0 - share)
-                             : glass.reflected * glass.again.x / share;
-            return through ? -v : float3(-v.xy, v.z);
+            if (through) {
+                weight = glass.passed * glass.again.y / (1.0 - share);
+                return -v;
+            }
+            weight = glass.reflected * glass.again.x / share;
+            return float3(-v.xy, v.z);
         }
         float alpha = through ? glass.alpha_through : glass.alpha;
         float3 m = visible_normal(v, alpha, float2(next(random), next(random)));
@@ -1189,8 +1262,12 @@ float3 glass_way(Glass glass, float3 v, inout Random random, out bool delta, out
         delta = true;
         float off = reflected_chance(glass, glass.reflected.x / glass.weight);
         bool reflects = u < off;
-        weight = (reflects ? glass.reflected / off : glass.passed / (1.0 - off)) * glass.again;
-        return reflects ? float3(-v.xy, v.z) : glass.way_in;
+        if (reflects) {
+            weight = (glass.reflected / off) * glass.again;
+            return float3(-v.xy, v.z);
+        }
+        weight = (glass.passed / (1.0 - off)) * glass.again;
+        return glass.way_in;
     }
     float3 m = visible_normal(v, glass.alpha, float2(next(random), next(random)));
     float v_dot_m = dot(v, m);
@@ -1292,8 +1369,9 @@ float bounce_density(Lobes lobes, float3 l, bool above, bool beneath) {
 
 // What `lit` scatters toward its view of light from way `way`, `l` about its normal, per unit of
 // that light, times the cosine of `l` to the normal, as next-event estimation takes it: by `brdf`
-// and its glass's reflection above its normal, but for ways below its interpolated normal, and
-// through its glass below its normal.
+// and its glass's reflection above its normal, except ways below its interpolated normal, and
+// through its glass below its normal, except ways on the reflection side of its interpolated
+// normal.
 float3 scattered_toward(Surface lit, Lobes lobes, float3 way, float3 l) {
     float3 light = float3(0.0);
     if (l.z > 0.0) {
@@ -1301,6 +1379,9 @@ float3 scattered_toward(Surface lit, Lobes lobes, float3 way, float3 l) {
             return light;
         }
         light = brdf(lit, way, l.z, push.coat) * l.z;
+    }
+    if (l.z < 0.0 && dot(lit.vertex_normal, way) >= 0.0) {
+        return float3(0.0);
     }
     if (lobes.glass_chance > 0.0) {
         float unused;
@@ -1417,36 +1498,44 @@ struct Origin {
 };
 
 // Where a shadow ray from `origin` toward `to_light` starts (`shadow_from`): on its triangle's far
-// side where the light is below the interpolated normal's horizon, reached through glass, as
-// Cycles' `shadow_ray_offset` turns its normals for a transmission.
-float3 shadow_start(Origin origin, float3 to_light) {
-    if (dot(origin.normal, to_light) < 0.0) {
+// side when `through` (`l.z < 0.0`, transmitted through glass), as Cycles' `shadow_ray_offset`
+// turns its normals for a transmission.
+float3 shadow_start(Origin origin, float3 to_light, bool through) {
+    if (through) {
         return shadow_from(origin.x, -origin.geometric, -origin.normal, origin.lifted_far,
                            to_light);
     }
     return shadow_from(origin.x, origin.geometric, origin.normal, origin.lifted, to_light);
 }
 
-// The light of one of the frame's lights that `lit` scatters toward its view
-// (`scattered_toward`), by a shadow ray through `scene` from `origin` (`shadow_start`), weighed by
-// 1 over the chance it was picked. Each light is a delta, which only next-event estimation finds.
-// `t`, `b` and the normal make the lobes' basis. Unexposed.
-//
-// - A light's chance is its share of the light they all would scatter there unshadowed, by
-//   luminance: what pbrt-v4's light samplers bound by each light's importance, here exact. A light
-//   that would scatter none is never picked, and adds none.
-// - The pick takes one pass, by weighted reservoir sampling (Chao, 1982), as pbrt-v4's
-//   `WeightedReservoirSampler` does: each light takes the place of the one held with the chance of
-//   its share of the shares so far, so it's held at the end with the chance of its share of all.
-float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, Origin origin,
-                                  float3 t, float3 b, inout Random random) {
-    // The shares so far, and the held light's: its share, what it would scatter, its way and which
-    // it is.
+// One unshadowed direct-light candidate before unified visibility testing (`direct_light`).
+struct DirectProposal {
+    // Unshadowed, MIS-weighted, unexposed contribution ready to multiply by shadow-ray visibility.
+    float3 unshadowed;
+    // Unit direction from `origin.x` toward the light source.
+    float3 to_light;
+    // World-space endpoint for finite shadow rays (`finite == true`).
+    float3 target;
+    bool finite;
+    // Whether the light arrives from below the shading normal (through rough glass).
+    bool through;
+    bool valid;
+};
+
+DirectProposal no_proposal() {
+    DirectProposal p = {};
+    return p;
+}
+
+// Unshadowed proposal for one of the frame's delta lights, selected in one pass by luminance WRS.
+DirectProposal light_proposal(Frame frame, Surface lit, Lobes lobes, Origin origin, float3 t,
+                              float3 b, inout Random random) {
     float total = 0.0;
     float held = 0.0;
     float3 unshadowed = float3(0.0);
     float3 to_held = float3(0.0);
     uint held_light = 0;
+    bool held_through = false;
     for (uint i = 0; i < frame.light_count; i++) {
         // Past its range a light's window is 0: skipped before `arriving` weighs its cone.
         Light shining = frame.lights[i];
@@ -1463,44 +1552,42 @@ float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes
         float3 l = float3(dot(to_light, t), dot(to_light, b), dot(lit.normal, to_light));
         float3 reflected = scattered_toward(lit, lobes, to_light, l) * arrived;
         float share = luminance(reflected);
-        if (!(share > 0.0)) {
+        uint exp_bits = asuint(share) & 0x7F800000u;
+        if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
             continue;
         }
         total += share;
-        if (next(random) * total < share) {
+        if (held == 0.0 || next(random) * total < share) {
             held = share;
             unshadowed = reflected;
             to_held = to_light;
             held_light = i;
+            held_through = l.z < 0.0;
         }
     }
     if (!(held > 0.0)) {
-        return float3(0.0);
+        return no_proposal();
     }
-    // A point's shadow ray runs from where it starts to the point, as Cycles' does.
-    float3 from = shadow_start(origin, to_held);
-    float3 way = to_held;
-    float reach = FARTHEST;
     Light shining = frame.lights[held_light];
-    if (shining.kind != 0) {
-        float3 between = shining.position - from;
-        reach = length(between);
-        way = between / reach;
-    }
-    float3 through = scene.visibility(frame.materials, from, way, reach);
-    return unshadowed * through * (total / held);
+    DirectProposal p;
+    // Divide by `held` before multiplying by `total`: `unshadowed / held` is O(1) so extreme
+    // brightness ratios cannot overflow `total / held` to +Inf and turn zero channels into NaN.
+    p.unshadowed = total == held ? unshadowed : (unshadowed / held) * total;
+    p.to_light = to_held;
+    p.target = shining.position;
+    p.finite = shining.kind != 0;
+    p.through = held_through;
+    p.valid = true;
+    return p;
 }
 
-// The light of an emitter that `lit` scatters toward its view (`scattered_toward`), by next-event
-// estimation: an emitter picked by the tree, a point uniform on it, and a shadow ray through
-// `scene` from `origin` (`shadow_start`). Weighed against a bounce of `lobes` finding it. `t`, `b`
-// and the normal make the lobes' basis. Unexposed.
-float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, Origin origin,
-                                    float3 t, float3 b, inout Random random) {
+// Unshadowed MIS-weighted proposal for an emitter triangle picked by the light tree.
+DirectProposal emitter_proposal(Frame frame, Surface lit, Lobes lobes, Origin origin, float3 t,
+                                float3 b, inout Random random) {
     float chance;
     uint picked = picked_emitter(origin.x, lit.normal, lobes.both, random, chance);
     if (!(chance > 0.0)) {
-        return float3(0.0);
+        return no_proposal();
     }
     uint2 emitter = push.emitters[picked];
     Corners corners = corners_of(emitter.x, emitter.y);
@@ -1513,20 +1600,27 @@ float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lob
     float u = next(random);
     float3 w = float3(1.0 - root, root * (1.0 - u), root * u);
     float3 crossed = cross(pb - pa, pc - pa);
+    float crossed2 = dot(crossed, crossed);
+    if (!(crossed2 > 0.0)) {
+        return no_proposal();
+    }
     // Its side that rays find, as `found` takes it.
-    float3 front = normalize(crossed) * (determinant((float3x3)transform) < 0.0 ? -1.0 : 1.0);
+    float3 front = (crossed * rsqrt(crossed2)) * (determinant((float3x3)transform) < 0.0 ? -1.0 : 1.0);
     float3 to = w.x * pa + w.y * pb + w.z * pc - origin.x;
     float distance2 = dot(to, to);
+    if (!(distance2 > 1e-12)) {
+        return no_proposal();
+    }
     float3 to_light = to * rsqrt(distance2);
     float facing = -dot(front, to_light);
     bool two_sided = (push.traced[emitter.x].flags & TRACED_BOTH_FACES) != 0;
     if (facing == 0.0 || (facing < 0.0 && !two_sided)) {
-        return float3(0.0);
+        return no_proposal();
     }
     float3 l = float3(dot(to_light, t), dot(to_light, b), dot(lit.normal, to_light));
     float3 reflected = scattered_toward(lit, lobes, to_light, l);
     if (!any(reflected > 0.0)) {
-        return float3(0.0);
+        return no_proposal();
     }
     Material material = frame.materials[corners.material];
     float2 uv = w.x * corners.a.uv + w.y * corners.b.uv + w.z * corners.c.uv;
@@ -1534,25 +1628,28 @@ float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lob
     float4 color = sampled_at(material, 0, uv) * material.base_color * vertices * corners.tint;
     // Paths pass a mask's holes, and a blend with the chance its alpha leaves.
     if (color.a < material.cutoff) {
-        return float3(0.0);
+        return no_proposal();
     }
     float covered = (material.flags & BLENDED) != 0 ? saturate(color.a) : 1.0;
     float3 given = emitted(material, color, uv, corners.emissive) * covered;
     if (!any(given > 0.0)) {
-        return float3(0.0);
+        return no_proposal();
     }
-    float density = chance * distance2 / (0.5 * length(crossed) * abs(facing));
+    float density = chance * distance2 / (0.5 * sqrt(crossed2) * abs(facing));
+    if (!(density > 0.0)) {
+        return no_proposal();
+    }
     bool above = dot(origin.geometric, to_light) > 0.0;
     float weight = weighed(density, bounce_density(lobes, l, above, false));
+    DirectProposal p;
+    p.unshadowed = reflected * given * (weight / (density * frame.exposure));
+    p.to_light = to_light;
     // To just short of it, so the shadow ray doesn't find it.
-    float3 from = shadow_start(origin, to_light);
-    float3 short_of = offset_ray(origin.x + to, facing > 0.0 ? front : -front) - from;
-    float reach = length(short_of);
-    float3 through = scene.visibility(frame.materials, from, short_of / reach, reach);
-    if (!any(through > 0.0)) {
-        return float3(0.0);
-    }
-    return reflected * given * through * (weight / (density * frame.exposure));
+    p.target = offset_ray(origin.x + to, facing > 0.0 ? front : -front);
+    p.finite = true;
+    p.through = l.z < 0.0;
+    p.valid = true;
+    return p;
 }
 
 // What a path that last bounced at `last_at`, of shading normal `last_normal`, by a way of density
@@ -1707,31 +1804,104 @@ float sky_density(float3 way) {
     return cell_density(cell.y * grid.x + cell.x, grid, sine);
 }
 
-// The sky's light that `lit` scatters toward its view (`scattered_toward`) by next-event
-// estimation: a way `sky_direction` draws and a shadow ray through `scene` from `origin`
-// (`shadow_start`), out of the world. Weighed against a bounce of `lobes` finding the sky. `t`,
-// `b` and the normal make the lobes' basis. Unexposed.
-float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, Origin origin,
-                                float3 t, float3 b, inout Random random) {
+// Unshadowed MIS-weighted proposal for a sky direction drawn from its distribution.
+DirectProposal sky_proposal(Frame frame, Surface lit, Lobes lobes, Origin origin, float3 t,
+                            float3 b, inout Random random) {
     float density;
     float3 to_sky = sky_direction(random, density);
     if (!(density > 0.0)) {
-        return float3(0.0);
+        return no_proposal();
     }
     float3 l = float3(dot(to_sky, t), dot(to_sky, b), dot(lit.normal, to_sky));
     float3 reflected = scattered_toward(lit, lobes, to_sky, l);
     if (!any(reflected > 0.0)) {
-        return float3(0.0);
-    }
-    float3 from = shadow_start(origin, to_sky);
-    float3 through = scene.visibility(frame.materials, from, to_sky, FARTHEST);
-    if (!any(through > 0.0)) {
-        return float3(0.0);
+        return no_proposal();
     }
     float3 sky = sky_light(frame, to_sky);
+    if (!any(sky > 0.0)) {
+        return no_proposal();
+    }
     bool above = dot(origin.geometric, to_sky) > 0.0;
     float weight = weighed(density, bounce_density(lobes, l, above, false));
-    return reflected * sky * through * (weight / density);
+    DirectProposal p;
+    p.unshadowed = reflected * sky * (weight / density);
+    p.to_light = to_sky;
+    p.target = float3(0.0);
+    p.finite = false;
+    p.through = l.z < 0.0;
+    p.valid = true;
+    return p;
+}
+
+// Streaming weighted reservoir step over direct-light classes, weighted by unshadowed luminance.
+// Rejects NaN, Inf, zero and subnormal shares by exponent bits; skips the RNG draw on the first
+// valid proposal.
+void consider_proposal(DirectProposal candidate, inout DirectProposal held, inout float held_share,
+                       inout float total_share, inout Random random) {
+    if (!candidate.valid) {
+        return;
+    }
+    float share = luminance(candidate.unshadowed);
+    uint exp_bits = asuint(share) & 0x7F800000u;
+    if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
+        return;
+    }
+    total_share += share;
+    if (held_share == 0.0) {
+        held = candidate;
+        held_share = share;
+        return;
+    }
+    if (next(random) * total_share < share) {
+        held = candidate;
+        held_share = share;
+    }
+}
+
+// Unified next-event estimation: proposes lights, emitters and sky, selects one by streaming WRS,
+// and traces at most one shadow ray per bounce. Preserves exact MIS unbiasedness. Unexposed.
+float3 direct_light<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, Origin origin,
+                                float3 t, float3 b, inout Random random) {
+    DirectProposal held = no_proposal();
+    float held_share = 0.0;
+    float total_share = 0.0;
+    if (frame.light_count > 0) {
+        DirectProposal p = light_proposal(frame, lit, lobes, origin, t, b, random);
+        consider_proposal(p, held, held_share, total_share, random);
+    }
+    if (push.emitter_count > 0) {
+        DirectProposal p = emitter_proposal(frame, lit, lobes, origin, t, b, random);
+        consider_proposal(p, held, held_share, total_share, random);
+    }
+    if (frame.specular_levels > 0) {
+        DirectProposal p = sky_proposal(frame, lit, lobes, origin, t, b, random);
+        consider_proposal(p, held, held_share, total_share, random);
+    }
+    if (!(held_share > 0.0)) {
+        return float3(0.0);
+    }
+    float3 from = shadow_start(origin, held.to_light, held.through);
+    float3 vis = float3(1.0);
+    float3 shadow_dir = held.to_light;
+    float shadow_reach = FARTHEST;
+    bool trace_shadow = !held.finite;
+    if (held.finite) {
+        float3 between = held.target - from;
+        float reach2 = dot(between, between);
+        if (reach2 > 1e-12 && dot(between, held.to_light) > 0.0) {
+            shadow_reach = sqrt(reach2);
+            shadow_dir = between / shadow_reach;
+            trace_shadow = true;
+        }
+    }
+    if (trace_shadow) {
+        vis = scene.visibility(frame.materials, from, shadow_dir, shadow_reach);
+    }
+    // Divide by `held_share` before multiplying by `total_share` so extreme ratios between classes
+    // never overflow `total_share / held_share` to +Inf and turn shadowed/zero channels into NaN.
+    float3 estimate =
+        total_share == held_share ? held.unshadowed : (held.unshadowed / held_share) * total_share;
+    return estimate * vis;
 }
 
 // What a smooth thin wall of `material` lets straight through along `direction`, per unit of light
@@ -1767,239 +1937,306 @@ float3 passed_straight(Material material, float3 color, float4 surface, float2 m
 // bounces, as Cycles' transparent ones aren't: past it, the path ends.
 static const uint MOST_PASSES = 64;
 
-// The light one path from `origin` along `direction` brings, bouncing at most `bounces` times,
-// unexposed.
-float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, uint bounces,
-                        inout Random random) {
-    float3 light = float3(0.0);
-    float3 throughput = float3(1.0);
+// The solid-glass volumes a path is inside, top first (`s0`), up to depth 4, in named registers
+// so no local array spills to scratch memory. Each slot stores `xyz = absorption`, `w = ior`;
+// outside any solid is `(0, 0, 0, 1)`.
+struct VolumeStack {
+    float4 s0;
+    float4 s1;
+    float4 s2;
+    float4 s3;
+    uint depth;
+};
+
+VolumeStack empty_volumes() {
+    VolumeStack v;
+    v.s0 = float4(0.0, 0.0, 0.0, 1.0);
+    v.s1 = float4(0.0, 0.0, 0.0, 1.0);
+    v.s2 = float4(0.0, 0.0, 0.0, 1.0);
+    v.s3 = float4(0.0, 0.0, 0.0, 1.0);
+    v.depth = 0;
+    return v;
+}
+
+void push_volume(inout VolumeStack v, float3 absorption, float ior) {
+    v.s3 = v.s2;
+    v.s2 = v.s1;
+    v.s1 = v.s0;
+    v.s0 = float4(absorption, ior);
+    v.depth = min(v.depth + 1u, 4u);
+}
+
+void pop_volume(inout VolumeStack v) {
+    if (v.depth == 0) {
+        return;
+    }
+    v.s0 = v.s1;
+    v.s1 = v.s2;
+    v.s2 = v.s3;
+    v.s3 = float4(0.0, 0.0, 0.0, 1.0);
+    v.depth--;
+}
+
+// Per-path state carried across bounce iterations of a pixel's path in `traced`. Contains no local
+// arrays so it stays in registers.
+struct PathState {
+    float3 origin;
+    float3 direction;
+    float3 light;
+    float3 throughput;
+    VolumeStack volumes;
     // Where the path last bounced, its shading normal there, whether next-event estimation there
-    // picked emitters on both sides of it (`Lobes::both`), and the density of its way out, for
-    // weighing what its ray finds against next-event estimation from there: 0 before its first
-    // bounce, where none estimates it. Passing keeps them, as shadow rays pass what paths pass.
-    float last_density = 0.0;
-    float3 last_at = float3(0.0);
-    float3 last_normal = float3(0.0);
-    bool last_both = false;
-    // Whether the path's last way ran below the interpolated normal there, where next-event
-    // estimation takes no light: what the way finds then takes all the weight.
-    bool last_beneath = false;
-    uint bounce = 0;
-    uint passes = 0;
-    // What the glass the path is in absorbs per unit of distance: the absorption of the solid it
-    // last refracted into, 0 outside, as Cycles' volume stack keeps it.
-    float3 inside = float3(0.0);
-    while (true) {
-        Hit hit = scene.nearest(frame.materials, origin, direction);
-        if (!hit.found) {
-            if (frame.specular_levels > 0) {
-                float3 sky = sky_light(frame, direction);
-                float weight = last_density > 0.0 && !last_beneath
-                    ? weighed(last_density, sky_density(direction))
-                    : 1.0;
-                // A path that leaves the world from inside glass never leaves the glass, which
-                // takes all it absorbs any of.
-                float3 left = select(inside > 0.0, 0.0, 1.0);
-                light += throughput * left * sky * weight;
-            }
-            break;
-        }
-        Found at = found(frame.materials, hit, direction);
-        // Inside glass, by Beer and Lambert's law over the way through it.
-        if (any(inside > 0.0)) {
-            throughput *= exp(-inside * distance(origin, at.world));
-        }
-        Material material = at.material;
-        float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
-        // Facing the side the ray came from.
-        float3 geometric = at.front ? at.geometric : -at.geometric;
-        // A blended surface covers its alpha's share: the rest of the paths go on from its far
-        // side, as if it weren't there.
-        if ((material.flags & BLENDED) != 0 && next(random) >= color.a) {
-            passes++;
-            if (passes > MOST_PASSES) {
-                break;
-            }
-            origin = offset_ray(at.world, -geometric);
-            continue;
-        }
-        float3 given = emitted(material, color, at.uv, at.emissive);
-        if (any(given > 0.0)) {
-            float weight = last_density > 0.0 && !last_beneath
-                ? hit_weight(hit, at, direction, last_at, last_normal, last_both, last_density)
+    // picked emitters on both sides (`Lobes::both`), whether its way ran below the interpolated
+    // normal, and its directional density: 0 before the first bounce.
+    float3 last_at;
+    float3 last_normal;
+    float last_density;
+    bool last_both;
+    bool last_beneath;
+    uint bounce;
+    uint passes;
+    Random random;
+};
+
+// Initializes camera ray `sample_index` for `pixel` with box-filter jittering.
+PathState start_path(Trace trace, uint2 pixel, uint sample_index) {
+    PathState p;
+    p.random = seeded(pixel, sample_index);
+    float2 at = (float2(pixel) + float2(next(p.random), next(p.random))) / float2(trace.size);
+    float4 clip = float4(at * 2.0 - 1.0, 1.0, 1.0);
+    // Reversed depth: the near plane at 1, the far one (infinite for a perspective) at 0.
+    float4 near = mul(trace.world_from_clip, clip);
+    float4 far = mul(trace.world_from_clip, float4(clip.xy, 0.0, 1.0));
+    p.origin = near.xyz / near.w;
+    p.direction = normalize(far.xyz - p.origin * far.w);
+    p.light = float3(0.0);
+    p.throughput = float3(1.0);
+    p.volumes = empty_volumes();
+    p.last_at = float3(0.0);
+    p.last_normal = float3(0.0);
+    p.last_density = 0.0;
+    p.last_both = false;
+    p.last_beneath = false;
+    p.bounce = 0;
+    p.passes = 0;
+    return p;
+}
+
+// Advances path `p` by one ray segment (transparent pass or bounce). Returns true while the path
+// continues, false once it terminates.
+bool step_path<S : IScene>(Frame frame, S scene, uint bounces, inout PathState p) {
+    Hit hit = scene.nearest(frame.materials, p.origin, p.direction);
+    if (!hit.found) {
+        if (frame.specular_levels > 0) {
+            float3 sky = sky_light(frame, p.direction);
+            float weight = p.last_density > 0.0 && !p.last_beneath
+                ? weighed(p.last_density, sky_density(p.direction))
                 : 1.0;
-            light += throughput * given * (weight / frame.exposure);
+            // A path that leaves the world from inside glass never leaves the glass, which
+            // takes all it absorbs any of.
+            float3 left = select(p.volumes.s0.xyz > 0.0, 0.0, 1.0);
+            p.light += p.throughput * left * sky * weight;
         }
-        // An unlit surface scatters nothing.
-        if ((material.flags & UNLIT) != 0) {
-            break;
+        return false;
+    }
+    Found at = found(frame.materials, hit, p.direction);
+    // Inside glass, by Beer and Lambert's law over the way through it.
+    if (any(p.volumes.s0.xyz > 0.0)) {
+        p.throughput *= exp(-p.volumes.s0.xyz * distance(p.origin, at.world));
+    }
+    Material material = at.material;
+    float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
+    // Facing the side the ray came from.
+    float3 geometric = at.front ? at.geometric : -at.geometric;
+    // A blended surface covers its alpha's share: the rest of the paths go on from its far
+    // side, as if it weren't there.
+    if ((material.flags & BLENDED) != 0 && next(p.random) >= color.a) {
+        p.passes++;
+        if (p.passes > MOST_PASSES) {
+            return false;
         }
-        float4 surface = sampled_at(material, 1, at.uv);
-        float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
-        // Past `bounces` a point only gives off light, and passes what a smooth thin wall lets
-        // through, as Cycles' path then takes its transparent closures alone: shadow rays reach
-        // emitters through them too, so the two ways weigh each other right.
-        if (bounce > bounces) {
-            float3 through = passed_straight(material, color.rgb, surface, mapped, at, direction);
-            if (!any(through > 0.0)) {
-                break;
-            }
-            passes++;
-            if (passes > MOST_PASSES) {
-                break;
-            }
-            throughput *= through;
-            origin = offset_ray(at.world, -geometric);
-            continue;
+        p.origin = offset_ray(at.world, -geometric);
+        return true;
+    }
+    float3 given = emitted(material, color, at.uv, at.emissive);
+    if (any(given > 0.0)) {
+        float weight = p.last_density > 0.0 && !p.last_beneath
+            ? hit_weight(hit, at, p.direction, p.last_at, p.last_normal, p.last_both,
+                         p.last_density)
+            : 1.0;
+        p.light += p.throughput * given * (weight / frame.exposure);
+    }
+    // An unlit surface scatters nothing.
+    if ((material.flags & UNLIT) != 0) {
+        return false;
+    }
+    float4 surface = sampled_at(material, 1, at.uv);
+    float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
+    // Past `bounces` a point only gives off light, and passes what a smooth thin wall lets
+    // through, as Cycles' path then takes its transparent closures alone: shadow rays reach
+    // emitters through them too, so the two ways weigh each other right.
+    if (p.bounce > bounces) {
+        float3 through = passed_straight(material, color.rgb, surface, mapped, at, p.direction);
+        if (!any(through > 0.0)) {
+            return false;
         }
-        float roughness = roughness_of(material, surface);
-        float metallic;
-        Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent, at.front,
-                                 color.rgb, surface, roughness, mapped, push.coat, metallic);
-        // A flat face's own normal, as Cycles takes it, where its corners' packed copies of it
-        // would tip ways at its horizon to either side.
-        if (at.flat) {
-            lit.vertex_normal = geometric;
+        p.passes++;
+        if (p.passes > MOST_PASSES) {
+            return false;
         }
-        // Ways about the shading normal.
-        float3 t;
-        float3 b;
-        basis(lit.normal, t, b);
-        float3 view = -direction;
-        float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
-        // Its glass, beside its coat and base (`surface_of`): none where a normal map turns the
-        // normal from the view, as `specular_weight` takes the coat's away.
-        Glass glass = no_glass();
-        float glass_weight = (1.0 - metallic) * material.transmission * lit.specular_weight.x;
-        if (glass_weight > 0.0) {
-            float glassy = glass_roughness(material, surface);
-            if ((material.flags & SOLID) != 0) {
-                // Into the solid through its front face, else out of it.
-                float eta = at.front ? material.ior : 1.0 / material.ior;
-                glass = solid_glass(glass_weight, glassy, eta, sqrt(saturate(color.rgb)), v,
-                                    push.coat);
-            } else {
-                glass = thin_glass(glass_weight, glassy, material.ior, color.rgb, v, push.coat);
-            }
-        }
-        float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
-        Lobes lobes = lobes_of(lit, v, dielectric, glass);
-        // Next-event estimation finds nothing where every lobe is a delta, as smooth glass's are.
-        if (lobes.estimated) {
-            Origin from;
-            from.x = at.world;
-            from.geometric = geometric;
-            from.normal = lit.vertex_normal;
-            from.lifted = at.lifted;
-            from.lifted_far = at.lifted_far;
-            light += throughput * light_reaching(frame, scene, lit, lobes, from, t, b, random);
-            if (push.emitter_count > 0) {
-                light +=
-                    throughput * emitter_reaching(frame, scene, lit, lobes, from, t, b, random);
-            }
-            if (frame.specular_levels > 0) {
-                light += throughput * sky_reaching(frame, scene, lit, lobes, from, t, b, random);
-            }
-        }
-        // The next way: one lobe, picked by its chance. A way below the normal is the glass's.
-        float picked = next(random);
-        float specular_from = lobes.glass_chance;
-        float diffuse_from = specular_from + lobes.specular_chance;
-        float3 l;
-        bool delta = false;
-        float3 delta_weight = float3(0.0);
-        if (picked < specular_from) {
-            l = glass_way(glass, v, random, delta, delta_weight);
-        } else if (picked < diffuse_from) {
-            float3 m = visible_normal(v, sqrt(lit.alpha2), float2(next(random), next(random)));
-            l = reflect(-v, m);
-            l = l.z > 0.0 ? l : float3(0.0);
-        } else if (lobes.diffuse_chance > 0.0) {
-            float2 u = float2(next(random), next(random));
-            float r = sqrt(u.x);
-            float phi = 2.0 * PI * u.y;
-            l = float3(r * cos(phi), r * sin(phi), sqrt(1.0 - u.x));
+        p.throughput *= through;
+        p.origin = offset_ray(at.world, -geometric);
+        return true;
+    }
+    float roughness = roughness_of(material, surface);
+    float metallic;
+    Surface lit = surface_of(material, at.world, -p.direction, at.normal, at.tangent, at.front,
+                             color.rgb, surface, roughness, mapped, push.coat, metallic);
+    // A flat face's own normal, as Cycles takes it, where its corners' packed copies of it
+    // would tip ways at its horizon to either side.
+    if (at.flat) {
+        lit.vertex_normal = geometric;
+    }
+    // Ways about the shading normal.
+    float3 t;
+    float3 b;
+    basis(lit.normal, t, b);
+    float3 view = -p.direction;
+    float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
+    // Its glass, beside its coat and base (`surface_of`): none where a normal map turns the
+    // normal from the view, as `specular_weight` takes the coat's away.
+    Glass glass = no_glass();
+    float glass_weight = (1.0 - metallic) * material.transmission * lit.specular_weight.x;
+    if (glass_weight > 0.0) {
+        float glassy = glass_roughness(material, surface);
+        if ((material.flags & SOLID) != 0) {
+            // Into the solid through its front face, else out of it, relative to the volume stack.
+            float current_ior = p.volumes.depth > 0 ? p.volumes.s0.w : material.ior;
+            float next_ior = p.volumes.depth > 0 ? p.volumes.s1.w : 1.0;
+            float eta = at.front ? material.ior / p.volumes.s0.w : next_ior / current_ior;
+            glass = solid_glass(glass_weight, glassy, eta, sqrt(saturate(color.rgb)), v,
+                                push.coat);
         } else {
-            // It scatters nothing, or rounding took `picked` past the chances.
-            break;
-        }
-        // No way: Cycles' sampling ends the path.
-        if (l.z == 0.0) {
-            break;
-        }
-        bool through = l.z < 0.0;
-        // A smooth thin wall's way through keeps the ray's own way.
-        bool straight = delta && through && glass.thin;
-        if (!straight) {
-            direction = t * l.x + b * l.y + lit.normal * l.z;
-        }
-        // A way to the triangle's wrong side ends the path, as Cycles' sampling ends it.
-        float side = dot(direction, geometric);
-        if (through ? side >= 0.0 : side <= 0.0) {
-            break;
-        }
-        if (delta) {
-            throughput *= delta_weight / lobes.glass_chance;
-            if (straight && bounce > 0) {
-                // Past the camera's ray, a smooth wall passes light as Cycles' transparent closure
-                // does: as a blend passes it, not a bounce.
-                passes++;
-                if (passes > MOST_PASSES) {
-                    break;
-                }
-                origin = offset_ray(at.world, -geometric);
-                continue;
-            }
-            // A delta's way: what it finds weighs nothing against next-event estimation, which
-            // can't find it.
-            last_density = 0.0;
-            last_beneath = false;
-        } else {
-            // Below the interpolated normal, which only a normal map's normal reaches past,
-            // Cycles' Lambertian takes no way (its `bump_shadowing_term`): a diffuse bounce there
-            // ends the path, and the others count the specular lobe and the glass alone, in what
-            // they scatter and in their density, as Cycles' mixture of closures then does.
-            bool beneath = !through && dot(direction, lit.vertex_normal) < 0.0;
-            if (beneath && picked >= diffuse_from) {
-                break;
-            }
-            float density = bounce_density(lobes, l, !through, beneath);
-            if (!(density > 0.0)) {
-                break;
-            }
-            if (beneath) {
-                lit.diffuse_color = float3(0.0);
-            }
-            float3 scattered = through ? float3(0.0) : brdf(lit, direction, l.z, push.coat) * l.z;
-            if (lobes.glass_chance > 0.0) {
-                float unused;
-                scattered += glass_scattered(glass, v, l, unused);
-            }
-            throughput *= scattered / density;
-            last_density = density;
-            last_at = at.world;
-            last_normal = lit.normal;
-            last_both = lobes.both;
-            last_beneath = beneath;
-        }
-        origin = offset_ray(at.world, through ? -geometric : geometric);
-        // Into a solid through its front face, or out of it through its back face.
-        if (through && !glass.thin) {
-            inside = at.front ? material.absorption : float3(0.0);
-        }
-        bounce++;
-        // Russian roulette, as pbrt-v4's `PathIntegrator` plays it: from the second bounce on, a
-        // path whose throughput's largest part is below 1 goes on with that part's chance, and
-        // what it brings is weighed by 1 over it. It ends dim paths, and leaves the mean as it was.
-        float most = max(throughput.r, max(throughput.g, throughput.b));
-        if (bounce > 1 && most < 1.0) {
-            if (next(random) < 1.0 - most) {
-                break;
-            }
-            throughput /= most;
+            glass = thin_glass(glass_weight, glassy, material.ior, color.rgb, v, push.coat);
         }
     }
-    return light;
+    float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
+    Lobes lobes = lobes_of(lit, v, dielectric, glass);
+    // Next-event estimation finds nothing where every lobe is a delta, as smooth glass's are.
+    if (lobes.estimated) {
+        Origin from;
+        from.x = at.world;
+        from.geometric = geometric;
+        from.normal = lit.vertex_normal;
+        from.lifted = at.lifted;
+        from.lifted_far = at.lifted_far;
+        p.light += p.throughput * direct_light(frame, scene, lit, lobes, from, t, b, p.random);
+    }
+    // The next way: one lobe, picked by its chance. A way below the normal is the glass's.
+    float picked = next(p.random);
+    float specular_from = lobes.glass_chance;
+    float diffuse_from = specular_from + lobes.specular_chance;
+    float3 l;
+    bool delta = false;
+    float3 delta_weight = float3(0.0);
+    if (picked < specular_from) {
+        l = glass_way(glass, v, p.random, delta, delta_weight);
+    } else if (picked < diffuse_from) {
+        float3 m = visible_normal(v, sqrt(lit.alpha2), float2(next(p.random), next(p.random)));
+        l = reflect(-v, m);
+        l = l.z > 0.0 ? l : float3(0.0);
+    } else if (lobes.diffuse_chance > 0.0) {
+        float2 u = float2(next(p.random), next(p.random));
+        float r = sqrt(u.x);
+        float phi = 2.0 * PI * u.y;
+        l = float3(r * cos(phi), r * sin(phi), sqrt(1.0 - u.x));
+    } else {
+        // It scatters nothing, or rounding took `picked` past the chances.
+        return false;
+    }
+    // No way: Cycles' sampling ends the path.
+    if (l.z == 0.0) {
+        return false;
+    }
+    bool through = l.z < 0.0;
+    // A smooth thin wall's or matched-IOR solid's straight-through delta keeps the ray's direction.
+    bool straight_thin = delta && through && glass.thin;
+    bool straight = straight_thin || (delta && through && abs(glass.eta - 1.0) < 1e-4);
+    if (!straight) {
+        p.direction = t * l.x + b * l.y + lit.normal * l.z;
+    }
+    // A way to the triangle's wrong side ends the path, as Cycles' sampling ends it.
+    float side = dot(p.direction, geometric);
+    if (through ? side >= 0.0 : side <= 0.0) {
+        return false;
+    }
+    if (delta) {
+        p.throughput *= delta_weight / lobes.glass_chance;
+        if (straight_thin && p.bounce > 0) {
+            // Past the camera's ray, a smooth wall passes light as Cycles' transparent closure
+            // does: as a blend passes it, not a bounce.
+            p.passes++;
+            if (p.passes > MOST_PASSES) {
+                return false;
+            }
+            p.origin = offset_ray(at.world, -geometric);
+            return true;
+        }
+        // A delta's way: what it finds weighs nothing against next-event estimation, which
+        // can't find it.
+        p.last_density = 0.0;
+        p.last_beneath = false;
+    } else {
+        // Past the interpolated normal's horizon (which only a normal map reaches past): NEE
+        // rejects reflected ways below it and transmitted ways above it. For reflection, Cycles'
+        // Lambertian takes no way (`bump_shadowing_term`), so diffuse bounces end while specular
+        // and glass keep full MIS weight (`last_beneath`). For transmission, glass keeps full MIS
+        // weight against the rejected NEE direction.
+        bool beneath = through ? dot(p.direction, lit.vertex_normal) >= 0.0
+                               : dot(p.direction, lit.vertex_normal) < 0.0;
+        if (beneath && picked >= diffuse_from) {
+            return false;
+        }
+        float density = bounce_density(lobes, l, !through, beneath);
+        if (!(density > 0.0)) {
+            return false;
+        }
+        if (beneath) {
+            lit.diffuse_color = float3(0.0);
+        }
+        float3 scattered = through ? float3(0.0) : brdf(lit, p.direction, l.z, push.coat) * l.z;
+        if (lobes.glass_chance > 0.0) {
+            float unused;
+            scattered += glass_scattered(glass, v, l, unused);
+        }
+        p.throughput *= scattered / density;
+        p.last_density = density;
+        p.last_at = at.world;
+        p.last_normal = lit.normal;
+        p.last_both = lobes.both;
+        p.last_beneath = beneath;
+    }
+    p.origin = offset_ray(at.world, through ? -geometric : geometric);
+    // Into a solid through its front face, or out of it through its back face.
+    if (through && !glass.thin) {
+        if (at.front) {
+            push_volume(p.volumes, material.absorption, material.ior);
+        } else {
+            pop_volume(p.volumes);
+        }
+    }
+    p.bounce++;
+    // Russian roulette, as pbrt-v4's `PathIntegrator` plays it: from the second bounce on, a
+    // path whose throughput's largest part is below 1 goes on with that part's chance, and
+    // what it brings is weighed by 1 over it. It ends dim paths, and leaves the mean as it was.
+    float most = max(p.throughput.r, max(p.throughput.g, p.throughput.b));
+    if (p.bounce > 1 && most < 1.0) {
+        if (next(p.random) < 1.0 - most) {
+            return false;
+        }
+        p.throughput /= most;
+    }
+    return true;
 }
 
 // The most glass and blends a probe ray passes through before terminating.
@@ -2040,7 +2277,8 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin 
         }
         float3 reflected = kept_diff * (lit.diffuse_color / PI) * (arrived * n_dot_l);
         float share = luminance(reflected);
-        if ((asuint(share) & 0x7F800000u) == 0x7F800000u || !(share > 0.0)) {
+        uint exp_bits = asuint(share) & 0x7F800000u;
+        if (exp_bits == 0x7F800000u || exp_bits == 0u || !(share > 0.0)) {
             continue;
         }
         total += share;
@@ -2054,17 +2292,27 @@ float3 probe_direct_light<S : IScene>(Frame frame, S scene, Surface lit, Origin 
     if (!(held > 0.0)) {
         return float3(0.0);
     }
-    float3 from = shadow_start(origin, to_held);
+    float3 from = shadow_start(origin, to_held, false);
     float3 way = to_held;
     float reach = FARTHEST;
     Light shining = frame.lights[held_light];
+    bool trace_shadow = shining.kind == 0;
     if (shining.kind != 0) {
         float3 between = shining.position - from;
-        reach = length(between);
-        way = between / max(reach, 1e-6);
+        float reach2 = dot(between, between);
+        if (reach2 > 1e-12 && dot(between, to_held) > 0.0) {
+            reach = sqrt(reach2);
+            way = between / reach;
+            trace_shadow = true;
+        }
     }
-    float3 through = scene.probe_visibility(frame.materials, from, way, reach);
-    return unshadowed * through * (total / held);
+    float3 through = trace_shadow
+        ? scene.probe_visibility(frame.materials, from, way, reach)
+        : float3(1.0);
+    // Divide by `held` before multiplying by `total`: `unshadowed / held` is O(1) so extreme
+    // brightness ratios cannot overflow `total / held` to +Inf and turn zero channels into NaN.
+    float3 estimate = total == held ? unshadowed : (unshadowed / held) * total;
+    return estimate * through;
 }
 
 // Traces one bounce-light probe ray from `origin` along `direction`.
@@ -2352,7 +2600,10 @@ float3 nearest_half(float3 x) {
     return select(x < 6.103515625e-5, round(x * 16777216.0) / 16777216.0, asfloat(kept));
 }
 
-// Traces `pixel`'s paths of this frame through `scene`, and writes its light so far.
+// Traces `pixel`'s paths of this frame through `scene`, and writes its light so far. Each path runs
+// in its own inner loop rather than flattening `(sample, bounce)` into one loop: flattening kept
+// `PathState` live across divergent sample restarts and corrupted isolated textured pixels to NaN
+// on Apple M5 Max under KosmicKrisp.
 void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
         return;
@@ -2367,16 +2618,10 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
         push.sums[index] = float4(0.0);
     }
     for (uint s = 0; s < trace.samples; s++) {
-        Random random = seeded(pixel, trace.taken + s);
-        float2 at = (float2(pixel) + float2(next(random), next(random))) / float2(trace.size);
-        float4 clip = float4(at * 2.0 - 1.0, 1.0, 1.0);
-        // Reversed depth: the near plane at 1, the far one (infinite for a perspective) at 0.
-        float4 near = mul(trace.world_from_clip, clip);
-        float4 far = mul(trace.world_from_clip, float4(clip.xy, 0.0, 1.0));
-        float3 origin = near.xyz / near.w;
-        float3 direction = normalize(far.xyz - origin * far.w);
-        float3 light = path(frame, scene, origin, direction, trace.bounces, random);
-        push.sums[index] = push.sums[index] + float4(light, 0.0);
+        PathState p = start_path(trace, pixel, trace.taken + s);
+        while (step_path(frame, scene, trace.bounces, p)) {
+        }
+        push.sums[index] = push.sums[index] + float4(p.light, 0.0);
     }
     float3 mean = push.sums[index].rgb / float(trace.taken + trace.samples);
     float3 shown = min(mean * frame.exposure, BRIGHTEST);
@@ -2484,182 +2729,563 @@ EmitterNode leaf_of(Material* materials, uint2 emitter) {
     leaf.power = power_of(materials, corners, at[0], at[1], at[2]);
     bool both = (push.traced[emitter.x].flags & TRACED_BOTH_FACES) != 0;
     leaf.packed = both ? TWO_SIDED : 0;
-    // As `emitter_reaching` takes it; any way for a triangle of no area, whose power is 0.
+    // As `emitter_proposal` takes it; any way for a triangle of no area, whose power is 0.
     float side = determinant((float3x3)transform) < 0.0 ? -1.0 : 1.0;
     leaf.axis = dot(crossed, crossed) > 0.0 ? normalize(crossed) * side : float3(0.0, 0.0, 1.0);
     leaf.spread = 1.0;
     return leaf;
 }
 
-// The threads of the emitters' pass and of the sky's, each in its one workgroup.
-static const uint BUILDING = 256;
-groupshared float3 lows[BUILDING];
-groupshared float3 highs[BUILDING];
-groupshared uint deepest[BUILDING];
+// Multi-workgroup light-tree build passes (emitter_tree.slang). Every entry point uses <= 9 KiB of
+// groupshared memory, 32-bit operations only (no Int64, no subgroups), and zero cross-workgroup
+// polling:
+// - Full build: `centroids` -> `morton` -> (`radix_scan`, `radix_scatter(0)`) ->
+//   for shift in {8, 16, 24}: (`radix_hist(shift)`, `radix_scan`, `radix_scatter(shift)`) ->
+//   `topology` -> `partition` -> `leaves` -> `subtrees` -> `trunk`.
+// - Refit (fixed emitter set/order): `leaves` -> `subtrees` -> `trunk`.
 
-// The keys a chunk of the sort holds in shared memory: 16 KiB, about 25 with the pass's other
-// arrays. Desktop GPUs and lavapipe allow that, though Vulkan guarantees only 16.
-static const uint LOCAL_KEYS = 2048;
-groupshared uint2 chunk_keys[LOCAL_KEYS];
+// Pass 1: per-emitter centroids into `nodes[count - 1 + i].lo` and per-WG partial boxes into
+// `nodes[g].{lo, hi}` (for `count == 1`, `nodes[0].lo` is both the centroid and WG 0's `lo`).
+// Dispatch: `[sort_groups(count), 1, 1]`. Groupshared: 8.0 KiB (16-byte padded float3 arrays).
+groupshared float3 cent_lows[BUILDING];
+groupshared float3 cent_highs[BUILDING];
 
-// The bitonic sort's stages for runs of `first` to `last` in size whose pairs lie within a chunk of
-// `chunk` keys, in shared memory, a chunk at a time. In the buffer, each stage would read and write
-// every key once.
-void sorted_in_chunks(uint2* keys, uint rows, uint chunk, uint first, uint last, uint t) {
-    for (uint base = 0; base < rows; base += chunk) {
-        for (uint i = t; i < chunk; i += BUILDING) {
-            chunk_keys[i] = keys[base + i];
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_centroids_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    uint groups = sort_groups(count);
+    uint g = group.x;
+    if (g >= groups) {
+        return;
+    }
+    uint t = thread.x;
+    TreeParts tree = parts_of(push.tree, count);
+    uint2 slice = sort_slice(count, g, groups);
+    float3 lo = float3(FARTHEST);
+    float3 hi = float3(-FARTHEST);
+    for (uint i = slice.x + t; i < slice.y; i += BUILDING) {
+        Corners corners;
+        float4x4 transform;
+        float3x3 at = placed_corners(push.emitters[i], corners, transform);
+        float3 centroid = (at[0] + at[1] + at[2]) / 3.0;
+        tree.nodes[count - 1u + i].lo = centroid;
+        lo = min(lo, centroid);
+        hi = max(hi, centroid);
+    }
+    cent_lows[t] = lo;
+    cent_highs[t] = hi;
+    for (uint half = BUILDING / 2u; half > 0u; half /= 2u) {
+        GroupMemoryBarrierWithGroupSync();
+        if (t < half) {
+            cent_lows[t] = min(cent_lows[t], cent_lows[t + half]);
+            cent_highs[t] = max(cent_highs[t], cent_highs[t + half]);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (t == 0u) {
+        tree.nodes[g].lo = cent_lows[0];
+        tree.nodes[g].hi = cent_highs[0];
+    }
+}
+
+// Pass 2: reduces the `groups` partial boxes to the global centroid box, writes `(i, morton)` keys
+// to `keys[0..count-1]`, and writes the pass-0 (`shift = 0`) group histogram to `scratch`.
+// Dispatch: `[sort_groups(count), 1, 1]`. Groupshared: 9.0 KiB.
+groupshared uint morton_hist[BUILDING];
+
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_morton_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    uint groups = sort_groups(count);
+    uint g = group.x;
+    if (g >= groups) {
+        return;
+    }
+    uint t = thread.x;
+    TreeParts tree = parts_of(push.tree, count);
+    float3 lo = float3(FARTHEST);
+    float3 hi = float3(-FARTHEST);
+    if (t < groups) {
+        lo = tree.nodes[t].lo;
+        hi = tree.nodes[t].hi;
+    }
+    cent_lows[t] = lo;
+    cent_highs[t] = hi;
+    morton_hist[t] = 0u;
+    for (uint half = BUILDING / 2u; half > 0u; half /= 2u) {
+        GroupMemoryBarrierWithGroupSync();
+        if (t < half) {
+            cent_lows[t] = min(cent_lows[t], cent_lows[t + half]);
+            cent_highs[t] = max(cent_highs[t], cent_highs[t + half]);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float3 box_lo = cent_lows[0];
+    float3 box_hi = cent_highs[0];
+    uint2 slice = sort_slice(count, g, groups);
+    for (uint i = slice.x + t; i < slice.y; i += BUILDING) {
+        float3 centroid = tree.nodes[count - 1u + i].lo;
+        uint code = morton(centroid, box_lo, box_hi);
+        tree.keys[i] = uint2(i, code);
+        InterlockedAdd(morton_hist[code & 0xFFu], 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    tree.scratch[g * BUILDING + t] = morton_hist[t];
+}
+
+// Pass 3: per-group 8-bit digit histogram for `pass_param = shift` in `{8, 16, 24}` (reads `count`
+// for `shift in {8, 24}`, `0` for `shift == 16`).
+// Dispatch: `[sort_groups(count), 1, 1]`. Groupshared: 1.0 KiB.
+groupshared uint radix_hist[BUILDING];
+
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_radix_hist_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    uint groups = sort_groups(count);
+    uint g = group.x;
+    if (g >= groups) {
+        return;
+    }
+    uint t = thread.x;
+    radix_hist[t] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    TreeParts tree = parts_of(push.tree, count);
+    uint shift = push.pass_param;
+    uint src_off = (shift & 8u) != 0u ? count : 0u;
+    uint2 slice = sort_slice(count, g, groups);
+    for (uint i = slice.x + t; i < slice.y; i += BUILDING) {
+        uint digit = (tree.keys[src_off + i].y >> shift) & 0xFFu;
+        InterlockedAdd(radix_hist[digit], 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    tree.scratch[g * BUILDING + t] = radix_hist[t];
+}
+
+// Pass 4: exclusive prefix scan over the per-group histograms in `scratch`, turning
+// `scratch[g * 256 + bucket]` into the global output base for workgroup `g`'s items of `bucket`.
+// Dispatch: `[1, 1, 1]`. Groupshared: 1.0 KiB.
+groupshared uint scan_totals[BUILDING];
+
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_radix_scan_main(uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    uint groups = sort_groups(count);
+    uint t = thread.x;
+    TreeParts tree = parts_of(push.tree, count);
+    uint sum = 0u;
+    for (uint g = 0u; g < groups; g++) {
+        uint idx = g * BUILDING + t;
+        uint c = tree.scratch[idx];
+        tree.scratch[idx] = sum;
+        sum += c;
+    }
+    scan_totals[t] = sum;
+    for (uint apart = 1u; apart < BUILDING; apart *= 2u) {
+        GroupMemoryBarrierWithGroupSync();
+        uint before = 0u;
+        if (t >= apart) {
+            before = scan_totals[t - apart];
         }
         GroupMemoryBarrierWithGroupSync();
-        for (uint size = first; size <= last; size *= 2) {
-            for (uint stride = min(size, chunk) / 2; stride > 0; stride /= 2) {
-                for (uint pair = t; pair < chunk / 2; pair += BUILDING) {
-                    uint i = ((pair & ~(stride - 1)) << 1) | (pair & (stride - 1));
-                    uint2 a = chunk_keys[i];
-                    uint2 b = chunk_keys[i + stride];
-                    if (key_after(a, b) == (((base + i) & size) == 0)) {
-                        chunk_keys[i] = b;
-                        chunk_keys[i + stride] = a;
-                    }
+        scan_totals[t] += before;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint bucket_base = 0u;
+    if (t > 0u) {
+        bucket_base = scan_totals[t - 1u];
+    }
+    for (uint g = 0u; g < groups; g++) {
+        tree.scratch[g * BUILDING + t] += bucket_base;
+    }
+}
+
+// Pass 5: stable 4x2-bit in-WG radix sort + coalesced scatter for `pass_param = shift` in
+// `{0, 8, 16, 24}`. Ping-pong: `shift in {0, 16}` reads `0` -> writes `count`; `shift in {8, 24}`
+// reads `count` -> writes `0`, so sorted keys land in `keys[0..count-1]` after pass 3.
+// Dispatch: `[sort_groups(count), 1, 1]`. Groupshared: 6.0 KiB.
+groupshared uint scatter_global[BUILDING];
+groupshared uint2 scatter_keys[BUILDING];
+groupshared uint2 scatter_scan[BUILDING];
+groupshared uint scatter_first[BUILDING];
+
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_radix_scatter_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    uint groups = sort_groups(count);
+    uint g = group.x;
+    if (g >= groups) {
+        return;
+    }
+    uint t = thread.x;
+    TreeParts tree = parts_of(push.tree, count);
+    uint shift = push.pass_param;
+    uint src_off = (shift & 8u) != 0u ? count : 0u;
+    uint dst_off = (shift & 8u) != 0u ? 0u : count;
+    scatter_global[t] = tree.scratch[g * BUILDING + t];
+    GroupMemoryBarrierWithGroupSync();
+    uint2 slice = sort_slice(count, g, groups);
+    for (uint base = slice.x; base < slice.y; base += BUILDING) {
+        uint chunk_len = min(BUILDING, slice.y - base);
+        bool active = t < chunk_len;
+        uint2 key = active ? tree.keys[src_off + base + t] : uint2(0u, 0u);
+        // 4 stable 2-bit radix passes keep active keys in `0..chunk_len-1`.
+        for (uint sub = 0u; sub < 8u; sub += 2u) {
+            uint d2 = (key.y >> (shift + sub)) & 3u;
+            uint2 vote = uint2(0u, 0u);
+            if (active) {
+                vote = d2 < 2u
+                    ? uint2(d2 == 0u ? 1u : (1u << 16u), 0u)
+                    : uint2(0u, d2 == 2u ? 1u : (1u << 16u));
+            }
+            scatter_scan[t] = vote;
+            for (uint apart = 1u; apart < BUILDING; apart *= 2u) {
+                GroupMemoryBarrierWithGroupSync();
+                uint2 prev = uint2(0u, 0u);
+                if (t >= apart) {
+                    prev = scatter_scan[t - apart];
                 }
                 GroupMemoryBarrierWithGroupSync();
+                scatter_scan[t] += prev;
+            }
+            GroupMemoryBarrierWithGroupSync();
+            uint2 total = scatter_scan[BUILDING - 1u];
+            uint tot0 = total.x & 0xFFFFu;
+            uint tot1 = total.x >> 16u;
+            uint tot2 = total.y & 0xFFFFu;
+            uint2 before = uint2(0u, 0u);
+            if (t > 0u) {
+                before = scatter_scan[t - 1u];
+            }
+            if (active) {
+                uint pos;
+                if (d2 == 0u) {
+                    pos = before.x & 0xFFFFu;
+                } else if (d2 == 1u) {
+                    pos = tot0 + (before.x >> 16u);
+                } else if (d2 == 2u) {
+                    pos = tot0 + tot1 + (before.y & 0xFFFFu);
+                } else {
+                    pos = tot0 + tot1 + tot2 + (before.y >> 16u);
+                }
+                scatter_keys[pos] = key;
+            }
+            GroupMemoryBarrierWithGroupSync();
+            if (active) {
+                key = scatter_keys[t];
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+        uint digit = (key.y >> shift) & 0xFFu;
+        bool is_first = false;
+        bool is_last = false;
+        if (active) {
+            if (t == 0u) {
+                is_first = true;
+            } else {
+                is_first = ((scatter_keys[t - 1u].y >> shift) & 0xFFu) != digit;
+            }
+            if (t + 1u == chunk_len) {
+                is_last = true;
+            } else {
+                is_last = ((scatter_keys[t + 1u].y >> shift) & 0xFFu) != digit;
+            }
+            if (is_first) {
+                scatter_first[digit] = t;
             }
         }
-        for (uint i = t; i < chunk; i += BUILDING) {
-            keys[base + i] = chunk_keys[i];
+        GroupMemoryBarrierWithGroupSync();
+        if (active) {
+            uint local_rank = t - scatter_first[digit];
+            tree.keys[dst_off + scatter_global[digit] + local_rank] = key;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (active && is_last) {
+            scatter_global[digit] += (t - scatter_first[digit] + 1u);
         }
         GroupMemoryBarrierWithGroupSync();
     }
 }
 
-// Builds the emitters' tree (emitter_tree.slang), in phases each after a barrier: the keys, their
-// sort, the hierarchy and the inner nodes' depths, unless it refits (`TracePush::refitting`); then
-// the leaves, and the inner nodes' bounds from the deepest. It runs only as the emitters or what
-// they read change (src/trace.rs). No atomics, so the tree is the same from run to run.
+// Pass 6: builds Karras tree topology (`packed`, `parents`, `sub_lo`, `sub_size`), writes each
+// emitter's sorted position into `positions`, and clears `header[0..3]`. Handles `count == 1`.
+// Dispatch: `[min(ceil(count / 256), MOST_GROUPS), 1, 1]` with `pass_param = groups`.
+// Groupshared: 0 B.
 [shader("compute")]
 [numthreads(BUILDING, 1, 1)]
-void emitters_main(uint3 thread: SV_GroupThreadID) {
-    // Loaded whole, as model.slang's `shadow_main` says why.
-    Frame frame = loadAligned<8>(push.frame);
+void emitters_topology_main(uint3 id: SV_DispatchThreadID) {
     uint count = push.emitter_count;
     TreeParts tree = parts_of(push.tree, count);
-    uint t = thread.x;
-    if (push.refitting == 0) {
-        ordered(tree, count, t);
-    }
-    for (uint s = t; s < count; s += BUILDING) {
-        tree.nodes[count - 1 + s] = leaf_of(frame.materials, push.emitters[tree.keys[s].x]);
-    }
-    uint most = 0;
-    for (uint k = t; k + 1 < count; k += BUILDING) {
-        most = max(most, tree.depths[k]);
-    }
-    deepest[t] = most;
-    for (uint half = BUILDING / 2; half > 0; half /= 2) {
-        GroupMemoryBarrierWithGroupSync();
-        if (t < half) {
-            deepest[t] = max(deepest[t], deepest[t + half]);
+    uint stride = max(push.pass_param, 1u) * BUILDING;
+    for (uint i = id.x; i < count; i += stride) {
+        if (i == 0u) {
+            tree.header[0] = 0u;
+            tree.header[1] = 0u;
+            tree.header[2] = 0u;
+            tree.header[3] = 0u;
+            tree.parents[0] = 0u;
+        }
+        tree.positions[tree.keys[i].x] = i;
+        if (i + 1u < count) {
+            uint2 split = split_of(tree.keys, count, int(i));
+            uint lo = min(i, split.y);
+            uint hi = max(i, split.y);
+            uint packed = split.x;
+            if (split.x == lo) {
+                packed |= LEFT_LEAF;
+            } else {
+                tree.parents[split.x] = i;
+            }
+            if (split.x + 1u == hi) {
+                packed |= RIGHT_LEAF;
+            } else {
+                tree.parents[split.x + 1u] = i;
+            }
+            tree.nodes[i].packed = packed;
+            tree.sub_lo[i] = i == lo ? lo : lo + 1u;
+            tree.sub_size[i] = hi - lo;
         }
     }
-    AllMemoryBarrierWithGroupSync();
-    most = deepest[0];
-    for (int depth = int(most); depth >= 0; depth--) {
-        for (uint k = t; k + 1 < count; k += BUILDING) {
-            if (tree.depths[k] == uint(depth)) {
+}
+
+// Pass 7: partitions inner nodes into trunk (`sub_size > SUBTREE_CAP`, stored down from
+// `list[count - 1]`, counted in `header[1]`) and frontier roots (`sub_size <= SUBTREE_CAP` whose
+// parent is trunk or root 0, stored up from `list[0]`, counted in `header[0]`).
+// Dispatch: `[min(ceil(count / 256), MOST_GROUPS), 1, 1]` with `pass_param = groups`.
+// Groupshared: 16 B.
+groupshared uint part_front_count;
+groupshared uint part_trunk_count;
+groupshared uint part_front_base;
+groupshared uint part_trunk_base;
+
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_partition_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    uint t = thread.x;
+    TreeParts tree = parts_of(push.tree, count);
+    uint stride = max(push.pass_param, 1u) * BUILDING;
+    for (uint base = group.x * BUILDING; base < count; base += stride) {
+        if (t == 0u) {
+            part_front_count = 0u;
+            part_trunk_count = 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint k = base + t;
+        bool is_front = false;
+        bool is_trunk = false;
+        uint local_slot = 0u;
+        if (k + 1u < count) {
+            uint sz = tree.sub_size[k];
+            if (sz > SUBTREE_CAP) {
+                is_trunk = true;
+                InterlockedAdd(part_trunk_count, 1u, local_slot);
+            } else {
+                bool root_or_trunk_parent = (k == 0u);
+                if (!root_or_trunk_parent) {
+                    root_or_trunk_parent = tree.sub_size[tree.parents[k]] > SUBTREE_CAP;
+                }
+                if (root_or_trunk_parent) {
+                    is_front = true;
+                    InterlockedAdd(part_front_count, 1u, local_slot);
+                }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (t == 0u) {
+            if (part_front_count > 0u) {
+                InterlockedAdd(tree.header[0], part_front_count, part_front_base);
+            }
+            if (part_trunk_count > 0u) {
+                InterlockedAdd(tree.header[1], part_trunk_count, part_trunk_base);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (is_front) {
+            tree.list[part_front_base + local_slot] = k;
+        } else if (is_trunk) {
+            tree.list[count - 1u - (part_trunk_base + local_slot)] = k;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+// Pass 8: computes every leaf node `nodes[count - 1 + s]` from the sorted emitter order.
+// Dispatch: `[min(ceil(count / 256), MOST_GROUPS), 1, 1]` with `pass_param = groups`.
+// Groupshared: 0 B.
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_leaves_main(uint3 id: SV_DispatchThreadID) {
+    uint count = push.emitter_count;
+    // Loaded whole, as model.slang's `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    TreeParts tree = parts_of(push.tree, count);
+    uint stride = max(push.pass_param, 1u) * BUILDING;
+    for (uint s = id.x; s < count; s += stride) {
+        tree.nodes[count - 1u + s] = leaf_of(frame.materials, push.emitters[tree.keys[s].x]);
+    }
+}
+
+// Pass 9: WG-strided bottom-up intra-WG wavefront reduction over every frontier subtree
+// `[sub_lo[r], sub_lo[r] + sub_size[r] - 1]` (`sub_size[r] <= SUBTREE_CAP`).
+// Dispatch: `[G, 1, 1]` with `pass_param = G` (0 falls back to `sort_groups(count)`).
+// Groupshared: 6.0 KiB.
+groupshared uint sub_ready[SUBTREE_CAP];
+groupshared uint sub_q_a[SUBTREE_CAP];
+groupshared uint sub_q_b[SUBTREE_CAP];
+groupshared uint sub_next_len;
+
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_subtrees_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    TreeParts tree = parts_of(push.tree, count);
+    uint front_count = tree.header[0];
+    uint stride = push.pass_param > 0u ? push.pass_param : sort_groups(count);
+    uint t = thread.x;
+    for (uint fi = group.x; fi < front_count; fi += stride) {
+        uint r = tree.list[fi];
+        uint base = tree.sub_lo[r];
+        uint size = tree.sub_size[r];
+        GroupMemoryBarrierWithGroupSync();
+        if (t == 0u) {
+            sub_next_len = 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint local = t; local < size; local += BUILDING) {
+            uint k = base + local;
+            uint packed = tree.nodes[k].packed;
+            uint pending = 0u;
+            if ((packed & LEFT_LEAF) == 0u) {
+                pending++;
+            }
+            if ((packed & RIGHT_LEAF) == 0u) {
+                pending++;
+            }
+            sub_ready[local] = pending;
+            if (pending == 0u) {
+                uint slot;
+                InterlockedAdd(sub_next_len, 1u, slot);
+                sub_q_a[slot] = local;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint q_len = sub_next_len;
+        bool ping = false;
+        while (q_len > 0u) {
+            GroupMemoryBarrierWithGroupSync();
+            if (t == 0u) {
+                sub_next_len = 0u;
+            }
+            GroupMemoryBarrierWithGroupSync();
+            for (uint i = t; i < q_len; i += BUILDING) {
+                uint local = ping ? sub_q_b[i] : sub_q_a[i];
+                uint k = base + local;
                 EmitterNode node = tree.nodes[k];
                 uint2 children = children_of(node, count);
                 EmitterNode bounds = joined(tree.nodes[children.x], tree.nodes[children.y]);
                 bounds.packed |= node.packed & ~TWO_SIDED;
                 tree.nodes[k] = bounds;
-            }
-        }
-        AllMemoryBarrierWithGroupSync();
-    }
-}
-
-// The emitters' order and the hierarchy over it, for `emitters_main`: each sorted position's key,
-// each emitter's position, and each inner node's split, parent and depth.
-void ordered(TreeParts tree, uint count, uint t) {
-    uint rows = sorted_rows(count);
-    // The centroids, kept in the leaves' rows by the threads that make their keys, and their box.
-    float3 lo = float3(FARTHEST);
-    float3 hi = float3(-FARTHEST);
-    for (uint i = t; i < count; i += BUILDING) {
-        Corners corners;
-        float4x4 transform;
-        float3x3 at = placed_corners(push.emitters[i], corners, transform);
-        float3 centroid = (at[0] + at[1] + at[2]) / 3.0;
-        tree.nodes[count - 1 + i].lo = centroid;
-        lo = min(lo, centroid);
-        hi = max(hi, centroid);
-    }
-    lows[t] = lo;
-    highs[t] = hi;
-    for (uint half = BUILDING / 2; half > 0; half /= 2) {
-        GroupMemoryBarrierWithGroupSync();
-        if (t < half) {
-            lows[t] = min(lows[t], lows[t + half]);
-            highs[t] = max(highs[t], highs[t + half]);
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    for (uint i = t; i < rows; i += BUILDING) {
-        uint2 key = uint2(0xFFFFFFFFu);
-        if (i < count) {
-            key = uint2(i, morton(tree.nodes[count - 1 + i].lo, lows[0], highs[0]));
-        }
-        tree.keys[i] = key;
-    }
-    AllMemoryBarrierWithGroupSync();
-    // A bitonic sort: each stage compares each pair `stride` apart, toward ascending runs of `size`.
-    // Stages whose pairs lie within a chunk run in shared memory: of the 153 stages for Bistro's
-    // 2^17 keys, 21 run in the buffer. Its build takes 8.0 ms on an RTX 4090, against 10.8 with
-    // every stage in the buffer.
-    uint chunk = min(rows, LOCAL_KEYS);
-    sorted_in_chunks(tree.keys, rows, chunk, 2, chunk, t);
-    AllMemoryBarrierWithGroupSync();
-    for (uint size = 2 * chunk; size <= rows; size *= 2) {
-        for (uint stride = size / 2; stride >= chunk; stride /= 2) {
-            for (uint pair = t; pair < rows / 2; pair += BUILDING) {
-                uint i = ((pair & ~(stride - 1)) << 1) | (pair & (stride - 1));
-                uint2 a = tree.keys[i];
-                uint2 b = tree.keys[i + stride];
-                if (key_after(a, b) == ((i & size) == 0)) {
-                    tree.keys[i] = b;
-                    tree.keys[i + stride] = a;
+                if (k != r) {
+                    uint p_local = tree.parents[k] - base;
+                    uint prev;
+                    InterlockedAdd(sub_ready[p_local], 0xFFFFFFFFu, prev);
+                    if (prev == 1u) {
+                        uint slot;
+                        InterlockedAdd(sub_next_len, 1u, slot);
+                        if (ping) {
+                            sub_q_a[slot] = p_local;
+                        } else {
+                            sub_q_b[slot] = p_local;
+                        }
+                    }
                 }
             }
             AllMemoryBarrierWithGroupSync();
+            q_len = sub_next_len;
+            ping = !ping;
         }
-        sorted_in_chunks(tree.keys, rows, chunk, size, size, t);
-        AllMemoryBarrierWithGroupSync();
     }
-    for (uint k = t; k + 1 < count; k += BUILDING) {
-        uint2 split = split_of(tree.keys, count, int(k));
-        uint packed = split.x;
-        if (split.x == min(k, split.y)) {
-            packed |= LEFT_LEAF;
-        } else {
-            tree.parents[split.x] = k;
-        }
-        if (split.x + 1 == max(k, split.y)) {
-            packed |= RIGHT_LEAF;
-        } else {
-            tree.parents[split.x + 1] = k;
-        }
-        tree.nodes[k].packed = packed;
+}
+
+// Pass 10: single-WG bottom-up wavefront reduction over trunk nodes (`sub_size > SUBTREE_CAP`),
+// using `ready` and `keys[count..2*count-1]` aliased as `queue_a`/`queue_b`. Initializes `ready`
+// itself so refits need only `leaves` -> `subtrees` -> `trunk`.
+// Dispatch: `[1, 1, 1]`. Groupshared: 4 B.
+groupshared uint trunk_next_len;
+
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_trunk_main(uint3 thread: SV_GroupThreadID) {
+    uint count = push.emitter_count;
+    TreeParts tree = parts_of(push.tree, count);
+    uint trunk_count = tree.header[1];
+    if (trunk_count == 0u) {
+        return;
     }
-    for (uint s = t; s < count; s += BUILDING) {
-        tree.positions[tree.keys[s].x] = s;
+    uint* queue_a = (uint*)(tree.keys + count);
+    uint* queue_b = queue_a + count;
+    uint t = thread.x;
+    if (t == 0u) {
+        trunk_next_len = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint i = t; i < trunk_count; i += BUILDING) {
+        uint k = tree.list[count - 1u - i];
+        uint packed = tree.nodes[k].packed;
+        uint split = packed & SPLIT;
+        uint pending = 0u;
+        if ((packed & LEFT_LEAF) == 0u && tree.sub_size[split] > SUBTREE_CAP) {
+            pending++;
+        }
+        if ((packed & RIGHT_LEAF) == 0u && tree.sub_size[split + 1u] > SUBTREE_CAP) {
+            pending++;
+        }
+        tree.ready[k] = pending;
+        if (pending == 0u) {
+            uint slot;
+            InterlockedAdd(trunk_next_len, 1u, slot);
+            queue_a[slot] = k;
+        }
     }
     AllMemoryBarrierWithGroupSync();
-    // Each thread reads back only the depths it wrote.
-    for (uint k = t; k + 1 < count; k += BUILDING) {
-        uint depth = 0;
-        for (uint up = k; up != 0 && depth < MOST_DEPTH; up = tree.parents[up]) {
-            depth++;
+    uint q_len = trunk_next_len;
+    bool ping = false;
+    while (q_len > 0u) {
+        GroupMemoryBarrierWithGroupSync();
+        if (t == 0u) {
+            trunk_next_len = 0u;
         }
-        tree.depths[k] = depth;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint i = t; i < q_len; i += BUILDING) {
+            uint k = ping ? queue_b[i] : queue_a[i];
+            EmitterNode node = tree.nodes[k];
+            uint2 children = children_of(node, count);
+            EmitterNode bounds = joined(tree.nodes[children.x], tree.nodes[children.y]);
+            bounds.packed |= node.packed & ~TWO_SIDED;
+            tree.nodes[k] = bounds;
+            if (k != 0u) {
+                uint p = tree.parents[k];
+                uint prev;
+                InterlockedAdd(tree.ready[p], 0xFFFFFFFFu, prev);
+                if (prev == 1u) {
+                    uint slot;
+                    InterlockedAdd(trunk_next_len, 1u, slot);
+                    if (ping) {
+                        queue_a[slot] = p;
+                    } else {
+                        queue_b[slot] = p;
+                    }
+                }
+            }
+        }
+        AllMemoryBarrierWithGroupSync();
+        q_len = trunk_next_len;
+        ping = !ping;
     }
 }
 

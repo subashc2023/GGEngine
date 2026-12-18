@@ -70,6 +70,10 @@ pub(crate) const FRAMES_IN_FLIGHT: u64 = 2;
 /// The most IDs a frame reads back ([`Frame::read_ids`]).
 pub const MAX_READS: usize = 64;
 
+/// The most BLAS compacted-size queries a frame records ([`Frame::query_compacted_size`],
+/// [`Build::query_compacted_size`]).
+pub const MAX_COMPACTION_QUERIES: usize = 64;
+
 const ID_BYTES: usize = size_of::<[u32; 2]>();
 
 /// What the frames' arenas hold and the most a frame has taken, in bytes.
@@ -178,6 +182,9 @@ pub struct Frames {
         BufferReads,
         [[u8; MAX_BUFFER_READ as usize]; MAX_BUFFER_READS],
     ),
+    /// What the frame two before the frame being begun queried for compacted BLAS sizes
+    /// ([`Frame::compacted_sizes`]), as `(tag, compacted_size)` pairs.
+    compaction_results: Vec<(u64, u64)>,
     /// What each slot's frames read offscreen images back into ([`Frame::read_image`]), in slot
     /// order.
     image_reads: Vec<ImageReads>,
@@ -246,6 +253,15 @@ struct Slot {
     reads: (u64, usize),
     /// The buffers that frame read back into the slot's part of `Frames::buffer_reads`.
     buffer_reads: BufferReads,
+    /// Query pool for BLAS compacted sizes (`ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR`), created
+    /// lazily on the first query in this slot; null until then.
+    compaction_pool: vk::QueryPool,
+    /// Tags paired with each compaction query recorded in this slot's frame, in query order.
+    compaction_tags: Vec<u64>,
+    /// How many compaction queries were recorded in this slot's frame.
+    compaction_used: u32,
+    /// Whether the slot's last frame with compaction queries was submitted to the GPU.
+    compaction_submitted: bool,
 }
 
 /// The buffers a frame read back, in order, each into its own part of its slot's part.
@@ -414,6 +430,7 @@ impl Frames {
                 BufferReads::default(),
                 [[0; MAX_BUFFER_READ as usize]; MAX_BUFFER_READS],
             ),
+            compaction_results: Vec::with_capacity(MAX_COMPACTION_QUERIES),
             image_reads: (0..FRAMES_IN_FLIGHT)
                 .map(|_| ImageReads::default())
                 .collect(),
@@ -473,6 +490,10 @@ impl Frames {
                 acquired: Vec::new(),
                 reads: (0, 0),
                 buffer_reads: BufferReads::default(),
+                compaction_pool: vk::QueryPool::null(),
+                compaction_tags: Vec::with_capacity(MAX_COMPACTION_QUERIES),
+                compaction_used: 0,
+                compaction_submitted: false,
             });
             let slot = frames.slots.last_mut().expect("just pushed");
             let families = [Some(device.graphics_family()), compute_family];
@@ -585,8 +606,10 @@ impl Frames {
         // SAFETY: the slot's last frame has finished, so no submitted frame that the GPU may still
         // run uses its set.
         unsafe { self.device.bindless().apply(self.device.raw(), slot) };
-        // The slot's last frame has finished, and its reads and timestamps with it.
+        // The slot's last frame has finished, and its reads, compaction queries and timestamps
+        // with it.
         self.find_read(slot)?;
+        self.find_compactions(slot)?;
         let mut clock = None;
         for timer in &mut self.timers {
             timer.finished(&self.device, slot, &mut clock)?;
@@ -679,6 +702,9 @@ impl Frames {
         self.recording = true;
         self.slots[slot].reads = (self.submitted + 1, 0);
         self.slots[slot].buffer_reads = BufferReads::default();
+        self.slots[slot].compaction_tags.clear();
+        self.slots[slot].compaction_used = 0;
+        self.slots[slot].compaction_submitted = false;
         Ok(Some(Frame {
             frames: self,
             targets: list,
@@ -692,6 +718,7 @@ impl Frames {
             rendering: false,
             pass_begun: false,
             built: false,
+            needs_query_barrier: false,
         }))
     }
 
@@ -812,8 +839,12 @@ impl Frames {
         let device = &self.device;
         let raw = device.raw();
         let Slot {
-            pools, commands, ..
+            pools,
+            commands,
+            compaction_pool,
+            ..
         } = &mut self.slots[slot];
+        let compaction_pool = *compaction_pool;
         for &pool in pools
             .iter()
             .filter(|&&pool| pool != vk::CommandPool::null())
@@ -878,6 +909,18 @@ impl Frames {
             if nth == 0 {
                 let timer = &mut self.timers[queue];
                 timer.begin_frame(device, batch_commands, slot, passes[queue])?;
+                if queue == Queue::Graphics.index() && compaction_pool != vk::QueryPool::null() {
+                    // SAFETY: the commands are recording outside a pass, the GPU has finished the
+                    // slot's previous frame, and the pool is live.
+                    unsafe {
+                        raw.cmd_reset_query_pool(
+                            batch_commands,
+                            compaction_pool,
+                            0,
+                            MAX_COMPACTION_QUERIES as u32,
+                        );
+                    }
+                }
             }
             self.batch_commands.push(batch_commands);
         }
@@ -910,6 +953,44 @@ impl Frames {
         let (read, _) = words.as_chunks::<2>();
         for (value, &[low, high]) in self.read.values.iter_mut().zip(read) {
             *value = [u32::from_ne_bytes(low), u32::from_ne_bytes(high)];
+        }
+        Ok(())
+    }
+
+    /// Reads the compacted BLAS sizes slot `slot`'s last frame queried, once that frame has
+    /// finished. The frame begun in the slot gives them through [`Frame::compacted_sizes`].
+    fn find_compactions(&mut self, slot: usize) -> Result<()> {
+        self.compaction_results.clear();
+        let slot_state = &self.slots[slot];
+        let count = slot_state.compaction_used as usize;
+        let pool = slot_state.compaction_pool;
+        if !slot_state.compaction_submitted || count == 0 || pool == vk::QueryPool::null() {
+            return Ok(());
+        }
+        let mut sizes = [0u64; MAX_COMPACTION_QUERIES];
+        // SAFETY: the pool is live, and its first `count` queries were reset and written by the
+        // slot's last frame, which was submitted and has finished.
+        let read = unsafe {
+            self.device.raw().get_query_pool_results(
+                pool,
+                0,
+                &mut sizes[..count],
+                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+            )
+        };
+        match read {
+            Ok(()) => {
+                for (&tag, &size) in
+                    (slot_state.compaction_tags[..count].iter()).zip(&sizes[..count])
+                {
+                    self.compaction_results.push((tag, size));
+                }
+            }
+            Err(vk::Result::NOT_READY) => {}
+            Err(e) => {
+                let subject = format_args!("frame {slot}'s compaction queries");
+                return Err(vk_error("vkGetQueryPoolResults", subject, e));
+            }
         }
         Ok(())
     }
@@ -1433,11 +1514,11 @@ impl Drop for Frames {
         let raw = self.device.raw();
         // SAFETY: the GPU has finished every frame, on every queue, and every copy, so nothing here
         // is in use. Null handles are allowed. A failed `new` leaves them, and so does a device
-        // that doesn't upload through a transfer queue or has no compute queue. The command pools
-        // go before the timers' query pools, because a forgotten frame's command buffer, still
-        // recording, writes timestamps to them. Vulkan allows either order. But KosmicKrisp,
-        // freeing such a buffer, ends its Metal encoder. The encoder reads the timestamps' query
-        // pool, and KosmicKrisp crashes if the pool is gone.
+        // that doesn't upload through a transfer queue, has no compute queue, or recorded no
+        // compaction queries. The command pools go before all query pools (compaction and timers'),
+        // because a forgotten frame's command buffer, still recording, writes queries to them.
+        // Vulkan allows either order. But KosmicKrisp, freeing such a buffer, ends its Metal
+        // encoder. The encoder reads the query pool, and KosmicKrisp crashes if the pool is gone.
         unsafe {
             for slot in &self.slots {
                 for &semaphore in &slot.acquired {
@@ -1446,6 +1527,9 @@ impl Drop for Frames {
                 for &pool in &slot.pools {
                     raw.destroy_command_pool(pool, None);
                 }
+            }
+            for slot in &self.slots {
+                raw.destroy_query_pool(slot.compaction_pool, None);
             }
             for transfers in &self.transfers {
                 raw.destroy_command_pool(transfers.pool, None);
@@ -1494,6 +1578,9 @@ pub struct Frame<'a> {
     /// Whether the frame has built acceleration structures that no barrier has yet made visible
     /// to ray queries. They're made visible together, before the first pass.
     built: bool,
+    /// Whether acceleration structures written before passes need a barrier before a compaction
+    /// query reads them.
+    needs_query_barrier: bool,
 }
 
 impl<'a> Frame<'a> {
@@ -1532,6 +1619,16 @@ impl<'a> Frame<'a> {
             *frame,
             read.map_or(&[][..], |((_, size), bytes)| &bytes[..*size]),
         )
+    }
+
+    /// The compacted BLAS sizes the frame two before this one queried
+    /// ([`Frame::query_compacted_size`], [`Build::query_compacted_size`]).
+    ///
+    /// Each pair is `(tag, compacted_size)` in bytes, in the order queried. Empty before the first
+    /// two frames, or if that frame queried none. A frame that doesn't begin leaves them for the
+    /// next frame that does.
+    pub fn compacted_sizes(&self) -> &[(u64, u64)] {
+        &self.frames.compaction_results
     }
 
     /// Checks that no pass is open.
@@ -1630,7 +1727,13 @@ impl<'a> Frame<'a> {
         let commands = self.commands();
         let device = &self.frames.device;
         let timer = &mut self.frames.timers[self.queue.index()];
-        timer.begin(device, commands, self.slot, decl.label);
+        timer.begin(
+            device,
+            commands,
+            self.slot,
+            decl.label,
+            matches!(decl.kind, graph::PassKind::Render),
+        );
         // SAFETY: the commands are recording outside a pass.
         unsafe { device.begin_label(commands, decl.label.name()) };
         for &(buffer, _) in graph.buffer_uses(pass) {
@@ -1668,9 +1771,12 @@ impl<'a> Frame<'a> {
         }
         let mut buffer_barriers = std::mem::take(&mut self.frames.buffer_barriers);
         buffer_barriers.clear();
+        let micromaps = self.frames.device.micromaps();
         for &(buffer, use_) in graph.buffer_uses(pass) {
             let transients = &mut self.frames.transients;
-            if let Some(barrier) = transients.follow_buffer(buffer, self.queue, use_.access()) {
+            if let Some(barrier) =
+                transients.follow_buffer(buffer, self.queue, use_.access(micromaps))
+            {
                 buffer_barriers.push(
                     vk::BufferMemoryBarrier2::default()
                         .src_stage_mask(barrier.src_stages)
@@ -2201,6 +2307,8 @@ impl<'a> Frame<'a> {
         self.end_batches(frame)?;
         self.submit_batches(frame)?;
         self.frames.submitted = frame;
+        let slot = &mut self.frames.slots[self.slot];
+        slot.compaction_submitted = slot.compaction_used > 0;
         for (target, image) in self.targets.iter_mut().zip(self.frames.images.iter()) {
             match (target, image) {
                 (Target::Image(target), Some(tracked)) => {
@@ -2417,6 +2525,13 @@ impl<'a> Frame<'a> {
                 signals: signals..scratch.signals.len(),
                 waits_on,
             });
+        }
+        // Any `PassKind::Build` pass on the graphics queue is already waited for by later
+        // compute-queue passes in this frame (`Plan::make`). Record it after `first_compute` so
+        // earlier compute-queue batches in this frame don't wait on a later graphics batch (which
+        // would cycle), while later frames' compute-queue passes wait for it.
+        if plan.last_build > 0 {
+            written.frame(true, plan.last_build, 0);
         }
     }
 

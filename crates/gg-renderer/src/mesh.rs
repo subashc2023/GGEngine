@@ -94,7 +94,8 @@ pub(crate) struct MeshPass {
     /// Whether the last frame's uploads changed what's drawn: a mesh, texture or material came,
     /// changed or went.
     uploaded: bool,
-    /// How many frames' uploads have changed what's drawn ([`changes`](Self::changes)).
+    /// How many frames' uploads or shader changes have changed what's drawn
+    /// ([`changes`](Self::changes)).
     changes: u64,
     /// How many frames' shaders, scene updates, or origin moves changed what's drawn
     /// ([`scene_changes`](Self::scene_changes)).
@@ -418,8 +419,8 @@ impl MeshPass {
         self.uploaded
     }
 
-    /// How many frames' uploads have changed what's drawn, as [`uploaded`](Self::uploaded) says:
-    /// while it holds, so do the meshes, textures and materials.
+    /// How many uploads or shader changes have changed what's drawn: while it holds, so do the
+    /// meshes, shaders, textures and materials.
     pub(crate) fn changes(&self) -> u64 {
         self.changes
     }
@@ -434,7 +435,7 @@ impl MeshPass {
         self.budget
     }
 
-    /// What the path tracer reads of drawable mesh `index`, if it's a model's.
+    /// What the path tracer reads of drawable model mesh `index`.
     pub(crate) fn traced_mesh(&self, index: u32) -> Option<TracedMesh<'_>> {
         let mesh = self.meshes.get(index as usize)?.ready()?;
         let level = mesh.lods.levels.first()?;
@@ -444,6 +445,7 @@ impl MeshPass {
             first_index: level.start,
             triangles: level.count / 3,
             positions: mesh.positions?,
+            skinned: mesh.skinned.is_some(),
         })
     }
 
@@ -656,14 +658,15 @@ impl MeshPass {
     }
 }
 
-/// What the path tracer reads of a drawable model mesh: its buffers, its level 0's indices, and
-/// its positions.
+/// What the path tracer reads of a drawable model mesh: its buffers, its level 0's indices, its
+/// positions, and whether it is skinned.
 pub(crate) struct TracedMesh<'a> {
     pub(crate) vertices: &'a GpuBuffer,
     pub(crate) indices: &'a GpuBuffer,
     pub(crate) first_index: u32,
     pub(crate) triangles: u32,
     pub(crate) positions: Positions,
+    pub(crate) skinned: bool,
 }
 
 /// An instance the path tracer traces: its mesh, transform, material, tint and emissive.

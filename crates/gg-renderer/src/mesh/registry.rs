@@ -253,8 +253,8 @@ pub(crate) struct Added {
     pub(super) meshlets: Option<MeshletParts>,
     /// A skinned model's mesh's vertex count. The skin pass moves these vertices.
     pub(super) skinned: Option<u32>,
-    /// An unskinned model's mesh's positions. The path tracer reads them in place. Boxed to keep
-    /// changes small.
+    /// A model's mesh's positions. The path tracer reads them in place. Boxed to keep changes
+    /// small.
     pub(super) positions: Option<Box<Positions>>,
 }
 
@@ -281,6 +281,8 @@ impl Added {
     /// Model mesh `model`, named `name`, of handle `index`.
     fn model(index: u32, replacement: bool, name: &str, model: &ModelMesh) -> Self {
         let meshlets = &model.meshlets;
+        let vertices =
+            u32::try_from(model.vertices.len()).expect("a mesh's vertices have 32-bit indices");
         Self {
             index,
             replacement,
@@ -293,17 +295,12 @@ impl Added {
                 bounds: model.meshlet_bounds(),
                 levels: meshlets.levels.clone(),
             }),
-            skinned: (!model.skin.is_empty()).then(|| {
-                u32::try_from(model.vertices.len()).expect("a mesh's vertices have 32-bit indices")
-            }),
-            positions: model.skin.is_empty().then(|| {
-                Box::new(Positions {
-                    offset: model.packing.offset,
-                    step: model.packing.step,
-                    count: u32::try_from(model.vertices.len())
-                        .expect("a mesh's vertices have 32-bit indices"),
-                })
-            }),
+            skinned: (!model.skin.is_empty()).then_some(vertices),
+            positions: Some(Box::new(Positions {
+                offset: model.packing.offset,
+                step: model.packing.step,
+                count: vertices,
+            })),
         }
     }
 }
@@ -597,6 +594,8 @@ impl Meshes {
                 waiting.indices = added.indices;
                 waiting.lods = added.lods;
                 waiting.meshlets = added.meshlets;
+                waiting.skinned = added.skinned;
+                waiting.positions = added.positions;
             }
             None => self.changes.push(Change::Added(added)),
         }

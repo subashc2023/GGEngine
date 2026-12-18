@@ -546,7 +546,7 @@ impl MeshPass {
         let total = vertex_bytes + (added.indices.len() * size_of::<u32>()) as u64;
         // Taken now, while the pass has the mesh's bytes: they go once the GPU has them.
         let source = (added.positions.as_deref())
-            .filter(|_| self.keeps_sources)
+            .filter(|_| self.keeps_sources && added.skinned.is_none())
             .and_then(|positions| {
                 let level = added.lods.levels.first()?;
                 let indices = &added.indices[level.start as usize..][..level.count as usize];

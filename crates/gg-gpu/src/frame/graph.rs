@@ -316,7 +316,7 @@ pub(crate) enum BufferUse {
     Indirect,
     /// Copied from, as a read back is.
     CopySource,
-    /// Read by its builds, as micromaps' states and triangles, and BLASes' indices into them.
+    /// Read by its builds: dynamic vertices, or micromaps' states, triangles and indices.
     BuildRead,
 }
 
@@ -326,7 +326,10 @@ impl BufferUse {
     }
 
     /// What the use does to the buffer, in no layout, because buffers have none.
-    pub(crate) fn access(self) -> Access {
+    ///
+    /// Includes `MICROMAP_BUILD_EXT` for [`Self::BuildRead`] only when `micromaps` is true, because
+    /// Vulkan validation rejects that stage on devices without `VK_EXT_opacity_micromap`.
+    pub(crate) fn access(self, micromaps: bool) -> Access {
         let access = |stages, reads, writes| Access {
             stages,
             reads,
@@ -355,11 +358,14 @@ impl BufferUse {
             ),
             Self::CopySource => access(S::COPY, A::TRANSFER_READ, A::NONE),
             // As the spec has micromap and acceleration structure builds read their inputs.
-            Self::BuildRead => access(
-                S::MICROMAP_BUILD_EXT | S::ACCELERATION_STRUCTURE_BUILD_KHR,
-                A::SHADER_READ,
-                A::NONE,
-            ),
+            Self::BuildRead => {
+                let stages = if micromaps {
+                    S::MICROMAP_BUILD_EXT | S::ACCELERATION_STRUCTURE_BUILD_KHR
+                } else {
+                    S::ACCELERATION_STRUCTURE_BUILD_KHR
+                };
+                access(stages, A::SHADER_READ, A::NONE)
+            }
         }
     }
 }
@@ -430,7 +436,8 @@ pub(crate) enum PassKind {
     ReadBack,
     /// Copies depth into a depth target, as [`Frame::copy_depth`](crate::Frame::copy_depth) does.
     CopyDepth,
-    /// Builds BLASes over micromaps, as [`Frame::build`](crate::Frame::build) records them.
+    /// Builds, compacts, or updates acceleration structures, as [`Frame::build`](crate::Frame::build)
+    /// records them.
     Build,
 }
 
@@ -652,10 +659,10 @@ impl Graph {
         }
     }
 
-    /// A pass, named `label`, that builds BLASes over opacity micromaps from buffers earlier passes
-    /// wrote, as [`Frame::build`](crate::Frame::build) records it, on the graphics queue.
+    /// A pass, named `label`, that builds, compacts, or updates acceleration structures, as
+    /// [`Frame::build`](crate::Frame::build) records it, on the graphics queue.
     ///
-    /// The builder takes the buffers it reads before [`BuildPass::add`] adds it.
+    /// The builder takes any graph buffers it reads before [`BuildPass::add`] adds it.
     pub fn build(&mut self, label: Label) -> BuildPass<'_> {
         let start = (self.uses.len(), self.buffer_uses.len());
         BuildPass {
@@ -1219,7 +1226,8 @@ impl ComputePass<'_> {
     }
 }
 
-/// A pass that builds BLASes over opacity micromaps, being built: the buffers it reads.
+/// A pass that builds, compacts, or updates acceleration structures, being built: the buffers it
+/// reads.
 ///
 /// [`BuildPass::add`] adds it to its graph.
 #[must_use = "a pass is in its graph once it's added"]
@@ -1231,7 +1239,8 @@ pub struct BuildPass<'g> {
 }
 
 impl BuildPass<'_> {
-    /// Builds from `buffer` as an earlier pass wrote it: an [`Opacity`](crate::Opacity)'s.
+    /// Builds from `buffer` as an earlier pass wrote it: a [`GraphTriangles`](crate::GraphTriangles)'s
+    /// vertices or an [`Opacity`](crate::Opacity)'s data.
     pub fn read_buffer(self, buffer: BufferId) -> Self {
         (self.graph.buffer_uses).push((buffer, BufferUse::BuildRead));
         self
@@ -1683,17 +1692,17 @@ mod tests {
         }));
         let mut hazard = Hazard::default();
         let mut layout = vk::ImageLayout::UNDEFINED;
-        let write = BufferUse::ComputeWrite.access();
+        let write = BufferUse::ComputeWrite.access(false);
         let first = hazard.follow(&mut layout, write).expect("a write");
         assert_eq!(first.src_stages, S::NONE, "nothing to wait for");
         // A later pass reads it in the stage that wrote it. The write's own pass doesn't wait.
-        let read = (hazard.follow(&mut layout, BufferUse::ComputeRead.access()))
+        let read = (hazard.follow(&mut layout, BufferUse::ComputeRead.access(false)))
             .expect("a read of the write in its own stage");
         assert_eq!(
             (read.src_stages, read.src_access),
             (S::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE)
         );
-        let indirect = (hazard.follow(&mut layout, BufferUse::Indirect.access()))
+        let indirect = (hazard.follow(&mut layout, BufferUse::Indirect.access(false)))
             .expect("a read of the write");
         assert_eq!(
             (indirect.src_stages, indirect.src_access),
@@ -1705,6 +1714,14 @@ mod tests {
             .expect("a write after the read");
         let draws = S::DRAW_INDIRECT | S::PRE_RASTERIZATION_SHADERS | S::FRAGMENT_SHADER;
         assert_eq!(again.src_stages, S::COMPUTE_SHADER | draws);
+        assert_eq!(
+            BufferUse::BuildRead.access(false).stages,
+            S::ACCELERATION_STRUCTURE_BUILD_KHR
+        );
+        assert_eq!(
+            BufferUse::BuildRead.access(true).stages,
+            S::MICROMAP_BUILD_EXT | S::ACCELERATION_STRUCTURE_BUILD_KHR
+        );
     }
 
     /// A visibility buffer is a pass's color target beside its IDs and depth, cleared only to 0.

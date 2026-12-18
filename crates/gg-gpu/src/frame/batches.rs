@@ -90,11 +90,12 @@ pub(crate) struct Written {
 }
 
 impl Written {
-    /// Notes a frame whose first batch, of value `first`, wrote buffers if `wrote`, and that takes
-    /// over from transfer submission `transfer` (0 for none).
+    /// Notes a frame whose first batch (or a graphics build batch), of value `first`, wrote
+    /// buffers or acceleration structures if `wrote`, and that takes over from transfer submission
+    /// `transfer` (0 for none).
     pub(crate) fn frame(&mut self, wrote: bool, first: u64, transfer: u64) {
         if wrote {
-            self.graphics = first;
+            self.graphics = self.graphics.max(first);
         }
         self.transfers = self.transfers.max(transfer);
     }
@@ -157,6 +158,9 @@ pub(crate) struct Plan {
     pub(crate) timelines: Timelines,
     /// How far the compute queue had waited on the graphics timeline before this frame began.
     pub(crate) compute_waited_before: u64,
+    /// The latest graphics timeline value that ran a [`super::graph::PassKind::Build`] pass in
+    /// this frame, or 0.
+    pub(crate) last_build: u64,
 }
 
 impl Plan {
@@ -176,6 +180,7 @@ impl Plan {
         self.crossings.clear();
         (self.crossings).extend((0..graph.buffers.len()).map(crossing));
         self.compute_waited_before = timelines.waited[Queue::Compute.index()];
+        self.last_build = 0;
         self.timelines = timelines;
         let queue_of = |queue| if computes { queue } else { Queue::Graphics };
         let mut open = [Some(self.begin(Queue::Graphics, 0)), None];
@@ -186,10 +191,13 @@ impl Plan {
             let queue = queue_of(pass.queue);
             let (own, other) = (queue.index(), queue.other().index());
             let uses = graph.buffer_uses(PassId(i as u32));
-            let wait = (uses.iter())
+            let mut wait = (uses.iter())
                 .map(|&(buffer, use_)| self.crossings[buffer.0 as usize].wait(queue, use_.writes()))
                 .max()
                 .unwrap_or(0);
+            if queue == Queue::Compute {
+                wait = wait.max(self.last_build);
+            }
             if wait > self.timelines.waited[own] {
                 // The other queue's open batch ends here if this wait is for that batch.
                 if open[other].is_some_and(|batch| self.batches[batch].value == wait) {
@@ -201,6 +209,9 @@ impl Plan {
             let value = self.batches[batch].value;
             for &(buffer, use_) in uses {
                 self.crossings[buffer.0 as usize].record(queue, use_.writes(), value);
+            }
+            if matches!(pass.kind, super::graph::PassKind::Build) {
+                self.last_build = value;
             }
             self.of_pass.push(batch);
         }
@@ -536,5 +547,73 @@ mod tests {
             ]
         );
         assert_eq!(plan.of_pass, [1, 2, 2]);
+    }
+
+    /// A compute-queue pass after a build pass waits for the build pass's graphics batch, and the
+    /// plan records that batch's timeline value for later frames' compute-queue waits.
+    #[test]
+    fn compute_queue_pass_waits_for_a_build_pass() {
+        let mut graph = Graph::default();
+        graph.build(label!("build accel")).add();
+        graph.compute(label!("trace")).on_compute_queue().add();
+        let plan = plan(&graph, true, &[], Timelines::default());
+        assert_eq!(
+            plan.batches,
+            [
+                batch(G, 1, 0),
+                batch(G, 2, 0),
+                batch(C, 1, 2),
+                batch(G, 3, 1),
+            ]
+        );
+        assert_eq!(plan.of_pass, [1, 2]);
+        assert_eq!(plan.last_build, 2);
+    }
+
+    /// A compute-queue pass planned before a graphics pass that waits on it and runs a build pass
+    /// must not be made to wait on that later build batch, while the next frame's compute-queue
+    /// batch waits for the build batch.
+    #[test]
+    fn compute_before_build_does_not_cycle_first_compute() {
+        let mut graph = Graph::default();
+        let buf = graph.buffer("culled", 64);
+        graph
+            .compute(label!("cull"))
+            .on_compute_queue()
+            .write_buffer(buf)
+            .add();
+        graph.compute(label!("draw ids")).read_buffer(buf).add();
+        graph.build(label!("build accel")).add();
+        let mut written = Written::default();
+        let mut timelines = Timelines::default();
+        let frame1 = plan(&graph, true, &[], timelines);
+        assert_eq!(
+            frame1.batches,
+            [batch(G, 1, 0), batch(C, 1, 0), batch(G, 2, 1)]
+        );
+        assert_eq!(frame1.last_build, 2);
+        // First compute batch in frame 1 sees only frame 1's batch 0 writes (not batch 2's build).
+        written.frame(true, frame1.batches[0].value, 0);
+        timelines = frame1.timelines;
+        assert_eq!(
+            written.compute_waits(
+                frame1.compute_waited_before,
+                frame1.batches[1].waits,
+                &mut timelines
+            ),
+            (1, 0)
+        );
+        // Recording `last_build` after the frame makes frame 2's first compute batch wait for 2.
+        written.frame(true, frame1.last_build, 0);
+        let frame2 = plan(&graph, true, &[], timelines);
+        timelines = frame2.timelines;
+        assert_eq!(
+            written.compute_waits(
+                frame2.compute_waited_before,
+                frame2.batches[1].waits,
+                &mut timelines
+            ),
+            (2, 0)
+        );
     }
 }

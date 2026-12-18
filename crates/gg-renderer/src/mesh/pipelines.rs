@@ -511,6 +511,7 @@ impl MeshPass {
                 let shader = shader.expect("a renderer draws with the shaders of one `Shaders`");
                 // The pipeline retires until the GPU is done with the frames that draw with it.
                 *shader = None;
+                self.changes = self.changes.wrapping_add(1);
                 return Ok(());
             }
         };
@@ -546,6 +547,7 @@ impl MeshPass {
                     (old.meshlets, old.visibility) = (made.meshlets, made.visibility);
                     old.writes_depth = writes_depth;
                     old.splits = added.splits;
+                    self.changes = self.changes.wrapping_add(1);
                 }
                 Err(error) => gg_core::log_warn!(
                     error,
@@ -576,6 +578,7 @@ impl MeshPass {
                     model: added.model,
                     masked: added.meshlets.is_some() && added.shadow.is_some(),
                 }));
+                self.changes = self.changes.wrapping_add(1);
             }
         }
         Ok(())

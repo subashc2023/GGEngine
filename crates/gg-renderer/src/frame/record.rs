@@ -2,7 +2,7 @@
 
 use gg_core::math::{Mat4, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
-use gg_gpu::{CopyRegion, Frame, ImageId, Pass};
+use gg_gpu::{BufferId, CopyRegion, Frame, ImageId, Pass};
 
 use super::{
     Before, EarlyPasses, Finish, FullRaster, IdsRaster, KeptPasses, MovingDraw, Opaque, Post,
@@ -22,6 +22,7 @@ use crate::mesh::{
 use crate::particles::{Emitted, ParticleDraws};
 use crate::reflections::ReflectionData;
 use crate::shadow::{self, CASCADES, OUTLINE, ShadowData, TILES};
+use crate::skin::SkinPlan;
 use crate::sky::{SkyData, SkyLit, Source};
 use crate::upscale;
 use crate::{
@@ -118,6 +119,7 @@ impl Recorder<'_> {
         let _zone = gg_core::zone!();
         let (skinning, meshes) = (&self.passes.skinning, &mut self.passes.meshes);
         skinning.record(frame, view.skin.as_ref(), inputs.data.draws, meshes)?;
+        let skin_buffer = view.skin.as_ref().map(SkinPlan::buffer);
         let (counts, culled, shared) = match &view.raster {
             ViewRaster::None => {
                 let shared = self.traced_frame_data(frame, inputs.data, inputs.exposure)?;
@@ -129,7 +131,7 @@ impl Recorder<'_> {
                 (counts, culled, shared)
             }
             ViewRaster::Full(full) => {
-                let prepared = self.record_before(frame, &full.before, inputs)?;
+                let prepared = self.record_before(frame, &full.before, inputs, skin_buffer)?;
                 // Facing the view, along its right and its up.
                 let facing = inputs.data.viewpoint.rotation;
                 let (right, up) = (facing * Vec3::X, facing * Vec3::Y);
@@ -143,7 +145,14 @@ impl Recorder<'_> {
                 (counts, prepared.culled, prepared.shared)
             }
         };
-        self.record_finish(frame, &view.finish, inputs.data, inputs.viewing, &shared)?;
+        self.record_finish(
+            frame,
+            &view.finish,
+            inputs.data,
+            inputs.viewing,
+            &shared,
+            skin_buffer,
+        )?;
         Ok((counts, culled))
     }
 
@@ -252,7 +261,7 @@ impl Recorder<'_> {
             let (meshes, size) = (&self.passes.meshes, viewing.view_size);
             counts += draw_canvas(meshes, &mut pass, data, size, canvas_data, on_canvas)?;
         }
-        self.record_finish(frame, &kept.finish, data, viewing, &shared)?;
+        self.record_finish(frame, &kept.finish, data, viewing, &shared, None)?;
         Ok(counts)
     }
 
@@ -303,6 +312,7 @@ impl Recorder<'_> {
         frame: &mut Frame<'_>,
         before: &Before,
         inputs: &ViewInputs<'_, '_>,
+        skin_buffer: Option<BufferId>,
     ) -> Result<Prepared> {
         let ViewInputs {
             data,
@@ -467,6 +477,7 @@ impl Recorder<'_> {
                 plan,
                 traced,
                 &self.passes.meshes,
+                skin_buffer,
                 partial,
                 lights,
                 data.exposure,
@@ -1209,6 +1220,7 @@ impl Recorder<'_> {
         data: &RenderData<'_>,
         viewing: &Viewing<'_>,
         shared: &FrameData,
+        skin_buffer: Option<BufferId>,
     ) -> Result<()> {
         if let Some(plan) = &finish.view_mode {
             let pass = self
@@ -1234,7 +1246,7 @@ impl Recorder<'_> {
                 light_count: shared.light_count - skipped,
                 ..*shared
             };
-            // The micromaps' bake and the emitters' pass read only the materials of `shared`.
+            // The opacity bake and the emitter tree passes read only the materials of `shared`.
             let partial = frame.upload(bytemuck::bytes_of(shared))?.address();
             let trace = (self.passes.trace.as_mut()).expect("made by the frame that planned it");
             let traced = (self.passes.traced.as_mut()).expect("made when tracing is enabled");
@@ -1243,6 +1255,7 @@ impl Recorder<'_> {
                 plan,
                 traced,
                 &self.passes.meshes,
+                skin_buffer,
                 partial,
                 traced_data,
             )?;

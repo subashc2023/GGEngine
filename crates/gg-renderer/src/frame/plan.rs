@@ -252,7 +252,14 @@ impl Planner<'_> {
                 shown,
             )
         };
-        let finish = plan_finish(self.graph, self.missing, shown, data, viewing);
+        let finish = plan_finish(
+            self.graph,
+            self.missing,
+            shown,
+            skin.as_ref(),
+            data,
+            viewing,
+        );
         ViewPasses {
             skin,
             raster,
@@ -345,7 +352,15 @@ impl Planner<'_> {
             .map(|bounds| CullPlan::new(graph, bounds, drawn));
         let bounce = viewing.bounce.map(|state| {
             let sky = viewing.plan.iter().flat_map(sky::Plan::sampled);
-            BounceLightPass::plan_before(graph, state, sky, viewing.emitter_room, viewing.baking)
+            BounceLightPass::plan_before(
+                graph,
+                state,
+                sky,
+                skin.map(SkinPlan::buffer),
+                viewing.emitter_room,
+                viewing.baking,
+                viewing.uses_queries,
+            )
         });
         let shadows = shadowed.map(|shadowed| {
             let labels = [
@@ -699,7 +714,7 @@ pub(super) fn plan_kept(
     };
     KeptPasses {
         canvas,
-        finish: plan_finish(graph, missing, showing, data, viewing),
+        finish: plan_finish(graph, missing, showing, None, data, viewing),
     }
 }
 
@@ -1022,6 +1037,7 @@ fn plan_finish(
     graph: &mut Graph,
     missing: &mut Option<String>,
     showing: Showing,
+    skin: Option<&SkinPlan>,
     data: &RenderData<'_>,
     viewing: &Viewing<'_>,
 ) -> Finish {
@@ -1029,6 +1045,7 @@ fn plan_finish(
         view_size,
         image_shown,
         path_traced,
+        uses_queries,
         emitter_room,
         baking,
         read_light,
@@ -1059,7 +1076,16 @@ fn plan_finish(
     };
     let trace = (path_traced == Some(true)).then(|| {
         let sky = plan.iter().flat_map(sky::Plan::sampled);
-        TracePass::plan(graph, view_size, sky, emitter_room, baking, read_light)
+        TracePass::plan(
+            graph,
+            view_size,
+            sky,
+            skin.map(SkinPlan::buffer),
+            emitter_room,
+            baking,
+            uses_queries,
+            read_light,
+        )
     });
     // What's shown in the view's place shows without the canvas.
     let own = Look {

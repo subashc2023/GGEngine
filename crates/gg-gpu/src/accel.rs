@@ -1,13 +1,15 @@
 //! Acceleration structures, for compute shaders' ray queries to traverse.
 //!
-//! Frames build them ([`Frame::build_blas`], [`Frame::build_tlas`]) before their passes. Only a
-//! device with [ray queries](Device::ray_query) has them. On one with
-//! [micromaps](Device::micromaps), build passes ([`Build::blas`]) also build BLASes over opacity
-//! micromaps, from an [`Opacity`] a pass wrote.
+//! Frames build static BLASes and TLASes ([`Frame::build_blas`], [`Frame::build_tlas`],
+//! [`Frame::update_tlas`]) before their passes. Only a device with [ray queries](Device::ray_query)
+//! has them. Build passes ([`Build`]) compact BLASes, update or rebuild [`DynamicBlas`]es from
+//! graph buffers, update TLASes, and—on devices with [micromaps](Device::micromaps)—build BLASes
+//! over opacity micromaps from an [`Opacity`] a pass wrote.
 //!
 //! [`Frame::build_blas`]: crate::Frame::build_blas
 //! [`Frame::build_tlas`]: crate::Frame::build_tlas
-//! [`Build::blas`]: crate::Build::blas
+//! [`Frame::update_tlas`]: crate::Frame::update_tlas
+//! [`Build`]: crate::Build
 
 use std::ptr;
 use std::sync::Arc;
@@ -27,14 +29,66 @@ use crate::{Device, GpuBuffer, vk_failed};
 /// Dropping it retires it until the GPU is done with it.
 pub struct Blas {
     pub(crate) structure: Structure,
-    /// What it was built over, if anything, which it uses as long as it lives.
-    pub(crate) _micromap: Option<Micromap>,
+    /// What it was built over, if anything, which it uses as long as it lives. Shared with a
+    /// compacted copy made by [`Build::compact_blas`](crate::Build::compact_blas).
+    pub(crate) _micromap: Option<Arc<Micromap>>,
+    /// Whether it was built with `ALLOW_COMPACTION` and hasn't been compacted yet.
+    pub(crate) compactable: bool,
 }
 
 impl Blas {
     /// The BLAS's address, for [`TlasInstance::blas`].
     pub fn address(&self) -> u64 {
         self.structure.address
+    }
+
+    /// The bytes the BLAS's storage takes in GPU memory.
+    pub fn size(&self) -> u64 {
+        self.structure.size
+    }
+}
+
+/// A bottom-level acceleration structure whose vertices move from frame to frame, such as a
+/// skinned mesh's.
+///
+/// It keeps its own scratch memory, sized for both full builds and in-place updates, so
+/// [`Build::update_dynamic_blas`] and [`Build::rebuild_dynamic_blas`] allocate nothing. Dropping
+/// it retires both until the GPU is done with them.
+///
+/// [`Build::update_dynamic_blas`]: crate::Build::update_dynamic_blas
+/// [`Build::rebuild_dynamic_blas`]: crate::Build::rebuild_dynamic_blas
+pub struct DynamicBlas {
+    pub(crate) structure: Structure,
+    pub(crate) scratch: Scratch,
+    pub(crate) vertices: u32,
+    pub(crate) triangles: u32,
+    pub(crate) opaque: bool,
+}
+
+impl DynamicBlas {
+    /// The BLAS's address, for [`TlasInstance::blas`].
+    pub fn address(&self) -> u64 {
+        self.structure.address
+    }
+
+    /// The bytes the BLAS's storage takes in GPU memory.
+    pub fn size(&self) -> u64 {
+        self.structure.size
+    }
+
+    /// How many vertices the BLAS was built for.
+    pub fn vertices(&self) -> u32 {
+        self.vertices
+    }
+
+    /// How many triangles the BLAS was built for.
+    pub fn triangles(&self) -> u32 {
+        self.triangles
+    }
+
+    /// Whether the BLAS was built as opaque.
+    pub fn opaque(&self) -> bool {
+        self.opaque
     }
 }
 
@@ -44,6 +98,7 @@ impl Blas {
 /// 0 to 1. Its instances' transforms take them into the world. The BLAS has no transform of its
 /// own, because lavapipe (Mesa 25.0) multiplies a BLAS transform's offset by the fourth count.
 /// Models fill the fourth count with the bitangent's sign.
+#[derive(Clone, Copy)]
 pub struct Triangles<'a> {
     /// The vertices: their buffer, where the first one's position starts in bytes, the bytes from
     /// one vertex to the next, and how many there are.
@@ -58,6 +113,67 @@ pub struct Triangles<'a> {
     /// Whether rays treat every triangle as opaque. Otherwise each triangle is a candidate that
     /// shaders accept or not, once a ray, except in instances that are [`TlasInstance::OPAQUE`].
     pub opaque: bool,
+}
+
+/// Triangles whose packed vertices live in a graph buffer, as [`Triangles`] lays them out.
+///
+/// Used with [`Build::build_dynamic_blas`], [`Build::rebuild_dynamic_blas`] and
+/// [`Build::update_dynamic_blas`] when an earlier compute pass writes the vertices, such as
+/// skinning. The build pass must declare `vertices` through [`BuildPass::read_buffer`].
+///
+/// [`Build::build_dynamic_blas`]: crate::Build::build_dynamic_blas
+/// [`Build::rebuild_dynamic_blas`]: crate::Build::rebuild_dynamic_blas
+/// [`Build::update_dynamic_blas`]: crate::Build::update_dynamic_blas
+/// [`BuildPass::read_buffer`]: crate::BuildPass::read_buffer
+#[derive(Clone, Copy)]
+pub struct GraphTriangles<'a> {
+    /// The graph buffer holding the vertices, where the first one's position starts in bytes, the
+    /// bytes from one vertex to the next, and how many there are.
+    pub vertices: BufferId,
+    pub first_vertex: u64,
+    pub vertex_stride: u64,
+    pub vertex_count: u32,
+    /// The indices (32-bit): their buffer, where they start in bytes, and how many triangles.
+    pub indices: &'a GpuBuffer,
+    pub first_index: u64,
+    pub triangles: u32,
+    /// Whether rays treat every triangle as opaque. Otherwise each triangle is a candidate that
+    /// shaders accept or not, once a ray, except in instances that are [`TlasInstance::OPAQUE`].
+    pub opaque: bool,
+}
+
+/// Geometry for a [`DynamicBlas`] build or update: from a [`GpuBuffer`] ([`Triangles`]) or from a
+/// graph buffer ([`GraphTriangles`]).
+#[derive(Clone, Copy)]
+pub enum TrianglesInput<'a> {
+    /// Packed vertices in a [`GpuBuffer`].
+    Buffer(Triangles<'a>),
+    /// Packed vertices in a graph buffer ([`BufferId`]) that the build pass reads.
+    Graph(GraphTriangles<'a>),
+}
+
+impl<'a> From<Triangles<'a>> for TrianglesInput<'a> {
+    fn from(triangles: Triangles<'a>) -> Self {
+        Self::Buffer(triangles)
+    }
+}
+
+impl<'a, 'b: 'a> From<&'a Triangles<'b>> for TrianglesInput<'a> {
+    fn from(triangles: &'a Triangles<'b>) -> Self {
+        Self::Buffer(*triangles)
+    }
+}
+
+impl<'a> From<GraphTriangles<'a>> for TrianglesInput<'a> {
+    fn from(triangles: GraphTriangles<'a>) -> Self {
+        Self::Graph(triangles)
+    }
+}
+
+impl<'a, 'b: 'a> From<&'a GraphTriangles<'b>> for TrianglesInput<'a> {
+    fn from(triangles: &'a GraphTriangles<'b>) -> Self {
+        Self::Graph(*triangles)
+    }
 }
 
 /// What a pass wrote of a BLAS's triangles' opacity, for [`Build::blas`].
@@ -173,6 +289,8 @@ pub(crate) struct Built {
     pub(crate) structure: Structure,
     pub(crate) scratch: Scratch,
     pub(crate) room: u32,
+    /// How many instances the last build or update wrote into `structure`.
+    pub(crate) built_count: u32,
 }
 
 impl Tlas {
@@ -235,6 +353,7 @@ pub(crate) struct Structure {
     device: Arc<Device>,
     pub(crate) raw: vk::AccelerationStructureKHR,
     pub(crate) address: u64,
+    pub(crate) size: u64,
     /// Retired after the structure: the structure's drop retires the structure first, so the
     /// buffer goes after.
     _buffer: Buffer,
@@ -275,8 +394,13 @@ impl Structure {
             device: device.clone(),
             raw,
             address,
+            size,
             _buffer: buffer,
         })
+    }
+
+    pub(crate) fn device(&self) -> vk::Device {
+        self.device.handle()
     }
 }
 

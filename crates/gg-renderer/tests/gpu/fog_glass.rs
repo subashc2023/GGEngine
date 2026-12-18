@@ -13,9 +13,9 @@ use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Births, Bursts, Circle, Draws, Emission,
-    EmitterShape, Fog, Glyph, Material, Mesh, MeshDraw, Meshes, ModelVertex, PackedVertex,
-    Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, SkyImage, Sprite,
-    TRACED_BOUNCES, Texels, Texture, Tonemapper, Viewpoint, Viewport, Volume, Workflow,
+    EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, ModelVertex, PackedVertex,
+    Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, SkyImage,
+    Sprite, TRACED_BOUNCES, Texels, Texture, Tonemapper, Viewpoint, Viewport, Volume, Workflow,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -2466,6 +2466,299 @@ pub(crate) fn a_sprite_fogs_as_what_is_behind_it() {
     assert!(
         sprite.iter().zip(wall).all(|(&a, b)| a.abs_diff(b) <= 3),
         "the sprite shows {sprite:?}, unlike the wall behind's {wall:?}"
+    );
+    shut_down(renderer);
+}
+
+/// A unit cube's six faces about `center` with half-extent `half`, wound counterclockwise outside.
+fn cube_faces(center: Vec3, half: f32) -> Vec<[Vec3; 4]> {
+    [Vec3::Z, Vec3::X, Vec3::Y]
+        .into_iter()
+        .flat_map(|axis| {
+            let (u, v) = (
+                Vec3::new(axis.z, axis.x, axis.y),
+                Vec3::new(axis.y, axis.z, axis.x),
+            );
+            [(axis, u, v), (-axis, v, u)].map(|(out, u, v)| {
+                [-u - v, u - v, u + v, v - u].map(|at| center + (out + at) * half)
+            })
+        })
+        .collect()
+}
+
+/// Rough solid glass at IOR 1 vanishes cleanly in a uniform sky without producing NaN or black.
+pub(crate) fn rough_solid_glass_at_ior_one_vanishes_without_nan() {
+    const SIZE: u32 = 32;
+    const SKY: f32 = 0.5;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let faces = cube_faces(Vec3::ZERO, 0.5);
+    let vertices = flat(faces.iter().map(|corners| (corners, &uvs)));
+    let glass = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.5,
+        ior: 1.0,
+        absorbs: None,
+    };
+    let mut draws = Draws::default();
+    draw_triangles(
+        &mut stores,
+        &mut draws,
+        "ior1 cube",
+        &vertices,
+        &glass.material(),
+    );
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 3.0),
+        projection: Projection::Perspective {
+            fov: math::to_radians(30.0),
+            near: 0.05,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let light = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        16,
+        8,
+    );
+    for (i, pixel) in light.iter().enumerate() {
+        assert!(pixel.is_finite(), "pixel {i} is non-finite: {pixel}");
+        let off = (*pixel - Vec3::splat(SKY)).abs().max_element();
+        assert!(
+            off < 0.02,
+            "pixel {i} shows {pixel}, expected uniform sky {SKY} (off {off:.4})"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// Normal-mapped rough glass starts transmitted shadow rays from its far side (`l.z < 0`), so a
+/// front-side directional light behind the tilted shading normal cannot leak through the pane.
+pub(crate) fn normal_mapped_rough_glass_does_not_leak_front_light() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    // Tilt the shading normal strongly toward +X (~64 deg) while vertex normals stay near +Z
+    // (slightly curved across the quad so `at.flat` is false and normal-mapped refraction runs).
+    let pixels = [[242, 128, 255, 255]; 16];
+    let normal_map = stores
+        .textures
+        .add(
+            "tilted glass",
+            [4, 4],
+            pixels.as_flattened(),
+            Texels::Map(Map::Normal),
+        )
+        .expect("a normal map");
+    let left_n = Vec3::new(-0.05, 0.0, 1.0).normalize();
+    let right_n = Vec3::new(0.05, 0.0, 1.0).normalize();
+    let vertices = [
+        ModelVertex {
+            position: Vec3::new(-2.0, -2.0, 0.0),
+            uv: Vec2::new(0.0, 1.0),
+            color: Vec4::ONE,
+            normal: left_n,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        },
+        ModelVertex {
+            position: Vec3::new(2.0, -2.0, 0.0),
+            uv: Vec2::new(1.0, 1.0),
+            color: Vec4::ONE,
+            normal: right_n,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        },
+        ModelVertex {
+            position: Vec3::new(2.0, 2.0, 0.0),
+            uv: Vec2::new(1.0, 0.0),
+            color: Vec4::ONE,
+            normal: right_n,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        },
+        ModelVertex {
+            position: Vec3::new(-2.0, -2.0, 0.0),
+            uv: Vec2::new(0.0, 1.0),
+            color: Vec4::ONE,
+            normal: left_n,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        },
+        ModelVertex {
+            position: Vec3::new(2.0, 2.0, 0.0),
+            uv: Vec2::new(1.0, 0.0),
+            color: Vec4::ONE,
+            normal: right_n,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        },
+        ModelVertex {
+            position: Vec3::new(-2.0, 2.0, 0.0),
+            uv: Vec2::new(0.0, 0.0),
+            color: Vec4::ONE,
+            normal: left_n,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        },
+    ];
+    let pane = Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 0.5),
+        transmission: 1.0,
+        ior: 1.5,
+        double_sided: false,
+        normal_texture: Some(Sampled::of(normal_map)),
+        ..Material::default()
+    };
+    let mut draws = Draws::default();
+    draw_triangles(&mut stores, &mut draws, "bumped pane", &vertices, &pane);
+    // Light arrives from `to_light = (-0.85, 0, +0.53)`: above vertex normal (+Z), but behind the
+    // +X-tilted shading normal (`l.z < 0`), so only transmission applies and must shadow-test from
+    // the pane's far (-Z) side, where the rough pane blocks it.
+    let to_light = Vec3::new(-0.85, 0.0, 0.53).normalize();
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(20.0),
+        ..sun(-to_light, None)
+    }];
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        projection: Projection::Orthographic {
+            height: 2.0,
+            near: 0.1,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    // 0 bounces tests next-event estimation alone.
+    let light = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        16,
+        0,
+    );
+    let max_light = light
+        .iter()
+        .map(|p| {
+            assert!(p.is_finite(), "non-finite pixel: {p}");
+            p.max_element()
+        })
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_light < 0.01,
+        "front light leaked through normal-mapped rough glass: max {max_light}"
+    );
+    shut_down(renderer);
+}
+
+/// Nested solid glass restores the outer medium's absorption on exiting the inner volume and uses
+/// relative IOR (`eta = 1.0`) across matched-index boundaries.
+pub(crate) fn nested_solid_glass_preserves_outer_absorption_and_relative_ior() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let outer_faces = cube_faces(Vec3::ZERO, 1.0);
+    let inner_faces = cube_faces(Vec3::ZERO, 0.3);
+    // Outer cube absorbs red strongly (`-ln(e^-2) = 2.0` per meter) and passes green/blue; inner
+    // cube has the same IOR (1.5) and no absorption.
+    let outer = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.5,
+        absorbs: Some((Vec3::new(math::libm::expf(-2.0), 1.0, 1.0), 1.0)),
+    };
+    let inner = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.5,
+        absorbs: Some((Vec3::ONE, 1.0)),
+    };
+    let backdrop = Material {
+        base_color: Vec4::ONE,
+        unlit: true,
+        double_sided: true,
+        ..Material::default()
+    };
+    let square = model_square(&mut stores.meshes);
+    let backdrop = stores.materials.add(&backdrop);
+    let backdrop =
+        MeshDraw::with_material(square, backdrop, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(
+        Mat4::from_translation(Vec3::new(0.0, 0.0, -4.0)) * Mat4::from_scale(Vec3::splat(10.0)),
+        &backdrop,
+        0,
+    );
+    draw_triangles(
+        &mut stores,
+        &mut draws,
+        "outer glass",
+        &flat(outer_faces.iter().map(|corners| (corners, &uvs))),
+        &outer.material(),
+    );
+    draw_triangles(
+        &mut stores,
+        &mut draws,
+        "inner glass",
+        &flat(inner_faces.iter().map(|corners| (corners, &uvs))),
+        &inner.material(),
+    );
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 5.0),
+        projection: Projection::Orthographic {
+            height: 1.6,
+            near: 0.1,
+            far: 20.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let light = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        128,
+        8,
+    );
+    // Average a 4x4 patch in the middle (strictly inside the inner cube's silhouette).
+    let mut sum = Vec3::ZERO;
+    for y in 14..18 {
+        for x in 14..18 {
+            let p = light[(y * SIZE + x) as usize];
+            assert!(p.is_finite(), "non-finite pixel at ({x}, {y}): {p}");
+            sum += p;
+        }
+    }
+    let center = sum / 16.0;
+    // Two 0.7 m outer segments absorb red by exp(-2 * 1.4) ~= 0.0608, times (1-0.04)^2 ~= 0.056.
+    // Without the volume stack, exiting the inner cube loses the back half (~0.227).
+    // With relative IOR 1.5/1.5 = 1.0 at the inner walls, green/blue only pay outer Fresnel (~0.92).
+    assert!(
+        center.x > 0.035 && center.x < 0.085,
+        "nested glass red {center} should reflect both outer segments (~0.056, not ~0.227)"
+    );
+    assert!(
+        center.y > 0.89 && center.z > 0.89,
+        "nested glass green/blue {center} should suffer no inner Fresnel loss (~0.92)"
     );
     shut_down(renderer);
 }
