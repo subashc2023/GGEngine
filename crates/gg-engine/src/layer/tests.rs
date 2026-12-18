@@ -4493,6 +4493,76 @@ fn a_baked_sheets_description_loads_with_its_colors() {
         let texture = cx.add_texture(plain, plain).expect("loads");
         assert_eq!(cx.project.assets.sheet(texture), None, "{plain}");
     }
+    // An invalid dev `.sheet` (gutter overflow, zero columns, bad tile) and an oversized one are
+    // refused and fall back to plain textures.
+    let bad_gutter = gg_api::Sheet {
+        gutter: u32::MAX,
+        ..sheet.clone()
+    };
+    let zero_cols = gg_api::Sheet {
+        columns: 0,
+        ..sheet.clone()
+    };
+    let neg_tile = gg_api::Sheet {
+        tile: Some(-1.0),
+        ..sheet.clone()
+    };
+    for file in [
+        "overflow.png",
+        "zero-cols.png",
+        "neg-tile.png",
+        "oversized.png",
+    ] {
+        std::fs::write(dir.0.join(file), &pixel).unwrap();
+    }
+    std::fs::write(dir.0.join("overflow.sheet"), bad_gutter.text()).unwrap();
+    std::fs::write(dir.0.join("zero-cols.sheet"), zero_cols.text()).unwrap();
+    std::fs::write(dir.0.join("neg-tile.sheet"), neg_tile.text()).unwrap();
+    std::fs::write(
+        dir.0.join("oversized.sheet"),
+        vec![b' '; gg_api::Sheet::MOST_BYTES as usize + 1],
+    )
+    .unwrap();
+    for plain in [
+        "overflow.png",
+        "zero-cols.png",
+        "neg-tile.png",
+        "oversized.png",
+    ] {
+        let texture = cx.add_texture(plain, plain).expect("loads");
+        assert_eq!(cx.project.assets.sheet(texture), None, "{plain}");
+    }
+}
+
+#[test]
+fn package_shader_exceeding_cap_is_refused() {
+    let dir = crate::dirs::tests::Scratch::new("shader-cap");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let pkg_path = dir.0.join("game.ggpk");
+    let mut writer = crate::package::Writer::new("assets", None, None);
+    // 16 MiB + 4 bytes of zeros compresses to ~1 KiB in zstd, exercising the package read cap
+    // without allocating a huge file on disk.
+    writer
+        .add(
+            "shaders/huge.slang",
+            None,
+            crate::package::Kind::Shader,
+            vec![0u8; (16 << 20) + 4],
+        )
+        .unwrap();
+    writer.write(&pkg_path).unwrap();
+    let package = crate::package::Package::open(&pkg_path).unwrap();
+    let mut cx = Context::seeded(1);
+    cx.project.root = Some(dir.0.clone());
+    cx.project.files = crate::package::Files::package(Arc::new(package), dir.0.clone());
+    let error = cx
+        .add_shader::<gg_renderer::ModelVertex, ()>("huge", "shaders/huge.slang", Blend::Opaque)
+        .expect_err("oversized packaged shader refused");
+    assert_eq!(error.code(), gg_renderer::codes::RENDERER_BAD_SHADER);
+    assert!(
+        format!("{error:#}").contains("past the 16777216-byte limit"),
+        "expected cap refusal, got: {error:#}"
+    );
 }
 
 /// `Stack::drop_layers` drops pre-patch component and resource instances held by both

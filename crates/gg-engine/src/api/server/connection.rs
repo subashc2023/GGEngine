@@ -596,7 +596,7 @@ pub(super) fn method_needs(method: &str) -> Vec<Capability> {
 /// - `get`: `read` of its component's type;
 /// - `apply`: `write` of the type each operation on a component names, else of the whole world;
 /// - `read:Name` where an entity is named by its `Name` instead of its ID;
-/// - `files` for `spectrogram` (which always writes a PNG) and any other path to write at;
+/// - `files` for a `capture` or `snapshot` given a path;
 /// - `play` for `input` with waits or a hold and `press` with `ticks`;
 /// - `quit` for a snapshot that quits;
 /// - `view` for an `input`'s aim, and `read` for an aim at an entity or `world_to_screen`'s entity.
@@ -657,9 +657,6 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
         }
         Call::Capture { path, .. } => {
             needs.extend(path.as_ref().map(|_| Files));
-        }
-        Call::Spectrogram { .. } => {
-            needs.push(Files);
         }
         Call::Press { ticks: Some(_), .. } => {
             needs.push(Play);

@@ -109,7 +109,7 @@
 //! | `cast` | casts a ray through a pixel | [`Cast`] | [`Hit`] | `view` |
 //! | `world_to_screen` | finds a point in the view | [`WorldToScreen`] | [`ScreenPoint`] | `view` |
 //! | `images` | lists the images a frame makes | - | [`ImageList`] | `view` |
-//! | `spectrogram` | draws a sound's spectrogram | [`Spectrogram`] | [`Heard`] | `read` |
+//! | `spectrogram` | draws a sound's spectrogram | [`Spectrogram`] | [`Heard`] | `read`, `files` |
 //! | `fit_sound` | fits a sound file to a recording | [`FitSound`] | [`Fitted`] | `read`, `files` |
 //! | `refine_sound` | refines a sound file's numbers | [`RefineSound`] | [`Refined`] | `read`, `files` |
 //! | `entities` | lists entities | [`Entities`] | [`EntityList`] | `read` |
@@ -477,8 +477,9 @@
 //! - `pick` and `cast` name their entity only with `read` of `Name` too. `world_to_screen` of an
 //!   entity needs `read` too. An `input` with an aim needs `view` too, and `read` for an entity's
 //!   aim;
-//! - a `capture`, `spectrogram` or `snapshot` given a path needs `files` too. A `snapshot` with
-//!   `quit` needs `quit` too.
+//! - an `input` with waits or a hold, or a `press` with `ticks`, needs `play` too;
+//! - a `capture` or `snapshot` given a path needs `files` too. A `snapshot` with `quit` needs
+//!   `quit` too.
 //!
 //! # Values
 //!
@@ -650,7 +651,11 @@ pub const METHOD_TABLE: [Method; 45] = [
     Method::reading("cast", &["view"], "casts a ray through a pixel"),
     Method::reading("world_to_screen", &["view"], "finds a point in the view"),
     Method::reading("images", &["view"], "lists the images a frame makes"),
-    Method::changing("spectrogram", &["read"], "draws a sound's spectrogram"),
+    Method::changing(
+        "spectrogram",
+        &["read", "files"],
+        "draws a sound's spectrogram",
+    ),
     Method::changing(
         "fit_sound",
         &["read", "files"],

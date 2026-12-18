@@ -174,11 +174,47 @@ impl SheetCells {
         Ok(cells)
     }
 
-    fn validate(&self, name: &str) -> Result<()> {
+    /// Like [`from_parts`](Self::from_parts), validating raw fields before building and checking
+    /// the resulting [`SheetCells`].
+    ///
+    /// Fails with `asset.bad_sheet` for zero `columns`, non-positive or non-finite `tile`, or any
+    /// field [`validate`](Self::validate) refuses.
+    #[doc(hidden)]
+    pub fn from_checked_parts(
+        name: &str,
+        [size, cell]: [[u32; 2]; 2],
+        (gutter, columns): (u32, u32),
+        (tile, span): (Option<f32>, f32),
+        pivot: [f32; 2],
+        maps: &[String],
+    ) -> Result<Self> {
         let bad = |why: &str| {
             Error::new(
                 codes::ASSET_BAD_SHEET,
-                format!("sheet {name}'s cooking is invalid: {why}"),
+                format!("sheet {name} is invalid: {why}"),
+            )
+            .with_about(crate::registry::about_asset(name))
+        };
+        if columns == 0 {
+            return Err(bad("columns must be at least 1"));
+        }
+        if tile.is_some_and(|side| !side.is_finite() || side <= 0.0) {
+            return Err(bad("tile must be finite and positive"));
+        }
+        let cells = Self::from_parts([size, cell], (gutter, columns), (tile, span), pivot, maps);
+        cells.validate(name)?;
+        Ok(cells)
+    }
+
+    /// Checks that dimensions, gutters, tiles and pivot are finite and fit within [`MOST_SHEET`].
+    ///
+    /// Fails with `asset.bad_sheet` if any field is out of range or overflows.
+    #[doc(hidden)]
+    pub fn validate(&self, name: &str) -> Result<()> {
+        let bad = |why: &str| {
+            Error::new(
+                codes::ASSET_BAD_SHEET,
+                format!("sheet {name} is invalid: {why}"),
             )
             .with_about(crate::registry::about_asset(name))
         };
@@ -414,6 +450,29 @@ mod tests {
         for (label, cells) in bad_cases {
             let error = SheetCells::from_cooked("bad", &cells.cooked()).expect_err(label);
             assert_eq!(error.code(), codes::ASSET_BAD_SHEET, "{label}: {error}");
+        }
+        let maps = ["color"].map(String::from);
+        let zero_cols = SheetCells::from_checked_parts(
+            "bad",
+            [[136, 272], [64, 128]],
+            (2, 0),
+            (Some(1.0), 1.0),
+            [0.0, 0.0],
+            &maps,
+        )
+        .expect_err("zero columns refused");
+        assert_eq!(zero_cols.code(), codes::ASSET_BAD_SHEET);
+        for bad_tile in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let err = SheetCells::from_checked_parts(
+                "bad",
+                [[136, 272], [64, 128]],
+                (2, 2),
+                (Some(bad_tile), 1.0),
+                [0.0, 0.0],
+                &maps,
+            )
+            .expect_err("invalid tile refused");
+            assert_eq!(err.code(), codes::ASSET_BAD_SHEET);
         }
     }
 

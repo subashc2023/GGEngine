@@ -486,13 +486,14 @@ fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
             format!("sheet `{path}`: {}", failure.message),
         )
     })?;
-    let cells = cook::SheetCells::from_parts(
+    let cells = cook::SheetCells::from_checked_parts(
+        path,
         [sheet.size, sheet.cell],
         (sheet.gutter, sheet.columns),
         (sheet.tile, sheet.span),
         sheet.pivot,
         &sheet.maps,
-    );
+    )?;
     Ok(cells.cooked())
 }
 

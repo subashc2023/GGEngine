@@ -483,21 +483,19 @@ impl Extracted {
         let pacer = publish.writer.pacer();
         let waited = waited + pacer.wait_taken(pacer.published(), crate::api::PACED);
         let copying = Instant::now();
-        let mut copied = Ok(());
         let (ticks, started) = (publish.ticks, publish.started);
-        let fill = |pixels: &mut [u8]| copied = read.read_into(pixels);
-        let published = (publish.writer).publish(
+        let published = (publish.writer).try_publish(
             size,
             ticks,
             started,
             viewpoint,
             self.dev.viewport_revision,
-            fill,
+            |pixels| read.read_into(pixels),
         );
-        let failed = match (published, copied) {
-            (Err(error), _) => Some(Error::new(codes::API_VIEW, error.to_string())),
-            (Ok(_), Err(error)) => Some(error),
-            (Ok(_), Ok(())) => None,
+        let failed = match published {
+            Err(error) => Some(Error::new(codes::API_VIEW, error.to_string())),
+            Ok(Err(error)) => Some(error),
+            Ok(Ok(_)) => None,
         };
         if failed.is_some() {
             publish.failed = failed;

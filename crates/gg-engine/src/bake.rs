@@ -156,6 +156,7 @@ impl Baked {
             columns: self.columns,
             directions: self.directions,
             size: self.size,
+            rendered: [0, 0],
         };
         layout.at(model, direction)
     }
@@ -169,6 +170,13 @@ const MOST_CELL: u32 = 1024;
 
 /// The most pixels a sheet is across or down, as textures may be.
 const MOST_SHEET: u32 = 8192;
+
+/// The least `y_scale` accepted: 1 / `SAMPLES`, so every baked pixel covers at least one rendered
+/// sample column.
+const MIN_Y_SCALE: f32 = 1.0 / SAMPLES as f32;
+
+/// The most `y_scale` accepted: nearly three times the flattest `Look` (10°).
+const MAX_Y_SCALE: f32 = 16.0;
 
 /// Clear pixels round what a model draws, at a fixed scale framed round its origin.
 const MARGIN: u32 = 3;
@@ -203,10 +211,11 @@ const CHANNELS: [Channel; 5] = [
 /// # Errors
 ///
 /// - `bake.options`: no models or directions, a cell of no pixels or past 1,024 to fit into, no
-///   pixels per metre to frame a tile, or a stretch, scale or tile that isn't positive.
+///   pixels per metre to frame a tile, a stretch outside 0.25 to 16, a scale or tile that isn't
+///   positive, or a non-finite angle or light.
 /// - `bake.skinned`: a model has a skin, which this doesn't pose.
 /// - `bake.empty`: a model draws nothing.
-/// - `bake.too_big`: a cell would pass 1,024 pixels, or the sheet 8,192.
+/// - `bake.too_big`: a cell would pass 1,024 pixels, or the rendered cell or sheet 8,192.
 /// - As a model's read ([`Context::add_model`](crate::Context::add_model)) fails, and as the
 ///   renderer starts and renders.
 pub fn bake(models: &[&Path], bake: &Bake) -> Result<Baked> {
@@ -245,10 +254,22 @@ fn check(models: usize, bake: &Bake) -> Result<()> {
             "baking fits models into a cell of 1 to 1,024 pixels, not {}",
             bake.cell
         ))
-    } else if !positive(bake.y_scale) || !bake.pixels_per_metre.is_none_or(positive) {
+    } else if !bake.pitch.is_finite() || !bake.yaw.is_finite() {
         Some(format!(
-            "baking takes a positive stretch and scale, not {} and {:?}",
-            bake.y_scale, bake.pixels_per_metre
+            "baking takes finite angles, not pitch {} and yaw {}",
+            bake.pitch, bake.yaw
+        ))
+    } else if bake.light.is_some_and(|light| !light.is_finite()) {
+        Some("baking takes a finite light direction".to_owned())
+    } else if !bake.y_scale.is_finite() || !(MIN_Y_SCALE..=MAX_Y_SCALE).contains(&bake.y_scale) {
+        Some(format!(
+            "baking takes a stretch of {MIN_Y_SCALE} to {MAX_Y_SCALE}, not {}",
+            bake.y_scale
+        ))
+    } else if !bake.pixels_per_metre.is_none_or(positive) {
+        Some(format!(
+            "baking takes a positive scale, not {:?}",
+            bake.pixels_per_metre
         ))
     } else if let Frame::Tile(side) = bake.frame {
         if bake.pixels_per_metre.is_none() {
@@ -383,46 +404,65 @@ impl Shape {
     /// The framing `framing` gives cells of models reaching `extent` (`ground`, with the
     /// models' own reach only, for a tile's), seen through `view` as `bake` says.
     fn of(bake: &Bake, framing: Framing, extent: Extent, ground: Extent, view: Mat4) -> Self {
-        let stretch = bake.y_scale;
+        let stretch = f64::from(bake.y_scale);
         let Some(pixels) = bake.pixels_per_metre else {
             // Fit into the cell, with a margin of a pixel and a half on each side for the
             // averaged edge.
-            let margin = 1.0 + 3.0 / bake.cell as f32;
+            let margin = 1.0 + 3.0 / f64::from(bake.cell);
             let (across, wide) = match framing {
-                Framing::Pivot | Framing::Tile(_) => {
-                    (0.0, 2.0 * extent.left.abs().max(extent.right.abs()))
-                }
+                Framing::Pivot | Framing::Tile(_) => (
+                    0.0,
+                    2.0 * f64::from(extent.left)
+                        .abs()
+                        .max(f64::from(extent.right).abs()),
+                ),
                 #[cfg(feature = "dev")]
                 Framing::Centered => {
-                    let Extent { left, right, .. } = extent;
+                    let (left, right) = (f64::from(extent.left), f64::from(extent.right));
                     ((left + right) / 2.0, right - left)
                 }
             };
-            let span = wide.max((extent.high - extent.low) * stretch) * margin;
-            let up = (extent.low + extent.high) / 2.0;
+            let tall = (f64::from(extent.high) - f64::from(extent.low)) * stretch;
+            let span = wide.max(tall) * margin;
+            let up = (f64::from(extent.low) + f64::from(extent.high)) / 2.0;
             let height = span / stretch;
             return Self {
-                pixels_per_metre: bake.cell as f32 / span,
+                pixels_per_metre: (f64::from(bake.cell) / span) as f32,
                 cell: [bake.cell; 2],
-                middle: Vec2::new(across, up),
-                height,
-                pivot: Vec2::new(-across / span, -up / height),
+                middle: Vec2::new(across as f32, up as f32),
+                height: height as f32,
+                pivot: Vec2::new((-across / span) as f32, (-up / height) as f32),
             };
         };
-        let down = pixels * stretch;
-        // Whole pixels, but for a part of one that rounding makes.
-        let ceil = |value: f32| (value - 1e-3).ceil().max(0.0) as u32;
+        let pixels_f64 = f64::from(pixels);
+        let down = pixels_f64 * stretch;
+        // Whole pixels, but for a part of one that rounding makes. Non-finite values saturate to
+        // `u32::MAX` so `Layout::of` rejects them as `bake.too_big` instead of clamping to 0.
+        let ceil = |value: f64| -> u32 {
+            if !value.is_finite() {
+                u32::MAX
+            } else {
+                (value - 1e-3).ceil().clamp(0.0, f64::from(u32::MAX)) as u32
+            }
+        };
+        let round = |value: f64| -> u32 {
+            if !value.is_finite() {
+                u32::MAX
+            } else {
+                value.round().clamp(1.0, f64::from(u32::MAX)) as u32
+            }
+        };
         match framing {
             Framing::Tile(side) => {
                 let mut square = Extent::default();
                 for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                     square.add(view.transform_point3(Vec3::new(x, y, 0.0) * side / 2.0));
                 }
-                let width = ((square.right - square.left) * pixels).round().max(1.0) as u32;
-                let floor = ((square.high - square.low) * down).round().max(1.0) as u32;
-                let above = ceil((ground.high - square.high) * down);
-                let cell = [width, floor + above];
-                let height = cell[1] as f32 / down;
+                let width = round((f64::from(square.right) - f64::from(square.left)) * pixels_f64);
+                let floor = round((f64::from(square.high) - f64::from(square.low)) * down);
+                let above = ceil((f64::from(ground.high) - f64::from(square.high)) * down);
+                let cell = [width, floor.saturating_add(above)];
+                let height = (f64::from(cell[1]) / down) as f32;
                 let middle = Vec2::new(
                     (square.left + square.right) / 2.0,
                     square.low + height / 2.0,
@@ -436,16 +476,25 @@ impl Shape {
                 }
             }
             Framing::Pivot => {
-                let half = ceil(extent.left.abs().max(extent.right.abs()) * pixels) + MARGIN;
-                let up = ceil(extent.high.max(0.0) * down) + MARGIN;
-                let under = ceil((-extent.low).max(0.0) * down) + MARGIN;
-                let cell = [2 * half, up + under];
+                let reach_x = f64::from(extent.left)
+                    .abs()
+                    .max(f64::from(extent.right).abs());
+                let half = ceil(reach_x * pixels_f64).saturating_add(MARGIN);
+                let up = ceil(f64::from(extent.high).max(0.0) * down).saturating_add(MARGIN);
+                let under = ceil(f64::from(-extent.low).max(0.0) * down).saturating_add(MARGIN);
+                let cell = [half.saturating_mul(2), up.saturating_add(under)];
                 Self {
                     pixels_per_metre: pixels,
                     cell,
-                    middle: Vec2::new(0.0, (up as f32 - under as f32) / 2.0 / down),
-                    height: cell[1] as f32 / down,
-                    pivot: Vec2::new(0.0, (under as f32 - cell[1] as f32 / 2.0) / cell[1] as f32),
+                    middle: Vec2::new(
+                        0.0,
+                        ((f64::from(up) - f64::from(under)) / 2.0 / down) as f32,
+                    ),
+                    height: (f64::from(cell[1]) / down) as f32,
+                    pivot: Vec2::new(
+                        0.0,
+                        ((f64::from(under) - f64::from(cell[1]) / 2.0) / f64::from(cell[1])) as f32,
+                    ),
                 }
             }
             #[cfg(feature = "dev")]
@@ -521,6 +570,13 @@ impl Baker {
         bake: &Bake,
         framing: Framing,
     ) -> Result<Baked> {
+        if bake.directions > MOST_SHEET {
+            let message = format!(
+                "{} directions cannot fit in an 8,192-pixel sheet",
+                bake.directions
+            );
+            return Err(Error::new(codes::BAKE_TOO_BIG, message));
+        }
         let camera = bake.camera();
         let view = Mat4::from_quat(camera.inverse());
         let faces: Vec<Mat4> = (0..bake.directions).map(|k| face(bake, k)).collect();
@@ -568,26 +624,28 @@ impl Baker {
             own.merge(model);
         }
         extent.merge(own);
+        if ![
+            extent.left,
+            extent.right,
+            extent.low,
+            extent.high,
+            extent.reach,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
+        {
+            return Err(Error::new(
+                codes::BAKE_TOO_BIG,
+                "a model's bounds overflowed",
+            ));
+        }
         let shape = Shape::of(bake, framing, extent, own, view);
         let layout = Layout::of(bake, models.len(), shape.cell)?;
+        let (viewpoint, span) = frame_viewpoint(shape, layout.rendered, extent.reach)?;
 
         let stretch = bake.y_scale;
-        let [width, height] = shape.cell;
-        let rendered = [
-            ((width * SAMPLES) as f32 * stretch - 1e-3).ceil() as u32,
-            height * SAMPLES,
-        ];
+        let rendered = layout.rendered;
         self.renderer.resize(rendered[0], rendered[1]);
-        let reach = extent.reach * 1.01 + 1e-3;
-        let viewpoint = Viewpoint {
-            position: DVec3::new(f64::from(shape.middle.x), f64::from(shape.middle.y), 0.0),
-            rotation: Quat::IDENTITY,
-            projection: Projection::Orthographic {
-                height: shape.height,
-                near: -reach,
-                far: reach,
-            },
-        };
         let sampler = Sampler::new(shape.cell, rendered[0], stretch);
         let mut sheets = Sheets::new(&layout, extras);
         for (index, (read, placed)) in models.into_iter().zip(&placed).enumerate() {
@@ -617,7 +675,7 @@ impl Baker {
             columns: layout.columns,
             directions: bake.directions,
             pixels_per_metre: shape.pixels_per_metre,
-            span: width as f32 / shape.pixels_per_metre,
+            span,
             pivot: shape.pivot,
             glow: peak,
         })
@@ -774,6 +832,58 @@ enum Pass {
     Tint,
 }
 
+/// Builds the orthographic viewpoint and cell span for `shape`, rendered at `rendered` pixels,
+/// with vertices within `extent_reach` of the origin.
+///
+/// Fails with `bake.empty` for a zero or subnormal span, or `bake.too_big` if the projection or
+/// span overflows `f32`.
+fn frame_viewpoint(
+    shape: Shape,
+    rendered: [u32; 2],
+    extent_reach: f32,
+) -> Result<(Viewpoint, f32)> {
+    let reach = extent_reach * 1.01 + 1e-3;
+    let span = shape.cell[0] as f32 / shape.pixels_per_metre;
+    let aspect = rendered[0] as f32 / rendered[1] as f32;
+    let right = (shape.height / 2.0) * aspect;
+    let projection = Projection::Orthographic {
+        height: shape.height,
+        near: -reach,
+        far: reach,
+    };
+    let overflowed = !reach.is_finite()
+        || !(2.0 * reach).is_finite()
+        || !span.is_finite()
+        || !right.is_finite()
+        || shape.height.is_infinite();
+    if overflowed {
+        return Err(Error::new(
+            codes::BAKE_TOO_BIG,
+            "the bake's projection or span overflowed",
+        ));
+    }
+    if !projection.projects()
+        || !right.is_normal()
+        || right <= 0.0
+        || !shape.pixels_per_metre.is_finite()
+        || shape.pixels_per_metre <= 0.0
+        || span <= 0.0
+        || !shape.middle.is_finite()
+        || !shape.pivot.is_finite()
+    {
+        return Err(Error::new(
+            codes::BAKE_EMPTY,
+            "the models have no visible span to bake",
+        ));
+    }
+    let viewpoint = Viewpoint {
+        position: DVec3::new(f64::from(shape.middle.x), f64::from(shape.middle.y), 0.0),
+        rotation: Quat::IDENTITY,
+        projection,
+    };
+    Ok((viewpoint, span))
+}
+
 /// From the model's space (+Y up, facing +Z) to the world's, its front turned to row `k`'s
 /// direction on the ground (+Z up).
 fn face(bake: &Bake, k: u32) -> Mat4 {
@@ -819,6 +929,7 @@ struct Layout {
     columns: u32,
     directions: u32,
     size: [u32; 2],
+    rendered: [u32; 2],
 }
 
 impl Layout {
@@ -826,10 +937,27 @@ impl Layout {
     ///
     /// Fails with `bake.too_big` past [`MOST_CELL`] or [`MOST_SHEET`].
     fn of(bake: &Bake, models: usize, cell: [u32; 2]) -> Result<Self> {
-        if cell[0] > MOST_CELL || cell[1] > MOST_CELL {
+        if cell[0] == 0 || cell[1] == 0 || cell[0] > MOST_CELL || cell[1] > MOST_CELL {
             let message = format!(
                 "cells would be {}×{} pixels, past 1,024: take fewer pixels per metre",
                 cell[0], cell[1]
+            );
+            return Err(Error::new(codes::BAKE_TOO_BIG, message));
+        }
+        let rendered_width =
+            (f64::from(cell[0]) * f64::from(SAMPLES) * f64::from(bake.y_scale) - 1e-3).ceil();
+        let rendered_height = u64::from(cell[1]) * u64::from(SAMPLES);
+        if !rendered_width.is_finite()
+            || rendered_width < 1.0
+            || rendered_width > f64::from(MOST_SHEET)
+            || rendered_height == 0
+            || rendered_height > u64::from(MOST_SHEET)
+        {
+            let message = format!(
+                "the rendered cell would be {}×{} pixels, past 8,192: take a smaller cell or \
+                 y_scale",
+                rendered_width.clamp(0.0, u64::MAX as f64) as u64,
+                rendered_height
             );
             return Err(Error::new(codes::BAKE_TOO_BIG, message));
         }
@@ -838,10 +966,13 @@ impl Layout {
             0 => models,
             columns => columns.min(models),
         };
-        let rows = models.div_ceil(columns) * u64::from(bake.directions);
+        let rows = models
+            .div_ceil(columns)
+            .saturating_mul(u64::from(bake.directions));
+        let gutter = u64::from(bake.gutter).saturating_mul(2);
         let size = [
-            columns * u64::from(cell[0] + 2 * bake.gutter),
-            rows * u64::from(cell[1] + 2 * bake.gutter),
+            columns.saturating_mul(u64::from(cell[0]).saturating_add(gutter)),
+            rows.saturating_mul(u64::from(cell[1]).saturating_add(gutter)),
         ];
         if size.iter().any(|&side| side > u64::from(MOST_SHEET)) {
             let message = format!(
@@ -857,6 +988,7 @@ impl Layout {
             columns: columns as u32,
             directions: bake.directions,
             size: size.map(|side| side as u32),
+            rendered: [rendered_width as u32, rendered_height as u32],
         })
     }
 
@@ -1366,4 +1498,156 @@ pub fn png(pixels: &[u8], size: [u32; 2]) -> Vec<u8> {
         .expect("pixels of the PNG's size");
     writer.finish().expect("a PNG finishes in memory");
     file
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_rejects_bad_y_scale_and_non_finite_angles_or_light() {
+        for bad in [0.0, -1.0, 0.1, 16.5, f32::NAN, f32::INFINITY] {
+            let bake = Bake {
+                y_scale: bad,
+                ..Bake::default()
+            };
+            let error = check(1, &bake).expect_err("bad y_scale refused");
+            assert_eq!(error.code(), codes::BAKE_OPTIONS, "y_scale={bad}");
+        }
+        for good in [MIN_Y_SCALE, 1.0, 2.0, MAX_Y_SCALE] {
+            let bake = Bake {
+                y_scale: good,
+                ..Bake::default()
+            };
+            check(1, &bake).expect("valid y_scale accepted");
+        }
+        for bake in [
+            Bake {
+                pitch: f32::NAN,
+                ..Bake::default()
+            },
+            Bake {
+                yaw: f32::INFINITY,
+                ..Bake::default()
+            },
+            Bake {
+                light: Some(Vec3::new(0.0, f32::NAN, 1.0)),
+                ..Bake::default()
+            },
+        ] {
+            let error = check(1, &bake).expect_err("non-finite bake option refused");
+            assert_eq!(error.code(), codes::BAKE_OPTIONS);
+        }
+    }
+
+    #[test]
+    fn layout_rejects_gutter_overflow_and_oversized_rendered_cell() {
+        for gutter in [u32::MAX, u32::MAX / 2, u32::MAX / 2 + 1, MOST_SHEET] {
+            let bake = Bake {
+                gutter,
+                ..Bake::default()
+            };
+            let error = Layout::of(&bake, 1, [64, 64]).expect_err("gutter overflow refused");
+            assert_eq!(error.code(), codes::BAKE_TOO_BIG, "gutter={gutter}");
+        }
+
+        let many_dirs = Bake {
+            directions: u32::MAX,
+            ..Bake::default()
+        };
+        let error = Layout::of(&many_dirs, 1, [64, 64]).expect_err("directions overflow refused");
+        assert_eq!(error.code(), codes::BAKE_TOO_BIG);
+
+        let wide_render = Bake {
+            y_scale: 3.0,
+            directions: 1,
+            ..Bake::default()
+        };
+        let error = Layout::of(&wide_render, 1, [MOST_CELL, MOST_CELL])
+            .expect_err("rendered width past 8192 refused");
+        assert_eq!(error.code(), codes::BAKE_TOO_BIG);
+
+        let max_render = Bake {
+            y_scale: 2.0,
+            directions: 1,
+            ..Bake::default()
+        };
+        let layout = Layout::of(&max_render, 1, [MOST_CELL, MOST_CELL])
+            .expect("rendered width 8192 accepted");
+        assert_eq!(layout.rendered, [MOST_SHEET, MOST_CELL * SAMPLES]);
+    }
+
+    #[test]
+    fn shape_saturates_instead_of_overflowing_u32_cells() {
+        let extent = Extent {
+            left: -10.0,
+            right: 10.0,
+            low: -10.0,
+            high: 10.0,
+            reach: 20.0,
+        };
+        let view = Mat4::from_quat(Bake::default().camera().inverse());
+        for pixels_per_metre in [1e20_f32, f32::MAX] {
+            let pivot_bake = Bake {
+                pixels_per_metre: Some(pixels_per_metre),
+                y_scale: MAX_Y_SCALE,
+                directions: 1,
+                ..Bake::default()
+            };
+            let shape = Shape::of(&pivot_bake, Framing::Pivot, extent, extent, view);
+            let error = Layout::of(&pivot_bake, 1, shape.cell)
+                .expect_err("saturated pivot cell refused as too big");
+            assert_eq!(error.code(), codes::BAKE_TOO_BIG);
+
+            let tile_bake = Bake {
+                frame: Frame::Tile(10.0),
+                ..pivot_bake
+            };
+            let shape = Shape::of(&tile_bake, Framing::Tile(10.0), extent, extent, view);
+            let error = Layout::of(&tile_bake, 1, shape.cell)
+                .expect_err("saturated tile cell refused as too big");
+            assert_eq!(error.code(), codes::BAKE_TOO_BIG);
+        }
+    }
+
+    #[test]
+    fn frame_viewpoint_rejects_subnormal_height_and_projection_overflows() {
+        let base = Shape {
+            pixels_per_metre: 64.0,
+            cell: [64, 64],
+            middle: Vec2::ZERO,
+            height: 1.0,
+            pivot: Vec2::ZERO,
+        };
+        let rendered = [256, 256];
+        let (viewpoint, span) = frame_viewpoint(base, rendered, 2.0).expect("valid viewpoint");
+        assert!(viewpoint.projection.projects());
+        assert!((span - 1.0).abs() < 1e-6);
+
+        // Positive subnormal height fails `Projection::projects()` without panicking.
+        let subnormal = Shape {
+            height: f32::MIN_POSITIVE / 4.0,
+            ..base
+        };
+        let err = frame_viewpoint(subnormal, rendered, 1.0).expect_err("subnormal height refused");
+        assert_eq!(err.code(), codes::BAKE_EMPTY);
+
+        // Near/far overflow (either `reach` or `2 * reach`).
+        for huge_reach in [f32::MAX / 1.005, f32::MAX / 1.5] {
+            let err =
+                frame_viewpoint(base, rendered, huge_reach).expect_err("overflowing reach refused");
+            assert_eq!(err.code(), codes::BAKE_TOO_BIG);
+        }
+
+        // Tiny `pixels_per_metre` overflows `span` and `right = (height / 2) * aspect`.
+        let tiny_ppm = Shape {
+            pixels_per_metre: f32::MIN_POSITIVE,
+            cell: [6, 6],
+            height: 3.19e37,
+            ..base
+        };
+        let err =
+            frame_viewpoint(tiny_ppm, [384, 24], 1.0).expect_err("overflowing span/right refused");
+        assert_eq!(err.code(), codes::BAKE_TOO_BIG);
+    }
 }

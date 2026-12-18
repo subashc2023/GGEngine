@@ -4,6 +4,9 @@
 //! A bake writing `rocks.png` writes `rocks.sheet` beside it: this, as RON. The sheets' maps are
 //! `rocks.png` for colors and `rocks.<map>.png` for the rest, each [`Sheet::size`].
 
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -59,6 +62,9 @@ impl Sheet {
     /// The extension of a sheet's description.
     pub const EXTENSION: &str = "sheet";
 
+    /// The most bytes a `.sheet` file may hold: 1 MiB.
+    pub const MOST_BYTES: u64 = 1 << 20;
+
     /// The pixel at the top left of model `model`'s cell facing row `direction`, inside its
     /// gutter.
     pub fn at(&self, model: usize, direction: u32) -> [u32; 2] {
@@ -81,14 +87,35 @@ impl Sheet {
     ///
     /// # Errors
     ///
-    /// - `sheet.read`: the file can't be read.
+    /// - `sheet.read`: the file can't be read, isn't a regular file, isn't UTF-8, or is over
+    ///   [`MOST_BYTES`](Self::MOST_BYTES).
     /// - `sheet.bad`: its text isn't a sheet's. The message starts with the path, then the line
     ///   and column where ron stopped.
     pub fn read(path: &Path) -> Result<Self, Failure> {
-        let text = fs::read_to_string(path).map_err(|error| {
-            let message = format!("can't read the sheet {}: {error}", path.display());
+        let unread = |detail: &dyn std::fmt::Display| {
+            let message = format!("can't read the sheet {}: {detail}", path.display());
             Failure::new(codes::SHEET_READ, message)
-        })?;
+        };
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+        let file = options.open(path).map_err(|error| unread(&error))?;
+        let meta = file.metadata().map_err(|error| unread(&error))?;
+        if !meta.is_file() {
+            return Err(unread(&"not a regular file"));
+        }
+        if meta.len() > Self::MOST_BYTES {
+            return Err(unread(&format!("file exceeds {} bytes", Self::MOST_BYTES)));
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        file.take(Self::MOST_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| unread(&error))?;
+        if bytes.len() as u64 > Self::MOST_BYTES {
+            return Err(unread(&format!("file exceeds {} bytes", Self::MOST_BYTES)));
+        }
+        let text = String::from_utf8(bytes).map_err(|error| unread(&error))?;
         ron::from_str(&text).map_err(|error| {
             let at = error.span.end;
             let message = format!("{}:{}:{}: {}", path.display(), at.line, at.col, error.code);
@@ -134,5 +161,21 @@ mod tests {
         assert_eq!(sheet.at(0, 0), [2, 2]);
         assert_eq!(sheet.at(1, 0), [70, 2]);
         assert_eq!(sheet.at(2, 0), [2, 134]);
+    }
+
+    #[test]
+    fn oversized_and_non_regular_sheet_files_are_refused() {
+        let dir = std::env::temp_dir().join(format!("gg-api-sheet-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let big = dir.join("big.sheet");
+        fs::write(&big, vec![b' '; Sheet::MOST_BYTES as usize + 1]).expect("big file");
+
+        let refused = Sheet::read(&big).expect_err("oversized sheet refused");
+        assert_eq!(refused.code, codes::SHEET_READ);
+
+        let dir_err = Sheet::read(&dir).expect_err("directory refused");
+        assert_eq!(dir_err.code, codes::SHEET_READ);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -39,6 +39,9 @@ use crate::{Model, Prefab, Shape, prefab};
 /// The most bytes of a sheet's description read: thousands of times what one holds.
 const MOST_SHEET: u64 = 1 << 20;
 
+/// The most bytes of a compiled shader SPIR-V read from a game's package: 16 MiB.
+const MOST_SHADER: u64 = 16 << 20;
+
 impl Context {
     /// The file `path` names, as the layers' adds and loads take it.
     ///
@@ -100,7 +103,7 @@ impl Context {
             Some(shader) => shader,
             None if self.reads_package() => {
                 let spirv = (self.project.files)
-                    .read_as(path, package::Kind::Shader, u64::MAX)
+                    .read_as(path, package::Kind::Shader, MOST_SHADER)
                     .map_err(|error| {
                         let message = format!(
                             "shader {name:?} at {} can't be read from the game's package",
@@ -272,13 +275,15 @@ impl Context {
             let read = gg_api::Sheet::read(&file);
             let sheet = read
                 .map_err(|failure| Error::new(gg_world::codes::ASSET_BAD_SHEET, failure.message))?;
-            Ok(Some(SheetCells::from_parts(
+            let cells = SheetCells::from_checked_parts(
+                named,
                 [sheet.size, sheet.cell],
                 (sheet.gutter, sheet.columns),
                 (sheet.tile, sheet.span),
                 sheet.pivot,
                 &sheet.maps,
-            )))
+            )?;
+            Ok(Some(cells))
         }
         #[cfg(not(feature = "dev"))]
         Ok(None)

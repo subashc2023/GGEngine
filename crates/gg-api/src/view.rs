@@ -621,6 +621,42 @@ impl Writer {
         viewport_revision: u64,
         fill: impl FnOnce(&mut [u8]),
     ) -> io::Result<Frame> {
+        let published = self.try_publish(
+            size,
+            ticks,
+            started,
+            viewpoint,
+            viewport_revision,
+            |pixels| {
+                fill(pixels);
+                Ok::<(), std::convert::Infallible>(())
+            },
+        )?;
+        match published {
+            Ok(frame) => Ok(frame),
+            Err(never) => match never {},
+        }
+    }
+
+    /// Publishes and returns a frame of `size`, whose pixels `fill` fills, unless `fill` fails.
+    ///
+    /// Like [`publish`](Self::publish), except a failing `fill` returns `Ok(Err(error))` without
+    /// writing shared memory or advancing the published frame, leaving the last published frame
+    /// intact.
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` if the frame doesn't fit in the memory.
+    /// - `InvalidData` if the slots don't hold together, as when a client writes over the header.
+    pub fn try_publish<E>(
+        &mut self,
+        size: [u32; 2],
+        ticks: u64,
+        started: SystemTime,
+        viewpoint: Viewpoint,
+        viewport_revision: u64,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> io::Result<Result<Frame, E>> {
         let header = self.memory.header();
         let capacity = self.memory.capacity;
         if !fits_sides(size) || bytes(size) > capacity {
@@ -640,7 +676,9 @@ impl Writer {
         if self.scratch.len() < len {
             self.scratch.resize(len, 0);
         }
-        fill(&mut self.scratch[..len]);
+        if let Err(error) = fill(&mut self.scratch[..len]) {
+            return Ok(Err(error));
+        }
         let slot = self.memory.slot(back);
         write_shared(slot, &self.scratch[..len]);
         // Wrapping, because a client that wrote over the header could have set it to the most.
@@ -700,7 +738,7 @@ impl Writer {
         };
         header.published.store(number, Ordering::Release);
         self.back = Some(latest);
-        Ok(frame)
+        Ok(Ok(frame))
     }
 }
 
@@ -1688,5 +1726,47 @@ mod tests {
             let first = buf[0];
             assert!(buf.iter().all(|&b| b == first));
         }
+    }
+
+    #[test]
+    fn a_failed_fill_publishes_no_frame() {
+        let mut reader = Reader::create(4, 2).expect("memory for a view");
+        let mut writer = Writer::open(reader.name()).expect("writer");
+        let pacer = writer.pacer();
+        let started = SystemTime::now();
+
+        let first = writer
+            .publish([4, 2], 7, started, SEEN, 1, gray(10))
+            .expect("first frame");
+        assert_eq!(first.number, 1);
+        assert_eq!(pacer.published(), 1);
+        assert_eq!(reader.take().map(|frame| frame.number), Some(1));
+
+        let failed = writer
+            .try_publish([4, 2], 8, started, SEEN, 2, |pixels| {
+                pixels.fill(99);
+                Err("readback failed")
+            })
+            .expect("memory layout valid");
+        assert_eq!(failed, Err("readback failed"));
+        assert_eq!(pacer.published(), 1, "published counter must not advance");
+        assert!(
+            reader.take().is_none(),
+            "failed fill must not expose stale or partial pixels"
+        );
+
+        let second = writer
+            .try_publish([4, 2], 9, started, SEEN, 3, |pixels| {
+                gray(20)(pixels);
+                Ok::<(), &str>(())
+            })
+            .expect("memory layout valid")
+            .expect("subsequent publish succeeds");
+        assert_eq!(second.number, 2);
+        let taken = reader.take().expect("second frame published");
+        assert_eq!(taken.number, 2);
+        let mut pixels = vec![0; 4 * 2 * PIXEL];
+        reader.read(&mut pixels);
+        assert!(pixels.iter().all(|&b| b == 20));
     }
 }
