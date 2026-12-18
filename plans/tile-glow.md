@@ -5,7 +5,7 @@ Status: plan, awaiting approval (2026-12-15), read at 94861f08.
 ## Goal
 
 Fortress's lava and fire, and Fields' fire, glow and light what's near them, as 2D sprites already
-do ([showcase-aaa.md](showcase-aaa.md)'s item 5, [2d-glow.md](2d-glow.md)). The item's diagnosis
+do ([showcase-aaa.md](showcase-aaa.md)'s item 5). The item's diagnosis
 holds for Fortress only: Fields' fire isn't a tile (below).
 
 ## What the engine does now

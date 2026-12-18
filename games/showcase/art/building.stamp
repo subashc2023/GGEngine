@@ -4,23 +4,23 @@
     "art/building.py": "0a4f9ab391af3908d48dc7f2f2398c8d497559141716063735146689cd714093"
   },
   "outputs": {
-    "art/.building/bed.glb": "e743a0378e87f1a596362fbeacf89634f41bc88d95e268123644b27f2d6ed221",
-    "art/.building/bed_1.glb": "4a53d82e279707b9a871180a096dbc563bc68854636c3925cdf44fbd2c3dbeec",
-    "art/.building/bed_2.glb": "5987ec1ca6ffd6201565b516f67b3b2f2d72c1f141b0b1afc60f4e9126b6395f",
-    "art/.building/bed_3.glb": "79524a64092451af5ed2c65b3102b44eaf3ddf51e51e0aa58452129352311619",
-    "art/.building/furnace.glb": "4036be0757fc90eaeb52a8ee29b6d09e349bc885f7b1498a488738ab8c855a64",
-    "art/.building/furnace_1.glb": "3f2d619d34c423adf2bc105be346c84b8d8df038b8a2baeffe8624efe9189f63",
-    "art/.building/furnace_2.glb": "4c635cde685b19f6f86c015b377814a17f4f7f188546e845d4e404dbc213b896",
-    "art/.building/furnace_3.glb": "7f7a7886dde3ab7f6c838dd18bf3e319a31b83e95872a3e2ee1a7e83d9051c3f",
-    "art/.building/storehouse.glb": "26cc617d9663c323a25efec1e7fded7677f1b24c47bde73b63fdde166fbca716",
-    "art/.building/storehouse_1.glb": "0c3c31bf8f129a10f76ed73080899303a0a13c553c59791da85c8b852fe09e88",
-    "art/.building/storehouse_2.glb": "e1cf4edb3b8f9275aa4c7d539a0102ee0509ed9a2510e0fb606a981ea16c1cde",
-    "art/.building/storehouse_3.glb": "60033ad8d7762702adc2c76c7d4e25535ef235d69f827ac6482275e08665289c",
+    "art/.building/bed.glb": "e6e8ba9c5e55cc34c010536394600832b338b28a6427765a167a640d150f45e0",
+    "art/.building/bed_1.glb": "f348e7c84bd729fa01b7d51458fae944104a11f9d91d4fb1cded555bf4f8de02",
+    "art/.building/bed_2.glb": "655e8cc34da35177726d4320506046cb668ce61bc729cf6386bdf816a91aab84",
+    "art/.building/bed_3.glb": "7d79fd45584371ceb615b84a0f69fc4e6009368bb5719a60d4143cce0f39c437",
+    "art/.building/furnace.glb": "acbfc56c21720ad49097baa7a2dfa8f54cffac5c379e3d6b0735d2a09d059222",
+    "art/.building/furnace_1.glb": "3dc55f132d582a847c337140b96c5846546a5069d5f0c4f80010285f9c6a20de",
+    "art/.building/furnace_2.glb": "d3620848cbc2effd87bcaa670d8f6fb16e93f135e7ba9f1454c7b97a4ddabd9d",
+    "art/.building/furnace_3.glb": "5866ebf9d20d9b40295b04313ad671147901f4646546f61a48ddd958197aaa13",
+    "art/.building/storehouse.glb": "c0fdf5b8ae79d8e944039e34a4e6142ac080b3fbeb69023941b021c09fdd750d",
+    "art/.building/storehouse_1.glb": "3730c1d4521b808cf7eb5dd9f0ad797a07ef7d1671456d5c25b26d9f4f81864b",
+    "art/.building/storehouse_2.glb": "55bb48358ecf2fa5c7fed4abe2d3eec0ec02b8ffa327adfcc46e35fc156bc6dd",
+    "art/.building/storehouse_3.glb": "884728bfe52cb06e9954015e7401967707f516f3fc94e432c688491bba6a6bdf",
     "textures/building_baked.glow.png": "8fcf29d99eb5f69e6ffd86e17ec5d5014295b8e985df52ad2f3f40b5df47c00c",
-    "textures/building_baked.normal.png": "dbb41b3f553d27ab0a6ff84527ce9234c36421fb6f3bd0bdcdd752bd25c9496d",
-    "textures/building_baked.png": "85f47011eb5b3af11897444135690e531258b69cce6f01bc3153b7c122010dfd",
+    "textures/building_baked.normal.png": "8c0363bd5adb25e20f358ef52f916dea71e0a5984ab1d54bdf5e75fe38678436",
+    "textures/building_baked.png": "bf72dc1b41a3e84c7e299c98ae6411b013c4c27616a284de7143a440939454a9",
     "textures/building_baked.shadow.png": "233bacbbd1baff51b5282f52d1b220b49d2acf66b585d0b2932a860c358ebb35",
     "textures/building_baked.sheet": "1fa2fe5b45e56740705ce8dff0901b237aef895a0195d8ce6cf1c9da3651c5fd",
-    "textures/building_baked.surface.png": "73848b6c65df5db191c2b6ae395348b2352ff3bea3cdf397c6155e6d43025eda"
+    "textures/building_baked.surface.png": "cc152e5e064309a9651d100e8667eebbc4752f272beb9c999dc14e5c381cce8b"
   }
 }

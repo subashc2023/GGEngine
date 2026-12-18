@@ -118,19 +118,17 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
      outside every made chunk came from the generator one at a time, every frame: about 1.5 ms.
    - A chunk of spaces draws nothing. The two bridge worlds spent about 1.1 ms walking 24 empty
      chunks each, for 7 sprites.
-   - Chunks are built, and their sprites handed to the renderer, on the job system's threads:
-     [tile-world-drawing.md](tile-world-drawing.md).
+   - Chunks are built, and their sprites handed to the renderer, on the job system's threads.
    - Left: every sprite is still built each frame, as docs/DEFECTS.md says.
-4. **gg.ui's widget chrome**: done (2026-12-15), as [widget-chrome.md](widget-chrome.md) says.
+4. **gg.ui's widget chrome**: done (2026-12-15).
    Menu rows already had their highlight. Option rows show their arrows at rest, buttons are
    raised above fields, and the footer is inside the title-safe area.
 5. **Engine look features**, each a plan of its own: volumetric fog with sun shafts; soft
    particles; bounce light; bokeh.
-   - Glow and light in 2D and streaked particles: done ([2d-glow.md](2d-glow.md), 2026-12-15).
-   - Volumetric fog: [volumetric-fog.md](volumetric-fog.md), and the sky's light kept from
-     covered fog, so Sponza's Height fog view shows a shaft by day:
-     [fog-sky-occlusion.md](fog-sky-occlusion.md).
-   - Soft particles: done ([soft-particles.md](soft-particles.md), 2026-12-15).
+   - Glow and light in 2D and streaked particles: done (2026-12-15).
+   - Volumetric fog, and the sky's light kept from covered fog so Sponza's Height fog view shows a
+     shaft by day: done (2026-12-15).
+   - Soft particles: done (2026-12-15).
    - Left: Fortress's lava and Fields' fire. A tile map draws its sheet under one color, so no tile
      can glow without a per-tile emission.
 6. **Art**: characters, props and tile sets for the D-grade scenes, made with `gg art`. This is the

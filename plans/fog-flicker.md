@@ -33,8 +33,7 @@ its sky case at 5 levels: after the fix both its cases hold within 3 or less, ov
   and so passes the ripple on.
 - **The settle test** draws 96×64 pixels without antialiasing, so 6×4×64 froxels, each 0.25
   radians across. It compares frames 32 and 33 only. The sun's case reads 3 levels there and 5 over
-  frames 20 to 33. The sky's reads 4 and 5. Without history, 20
-  ([fog-sky-occlusion.md](fog-sky-occlusion.md)).
+  frames 20 to 33. The sky's reads 4 and 5 (20 without history).
 - **Scenes:** two take the volume. Sponza's Height fog view reaches 64 (density 0.3, falloff 0.9),
   volumetrics.ron 48 (0.14, 0.05). Fog through the closed form only: Sponza's other fog view,
   Welcome, Interface, World, the fps demo.
@@ -165,7 +164,7 @@ column measures the blur: 26 levels today.
 
 | | 1600×900 | 3840×2160 |
 |---|---|---|
-| Froxels ([volumetric-fog.md](volumetric-fog.md)) | 365,000 | 2.1 million |
+| Froxels | 365,000 | 2.1 million |
 | Comparison samples more a frame: a `shadowed` a froxel, 9 each | 3.3 million | 19 million |
 | Cover loads more: q's own texel | 0.4 million | 2.1 million |
 | The march's taps | as now: 6 ways of 8 | as now |
