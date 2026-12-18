@@ -279,7 +279,7 @@ impl Timer {
             return;
         }
         if let Some(query) = self.write(device, commands, slot) {
-            if self.flush_with_render_pass && !is_render && !self.each_pass() && query == 0 {
+            if self.flush_with_render_pass && !is_render && query == 0 {
                 flush_render_pass(device, commands);
             }
             if let Some((timeline, _)) = &self.timeline {
@@ -296,7 +296,7 @@ impl Timer {
             return;
         }
         if let Some(query) = self.write(device, commands, slot) {
-            if self.flush_with_render_pass && !self.in_render && !self.each_pass() {
+            if self.flush_with_render_pass && !self.in_render && self.left[slot] == 0 {
                 flush_render_pass(device, commands);
             }
             if let Some((timeline, _)) = &self.timeline {
@@ -407,6 +407,9 @@ fn read_clock(device: &Device) -> Result<u64> {
                 let raw = device.raw();
                 raw.cmd_reset_query_pool(commands, pool, 0, 1);
                 raw.cmd_write_timestamp2(commands, vk::PipelineStageFlags2::ALL_COMMANDS, pool, 0);
+                if device.timestamps_need_render_pass() {
+                    flush_render_pass(device, commands);
+                }
             })
             .and_then(|()| {
                 let flags = vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT;

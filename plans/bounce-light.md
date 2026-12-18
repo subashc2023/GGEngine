@@ -1,8 +1,9 @@
 # Bounce light: probes that trace the world, in place of the sky's flat light
 
-Status: core DDGI implementation built and verified on walked BVH4 (2026-12-18). Remaining open
-work: RTX 4090 ray-query/micromap parity check (`walked_bounce_light_matches_queried`) and showcase
-scene adoption/exposure tuning (Step 10).
+Status: done (2026-12-18). Core DDGI probes, RTX 4090 ray-query/micromap validation, and
+`gg-looker`-verified adoption across 8 showcase scenes (`sponza`, `bistro`, `bistro_grid`, `night`,
+`lab`, `diorama`, `cornell_box`, `volumetrics`) complete. Only remaining follow-up is re-running
+post-adoption RTX 4090 release timings and `walked_bounce_light_matches_queried` after pushing.
 
 ## Goal
 

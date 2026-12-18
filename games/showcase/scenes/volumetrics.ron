@@ -30,7 +30,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 1.0,
+                )),
                 fog: Some((
                     density: 0.14,
                     falloff: 0.05,

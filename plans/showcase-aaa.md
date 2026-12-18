@@ -129,8 +129,11 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
    - Volumetric fog, and the sky's light kept from covered fog so Sponza's Height fog view shows a
      shaft by day: done (2026-12-15).
    - Soft particles: done (2026-12-15).
-   - Left: Fortress's lava and Fields' fire. A tile map draws its sheet under one color, so no tile
-     can glow without a per-tile emission.
+   - Bounce light (DDGI probes): done (2026-12-18), adopted and tuned across 8 showcase scenes
+     (Sponza, Bistro, Sixteen Bistros, Night, Lab, Diorama, Cornell boxes, Volumetrics).
+   - Left: bokeh ([bokeh.md](bokeh.md)), fog flicker ([fog-flicker.md](fog-flicker.md)), and
+     Fortress's lava and Fields' fire ([tile-glow.md](tile-glow.md)). A tile map draws its sheet
+     under one color, so no tile can glow without a per-tile emission.
 6. **Art**: characters, props and tile sets for the D-grade scenes, made with `gg art`. This is the
    largest item.
 

@@ -9,7 +9,7 @@
                 primary: false,
             ),
             Environment: (
-                exposure: 15.0,
+                exposure: 15.25,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -30,7 +30,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: Some((
@@ -113,7 +115,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,
@@ -196,7 +200,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.35,
+                )),
                 fog: None,
                 reflections: Some((
                     distance: 100.0,
@@ -354,7 +360,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,
@@ -874,7 +882,7 @@
                 primary: false,
             ),
             Environment: (
-                exposure: 15.0,
+                exposure: 15.35,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -895,7 +903,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,
@@ -989,7 +999,7 @@
                 primary: false,
             ),
             Environment: (
-                exposure: 14.0,
+                exposure: 14.85,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
@@ -1010,7 +1020,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.35,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,

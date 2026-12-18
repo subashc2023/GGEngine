@@ -54,16 +54,20 @@ impl Layer for Lit {
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
-/// Takes frames until `wanted` accepts one, and returns it with its pixels.
-fn take_until(reader: &mut Reader, wanted: impl Fn(&Frame, &[u8]) -> bool) -> (Frame, Vec<u8>) {
+/// Takes frames until `wanted` accepts one, and returns it with its pixels and when it was taken.
+fn take_until(
+    reader: &mut Reader,
+    wanted: impl Fn(&Frame, &[u8]) -> bool,
+) -> (Frame, Vec<u8>, Instant) {
     let start = Instant::now();
     loop {
         assert!(start.elapsed() < DEADLINE, "no such frame came");
+        let before = Instant::now();
         if let Some(frame) = reader.take() {
             let mut pixels = vec![0; frame.bytes()];
             reader.read(&mut pixels);
             if wanted(&frame, &pixels) {
-                return (frame, pixels);
+                return (frame, pixels, before);
             }
         }
         thread::sleep(Duration::from_millis(1));
@@ -103,17 +107,24 @@ fn check(client: &mut Client) {
     client.call("view", memory).expect("the view published");
     reader.unlink();
 
-    let (frame, pixels) = take_until(&mut reader, |_, _| true);
+    let (frame, pixels, taken_at) = take_until(&mut reader, |_, _| true);
     assert_eq!(frame.size, [64, 32], "the size the client asked for");
     assert!(all(&pixels, [0, 255, 0, 255]), "the view cleared to green");
-    // The run is paced: it makes a frame ahead, but publishes it only once the client takes the
-    // one before.
+    // The run is paced: it makes a frame ahead, then waits up to PACED (100 ms) before publishing
+    // another while the client holds one. Under load, the 50 ms sleep can overshoot 100 ms, so
+    // allow one extra timed-out publish per 100 ms actually elapsed since `take`.
     thread::sleep(Duration::from_millis(50));
     let published = reader.published();
-    assert!(published <= frame.number + 1, "{published} published");
+    let elapsed = taken_at.elapsed();
+    let allowed = frame.number + 1 + u64::try_from(elapsed.as_millis() / 100).unwrap_or(u64::MAX);
+    assert!(
+        published <= allowed,
+        "{published} published after {elapsed:?} (frame {}, allowed {allowed})",
+        frame.number
+    );
 
     assert!(reader.ask([32, 16]));
-    let (frame, _) = take_until(&mut reader, |frame, _| frame.size == [32, 16]);
+    let (frame, _, _) = take_until(&mut reader, |frame, _| frame.size == [32, 16]);
     assert!(frame.started <= frame.published);
     // Frames carry the game's times for a frame before them, a wait for the client among them.
     // They don't carry the first wait's times, because a run's first frame measured is kept apart.
@@ -138,7 +149,7 @@ fn check(client: &mut Client) {
         "projection": {"Perspective": {"fov": 1.0, "near": 0.1}}});
     let set: ViewportState =
         (client.call_as("viewport", json!({ "viewpoint": viewpoint }))).expect("the viewport");
-    let (frame, _) = take_until(&mut reader, |frame, _| {
+    let (frame, _, _) = take_until(&mut reader, |frame, _| {
         frame.viewport_revision == set.revision
     });
     assert_eq!(Some(frame.viewpoint), set.viewpoint);
@@ -210,10 +221,10 @@ fn check(client: &mut Client) {
 /// The shortest time between the starts of consecutive frames among the next 16, by the run's
 /// clock. Takes each frame as it comes.
 fn shortest_apart(reader: &mut Reader) -> Duration {
-    let (mut last, _) = take_until(reader, |_, _| true);
+    let (mut last, _, _) = take_until(reader, |_, _| true);
     let mut shortest = Duration::MAX;
     for _ in 0..16 {
-        let (frame, _) = take_until(reader, |_, _| true);
+        let (frame, _, _) = take_until(reader, |_, _| true);
         if frame.number == last.number + 1 {
             let apart = Duration::from_nanos(frame.started.saturating_sub(last.started));
             shortest = shortest.min(apart);
@@ -226,10 +237,10 @@ fn shortest_apart(reader: &mut Reader) -> Duration {
 /// The mean time between the starts of the next 9 frames, by the run's clock, per frame the run
 /// made between them.
 fn mean_apart(reader: &mut Reader) -> Duration {
-    let (first, _) = take_until(reader, |_, _| true);
+    let (first, _, _) = take_until(reader, |_, _| true);
     let mut last = first;
     for _ in 0..8 {
-        (last, _) = take_until(reader, |_, _| true);
+        (last, _, _) = take_until(reader, |_, _| true);
     }
     let apart = Duration::from_nanos(last.started.saturating_sub(first.started));
     apart / u32::try_from(last.number - first.number).expect("8 frames or so")

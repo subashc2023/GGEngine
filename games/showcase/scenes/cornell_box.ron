@@ -218,7 +218,9 @@
                     power: (1.0, 1.0, 1.0),
                 ),
                 ambient_occlusion: None,
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.0625,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,

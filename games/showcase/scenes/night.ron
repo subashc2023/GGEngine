@@ -30,7 +30,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,
@@ -138,7 +140,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,
@@ -580,7 +584,9 @@
                     radius: 0.5,
                     strength: 1.0,
                 )),
-                bounce_light: None,
+                bounce_light: Some((
+                    spacing: 0.5,
+                )),
                 fog: None,
                 reflections: None,
                 depth_of_field: None,
