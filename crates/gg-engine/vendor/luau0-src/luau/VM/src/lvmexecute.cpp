@@ -790,7 +790,7 @@ reentry:
                         VM_PATCH_C(pc - 2, cachedslot);
                         setobj2t(L, res, ra);
                         luaC_barriert(L, h, ra);
-                        gg_settle(L); // GG
+                        gg_settle(L); // GG: settle rehash charge
                         VM_NEXT();
                     }
                     else
@@ -2828,7 +2828,7 @@ reentry:
 
                         if (!ttisnil(e))
                         {
-                            VM_CHARGE_WALK(ggfrom, index + 1); // GG
+                            VM_CHARGE_WALK(ggfrom, index + 1); // GG: charge array-part slots walked
                             setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(index + 1)), LU_TAG_ITERATOR);
                             setnvalue(ra + 3, double(index + 1));
                             setobj2s(L, ra + 4, e);
@@ -2850,7 +2850,7 @@ reentry:
 
                         if (!ttisnil(gval(n)))
                         {
-                            VM_CHARGE_WALK(ggfrom, index + 1); // GG
+                            VM_CHARGE_WALK(ggfrom, index + 1); // GG: charge hash-part slots walked
                             setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(index + 1)), LU_TAG_ITERATOR);
                             getnodekey(L, ra + 3, n);
                             setobj2s(L, ra + 4, gval(n));

@@ -1,5 +1,7 @@
 //! Circles: discs and rings, drawn on the engine's quad by their own shader.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::Vec4;
 
@@ -59,3 +61,10 @@ pub(crate) struct Params {
     thickness: f32,
     fade: f32,
 }
+
+const _: () = {
+    assert!(offset_of!(Params, color) == 0);
+    assert!(offset_of!(Params, thickness) == 16);
+    assert!(offset_of!(Params, fade) == 20);
+    assert!(size_of::<Params>() == 24);
+};

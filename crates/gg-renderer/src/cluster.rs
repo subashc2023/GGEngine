@@ -7,6 +7,7 @@
 //! It follows Olsson, Billeter and Assarsson, "Clustered Deferred and Forward Shading", HPG 2012.
 //! Slices grow exponentially with depth under perspective.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -192,6 +193,17 @@ pub(crate) struct ClusterData {
     unused: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(ClusterData, everywhere) == 0);
+    assert!(offset_of!(ClusterData, x) == 12);
+    assert!(offset_of!(ClusterData, y) == 28);
+    assert!(offset_of!(ClusterData, w) == 44);
+    assert!(offset_of!(ClusterData, depth) == 60);
+    assert!(offset_of!(ClusterData, slice_scale) == 76);
+    assert!(offset_of!(ClusterData, unused) == 100);
+    assert!(size_of::<ClusterData>() == 104);
+};
+
 /// `BinPush` in `shaders/clusters.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -215,6 +227,19 @@ struct BinPush {
     perspective: u32,
     light_words: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(BinPush, right) == 0);
+    assert!(offset_of!(BinPush, up) == 16);
+    assert!(offset_of!(BinPush, ahead) == 32);
+    assert!(offset_of!(BinPush, lights) == 48);
+    assert!(offset_of!(BinPush, copies) == 56);
+    assert!(offset_of!(BinPush, clusters) == 64);
+    assert!(offset_of!(BinPush, first) == 72);
+    assert!(offset_of!(BinPush, light_words) == 116);
+    assert!(size_of::<BinPush>() == 120);
+    assert!(size_of::<BinPush>() <= 128);
+};
 
 impl Lighting {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {

@@ -295,15 +295,6 @@ float3 brightened(float3 color) {
     return color * pow(brightest, push.exponent - 1.0);
 }
 
-// sRGB's encoding of linear values from 0 to 1, as the target writes them, and its decoding.
-float3 srgb_encoded(float3 value) {
-    return select(value <= 0.0031308, value * 12.92, 1.055 * pow(value, 1.0 / 2.4) - 0.055);
-}
-
-float3 srgb_decoded(float3 value) {
-    return select(value <= 0.04045, value / 12.92, pow((value + 0.055) / 1.055, 2.4));
-}
-
 [shader("fragment")]
 float4 fragment_main(float4 position: SV_Position) : SV_Target {
     // A pixel's position is its center, so its whole part is the pixel's. Pixels count from the
@@ -358,7 +349,7 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
     if (push.space == OUTPUT_SRGB) {
         // Encoded to dither, then decoded for the target to encode again.
         if (dithers) {
-            color = srgb_decoded(dithered(srgb_encoded(color), uint2(pixel), 255.0, keeps));
+            color = srgb_to_linear(dithered(linear_to_srgb(color), uint2(pixel), 255.0, keeps));
         }
         return float4(color, alpha);
     }

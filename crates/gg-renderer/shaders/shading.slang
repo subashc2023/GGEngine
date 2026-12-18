@@ -93,11 +93,6 @@ float3 unfolded(uint word) {
     return normalize(v);
 }
 
-// sRGB-encoded `c`, decoded.
-float linear(float c) {
-    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
-}
-
 // `packed`, unpacked as its mesh's `header` says.
 Vertex unpack(Header header, PackedVertex packed) {
     float3 steps = float3(packed.position_xy & 0xFFFF, packed.position_xy >> 16,
@@ -108,7 +103,8 @@ Vertex unpack(Header header, PackedVertex packed) {
     Vertex vertex;
     vertex.position = header.offset + steps * header.step;
     vertex.uv = header.uv_offset + uv * header.uv_scale;
-    vertex.color = float4(linear(color.r), linear(color.g), linear(color.b), color.a);
+    vertex.color = float4(srgb_to_linear(color.r), srgb_to_linear(color.g),
+                          srgb_to_linear(color.b), color.a);
     vertex.normal = unfolded(packed.normal);
     float sign = int(packed.position_z_sign) < 0 ? -1.0 : 1.0;
     vertex.tangent = float4(unfolded(packed.tangent), sign);

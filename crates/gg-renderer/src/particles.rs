@@ -10,6 +10,7 @@
 //! distances along the view first (`shaders/view_distances.slang`), because no pass samples the
 //! depth it tests.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -628,6 +629,18 @@ struct EmitPush {
     unused: u32,
 }
 
+const _: () = {
+    assert!(size_of::<EmitPush>() <= 128);
+    assert!(size_of::<EmitPush>() == 48);
+    assert!(offset_of!(EmitPush, pool) == 0);
+    assert!(offset_of!(EmitPush, emitter) == 8);
+    assert!(offset_of!(EmitPush, from) == 16);
+    assert!(offset_of!(EmitPush, count) == 24);
+    assert!(offset_of!(EmitPush, first) == 28);
+    assert!(offset_of!(EmitPush, shift) == 32);
+    assert!(offset_of!(EmitPush, unused) == 44);
+};
+
 /// `DrawPush` in `shaders/particles.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -645,6 +658,19 @@ struct DrawPush {
     frame: u64,
 }
 
+const _: () = {
+    assert!(size_of::<DrawPush>() <= 128);
+    assert!(size_of::<DrawPush>() == 120);
+    assert!(offset_of!(DrawPush, clip_from_world) == 0);
+    assert!(offset_of!(DrawPush, pool) == 64);
+    assert!(offset_of!(DrawPush, look) == 72);
+    assert!(offset_of!(DrawPush, right) == 80);
+    assert!(offset_of!(DrawPush, distances) == 92);
+    assert!(offset_of!(DrawPush, up) == 96);
+    assert!(offset_of!(DrawPush, unused_up) == 108);
+    assert!(offset_of!(DrawPush, frame) == 112);
+};
+
 /// `DistancesPush` in `shaders/view_distances.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -655,6 +681,15 @@ struct DistancesPush {
     /// The projection's third row's Z and W, then its fourth's.
     rows: Vec4,
 }
+
+const _: () = {
+    assert!(size_of::<DistancesPush>() <= 128);
+    assert!(size_of::<DistancesPush>() == 32);
+    assert!(offset_of!(DistancesPush, size) == 0);
+    assert!(offset_of!(DistancesPush, depth) == 8);
+    assert!(offset_of!(DistancesPush, target) == 12);
+    assert!(offset_of!(DistancesPush, rows) == 16);
+};
 
 /// `Look` in `shaders/particle.slang`, field for field.
 #[repr(C)]
@@ -680,6 +715,18 @@ struct GpuLook {
     softness: f32,
     unused: [u32; 3],
 }
+
+const _: () = {
+    assert!(size_of::<GpuLook>() == 128);
+    assert!(offset_of!(GpuLook, color_birth) == 0);
+    assert!(offset_of!(GpuLook, color_death) == 16);
+    assert!(offset_of!(GpuLook, acceleration) == 32);
+    assert!(offset_of!(GpuLook, size) == 48);
+    assert!(offset_of!(GpuLook, id) == 56);
+    assert!(offset_of!(GpuLook, cells) == 64);
+    assert!(offset_of!(GpuLook, texture) == 72);
+    assert!(offset_of!(GpuLook, unused) == 116);
+};
 
 /// `Emission` in `shaders/particle.slang`, field for field.
 #[repr(C)]
@@ -715,6 +762,17 @@ struct GpuEmission {
     unused: u32,
 }
 
+const _: () = {
+    assert!(size_of::<GpuEmission>() == 320);
+    assert!(offset_of!(GpuEmission, from) == 0);
+    assert!(offset_of!(GpuEmission, to) == 64);
+    assert!(offset_of!(GpuEmission, burst_at) == 128);
+    assert!(offset_of!(GpuEmission, shape) == 192);
+    assert!(offset_of!(GpuEmission, speed) == 208);
+    assert!(offset_of!(GpuEmission, births) == 240);
+    assert!(offset_of!(GpuEmission, unused) == 316);
+};
+
 /// `Emitter` in `shaders/particle.slang`: an emitter's part of a frame, look first.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -722,6 +780,12 @@ struct GpuEmitter {
     look: GpuLook,
     emission: GpuEmission,
 }
+
+const _: () = {
+    assert!(size_of::<GpuEmitter>() == 448);
+    assert!(offset_of!(GpuEmitter, look) == 0);
+    assert!(offset_of!(GpuEmitter, emission) == 128);
+};
 
 /// `emission`'s softness as the shaders take it: 0 unless it's finite and more than 0.
 fn softness(emission: &Emission) -> f32 {

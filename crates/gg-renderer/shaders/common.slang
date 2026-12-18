@@ -3,6 +3,8 @@
 #pragma once
 
 static const float PI = 3.14159265358979;
+static const float HALF_PI = 1.57079632679490;
+static const float TAU = 6.28318530717959;
 
 // The largest finite half float: the view's colors are half floats.
 static const float BRIGHTEST = 65504.0;
@@ -16,8 +18,11 @@ static const float FARTHEST = 1.0e30;
 // there's no normal.
 static const float UNREFLECTING = 0.5;
 
-// `Sampler::LinearClamp`'s index in the bindless set.
+// Sampler indices in the bindless set: `Sampler::LinearClamp`, `Sampler::LinearRepeat` and
+// `COMPARISON_SAMPLER` in gg-gpu's bindless.rs.
 static const uint LINEAR_CLAMP = 0;
+static const uint LINEAR_REPEAT = 2;
+static const uint COMPARISON_SAMPLER = 9;
 
 // Luminance weights: Rec. 709's, the sRGB primaries' own, as ASC CDL's saturation weighs them.
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
@@ -34,12 +39,24 @@ float3 finite(float3 color) {
     return clamp(select(nan, float3(0.0), color), 0.0, BRIGHTEST);
 }
 
+// sRGB transfer function for unclamped values in 0 to 1: decoded to linear, and encoded back.
+float srgb_to_linear(float c) {
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+float3 srgb_to_linear(float3 c) {
+    return select(c <= 0.04045, c / 12.92, pow((c + 0.055) / 1.055, 2.4));
+}
+
+float3 linear_to_srgb(float3 c) {
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+
 // `value`, each channel 0 to 1, as the view's colors hold it for its sRGB image, which the tonemap
 // pass writes clamped, to store it as its byte over 255: decoded from sRGB, which the image
 // encodes again.
 float3 stored_as(float3 value) {
-    float3 v = saturate(value);
-    return select(v <= 0.04045, v / 12.92, pow((v + 0.055) / 1.055, 2.4));
+    return srgb_to_linear(saturate(value));
 }
 
 // `t` eased from 0 to 1, with no change of slope at either end that an eye finds as a line.

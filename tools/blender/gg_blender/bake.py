@@ -51,30 +51,40 @@ def bake(ob, name, size=1024, ao=True, ao_distance=None, samples=16, ao_samples=
     wants_alpha = any(_driven(s, "Alpha") or s.inputs["Alpha"].default_value < 1.0 for _, s in surfaces)
     wants_normal = any(_driven(s, "Normal") for _, s in surfaces)
 
-    color = _image(f"{name}_color", size, srgb=True, alpha=wants_alpha)
-    orm = _image(f"{name}_orm", size, srgb=False)
-    normal = _image(f"{name}_normal", size, srgb=False) if wants_normal else None
-    scratch = _image(f"{name}_scratch", size, srgb=False)
+    created = []
     try:
-        with _setup(ob, margin, ao_distance):
-            _emit(surfaces, "Base Color", color, samples)
-            alpha = _channel(surfaces, "Alpha", scratch, samples) if wants_alpha else None
-            roughness = _channel(surfaces, "Roughness", scratch, samples)
-            metallic = _channel(surfaces, "Metallic", scratch, samples)
-            occlusion = _ao(surfaces, scratch, ao_samples) if ao else np.ones_like(roughness)
-            if normal is not None:
-                _normal(surfaces, normal, samples)
-    finally:
-        bpy.data.images.remove(scratch)
-    pixels = _pixels(color)
-    if alpha is not None:
-        pixels[:, 3] = alpha
-    _store(color, pixels)
-    _store(orm, np.stack([occlusion, roughness, metallic, np.ones_like(roughness)], axis=1))
-    if normal is not None:
-        # Packed, so the glTF exporter embeds the bake rather than looking for a file.
-        normal.pack()
-    material = _material(name, color, orm, normal, wants_alpha)
+        color = _image(f"{name}_color", size, srgb=True, alpha=wants_alpha)
+        created.append(color)
+        orm = _image(f"{name}_orm", size, srgb=False)
+        created.append(orm)
+        normal = _image(f"{name}_normal", size, srgb=False) if wants_normal else None
+        if normal is not None:
+            created.append(normal)
+        scratch = _image(f"{name}_scratch", size, srgb=False, float_buffer=True)
+        try:
+            with _setup(ob, margin, ao_distance):
+                _emit(surfaces, "Base Color", color, samples)
+                alpha = _channel(surfaces, "Alpha", scratch, samples) if wants_alpha else None
+                roughness = _channel(surfaces, "Roughness", scratch, samples)
+                metallic = _channel(surfaces, "Metallic", scratch, samples)
+                occlusion = _ao(surfaces, scratch, ao_samples) if ao else np.ones_like(roughness)
+                if normal is not None:
+                    _normal(surfaces, normal, samples)
+        finally:
+            bpy.data.images.remove(scratch)
+        pixels = _pixels(color)
+        if alpha is not None:
+            pixels[:, 3] = alpha
+        _store(color, pixels)
+        _store(orm, np.stack([occlusion, roughness, metallic, np.ones_like(roughness)], axis=1))
+        if normal is not None:
+            # Packed, so the glTF exporter embeds the bake rather than looking for a file.
+            normal.pack()
+        material = _material(name, color, orm, normal, wants_alpha)
+    except BaseException:
+        for image in created:
+            bpy.data.images.remove(image)
+        raise
     ob.data.materials.clear()
     ob.data.materials.append(material)
     return {"color": color, "orm": orm, "normal": normal, "material": material}
@@ -109,11 +119,12 @@ def _driven(surface, name):
     return surface.inputs[name].is_linked
 
 
-def _image(name, size, srgb, alpha=False):
-    image = bpy.data.images.new(name, size, size, alpha=alpha, float_buffer=not srgb)
-    image.colorspace_settings.name = "sRGB" if srgb else "Non-Color"
+def _image(name, size, srgb, alpha=False, float_buffer=False):
+    image = bpy.data.images.new(name, size, size, alpha=alpha, float_buffer=float_buffer)
     if image.name != name:
+        bpy.data.images.remove(image)
         raise ValueError(f"an image named {name!r} exists already: give the bake another name")
+    image.colorspace_settings.name = "sRGB" if srgb else "Non-Color"
     return image
 
 
@@ -121,26 +132,40 @@ def _image(name, size, srgb, alpha=False):
 def _setup(ob, margin, ao_distance):
     """Cycles bakes `ob` alone, with a world for occlusion's reach; restores what it changed."""
     scene = bpy.context.scene
-    saved = (scene.render.engine, scene.cycles.device, scene.cycles.samples, scene.world)
+    saved = (
+        scene.render.engine,
+        scene.cycles.device,
+        scene.cycles.samples,
+        scene.world,
+        scene.render.bake.margin,
+        scene.render.bake.margin_type,
+    )
     hidden = [o for o in scene.objects if o is not ob and not o.hide_render]
     world = bpy.data.worlds.new(f"{ob.name}_bake_world")
-    world.light_settings.distance = ao_distance
-    cycles(scene)
-    # On the CPU, a bake is the same to the bit each run, so a rebuild rewrites only what changed.
-    # Metal's differs in a few texels each run; at a game's sizes it is also slower to start.
-    scene.cycles.device = "CPU"
-    scene.world = world
-    scene.render.bake.margin = margin
-    scene.render.bake.margin_type = "EXTEND"
-    for o in hidden:
-        o.hide_render = True
     try:
+        world.light_settings.distance = ao_distance
+        cycles(scene)
+        # On the CPU, a bake is the same to the bit each run, so a rebuild rewrites only what changed.
+        # Metal's differs in a few texels each run; at a game's sizes it is also slower to start.
+        scene.cycles.device = "CPU"
+        scene.world = world
+        scene.render.bake.margin = margin
+        scene.render.bake.margin_type = "EXTEND"
+        for o in hidden:
+            o.hide_render = True
         with _only_selected(ob):
             yield
     finally:
         for o in hidden:
             o.hide_render = False
-        scene.render.engine, scene.cycles.device, scene.cycles.samples, scene.world = saved
+        (
+            scene.render.engine,
+            scene.cycles.device,
+            scene.cycles.samples,
+            scene.world,
+            scene.render.bake.margin,
+            scene.render.bake.margin_type,
+        ) = saved
         bpy.data.worlds.remove(world)
 
 

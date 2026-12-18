@@ -10,6 +10,7 @@
 //! [`occlusion_size`]. A last pass then upsamples it to the view's size, weighting each
 //! neighbor by how near its depth is.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -171,6 +172,21 @@ struct Push {
     accumulation: u64,
 }
 
+const _: () = {
+    assert!(offset_of!(Push, levels) == 0);
+    assert!(offset_of!(Push, terms) == 8);
+    assert!(offset_of!(Push, denoised) == 16);
+    assert!(offset_of!(Push, view_mul) == 24);
+    assert!(offset_of!(Push, view_add) == 32);
+    assert!(offset_of!(Push, size) == 48);
+    assert!(offset_of!(Push, view) == 56);
+    assert!(offset_of!(Push, depths) == 64);
+    assert!(offset_of!(Push, starts) == 92);
+    assert!(offset_of!(Push, accumulation) == 120);
+    assert!(size_of::<Push>() == 128);
+    assert!(size_of::<Push>() <= 128);
+};
+
 /// `Accumulation` in `shaders/ao.slang`, field for field, for the last denoise.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -181,6 +197,15 @@ struct Accumulation {
     taken: u32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(Accumulation, previous_clip_from_view) == 0);
+    assert!(offset_of!(Accumulation, history) == 64);
+    assert!(offset_of!(Accumulation, accumulated) == 68);
+    assert!(offset_of!(Accumulation, taken) == 72);
+    assert!(offset_of!(Accumulation, unused) == 76);
+    assert!(size_of::<Accumulation>() == 80);
+};
 
 /// Maps the occlusion's view space to where an earlier frame saw each point.
 ///

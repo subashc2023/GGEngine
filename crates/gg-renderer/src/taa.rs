@@ -16,6 +16,7 @@
 //!   offsets change it;
 //! - the flicker test's, which keeps the luminance of a pixel that flickers as the view moves.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -137,12 +138,29 @@ struct Resolve {
     drawn_size: [u32; 2],
 }
 
+const _: () = {
+    assert!(size_of::<Resolve>() == 208);
+    assert!(offset_of!(Resolve, world_from_clip) == 0);
+    assert!(offset_of!(Resolve, previous_clip_from_world) == 64);
+    assert!(offset_of!(Resolve, jitter) == 128);
+    assert!(offset_of!(Resolve, size) == 136);
+    assert!(offset_of!(Resolve, colors) == 144);
+    assert!(offset_of!(Resolve, history_scale) == 176);
+    assert!(offset_of!(Resolve, drawn_size) == 200);
+};
+
 /// `Push` in `shaders/taa.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct ResolvePush {
     resolve: u64,
 }
+
+const _: () = {
+    assert!(size_of::<ResolvePush>() <= 128);
+    assert!(size_of::<ResolvePush>() == 8);
+    assert!(offset_of!(ResolvePush, resolve) == 0);
+};
 
 /// The last resolving frame.
 ///

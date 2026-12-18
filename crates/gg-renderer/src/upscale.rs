@@ -7,6 +7,7 @@
 //! size, and this pass upscales the colors and IDs before the canvas. The tonemapping sharpens the
 //! colors it upscaled ([`SHARPNESS`]). The canvas, tonemap and outline draw at the view's own size.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::thread;
 
@@ -59,6 +60,15 @@ struct UpscalePush {
     rendered: [u32; 2],
     size: [u32; 2],
 }
+
+const _: () = {
+    assert!(size_of::<UpscalePush>() <= 128);
+    assert!(size_of::<UpscalePush>() == 24);
+    assert!(offset_of!(UpscalePush, colors) == 0);
+    assert!(offset_of!(UpscalePush, ids) == 4);
+    assert!(offset_of!(UpscalePush, rendered) == 8);
+    assert!(offset_of!(UpscalePush, size) == 16);
+};
 
 /// Upscales the view's colors and IDs, its colors alone where nothing reads the IDs, or its IDs
 /// alone where TAA upscaled the colors.

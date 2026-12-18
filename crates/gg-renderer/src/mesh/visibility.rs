@@ -4,6 +4,8 @@
 //! The opaque and masked model shaders' kept meshlets draw into the visibility buffer. This module
 //! also first finds the view's normals there, for reflections.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::math::Mat4;
@@ -34,6 +36,20 @@ struct Shading {
     unused: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(Shading, clip_from_world) == 0);
+    assert!(offset_of!(Shading, clear) == 64);
+    assert!(offset_of!(Shading, size) == 80);
+    assert!(offset_of!(Shading, instances) == 88);
+    assert!(offset_of!(Shading, params_words) == 92);
+    assert!(offset_of!(Shading, slots) == 96);
+    assert!(offset_of!(Shading, meshlets) == 104);
+    assert!(offset_of!(Shading, previous) == 112);
+    assert!(offset_of!(Shading, mip_scale) == 120);
+    assert!(offset_of!(Shading, unused) == 124);
+    assert!(size_of::<Shading>() == 128);
+};
+
 /// What the shading pushes: `ShadePush` in `shaders/visibility.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -49,6 +65,21 @@ struct ShadePush {
     motion: u32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(ShadePush, shading) == 0);
+    assert!(offset_of!(ShadePush, frame) == 8);
+    assert!(offset_of!(ShadePush, runs) == 16);
+    assert!(offset_of!(ShadePush, commands) == 24);
+    assert!(offset_of!(ShadePush, transforms) == 32);
+    assert!(offset_of!(ShadePush, params) == 40);
+    assert!(offset_of!(ShadePush, visibility) == 48);
+    assert!(offset_of!(ShadePush, target) == 52);
+    assert!(offset_of!(ShadePush, motion) == 56);
+    assert!(offset_of!(ShadePush, unused) == 60);
+    assert!(size_of::<ShadePush>() == 64);
+    assert!(size_of::<ShadePush>() <= 128);
+};
 
 /// The game's view, for shading from its visibility buffer.
 pub(crate) struct Shaded {

@@ -1,6 +1,8 @@
 //! Lights, handed to the renderer each frame as plain data, after KHR_lights_punctual, and their
 //! GPU form.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::{Vec3, libm};
 
@@ -87,6 +89,17 @@ pub(crate) struct GpuLight {
     angle_scale: f32,
     angle_offset: f32,
 }
+
+const _: () = {
+    assert!(offset_of!(GpuLight, position) == 0);
+    assert!(offset_of!(GpuLight, kind) == 12);
+    assert!(offset_of!(GpuLight, direction) == 16);
+    assert!(offset_of!(GpuLight, inverse_range) == 28);
+    assert!(offset_of!(GpuLight, color) == 32);
+    assert!(offset_of!(GpuLight, angle_scale) == 44);
+    assert!(offset_of!(GpuLight, angle_offset) == 48);
+    assert!(size_of::<GpuLight>() == 52);
+};
 
 impl GpuLight {
     pub(crate) fn new(light: &RenderLight) -> Self {

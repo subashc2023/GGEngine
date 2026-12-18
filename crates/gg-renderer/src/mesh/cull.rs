@@ -10,6 +10,7 @@
 //! levels of detail, and `shaders/meshlets.slang` culls kept instances' meshlets. Each view draws
 //! what it keeps indirectly: a draw per run and level, or one of a run's kept meshlets.
 
+use std::mem::offset_of;
 use std::sync::atomic::AtomicBool;
 
 use bytemuck::NoUninit;
@@ -788,6 +789,15 @@ struct GpuRun {
     passes: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(GpuRun, first) == 0);
+    assert!(offset_of!(GpuRun, sphere) == 16);
+    assert!(offset_of!(GpuRun, levels) == 32);
+    assert!(offset_of!(GpuRun, vertices) == 80);
+    assert!(offset_of!(GpuRun, passes) == 88);
+    assert!(size_of::<GpuRun>() == 92);
+};
+
 /// `Copy` in `shaders/gather.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, NoUninit)]
@@ -799,6 +809,16 @@ struct GpuCopy {
     source: u32,
     source_params: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(GpuCopy, dest) == 0);
+    assert!(offset_of!(GpuCopy, dest_params) == 4);
+    assert!(offset_of!(GpuCopy, count) == 8);
+    assert!(offset_of!(GpuCopy, params_words) == 12);
+    assert!(offset_of!(GpuCopy, source) == 16);
+    assert!(offset_of!(GpuCopy, source_params) == 20);
+    assert!(size_of::<GpuCopy>() == 24);
+};
 
 /// `Push` in `shaders/gather.slang`.
 #[repr(C)]
@@ -821,6 +841,23 @@ struct GatherPush {
     params_words: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(GatherPush, copies) == 0);
+    assert!(offset_of!(GatherPush, frame_transforms) == 8);
+    assert!(offset_of!(GatherPush, frame_ids) == 16);
+    assert!(offset_of!(GatherPush, frame_params) == 24);
+    assert!(offset_of!(GatherPush, scene) == 32);
+    assert!(offset_of!(GatherPush, order) == 40);
+    assert!(offset_of!(GatherPush, transforms) == 48);
+    assert!(offset_of!(GatherPush, ids) == 56);
+    assert!(offset_of!(GatherPush, params) == 64);
+    assert!(offset_of!(GatherPush, copy_count) == 72);
+    assert!(offset_of!(GatherPush, frame) == 80);
+    assert!(offset_of!(GatherPush, params_words) == 92);
+    assert!(size_of::<GatherPush>() == 96);
+    assert!(size_of::<GatherPush>() <= 128);
+};
+
 /// `Level` in `shaders/culling.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, NoUninit)]
@@ -831,6 +868,15 @@ struct GpuLevel {
     meshlet_first: u32,
     meshlet_count: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(GpuLevel, start) == 0);
+    assert!(offset_of!(GpuLevel, count) == 4);
+    assert!(offset_of!(GpuLevel, error) == 8);
+    assert!(offset_of!(GpuLevel, meshlet_first) == 12);
+    assert!(offset_of!(GpuLevel, meshlet_count) == 16);
+    assert!(size_of::<GpuLevel>() == 20);
+};
 
 /// `View` in `shaders/culling.slang`.
 #[repr(C)]
@@ -862,6 +908,19 @@ struct GpuView {
     /// Y in the next 12; from bit 24, the power of two of pixels a tile is wide.
     placed: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(GpuView, planes) == 0);
+    assert!(offset_of!(GpuView, w) == 192);
+    assert!(offset_of!(GpuView, x) == 208);
+    assert!(offset_of!(GpuView, y) == 224);
+    assert!(offset_of!(GpuView, z) == 240);
+    assert!(offset_of!(GpuView, w_slope) == 256);
+    assert!(offset_of!(GpuView, eye) == 288);
+    assert!(offset_of!(GpuView, previous) == 304);
+    assert!(offset_of!(GpuView, placed) == 316);
+    assert!(size_of::<GpuView>() == 320);
+};
 
 /// Words in a view's tiles, and in a [`GpuView`].
 const TILE_WORDS: usize = TILES;
@@ -961,6 +1020,23 @@ struct MeshletPush {
     unused: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(MeshletPush, runs) == 0);
+    assert!(offset_of!(MeshletPush, blocks) == 8);
+    assert!(offset_of!(MeshletPush, levels) == 16);
+    assert!(offset_of!(MeshletPush, views) == 24);
+    assert!(offset_of!(MeshletPush, transforms) == 32);
+    assert!(offset_of!(MeshletPush, scratch) == 40);
+    assert!(offset_of!(MeshletPush, counts) == 48);
+    assert!(offset_of!(MeshletPush, pyramid) == 56);
+    assert!(offset_of!(MeshletPush, bounds) == 64);
+    assert!(offset_of!(MeshletPush, commands) == 72);
+    assert!(offset_of!(MeshletPush, run_count) == 80);
+    assert!(offset_of!(MeshletPush, unused) == 92);
+    assert!(size_of::<MeshletPush>() == 96);
+    assert!(size_of::<MeshletPush>() <= 128);
+};
+
 /// `Push` in `shaders/cull.slang`, which says why it takes each address.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, NoUninit)]
@@ -985,6 +1061,27 @@ struct CullPush {
     params_words: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(CullPush, runs) == 0);
+    assert!(offset_of!(CullPush, blocks) == 8);
+    assert!(offset_of!(CullPush, levels) == 16);
+    assert!(offset_of!(CullPush, views) == 24);
+    assert!(offset_of!(CullPush, transforms) == 32);
+    assert!(offset_of!(CullPush, ids) == 40);
+    assert!(offset_of!(CullPush, params) == 48);
+    assert!(offset_of!(CullPush, kept_transforms) == 56);
+    assert!(offset_of!(CullPush, kept_ids) == 64);
+    assert!(offset_of!(CullPush, kept_params) == 72);
+    assert!(offset_of!(CullPush, commands) == 80);
+    assert!(offset_of!(CullPush, scratch) == 88);
+    assert!(offset_of!(CullPush, counts) == 96);
+    assert!(offset_of!(CullPush, pyramid) == 104);
+    assert!(offset_of!(CullPush, run_count) == 112);
+    assert!(offset_of!(CullPush, params_words) == 124);
+    assert!(size_of::<CullPush>() == 128);
+    assert!(size_of::<CullPush>() <= 128);
+};
+
 /// `Push` in `shaders/pyramid.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, NoUninit)]
@@ -999,6 +1096,16 @@ struct PyramidPush {
     depth: u32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(PyramidPush, pyramid) == 0);
+    assert!(offset_of!(PyramidPush, source) == 8);
+    assert!(offset_of!(PyramidPush, target) == 20);
+    assert!(offset_of!(PyramidPush, depth) == 32);
+    assert!(offset_of!(PyramidPush, unused) == 36);
+    assert!(size_of::<PyramidPush>() == 40);
+    assert!(size_of::<PyramidPush>() <= 128);
+};
 
 /// The planes of `clip_from_world`'s view in Vulkan's clip space.
 ///

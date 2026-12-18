@@ -1,12 +1,9 @@
 // What the sky's shaders and trace.slang share:
 // - where a world way falls in an equirectangular image, mapped as Khronos's glTF Sample Renderer
 //   and three.js do: center column toward +X, a quarter across toward -Z, top row straight up;
-// - a cube face's texel as its way, by Vulkan's table of cube map faces, and back.
+// - a cube face's texel as its way, by Vulkan's table of cube map faces.
 
 #include "common.slang"
-
-// `Sampler::LinearRepeat`'s index in the bindless set.
-static const uint LINEAR_REPEAT = 2;
 
 // The arcsine of `a`, from -0.5 to 0.5, by Cephes' `asinf` polynomial: within 3e-7 of it.
 float small_asin(float a) {
@@ -83,20 +80,4 @@ float3 cube_direction(uint face, float2 texel, float size) {
     default: direction = float3(-st.x, -st.y, -1.0); break;
     }
     return normalize(direction);
-}
-
-// The face way `d` falls on, by its largest axis, and its point there from -1 to 1, as
-// `cube_direction`'s `texel / size * 2 - 1`.
-float2 cube_point(float3 d, out uint face) {
-    float3 a = abs(d);
-    if (a.x >= a.y && a.x >= a.z) {
-        face = d.x > 0.0 ? 0 : 1;
-        return float2(d.x > 0.0 ? -d.z : d.z, -d.y) / a.x;
-    }
-    if (a.y >= a.z) {
-        face = d.y > 0.0 ? 2 : 3;
-        return float2(d.x, d.y > 0.0 ? d.z : -d.z) / a.y;
-    }
-    face = d.z > 0.0 ? 4 : 5;
-    return float2(d.z > 0.0 ? d.x : -d.x, -d.y) / a.z;
 }

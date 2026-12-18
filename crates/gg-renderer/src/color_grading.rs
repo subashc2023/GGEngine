@@ -1,6 +1,8 @@
 //! Color grading (`shaders/color_grading.slang`). The bloom pass applies it before the canvas and
 //! the tonemapper.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::libm::{exp2f, log2f};
 use gg_core::math::{Mat3, Vec2, Vec3};
@@ -154,6 +156,14 @@ pub(crate) struct ColorGradingData {
     offset: [f32; 4],
     power: [f32; 4],
 }
+
+const _: () = {
+    assert!(offset_of!(ColorGradingData, balance) == 0);
+    assert!(offset_of!(ColorGradingData, slope) == 48);
+    assert!(offset_of!(ColorGradingData, offset) == 64);
+    assert!(offset_of!(ColorGradingData, power) == 80);
+    assert!(size_of::<ColorGradingData>() == 96);
+};
 
 impl ColorGradingData {
     /// What a pass that doesn't grade pushes.

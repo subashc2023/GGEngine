@@ -1502,8 +1502,6 @@ float hit_weight(Hit hit, Found at, float3 direction, float3 last_at, float3 las
 static const uint SKY_WIDTH = 1024;
 // The atmosphere's grid: its cube is smooth, as the sun's disk is a light.
 static const uint2 ATMOSPHERE_GRID = uint2(256, 128);
-// The most cells a grid has.
-static const uint SKY_CELLS = SKY_WIDTH * SKY_WIDTH / 2;
 // 2^32, what the sums count the cells' chances out of.
 static const float WORDS = 4294967296.0;
 

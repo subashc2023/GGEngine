@@ -6,6 +6,7 @@
 //! from the last one's toward what the meter calls for, as [`AutoExposure`] says. Every reader
 //! takes that exposure as a fixed one.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -171,6 +172,18 @@ struct ExposurePush {
     low: f32,
     high: f32,
 }
+
+const _: () = {
+    assert!(offset_of!(ExposurePush, bins) == 0);
+    assert!(offset_of!(ExposurePush, metered) == 8);
+    assert!(offset_of!(ExposurePush, size) == 16);
+    assert!(offset_of!(ExposurePush, colors) == 24);
+    assert!(offset_of!(ExposurePush, unexposed) == 28);
+    assert!(offset_of!(ExposurePush, low) == 32);
+    assert!(offset_of!(ExposurePush, high) == 36);
+    assert!(size_of::<ExposurePush>() == 40);
+    assert!(size_of::<ExposurePush>() <= 128);
+};
 
 /// Meters the view: a pipeline per pass.
 pub(crate) struct ExposurePass {

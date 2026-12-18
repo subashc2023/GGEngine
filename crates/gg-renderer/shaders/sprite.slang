@@ -38,6 +38,7 @@
 // through the world steps a texel at a time, and its texels line up with a still one's of the same
 // scale. Its shadows snap alike.
 
+#include "common.slang"
 #include "shading.slang"
 #include "fog.slang"
 
@@ -241,12 +242,6 @@ float3 cornered(Sprite sprite, float2 quad) {
     return lerp(top, bottom, quad.y);
 }
 
-// `value`, each channel 0 to 1 and linear, as the sRGB-encoded byte over 255 that decoded to it.
-float3 encoded(float3 value) {
-    float3 v = saturate(value);
-    return select(v <= 0.0031308, v * 12.92, 1.055 * pow(v, 1.0 / 2.4) - 0.055);
-}
-
 // How far a texture coordinate times its texture's size can round off, in texels: about a
 // thousandth at 8,192. An edge that near a texel's is taken as on it, and the bounds keep that far
 // inside texel centers, which a sampler truncating within a texel could cross.
@@ -423,14 +418,15 @@ MarkedTargets shown(Varyings input) {
     float2 mapped = float2(0.0);
     if ((sprite.flags & NORMAL_MAP) != 0) {
         Texture2D normals = textures[NonUniformResourceIndex(sprite.normal_map)];
-        mapped = encoded(normals.SampleGrad(sampler, uv, across, down).rgb).xy * 2.0 - 1.0;
+        mapped = linear_to_srgb(saturate(normals.SampleGrad(sampler, uv, across, down).rgb)).xy
+            * 2.0 - 1.0;
         material.flags = NORMAL_MAPPED;
     }
     // Rough, not metallic and unoccluded without a map.
     float4 surface = float4(1.0, 1.0, 0.0, 1.0);
     if ((sprite.flags & SURFACE_MAP) != 0) {
         Texture2D surfaces = textures[NonUniformResourceIndex(sprite.surface_map)];
-        surface.rgb = encoded(surfaces.SampleGrad(sampler, uv, across, down).rgb);
+        surface.rgb = linear_to_srgb(saturate(surfaces.SampleGrad(sampler, uv, across, down).rgb));
     }
     // Loaded whole for its addresses, as model.slang's fragments load it.
     Frame whole = loadAligned<8>(push.frame);

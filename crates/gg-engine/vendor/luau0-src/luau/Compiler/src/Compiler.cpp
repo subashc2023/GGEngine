@@ -5623,6 +5623,7 @@ struct Compiler
     Exports exports;
 };
 
+// GG: removed `setCompileOptionsForNativeCompilation`; scripts keep the engine's fixed `optimizationLevel`.
 void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, AstNameTable& names, const CompileOptions& inputOptions)
 {
     LUAU_TIMETRACE_SCOPE("compileOrThrow", "Compiler");
@@ -5643,6 +5644,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     Compiler::FunctionVisitor functionVisitor(functions);
     root->visit(&functionVisitor);
 
+    // GG: removed `functionVisitor.hasNativeFunction` override of `options.optimizationLevel`.
     Compiler compiler(bytecode, options, names);
 
     // since access to some global objects may result in values that change over time, we block imports from non-readonly tables

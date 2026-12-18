@@ -10,6 +10,7 @@
 //! ([`upscale::SHARPNESS`](crate::upscale::SHARPNESS)), and blends the bloom into them where
 //! bloom's last pass doesn't ([`Late`]).
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -202,3 +203,14 @@ struct TonemapPush {
     bloom_share: f32,
     sharpness: f32,
 }
+
+const _: () = {
+    assert!(size_of::<TonemapPush>() <= 128);
+    assert!(size_of::<TonemapPush>() == 64);
+    assert!(offset_of!(TonemapPush, origin) == 0);
+    assert!(offset_of!(TonemapPush, image) == 8);
+    assert!(offset_of!(TonemapPush, bloom) == 44);
+    assert!(offset_of!(TonemapPush, bloom_size) == 48);
+    assert!(offset_of!(TonemapPush, bloom_share) == 56);
+    assert!(offset_of!(TonemapPush, sharpness) == 60);
+};

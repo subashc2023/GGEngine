@@ -12,6 +12,7 @@
 //
 // `Push` matches `PrefilterPush` in src/sky.rs field for field.
 
+#include "common.slang"
 #include "equirect.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];

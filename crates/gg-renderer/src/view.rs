@@ -1,6 +1,7 @@
 //! The game's view, which the meshes draw into, its outline of a set of IDs, and its place in the
 //! frame.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -346,6 +347,17 @@ struct ViewPush {
     white: f32,
 }
 
+const _: () = {
+    assert!(size_of::<ViewPush>() <= 128);
+    assert!(size_of::<ViewPush>() == 36);
+    assert!(offset_of!(ViewPush, origin) == 0);
+    assert!(offset_of!(ViewPush, scale) == 8);
+    assert!(offset_of!(ViewPush, size) == 16);
+    assert!(offset_of!(ViewPush, image) == 24);
+    assert!(offset_of!(ViewPush, space) == 28);
+    assert!(offset_of!(ViewPush, white) == 32);
+};
+
 /// What the outline's first pass pushes: `Push` in `shaders/outline_distances.slang`, field for
 /// field.
 #[repr(C)]
@@ -363,6 +375,17 @@ struct DistancePush {
     reach: u32,
 }
 
+const _: () = {
+    assert!(size_of::<DistancePush>() <= 128);
+    assert!(size_of::<DistancePush>() == 32);
+    assert!(offset_of!(DistancePush, list) == 0);
+    assert!(offset_of!(DistancePush, size) == 8);
+    assert!(offset_of!(DistancePush, image) == 16);
+    assert!(offset_of!(DistancePush, target) == 20);
+    assert!(offset_of!(DistancePush, count) == 24);
+    assert!(offset_of!(DistancePush, reach) == 28);
+};
+
 /// What the outline's second pass pushes: `Push` in `shaders/outline.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -375,3 +398,12 @@ struct OutlinePush {
     width: f32,
     reach: u32,
 }
+
+const _: () = {
+    assert!(size_of::<OutlinePush>() <= 128);
+    assert!(size_of::<OutlinePush>() == 28);
+    assert!(offset_of!(OutlinePush, color) == 0);
+    assert!(offset_of!(OutlinePush, image) == 16);
+    assert!(offset_of!(OutlinePush, width) == 20);
+    assert!(offset_of!(OutlinePush, reach) == 24);
+};

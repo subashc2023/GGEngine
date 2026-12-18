@@ -434,6 +434,7 @@ struct BuiltinVisitor : AstVisitor
                 }
                 else
                 {
+                    // GG: disable matching global builtins unconditionally without checking `getGlobalState`.
                     if (AstName name = names.get(*ptr); name.value)
                     {
                         Builtin builtin = Builtin{AstName(), name};

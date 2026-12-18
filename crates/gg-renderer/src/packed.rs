@@ -17,6 +17,8 @@
 //! Shaders reach every part through the buffer's address. See how `shaders/model.slang` and
 //! `shaders/skin.slang` read them.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::math::{BVec3, Vec2, Vec3, libm};
@@ -64,6 +66,16 @@ pub struct PackedVertex {
     pub color: [u8; 4],
 }
 
+const _: () = {
+    assert!(size_of::<PackedVertex>() == 24);
+    assert!(offset_of!(PackedVertex, position) == 0);
+    assert!(offset_of!(PackedVertex, sign) == 6);
+    assert!(offset_of!(PackedVertex, normal) == 8);
+    assert!(offset_of!(PackedVertex, tangent) == 12);
+    assert!(offset_of!(PackedVertex, uv) == 16);
+    assert!(offset_of!(PackedVertex, color) == 20);
+};
+
 /// A skinned vertex's joints and weights, after its mesh's vertices in the buffer.
 ///
 /// It is `SkinVertex` in `shaders/skin.slang`. Each frame, the renderer moves the vertex to where
@@ -79,6 +91,12 @@ pub struct SkinVertex {
     /// A vertex whose weights add up to 0 stays where it is.
     pub weights: [u16; 4],
 }
+
+const _: () = {
+    assert!(size_of::<SkinVertex>() == 16);
+    assert!(offset_of!(SkinVertex, joints) == 0);
+    assert!(offset_of!(SkinVertex, weights) == 8);
+};
 
 impl SkinVertex {
     /// A vertex moved by `joints` by `weights`.
@@ -119,6 +137,14 @@ pub struct Packing {
     pub uv_scale: Vec2,
 }
 
+const _: () = {
+    assert!(size_of::<Packing>() == 32);
+    assert!(offset_of!(Packing, offset) == 0);
+    assert!(offset_of!(Packing, step) == 12);
+    assert!(offset_of!(Packing, uv_offset) == 16);
+    assert!(offset_of!(Packing, uv_scale) == 24);
+};
+
 /// What a mesh's buffer starts with: `Header` in `shaders/model.slang`.
 ///
 /// It holds the mesh's [`Packing`], and where its meshlets' parts and its [`SkinVertex`]es start.
@@ -137,7 +163,15 @@ struct Header {
 /// How many vertices' room a [`Header`] takes: `HEADER` in `shaders/model.slang`.
 pub(crate) const HEADER_VERTICES: usize = 2;
 
-const _: () = assert!(size_of::<Header>() == HEADER_VERTICES * size_of::<PackedVertex>());
+const _: () = {
+    assert!(size_of::<Header>() == HEADER_VERTICES * size_of::<PackedVertex>());
+    assert!(size_of::<Header>() == 48);
+    assert!(offset_of!(Header, packing) == 0);
+    assert!(offset_of!(Header, meshlets) == 32);
+    assert!(offset_of!(Header, meshlet_vertices) == 36);
+    assert!(offset_of!(Header, triangles) == 40);
+    assert!(offset_of!(Header, skin) == 44);
+};
 
 /// What draws a meshlet, in a mesh's buffer: `Meshlet` in `shaders/model.slang`.
 #[repr(C)]
@@ -150,6 +184,14 @@ struct GpuMeshlet {
     triangle_count: u32,
 }
 
+const _: () = {
+    assert!(size_of::<GpuMeshlet>() == 16);
+    assert!(offset_of!(GpuMeshlet, vertices) == 0);
+    assert!(offset_of!(GpuMeshlet, vertex_count) == 4);
+    assert!(offset_of!(GpuMeshlet, triangles) == 8);
+    assert!(offset_of!(GpuMeshlet, triangle_count) == 12);
+};
+
 /// What culls a meshlet, in the renderer's table of them: `MeshletBounds` in `shaders/cull.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
@@ -160,6 +202,14 @@ pub(crate) struct MeshletBounds {
     cone: u32,
     triangles: u32,
 }
+
+const _: () = {
+    assert!(size_of::<MeshletBounds>() == 24);
+    assert!(offset_of!(MeshletBounds, center) == 0);
+    assert!(offset_of!(MeshletBounds, radius) == 12);
+    assert!(offset_of!(MeshletBounds, cone) == 16);
+    assert!(offset_of!(MeshletBounds, triangles) == 20);
+};
 
 /// Some of a mesh's triangles, of few vertices. Views cull and draw them apart from the rest.
 #[derive(Clone, Copy, Debug, PartialEq)]

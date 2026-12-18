@@ -10,6 +10,7 @@
 //! Its sun lights once, as [`SkyImage`] says. The [`atmosphere`]'s sky is prefiltered the same way,
 //! from a cube its sky table makes without the sun's disk.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::thread;
 
@@ -274,6 +275,16 @@ pub(crate) struct SkyData {
     pub(crate) luminance: f32,
 }
 
+const _: () = {
+    assert!(size_of::<SkyData>() == 24);
+    assert!(offset_of!(SkyData, sky) == 0);
+    assert!(offset_of!(SkyData, irradiance) == 4);
+    assert!(offset_of!(SkyData, specular) == 8);
+    assert!(offset_of!(SkyData, specular_levels) == 12);
+    assert!(offset_of!(SkyData, brdf) == 16);
+    assert!(offset_of!(SkyData, luminance) == 20);
+};
+
 /// The sky's light the view's pass shades by: [`SkyData`], and the cube's slot, each level
 /// averaging the one before, with its texels a side at its first level. `Frame` holds the cube's
 /// two at its end, `radiance` and `radiance_size` in `shaders/mesh.slang`.
@@ -297,6 +308,19 @@ struct PrefilterPush {
     rotation: f32,
 }
 
+const _: () = {
+    assert!(size_of::<PrefilterPush>() <= 128);
+    assert!(size_of::<PrefilterPush>() == 40);
+    assert!(offset_of!(PrefilterPush, sun) == 0);
+    assert!(offset_of!(PrefilterPush, source_size) == 8);
+    assert!(offset_of!(PrefilterPush, source) == 16);
+    assert!(offset_of!(PrefilterPush, target) == 20);
+    assert!(offset_of!(PrefilterPush, size) == 24);
+    assert!(offset_of!(PrefilterPush, roughness) == 28);
+    assert!(offset_of!(PrefilterPush, samples) == 32);
+    assert!(offset_of!(PrefilterPush, rotation) == 36);
+};
+
 /// `Push` in `shaders/sky.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -305,6 +329,14 @@ struct DrawPush {
     sky: u32,
     scale: f32,
 }
+
+const _: () = {
+    assert!(size_of::<DrawPush>() <= 128);
+    assert!(size_of::<DrawPush>() == 72);
+    assert!(offset_of!(DrawPush, world_from_clip) == 0);
+    assert!(offset_of!(DrawPush, sky) == 64);
+    assert!(offset_of!(DrawPush, scale) == 68);
+};
 
 /// The pipelines that prefilter the sky and draw it behind the world.
 pub(crate) struct SkyPass {

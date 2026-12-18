@@ -1,6 +1,8 @@
 //! The fog's cover: what hides the sky from the air in the fog's volume, drawn straight down round
 //! the eye each frame.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::{DVec3, Mat4, Vec2, Vec3, Vec4};
 
@@ -97,6 +99,17 @@ pub(super) struct CoverData {
     texture: u32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(CoverData, corner) == 0);
+    assert!(offset_of!(CoverData, per_unit) == 8);
+    assert!(offset_of!(CoverData, bottom) == 12);
+    assert!(offset_of!(CoverData, rise) == 16);
+    assert!(offset_of!(CoverData, size) == 20);
+    assert!(offset_of!(CoverData, texture) == 24);
+    assert!(offset_of!(CoverData, unused) == 28);
+    assert!(size_of::<CoverData>() == 32);
+};
 
 #[cfg(test)]
 mod tests {

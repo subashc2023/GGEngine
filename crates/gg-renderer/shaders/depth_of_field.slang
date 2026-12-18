@@ -37,8 +37,6 @@ static const uint TILE = 8;
 static const float SPACING = 1.25;
 static const uint MOST_RINGS = 5;
 
-static const float TAU = 6.28318530717959;
-
 struct Push {
     // The view's size; its depth's, which may be less; half the view's rounded up, and its tiles
     // each way.

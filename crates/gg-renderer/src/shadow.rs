@@ -32,6 +32,7 @@
 //! behind that glass takes the light it lets through (`passed_through` in
 //! `shaders/shading.slang`).
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -923,6 +924,17 @@ pub(crate) struct ShadowData {
     /// vector. A map holds its cascade's box from its first texel.
     passing_at: [Vec4; 2],
 }
+
+const _: () = {
+    assert!(size_of::<ShadowData>() == 224);
+    assert!(offset_of!(ShadowData, light_from_world) == 0);
+    assert!(offset_of!(ShadowData, cascades) == 64);
+    assert!(offset_of!(ShadowData, maps) == 128);
+    assert!(offset_of!(ShadowData, view_depth) == 144);
+    assert!(offset_of!(ShadowData, light) == 160);
+    assert!(offset_of!(ShadowData, passing) == 176);
+    assert!(offset_of!(ShadowData, passing_at) == 192);
+};
 
 /// [`ShadowData::passing`] where glass doesn't cast: `NO_PASSING` in `shaders/shading.slang`.
 const NO_PASSING: u32 = u32::MAX;

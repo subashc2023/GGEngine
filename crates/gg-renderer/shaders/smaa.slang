@@ -112,9 +112,8 @@ float3 unseen(float3 shown, float3 below) {
 
 // The Rec. 709 luma of `color` as `seen` shows it, sRGB-encoded as the reference's colors are.
 float perceptual(float3 color) {
-    float3 c = seen(finite(color)).shown;
-    float3 encoded = select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055);
-    return dot(encoded, float3(0.2126, 0.7152, 0.0722));
+    float3 encoded = linear_to_srgb(seen(finite(color)).shown);
+    return luminance(encoded);
 }
 
 // The perceptual luma at `at`, clamped to the view as the reference's point sampler clamps.

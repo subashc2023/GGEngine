@@ -33,13 +33,6 @@
 static const uint BENT_STEPS = 32;
 static const uint BENT_HALVINGS = 6;
 
-// World point `world` on screen, by the draws' `clip_from_world` in a view `view` pixels across and
-// down.
-float3 screen_at(float4x4 clip_from_world, float2 view, float3 world) {
-    float4 clip = mul(clip_from_world, float4(world, 1.0));
-    return float3((clip.xy / clip.w * 0.5 + 0.5) * view, clip.z / clip.w);
-}
-
 // The world point at `screen`, a point on screen.
 float3 world_at(Frame* frame, float2 view, float3 screen) {
     float2 normalized = screen.xy / view * 2.0 - 1.0;
@@ -256,17 +249,6 @@ float3 lobe_colors(Frame* frame, float2 view, float2 pixel, float variance) {
 // `w`.
 float pixels_per_unit(float4x4 clip_from_world, float2 view, float w) {
     return 0.5 * view.y * length(clip_from_world[1].xyz) / w;
-}
-
-// The pixels a way of tangent 1 off `way` spans at infinity, square to the view: none under an
-// orthographic view, where any spread of ways spans the view.
-float pixels_per_tangent(float4x4 clip_from_world, float2 view, float3 way) {
-    float3 ahead = clip_from_world[3].xyz;
-    if (!(dot(ahead, ahead) > 0.0)) {
-        return FARTHEST;
-    }
-    float facing = max(dot(way, normalize(ahead)), 1e-3);
-    return 0.5 * view.y * length(clip_from_world[1].xyz) / facing;
 }
 
 // The roughness of GGX whose reflection's ways spread by `variance` each way, in tangents squared,

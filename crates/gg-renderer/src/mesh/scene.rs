@@ -1,6 +1,7 @@
 //! The world's batched meshes, opaque and glass: [`Scene`], the changes the engine fills, and
 //! [`Kept`], what a renderer keeps of them on the GPU.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -129,6 +130,15 @@ pub(crate) struct Record {
     changed: [u32; 2],
     params: [u32; MeshDraw::MAX_PARAMS / 4],
 }
+
+const _: () = {
+    assert!(offset_of!(Record, transform) == 0);
+    assert!(offset_of!(Record, previous) == 64);
+    assert!(offset_of!(Record, id) == 128);
+    assert!(offset_of!(Record, changed) == 136);
+    assert!(offset_of!(Record, params) == 144);
+    assert!(size_of::<Record>() == 208);
+};
 
 const RECORD: u64 = size_of::<Record>() as u64;
 

@@ -20,6 +20,7 @@
 //! [`Way::Normals`]: crate::mesh::Way::Normals
 //! [`Way::BackFaces`]: crate::mesh::Way::BackFaces
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -114,6 +115,13 @@ pub(crate) struct ReflectionData {
     max_roughness: f32,
 }
 
+const _: () = {
+    assert!(size_of::<ReflectionData>() == 12);
+    assert!(offset_of!(ReflectionData, colors) == 0);
+    assert!(offset_of!(ReflectionData, surfaces) == 4);
+    assert!(offset_of!(ReflectionData, max_roughness) == 8);
+};
+
 impl ReflectionData {
     /// What the passes that find normals for the trace read: the roughness past which they mark a
     /// surface as showing no reflection.
@@ -156,6 +164,18 @@ struct Trace {
     unused: [u32; 2],
 }
 
+const _: () = {
+    assert!(size_of::<Trace>() == 256);
+    assert!(offset_of!(Trace, previous_clip_from_view) == 0);
+    assert!(offset_of!(Trace, view_from_world) == 64);
+    assert!(offset_of!(Trace, view_mul) == 128);
+    assert!(offset_of!(Trace, size) == 152);
+    assert!(offset_of!(Trace, starts) == 184);
+    assert!(offset_of!(Trace, scale) == 232);
+    assert!(offset_of!(Trace, normals) == 236);
+    assert!(offset_of!(Trace, unused) == 248);
+};
+
 /// `Push` in `shaders/reflections.slang`, field for field, for every pass.
 #[repr(C)]
 #[derive(Clone, Copy, Default, NoUninit)]
@@ -173,6 +193,18 @@ struct Push {
     depth_add: f32,
     thickness: f32,
 }
+
+const _: () = {
+    assert!(size_of::<Push>() <= 128);
+    assert!(size_of::<Push>() == 72);
+    assert!(offset_of!(Push, pyramid) == 0);
+    assert!(offset_of!(Push, trace) == 8);
+    assert!(offset_of!(Push, depths) == 16);
+    assert!(offset_of!(Push, size) == 24);
+    assert!(offset_of!(Push, source_size) == 32);
+    assert!(offset_of!(Push, surfaces) == 48);
+    assert!(offset_of!(Push, thickness) == 68);
+};
 
 /// The size of depth pyramid level `level`: the view's halved that many times, rounded up.
 fn level_size(size: [u32; 2], level: usize) -> [u32; 2] {

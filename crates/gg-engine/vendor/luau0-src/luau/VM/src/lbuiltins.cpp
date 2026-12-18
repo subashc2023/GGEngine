@@ -1008,7 +1008,7 @@ static int luauF_rawset(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
         L->ggowed = false; // GG: the insert may owe for a rehash, settled once done; FASTCALL set savedpc
         setobj2t(L, luaH_set(L, t, args), args + 1);
         luaC_barriert(L, t, args + 1);
-        gg_settle(L); // GG
+        gg_settle(L); // GG: settle rehash charge
         return 1;
     }
 
@@ -1027,7 +1027,7 @@ static int luauF_tinsert(lua_State* L, StkId res, TValue* arg0, int nresults, St
         L->ggowed = false; // GG: the insert may owe for a rehash, settled once done; FASTCALL set savedpc
         setobj2t(L, luaH_setnum(L, t, pos), args);
         luaC_barriert(L, t, args);
-        gg_settle(L); // GG
+        gg_settle(L); // GG: settle rehash charge
         return 0;
     }
 

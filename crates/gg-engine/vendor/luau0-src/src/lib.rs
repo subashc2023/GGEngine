@@ -11,6 +11,7 @@ pub struct Build {
     max_cstack_size: usize,
     // Use longjmp instead of C++ exceptions
     use_longjmp: bool,
+    // GG: `enable_codegen` removed; Luau's JIT sources are omitted (README.md).
     // Vector size, must be 3 (default) or 4
     vector_size: usize,
 }
@@ -37,6 +38,7 @@ impl Default for Build {
             host: env::var("HOST").ok(),
             max_cstack_size: 1000000,
             use_longjmp: false,
+            // GG: `enable_codegen` removed; Luau's JIT sources are omitted (README.md).
             vector_size: 3,
         }
     }
@@ -217,6 +219,8 @@ impl Build {
             .out_dir(&build_dir)
             .compile(ast_lib_name);
 
+        // GG: `CodeGen` library omitted; scripts run only in the VM (README.md).
+
         // Build `Common` library
         let common_lib_name = "luaucommon";
         let common_source_dir = luau_source_dir.join("Common").join("src");
@@ -237,21 +241,7 @@ impl Build {
             .out_dir(&build_dir)
             .compile(bytecode_lib_name);
 
-        // Build `Inliner` library
-        let inliner_lib_name = "luauinliner";
-        let inliner_source_dir = luau_source_dir.join("Inliner").join("src");
-        let inliner_include_dir = luau_source_dir.join("Inliner").join("include");
-        config
-            .clone()
-            .include(&inliner_include_dir)
-            .include(&bytecode_include_dir)
-            .include(&bytecode_source_dir)
-            .include(&vm_include_dir)
-            .include(&vm_source_dir)
-            .define("LUAJITINLINER_API", "extern \"C\"")
-            .add_files_by_ext_sorted(&inliner_source_dir, "cpp")
-            .out_dir(&build_dir)
-            .compile(inliner_lib_name);
+        // GG: `Inliner` library omitted; the JIT inliner is unused without `CodeGen` (README.md).
 
         // Build `Compiler` library
         let compiler_lib_name = "luaucompiler";
@@ -315,10 +305,10 @@ impl Build {
             .out_dir(&build_dir)
             .compile(vm_lib_name);
 
+        // GG: `CodeGen` and `Inliner` omitted from linked libraries (README.md).
         Artifacts {
             lib_dir: build_dir,
             libs: vec![
-                inliner_lib_name.to_string(),
                 vm_lib_name.to_string(),
                 bytecode_lib_name.to_string(),
                 compiler_lib_name.to_string(),

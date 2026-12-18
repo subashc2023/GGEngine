@@ -2,7 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #pragma once
 
-#include "Luau/ggpow.h"
+#include "Luau/ggpow.h" // GG: libm's pow
 
 #include <math.h>
 #include <cstdint>

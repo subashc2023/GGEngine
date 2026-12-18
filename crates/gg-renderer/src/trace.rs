@@ -48,6 +48,7 @@
 //! [`Tracing`]: crate::Tracing
 
 use std::collections::{HashMap, HashSet};
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -222,6 +223,18 @@ struct Traced {
     flags: u32,
 }
 
+const _: () = {
+    assert!(size_of::<Traced>() == 104);
+    assert!(offset_of!(Traced, vertices) == 0);
+    assert!(offset_of!(Traced, indices) == 8);
+    assert!(offset_of!(Traced, material) == 16);
+    assert!(offset_of!(Traced, emitters) == 20);
+    assert!(offset_of!(Traced, tint) == 24);
+    assert!(offset_of!(Traced, emissive) == 40);
+    assert!(offset_of!(Traced, world_from_unorm) == 52);
+    assert!(offset_of!(Traced, flags) == 100);
+};
+
 impl Traced {
     /// In [`Traced::flags`]: rays find the instance's back faces too. `TRACED_BOTH_FACES` in
     /// `shaders/trace.slang`.
@@ -286,6 +299,13 @@ struct Instance {
     triangles: [u32; 2],
 }
 
+const _: () = {
+    assert!(size_of::<Instance>() == 64);
+    assert!(offset_of!(Instance, counts_from_world) == 0);
+    assert!(offset_of!(Instance, nodes) == 48);
+    assert!(offset_of!(Instance, triangles) == 56);
+};
+
 impl Instance {
     /// In an instance's [`Placed::bits`]: rays find its back faces too. In a part's first word,
     /// it's `BOTH_FACES` in `shaders/trace.slang`.
@@ -315,6 +335,20 @@ struct TraceData {
     sky_turn: [f32; 2],
 }
 
+const _: () = {
+    assert!(size_of::<TraceData>() == 176);
+    assert!(offset_of!(TraceData, world_from_clip) == 0);
+    assert!(offset_of!(TraceData, scene) == 64);
+    assert!(offset_of!(TraceData, instances) == 72);
+    assert!(offset_of!(TraceData, size) == 80);
+    assert!(offset_of!(TraceData, taken) == 88);
+    assert!(offset_of!(TraceData, parts) == 108);
+    assert!(offset_of!(TraceData, center) == 116);
+    assert!(offset_of!(TraceData, rows) == 128);
+    assert!(offset_of!(TraceData, glass_as_cycles) == 164);
+    assert!(offset_of!(TraceData, sky_turn) == 168);
+};
+
 /// `TracePush` in `shaders/trace.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -331,6 +365,21 @@ struct TracePush {
     refitting: u32,
 }
 
+const _: () = {
+    assert!(size_of::<TracePush>() <= 128);
+    assert!(size_of::<TracePush>() == 72);
+    assert!(offset_of!(TracePush, trace) == 0);
+    assert!(offset_of!(TracePush, frame) == 8);
+    assert!(offset_of!(TracePush, traced) == 16);
+    assert!(offset_of!(TracePush, sums) == 24);
+    assert!(offset_of!(TracePush, emitters) == 32);
+    assert!(offset_of!(TracePush, tree) == 40);
+    assert!(offset_of!(TracePush, sky) == 48);
+    assert!(offset_of!(TracePush, coat) == 56);
+    assert!(offset_of!(TracePush, emitter_count) == 64);
+    assert!(offset_of!(TracePush, refitting) == 68);
+};
+
 /// `OpacityPush` in `shaders/opacity.slang`, field for field, then to its alignment.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -346,6 +395,18 @@ struct OpacityPush {
     level: u32,
     padding: u32,
 }
+
+const _: () = {
+    assert!(size_of::<OpacityPush>() <= 128);
+    assert!(size_of::<OpacityPush>() == 56);
+    assert!(offset_of!(OpacityPush, vertices) == 0);
+    assert!(offset_of!(OpacityPush, indices) == 8);
+    assert!(offset_of!(OpacityPush, frame) == 16);
+    assert!(offset_of!(OpacityPush, opacity) == 24);
+    assert!(offset_of!(OpacityPush, records) == 32);
+    assert!(offset_of!(OpacityPush, level) == 48);
+    assert!(offset_of!(OpacityPush, padding) == 52);
+};
 
 /// Where the device has micromaps: BLASes over opacity micromaps for the meshes of instances whose
 /// test is their material's mask alone, by which rays skip the test where its answer is certain.

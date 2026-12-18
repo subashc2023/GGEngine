@@ -5,6 +5,8 @@
 //! and wide and smooth lines are optional features. As quads, a run of lines of any widths is one
 //! instanced draw, and draws the same on every device.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::{Vec3, Vec4};
 
@@ -54,3 +56,11 @@ pub(crate) struct Params {
     color: [f32; 4],
     width: f32,
 }
+
+const _: () = {
+    assert!(offset_of!(Params, from) == 0);
+    assert!(offset_of!(Params, to) == 12);
+    assert!(offset_of!(Params, color) == 24);
+    assert!(offset_of!(Params, width) == 40);
+    assert!(size_of::<Params>() == 44);
+};

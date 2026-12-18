@@ -102,7 +102,7 @@ static void preinit_state(lua_State* L, global_State* g)
     L->namecall = NULL;
     L->cachedslot = 0;
     L->singlestep = false;
-    L->ggowed = false; // GG
+    L->ggowed = false; // GG: no owed work yet (ggcharge.h)
     L->isactive = false;
     L->activememcat = 0;
     L->finalizers = NULL;

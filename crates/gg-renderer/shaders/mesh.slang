@@ -13,6 +13,8 @@
 // - `Behind` and `Split`: `BehindData` and `SplitData` in src/behind.rs.
 // - `Push` and `Frame`: `Push` and `FrameData` in src/mesh/draw.rs.
 
+#include "common.slang"
+
 // The bindless set: cube textures, as the sky's prefiltered light is, through `cubes`; volumes, as
 // the fog's is, through `volumes`; the sampler that compares depth, `COMPARISON_SAMPLER`, through
 // `comparisons`.
@@ -21,9 +23,6 @@
 [[vk::binding(0, 0)]] Texture3D volumes[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
 [[vk::binding(1, 0)]] SamplerComparisonState comparisons[];
-
-// Its index in the bindless set.
-static const uint COMPARISON_SAMPLER = 9;
 
 struct Corner {
     float3 position;

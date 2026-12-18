@@ -4,6 +4,7 @@
 //! It goes down and up bloom's chain between passes of its own (`shaders/view_blur.slang`), as far
 //! as its width asks. Bloom keeps some of every level, which glows. This keeps only the deepest.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -91,6 +92,17 @@ struct BlurPush {
     target: u32,
     share: f32,
 }
+
+const _: () = {
+    assert!(size_of::<BlurPush>() <= 128);
+    assert!(size_of::<BlurPush>() == 32);
+    assert!(offset_of!(BlurPush, size) == 0);
+    assert!(offset_of!(BlurPush, source_size) == 8);
+    assert!(offset_of!(BlurPush, view) == 16);
+    assert!(offset_of!(BlurPush, level) == 20);
+    assert!(offset_of!(BlurPush, target) == 24);
+    assert!(offset_of!(BlurPush, share) == 28);
+};
 
 pub(crate) struct ViewBlurPass {
     first: ComputePipeline,

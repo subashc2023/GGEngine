@@ -3,6 +3,7 @@
 //! The blur is gathered at half size into near and far fields, then composited by their circles of
 //! confusion (`shaders/depth_of_field.slang`).
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -185,6 +186,18 @@ struct DepthOfFieldPush {
     rows: f32,
     per_row: f32,
 }
+
+const _: () = {
+    assert!(offset_of!(DepthOfFieldPush, size) == 0);
+    assert!(offset_of!(DepthOfFieldPush, depth_size) == 8);
+    assert!(offset_of!(DepthOfFieldPush, halved_size) == 16);
+    assert!(offset_of!(DepthOfFieldPush, tiles) == 24);
+    assert!(offset_of!(DepthOfFieldPush, colors) == 32);
+    assert!(offset_of!(DepthOfFieldPush, add) == 60);
+    assert!(offset_of!(DepthOfFieldPush, per_row) == 84);
+    assert!(size_of::<DepthOfFieldPush>() == 88);
+    assert!(size_of::<DepthOfFieldPush>() <= 128);
+};
 
 pub(crate) struct DepthOfFieldPass {
     downsample: ComputePipeline,

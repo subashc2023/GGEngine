@@ -18,6 +18,7 @@
 //! [`Way::GlassBacks`]: crate::mesh::Way::GlassBacks
 //! [`Way::GlassDepth`]: crate::mesh::Way::GlassDepth
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -72,6 +73,17 @@ struct Push {
     depth_target: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(Push, size) == 0);
+    assert!(offset_of!(Push, source_size) == 8);
+    assert!(offset_of!(Push, source) == 16);
+    assert!(offset_of!(Push, target) == 20);
+    assert!(offset_of!(Push, depth) == 24);
+    assert!(offset_of!(Push, depth_target) == 28);
+    assert!(size_of::<Push>() == 32);
+    assert!(size_of::<Push>() <= 128);
+};
+
 /// What glass reads of the view behind it: `Behind` in `shaders/mesh.slang`, field for field. All
 /// 0 in every pass but the one drawing glass.
 #[repr(C)]
@@ -91,6 +103,17 @@ pub(crate) struct BehindData {
     thickness: f32,
 }
 
+const _: () = {
+    assert!(offset_of!(BehindData, world_from_clip) == 0);
+    assert!(offset_of!(BehindData, colors) == 64);
+    assert!(offset_of!(BehindData, levels) == 92);
+    assert!(offset_of!(BehindData, depth) == 96);
+    assert!(offset_of!(BehindData, backs) == 100);
+    assert!(offset_of!(BehindData, back_normals) == 104);
+    assert!(offset_of!(BehindData, thickness) == 108);
+    assert!(size_of::<BehindData>() == 112);
+};
+
 /// Where what blends splits at the view's nearest glass: `Split` in `shaders/mesh.slang`, field
 /// for field. All 0, drawing it whole, in every pass but the two that draw it apart.
 #[repr(C)]
@@ -102,6 +125,12 @@ pub(crate) struct SplitData {
     /// `shaders/mesh.slang`.
     side: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(SplitData, depth) == 0);
+    assert!(offset_of!(SplitData, side) == 4);
+    assert!(size_of::<SplitData>() == 8);
+};
 
 impl SplitData {
     /// What's behind the glass whose depth is bindless texture `depth`, for the pass before glass

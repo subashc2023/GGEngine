@@ -7,6 +7,7 @@
 //! Where only the tonemapping reads the view after the bloom, the tonemapping blends the bloom in
 //! as it reads the view ([`Late`]). The last pass would read and write the view whole for it.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -66,6 +67,18 @@ struct BloomPush {
     does: u32,
     color_grading: ColorGradingData,
 }
+
+const _: () = {
+    assert!(offset_of!(BloomPush, size) == 0);
+    assert!(offset_of!(BloomPush, source_size) == 8);
+    assert!(offset_of!(BloomPush, source) == 16);
+    assert!(offset_of!(BloomPush, target) == 20);
+    assert!(offset_of!(BloomPush, share) == 24);
+    assert!(offset_of!(BloomPush, does) == 28);
+    assert!(offset_of!(BloomPush, color_grading) == 32);
+    assert!(size_of::<BloomPush>() == 128);
+    assert!(size_of::<BloomPush>() <= 128);
+};
 
 impl BloomPush {
     const BLOOMS: u32 = 1;

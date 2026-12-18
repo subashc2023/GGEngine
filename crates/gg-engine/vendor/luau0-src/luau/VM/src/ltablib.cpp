@@ -209,9 +209,9 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
             for (int i = 0; i < n; ++i)
             {
                 lua_rawgeti(L, srct, f + i);
-                L->ggowed = false; // GG
+                L->ggowed = false; // GG: clear owed flag before insert
                 lua_rawseti(L, dstt, t + i);
-                gg_settle(L); // GG
+                gg_settle(L); // GG: settle rehash charge
             }
         }
         else
@@ -219,9 +219,9 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
             for (int i = n - 1; i >= 0; i--)
             {
                 lua_rawgeti(L, srct, f + i);
-                L->ggowed = false; // GG
+                L->ggowed = false; // GG: clear owed flag before insert
                 lua_rawseti(L, dstt, t + i);
-                gg_settle(L); // GG
+                gg_settle(L); // GG: settle rehash charge
             }
         }
     }

@@ -92,7 +92,6 @@ static const uint GROUP = 8;
 // The view-space depth's levels: `LEVELS` in src/ao.rs.
 static const uint LEVELS = 5;
 
-static const float HALF_PI = 1.57079632679490;
 // XeGTAO's defaults, by its names: XE_GTAO_DEFAULT_RADIUS_MULTIPLIER,
 // XE_GTAO_DEFAULT_FALLOFF_RANGE, XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER,
 // XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET and XE_GTAO_OCCLUSION_TERM_SCALE.
@@ -119,8 +118,6 @@ static const float DEPTH_SLACK = 0.02;
 // 0.05, a rolling sphere's trail grew 5 to 7 times
 // (`ambient_occlusion_leaves_no_trail_behind_what_moves`).
 static const float HISTORY_MARGIN = 0.02;
-// The largest half float short of infinity: the depth a history keeps of what's farther.
-static const float HALF_MOST = 65504.0;
 // How far, relative, a neighbor's depth may be from a view pixel's before the upsample weighs it
 // less: each neighbor's weight is its bilinear one over the square of this plus that difference.
 static const float UPSAMPLE_SLACK = 0.02;
@@ -537,7 +534,7 @@ void denoise_last_main(uint3 thread: SV_DispatchThreadID) {
         scalars[push.target][uint3(pixel, 0)] = occlusion;
     }
     storage[accumulation.accumulated][uint3(pixel, 0)] =
-        float4(occlusion, min(z, HALF_MOST), min(held + 1.0, HELD_MOST), 0.0);
+        float4(occlusion, min(z, BRIGHTEST), min(held + 1.0, HELD_MOST), 0.0);
 }
 
 // At half size, the view's ambient occlusion from what the last denoise accumulated: the four
@@ -551,7 +548,7 @@ void upsample_main(uint3 thread: SV_DispatchThreadID) {
         return;
     }
     // As the history keeps it.
-    float z = min(depth_in_view(int2(pixel)), HALF_MOST);
+    float z = min(depth_in_view(int2(pixel)), BRIGHTEST);
     // The occlusion's pixel `p` took its depth at the view's `p * step`.
     float2 at = float2(pixel) / float(push.step);
     float2 floored = floor(at);

@@ -389,7 +389,7 @@ int luaH_next(lua_State* L, LuaTable* t, StkId key, bool charged)
     { // try first array part
         if (!ttisnil(&t->array[i]))
         { // a non-nil value?
-            if (charged) // GG
+            if (charged) // GG: charge array-part slots walked
                 gg_charge(L, gg_crossed(ggfrom, i + 1));
             setnvalue(key, cast_num(i + 1));
             setobj2s(L, key + 1, &t->array[i]);
@@ -400,14 +400,14 @@ int luaH_next(lua_State* L, LuaTable* t, StkId key, bool charged)
     { // then hash part
         if (!ttisnil(gval(gnode(t, i))))
         { // a non-nil value?
-            if (charged) // GG
+            if (charged) // GG: charge hash-part slots walked
                 gg_charge(L, gg_crossed(ggfrom, t->sizearray + i + 1));
             getnodekey(L, key, gnode(t, i));
             setobj2s(L, key + 1, gval(gnode(t, i)));
             return 1;
         }
     }
-    if (charged) // GG
+    if (charged) // GG: charge walk to the table's end
         gg_charge(L, gg_crossed(ggfrom, t->sizearray + sizenode(t)));
     return 0; // no more elements
 }

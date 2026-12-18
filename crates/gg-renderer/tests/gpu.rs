@@ -4406,7 +4406,7 @@ fn tinted_models_match_their_reference() {
     let floor = at(3.0, 0.0);
     assert!(close(at(1.0, 0.0), floor), "the faded plate");
     assert!(close(at(2.0, 0.0), floor), "the faded plate's shadow");
-    check(renderer, "tinted models", SIZE, SIZE);
+    check(renderer, "tinted_models", SIZE, SIZE);
 }
 
 /// Unlit white squares, tinted or not, show their tints when drawn and when traced.

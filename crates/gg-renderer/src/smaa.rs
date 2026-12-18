@@ -9,6 +9,7 @@
 
 mod lookup;
 
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::thread;
 
@@ -36,6 +37,19 @@ struct SmaaPush {
     target: u32,
     curve: [f32; 4],
 }
+
+const _: () = {
+    assert!(size_of::<SmaaPush>() <= 128);
+    assert!(size_of::<SmaaPush>() == 48);
+    assert!(offset_of!(SmaaPush, size) == 0);
+    assert!(offset_of!(SmaaPush, colors) == 8);
+    assert!(offset_of!(SmaaPush, edges) == 12);
+    assert!(offset_of!(SmaaPush, weights) == 16);
+    assert!(offset_of!(SmaaPush, area) == 20);
+    assert!(offset_of!(SmaaPush, search) == 24);
+    assert!(offset_of!(SmaaPush, target) == 28);
+    assert!(offset_of!(SmaaPush, curve) == 32);
+};
 
 /// Where SMAA's view of light starts rolling off toward 1 under `tonemapper` (`seen` in
 /// `shaders/smaa.slang`).

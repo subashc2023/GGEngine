@@ -2,6 +2,8 @@
 //!
 //! A glyph is drawn from its font's distance field on the engine's quad, by its own shader.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec4};
 
@@ -82,3 +84,14 @@ pub(crate) struct Params {
     /// Below 0 for none.
     under: f32,
 }
+
+const _: () = {
+    assert!(size_of::<Params>() == 52);
+    assert!(offset_of!(Params, color) == 0);
+    assert!(offset_of!(Params, rect) == 16);
+    assert!(offset_of!(Params, field) == 32);
+    assert!(offset_of!(Params, range) == 36);
+    assert!(offset_of!(Params, grow) == 40);
+    assert!(offset_of!(Params, softness) == 44);
+    assert!(offset_of!(Params, under) == 48);
+};

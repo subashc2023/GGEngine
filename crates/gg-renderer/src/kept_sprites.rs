@@ -6,6 +6,7 @@
 //! the CPU four bytes a kept sprite, and a frame the render thread draws again at a later alpha
 //! moves them without the main thread.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -58,6 +59,18 @@ pub struct KeptSprite {
     /// unused.
     words: [u32; 8],
 }
+
+const _: () = {
+    assert!(offset_of!(KeptSprite, from) == 0);
+    assert!(offset_of!(KeptSprite, from_rotation) == 16);
+    assert!(offset_of!(KeptSprite, to) == 32);
+    assert!(offset_of!(KeptSprite, to_rotation) == 48);
+    assert!(offset_of!(KeptSprite, scales) == 64);
+    assert!(offset_of!(KeptSprite, color) == 80);
+    assert!(offset_of!(KeptSprite, rect) == 96);
+    assert!(offset_of!(KeptSprite, words) == 112);
+    assert!(size_of::<KeptSprite>() == 144);
+};
 
 impl KeptSprite {
     /// `sprite` with the ID `id`, `from` one pose `to` another.

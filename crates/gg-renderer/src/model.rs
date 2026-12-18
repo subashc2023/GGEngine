@@ -5,6 +5,7 @@
 //! GPU table that each draw's parameters index.
 
 use std::fmt;
+use std::mem::offset_of;
 
 use bytemuck::NoUninit;
 use gg_core::Error;
@@ -483,6 +484,18 @@ pub(crate) struct Entry {
     unused: [f32; 3],
 }
 
+const _: () = {
+    assert!(size_of::<Entry>() == 144);
+    assert!(offset_of!(Entry, base_color) == 0);
+    assert!(offset_of!(Entry, emissive) == 16);
+    assert!(offset_of!(Entry, metallic) == 28);
+    assert!(offset_of!(Entry, flags) == 48);
+    assert!(offset_of!(Entry, textures) == 52);
+    assert!(offset_of!(Entry, specular) == 92);
+    assert!(offset_of!(Entry, absorption) == 120);
+    assert!(offset_of!(Entry, unused) == 132);
+};
+
 /// Drawn unlit.
 const UNLIT: u32 = 1;
 /// Has a normal map.
@@ -594,9 +607,16 @@ pub struct Params {
     emissive: [f32; 3],
 }
 
+const _: () = {
+    assert!(size_of::<Params>() == 32);
+    assert!(offset_of!(Params, material) == 0);
+    assert!(offset_of!(Params, tint) == 4);
+    assert!(offset_of!(Params, emissive) == 20);
+};
+
 /// Where a model draw's tint and emissive start in its parameters' bytes.
-const TINT: usize = std::mem::offset_of!(Params, tint);
-const EMISSIVE: usize = std::mem::offset_of!(Params, emissive);
+const TINT: usize = offset_of!(Params, tint);
+const EMISSIVE: usize = offset_of!(Params, emissive);
 
 impl MeshDraw {
     /// A draw of `mesh` with `material`, one of `materials`, with its faces, untinted and not

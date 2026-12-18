@@ -14,6 +14,7 @@
 //! outside the atmosphere. Once a frame, the CPU dims the light that reaches the world by the
 //! transmittance from the viewer toward the sun. The CPU sums it the same way the GPU's table does.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::thread;
 
@@ -432,6 +433,17 @@ pub(crate) struct AtmosphereData {
     sun_cosine: f32,
 }
 
+const _: () = {
+    assert!(offset_of!(AtmosphereData, ways_from_clip) == 0);
+    assert!(offset_of!(AtmosphereData, rayleigh) == 64);
+    assert!(offset_of!(AtmosphereData, ozone) == 80);
+    assert!(offset_of!(AtmosphereData, ground_albedo) == 96);
+    assert!(offset_of!(AtmosphereData, sun) == 112);
+    assert!(offset_of!(AtmosphereData, tint) == 128);
+    assert!(offset_of!(AtmosphereData, sun_cosine) == 140);
+    assert!(size_of::<AtmosphereData>() == 144);
+};
+
 /// The aerial perspective's part of the frame's data: `Aerial` in `shaders/mesh.slang`, field for
 /// field. `luminance` is 0 without an atmosphere.
 #[repr(C)]
@@ -444,6 +456,13 @@ pub(crate) struct AerialData {
     /// What their light is multiplied by before exposure: the sun's illuminance.
     luminance: f32,
 }
+
+const _: () = {
+    assert!(offset_of!(AerialData, clip_from_world) == 0);
+    assert!(offset_of!(AerialData, texture) == 64);
+    assert!(offset_of!(AerialData, luminance) == 68);
+    assert!(size_of::<AerialData>() == 72);
+};
 
 impl AerialData {
     pub(crate) fn new(clip_from_world: Mat4, texture: u32, illuminance: f32) -> Self {
@@ -470,6 +489,15 @@ struct Push {
     disk: f32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(Push, world_from_clip) == 0);
+    assert!(offset_of!(Push, atmosphere) == 64);
+    assert!(offset_of!(Push, transmittance) == 72);
+    assert!(offset_of!(Push, unused) == 100);
+    assert!(size_of::<Push>() == 104);
+    assert!(size_of::<Push>() <= 128);
+};
 
 impl Push {
     /// Makes a table pass's push of the atmosphere data at `atmosphere`, writing storage slot

@@ -9,6 +9,7 @@
 //!
 //! [`adjusted`] says how each frame draws.
 
+use std::mem::offset_of;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -227,6 +228,16 @@ struct ViewModePush {
     target: u32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(size_of::<ViewModePush>() <= 128);
+    assert!(size_of::<ViewModePush>() == 24);
+    assert!(offset_of!(ViewModePush, size) == 0);
+    assert!(offset_of!(ViewModePush, source) == 8);
+    assert!(offset_of!(ViewModePush, kind) == 12);
+    assert!(offset_of!(ViewModePush, target) == 16);
+    assert!(offset_of!(ViewModePush, unused) == 20);
+};
 
 /// `kind`'s number, as `shaders/view_mode.slang` has it. 0 is none.
 fn kind(kind: ImageKind) -> u32 {

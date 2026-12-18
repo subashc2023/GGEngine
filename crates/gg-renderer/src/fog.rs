@@ -14,6 +14,7 @@
 //! shades and fogged after. The sky from the atmosphere's table is treated the same way. The
 //! atmosphere's ambient light and its sun, dimmed by the air, light the fog.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -196,6 +197,18 @@ pub(crate) struct FogData {
     unused: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(FogData, ambient) == 0);
+    assert!(offset_of!(FogData, sun) == 16);
+    assert!(offset_of!(FogData, to_sun) == 32);
+    assert!(offset_of!(FogData, start) == 48);
+    assert!(offset_of!(FogData, clip_from_world) == 64);
+    assert!(offset_of!(FogData, sums) == 128);
+    assert!(offset_of!(FogData, scattered) == 144);
+    assert!(offset_of!(FogData, unused) == 156);
+    assert!(size_of::<FogData>() == 160);
+};
+
 impl FogData {
     /// Returns `fog`'s data at `exposure`, or the default if the fog doesn't show.
     ///
@@ -282,6 +295,16 @@ struct FogPush {
     target: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(FogPush, world_from_clip) == 0);
+    assert!(offset_of!(FogPush, frame) == 64);
+    assert!(offset_of!(FogPush, size) == 72);
+    assert!(offset_of!(FogPush, depth) == 80);
+    assert!(offset_of!(FogPush, target) == 84);
+    assert!(size_of::<FogPush>() == 88);
+    assert!(size_of::<FogPush>() <= 128);
+};
+
 /// `VolumePush` in `shaders/fog_volume.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -295,6 +318,18 @@ struct VolumePush {
     unused: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(VolumePush, frame) == 0);
+    assert!(offset_of!(VolumePush, volume) == 8);
+    assert!(offset_of!(VolumePush, size) == 16);
+    assert!(offset_of!(VolumePush, light) == 24);
+    assert!(offset_of!(VolumePush, sums) == 28);
+    assert!(offset_of!(VolumePush, history) == 32);
+    assert!(offset_of!(VolumePush, unused) == 36);
+    assert!(size_of::<VolumePush>() == 40);
+    assert!(size_of::<VolumePush>() <= 128);
+};
+
 /// `VolumeFrame` in `shaders/fog_volume.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -307,6 +342,15 @@ struct VolumeFrame {
     turn: f32,
     cover: CoverData,
 }
+
+const _: () = {
+    assert!(offset_of!(VolumeFrame, world_from_clip) == 0);
+    assert!(offset_of!(VolumeFrame, last_clip_from_world) == 64);
+    assert!(offset_of!(VolumeFrame, last_eye) == 128);
+    assert!(offset_of!(VolumeFrame, jitter) == 144);
+    assert!(offset_of!(VolumeFrame, cover) == 160);
+    assert!(size_of::<VolumeFrame>() == 192);
+};
 
 /// The fog's volume, kept from frame to frame in storage images, made at the froxels' size: the
 /// froxels' light in two images that take turns, then their sums.

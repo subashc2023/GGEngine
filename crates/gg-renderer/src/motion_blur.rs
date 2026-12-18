@@ -2,6 +2,7 @@
 //!
 //! It uses McGuire et al.'s reconstruction filter (`shaders/motion_blur.slang`).
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -64,6 +65,15 @@ struct Seen {
     unused: u32,
 }
 
+const _: () = {
+    assert!(size_of::<Seen>() == 144);
+    assert!(offset_of!(Seen, world_from_clip) == 0);
+    assert!(offset_of!(Seen, previous_clip_from_world) == 64);
+    assert!(offset_of!(Seen, jitter) == 128);
+    assert!(offset_of!(Seen, shutter) == 136);
+    assert!(offset_of!(Seen, unused) == 140);
+};
+
 /// `Push` in `shaders/motion_blur.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -81,6 +91,17 @@ struct BlurPush {
     target: u32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(size_of::<BlurPush>() <= 128);
+    assert!(size_of::<BlurPush>() == 64);
+    assert!(offset_of!(BlurPush, seen) == 0);
+    assert!(offset_of!(BlurPush, size) == 8);
+    assert!(offset_of!(BlurPush, depth_size) == 16);
+    assert!(offset_of!(BlurPush, tiles) == 24);
+    assert!(offset_of!(BlurPush, tile) == 32);
+    assert!(offset_of!(BlurPush, unused) == 60);
+};
 
 /// The last frame that blurred the view, and its unjittered world-to-clip matrix.
 #[derive(Clone, Copy)]

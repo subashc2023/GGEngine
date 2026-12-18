@@ -4,6 +4,7 @@
 //! It's a pass before the canvas, so a game's UI shows none of it. The tonemap pass samples the
 //! view with the canvas over it.
 
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -79,6 +80,18 @@ struct LensPush {
     grain: f32,
     frame: u32,
 }
+
+const _: () = {
+    assert!(offset_of!(LensPush, size) == 0);
+    assert!(offset_of!(LensPush, source) == 8);
+    assert!(offset_of!(LensPush, target) == 12);
+    assert!(offset_of!(LensPush, aberration) == 16);
+    assert!(offset_of!(LensPush, vignette) == 20);
+    assert!(offset_of!(LensPush, grain) == 24);
+    assert!(offset_of!(LensPush, frame) == 28);
+    assert!(size_of::<LensPush>() == 32);
+    assert!(size_of::<LensPush>() <= 128);
+};
 
 pub(crate) struct LensPass {
     pipeline: ComputePipeline,

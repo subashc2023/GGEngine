@@ -1,6 +1,7 @@
 //! egui's meshes, drawn over the frame.
 
 use std::collections::HashMap;
+use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
@@ -275,6 +276,17 @@ struct Push {
     space: u32,
     white: f32,
 }
+
+const _: () = {
+    assert!(offset_of!(Push, vertices) == 0);
+    assert!(offset_of!(Push, screen_size) == 8);
+    assert!(offset_of!(Push, texture) == 16);
+    assert!(offset_of!(Push, sampler) == 20);
+    assert!(offset_of!(Push, space) == 24);
+    assert!(offset_of!(Push, white) == 28);
+    assert!(size_of::<Push>() == 32);
+    assert!(size_of::<Push>() <= 128);
+};
 
 /// Whether a whole image of `size` pixels holding `pixels` makes egui's texture `id`.
 ///

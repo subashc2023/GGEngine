@@ -2,6 +2,8 @@
 //!
 //! A sprite is a tinted rectangle of a texture, drawn on the engine's quad by its own shader.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 
@@ -281,6 +283,12 @@ pub(crate) struct Corner {
     uv: Vec2,
 }
 
+const _: () = {
+    assert!(size_of::<Corner>() == 20);
+    assert!(offset_of!(Corner, position) == 0);
+    assert!(offset_of!(Corner, uv) == 12);
+};
+
 /// A unit square centered on the origin, facing +Z, its rectangle upright.
 pub(crate) const CORNERS: [Corner; 4] = [
     Corner {
@@ -318,6 +326,17 @@ pub(crate) struct Params {
     flags: u32,
 }
 
+const _: () = {
+    assert!(size_of::<Params>() == 52);
+    assert!(offset_of!(Params, color) == 0);
+    assert!(offset_of!(Params, rect) == 16);
+    assert!(offset_of!(Params, texture) == 32);
+    assert!(offset_of!(Params, sampler) == 36);
+    assert!(offset_of!(Params, normal_map) == 40);
+    assert!(offset_of!(Params, surface_map) == 44);
+    assert!(offset_of!(Params, flags) == 48);
+};
+
 /// What `shaders/sprite_cut.slang` takes per sprite: `Sprite` with `CUT` defined, byte for byte.
 ///
 /// `before` and `before_rect` start 16-byte aligned, as a matrix and vectors in any layout.
@@ -334,6 +353,15 @@ pub(crate) struct CutParams {
     before_rect: [Vec2; 2],
 }
 
+const _: () = {
+    assert!(size_of::<CutParams>() == 144);
+    assert!(offset_of!(CutParams, params) == 0);
+    assert!(offset_of!(CutParams, before_texture) == 52);
+    assert!(offset_of!(CutParams, unused) == 56);
+    assert!(offset_of!(CutParams, before) == 64);
+    assert!(offset_of!(CutParams, before_rect) == 128);
+};
+
 impl Params {
     /// Its words, as the shader reads them.
     pub(crate) fn words(&self) -> [u32; 13] {
@@ -343,7 +371,7 @@ impl Params {
 
 /// Whether any of the sprites whose [`Params`] are `params`, one after another, is lit.
 pub(crate) fn any_lit(params: &[u8]) -> bool {
-    let at = std::mem::offset_of!(Params, flags);
+    let at = offset_of!(Params, flags);
     let (sprites, _) = params.as_chunks::<{ size_of::<Params>() }>();
     (sprites.iter())
         .any(|sprite| bytemuck::pod_read_unaligned::<u32>(&sprite[at..at + 4]) & LIT != 0)

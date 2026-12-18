@@ -1,6 +1,8 @@
 //! Panels: a UI's rectangles, rounded, shaded, bordered and softened, drawn on the engine's quad by
 //! their own shader.
 
+use std::mem::offset_of;
+
 use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec4};
 
@@ -131,3 +133,14 @@ pub(crate) struct Params {
     reveal: f32,
     mask: Texture,
 }
+
+const _: () = {
+    assert!(size_of::<Params>() == 132);
+    assert!(offset_of!(Params, colors) == 0);
+    assert!(offset_of!(Params, border_color) == 64);
+    assert!(offset_of!(Params, shine_color) == 80);
+    assert!(offset_of!(Params, size) == 96);
+    assert!(offset_of!(Params, shine) == 104);
+    assert!(offset_of!(Params, radius) == 112);
+    assert!(offset_of!(Params, mask) == 128);
+};

@@ -9,6 +9,7 @@
 //! by its indices, outside the visibility buffer. Its motion is only its instance's, not its
 //! joints'.
 
+use std::mem::offset_of;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -55,6 +56,18 @@ struct SkinPush {
     first: u32,
     unused: u32,
 }
+
+const _: () = {
+    assert!(size_of::<SkinPush>() <= 128);
+    assert!(size_of::<SkinPush>() == 40);
+    assert!(offset_of!(SkinPush, source) == 0);
+    assert!(offset_of!(SkinPush, target) == 8);
+    assert!(offset_of!(SkinPush, joints) == 16);
+    assert!(offset_of!(SkinPush, vertices) == 24);
+    assert!(offset_of!(SkinPush, joint_count) == 28);
+    assert!(offset_of!(SkinPush, first) == 32);
+    assert!(offset_of!(SkinPush, unused) == 36);
+};
 
 /// A mesh the frame moves: its handle, buffer, vertex count, its joints' place among the frame's,
 /// and its part's start in the frame's buffer.

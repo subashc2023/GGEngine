@@ -9,8 +9,8 @@ own work to a script's budget by its size, and compute `^` alike on every platfo
   is a stranger, which mustn't (ARCHITECTURE.md's Trust).
 - Luau computes a power with the C library's `pow`, whose last bits differ between platforms. A
   script's results must not. So the edits call libm's, the Rust crate's, through `gg_luau_pow`.
-- The folder leaves out `luau/CodeGen`, Luau's JIT. The engine runs scripts only in the VM, and
-  nothing it compiles includes the JIT's sources.
+- The folder leaves out `luau/CodeGen` and `luau/Inliner`, Luau's JIT and JIT inliner. The engine
+  runs scripts only in the VM, and nothing it compiles includes their sources.
 - The engine's root `Cargo.toml` names this folder under `[patch.crates-io]`, and so does a game in a
   workspace of its own, as `gg new` writes it. gg-engine's build script refuses a build of crates.io's
   luau0-src (`build.unpatched`), which lacks `Build::GG_PATCHED`.
@@ -42,7 +42,7 @@ Each edit is marked `GG:`. Every rate is in `luau/VM/src/ggcharge.h`, beside how
 | `luau/Common/include/Luau/ggpow.h` (new) | `gg_luau_pow`, which gg-engine's `luau/hooks.rs` defines |
 | `lnumutils.h`, `lvmexecute.cpp`, `lbuiltins.cpp`, `lmathlib.cpp` | The VM's powers through `gg_luau_pow`: `^` of numbers, of a constant exponent and of strings, and Luau's own `math.pow`, which the engine's replaces. POWK goes without its shortcuts for 2, 0.5 and 3 |
 | `luau/Compiler/src/ConstantFolding.cpp`, `BuiltinFolding.cpp`, `luau/Bytecode/include/Luau/Sccp.h` | The powers the compiler and the bytecode's optimizer fold, through `gg_luau_pow` |
-| `src/lib.rs` | `Build::GG_PATCHED`, and a rebuild of Luau when its C++ changes. `Build::enable_codegen`, which mlua-sys calls, refuses the JIT, and the code that built it is gone |
+| `src/lib.rs` | `Build::GG_PATCHED`, and a rebuild of Luau when its C++ changes. `Build::enable_codegen`, which mlua-sys calls, refuses the JIT, and the code that built `CodeGen` and `Inliner` is gone |
 | `Cargo.toml` | An empty `[workspace]`, so that cargo run on this crate, as the source digest's `cargo metadata` is, takes it as a workspace of its own |
 | `README.md` | This text |
 
@@ -76,8 +76,8 @@ The edits keep these rules:
 
 1. Copy the new luau0-src from crates.io over this folder, except this README, in a commit of its
    own. Keep its version, and name it in the root `Cargo.toml`'s pin.
-2. Delete `luau/CodeGen`, and from `src/lib.rs` the code that builds it. The build fails if a source
-   the engine compiles has come to include from it.
+2. Delete `luau/CodeGen` and `luau/Inliner`, and from `src/lib.rs` the code that builds them. The
+   build fails if a source the engine compiles has come to include from them.
 3. List the old edits: `git diff` between the commit that copied the old luau0-src and the
    repository's head, limited to this folder, or a search for `GG:`. Apply each to the new copy.
 4. Read the code around each edit: an opcode, an iterator or a library function that walks, copies,

@@ -1,5 +1,6 @@
 //! Drawing a pass's runs: what each draw pushes and reads, and its level of detail.
 
+use std::mem::offset_of;
 use std::ops::Range;
 
 use bytemuck::NoUninit;
@@ -835,6 +836,21 @@ pub(crate) struct Push {
     pub(crate) previous: u32,
 }
 
+const _: () = {
+    assert!(offset_of!(Push, clip_from_world) == 0);
+    assert!(offset_of!(Push, vertices) == 64);
+    assert!(offset_of!(Push, transforms) == 72);
+    assert!(offset_of!(Push, ids) == 80);
+    assert!(offset_of!(Push, params) == 88);
+    assert!(offset_of!(Push, view) == 96);
+    assert!(offset_of!(Push, frame) == 104);
+    assert!(offset_of!(Push, meshlets) == 112);
+    assert!(offset_of!(Push, draw) == 120);
+    assert!(offset_of!(Push, previous) == 124);
+    assert!(size_of::<Push>() == 128);
+    assert!(size_of::<Push>() <= 128);
+};
+
 /// What every draw's shader may read of the frame, through [`Push::frame`].
 ///
 /// It is `Frame` in `shaders/mesh.slang`, field for field. Fields are added at its end, so a
@@ -907,3 +923,20 @@ pub(crate) struct FrameData {
     /// ([`SplitData`](crate::behind::SplitData)). None except in the two passes drawing it apart.
     pub(crate) split: crate::behind::SplitData,
 }
+
+const _: () = {
+    assert!(offset_of!(FrameData, lights) == 24);
+    assert!(offset_of!(FrameData, materials) == 32);
+    assert!(offset_of!(FrameData, eye) == 40);
+    assert!(offset_of!(FrameData, sky) == 56);
+    assert!(offset_of!(FrameData, shadows) == 80);
+    assert!(offset_of!(FrameData, clusters) == 304);
+    assert!(offset_of!(FrameData, fog) == 416);
+    assert!(offset_of!(FrameData, aerial) == 576);
+    assert!(offset_of!(FrameData, reflections) == 648);
+    assert!(offset_of!(FrameData, shadow_places) == 672);
+    assert!(offset_of!(FrameData, coat) == 736);
+    assert!(offset_of!(FrameData, behind) == 752);
+    assert!(offset_of!(FrameData, split) == 864);
+    assert!(size_of::<FrameData>() == 872);
+};
