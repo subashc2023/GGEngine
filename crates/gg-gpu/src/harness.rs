@@ -8,6 +8,8 @@
 //! [`instance`]. `GG_SKIP_GPU_TESTS` makes every picked test ignored, as CI's runners without a GPU
 //! set it.
 
+use std::cell::RefCell;
+use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -19,6 +21,20 @@ use crate::{Device, Instance, InstanceDesc, Validation};
 
 /// The instance [`instance`] gives, made by its first call. [`Tests::finish`] destroys it.
 static SHARED: Mutex<Option<Arc<Instance>>> = Mutex::new(None);
+
+thread_local! {
+    /// The reason the running test asked [`Tests::run`] to count it as ignored.
+    static SKIPPED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Marks the running test as ignored for `reason`.
+///
+/// [`Tests::run`] counts the test as ignored instead of passed when it finishes without panicking.
+/// Validation still runs on the shared [`instance`], so a panic or validation error still fails
+/// the test.
+pub fn skip(reason: impl fmt::Display) {
+    SKIPPED.with(|slot| *slot.borrow_mut() = Some(reason.to_string()));
+}
 
 /// Readies a run of `name`'s GPU tests, logging into `dir`, and returns the JSON log's path.
 ///
@@ -174,20 +190,36 @@ impl Tests {
         }
     }
 
-    /// Runs `test` if the filters and shard pick it, and prints whether it passed, or that it was
-    /// ignored where GPU tests are skipped.
-    ///
-    /// A failing test stops there and the log shows its panic, but later tests still run. A test
-    /// also fails if validation reports anything through the shared [`instance`] while it runs.
-    pub fn run(&mut self, name: &str, test: impl FnOnce()) {
+    fn pick(&mut self, name: &str) -> bool {
         let picked = self.filters.is_empty()
             || (self.filters.iter()).any(|filter| name.contains(filter.as_str()));
         if !picked {
-            return;
+            return false;
         }
         let current = self.matched;
         self.matched += 1;
-        if current % self.shard_count != self.shard_index {
+        current % self.shard_count == self.shard_index
+    }
+
+    /// Records `name` as ignored for `reason` if the filters and shard pick it.
+    ///
+    /// Matched tests count toward sharding just as in [`Tests::run`], so shards stay aligned
+    /// whether a test runs or skips.
+    pub fn skip(&mut self, name: &str, reason: &str) {
+        if !self.pick(name) {
+            return;
+        }
+        self.ignored += 1;
+        println!("test {name} ... ignored, {reason}");
+    }
+
+    /// Runs `test` if the filters and shard pick it, and prints how it went.
+    ///
+    /// A failing test stops there and the log shows its panic, but later tests still run. A test
+    /// also fails if validation reports anything through the shared [`instance`] while it runs. A
+    /// test that calls [`skip`] and finishes cleanly counts as ignored.
+    pub fn run(&mut self, name: &str, test: impl FnOnce()) {
+        if !self.pick(name) {
             return;
         }
         if self.skip {
@@ -198,18 +230,23 @@ impl Tests {
         if let Some(validation) = shared_validation() {
             validation.reset();
         }
+        SKIPPED.with(|slot| *slot.borrow_mut() = None);
         let tested = panic::catch_unwind(AssertUnwindSafe(|| {
             test();
             if let Some(validation) = shared_validation() {
                 check(&validation);
             }
         }));
-        if tested.is_ok() {
-            self.passed += 1;
-            println!("test {name} ... ok");
-        } else {
+        let skipped = SKIPPED.with(|slot| slot.borrow_mut().take());
+        if tested.is_err() {
             self.failed += 1;
             println!("test {name} ... FAILED");
+        } else if let Some(reason) = skipped {
+            self.ignored += 1;
+            println!("test {name} ... ignored, {reason}");
+        } else {
+            self.passed += 1;
+            println!("test {name} ... ok");
         }
     }
 
@@ -365,6 +402,50 @@ mod tests {
             tests.run(name, || panic!("{name} ran"));
         }
         assert_eq!((tests.passed, tests.failed, tests.ignored), (0, 0, 2));
+    }
+
+    #[test]
+    fn tests_skip_respects_filters_and_sharding() {
+        let mut shard0 = Tests::from_iter(["mesh", "--shard", "0/2"]);
+        let mut ran0 = Vec::new();
+        shard0.skip("mesh_a", "no mesh shaders");
+        shard0.skip("other", "filtered out");
+        shard0.run("mesh_b", || ran0.push("mesh_b"));
+        shard0.skip("mesh_c", "no mesh shaders");
+        shard0.run("mesh_d", || ran0.push("mesh_d"));
+        assert_eq!(ran0, Vec::<&str>::new());
+        assert_eq!((shard0.passed, shard0.failed, shard0.ignored), (0, 0, 2));
+
+        let mut shard1 = Tests::from_iter(["mesh", "--shard", "1/2"]);
+        let mut ran1 = Vec::new();
+        shard1.skip("mesh_a", "no mesh shaders");
+        shard1.skip("other", "filtered out");
+        shard1.run("mesh_b", || ran1.push("mesh_b"));
+        shard1.skip("mesh_c", "no mesh shaders");
+        shard1.run("mesh_d", || ran1.push("mesh_d"));
+        assert_eq!(ran1, ["mesh_b", "mesh_d"]);
+        assert_eq!((shard1.passed, shard1.failed, shard1.ignored), (2, 0, 0));
+    }
+
+    #[test]
+    fn skip_inside_run_ignores_and_resets_for_next_test() {
+        let mut tests = Tests::from_iter(std::iter::empty::<&str>());
+        skip("stale skip before run");
+        tests.run("before", || {});
+        tests.run("skipped", || skip("no ray queries"));
+        tests.run("after", || {});
+        assert_eq!((tests.passed, tests.failed, tests.ignored), (2, 0, 1));
+    }
+
+    #[test]
+    fn panic_after_skip_still_counts_as_failed() {
+        let mut tests = Tests::from_iter(std::iter::empty::<&str>());
+        tests.run("panics_after_skip", || {
+            skip("no ray queries");
+            panic!("validation or assertion failed");
+        });
+        tests.run("later_passes", || {});
+        assert_eq!((tests.passed, tests.failed, tests.ignored), (1, 1, 0));
     }
 
     #[test]

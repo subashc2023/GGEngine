@@ -39,7 +39,6 @@ png.workspace = true
 # tracing-subscriber with the features workspace builds turn on, avoiding a second build of gg-core,
 # gg-gpu and gg-renderer.
 arrayvec.workspace = true
-bitflags.workspace = true
 either.workspace = true
 hashbrown.workspace = true
 parking_lot.workspace = true
@@ -49,6 +48,11 @@ smallvec.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 zerocopy.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# Unused: Unix dependencies enable `bitflags/std`, while Windows builds of sandbox, shards and
+# gg-engine don't. Keeping `bitflags` Unix-only prevents Windows feature drift against `--workspace`.
+bitflags.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Unused: winit turns on ahash's default RNG on Linux.

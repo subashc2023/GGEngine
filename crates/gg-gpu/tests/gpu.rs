@@ -35,9 +35,15 @@ use gg_gpu::{
 };
 
 /// Runs each test through `tests` by its name, with the arguments written after it, if any.
+/// With `on every path`, runs each test once per [`UploadPath`] and names the path in its name.
 macro_rules! run {
     ($tests:ident $(, $test:ident $(($($arg:expr),*))?)+ $(,)?) => {
         $($tests.run(stringify!($test), || $test($($($arg),*)?));)+
+    };
+    ($tests:ident on every path $(, $test:ident)+ $(,)?) => {
+        $(for path in UploadPath::ALL {
+            $tests.run(&format!("{} on {path}", stringify!($test)), || $test(path));
+        })+
     };
 }
 
@@ -79,10 +85,16 @@ fn main() -> ExitCode {
         held_images_show_as_an_earlier_frame_left_them,
         images_declared_anew_keep_those_made,
         frames_time_their_passes_on_the_gpu,
+    );
+    run!(
+        tests on every path,
         streamed_textures_can_be_written_over_on_every_path,
         bc7_textures_stream_and_decode_on_every_path,
         textures_refill_between_rgba8_and_bc7_on_every_path,
         textures_and_buffers_stream_by_parts_on_every_path,
+    );
+    run!(
+        tests,
         textures_come_to_show_images_before_the_frames_passes,
         stand_ins_live_while_slots_show_them,
         free_slots_sample_the_stand_in,
@@ -165,6 +177,27 @@ fn device() -> Arc<Device> {
 fn device_on(instance: &Arc<Instance>) -> Arc<Device> {
     Device::new(instance, GpuChoice::Best, None, None, None, None, None)
         .expect("a GPU that supports Vulkan 1.4")
+}
+
+/// A device on the shared [`harness::instance`] uploading by `path`, or `None` after marking the
+/// test ignored if this GPU has no such path.
+fn device_uploading_by(path: UploadPath) -> Option<Arc<Device>> {
+    match Device::new(
+        &harness::instance(),
+        GpuChoice::Best,
+        None,
+        Some(path),
+        None,
+        None,
+        None,
+    ) {
+        Ok(device) => Some(device),
+        Err(error) => {
+            assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
+            harness::skip(format!("uploading by {path} unavailable: {error}"));
+            None
+        }
+    }
 }
 
 /// A point of a texture, and the color the GPU should read there.
@@ -984,7 +1017,7 @@ fn rays_find_a_blas_of_packed_vertices() {
     const RAYS: usize = 8;
     let device = device();
     if !device.ray_query() {
-        println!("ray queries skipped: {} has none", device.name());
+        harness::skip(format!("{} has no ray queries", device.name()));
         return;
     }
     let spirv = spirv("trace", &[("trace_main", "compute")]);
@@ -1162,7 +1195,7 @@ fn rays_find_what_micromaps_say() {
     const LEVELS: [u32; 3] = [1, 2, 5];
     let device = device();
     if !device.micromaps() {
-        println!("micromaps skipped: {} has none", device.name());
+        harness::skip(format!("{} has no micromaps", device.name()));
         return;
     }
     let spirv = spirv(
@@ -3317,7 +3350,7 @@ fn frames_time_their_passes_on_the_gpu() {
 
 /// Streamed textures can be written over on every upload path the GPU has.
 ///
-/// For each path, it streams a texture, one with mip levels and a buffer in a frame, each whole in
+/// On `path`, it streams a texture, one with mip levels and a buffer in a frame, each whole in
 /// one part. It then writes over a pixel of the texture in each of the two frames after the one
 /// that shows it, more frames than are in flight.
 ///
@@ -3325,80 +3358,65 @@ fn frames_time_their_passes_on_the_gpu() {
 ///   from. It doesn't check that for what the bindless sets sample.
 /// - Validation checks the levels' copies against each level's size and the staged bytes.
 /// - A write to a texture whose slot shows a stand-in is refused before anything is recorded.
-fn streamed_textures_can_be_written_over_on_every_path() {
-    for path in UploadPath::ALL {
-        let device = match Device::new(
-            &harness::instance(),
-            GpuChoice::Best,
-            None,
-            Some(path),
-            None,
-            None,
-            None,
-        ) {
-            Ok(device) => device,
-            Err(error) => {
-                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
-                println!("uploading by {path} skipped: {error}");
-                continue;
-            }
-        };
-        let mut image = ColorImage::new(&device, 4, 4, "fill test target").expect("an image");
-        let format = TextureFormat::Rgba8Srgb;
-        let mut stand_in = stand_in(&device, "fill test stand-in");
-        let texture = Texture::placed(&device, 1, &stand_in, "streamed test texture");
-        let mut texture = texture.expect("a texture");
-        // 5x3, 2x1 and 1x1.
-        let levels = Texture::placed(&device, 2, &stand_in, "mipmapped test texture");
-        let mut levels = levels.expect("a texture");
-        let mut buffer = GpuBuffer::new(&device, 64, "streamed test buffer").expect("a buffer");
-        let mut frames = Frames::new(&device).expect("frames");
-        let (graph, passes) = clearing(1, [0.0, 0.0, 0.0, 1.0]);
-        let mut writes = 0;
-        for i in 0..20 {
-            let mut frame = frames
-                .begin([Target::Image(&mut image)], &graph)
-                .expect("a frame")
-                .expect("an offscreen image can always be rendered into");
-            if i == 0 {
-                write_stand_in(&mut frame, &mut stand_in);
-                let message = panics(|| {
-                    let _ = frame.write_texture(&mut texture, [0, 0], [1, 1], &[0; 4]);
-                });
-                assert!(message.contains("shows a stand-in"), "{message}");
-                texture.refill(8, 2, format, false).expect("an image");
-                stream_whole(&mut frame, &mut texture, &[255; 8 * 2 * 4]);
-                levels.refill(5, 3, format, true).expect("an image");
-                stream_whole(&mut frame, &mut levels, &[127; (5 * 3 + 2 + 1) * 4]);
-                let copied = frame.stream_buffer(&mut buffer, &[7; 64], u64::MAX);
-                assert_eq!(copied.expect("a copy"), 64);
-            }
-            let shown = frame.finish_texture(&mut texture).expect("a finish");
-            frame.finish_texture(&mut levels).expect("a finish");
-            frame.finish_buffer(&mut buffer).expect("a finish");
-            if shown && writes < 2 {
-                let write = frame.write_texture(&mut texture, [writes, 0], [1, 1], &[0; 4]);
-                write.expect("a write");
-                writes += 1;
-            }
-            drop(frame.render(passes[0]));
-            frame.submit().expect("the frame's submission");
-            if writes == 2 && i >= 2 {
-                break;
-            }
+fn streamed_textures_can_be_written_over_on_every_path(path: UploadPath) {
+    let Some(device) = device_uploading_by(path) else {
+        return;
+    };
+    let mut image = ColorImage::new(&device, 4, 4, "fill test target").expect("an image");
+    let format = TextureFormat::Rgba8Srgb;
+    let mut stand_in = stand_in(&device, "fill test stand-in");
+    let texture = Texture::placed(&device, 1, &stand_in, "streamed test texture");
+    let mut texture = texture.expect("a texture");
+    // 5x3, 2x1 and 1x1.
+    let levels = Texture::placed(&device, 2, &stand_in, "mipmapped test texture");
+    let mut levels = levels.expect("a texture");
+    let mut buffer = GpuBuffer::new(&device, 64, "streamed test buffer").expect("a buffer");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0, 0.0, 0.0, 1.0]);
+    let mut writes = 0;
+    for i in 0..20 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        if i == 0 {
+            write_stand_in(&mut frame, &mut stand_in);
+            let message = panics(|| {
+                let _ = frame.write_texture(&mut texture, [0, 0], [1, 1], &[0; 4]);
+            });
+            assert!(message.contains("shows a stand-in"), "{message}");
+            texture.refill(8, 2, format, false).expect("an image");
+            stream_whole(&mut frame, &mut texture, &[255; 8 * 2 * 4]);
+            levels.refill(5, 3, format, true).expect("an image");
+            stream_whole(&mut frame, &mut levels, &[127; (5 * 3 + 2 + 1) * 4]);
+            let copied = frame.stream_buffer(&mut buffer, &[7; 64], u64::MAX);
+            assert_eq!(copied.expect("a copy"), 64);
         }
-        assert_eq!(
-            writes, 2,
-            "uploading by {path}: the texture was never shown"
-        );
-        assert_eq!(texture.size(), [8, 2]);
-        drop((frames, texture, levels, buffer, stand_in, image, device));
+        let shown = frame.finish_texture(&mut texture).expect("a finish");
+        frame.finish_texture(&mut levels).expect("a finish");
+        frame.finish_buffer(&mut buffer).expect("a finish");
+        if shown && writes < 2 {
+            let write = frame.write_texture(&mut texture, [writes, 0], [1, 1], &[0; 4]);
+            write.expect("a write");
+            writes += 1;
+        }
+        drop(frame.render(passes[0]));
+        frame.submit().expect("the frame's submission");
+        if writes == 2 && i >= 2 {
+            break;
+        }
     }
+    assert_eq!(
+        writes, 2,
+        "uploading by {path}: the texture was never shown"
+    );
+    assert_eq!(texture.size(), [8, 2]);
+    drop((frames, texture, levels, buffer, stand_in, image, device));
 }
 
 /// BC7 textures stream and decode on every upload path the GPU has.
 ///
-/// For each path, it streams BC7 textures in a frame, each whole in one part:
+/// On `path`, it streams BC7 textures in a frame, each whole in one part:
 ///
 /// - One of 13x5 pixels, whose 4 by 2 blocks reach past its sides.
 /// - One of 13x5 with its mip levels, 6x2, 3x1 and 1x1. Copies and validation check these against
@@ -3408,196 +3426,166 @@ fn streamed_textures_can_be_written_over_on_every_path() {
 /// Each block is solid in a color of its own. The GPU samples each texture in the frame that shows
 /// them and the two after. It finds each block decoded in its level and place. A write to a BC7
 /// texture is refused before anything is recorded.
-fn bc7_textures_stream_and_decode_on_every_path() {
+fn bc7_textures_stream_and_decode_on_every_path(path: UploadPath) {
+    let Some(device) = device_uploading_by(path) else {
+        return;
+    };
     let spirv = sampling_spirv();
-    for path in UploadPath::ALL {
-        let device = match Device::new(
-            &harness::instance(),
-            GpuChoice::Best,
-            None,
-            Some(path),
-            None,
-            None,
-            None,
-        ) {
-            Ok(device) => device,
-            Err(error) => {
-                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
-                println!("uploading by {path} skipped: {error}");
-                continue;
-            }
-        };
-        let pipeline = sampling_pipeline(&device, &spirv);
-        let format = TextureFormat::Bc7Srgb;
-        let cases = [
-            ("bc7 single level", [13, 5], false),
-            ("bc7 chain", [13, 5], true),
-            ("bc7 pixel", [1, 1], true),
-        ];
-        let mut stand_in = stand_in(&device, "bc7 stand-in");
-        let mut textures = Vec::new();
-        let mut images = Vec::new();
-        let mut fills = Vec::new();
-        for (slot, (name, size, mipmapped)) in (0..).zip(cases) {
-            let texture = Texture::placed(&device, slot, &stand_in, name);
-            let mut texture = texture.expect("a texture");
-            texture
-                .refill(size[0], size[1], format, mipmapped)
-                .expect("an image");
-            textures.push(texture);
-            let fill = bc7_blocks(size, mipmapped);
-            assert_eq!(fill.0.len() as u64, format.bytes(size, mipmapped), "{name}");
-            let image = ColorImage::new(&device, fill.1.len() as u32, 1, "bc7 probes");
-            images.push(image.expect("an image"));
-            fills.push(fill);
-        }
-        let mut frames = Frames::new(&device).expect("frames");
-        let (graph, passes) = clearing(images.len(), [0.0; 4]);
-        let mut shown_at = None;
-        for i in 0..20 {
-            let mut frame = frames
-                .begin(images.iter_mut().map(Target::Image), &graph)
-                .expect("a frame")
-                .expect("an offscreen image can always be rendered into");
-            if i == 0 {
-                write_stand_in(&mut frame, &mut stand_in);
-                for (texture, (pixels, _)) in textures.iter_mut().zip(&fills) {
-                    stream_whole(&mut frame, texture, pixels);
-                }
-            }
-            let mut shown = true;
-            for texture in &mut textures {
-                shown &= frame.finish_texture(texture).expect("a finish");
-            }
-            if shown && shown_at.is_none() {
-                shown_at = Some(i);
-                let message = panics(|| {
-                    let _ = frame.write_texture(&mut textures[0], [0, 0], [1, 1], &[0; 4]);
-                });
-                assert!(
-                    message.contains("compressed texture is streamed"),
-                    "{message}"
-                );
-            }
-            for (&pass, (texture, (_, probes))) in passes.iter().zip(textures.iter().zip(&fills)) {
-                draw_probes(&mut frame, pass, &pipeline, texture, probes, None);
-            }
-            frame.submit().expect("the frame's submission");
-            for ((image, (_, probes)), (name, ..)) in images.iter_mut().zip(&fills).zip(cases) {
-                let what = format!("{name}, uploading by {path}, frame {i}");
-                match shown_at {
-                    Some(_) => check_probes(image, probes, &what),
-                    None => check_probes(image, &white_probes(probes), &what),
-                }
-            }
-            if shown_at.is_some_and(|at| i >= at + 2) {
-                break;
-            }
-        }
-        assert!(shown_at.is_some(), "uploading by {path}: never shown");
-        drop((frames, textures, images, stand_in, pipeline, device));
+    let pipeline = sampling_pipeline(&device, &spirv);
+    let format = TextureFormat::Bc7Srgb;
+    let cases = [
+        ("bc7 single level", [13, 5], false),
+        ("bc7 chain", [13, 5], true),
+        ("bc7 pixel", [1, 1], true),
+    ];
+    let mut stand_in = stand_in(&device, "bc7 stand-in");
+    let mut textures = Vec::new();
+    let mut images = Vec::new();
+    let mut fills = Vec::new();
+    for (slot, (name, size, mipmapped)) in (0..).zip(cases) {
+        let texture = Texture::placed(&device, slot, &stand_in, name);
+        let mut texture = texture.expect("a texture");
+        texture
+            .refill(size[0], size[1], format, mipmapped)
+            .expect("an image");
+        textures.push(texture);
+        let fill = bc7_blocks(size, mipmapped);
+        assert_eq!(fill.0.len() as u64, format.bytes(size, mipmapped), "{name}");
+        let image = ColorImage::new(&device, fill.1.len() as u32, 1, "bc7 probes");
+        images.push(image.expect("an image"));
+        fills.push(fill);
     }
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(images.len(), [0.0; 4]);
+    let mut shown_at = None;
+    for i in 0..20 {
+        let mut frame = frames
+            .begin(images.iter_mut().map(Target::Image), &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        if i == 0 {
+            write_stand_in(&mut frame, &mut stand_in);
+            for (texture, (pixels, _)) in textures.iter_mut().zip(&fills) {
+                stream_whole(&mut frame, texture, pixels);
+            }
+        }
+        let mut shown = true;
+        for texture in &mut textures {
+            shown &= frame.finish_texture(texture).expect("a finish");
+        }
+        if shown && shown_at.is_none() {
+            shown_at = Some(i);
+            let message = panics(|| {
+                let _ = frame.write_texture(&mut textures[0], [0, 0], [1, 1], &[0; 4]);
+            });
+            assert!(
+                message.contains("compressed texture is streamed"),
+                "{message}"
+            );
+        }
+        for (&pass, (texture, (_, probes))) in passes.iter().zip(textures.iter().zip(&fills)) {
+            draw_probes(&mut frame, pass, &pipeline, texture, probes, None);
+        }
+        frame.submit().expect("the frame's submission");
+        for ((image, (_, probes)), (name, ..)) in images.iter_mut().zip(&fills).zip(cases) {
+            let what = format!("{name}, uploading by {path}, frame {i}");
+            match shown_at {
+                Some(_) => check_probes(image, probes, &what),
+                None => check_probes(image, &white_probes(probes), &what),
+            }
+        }
+        if shown_at.is_some_and(|at| i >= at + 2) {
+            break;
+        }
+    }
+    assert!(shown_at.is_some(), "uploading by {path}: never shown");
+    drop((frames, textures, images, stand_in, pipeline, device));
 }
 
 /// A texture refills between RGBA8 and BC7 on every upload path the GPU has.
 ///
-/// For each path, it refills one texture in turn, each image streamed whole in a frame: RGBA8 of
+/// On `path`, it refills one texture in turn, each image streamed whole in a frame: RGBA8 of
 /// 2x2, BC7 of 13x5 with mip levels, RGBA8 of 5x3 with mip levels, then BC7 of 4x4 and of a pixel.
 /// Each refill makes the image anew in its format, and validation checks the copies against that
 /// format. The GPU samples the image before until the frame that shows the new one, and the new
 /// one from then. Pixels of another format's size are refused before anything changes.
-fn textures_refill_between_rgba8_and_bc7_on_every_path() {
+fn textures_refill_between_rgba8_and_bc7_on_every_path(path: UploadPath) {
+    let Some(device) = device_uploading_by(path) else {
+        return;
+    };
     let spirv = sampling_spirv();
-    for path in UploadPath::ALL {
-        let device = match Device::new(
-            &harness::instance(),
-            GpuChoice::Best,
-            None,
-            Some(path),
-            None,
-            None,
-            None,
-        ) {
-            Ok(device) => device,
-            Err(error) => {
-                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
-                println!("uploading by {path} skipped: {error}");
-                continue;
-            }
+    let pipeline = sampling_pipeline(&device, &spirv);
+    let (rgba8, bc7) = (TextureFormat::Rgba8Srgb, TextureFormat::Bc7Srgb);
+    let steps = [
+        (rgba8, [2, 2], false),
+        (bc7, [13, 5], true),
+        (rgba8, [5, 3], true),
+        (bc7, [4, 4], false),
+        (bc7, [1, 1], false),
+    ];
+    // Wide enough for the most probes a step has, the 12 of 13x5's blocks in four levels.
+    let mut image = ColorImage::new(&device, 12, 1, "refill probes").expect("an image");
+    let mut stand_in = stand_in(&device, "refill stand-in");
+    let texture = Texture::placed(&device, 5, &stand_in, "refilled format test texture");
+    let mut texture = texture.expect("a texture");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+    // What the slot showed before the step, to sample until the step's image is shown.
+    let mut before: Option<([u32; 2], Vec<Probe>)> = None;
+    for (i, (format, size, mipmapped)) in steps.into_iter().enumerate() {
+        let (pixels, probes) = if format == bc7 {
+            bc7_blocks(size, mipmapped)
+        } else {
+            rgba8_levels(size, mipmapped)
         };
-        let pipeline = sampling_pipeline(&device, &spirv);
-        let (rgba8, bc7) = (TextureFormat::Rgba8Srgb, TextureFormat::Bc7Srgb);
-        let steps = [
-            (rgba8, [2, 2], false),
-            (bc7, [13, 5], true),
-            (rgba8, [5, 3], true),
-            (bc7, [4, 4], false),
-            (bc7, [1, 1], false),
-        ];
-        // Wide enough for the most probes a step has, the 12 of 13x5's blocks in four levels.
-        let mut image = ColorImage::new(&device, 12, 1, "refill probes").expect("an image");
-        let mut stand_in = stand_in(&device, "refill stand-in");
-        let texture = Texture::placed(&device, 5, &stand_in, "refilled format test texture");
-        let mut texture = texture.expect("a texture");
-        let mut frames = Frames::new(&device).expect("frames");
-        let (graph, passes) = clearing(1, [0.0; 4]);
-        // What the slot showed before the step, to sample until the step's image is shown.
-        let mut before: Option<([u32; 2], Vec<Probe>)> = None;
-        for (i, (format, size, mipmapped)) in steps.into_iter().enumerate() {
-            let (pixels, probes) = if format == bc7 {
-                bc7_blocks(size, mipmapped)
-            } else {
-                rgba8_levels(size, mipmapped)
-            };
-            texture
-                .refill(size[0], size[1], format, mipmapped)
-                .expect("an image");
-            let mut shown = false;
-            for frame_in_step in 0..20 {
-                let mut frame = frames
-                    .begin([Target::Image(&mut image)], &graph)
-                    .expect("a frame")
-                    .expect("an offscreen image can always be rendered into");
-                if i == 0 && frame_in_step == 0 {
-                    write_stand_in(&mut frame, &mut stand_in);
-                }
-                if frame_in_step == 0 {
-                    // Pixels of RGBA8's size for BC7's, and of BC7's for RGBA8's. A 2x2 texture
-                    // takes 16 bytes in both.
-                    let other = if format == bc7 { rgba8 } else { bc7 };
-                    let wrong = vec![0; other.bytes(size, mipmapped) as usize];
-                    if wrong.len() != pixels.len() {
-                        let message = panics(|| {
-                            let _ = frame.stream_texture(&mut texture, &wrong, u64::MAX);
-                        });
-                        assert!(message.contains("don't fill"), "{message}");
-                    }
-                    stream_whole(&mut frame, &mut texture, &pixels);
-                }
-                shown = frame.finish_texture(&mut texture).expect("a finish");
-                let (expected, what) = match (&before, shown) {
-                    (_, true) => (&probes, "shown"),
-                    (Some((_, probes)), false) => (probes, "before"),
-                    (None, false) => (&white_probes(&probes), "the stand-in"),
-                };
-                draw_probes(&mut frame, passes[0], &pipeline, &texture, expected, None);
-                frame.submit().expect("the frame's submission");
-                let what = format!("{format:?} {size:?}, uploading by {path}, step {i}, {what}");
-                check_probes(&mut image, expected, &what);
-                if shown {
-                    break;
-                }
+        texture
+            .refill(size[0], size[1], format, mipmapped)
+            .expect("an image");
+        let mut shown = false;
+        for frame_in_step in 0..20 {
+            let mut frame = frames
+                .begin([Target::Image(&mut image)], &graph)
+                .expect("a frame")
+                .expect("an offscreen image can always be rendered into");
+            if i == 0 && frame_in_step == 0 {
+                write_stand_in(&mut frame, &mut stand_in);
             }
-            assert!(shown, "uploading by {path}: step {i} never shown");
-            assert_eq!(texture.size(), size);
-            before = Some((size, probes));
+            if frame_in_step == 0 {
+                // Pixels of RGBA8's size for BC7's, and of BC7's for RGBA8's. A 2x2 texture
+                // takes 16 bytes in both.
+                let other = if format == bc7 { rgba8 } else { bc7 };
+                let wrong = vec![0; other.bytes(size, mipmapped) as usize];
+                if wrong.len() != pixels.len() {
+                    let message = panics(|| {
+                        let _ = frame.stream_texture(&mut texture, &wrong, u64::MAX);
+                    });
+                    assert!(message.contains("don't fill"), "{message}");
+                }
+                stream_whole(&mut frame, &mut texture, &pixels);
+            }
+            shown = frame.finish_texture(&mut texture).expect("a finish");
+            let (expected, what) = match (&before, shown) {
+                (_, true) => (&probes, "shown"),
+                (Some((_, probes)), false) => (probes, "before"),
+                (None, false) => (&white_probes(&probes), "the stand-in"),
+            };
+            draw_probes(&mut frame, passes[0], &pipeline, &texture, expected, None);
+            frame.submit().expect("the frame's submission");
+            let what = format!("{format:?} {size:?}, uploading by {path}, step {i}, {what}");
+            check_probes(&mut image, expected, &what);
+            if shown {
+                break;
+            }
         }
-        drop((frames, texture, stand_in, image, pipeline, device));
+        assert!(shown, "uploading by {path}: step {i} never shown");
+        assert_eq!(texture.size(), size);
+        before = Some((size, probes));
     }
+    drop((frames, texture, stand_in, image, pipeline, device));
 }
 
-/// For each upload path the GPU has, streams a 64x64 texture with mip levels, 21,844 bytes, and a
-/// buffer of 4,096 bytes of indices, a part a frame, within budgets of 4 KiB and 1 KiB.
+/// Streams a 64x64 texture with mip levels, 21,844 bytes, and a buffer of 4,096 bytes of indices
+/// on `path`, a part a frame, within budgets of 4 KiB and 1 KiB.
 ///
 /// - Each part keeps within its budget, in whole rows. The texture takes six parts: four of 16
 ///   rows of its first level, its second level whole, and its five smaller levels together.
@@ -3611,150 +3599,135 @@ fn textures_refill_between_rgba8_and_bc7_on_every_path() {
 ///   streamed into it again and hidden after its first part, whose copies may still run. Another
 ///   is streamed whole, handed over on the transfer queue, and discarded in the next frame before
 ///   it's shown. The frames go on, with validation silent.
-fn textures_and_buffers_stream_by_parts_on_every_path() {
+fn textures_and_buffers_stream_by_parts_on_every_path(path: UploadPath) {
     const BUDGET: u64 = 4096;
+    let Some(device) = device_uploading_by(path) else {
+        return;
+    };
     let spirv = sampling_spirv();
-    for path in UploadPath::ALL {
-        let device = match Device::new(
-            &harness::instance(),
-            GpuChoice::Best,
-            None,
-            Some(path),
-            None,
-            None,
-            None,
-        ) {
-            Ok(device) => device,
-            Err(error) => {
-                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
-                println!("uploading by {path} skipped: {error}");
-                continue;
-            }
-        };
-        let pipeline = sampling_pipeline(&device, &spirv);
-        let format = TextureFormat::Rgba8Srgb;
-        let mut stand_in = stand_in(&device, "parts stand-in");
-        let texture = Texture::placed(&device, 3, &stand_in, "streamed by parts");
-        let mut texture = texture.expect("a texture");
-        let (pixels, probes) = rgba8_levels([64, 64], true);
-        let total = pixels.len() as u64;
-        let white = white_probes(&probes);
-        let image = ColorImage::new(&device, probes.len() as u32, 1, "parts probes");
-        let mut image = image.expect("an image");
-        let mut buffer = GpuBuffer::new(&device, 4096, "streamed indices").expect("a buffer");
-        let indices: Vec<u8> = (0..1024u32).flat_map(|i| (i % 3).to_ne_bytes()).collect();
-        texture.refill(64, 64, format, true).expect("an image");
-        let mut frames = Frames::new(&device).expect("frames");
-        let (graph, passes) = clearing(1, [0.0; 4]);
-        let (mut texture_copied, mut buffer_copied) = (0, 0);
-        let (mut texture_parts, mut buffer_parts) = (0, 0);
-        let (mut shown_at, mut taken_at) = (None, None);
-        let mut hidden_at = None;
-        for i in 0..40 {
-            let mut frame = frames
-                .begin([Target::Image(&mut image)], &graph)
-                .expect("a frame")
-                .expect("an offscreen image can always be rendered into");
-            if i == 0 {
-                write_stand_in(&mut frame, &mut stand_in);
-            }
-            // The image streamed whole in the frame before, and handed over on the transfer
-            // queue, is discarded before the frame could show it.
-            let discarded = hidden_at.is_some_and(|at| i == at + 4);
-            if discarded {
-                assert_eq!(texture.streamed(), total);
-                texture.discard();
-                assert_eq!((texture.streamed(), texture.size()), (0, [0, 0]));
-            }
-            if texture_copied < total {
-                let copied = frame.stream_texture(&mut texture, &pixels, BUDGET);
-                let copied = copied.expect("a copy");
-                assert!(
-                    copied <= BUDGET,
-                    "{copied} bytes, past the budget, by {path}"
-                );
-                texture_copied += copied;
-                texture_parts += 1;
-            }
-            if buffer_copied < 4096 {
-                let copied = frame.stream_buffer(&mut buffer, &indices, BUDGET / 4);
-                let copied = copied.expect("a copy");
-                assert_eq!(copied, 1024, "by {path}");
-                buffer_copied += copied;
-                buffer_parts += 1;
-            }
-            let shown = frame.finish_texture(&mut texture).expect("a finish");
-            assert!(!(discarded && shown), "nothing left to show");
-            if shown && shown_at.is_none() {
-                shown_at = Some(i);
-                assert_eq!(
-                    texture_copied, total,
-                    "shown before its last part, by {path}"
-                );
-            }
-            let taken = frame.finish_buffer(&mut buffer).expect("a finish");
-            if taken && taken_at.is_none() {
-                taken_at = Some(i);
-                assert_eq!(buffer_copied, 4096, "taken before its last part, by {path}");
-            }
-            // Once shown and sampled, it is hidden. Then it is streamed into again and hidden
-            // mid-stream.
-            let hide = shown_at.is_some_and(|at| i == at + 2);
-            if hide {
-                frame.hide_texture(&mut texture, &stand_in);
-                hidden_at = Some(i);
-                assert_eq!(texture.size(), [0, 0]);
-            }
-            if hidden_at.is_some_and(|at| i == at + 2) {
-                texture.refill(64, 64, format, true).expect("an image");
-                let copied = frame.stream_texture(&mut texture, &pixels, BUDGET);
-                assert_eq!(copied.expect("a copy"), BUDGET);
-                assert_eq!(texture.streamed(), BUDGET);
-                frame.hide_texture(&mut texture, &stand_in);
-                assert_eq!(texture.streamed(), 0);
-            }
-            // Streamed whole, and handed over on the transfer queue, for the next frame to
-            // discard before it could be shown.
-            if hidden_at.is_some_and(|at| i == at + 3) {
-                texture.refill(64, 64, format, true).expect("an image");
-                stream_whole(&mut frame, &mut texture, &pixels);
-            }
-            let expected = if shown && !hide && hidden_at.is_none() {
-                &probes
-            } else {
-                &white
-            };
-            draw_probes(
-                &mut frame,
-                passes[0],
-                &pipeline,
-                &texture,
-                expected,
-                taken.then_some(&buffer),
+    let pipeline = sampling_pipeline(&device, &spirv);
+    let format = TextureFormat::Rgba8Srgb;
+    let mut stand_in = stand_in(&device, "parts stand-in");
+    let texture = Texture::placed(&device, 3, &stand_in, "streamed by parts");
+    let mut texture = texture.expect("a texture");
+    let (pixels, probes) = rgba8_levels([64, 64], true);
+    let total = pixels.len() as u64;
+    let white = white_probes(&probes);
+    let image = ColorImage::new(&device, probes.len() as u32, 1, "parts probes");
+    let mut image = image.expect("an image");
+    let mut buffer = GpuBuffer::new(&device, 4096, "streamed indices").expect("a buffer");
+    let indices: Vec<u8> = (0..1024u32).flat_map(|i| (i % 3).to_ne_bytes()).collect();
+    texture.refill(64, 64, format, true).expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+    let (mut texture_copied, mut buffer_copied) = (0, 0);
+    let (mut texture_parts, mut buffer_parts) = (0, 0);
+    let (mut shown_at, mut taken_at) = (None, None);
+    let mut hidden_at = None;
+    for i in 0..40 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        if i == 0 {
+            write_stand_in(&mut frame, &mut stand_in);
+        }
+        // The image streamed whole in the frame before, and handed over on the transfer
+        // queue, is discarded before the frame could show it.
+        let discarded = hidden_at.is_some_and(|at| i == at + 4);
+        if discarded {
+            assert_eq!(texture.streamed(), total);
+            texture.discard();
+            assert_eq!((texture.streamed(), texture.size()), (0, [0, 0]));
+        }
+        if texture_copied < total {
+            let copied = frame.stream_texture(&mut texture, &pixels, BUDGET);
+            let copied = copied.expect("a copy");
+            assert!(
+                copied <= BUDGET,
+                "{copied} bytes, past the budget, by {path}"
             );
-            frame.submit().expect("the frame's submission");
-            let what = format!("uploading by {path}, frame {i}");
-            check_probes(&mut image, expected, &what);
-            if hidden_at.is_some_and(|at| i >= at + 6) {
-                break;
-            }
+            texture_copied += copied;
+            texture_parts += 1;
         }
-        let shown_at = shown_at.unwrap_or_else(|| panic!("by {path}: never shown"));
-        let taken_at = taken_at.unwrap_or_else(|| panic!("by {path}: never taken"));
-        assert_eq!((texture_parts, buffer_parts), (6, 4), "by {path}");
-        match path {
-            UploadPath::TransferQueue => {
-                assert!(
-                    shown_at > 5 && taken_at > 3,
-                    "by {path}: {shown_at}, {taken_at}"
-                );
-            }
-            UploadPath::HostImageCopy | UploadPath::GraphicsQueue => {
-                assert_eq!((shown_at, taken_at), (5, 3), "by {path}");
-            }
+        if buffer_copied < 4096 {
+            let copied = frame.stream_buffer(&mut buffer, &indices, BUDGET / 4);
+            let copied = copied.expect("a copy");
+            assert_eq!(copied, 1024, "by {path}");
+            buffer_copied += copied;
+            buffer_parts += 1;
         }
-        drop((frames, texture, buffer, stand_in, image, pipeline, device));
+        let shown = frame.finish_texture(&mut texture).expect("a finish");
+        assert!(!(discarded && shown), "nothing left to show");
+        if shown && shown_at.is_none() {
+            shown_at = Some(i);
+            assert_eq!(
+                texture_copied, total,
+                "shown before its last part, by {path}"
+            );
+        }
+        let taken = frame.finish_buffer(&mut buffer).expect("a finish");
+        if taken && taken_at.is_none() {
+            taken_at = Some(i);
+            assert_eq!(buffer_copied, 4096, "taken before its last part, by {path}");
+        }
+        // Once shown and sampled, it is hidden. Then it is streamed into again and hidden
+        // mid-stream.
+        let hide = shown_at.is_some_and(|at| i == at + 2);
+        if hide {
+            frame.hide_texture(&mut texture, &stand_in);
+            hidden_at = Some(i);
+            assert_eq!(texture.size(), [0, 0]);
+        }
+        if hidden_at.is_some_and(|at| i == at + 2) {
+            texture.refill(64, 64, format, true).expect("an image");
+            let copied = frame.stream_texture(&mut texture, &pixels, BUDGET);
+            assert_eq!(copied.expect("a copy"), BUDGET);
+            assert_eq!(texture.streamed(), BUDGET);
+            frame.hide_texture(&mut texture, &stand_in);
+            assert_eq!(texture.streamed(), 0);
+        }
+        // Streamed whole, and handed over on the transfer queue, for the next frame to
+        // discard before it could be shown.
+        if hidden_at.is_some_and(|at| i == at + 3) {
+            texture.refill(64, 64, format, true).expect("an image");
+            stream_whole(&mut frame, &mut texture, &pixels);
+        }
+        let expected = if shown && !hide && hidden_at.is_none() {
+            &probes
+        } else {
+            &white
+        };
+        draw_probes(
+            &mut frame,
+            passes[0],
+            &pipeline,
+            &texture,
+            expected,
+            taken.then_some(&buffer),
+        );
+        frame.submit().expect("the frame's submission");
+        let what = format!("uploading by {path}, frame {i}");
+        check_probes(&mut image, expected, &what);
+        if hidden_at.is_some_and(|at| i >= at + 6) {
+            break;
+        }
     }
+    let shown_at = shown_at.unwrap_or_else(|| panic!("by {path}: never shown"));
+    let taken_at = taken_at.unwrap_or_else(|| panic!("by {path}: never taken"));
+    assert_eq!((texture_parts, buffer_parts), (6, 4), "by {path}");
+    match path {
+        UploadPath::TransferQueue => {
+            assert!(
+                shown_at > 5 && taken_at > 3,
+                "by {path}: {shown_at}, {taken_at}"
+            );
+        }
+        UploadPath::HostImageCopy | UploadPath::GraphicsQueue => {
+            assert_eq!((shown_at, taken_at), (5, 3), "by {path}");
+        }
+    }
+    drop((frames, texture, buffer, stand_in, image, pipeline, device));
 }
 
 /// A frame shows a streamed texture's image only before its passes.

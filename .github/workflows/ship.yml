@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ship-${{ inputs.game || 'shards' }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   # A scheduled run has no inputs: it ships the demo.
@@ -86,7 +90,7 @@ jobs:
       - name: Ship the game
         shell: bash
         run: |
-          cargo gg ship "$GAME"
+          cargo run --locked --quiet -p gg -- ship "$GAME"
           echo "NAME=$(echo "${GAME:0:1}" | tr '[:lower:]' '[:upper:]')${GAME:1}" >> "$GITHUB_ENV"
       # The bundle's signatures, checked strictly, as Gatekeeper checks them and `gg ship` did. It
       # doesn't run here, as hosted runners may have no Metal for KosmicKrisp: it runs on a Mac, by
@@ -144,7 +148,7 @@ jobs:
     needs: ship
     timeout-minutes: 15
     runs-on: ubuntu-24.04
-    container: "debian:trixie"
+    container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2"
     steps:
       - name: Install lavapipe and the libraries the game links
         run: |

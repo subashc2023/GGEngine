@@ -813,4 +813,68 @@ mod tests {
             assert_eq!(failure.code, codes::GG_SETUP.as_str());
         }
     }
+
+    /// Every version pinned with `{tool}@<version>` in `workflow`.
+    fn tool_pins<'a>(workflow: &'a str, tool: &str) -> Vec<&'a str> {
+        let prefix = format!("{tool}@");
+        workflow
+            .match_indices(&prefix)
+            .map(|(at, _)| {
+                let rest = &workflow[at + prefix.len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .collect()
+    }
+
+    /// Tool releases pinned in the workflows stay in lockstep with Cargo.toml and `gg`.
+    #[test]
+    fn workflow_tool_pins_stay_in_lockstep() {
+        const CI_WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yml");
+        const ADVISORIES_WORKFLOW: &str = include_str!("../../../.github/workflows/advisories.yml");
+
+        assert_eq!(
+            tool_pins(
+                "tool: cargo-about@0.9.2\r\ntool: cargo-about@0.9.3 # drift\n",
+                "cargo-about"
+            ),
+            ["0.9.2", "0.9.3"]
+        );
+
+        let about = ship::CARGO_ABOUT;
+        for (name, workflow) in [("ci.yml", CI_WORKFLOW), ("ship.yml", SHIP_WORKFLOW)] {
+            let pins = tool_pins(workflow, "cargo-about");
+            assert!(
+                !pins.is_empty() && pins.iter().all(|&ver| ver == about),
+                "{name} pins cargo-about {pins:?}, expected only {about}"
+            );
+        }
+
+        let dx = subsecond(WORKSPACE).expect("subsecond's release");
+        let dx_pins = tool_pins(CI_WORKFLOW, "dioxus-cli");
+        assert!(
+            !dx_pins.is_empty() && dx_pins.iter().all(|&ver| ver == dx),
+            "ci.yml pins dioxus-cli {dx_pins:?}, expected only {dx}"
+        );
+
+        let ci_deny = tool_pins(CI_WORKFLOW, "cargo-deny");
+        let advisories_deny = tool_pins(ADVISORIES_WORKFLOW, "cargo-deny");
+        assert!(!ci_deny.is_empty(), "ci.yml pins no cargo-deny release");
+        assert!(
+            !advisories_deny.is_empty(),
+            "advisories.yml pins no cargo-deny release"
+        );
+        let deny = ci_deny[0];
+        assert!(!deny.is_empty(), "ci.yml pins an empty cargo-deny release");
+        assert!(
+            ci_deny.iter().all(|&ver| ver == deny),
+            "ci.yml pins conflicting cargo-deny releases: {ci_deny:?}"
+        );
+        assert!(
+            advisories_deny.iter().all(|&ver| ver == deny),
+            "advisories.yml pins {advisories_deny:?}, not ci.yml's cargo-deny@{deny}"
+        );
+    }
 }

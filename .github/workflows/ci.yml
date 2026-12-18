@@ -34,10 +34,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to a branch cancels the run still going for it.
+# A newer push to a branch cancels the run still going for it; main finishes to save its caches.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -61,20 +61,20 @@ jobs:
           # too, as lavapipe takes most of a job's minutes, and the ARM64 jobs' tests check the
           # simulations' hashes without it.
           # `lint`: fmt, the clippies and the layering rules here alone, as they're alike on every
-          # platform but in code built for one; Windows x86-64 runs the plain clippy for its own.
-          # The other jobs only test: macOS's few lines of its own go unlinted, at 10x the minutes.
-          - { name: Linux x86-64, runner: ubuntu-24.04, container: "debian:trixie", lint: all }
+          # platform but in code built for one; Windows x86-64 runs the plain clippy for its own,
+          # and macOS ARM64 runs a scoped clippy on the three crates with macOS code.
+          - { name: Linux x86-64, runner: ubuntu-24.04, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", lint: all }
           # The steps that run on one runner alone, in parts beside Linux x86-64's gates rather than
           # after them, each about as long as the gates: in one job they made the run's longest by
           # far. A part runs none of the gates, and caches its own dependencies, which it builds
           # with other features, in another profile, or, for hot reload, with dx's flags.
-          - { name: Linux x86-64 runs, runner: ubuntu-24.04, container: "debian:trixie", part: runs }
-          - { name: Linux x86-64 shipping, runner: ubuntu-24.04, container: "debian:trixie", part: shipping }
-          - { name: Linux x86-64 hot reload, runner: ubuntu-24.04, container: "debian:trixie", part: hot-reload }
-          - { name: Linux ARM64, runner: ubuntu-24.04-arm, container: "debian:trixie", skip-gpu-tests: "1" }
+          - { name: Linux x86-64 runs, runner: ubuntu-24.04, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", part: runs }
+          - { name: Linux x86-64 shipping, runner: ubuntu-24.04, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", part: shipping }
+          - { name: Linux x86-64 hot reload, runner: ubuntu-24.04, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", part: hot-reload }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", skip-gpu-tests: "1" }
           - { name: Windows x86-64, runner: windows-2025, skip-gpu-tests: "1", lint: clippy }
           - { name: Windows ARM64, runner: windows-11-arm, skip-gpu-tests: "1" }
-          - { name: macOS ARM64, runner: macos-15, skip-gpu-tests: "1" }
+          - { name: macOS ARM64, runner: macos-15, skip-gpu-tests: "1", lint: macos }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     env:
@@ -90,9 +90,12 @@ jobs:
       - name: Install build tools, lavapipe and the validation layer
         if: matrix.container
         run: |
+          pkgs="ca-certificates curl g++ gcc git libasound2-dev libc6-dev libudev-dev pkgconf"
+          if [ -z "${GG_SKIP_GPU_TESTS:-}" ]; then
+            pkgs="$pkgs libvulkan1 mesa-vulkan-drivers vulkan-validationlayers"
+          fi
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl g++ gcc git libasound2-dev \
-            libc6-dev libudev-dev libvulkan1 mesa-vulkan-drivers pkgconf vulkan-validationlayers
+          apt-get install -y --no-install-recommends $pkgs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # gg-renderer's build compiles its shaders with slangc, which the Vulkan SDK ships, and games'
       # shaders compile with it as they run: in the tests on every runner, and in the sandbox. CI
@@ -113,14 +116,16 @@ jobs:
       - run: cargo fmt --all --check
         if: matrix.lint == 'all'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-        if: matrix.lint
-      - run: cargo clippy -p gg-core -p gg-gpu --all-targets --locked --features gg-core/tracy -- -D warnings
+        if: matrix.lint == 'all' || matrix.lint == 'clippy'
+      - run: cargo clippy -p gg-gpu -p gg-engine -p gg --features gg-engine/dev --all-targets --locked -- -D warnings
+        if: matrix.lint == 'macos'
+      - run: cargo clippy -p gg-core -p gg-gpu -p sandbox --all-targets --locked --features gg-core/tracy,sandbox/tracy -- -D warnings
         if: matrix.lint == 'all'
       # The shipping configuration, the player and the games without `dev`, whose gg-engine leaves it
       # out: on one runner, as what `dev` leaves out is alike on every platform.
       - name: Check the shipping configuration
         if: matrix.part == 'shipping'
-        run: cargo clippy -p player -p shards -p showcase --no-default-features --all-targets --locked -- -D warnings
+        run: cargo clippy -p player -p shards -p showcase -p cards -p fps -p platformer -p rts -p topdown -p tps --no-default-features --all-targets --locked -- -D warnings
       # gg-world, gg-sim and gg-engine without `dev`, their tests included, which the workspace's
       # builds never compile: on one runner too, apart from the player, as their tests'
       # dev-dependencies would merge into it.
@@ -144,6 +149,22 @@ jobs:
       # gg-renderer's GPU tests, and runs gg-engine's clock-paced `net::` tests alone after.
       - run: cargo run --locked -p gg -- gates --tests --locked
         if: ${{ !matrix.part }}
+      # The container runs as root, so nobody exercises chmod 0o000.
+      - name: Test permission-denial recovery as nobody
+        if: matrix.lint == 'all'
+        shell: bash
+        run: |
+          set -o pipefail
+          exe="$(cargo test -p gg-engine --features dev --lib --no-run --locked --message-format=json \
+            | perl -ne 'print "$1\n" if /"reason":"compiler-artifact"/ && /"kind":\["lib"\]/ && /"name":"gg_engine"/ && /"executable":"([^"]+)"/')"
+          test -x "$exe"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          chmod 0777 "$tmp"
+          cp "$exe" "$tmp/gg-engine-test"
+          chmod 0755 "$tmp/gg-engine-test"
+          su -s /bin/sh nobody -c "TMPDIR='$tmp' '$tmp/gg-engine-test' --exact state::tests::a_file_held_for_a_moment_is_read" | tee "$tmp/out"
+          grep -q '1 passed;' "$tmp/out"
       # Whether the engine runs: rendering offscreen on lavapipe, under validation, it exits 0.
       - name: Run the sandbox headless
         if: matrix.part == 'runs'
@@ -179,6 +200,7 @@ jobs:
       - name: Run the demo as two lockstep peers
         if: matrix.part == 'runs'
         run: |
+          trap '[ -n "${host:-}" ] && kill "$host" 2>/dev/null || true' EXIT
           cargo build -p shards --locked
           pair="--headless --size 320x180 --real-time"
           printf '%064x\n' 7700 > target/7700.key
@@ -194,6 +216,7 @@ jobs:
       - name: Run the demo as two rollback peers over a slow link
         if: matrix.part == 'runs'
         run: |
+          trap '[ -n "${host:-}" ] && kill "$host" 2>/dev/null || true' EXIT
           pair="--headless --size 320x180 --real-time --rollback --link 100,20,5"
           printf '%064x\n' 7701 > target/7701.key
           target/debug/gg-shards $pair --frames 600 --host 127.0.0.1:7701 --key target/7701.key &
@@ -210,6 +233,7 @@ jobs:
       - name: Run the demo as a server and two clients over a slow link
         if: matrix.part == 'runs'
         run: |
+          trap 'for p in "${client:-}" "${server:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done' EXIT
           printf '%064x\n' 7702 > target/7702.key
           target/debug/gg-shards --serve 127.0.0.1:7702 --key target/7702.key --link 100,20,5 &
           server=$!
@@ -237,6 +261,7 @@ jobs:
       - name: Run the demo's peers, and its server and clients, through a relay, over a slow link
         if: matrix.part == 'runs'
         run: |
+          trap 'for p in "${client:-}" "${server:-}" "${host:-}" "${relay:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done' EXIT
           cargo build -p relay --locked
           target/debug/gg-relay --listen 127.0.0.1:7800 &
           relay=$!
@@ -316,18 +341,28 @@ jobs:
           CARGO_PROFILE_SHIPPING_CODEGEN_UNITS: "16"
         run: |
           export XDG_STATE_HOME="$RUNNER_TEMP/state"
+          trap '
+            if [ -e "$RUNNER_TEMP/slang-away" ] && [ ! -e "$RUNNER_TEMP/slang" ]; then
+              mv "$RUNNER_TEMP/slang-away" "$RUNNER_TEMP/slang"
+            fi
+            if [ -n "${moved_game:-}" ] && [ -e "$RUNNER_TEMP/$moved_game" ] && [ ! -e "games/$moved_game" ]; then
+              mv "$RUNNER_TEMP/$moved_game" "games/$moved_game"
+            fi
+          ' EXIT
           for game in shards; do
             name="$(echo "${game:0:1}" | tr '[:lower:]' '[:upper:]')${game:1}"
-            cargo gg ship "$game"
+            cargo run --locked --quiet -p gg -- ship "$game"
             shipped="$RUNNER_TEMP/shipped-$game"
             cp -R "target/ship/$game" "$shipped"
             cp "games/$game/tests/references/live.recording" "$shipped"
+            moved_game="$game"
             mv "games/$game" "$RUNNER_TEMP/$game"
             mv "$RUNNER_TEMP/slang" "$RUNNER_TEMP/slang-away"
             "$shipped/$name" --replay "$shipped/live.recording"
             "$shipped/$name" --headless --size 320x180 --frames 60
             mv "$RUNNER_TEMP/slang-away" "$RUNNER_TEMP/slang"
             mv "$RUNNER_TEMP/$game" "games/$game"
+            moved_game=""
             grep -q "Running from the game's package" "$XDG_STATE_HOME/ggengine/$name/logs/$game"-*.jsonl
             # The notices name what's compiled in, Luau's C++ among it, and the symbols the build.
             grep -q "Roblox Corporation" "$shipped/NOTICES.txt"
@@ -341,6 +376,14 @@ jobs:
         if: matrix.part == 'shipping'
         run: |
           export XDG_STATE_HOME="$RUNNER_TEMP/state"
+          trap '
+            if [ -e "$RUNNER_TEMP/slang-away" ] && [ ! -e "$RUNNER_TEMP/slang" ]; then
+              mv "$RUNNER_TEMP/slang-away" "$RUNNER_TEMP/slang"
+            fi
+            if [ -e "$RUNNER_TEMP/showcase" ] && [ ! -e games/showcase ]; then
+              mv "$RUNNER_TEMP/showcase" games/showcase
+            fi
+          ' EXIT
           cargo build -p player --locked
           player="$RUNNER_TEMP/player"
           mkdir "$player"
@@ -383,6 +426,7 @@ jobs:
         # For the process substitution, which the container's sh, dash, can't make.
         shell: bash
         run: |
+          trap '[ -n "${run:-}" ] && kill "$run" 2>/dev/null || true' EXIT
           cargo build -p gg --locked
           cargo gg new probe
           gg="$PWD/target/debug/gg"
@@ -458,6 +502,8 @@ jobs:
       # A build of one package, such as `gg run`'s or `-p gg-renderer`, resolves each crate's
       # features as the workspace's builds do, so that an edit compiles shared crates once: the root
       # Cargo.toml and crates' dev-dependencies declare the features any dependency asks for.
+      # Checked across all three target triples; `-p gg-renderer` on Windows naturally omits
+      # `gg-engine`/`winit`'s Win32 feature sets, while game/engine packages unify completely.
       - name: Check that builds of one package resolve features as the workspace's do
         if: ${{ !cancelled() && matrix.lint == 'all' }}
         shell: bash
@@ -466,15 +512,22 @@ jobs:
             cargo tree --locked "$@" -e normal,build,dev --prefix none -f '{p} [{f}]' \
               | sed -E 's/ \(\*\)$//; s/ \(proc-macro\)//; s/ \([^)]*\)//' | sort -u
           }
-          features --workspace > "$RUNNER_TEMP/workspace.txt"
-          for flags in "-p sandbox" "-p shards" "-p gg-engine --features dev" "-p gg-renderer"; do
-            # Split into words, as the flags they are.
-            features $flags | comm -13 "$RUNNER_TEMP/workspace.txt" - > "$RUNNER_TEMP/apart.txt"
-            if [ -s "$RUNNER_TEMP/apart.txt" ]; then
-              echo "$flags resolves these apart from --workspace:"
-              cat "$RUNNER_TEMP/apart.txt"
-              exit 1
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            features --target "$target" --workspace > "$RUNNER_TEMP/workspace.txt"
+            if [ "$target" = "x86_64-pc-windows-msvc" ]; then
+              pkgs=("-p sandbox" "-p shards" "-p gg-engine --features dev")
+            else
+              pkgs=("-p sandbox" "-p shards" "-p gg-engine --features dev" "-p gg-renderer")
             fi
+            for flags in "${pkgs[@]}"; do
+              # Split into words, as the flags they are.
+              features --target "$target" $flags | comm -13 "$RUNNER_TEMP/workspace.txt" - > "$RUNNER_TEMP/apart.txt"
+              if [ -s "$RUNNER_TEMP/apart.txt" ]; then
+                echo "$target $flags resolves these apart from --workspace:"
+                cat "$RUNNER_TEMP/apart.txt"
+                exit 1
+              fi
+            done
           done
       # Games depend on the engine, never the other way round: no crate, app or tool reads a game's
       # folder, its tests included, which keep what they read in their own `tests`. grep answers 1 if
@@ -484,5 +537,5 @@ jobs:
         if: ${{ !cancelled() && matrix.lint == 'all' }}
         run: |
           found=0
-          grep -rnI '\.\./games/' crates apps tools || found=$?
+          grep -rnIE '\.\./games/|games/(showcase|cards|fps|platformer|rts|topdown|tps)/' crates apps tools || found=$?
           [ "$found" = 1 ]

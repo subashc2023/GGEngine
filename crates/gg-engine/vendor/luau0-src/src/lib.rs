@@ -148,6 +148,25 @@ impl Build {
         // settings.
         println!("cargo:rerun-if-env-changed=LUAU_CXXFLAGS");
         println!("cargo:rerun-if-env-changed=LUAU_INCLUDE_DIRS");
+        // GG: `.cargo_metadata(false)` suppresses `cc`'s env-var rerun keys, so emit them here.
+        let kind = if target == host { "HOST" } else { "TARGET" };
+        let target_u = target.replace(['-', '.'], "_");
+        println!("cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS");
+        for prefix in [
+            "CXX",
+            "CXXFLAGS",
+            "CXXSTDLIB",
+            "CXXSTDLIB_STATIC",
+            "AR",
+            "ARFLAGS",
+        ] {
+            println!("cargo:rerun-if-env-changed={prefix}");
+            println!("cargo:rerun-if-env-changed={kind}_{prefix}");
+            println!("cargo:rerun-if-env-changed={prefix}_{target_u}");
+            if target_u != target {
+                println!("cargo:rerun-if-env-changed={prefix}_{target}");
+            }
+        }
         // GG: an edit to the C++, which this crate's own build doesn't see, builds Luau again.
         println!("cargo:rerun-if-changed={}", luau_source_dir.display());
         if let Ok(flags) = env::var("LUAU_CXXFLAGS") {

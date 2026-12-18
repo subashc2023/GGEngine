@@ -410,6 +410,8 @@ fn main() -> ExitCode {
     }
     // Through mesh shaders where the GPU has them, and through vertex shaders.
     for mesh_shaders in [true, false] {
+        let through = if mesh_shaders { "mesh" } else { "vertex" };
+        let name = format!("meshlets_draw_as_their_indices_do through {through} shaders");
         let settings = Settings {
             mesh_shaders: Some(mesh_shaders),
             ..settings(None)
@@ -420,11 +422,9 @@ fn main() -> ExitCode {
                 gg_gpu::codes::GPU_NO_MESH_SHADERS,
                 "{error:#}"
             );
-            println!("tests drawing meshlets through mesh shaders skipped: {error}");
+            tests.skip(&name, &error.to_string());
             continue;
         }
-        let through = if mesh_shaders { "mesh" } else { "vertex" };
-        let name = format!("meshlets_draw_as_their_indices_do through {through} shaders");
         tests.run(&name, || meshlets_draw_as_their_indices_do(mesh_shaders));
     }
     // Only by the GPU's own upload path: the renderer streams through the same calls on every
@@ -10802,7 +10802,7 @@ static WALKED: AtomicBool = AtomicBool::new(false);
 /// A renderer of `width` by `height` pixels that traces paths: through ray queries, or by walking
 /// hierarchies while [`WALKED`] is set.
 ///
-/// Returns `None` for ray queries on a GPU without them, and prints that.
+/// Returns `None` for ray queries on a GPU without them, after marking the test ignored.
 fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
     let tracing = if WALKED.load(Ordering::Relaxed) {
         Tracing::Walked
@@ -10817,7 +10817,7 @@ fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
         Ok(renderer) => Some(renderer),
         Err(error) => {
             assert_eq!(error.code(), gg_gpu::codes::GPU_NO_RAY_QUERY, "{error:#}");
-            println!("path traced tests skipped: {error}");
+            harness::skip(format!("no ray queries: {error}"));
             None
         }
     }
@@ -11145,7 +11145,7 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
         return;
     };
     if renderer.gpu_name().contains("llvmpipe") {
-        println!("{name} skipped: it takes about a minute on lavapipe");
+        harness::skip(format!("{name} takes about a minute on lavapipe"));
         return;
     }
     renderer.read_light(true);
@@ -14016,7 +14016,7 @@ fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
         let raster = light_read(&renderer);
         if renderer.gpu_name().contains("llvmpipe") {
-            println!("{name}: the paths skipped: their 1,024 frames are too many for lavapipe");
+            harness::skip("traced comparison takes too many frames on lavapipe");
             continue;
         }
         let view = (viewport, viewpoint, &draws);
@@ -14139,7 +14139,7 @@ fn the_rasters_frosted_glass_blurs_as_paths_traced_do() {
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
         let raster = light_read(&renderer);
         if renderer.gpu_name().contains("llvmpipe") {
-            println!("{name}: the paths skipped: their 1,024 frames are too many for lavapipe");
+            harness::skip("traced comparison takes too many frames on lavapipe");
             continue;
         }
         let view = (viewport, viewpoint, &draws);
@@ -14256,7 +14256,7 @@ fn the_rasters_glass_passes_sunlight_as_paths_traced_do() {
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
         let raster = light_read(&renderer);
         if renderer.gpu_name().contains("llvmpipe") {
-            println!("{name}: the paths skipped: their frames are too many for lavapipe");
+            harness::skip("traced comparison takes too many frames on lavapipe");
             continue;
         }
         let view = (viewport, viewpoint, &draws);
@@ -14958,7 +14958,7 @@ fn path_traced_micromaps_change_no_pixel() {
                     gg_gpu::codes::GPU_NO_MICROMAPS,
                 ];
                 assert!(skipped.contains(&error.code()), "{error:#}");
-                println!("micromap test skipped: {error}");
+                harness::skip(format!("micromaps unavailable: {error}"));
                 return None;
             }
         };
@@ -15883,9 +15883,7 @@ fn rough_glass_vanishes_in_a_uniform_sky() {
         return;
     };
     if renderer.gpu_name().contains("llvmpipe") {
-        println!(
-            "rough glass in a uniform sky skipped: its 2,048 frames are too many for lavapipe"
-        );
+        harness::skip("2,048 frames are too many for lavapipe");
         return;
     }
     renderer.read_light(true);

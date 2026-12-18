@@ -93,9 +93,11 @@ const CHECKS: &[&[&str]] = &[
         "gg-core",
         "-p",
         "gg-gpu",
+        "-p",
+        "sandbox",
         "--all-targets",
         "--features",
-        "gg-core/tracy",
+        "gg-core/tracy,sandbox/tracy",
         "--",
         "-D",
         "warnings",
@@ -108,6 +110,18 @@ const CHECKS: &[&[&str]] = &[
         "shards",
         "-p",
         "showcase",
+        "-p",
+        "cards",
+        "-p",
+        "fps",
+        "-p",
+        "platformer",
+        "-p",
+        "rts",
+        "-p",
+        "topdown",
+        "-p",
+        "tps",
         "--no-default-features",
         "--all-targets",
         "--",
@@ -829,7 +843,7 @@ impl Counts {
                     counts.passed += 1;
                 } else if line.ends_with(" ... FAILED") {
                     counts.failed += 1;
-                } else if line.ends_with(" ... ignored") {
+                } else if line.ends_with(" ... ignored") || line.contains(" ... ignored, ") {
                     counts.ignored += 1;
                 }
             }
@@ -983,6 +997,33 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
                 passed: 0,
                 failed: 0,
                 ignored: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_harness_without_results_counts_ignored_lines_with_reasons() {
+        let output = "\
+test a ... ok
+test b ... ignored
+test c ... ignored, GG_SKIP_GPU_TESTS is set
+test d ... FAILED
+";
+        assert_eq!(
+            Counts::of(output, false),
+            Counts {
+                passed: 1,
+                failed: 1,
+                ignored: 2,
+            }
+        );
+        let skipped = "test foo ... ignored, reason\n";
+        assert_eq!(
+            Counts::of(skipped, true),
+            Counts {
+                passed: 0,
+                failed: 0,
+                ignored: 1,
             }
         );
     }

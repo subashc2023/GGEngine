@@ -83,7 +83,8 @@ impl Context {
     /// - `renderer.shader_mismatch`, with each way it breaks the contract.
     /// - `renderer.shader_files` if slangc's directory in the OS's temporary directory can't be
     ///   made or what it wrote there can't be read.
-    /// - `renderer.no_slangc` if slangc can't be run.
+    /// - `renderer.no_slangc` if slangc can't be run, or in a build without `dev` that isn't
+    ///   running from a package.
     pub fn add_shader<V: NoUninit, P: NoUninit>(
         &mut self,
         name: &str,
@@ -114,7 +115,49 @@ impl Context {
                     })?;
                 self.gpu.shaders.add_compiled(name, path, spirv, blend)?
             }
+            #[cfg(feature = "dev")]
             None => self.gpu.shaders.add(name, path, blend)?,
+            #[cfg(not(feature = "dev"))]
+            None => {
+                return Err(Error::new(
+                    gg_renderer::codes::RENDERER_NO_SLANGC,
+                    format!(
+                        "shader {name:?} can't be compiled in a build without `dev`; load it from \
+                         the game's package"
+                    ),
+                ));
+            }
+        };
+        if let Some(file) = file {
+            self.project.loaded.shaders.insert(path.to_owned(), file);
+        }
+        let types = format!("{} {} {blend:?}", layout::<V>(), layout::<P>());
+        self.added("shader", &format!("{named} {types}"));
+        Ok(shader)
+    }
+
+    /// Adds shader `name` from precompiled SPIR-V `spirv` for `path`, for tests built without
+    /// `dev`.
+    #[doc(hidden)]
+    pub fn add_shader_spirv<V: NoUninit, P: NoUninit>(
+        &mut self,
+        name: &str,
+        path: impl AsRef<Path>,
+        spirv: Vec<u8>,
+        blend: Blend,
+    ) -> Result<Shader<V, P>> {
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let file = self.project.files.file_of(path);
+        let added = &self.project.loaded.shaders;
+        let same = |by: &Path| {
+            file.as_ref()
+                .is_some_and(|file| added.get(by) == Some(file))
+        };
+        let shader = match self.gpu.shaders.find::<V, P>(blend, same) {
+            Some(shader) => shader,
+            None => self.gpu.shaders.add_compiled(name, path, spirv, blend)?,
         };
         if let Some(file) = file {
             self.project.loaded.shaders.insert(path.to_owned(), file);

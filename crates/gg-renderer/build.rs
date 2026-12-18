@@ -144,6 +144,13 @@ fn main() {
             slangc.display()
         );
     };
+    if slangc.components().count() > 1 {
+        // Replacing the compiler binary in place recompiles the shaders.
+        println!("cargo::rerun-if-changed={name}");
+    } else {
+        // A bare name is resolved through PATH, so PATH changes re-probe slangc.
+        println!("cargo::rerun-if-env-changed=PATH");
+    }
     println!("cargo::rustc-env=GG_SLANGC={name}");
     check_release(&slangc);
     // The whole directory, so a change to an included file recompiles too.

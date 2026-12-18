@@ -2030,14 +2030,19 @@ fn release(release: bool) -> &'static [&'static str] {
 ///
 /// The run's state names it for gg's other commands to find. It is the scope's manifest, if the
 /// scope's game is the package. Otherwise it is the one beside the package's own manifest, if that
-/// project's game is the package, such as for `gg run showcase` from the workspace's root.
+/// project's game is the package, such as for `gg run <game>` from the workspace's root.
 fn project_of(run: &Run) -> Option<PathBuf> {
+    project_of_in(run, run.dir())
+}
+
+/// [`project_of`], running cargo in `dir` when `run` names no matching scope.
+fn project_of_in(run: &Run, dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(scope) = &run.project
         && scope.game == run.package
     {
         return Some(scope.manifest.clone());
     }
-    let package = build::package(&run.package, run.dir()).ok()?;
+    let package = build::package(&run.package, dir).ok()?;
     let dir = package.manifest.parent()?;
     let project = gg_api::Project::read(dir).ok()?;
     (project.game == run.package).then(|| dir.join(gg_api::Project::FILE))
@@ -2151,31 +2156,95 @@ mod tests {
         }
     }
 
+    /// A temporary folder removed as it drops.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("gg-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("a temp folder");
+            Self(dir)
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.0.join(path);
+            fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+            fs::write(path, text).expect("the file");
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A run names the project whose game it runs, for gg's other commands run there to find.
     ///
     /// Given by package from outside, such as from the workspace's root, the project is the one
-    /// beside the package's manifest. A package that's no project's game, such as the sandbox,
-    /// names none.
+    /// beside the package's manifest. A package that's no project's game names none.
     #[test]
     fn a_run_names_its_games_project_wherever_it_starts() {
-        let showcase = Run {
-            package: "showcase".to_owned(),
+        let workspace = TempDir::new("project-of");
+        workspace.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"lantern\", \"tool\"]\nresolver = \"2\"\n",
+        );
+        workspace.write(
+            "lantern/Cargo.toml",
+            "[package]\nname = \"lantern\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        workspace.write("lantern/src/main.rs", "fn main() {}\n");
+        workspace.write(
+            "lantern/project.ron",
+            "(\n    game: \"lantern\",\n    assets: \".\",\n    scenes: [\"scenes\"],\n    \
+             start: \"scenes/main.ron\",\n)\n",
+        );
+        workspace.write(
+            "tool/Cargo.toml",
+            "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        workspace.write("tool/src/main.rs", "fn main() {}\n");
+
+        let lantern = Run {
+            package: "lantern".to_owned(),
             ..run(&[], 5)
         };
-        let manifest = project_of(&showcase).expect("the showcase's project");
+        let manifest = project_of_in(&lantern, Some(&workspace.0)).expect("the fixture's project");
         assert!(
-            manifest.ends_with("games/showcase/project.ron"),
+            manifest.ends_with(Path::new("lantern").join(gg_api::Project::FILE)),
             "{manifest:?}"
         );
+        assert_eq!(
+            fs::canonicalize(&manifest).expect("manifest"),
+            fs::canonicalize(workspace.0.join("lantern/project.ron")).expect("expected"),
+        );
+
         let inside = Run {
             project: Some(Scope {
                 manifest: manifest.clone(),
-                game: "showcase".to_owned(),
+                game: "lantern".to_owned(),
             }),
-            ..showcase
+            ..lantern
         };
-        assert_eq!(project_of(&inside), Some(manifest));
-        assert_eq!(project_of(&run(&[], 5)), None);
+        assert_eq!(project_of(&inside), Some(manifest.clone()));
+
+        let from_tool = Run {
+            package: "lantern".to_owned(),
+            project: Some(Scope {
+                manifest: workspace.0.join("tool/project.ron"),
+                game: "other".to_owned(),
+            }),
+            ..run(&[], 5)
+        };
+        assert_eq!(project_of(&from_tool), Some(manifest));
+
+        let tool = Run {
+            package: "tool".to_owned(),
+            ..run(&[], 5)
+        };
+        assert_eq!(project_of_in(&tool, Some(&workspace.0)), None);
     }
 
     /// Two peers are given one host's key, a file of its own for each `gg run`, which only the user

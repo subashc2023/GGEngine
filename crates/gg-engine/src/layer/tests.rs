@@ -3851,6 +3851,7 @@ fn music_reads_again_as_its_file_changes() {
 ///
 /// This holds also by another path form in the root. Another blend, or other parameter types of
 /// the same size, makes another shader.
+#[cfg(feature = "dev")]
 #[test]
 fn a_shader_added_twice_loads_once_for_its_types_and_blend() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -3888,6 +3889,7 @@ fn a_shader_added_twice_loads_once_for_its_types_and_blend() {
 /// So it names the root's file, the one its absolute path names, and loads it once. The working
 /// directory, gg-engine's where cargo runs tests, holds a file of the same relative path, which a
 /// path outside the root names and loads apart.
+#[cfg(feature = "dev")]
 #[test]
 fn a_relative_path_is_from_the_asset_root() {
     let scratch = crate::dirs::tests::Scratch::new("named-alike");
@@ -3906,6 +3908,17 @@ fn a_relative_path_is_from_the_asset_root() {
     let shader = cx.add_shader::<[f32; 3], Vec4>("flat", &source, Blend::Opaque);
     shader.expect("the shader compiles");
     assert_eq!(cx.gpu.shaders.sources().len(), 2);
+}
+
+/// A build without `dev` refuses to compile a shader from disk when not running from a package.
+#[cfg(not(feature = "dev"))]
+#[test]
+fn a_shipped_build_refuses_to_compile_a_shader_without_a_package() {
+    let mut cx = Context::seeded(0);
+    let error = cx
+        .add_shader::<[f32; 3], Vec4>("flat", "shaders/flat_color.slang", Blend::Opaque)
+        .expect_err("a build without dev refuses runtime shader compilation");
+    assert_eq!(error.code(), gg_renderer::codes::RENDERER_NO_SLANGC);
 }
 
 /// What a layer outlines belongs only to the frame it's set in.

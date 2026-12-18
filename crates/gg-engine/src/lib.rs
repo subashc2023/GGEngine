@@ -616,6 +616,9 @@ pub struct App {
     headless_step: Option<Duration>,
     /// What the layers' assets are named from ([`root`](Self::root)).
     root: Option<PathBuf>,
+    /// Set by [`project`](Self::project).
+    is_project: bool,
+    #[cfg(feature = "dev")]
     project_dir: Option<PathBuf>,
     /// The manifest [`project`](Self::project) read, or why it couldn't.
     project: Option<Result<Manifest>>,
@@ -681,6 +684,8 @@ impl App {
             seed: None,
             headless_step: None,
             root: None,
+            is_project: false,
+            #[cfg(feature = "dev")]
             project_dir: None,
             project: None,
             start: None,
@@ -941,18 +946,20 @@ impl App {
     /// tool API's session file names the manifest, so tools inside the project find the run. A
     /// manifest that doesn't read ends the run as it starts, with its error.
     ///
-    /// A build without `dev` reads no manifest. Shipping builds run from cooked data: the game's
-    /// package, which `tools/cook` writes. The package holds the asset root's files and names the
-    /// start scene. It leaves out an image that only models name, unless the manifest's `textures`
-    /// lists it for code to load by path. The package is `<executable>.ggpk` beside the executable,
-    /// or in a macOS bundle's `Contents/Resources`, or `--package`'s. A development build can run
-    /// from `--package`'s too.
+    /// A build without `dev` ignores `dir` and reads no manifest. Shipping builds run from cooked
+    /// data: the game's package, which `tools/cook` writes. The package holds the asset root's
+    /// files, rooted under the package's directory rather than the builder's `CARGO_MANIFEST_DIR`,
+    /// and names the start scene. It leaves out an image that only models name, unless the
+    /// manifest's `textures` lists it for code to load by path. The package is `<executable>.ggpk`
+    /// beside the executable, or in a macOS bundle's `Contents/Resources`, or `--package`'s. A
+    /// development build can run from `--package`'s too.
     #[must_use]
     pub fn project(mut self, dir: impl AsRef<Path>) -> Self {
-        let dir = dir.as_ref();
-        self.project_dir = Some(dir.to_owned());
+        self.is_project = true;
         #[cfg(feature = "dev")]
         {
+            let dir = dir.as_ref();
+            self.project_dir = Some(dir.to_owned());
             let manifest = Manifest::read(dir);
             if let Ok(manifest) = &manifest {
                 self.root = Some(manifest.root.clone());
@@ -964,6 +971,8 @@ impl App {
             }
             self.project = Some(manifest);
         }
+        #[cfg(not(feature = "dev"))]
+        let _ = dir;
         self
     }
 
@@ -973,7 +982,7 @@ impl App {
     /// The package is `--package`'s, else the one beside the executable (see
     /// [`project`](Self::project)). Without one, the run fails as it starts (`engine.no_package`).
     /// Assets are named by the package's IDs, from its asset root under the package's directory.
-    /// For a project's game the root is under the project's directory.
+    /// For a project's game in a development build, the root is under the project's directory.
     /// [`Context::load_start_scene`] loads its start scene. [`Context::package_files`] lists its
     /// files. Without an [`identifier`](Self::identifier), the player's folders are keyed by the
     /// package's file name without `.ggpk`, so each game the app runs keeps its own saves. The
@@ -998,13 +1007,14 @@ impl App {
     /// The package is `given` (`--package`). Else, for a [`from_package`](Self::from_package) app
     /// or a project's game without `dev`, it is the one beside the executable, unless
     /// [`package`](Self::package) gave one. The package names the start scene and the asset root.
-    /// The root is under the project's directory, or under the package's own for an app that isn't
-    /// a project's game.
+    /// In a development build, the root is under the project's directory, or under the package's
+    /// own for an app that isn't a project's game. Without `dev`, the root is always under the
+    /// package's directory rather than the builder's `CARGO_MANIFEST_DIR`.
     ///
     /// Fails like [`Package::open`], and with `engine.no_package` for an app that runs from a
     /// package without one beside it.
     fn open_package(&mut self, given: Option<&Path>) -> Result<()> {
-        let shipped = !cfg!(feature = "dev") && self.project_dir.is_some();
+        let shipped = !cfg!(feature = "dev") && self.is_project;
         let path = match given {
             Some(path) => path.to_owned(),
             None if (self.from_package || shipped) && self.files.packaged().is_none() => {
@@ -1039,9 +1049,10 @@ impl App {
                 .filter(|stem| dirs::is_folder_name(stem))
                 .map(str::to_owned);
         }
-        let dir = (self.project_dir.clone())
-            .or_else(|| path.parent().map(Path::to_owned))
-            .unwrap_or_default();
+        #[cfg(feature = "dev")]
+        let dir = (self.project_dir.clone()).unwrap_or_else(|| package_dir(&path));
+        #[cfg(not(feature = "dev"))]
+        let dir = package_dir(&path);
         let root = package::under(&dir, package.assets());
         self.start = package.start().map(|start| package::under(&dir, start));
         self.relay = package.relay().map(str::to_owned);
@@ -1061,7 +1072,21 @@ impl App {
     fn manifest(&self) -> Option<&Manifest> {
         self.project.as_ref()?.as_ref().ok()
     }
+}
 
+/// The directory holding a package file, normalizing a bare relative filename to `.`.
+///
+/// `Path::parent` returns `Some("")` for a bare filename like `Shards.ggpk`; passing `""` with
+/// `assets: "."` to [`package::under`] would yield an empty root that `std::path::absolute`
+/// rejects.
+fn package_dir(path: &Path) -> PathBuf {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_owned()
+}
+
+impl App {
     /// Draws the world's IDs from `seed`, not a random one. For tests.
     ///
     /// IDs and what follows from them, such as the draw order of entities at one z, then repeat
@@ -1347,20 +1372,36 @@ impl App {
 
 /// Begins the app of the game whose crate calls it, named `name`.
 ///
-/// It is [`App::new`], then [`App::project`] with the crate's directory, `CARGO_MANIFEST_DIR`, and
-/// [`App::source`] with the digest the crate's build script sets, `GG_SOURCE`. A macro reads both
-/// as the game's crate compiles, where a function would read gg-engine's. A game's `main` runs its
-/// `app`, which names itself for a restart in place ([`App::hot`]) and adds its layers:
+/// It is [`App::new`], then [`App::project`] with the crate's directory (`CARGO_MANIFEST_DIR` in
+/// development builds, empty without `dev` so the builder's path stays out of shipping binaries),
+/// and [`App::source`] with the digest the crate's build script sets, `GG_SOURCE`. A macro reads
+/// those as the game's crate compiles, where a function would read gg-engine's. A game's `main`
+/// runs its `app`, which names itself for a restart in place ([`App::hot`]) and adds its layers:
 ///
 /// `gg_engine::game!("Shards").hot(app).layer(Shards::new()).debug_overlays()`
 ///
 /// `app` stays the game's own function, so a patch of the game's crate carries it and `gg run` sees
 /// what it calls.
+#[cfg(feature = "dev")]
 #[macro_export]
 macro_rules! game {
     ($name:expr) => {
         $crate::App::new($name)
             .project(::core::env!("CARGO_MANIFEST_DIR"))
+            .source(::core::env!("GG_SOURCE"))
+    };
+}
+
+/// Begins the app of the game whose crate calls it, named `name`.
+///
+/// Without `dev`, it passes an empty directory to [`App::project`] so `CARGO_MANIFEST_DIR` isn't
+/// compiled into shipping binaries, then sets [`App::source`] from `GG_SOURCE`.
+#[cfg(not(feature = "dev"))]
+#[macro_export]
+macro_rules! game {
+    ($name:expr) => {
+        $crate::App::new($name)
+            .project("")
             .source(::core::env!("GG_SOURCE"))
     };
 }
@@ -2007,6 +2048,47 @@ mod tests {
         assert!(!launches(&without, &[], true), "no launcher");
         let tests = App::new("Game").front_end(FrontEnd::new("GAME").launcher());
         assert!(!launches(&tests, &[], true), "a test's arguments");
+    }
+
+    /// A shipped project ignores the builder's directory and roots its package under the package's
+    /// own directory.
+    #[cfg(not(feature = "dev"))]
+    #[test]
+    fn a_shipped_project_roots_its_package_under_the_packages_directory() {
+        let scratch = crate::dirs::tests::Scratch::new("shipped-project");
+        let dir = &scratch.0;
+        std::fs::create_dir_all(dir).expect("a directory");
+        let pkg_path = dir.join("shipped.ggpk");
+        package::Writer::new("assets", Some("scenes/main.ron"), None)
+            .write(&pkg_path)
+            .expect("written");
+        let app = App::new("Shipped")
+            .project("/builder/secret/dir")
+            .package(&pkg_path)
+            .unwrap_or_else(|error| panic!("{error:#}"));
+        let parent = pkg_path.parent().expect("a parent directory");
+        assert!(app.is_project);
+        assert_eq!(app.root.as_deref(), Some(parent.join("assets").as_path()));
+        assert_eq!(
+            app.start.as_deref(),
+            Some(parent.join("scenes").join("main.ron").as_path())
+        );
+        assert!(app.project.is_none());
+    }
+
+    /// A bare relative package path (`Shards.ggpk`) resolves its directory to `.` rather than `""`,
+    /// so packages whose asset root is `.` stay readable.
+    #[test]
+    fn a_bare_relative_package_path_roots_at_the_current_directory() {
+        assert_eq!(package_dir(Path::new("Shards.ggpk")), Path::new("."));
+        assert_eq!(package_dir(Path::new("./Shards.ggpk")), Path::new("."));
+        assert_eq!(
+            package_dir(Path::new("/opt/game/Shards.ggpk")),
+            Path::new("/opt/game")
+        );
+        let root = package::under(&package_dir(Path::new("Shards.ggpk")), ".");
+        assert_eq!(root, Path::new("."));
+        assert!(std::path::absolute(&root).is_ok());
     }
 
     /// A run's sessions use the manifest's relay, its UIs the manifest's theme, its text the

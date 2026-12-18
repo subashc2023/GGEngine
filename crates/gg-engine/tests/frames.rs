@@ -393,8 +393,20 @@ impl Layer for Scene {
         });
         cx.set_view_blur(0.5);
         let shader = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/flat_color.slang");
-        let opaque = cx.add_shader("flat color", &shader, Blend::Opaque);
-        let blended = cx.add_shader("flat color, blended", &shader, Blend::Alpha);
+        #[cfg(feature = "dev")]
+        let (opaque, blended) = (
+            cx.add_shader("flat color", &shader, Blend::Opaque),
+            cx.add_shader("flat color, blended", &shader, Blend::Alpha),
+        );
+        #[cfg(not(feature = "dev"))]
+        let (opaque, blended) = {
+            let (spirv, _) = gg_engine::cook::compile_shader("flat color", &shader)
+                .expect("the shader compiles");
+            (
+                cx.add_shader_spirv("flat color", &shader, spirv.clone(), Blend::Opaque),
+                cx.add_shader_spirv("flat color, blended", &shader, spirv, Blend::Alpha),
+            )
+        };
         let corners = [
             [-0.5, -0.5, 0.0],
             [0.5, -0.5, 0.0],

@@ -6856,14 +6856,14 @@ fn a_point_action_requires_the_view_grant() {
         actions,
         changes: Rc::default(),
     });
-    cx.set_viewpoint(Viewpoint {
+    let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 0.0, 10.0),
         rotation: Quat::IDENTITY,
         projection: Projection::Perspective {
             fov: FRAC_PI_2,
             near: 0.1,
         },
-    });
+    };
     let view = Viewport {
         origin: [10, 20],
         size: [100, 50],
@@ -6935,7 +6935,10 @@ fn a_point_action_requires_the_view_grant() {
         &mut stepper,
         session,
         client,
-        |_, cx, _| cx.extract(&mut Extracted::default(), view),
+        |_, cx, _| {
+            cx.set_viewpoint(viewpoint);
+            cx.extract(&mut Extracted::default(), view);
+        },
     );
     for err in [&cached_err, &batch_err, &held_err] {
         assert_eq!(err.code, "api.ungranted", "{err:?}");

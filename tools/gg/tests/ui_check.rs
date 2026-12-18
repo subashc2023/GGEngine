@@ -249,11 +249,18 @@ fn a_game_s_own_library_and_the_engines_screens_are_read() {
     assert_eq!(none[1..], ["ui/shop.ui:1:5 ui.no_file"]);
 }
 
-/// The engine's own files and the showcase's theme, from the workspace's root.
+/// The engine's own files and test themes, from the workspace's root.
 #[test]
 fn the_engines_files_pass() {
     let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    check(&engine, &["games/showcase/ui/brutal.theme"]).passes();
+    check(
+        &engine,
+        &[
+            "crates/gg-ui/tests/files/brutal.theme",
+            "crates/gg-ui/tests/files/poster.theme",
+        ],
+    )
+    .passes();
     let own = [
         "crates/gg-ui/assets/gg.ui",
         "crates/gg-ui/assets/default.theme",

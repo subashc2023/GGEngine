@@ -140,8 +140,8 @@ A change is done when all seven pass:
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p gg-core -p gg-gpu --all-targets --features gg-core/tracy -- -D warnings
-cargo clippy -p player -p shards -p showcase --no-default-features --all-targets -- -D warnings
+cargo clippy -p gg-core -p gg-gpu -p sandbox --all-targets --features gg-core/tracy,sandbox/tracy -- -D warnings
+cargo clippy -p player -p shards -p showcase -p cards -p fps -p platformer -p rts -p topdown -p tps --no-default-features --all-targets -- -D warnings
 cargo clippy -p gg-world -p gg-sim -p gg-engine --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 cargo test --workspace
@@ -151,8 +151,8 @@ cargo test --workspace
 beside the docs' build, where `cargo test` runs them one at a time. It prints a line per gate and
 test binary, then the verdict.
 
-The `tracy` feature changes only gg-core's `profile` module, and gg-gpu reads its `ENABLED`. So the
-gate checks those two.
+The `tracy` gate checks gg-core's `profile` module, gg-gpu's `ENABLED` checks, and `sandbox` for
+`zone!` and `plot!` call sites across the engine.
 
 GPU tests render offscreen and compare with reference images, within a tolerance.
 
@@ -180,6 +180,7 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
 |---|---|
 | Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests. Every job but Linux x86-64's sets `GG_SKIP_GPU_TESTS`, and every job `GG_SKIP_BLENDER_TESTS` and `GG_SKIP_CRAFT_TESTS` |
 | Windows x86-64 | Also the plain clippy |
+| macOS ARM64 | Also scoped clippy on `gg-gpu`, `gg-engine` and `gg` |
 | Linux x86-64 only | The other gates; the GPU tests on lavapipe; headless runs of the apps and the demo's peers; the demo and player as they ship; the games `gg new` makes inside the workspace and out; the layering and license checks |
 
 - lavapipe has no transfer queue. After changing uploads, run the GPU tests on a GPU with one, such
