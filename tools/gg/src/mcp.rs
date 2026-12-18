@@ -822,10 +822,12 @@ const TOOLS: &[Tool] = &[
         properties: || {
             json!({
                 "sound": {"type": "string",
-                          "description": "The file, from the asset root as `sounds/hit.wav`, or \
-                                          absolute: WAV, Ogg Vorbis, FLAC, MP3 or `.sound`"},
+                          "description": "The file, confined to the asset root (as \
+                                          `sounds/hit.wav`, or an absolute path inside it): WAV, \
+                                          Ogg Vorbis, FLAC, MP3 or `.sound`"},
                 "against": {"type": "string",
-                            "description": "A target's file to compare the sound with"},
+                            "description": "A target's file, confined to the asset root, to \
+                                            compare the sound with"},
                 "seconds": {"type": "array", "items": {"type": "number"},
                             "minItems": 2, "maxItems": 2,
                             "description": "From and to, in seconds"},
@@ -850,10 +852,11 @@ const TOOLS: &[Tool] = &[
         properties: || {
             json!({
                 "sound": {"type": "string",
-                          "description": "The recording's file, from the asset root, or \
-                                          absolute"},
+                          "description": "The recording's file, confined to the asset root \
+                                          (relative, or an absolute path inside it)"},
                 "path": {"type": "string",
-                         "description": "The sound file to write, ending `.sound`"},
+                         "description": "The sound file to write inside the asset root, ending \
+                                         `.sound`"},
                 "tones": {"type": "integer", "minimum": 0, "maximum": gg_api::MOST_FIT_LAYERS,
                           "default": 16,
                           "description": "The most tones; with `bands`, 32 at most"},
@@ -871,13 +874,14 @@ const TOOLS: &[Tool] = &[
         properties: || {
             json!({
                 "sound": {"type": "string",
-                          "description": "The sound file (`.sound`), from the asset root, or \
-                                          absolute"},
+                          "description": "The sound file (`.sound`), confined to the asset root \
+                                          (relative, or an absolute path inside it)"},
                 "against": {"type": "string",
-                            "description": "The recording to bring it nearer"},
+                            "description": "The recording, confined to the asset root, to bring \
+                                            it nearer"},
                 "path": {"type": "string",
-                         "description": "Where the refined file goes: `sound` itself unless \
-                                         given"},
+                         "description": "Where the refined file goes inside the asset root: \
+                                         `sound` itself unless given"},
                 "tries": {"type": "integer", "minimum": 1,
                           "maximum": gg_api::MOST_REFINE_TRIES, "default": 1000,
                           "description": "The most renders"},
@@ -1436,10 +1440,16 @@ enum Ran {
 ///
 /// Fails with `gg.args` without `tool`, or for a name no tool has.
 fn help(arguments: &Map<String, Value>) -> Result<String, Failure> {
-    let tool = arguments
-        .get("tool")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let tool = match arguments.get("tool") {
+        Some(Value::String(tool)) => tool.as_str(),
+        Some(other) => {
+            return Err(Failure::new(
+                codes::GG_ARGS,
+                format!("`tool` is a tool's name, a string, not {other}"),
+            ));
+        }
+        None => "",
+    };
     if tool == "help" || !TOOLS.iter().any(|listed| listed.name == tool) {
         let known: Vec<String> = (TOOLS.iter())
             .filter(|listed| listed.name != "help")
@@ -1456,8 +1466,239 @@ fn help(arguments: &Map<String, Value>) -> Result<String, Failure> {
     Ok(text)
 }
 
-/// Fails with `gg.args` for an unknown tool. Otherwise fails like the call it makes.
+/// Checks that every key of `arguments` is listed in `name`'s schema.
+///
+/// Fails with `gg.args` for an unknown tool or an unexpected argument key.
+fn check_keys(name: &str, arguments: &Map<String, Value>) -> Result<(), Failure> {
+    let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
+        return Err(Failure::new(
+            codes::GG_ARGS,
+            format!("there's no tool `{name}`"),
+        ));
+    };
+    let properties = (tool.properties)();
+    let allowed = properties.as_object().expect("properties are an object");
+    if let Some(key) = arguments.keys().find(|key| !allowed.contains_key(*key)) {
+        let message = if allowed.is_empty() {
+            format!("`{name}` takes no arguments, not `{key}`")
+        } else {
+            format!("`{name}` takes no `{key}` argument")
+        };
+        return Err(Failure::new(codes::GG_ARGS, message));
+    }
+    Ok(())
+}
+
+/// Validates `arguments` against `name`'s `gg_api` request type and schema bounds.
+///
+/// Fails with `gg.args` for missing required fields, wrong types, or out-of-range values.
+fn validate_api_args(name: &str, arguments: &Map<String, Value>) -> Result<(), Failure> {
+    let args_err = |message: String| Failure::new(codes::GG_ARGS, message);
+    macro_rules! parse {
+        ($ty:ty) => {
+            serde_json::from_value::<$ty>(Value::Object(arguments.clone()))
+                .map_err(|error| args_err(format!("invalid `{name}` arguments: {error}")))?
+        };
+    }
+    match name {
+        "step" => {
+            let step = parse!(gg_api::Step);
+            if !(1..=10_000).contains(&step.ticks) {
+                return Err(args_err(format!(
+                    "`ticks` is 1 to 10000, not {}",
+                    step.ticks
+                )));
+            }
+        }
+        "scene" => {
+            let _ = parse!(gg_api::Scene);
+        }
+        "pick" => {
+            let _ = parse!(gg_api::Pick);
+        }
+        "cast" => {
+            let _ = parse!(gg_api::Cast);
+        }
+        "world_to_screen" => {
+            let _ = parse!(gg_api::WorldToScreen);
+        }
+        "input" => {
+            let input = parse!(gg_api::Input);
+            if let Some(hold) = input.hold
+                && !(1..=10_000).contains(&hold)
+            {
+                return Err(args_err(format!("`hold` is 1 to 10000, not {hold}")));
+            }
+        }
+        "press" => {
+            let press = parse!(gg_api::Press);
+            if let Some(ticks) = press.ticks
+                && !(1..=10_000).contains(&ticks)
+            {
+                return Err(args_err(format!("`ticks` is 1 to 10000, not {ticks}")));
+            }
+        }
+        "get" => {
+            let _ = parse!(gg_api::Field);
+        }
+        "apply" => {
+            let _ = parse!(gg_api::Apply);
+        }
+        "save_prefab" => {
+            let _ = parse!(gg_api::SavePrefab);
+        }
+        "undo" | "redo" => {
+            let _ = parse!(gg_api::Undo);
+        }
+        "assets" => {
+            let assets = parse!(gg_api::Assets);
+            if assets.take > 10_000 {
+                return Err(args_err(format!(
+                    "`take` is 0 to 10000, not {}",
+                    assets.take
+                )));
+            }
+        }
+        "debug" => {
+            let debug = parse!(gg_api::Debug);
+            if debug.wait_ms > 10_000 {
+                return Err(args_err(format!(
+                    "`wait_ms` is 0 to 10000, not {}",
+                    debug.wait_ms
+                )));
+            }
+            if let Some(breakpoints) = debug.breakpoints
+                && breakpoints.lines.contains(&0)
+            {
+                return Err(args_err("`lines` are from 1, not 0".to_owned()));
+            }
+        }
+        "overlays" => {
+            let overlays = parse!(gg_api::Overlays);
+            if let Some(Some(
+                view_mode @ (gg_api::ViewMode::PathTraced | gg_api::ViewMode::Image(_)),
+            )) = overlays.view_mode
+            {
+                return Err(args_err(format!(
+                    "`overlays`'s `view_mode` takes a part of shading, not {view_mode:?}"
+                )));
+            }
+        }
+        "types" => {
+            let _ = parse!(gg_api::Describe);
+        }
+        "fit_sound" => {
+            let fit = parse!(gg_api::FitSound);
+            let most = gg_api::MOST_FIT_LAYERS;
+            if let Some(tones) = fit.tones
+                && tones > most
+            {
+                return Err(args_err(format!("`tones` is 0 to {most}, not {tones}")));
+            }
+            if let Some(bands) = fit.bands
+                && bands > most
+            {
+                return Err(args_err(format!("`bands` is 0 to {most}, not {bands}")));
+            }
+        }
+        "refine_sound" => {
+            let refine = parse!(gg_api::RefineSound);
+            let most = gg_api::MOST_REFINE_TRIES;
+            if let Some(tries) = refine.tries
+                && !(1..=most).contains(&tries)
+            {
+                return Err(args_err(format!("`tries` is 1 to {most}, not {tries}")));
+            }
+        }
+        "system" => {
+            let ask = parse!(gg_api::system::Ask);
+            let most = gg_api::system::KEPT_READINGS;
+            if let Some(last) = ask.last
+                && last > most
+            {
+                return Err(args_err(format!("`last` is 0 to {most}, not {last}")));
+            }
+        }
+        "entities" => {
+            let entities = parse!(gg_api::Entities);
+            if entities.take > 10_000 {
+                return Err(args_err(format!(
+                    "`take` is 0 to 10000, not {}",
+                    entities.take
+                )));
+            }
+        }
+        "entity" => {
+            let _ = parse!(gg_api::Entity);
+        }
+        "edits" => {
+            let _ = parse!(gg_api::Edits);
+        }
+        "viewport" => {
+            let viewport = parse!(gg_api::ViewportSettings);
+            if let Some(Some(scale)) = viewport.render_scale
+                && (!scale.is_finite() || !(0.25..=1.0).contains(&scale))
+            {
+                return Err(args_err(format!(
+                    "`render_scale` is 0.25 to 1, not {scale}"
+                )));
+            }
+        }
+        "frames" => {
+            let frames = parse!(gg_api::Frames);
+            if !(1..=gg_api::MOST_FRAMES).contains(&frames.count) {
+                return Err(args_err(format!(
+                    "`count` is 1 to {}, not {}",
+                    gg_api::MOST_FRAMES,
+                    frames.count
+                )));
+            }
+        }
+        "spectrogram" => {
+            let spec = parse!(gg_api::Spectrogram);
+            if let Some(width) = spec.width
+                && !(1..=gg_api::MOST_SPECTROGRAM[0]).contains(&width)
+            {
+                return Err(args_err(format!(
+                    "`width` is 1 to {}, not {width}",
+                    gg_api::MOST_SPECTROGRAM[0]
+                )));
+            }
+            if let Some(height) = spec.height
+                && !(1..=gg_api::MOST_SPECTROGRAM[1]).contains(&height)
+            {
+                return Err(args_err(format!(
+                    "`height` is 1 to {}, not {height}",
+                    gg_api::MOST_SPECTROGRAM[1]
+                )));
+            }
+            if let Some([lo, hi]) = spec.hz
+                && (!lo.is_finite() || !hi.is_finite() || lo <= 0.0 || hi <= 0.0)
+            {
+                return Err(args_err("`hz` is two positive numbers".to_owned()));
+            }
+            if let Some([from, to]) = spec.seconds
+                && (!from.is_finite() || !to.is_finite())
+            {
+                return Err(args_err("`seconds` is two finite numbers".to_owned()));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Fails with `gg.args` for an unknown tool or invalid arguments. Otherwise fails like the call it
+/// makes.
 fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran, Failure> {
+    // `art` runs Python as the user, so its grant check runs before parsing its arguments.
+    if name == "art" {
+        game::granted(pick, name, None)?;
+        let timeout = Duration::from_secs(TIMEOUT_S);
+        let asked = crate::art::from_arguments(arguments, pick.project.as_deref(), timeout)?;
+        return crate::art::art(&asked).map(|done| Ran::Json(done.to_string()));
+    }
+    check_keys(name, &arguments)?;
     let call = |method: &str, params: Value| {
         game::call(pick, method, params).map(|result| Ran::Json(result.get().to_owned()))
     };
@@ -1466,13 +1707,6 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         "retry" => game::retry(pick).map(|result| Ran::Json(result.get().to_owned())),
         "sessions" => {
             game::sessions(pick.project.as_deref()).map(|sessions| Ran::Json(sessions.to_string()))
-        }
-        // Its `run` runs Python as the user, which can read the session file and do all the rest.
-        "art" => {
-            game::granted(pick, name, None)?;
-            let timeout = Duration::from_secs(TIMEOUT_S);
-            let asked = crate::art::from_arguments(arguments, pick.project.as_deref(), timeout)?;
-            crate::art::art(&asked).map(|done| Ran::Json(done.to_string()))
         }
         "ui" if arguments.values().any(|given| !given.is_null()) => {
             game::granted(pick, name, Some("read"))?;
@@ -1483,8 +1717,12 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
         "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "get"
         | "apply" | "save_prefab" | "undo" | "redo" | "assets" | "debug" | "overlays" | "types"
-        | "fit_sound" | "system" => call(name, Value::Object(arguments)),
+        | "fit_sound" | "system" => {
+            validate_api_args(name, &arguments)?;
+            call(name, Value::Object(arguments))
+        }
         "refine_sound" => {
+            validate_api_args(name, &arguments)?;
             let pick = Pick {
                 timeout: pick.timeout.max(Duration::from_secs(REFINE_TIMEOUT_S)),
                 ..pick.clone()
@@ -1503,14 +1741,16 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                         Failure::new(codes::GG_ARGS, message)
                     })?,
             };
+            validate_api_args(name, &arguments)?;
             let answer = game::call(pick, name, Value::Object(arguments))?;
             let answer = game::fewer_children(answer.get(), name == "entity", most);
             Ok(Ran::Json(answer))
         }
         "edits" => {
-            arguments
-                .entry("last")
-                .or_insert_with(|| json!(crate::MOST_EDITS));
+            if arguments.get("last").is_none_or(Value::is_null) {
+                arguments.insert("last".to_owned(), json!(crate::MOST_EDITS));
+            }
+            validate_api_args(name, &arguments)?;
             call(name, Value::Object(arguments))
         }
         "viewport" | "frames" => {
@@ -1520,26 +1760,56 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             {
                 *view_mode = game::view_mode(view_mode)?;
             }
+            validate_api_args(name, &arguments)?;
             call(name, Value::Object(arguments))
         }
         "set" => {
-            arguments.entry("path").or_insert_with(|| json!(""));
-            let play = arguments.remove("play");
+            let play = match arguments.remove("play") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(play)) => play,
+                Some(given) => {
+                    return Err(Failure::new(
+                        codes::GG_ARGS,
+                        format!("`play` is true or false, not {given}"),
+                    ));
+                }
+            };
+            match arguments.get("path") {
+                None | Some(Value::Null) => {
+                    arguments.insert("path".to_owned(), json!(""));
+                }
+                Some(Value::String(_)) => {}
+                Some(given) => {
+                    return Err(Failure::new(
+                        codes::GG_ARGS,
+                        format!("`path` is a string, not {given}"),
+                    ));
+                }
+            }
+            if let Err(error) =
+                serde_json::from_value::<gg_api::Operation>(json!({"set": &arguments}))
+            {
+                return Err(Failure::new(
+                    codes::GG_ARGS,
+                    format!("invalid `set` arguments: {error}"),
+                ));
+            }
             let mut params = json!({"operations": [{"set": arguments}]});
             // `play` is left out unless true, because an older game's API refuses it.
-            if let Some(play @ Value::Bool(true)) = play {
-                params["play"] = play;
+            if play {
+                params["play"] = json!(true);
             }
             call("apply", params)
         }
         "spectrogram" => {
             let inline = inline_of(&mut arguments, true)?;
+            validate_api_args(name, &arguments)?;
             let taken = game::call(pick, name, Value::Object(arguments))?;
             captured_as(&[taken], false, inline)
         }
         "capture" => {
             let inline = inline_of(&mut arguments, false)?;
-            let params = capture_params(&mut arguments, inline);
+            let params = capture_params(&mut arguments, inline)?;
             // An array of view modes answers an array, even of one.
             let (view_modes, listed) = match arguments.remove("view_mode") {
                 None | Some(Value::Null) => (Vec::new(), false),
@@ -1602,8 +1872,16 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             Ok(Ran::Json(told.to_string()))
         }
         "logs" => {
-            let level = arguments.get("level").and_then(Value::as_str);
-            let level = level.unwrap_or("warn").to_ascii_lowercase();
+            let level = match arguments.get("level") {
+                None | Some(Value::Null) => "warn".to_owned(),
+                Some(Value::String(level)) => level.to_ascii_lowercase(),
+                Some(given) => {
+                    let message = format!(
+                        "`level` is `error`, `warn`, `info`, `debug` or `trace`, not {given}"
+                    );
+                    return Err(Failure::new(codes::GG_ARGS, message));
+                }
+            };
             if !gg_api::LEVELS.contains(&level.as_str()) {
                 let message = format!(
                     "`level` is `error`, `warn`, `info`, `debug` or `trace`, not `{level}`"
@@ -1657,18 +1935,54 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
 ///
 /// An inlined PNG is scaled down to what a model reads ([`INLINED_SIDE`]), unless `most_side`
 /// says otherwise. Parts not given are left out, because an older game's API refuses some.
-fn capture_params(arguments: &mut Map<String, Value>, inline: bool) -> Value {
-    let mut params = json!({});
-    for part in ["own", "rect", "most_side"] {
-        match arguments.remove(part) {
-            None | Some(Value::Null) => {}
-            Some(given) => params[part] = given,
+///
+/// Fails with `gg.args` for wrong-typed `own`, `rect`, or `most_side`, or a `most_side` of 0.
+fn capture_params(arguments: &mut Map<String, Value>, inline: bool) -> Result<Value, Failure> {
+    let mut params = Map::new();
+    match arguments.remove("own") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(own)) => {
+            params.insert("own".to_owned(), json!(own));
+        }
+        Some(given) => {
+            return Err(Failure::new(
+                codes::GG_ARGS,
+                format!("`own` is true or false, not {given}"),
+            ));
         }
     }
-    if inline && params.get("most_side").is_none() {
-        params["most_side"] = json!(INLINED_SIDE);
+    match arguments.remove("rect") {
+        None | Some(Value::Null) => {}
+        Some(given) => {
+            let rect = serde_json::from_value::<[u32; 4]>(given.clone()).map_err(|_| {
+                Failure::new(
+                    codes::GG_ARGS,
+                    format!("`rect` is [x, y, width, height], four whole numbers, not {given}"),
+                )
+            })?;
+            params.insert("rect".to_owned(), json!(rect));
+        }
     }
-    params
+    match arguments.remove("most_side") {
+        None | Some(Value::Null) => {}
+        Some(given) => {
+            let side = given
+                .as_u64()
+                .and_then(|side| u32::try_from(side).ok())
+                .filter(|&side| side >= 1)
+                .ok_or_else(|| {
+                    Failure::new(
+                        codes::GG_ARGS,
+                        format!("`most_side` is a whole number above 0, not {given}"),
+                    )
+                })?;
+            params.insert("most_side".to_owned(), json!(side));
+        }
+    }
+    if inline && !params.contains_key("most_side") {
+        params.insert("most_side".to_owned(), json!(INLINED_SIDE));
+    }
+    Ok(Value::Object(params))
 }
 
 /// Takes `inline` from `arguments`: `default` if not given.
@@ -2158,12 +2472,13 @@ mod tests {
             Value::Object(arguments) => arguments,
             _ => panic!("an object"),
         };
-        let params = capture_params(&mut given(json!({"own": true})), false);
+        let params = capture_params(&mut given(json!({"own": true})), false).expect("params");
         assert_eq!(params, json!({"own": true}));
-        let params = capture_params(&mut given(json!({"rect": [0, 0, 8, 8]})), true);
+        let params =
+            capture_params(&mut given(json!({"rect": [0, 0, 8, 8]})), true).expect("params");
         let want = json!({"rect": [0, 0, 8, 8], "most_side": INLINED_SIDE});
         assert_eq!(params, want);
-        let params = capture_params(&mut given(json!({"most_side": 4000})), true);
+        let params = capture_params(&mut given(json!({"most_side": 4000})), true).expect("params");
         assert_eq!(params, json!({"most_side": 4000}));
     }
 
@@ -2485,5 +2800,119 @@ mod tests {
         assert_eq!(answer["error"]["code"], -32602);
         let odd = super::answer(&mut pick(), r#"{"jsonrpc":"2.0","id":6,"method":7}"#);
         assert_eq!(odd.expect("answered")["id"], 6);
+    }
+
+    /// Unknown keys, wrong-typed `play`/`level`, and schema-forbidden fields are rejected with
+    /// `gg.args` before reaching a game.
+    #[test]
+    fn tools_reject_unknown_keys_and_wrong_typed_arguments() {
+        let pick = Pick {
+            pid: Some(u32::MAX),
+            ..pick()
+        };
+        let call = |name: &str, arguments: Value| {
+            let Value::Object(map) = arguments else {
+                panic!("arguments must be an object");
+            };
+            run(&pick, name, map)
+        };
+        for (tool, arguments) in [
+            // No-parameter tools must reject any key.
+            ("status", json!({"extra": 1})),
+            ("retry", json!({"extra": 1})),
+            ("sessions", json!({"extra": 1})),
+            ("pause", json!({"extra": 1})),
+            ("resume", json!({"extra": 1})),
+            ("play", json!({"extra": 1})),
+            ("stop", json!({"extra": 1})),
+            ("hash", json!({"extra": 1})),
+            ("cells", json!({"extra": 1})),
+            ("images", json!({"extra": 1})),
+            ("actions", json!({"extra": 1})),
+            ("snapshot", json!({"path": "/tmp/escape.snapshot"})),
+            ("snapshot", json!({"quit": true})),
+            // `help`, `ui`, `pixel`, `wait`/`hold`/`release`/`rebuild`: reject unknown keys.
+            ("help", json!({"tool": "wait", "extra": 1})),
+            ("ui", json!({"extra": 1})),
+            ("ui", json!({"extra": null})),
+            ("ui", json!({"check": ["a.ui"], "extra": 1})),
+            ("pixel", json!({"at": [1, 2], "extra": 1})),
+            ("wait", json!({"fresh": true})),
+            ("hold", json!({"discard": true})),
+            ("release", json!({"extra": 1})),
+            ("rebuild", json!({"extra": 1})),
+            // `set`: reject bad `play`, bad `path`, missing required fields, and unknown keys.
+            (
+                "set",
+                json!({"id": "Player", "component": "Transform", "value": {}, "play": "true"}),
+            ),
+            (
+                "set",
+                json!({"id": "Player", "component": "Transform", "value": {}, "play": 1}),
+            ),
+            (
+                "set",
+                json!({"id": "Player", "component": "Transform", "path": 42, "value": {}}),
+            ),
+            (
+                "set",
+                json!({"id": 42, "component": "Transform", "value": {}}),
+            ),
+            (
+                "set",
+                json!({"id": "Player", "component": "Transform", "value": {}, "extra": 1}),
+            ),
+            // `logs`: reject non-string `level`, forbidden `wait_ms`, and unknown keys.
+            ("logs", json!({"level": 123})),
+            ("logs", json!({"level": true})),
+            ("logs", json!({"level": ["warn"]})),
+            ("logs", json!({"wait_ms": 100})),
+            ("logs", json!({"extra": 1})),
+            // `capture`: reject forbidden `path`/`at`, unknown keys, and wrong types/bounds.
+            ("capture", json!({"path": "/tmp/out.png"})),
+            ("capture", json!({"at": [1, 2]})),
+            ("capture", json!({"extra": 1})),
+            ("capture", json!({"own": "yes"})),
+            ("capture", json!({"rect": [1, 2]})),
+            ("capture", json!({"most_side": 0})),
+            // `spectrogram` & `apply`: reject schema-omitted fields (`path`, `gesture`) and bad types.
+            (
+                "spectrogram",
+                json!({"sound": "a.wav", "path": "/tmp/out.png"}),
+            ),
+            ("spectrogram", json!({"sound": "a.wav", "width": 0})),
+            ("apply", json!({"operations": [], "gesture": 1})),
+            ("apply", json!({"operations": [], "play": "yes"})),
+            // Pass-through tools: reject unknown keys, wrong types, and out-of-range bounds.
+            ("step", json!({"ticks": 0})),
+            ("step", json!({"ticks": "fast"})),
+            ("step", json!({"extra": 1})),
+            ("scene", json!({"action": "bogus"})),
+            ("entities", json!({"take": 10001})),
+            ("entity", json!({"id": 123})),
+            ("edits", json!({"last": "all"})),
+            ("viewport", json!({"render_scale": 0.1})),
+            ("frames", json!({"dir": "/tmp", "count": 0})),
+            ("overlays", json!({"view_mode": "path_traced"})),
+            (
+                "fit_sound",
+                json!({"sound": "a.wav", "path": "a.sound", "tones": 99}),
+            ),
+            (
+                "refine_sound",
+                json!({"sound": "a.sound", "against": "a.wav", "tries": 0}),
+            ),
+            ("system", json!({"last": gg_api::system::KEPT_READINGS + 1})),
+        ] {
+            let err = call(tool, arguments.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{tool} must reject {arguments}"));
+            assert_eq!(
+                err.code,
+                codes::GG_ARGS.as_str(),
+                "{tool} {arguments}: {}",
+                err.message
+            );
+        }
     }
 }

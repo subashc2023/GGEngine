@@ -15,16 +15,6 @@ use gg_diag::Code;
 
 use crate::codes;
 
-/// The extensions the engine reads, as gg-engine's glTF reader lists them.
-const READ: [&str; 6] = [
-    "KHR_materials_unlit",
-    "KHR_lights_punctual",
-    "KHR_materials_emissive_strength",
-    "KHR_materials_pbrSpecularGlossiness",
-    "KHR_materials_transmission",
-    "MSFT_texture_dds",
-];
-
 /// A model's size past which its units are likely wrong, in metres.
 const LARGEST: f64 = 50.0;
 /// A model's size below which its units are likely wrong, in metres.
@@ -174,7 +164,7 @@ impl<'a> Linter<'a> {
         let names = |field: &str| -> Vec<String> {
             (self.gltf[field].as_array().into_iter().flatten())
                 .filter_map(|name| name.as_str())
-                .filter(|name| !READ.contains(name))
+                .filter(|name| !gg_api::GLTF_READ_EXTENSIONS.contains(name))
                 .map(str::to_owned)
                 .collect()
         };
@@ -609,5 +599,30 @@ mod tests {
         let lint = linted(&huge);
         assert_eq!(lint.triangles, u64::MAX);
         assert_eq!(found_codes(&lint), [codes::LINT_TRIANGLES]);
+    }
+
+    #[test]
+    fn canonical_read_extensions_are_accepted() {
+        let mut gltf = model(json!({"POSITION": 0, "NORMAL": 0}), json!({}));
+        let new_three = [
+            "KHR_materials_specular",
+            "KHR_materials_ior",
+            "KHR_materials_volume",
+        ];
+        gltf["extensionsUsed"] = json!(gg_api::GLTF_READ_EXTENSIONS);
+        gltf["extensionsRequired"] = json!(new_three);
+        let lint = linted(&gltf);
+        assert_eq!(found_codes(&lint), Vec::<&str>::new());
+        assert!(!lint.failed());
+
+        // An unsupported extension still triggers lint.required / lint.ignored.
+        gltf["extensionsUsed"] = json!(["KHR_materials_specular", "KHR_materials_clearcoat"]);
+        gltf["extensionsRequired"] = json!(["KHR_materials_ior", "KHR_draco_mesh_compression"]);
+        let lint = linted(&gltf);
+        assert_eq!(
+            found_codes(&lint),
+            [codes::LINT_REQUIRED, codes::LINT_IGNORED]
+        );
+        assert!(lint.failed());
     }
 }

@@ -93,12 +93,49 @@ fn base(kind: Kind, os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<
     }
 }
 
-/// Whether `identifier` names one folder on every OS: 1 to 255 ASCII letters, digits, `.`, `-` and
-/// `_`, not starting with `.`.
+/// Whether `identifier` names one folder on every OS: 1 to 255 ASCII letters, digits, `.`, `-`
+/// and `_`, not starting or ending with `.`, and not a Windows reserved device name.
 pub(crate) fn is_folder_name(identifier: &str) -> bool {
-    (1..=255).contains(&identifier.len())
-        && !identifier.starts_with('.')
-        && (identifier.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+    let ascii_ident = !identifier.starts_with('.')
+        && (identifier.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte));
+    if !ascii_ident {
+        return false;
+    }
+    #[cfg(feature = "dev")]
+    {
+        gg_api::project::is_folder_name(identifier)
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        (1..=255).contains(&identifier.len())
+            && !identifier.ends_with('.')
+            && !is_windows_device(identifier)
+    }
+}
+
+/// Matches `gg_api::project::is_windows_device` for builds without `dev` (which omit `gg-api`).
+#[cfg(not(feature = "dev"))]
+fn is_windows_device(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    if stem.eq_ignore_ascii_case("CON")
+        || stem.eq_ignore_ascii_case("PRN")
+        || stem.eq_ignore_ascii_case("AUX")
+        || stem.eq_ignore_ascii_case("NUL")
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
+    {
+        return true;
+    }
+    let Some((prefix, rest)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    if !(prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT")) {
+        return false;
+    }
+    matches!(
+        rest,
+        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+    )
 }
 
 /// Like [`write_whole`], but makes the directories.
@@ -430,7 +467,7 @@ pub(crate) mod tests {
             own_dir("com.studio.game", Kind::Cache, "windows", windows),
             Some(Path::new(r"C:\Users\Ada\AppData\Local").join("com.studio.game"))
         );
-        for good in ["com.studio.game", "Shards", "my-game_2"] {
+        for good in ["com.studio.game", "Shards", "my-game_2", "console", "com10"] {
             assert!(is_folder_name(good), "{good}");
         }
         for bad in [
@@ -442,6 +479,18 @@ pub(crate) mod tests {
             r"a\b",
             "Café",
             "a b",
+            "con",
+            "CON",
+            "con.game",
+            "CONIN$",
+            "CONOUT$",
+            "com0",
+            "com0.game",
+            "lpt1",
+            "nul.txt",
+            "prn",
+            "aux",
+            "foo.",
             &"x".repeat(256),
         ] {
             assert!(!is_folder_name(bad), "{bad:?}");

@@ -7367,3 +7367,157 @@ fn a_server_drops_clients_sending_premature_or_oversized_joined() {
         max_logged.load(Ordering::Relaxed)
     );
 }
+
+/// [`wire_preview`](super::wire_preview) keeps short text unchanged and clips longer text on a
+/// UTF-8 character boundary.
+#[test]
+fn wire_preview_truncates_on_utf8_boundaries() {
+    use std::borrow::Cow;
+
+    use super::{MAX_WIRE_LOG, wire_preview};
+
+    assert_eq!(wire_preview(""), Cow::Borrowed(""));
+    let exact = "a".repeat(MAX_WIRE_LOG);
+    assert_eq!(wire_preview(&exact), Cow::Borrowed(exact.as_str()));
+
+    let over = "b".repeat(MAX_WIRE_LOG + 100);
+    let clipped = wire_preview(&over);
+    assert!(matches!(clipped, Cow::Owned(_)));
+    assert!(clipped.starts_with(&"b".repeat(MAX_WIRE_LOG)));
+    assert!(clipped.contains(&format!("of {}", over.len())), "{clipped}");
+
+    // Multi-byte UTF-8 characters straddling `MAX_WIRE_LOG` never panic or split a code point.
+    for (prefix_len, ch) in [
+        (MAX_WIRE_LOG - 1, 'é'),
+        (MAX_WIRE_LOG - 1, '€'),
+        (MAX_WIRE_LOG - 2, '€'),
+        (MAX_WIRE_LOG - 1, '🦀'),
+        (MAX_WIRE_LOG - 3, '🦀'),
+    ] {
+        let mut text = "x".repeat(prefix_len);
+        for _ in 0..8 {
+            text.push(ch);
+        }
+        let clipped = wire_preview(&text);
+        assert!(clipped.starts_with(&"x".repeat(prefix_len)));
+        assert!(!clipped.starts_with(&format!("{}{ch}", "x".repeat(prefix_len))));
+        assert!(clipped.len() < MAX_WIRE_LOG + 64, "{clipped}");
+    }
+}
+
+/// Repeated refused peer edits/scenes throttle `net.bad_command`, and oversized payloads stay
+/// bounded in logs.
+#[test]
+fn bad_peer_edits_and_scenes_are_rate_limited_and_bounded() {
+    use std::sync::atomic::AtomicUsize;
+
+    let max_logged = Arc::new(AtomicUsize::new(0));
+    let logged = crate::testing::logged_with(MaxField(Arc::clone(&max_logged)));
+    let clock = Clock::driven();
+    let hosting = Net::Host(Listen::at("127.0.0.1:0"));
+    let mut host = Lockstep::start(&hosting, TESTED, "Tested", BUILD, &[]).expect("started");
+    host.clock = clock.clone();
+    host.whole = 10;
+
+    let mut cx = Context::seeded(1);
+    let burst = super::handshake::WARNING_BURST as usize;
+    let inputs = host.theirs.entry(0).or_default();
+    inputs.whole = true;
+    for _ in 0..(burst + 15) {
+        inputs.edits.push((None, "not valid ron(".to_owned()));
+    }
+    let _ = host.inputs(0, &mut cx);
+    let first: Vec<_> = logged
+        .codes
+        .try_iter()
+        .filter(|code| code == "net.bad_command")
+        .collect();
+    assert_eq!(first.len(), burst, "throttled to the token bucket burst");
+
+    // Once time advances, one more warning logs and an oversized malformed scene stays clipped.
+    clock.advance(Duration::from_secs(2));
+    let inputs = host.theirs.entry(1).or_default();
+    inputs.whole = true;
+    inputs.scenes.push((None, "x".repeat(64 << 10)));
+    let _ = host.inputs(1, &mut cx);
+    let second: Vec<_> = logged
+        .codes
+        .try_iter()
+        .filter(|code| code == "net.bad_command")
+        .collect();
+    assert_eq!(second.len(), 1, "refilled after advancing the clock");
+    assert!(
+        max_logged.load(Ordering::Relaxed) < 1024,
+        "oversized scene payload reached logs: {}",
+        max_logged.load(Ordering::Relaxed)
+    );
+}
+
+/// A `refused` line from a host or server logs `net.refused` once, clips long reasons, and does
+/// not double-log `net.lost`.
+#[test]
+fn refused_peer_logs_net_refused_without_duplicate_net_lost() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _real_time = crate::testing::real_time();
+    let max_logged = Arc::new(AtomicUsize::new(0));
+    let logged = crate::testing::logged_with(MaxField(Arc::clone(&max_logged)));
+    let huge_refusal = format!("refused {}", "r".repeat(64 << 10));
+
+    let join = Net::Join(Endpoint::Address("127.0.0.1:1".to_owned()));
+    let mut joiner = Lockstep::start(&join, TESTED, "Tested", BUILD, &[]).expect("started");
+    let [_other, (stream, keys)] = super::secure::linked();
+    let link = Link::new(
+        stream,
+        Vec::new(),
+        keys,
+        false,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
+    joiner.link = Some(link);
+    joiner.read(&huge_refusal);
+    assert!(joiner.link.is_none());
+
+    let mut client = Client::start(
+        &Endpoint::Address("127.0.0.1:1".to_owned()),
+        TESTED.code(),
+        "Tested",
+        BUILD,
+        &[],
+    )
+    .expect("started");
+    let [_other_client, (stream, keys)] = super::secure::linked();
+    let link = Link::new(
+        stream,
+        Vec::new(),
+        keys,
+        false,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
+    client.link = Some(link);
+    let _ = client.read(&huge_refusal, Instant::now());
+    assert!(client.link.is_none());
+
+    let codes: Vec<_> = logged.codes.try_iter().collect();
+    assert_eq!(
+        codes.iter().filter(|code| *code == "net.refused").count(),
+        2,
+        "one for lockstep joiner, one for client: {codes:?}"
+    );
+    assert_eq!(
+        codes.iter().filter(|code| *code == "net.lost").count(),
+        0,
+        "must not double-log net.lost after net.refused: {codes:?}"
+    );
+    assert!(
+        max_logged.load(Ordering::Relaxed) < 1024,
+        "oversized refusal reached logs: {}",
+        max_logged.load(Ordering::Relaxed)
+    );
+}

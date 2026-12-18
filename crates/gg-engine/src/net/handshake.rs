@@ -182,13 +182,21 @@ pub(super) fn port_of(line: &str, ours: [&str; 6], who: &str) -> std::result::Re
     match (parts.get(1..7), port) {
         (Some(theirs), Some(port)) if parts.len() == 8 && theirs == &ours[..] => Ok(port),
         (Some([protocol, ..]), _) if *protocol != ours[0] => {
+            let protocol = super::wire_preview(protocol);
             Err(format!("it speaks {protocol}, and {who} {}", ours[0]))
         }
-        (Some([_, app, engine, build, layers, data]), Some(_)) if parts.len() == 8 => Err(format!(
-            "it's app {app}, engine {engine}, build {build}, layers `{layers}`, data {data}, and \
-             {who} app {}, engine {}, build {}, layers `{}`, data {}",
-            ours[1], ours[2], ours[3], ours[4], ours[5]
-        )),
+        (Some([_, app, engine, build, layers, data]), Some(_)) if parts.len() == 8 => {
+            let app = super::wire_preview(app);
+            let engine = super::wire_preview(engine);
+            let build = super::wire_preview(build);
+            let layers = super::wire_preview(layers);
+            let data = super::wire_preview(data);
+            Err(format!(
+                "it's app {app}, engine {engine}, build {build}, layers `{layers}`, data {data}, \
+                 and {who} app {}, engine {}, build {}, layers `{}`, data {}",
+                ours[1], ours[2], ours[3], ours[4], ours[5]
+            ))
+        }
         _ => Err("its hello isn't one".to_owned()),
     }
 }

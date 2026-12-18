@@ -152,8 +152,8 @@ impl Lockstep {
                 text.push_str("end\n");
                 self.send(text);
             }
-            Err(error) => warn!(
-                code = error.code().as_str(),
+            Err(error) => gg_core::log_warn!(
+                error,
                 "Can't send the joiner the world where theirs parted from it: {error:#}"
             ),
         }
@@ -197,8 +197,8 @@ impl Lockstep {
                     self.find.again();
                 }
             }
-            Err(error) => warn!(
-                code = error.code().as_str(),
+            Err(error) => gg_core::log_warn!(
+                error,
                 tick,
                 "Can't read the host's world after tick {tick}, where the peers parted: {error:#}"
             ),

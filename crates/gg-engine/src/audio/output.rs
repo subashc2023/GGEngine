@@ -507,6 +507,7 @@ impl<D: Devices> Player<D> {
                 if !found && !was {
                     warn!(
                         code = codes::AUDIO_SPEAKERS_MISSING.as_str(),
+                        speakers = self.speakers.as_deref(),
                         "The chosen output device isn't there; the sound plays on the default \
                          device until it's back"
                     );

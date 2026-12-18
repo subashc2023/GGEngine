@@ -479,8 +479,8 @@ impl Host {
             requiring += 1;
             let (script, text) = (self.scripts[at].path.clone(), self.scripts[at].text.clone());
             if let Err(error) = self.reload_at(world, at, text) {
-                warn!(
-                    code = error.code().as_str(),
+                gg_core::log_warn!(
+                    error,
                     script,
                     module = path,
                     "{error:#}; the script runs as it did"
@@ -859,7 +859,7 @@ impl Host {
             let Some(id) = world.component_named(&script.component) else {
                 let (path, fields) = (&script.path, script.fields.clone());
                 if let Err(error) = world.declare(&script.component, &doc(held, path), fields) {
-                    warn!(code = error.code().as_str(), script = path, "{error:#}");
+                    gg_core::log_warn!(error, script = path, "{error:#}");
                 }
                 continue;
             };
@@ -873,7 +873,7 @@ impl Host {
             let (path, component) = (&script.path, &script.component);
             let fields = script.fields.clone();
             if let Err(error) = redeclare(world, held, path, id, component, fields, false) {
-                warn!(code = error.code().as_str(), script = path, "{error:#}");
+                gg_core::log_warn!(error, script = path, "{error:#}");
             }
         }
         self.resolve(world);
@@ -1184,11 +1184,7 @@ impl Host {
                 } else {
                     "the module, and the scripts that require it, run as they did"
                 };
-                warn!(
-                    code = error.code().as_str(),
-                    script = path,
-                    "{error:#}; {then}"
-                );
+                gg_core::log_warn!(error, script = path, "{error:#}; {then}");
                 if is_script {
                     scripts_changed = true;
                     self.restore_script_entry(

@@ -849,10 +849,10 @@ fn bake_from(world: &World, volume: Entity, flat: bool) -> Option<NavMesh> {
             Some(mesh)
         }
         Err(error) => {
-            warn!(
-                code = error.code().as_str(),
+            gg_core::log_warn!(
+                error,
                 entity = %id,
-                "Entity {id}'s navmesh volume bakes no navmesh: {error}"
+                "Entity {id}'s navmesh volume bakes no navmesh: {error:#}"
             );
             None
         }

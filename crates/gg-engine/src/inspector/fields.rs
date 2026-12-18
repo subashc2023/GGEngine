@@ -7,7 +7,6 @@ use std::f64::consts::PI;
 use egui::color_picker::Alpha;
 use egui::ecolor::{Hsva, HsvaGamma};
 use gg_core::math::{self, DVec3, EulerRot, Quat, Vec2, Vec3, Vec4};
-use tracing::warn;
 
 use super::commands::Command;
 use super::inspected::Inspected;
@@ -715,12 +714,12 @@ impl Fields<'_> {
         match self.types.default_value(slot.ty, slot.meta) {
             Ok(default) => Some(Cow::Owned(default)),
             Err(error) => {
-                warn!(
-                    code = error.code().as_str(),
+                gg_core::log_warn!(
+                    error,
                     entity = %self.entity,
                     component = self.component,
                     path,
-                    "{error}"
+                    "{error:#}"
                 );
                 None
             }

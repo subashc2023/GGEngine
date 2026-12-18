@@ -41,6 +41,9 @@ Lifecycle, in order:
    | text that doesn't compile | `script.bad` |
    | a function that assigns a local of the chunk | `script.state` |
 
+   `@native` function attributes compile, but the engine ignores them so scripts always compile at
+   its fixed optimization level.
+
 2. **Chunk.** The file's top level runs at load, at each reload, and when a lockstep joiner or a
    run restored from a snapshot loads it.
    - It must call `gg.declare` once and return the result, else `script.bad`.
@@ -1028,7 +1031,7 @@ once its chunk has run.
     | `table.foreach` | 8 interrupts a pair, and its walk as `next`'s |
     | `<`, `<=`, `>` and `>=` of strings | 3 interrupts for 256 bytes compared past their first 64, paid in chunks before they're compared |
     | a string made a number: arithmetic on it, `tonumber`, a numeric `for`'s bounds, and a number a library function reads, such as a `utf8.codes` iterator's place, as often as the engine's checks and the function convert it | 3 interrupts for 8 bytes |
-    | `..`, and the message `error`, `assert` or a wrapped coroutine adds where it was raised to | an interrupt for 16 bytes |
+    | `..`, a `%*` or interpolated string's `__tostring` result, and the message `error`, `assert` or a wrapped coroutine adds where it was raised to | an interrupt for 16 bytes |
     | `...` given again, and values given or returned as another call's results, or copied so into a table, as `{...}` does | 3 interrupts for 16 values |
     | an error `pcall`, `xpcall` or a coroutine's resume catches | 1,400 interrupts |
     | each C call an error unwinds past as it's caught: a metamethod's, a library function's call of a Lua function | 400 interrupts, owed |
@@ -1061,7 +1064,7 @@ once its chunk has run.
     | `table.create` | an interrupt for 2 slots, or for 4 without a value |
     | `table.foreachi` | 8 interrupts a value |
     | `table.sort` of n values, with a comparator or of no strings | 2 interrupts for each of n·⌈log2 n⌉ comparisons; without a comparator, an interrupt a value read first; strings as below |
-    | `string.format` | its text as `string.lower`; 32 interrupts a conversion, a float's 16 more for each power of ten of its magnitude, one for `%f` under 1, and one for each digit of its precision; its strings as made, `%q`'s 2 a byte |
+    | `string.format` | its text as `string.lower`; 32 interrupts a conversion, a float's 16 more for each power of ten of its magnitude, one for `%f` under 1, and one for each digit of its precision; its strings and `%*`'s `__tostring` output as made, `%q`'s 2 a byte |
 
   - The searches pay as they go, and fail where the budget runs out. So a call that finds its match
     early pays for little of a long text, and a loop that searches on from where its last match
@@ -1562,7 +1565,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | Code | When |
 | :- | :- |
 | `script.unreadable` | a script file or a folder of scripts can't be read, or a script isn't a regular file or isn't UTF-8 |
-| `script.header` | the text sets `--!optimize` or `--!native` |
+| `script.header` | the text sets `--!optimize` or `--!native` (`@native` is ignored, not refused) |
 | `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad hook or field; a module declares a component |
 | `script.state` | a function assigns a local of the chunk, or the chunk keeps a coroutine, a buffer, a `string.gmatch` iterator, or a function that assigns a local it holds |
 | `script.vm` | Luau can't start, its bytecode can't be read, or a chunk keeps a function of a chunk the VM didn't run, which only an engine bug gives |

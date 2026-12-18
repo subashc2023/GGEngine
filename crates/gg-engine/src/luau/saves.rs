@@ -7,7 +7,7 @@
 //! queues it, and the run writes the file once the tick has run. The file comes back into the world
 //! as the next run starts. A recording holds what it held, so a replay starts from the same saves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 
 use gg_core::math::Vec3;
@@ -109,8 +109,8 @@ impl Saves {
             self.size.values -= old.values;
             self.size.text -= old.text;
         }
-        self.size.values += size.values;
-        self.size.text += size.text;
+        self.size.values = self.size.values.saturating_add(size.values);
+        self.size.text = self.size.text.saturating_add(size.text);
     }
 }
 
@@ -131,12 +131,16 @@ impl Saved for Saves {
         Ok(out)
     }
 
-    /// Counts what each save holds, past the most or not, so a file from before the most loads.
+    /// Reads and validates each save against `gg.save`'s key, value, depth, count and size rules.
     ///
-    /// Fails with `snapshot.bad` for text [`save`](Self::save) didn't write.
+    /// Fails with `snapshot.bad` for text [`save`](Self::save) couldn't have written.
     fn load(line: &str, world: &World) -> Result<Self> {
         let bad = |what: &str| {
-            let message = format!("`{line}` isn't the scripts' saves: {what}");
+            let message = if line.len() <= 128 {
+                format!("`{line}` isn't the scripts' saves: {what}")
+            } else {
+                format!("the scripts' saves aren't valid: {what}")
+            };
             Error::new(gg_world::codes::SNAPSHOT_BAD, message)
         };
         let value = Text::parse(line, 1)
@@ -150,20 +154,113 @@ impl Saved for Saves {
             let Value::Struct(fields) = save else {
                 return Err(bad("a save isn't a name and a value"));
             };
+            if fields.len() != 2 {
+                return Err(bad("a save isn't a name and a value"));
+            }
             let field = |name: &str| fields.iter().find(|(field, _)| field == name);
             let (Some((_, Value::String(name))), Some((_, value))) =
                 (field("name"), field("value"))
             else {
                 return Err(bad("a save isn't a name and a value"));
             };
-            let size = size_of(name, value);
+            if saved.saved.contains_key(name) {
+                return Err(bad(&format!("save `{name}` is listed twice")));
+            }
+            let size = validate_save(name, value).map_err(|why| bad(&why))?;
             saved.keep(name.clone(), value.clone(), size);
         }
         Ok(saved)
     }
 }
 
+/// Validates a loaded save against `gg.save`'s key, value, depth, finite-number and size limits.
+fn validate_save(name: &str, value: &Value) -> std::result::Result<Size, String> {
+    if name.is_empty() || name.len() > NAME {
+        return Err(format!("save name `{name}` must be 1 to {NAME} bytes"));
+    }
+    if !matches!(value, Value::List(_) | Value::Struct(_)) {
+        return Err(format!("save `{name}` isn't a table"));
+    }
+    let mut size = Size {
+        values: 0,
+        text: name.len(),
+    };
+    validate_value(name, value, 0, &mut size)?;
+    Ok(size)
+}
+
+/// Walks `value` at `depth` tables in, validating types, finiteness, keys, depth and bounds.
+fn validate_value(
+    name: &str,
+    value: &Value,
+    depth: usize,
+    size: &mut Size,
+) -> std::result::Result<(), String> {
+    size.values = size.values.saturating_add(1);
+    if size.values > MOST_VALUES {
+        return Err(format!(
+            "save `{name}` holds more than {MOST_VALUES} values"
+        ));
+    }
+    match value {
+        Value::Bool(_) => Ok(()),
+        &Value::F64(x) => {
+            if !x.is_finite() {
+                return Err(format!("save `{name}` holds a number that isn't finite"));
+            }
+            Ok(())
+        }
+        &Value::Vec3(v) => {
+            if !v.is_finite() {
+                return Err(format!("save `{name}` holds a vector that isn't finite"));
+            }
+            Ok(())
+        }
+        Value::String(text) => {
+            size.text = size.text.saturating_add(text.len());
+            if size.text > MOST_TEXT {
+                return Err(format!(
+                    "save `{name}` holds more than {MOST_TEXT} bytes of strings"
+                ));
+            }
+            Ok(())
+        }
+        Value::List(items) => {
+            if depth >= DEPTH {
+                return Err(format!("save `{name}` nests tables more than {DEPTH} deep"));
+            }
+            for item in items {
+                validate_value(name, item, depth + 1, size)?;
+            }
+            Ok(())
+        }
+        Value::Struct(fields) => {
+            if depth >= DEPTH {
+                return Err(format!("save `{name}` nests tables more than {DEPTH} deep"));
+            }
+            let mut seen = BTreeSet::new();
+            for (key, item) in fields {
+                if !seen.insert(&**key) {
+                    return Err(format!("save `{name}` holds key `{key}` twice"));
+                }
+                size.text = size.text.saturating_add(key.len());
+                if size.text > MOST_TEXT {
+                    return Err(format!(
+                        "save `{name}` holds more than {MOST_TEXT} bytes of strings"
+                    ));
+                }
+                validate_value(name, item, depth + 1, size)?;
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "save `{name}` holds a value kind that saves don't take"
+        )),
+    }
+}
+
 /// What `value`, save `name`'s, holds.
+#[cfg(test)]
 fn size_of(name: &str, value: &Value) -> Size {
     let mut size = Size {
         values: 0,
@@ -500,8 +597,19 @@ impl<'s> Reader<'s> {
         Ok(Item::Value(match value {
             &Lua_::Boolean(b) => Value::Bool(b),
             &Lua_::Integer(n) => Value::F64(n as f64),
-            &Lua_::Number(x) => Value::F64(x),
-            Lua_::Vector(v) => Value::Vec3(Vec3::new(v.x(), v.y(), v.z())),
+            &Lua_::Number(x) => {
+                if !x.is_finite() {
+                    return Err(self.bad("holds a number that isn't finite"));
+                }
+                Value::F64(x)
+            }
+            Lua_::Vector(v) => {
+                let v = Vec3::new(v.x(), v.y(), v.z());
+                if !v.is_finite() {
+                    return Err(self.bad("holds a vector that isn't finite"));
+                }
+                Value::Vec3(v)
+            }
             Lua_::String(text) => {
                 self.count(Size {
                     values: 0,
@@ -895,5 +1003,136 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "{table}");
             assert_eq!(line(&world), None, "{table}");
         }
+    }
+
+    /// `Saves::load` enforces the same key, value-type, depth, finiteness, string-size and
+    /// value-count invariants as `gg.save`, failing with `snapshot.bad`.
+    #[test]
+    fn saves_load_enforces_key_type_depth_finite_size_and_count_limits() {
+        let world = World::default();
+        let entry = |name: &str, value: Value| {
+            Value::Struct(vec![
+                (Ident::Borrowed("name"), Value::String(name.to_owned())),
+                (Ident::Borrowed("value"), value),
+            ])
+        };
+        let encode = |entries: Vec<Value>| {
+            let mut out = String::new();
+            text::write(&mut out, &Value::List(entries), &world);
+            out
+        };
+        let assert_bad = |entries: Vec<Value>, label: &str| {
+            let raw = encode(entries);
+            let error = Saves::load(&raw, &world).expect_err(label);
+            assert_eq!(
+                error.code(),
+                gg_world::codes::SNAPSHOT_BAD,
+                "{label}: {error}"
+            );
+        };
+
+        // Invalid keys: empty name, name > 64 bytes, duplicate save names, duplicate struct keys,
+        // and extra fields on the entry struct.
+        assert_bad(vec![entry("", Value::Struct(vec![]))], "empty save name");
+        assert_bad(
+            vec![entry(&"a".repeat(NAME + 1), Value::Struct(vec![]))],
+            "overlong save name",
+        );
+        assert_bad(
+            vec![
+                entry("dup", Value::Struct(vec![])),
+                entry("dup", Value::Struct(vec![])),
+            ],
+            "duplicate save name",
+        );
+        assert_bad(
+            vec![entry(
+                "x",
+                Value::Struct(vec![
+                    (Ident::Borrowed("k"), Value::F64(1.0)),
+                    (Ident::Borrowed("k"), Value::F64(2.0)),
+                ]),
+            )],
+            "duplicate struct key",
+        );
+        assert_bad(
+            vec![Value::Struct(vec![
+                (Ident::Borrowed("name"), Value::String("x".to_owned())),
+                (Ident::Borrowed("value"), Value::Struct(vec![])),
+                (Ident::Borrowed("extra"), Value::Bool(true)),
+            ])],
+            "extra outer field",
+        );
+
+        // Invalid root / value types and depth > DEPTH.
+        assert_bad(vec![entry("x", Value::F64(1.0))], "non-table root");
+        assert_bad(
+            vec![entry("x", Value::List(vec![Value::Int(1)]))],
+            "disallowed value kind Int",
+        );
+        assert_bad(
+            vec![entry("x", Value::List(vec![Value::Option(None)]))],
+            "disallowed value kind Option",
+        );
+        let mut nested = Value::List(vec![Value::F64(1.0)]);
+        for _ in 1..DEPTH {
+            nested = Value::List(vec![nested]);
+        }
+        assert!(
+            Saves::load(&encode(vec![entry("ok", nested.clone())]), &world).is_ok(),
+            "depth {DEPTH} loads"
+        );
+        let too_deep = Value::List(vec![nested]);
+        assert_bad(vec![entry("deep", too_deep)], "depth past DEPTH");
+
+        // Non-finite numbers and vectors.
+        for bad_num in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_bad(
+                vec![entry("x", Value::List(vec![Value::F64(bad_num)]))],
+                "non-finite f64",
+            );
+        }
+        for bad_vec in [
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            Vec3::new(0.0, 0.0, f32::NEG_INFINITY),
+        ] {
+            assert_bad(
+                vec![entry("x", Value::List(vec![Value::Vec3(bad_vec)]))],
+                "non-finite vec3",
+            );
+        }
+
+        // `gg.save` itself rejects non-finite numbers and vectors consistently.
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut mut_world = World::default();
+        for expr in [
+            "{ n = 0/0 }",
+            "{ n = math.huge }",
+            "{ n = -math.huge }",
+            "{ v = vector.create(0/0, 0, 0) }",
+            "{ v = vector.create(0, math.huge, 0) }",
+        ] {
+            let ran = saving(&mut host, &mut mut_world, "nf", expr);
+            assert_eq!(code_of(&ran), Some("script.bad_argument"), "{expr}");
+        }
+
+        // Oversized string payload (> MOST_TEXT including name).
+        assert_bad(
+            vec![entry(
+                "s",
+                Value::List(vec![Value::String("x".repeat(MOST_TEXT))]),
+            )],
+            "string bytes past MOST_TEXT",
+        );
+
+        // Value count past MOST_VALUES (list itself + MOST_VALUES items = MOST_VALUES + 1).
+        assert_bad(
+            vec![entry(
+                "c",
+                Value::List(vec![Value::Bool(true); MOST_VALUES]),
+            )],
+            "value count past MOST_VALUES",
+        );
     }
 }

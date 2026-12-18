@@ -12,6 +12,7 @@ use gg_api::{Client, Failure, ImageList, LogEvents, Session, Status, ViewportSta
 use gg_engine::EntityId;
 use serde_json::{Value, json};
 
+use crate::codes;
 use crate::hub::{self};
 use crate::viewport::Part;
 
@@ -536,13 +537,35 @@ fn follow(session: &Session, send: &Sender<Vec<Value>>) {
     };
     let mut params = json!({"wait_ms": FOLLOWING_MS});
     while let Ok(read) = client.call_as::<LogEvents>("logs", &params) {
-        let events = read.events.iter();
-        let events = events.filter_map(|event| serde_json::from_str(event.get()).ok());
-        if send.send(events.collect()).is_err() {
+        if send.send(read_events(&read)).is_err() {
             return;
         }
         params = json!({"from": read.next, "run": read.run, "wait_ms": FOLLOWING_MS});
     }
+}
+
+/// Parses a `logs` response into JSON events for the Logs panel, prepending a warning if the game
+/// dropped events before this read.
+pub(super) fn read_events(read: &LogEvents) -> Vec<Value> {
+    let mut events = Vec::with_capacity(read.events.len() + usize::from(read.missed > 0));
+    if read.missed > 0 {
+        let plural = if read.missed == 1 { "event" } else { "events" };
+        events.push(json!({
+            "level": "WARN",
+            "code": codes::EDITOR_LOGS_MISSED.as_str(),
+            "missed": read.missed,
+            "message": format!(
+                "Missed {} log {plural} (dropped or too long to keep)",
+                read.missed
+            ),
+        }));
+    }
+    events.extend(
+        read.events
+            .iter()
+            .filter_map(|event| serde_json::from_str(event.get()).ok()),
+    );
+    events
 }
 
 /// Asks the game `session` names for the entity its view shows at each pixel `asks` gives, in turn.

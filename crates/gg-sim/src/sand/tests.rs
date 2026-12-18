@@ -441,3 +441,50 @@ fn extreme_sand_forms_and_trailing_runs_are_handled_cleanly() {
     let error = SandCells::from_text("2x2:1*4,2*1,garbage").expect_err("trailing run");
     assert_eq!(error.code(), "sand.bad_cells");
 }
+
+/// Two sand grids with distinct unknown-material digests each warn `sand.unknown_material` once
+/// instead of ping-ponging warnings every tick.
+#[test]
+fn two_grids_with_unknown_materials_warn_once_each() {
+    let logged = crate::testing::logged();
+    let mut world = World::default();
+    let grid = |name: &str, missing: &str| Sand {
+        width: 4,
+        height: 4,
+        materials: vec![
+            SandMaterial::default(),
+            SandMaterial {
+                name: name.to_owned(),
+                motion: SandMotion::Powder,
+                decay: 0.1,
+                decays_into: missing.to_owned(),
+                ..SandMaterial::default()
+            },
+        ],
+        ..Sand::default()
+    };
+    let a = world.spawn((grid("ash", "missing_a"),));
+    world.spawn((grid("ember", "missing_b"),));
+
+    for _ in 0..10 {
+        step(&mut world);
+    }
+    let warnings: Vec<_> = logged
+        .codes
+        .try_iter()
+        .filter(|code| code == "sand.unknown_material")
+        .collect();
+    assert_eq!(warnings.len(), 2, "once per distinct broken digest");
+
+    // Editing a grid to a new unknown material digest warns once more.
+    world.get_mut::<Sand>(a).expect("alive").materials[1].decays_into = "missing_c".to_owned();
+    for _ in 0..5 {
+        step(&mut world);
+    }
+    let warnings: Vec<_> = logged
+        .codes
+        .try_iter()
+        .filter(|code| code == "sand.unknown_material")
+        .collect();
+    assert_eq!(warnings.len(), 1, "new broken digest warns once");
+}

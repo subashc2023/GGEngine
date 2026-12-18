@@ -260,6 +260,17 @@ const MAX_PACKET_TEXT: usize = MAX_PACKET - secure::SEALED - 1;
 /// lines are kept to the same limit.
 const MAX_LINE: usize = 16 << 20;
 
+/// The most bytes of an untrusted wire line or payload logged verbatim.
+///
+/// A peer or server can send lines up to [`MAX_LINE`], so logging caps them before they enter
+/// the event ring or log file.
+pub(super) const MAX_WIRE_LOG: usize = 256;
+
+/// Clips untrusted wire `text` to at most [`MAX_WIRE_LOG`] bytes on a UTF-8 boundary for logging.
+pub(super) fn wire_preview(text: &str) -> std::borrow::Cow<'_, str> {
+    crate::cut(text, MAX_WIRE_LOG)
+}
+
 /// The most bytes of the host's world, its lines together.
 ///
 /// The joiner drops the connection past it. A mod's scripts fill the world to it at most, as the

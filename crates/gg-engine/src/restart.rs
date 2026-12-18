@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use gg_core::{Error, Result};
 use subsecond::{HotFn, JumpTable};
-use tracing::{error, info};
+use tracing::info;
 
 use crate::api::{self, Api};
 use crate::layer::{Context, Stack};
@@ -182,7 +182,7 @@ pub(crate) fn fail(api: &mut Option<Api>, error: Error, ticks: u64) -> ! {
     } else {
         Error::new(gg_api::codes::API_RESTART_FAILED, ENDED).with_source(error)
     };
-    error!(code = error.code().as_str(), "{error:#}");
+    gg_core::log_error!(error);
     api::restarted(api, Err(error), ticks);
     drop(api.take());
     process::exit(1)

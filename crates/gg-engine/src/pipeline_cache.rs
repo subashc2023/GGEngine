@@ -67,8 +67,8 @@ pub(crate) fn save(path: &Path, renderer: &Renderer) {
         Ok(())
     });
     if let Err(error) = saved {
-        warn!(
-            code = error.code().as_str(),
+        gg_core::log_warn!(
+            error,
             path = %path.display(),
             "{error:#}; the next run loads what was saved before"
         );

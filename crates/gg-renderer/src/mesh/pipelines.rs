@@ -7,7 +7,6 @@ use std::thread::{self, Scope};
 
 use gg_core::{Error, Result};
 use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pipeline};
-use tracing::warn;
 
 use super::{DepthOnly, Drawing, GpuShader, MeshPass, Scaled, scene};
 use crate::parallel::{self, Making};
@@ -547,8 +546,8 @@ impl MeshPass {
                     old.writes_depth = writes_depth;
                     old.splits = added.splits;
                 }
-                Err(error) => warn!(
-                    code = error.code().as_str(),
+                Err(error) => gg_core::log_warn!(
+                    error,
                     shader = added.name,
                     "{error:#}; the shader keeps drawing as it did"
                 ),

@@ -10,7 +10,7 @@ use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 use gg_diag::About;
 use gg_ui::{AssetKind, FileId};
-use tracing::{info, warn};
+use tracing::info;
 
 use super::Context;
 use crate::assets::{self, Asset};
@@ -109,11 +109,7 @@ impl Context {
                 if let Err(error) = &loaded
                     && theirs != text
                 {
-                    warn!(
-                        code = error.code().as_str(),
-                        ui = path,
-                        "{error:#}; the one built in is drawn"
-                    );
+                    gg_core::log_warn!(error, ui = path, "{error:#}; the one built in is drawn");
                     loaded = self.load_ui(name, path, text, started);
                     self.ui.uis.refuse_file(path, &theirs);
                 }
@@ -180,7 +176,7 @@ impl Context {
                 .map_err(|found| game_ui::refused("the engine's own theme", &found)),
         };
         if let Err(error) = cleared {
-            warn!(code = error.code().as_str(), "{error:#}; the theme stays");
+            gg_core::log_warn!(error, "{error:#}; the theme stays");
         }
     }
 
@@ -227,10 +223,7 @@ impl Context {
         if let Some(theme) = self.project.theme.clone()
             && let Err(error) = self.take_theme(Path::new(&theme), true)
         {
-            warn!(
-                code = error.code().as_str(),
-                "{error:#}; the engine's own theme stays"
-            );
+            gg_core::log_warn!(error, "{error:#}; the engine's own theme stays");
         }
         #[cfg(feature = "dev")]
         self.watch_uis(started);
@@ -273,9 +266,8 @@ impl Context {
                 AssetKind::Image => "nothing is drawn for it",
                 AssetKind::Sound => "nothing is heard for it",
             };
-            let code = error.code().as_str();
-            warn!(
-                code,
+            gg_core::log_warn!(
+                error,
                 asset = name,
                 "{error:#}, which a UI or the theme names; {what}"
             );

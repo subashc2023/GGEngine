@@ -990,10 +990,11 @@ and the ID files left without their assets.
                 usage: "spectrogram <SOUND> [--against <SOUND>] [--seconds <FROM,TO>] [--hz <LOW,HIGH>] [--width <N>] [--height <N>] [PATH]",
                 summary: "Write a sound's spectrogram as a PNG, and print what the sound measures; or where it differs from another",
                 details: "\
-To see a sound, which an agent can't hear. SOUND is its file, from the asset root as
-`sounds/hit.wav`, or absolute: WAV, Ogg Vorbis, FLAC or MP3, or a sound file (`.sound`), whose
-take 0 it renders. The game decodes it whole and writes the PNG at PATH, or in `captures` beside
-the game like a capture.
+To see a sound, which an agent can't hear. SOUND, `--against`, and any recordings a `.sound` file
+names are confined to the project's asset root (relative to it, as `sounds/hit.wav`, or an
+absolute path inside it; else `asset.outside_root`, or `engine.no_root` without a root). SOUND is
+WAV, Ogg Vorbis, FLAC or MP3, or a sound file (`.sound`), whose take 0 it renders. The game decodes
+it whole and writes the PNG at PATH, or in `captures` beside the game like a capture.
 - The image: time left to right over the whole sound or `--seconds`, 512 columns unless
   `--width`; frequency up, spaced evenly in octaves from `low_hz` to `high_hz` (`--hz`), 256 rows
   unless `--height`. Black is -80 dBFS or quieter, through purple and orange to pale yellow at 0
@@ -1018,9 +1019,10 @@ the game like a capture.
                 usage: "fit-sound <RECORDING> <PATH> [--tones <N>] [--bands <N>]",
                 summary: "Fit a recording with a sound file of tones and noise, and print how near it comes",
                 details: "\
-To make a sound like a recording as a sound file, short text to read and edit. RECORDING is named
-as `spectrogram`'s SOUND is. PATH is the sound file to write, ending `.sound`, from the asset root
-as `sounds/zap.sound`, or absolute; a file there is replaced, and a sounds folder's game adds it.
+To make a sound like a recording as a sound file, short text to read and edit. RECORDING and PATH
+are confined to the project's asset root, named as `spectrogram`'s SOUND is. PATH is the sound file
+to write, ending `.sound`, as `sounds/zap.sound`; a file there is replaced, and a sounds folder's
+game adds it.
 - Tones are the recording's partials, at most `--tones` (16): sines whose pitch and level follow
   them as curves. Noise is what's left, in at most `--bands` (6) bands split evenly in octaves:
   white noise through a band-pass each, its level a curve. 32 together at most.
@@ -1037,9 +1039,10 @@ as `sounds/zap.sound`, or absolute; a file there is replaced, and a sounds folde
                 usage: "refine-sound <SOUND> <RECORDING> [--path <PATH>] [--tries <N>]",
                 summary: "Move a sound file's numbers to bring it nearer a recording, and print how near it comes",
                 details: "\
-To bring a sound file, written by hand or by `fit-sound`, nearer a recording. SOUND and RECORDING
-are named as `spectrogram`'s SOUND is. The file is rewritten in place, or written at `--path`,
-only where a number moved, so its comments and layout stay.
+To bring a sound file, written by hand or by `fit-sound`, nearer a recording. SOUND, RECORDING,
+`--path`, and any recordings the `.sound` file names are confined to the project's asset root,
+named as `spectrogram`'s SOUND is. The file is rewritten in place, or written at `--path`, only
+where a number moved, so its comments and layout stay.
 - The search moves frequencies, levels and times: a step up and down at a time, and a curve's or
   envelope's levels or frequencies together. It keeps what brings the file nearer and halves a
   step that doesn't. It ends when each step is at its finest, or after `--tries` (1,000) renders.
@@ -1191,9 +1194,10 @@ the rest. A log keeps an author's last 1,000 edits.
                 summary: "Its log's last events at LEVEL (`warn`) and above",
                 details: "\
 Prints a line per event, as its JSON log has it, of the last N (200) of the 10,000 the game keeps;
-with `--follow`, then each as it's logged, until the game ends. LEVEL is `error`, `warn`, `info`,
-`debug` or `trace`, given alone or as `--level`. `--code` keeps only the events whose code starts
-with CODE: `--code script.` for every script's error, `--code play.not_kept` for one code. A
+with `--follow`, then each as it's logged, until the game ends. If events were skipped (dropped for
+newer ones or over 1 MiB), a JSON warning (`gg.logs_missed`) naming `missed` goes to stderr. LEVEL is `error`, `warn`,
+`info`, `debug` or `trace`, given alone or as `--level`. `--code` keeps only the events whose code
+starts with CODE: `--code script.` for every script's error, `--code play.not_kept` for one code. A
 game's own `info!` lines, such as a goal reached, need `gg logs info`. An agent can't hear the
 game, but it logs each sound or music started, at `debug`: `Sound started` or `Music started`,
 with `silent` where it has no output, as headless. Paused, as for the ticks `step` runs, none
@@ -2989,7 +2993,7 @@ mod tests {
     #[test]
     fn the_help_names_declared_codes() {
         // The engine's codes, which gg doesn't build with, and names shaped like codes.
-        const ELSEWHERE: [&str; 27] = [
+        const ELSEWHERE: [&str; 29] = [
             "api.forgotten",
             "api.no_action",
             "api.no_system",
@@ -2998,6 +3002,8 @@ mod tests {
             "asset.no_font",
             "asset.no_sound",
             "asset.no_texture",
+            "asset.outside_root",
+            "engine.no_root",
             "ops.overwrites",
             "scene.applied",
             "script.error",

@@ -246,7 +246,7 @@ impl Swapchain {
         self.read_light();
         match formats(&self.device, &self.surface) {
             Ok(formats) => self.formats = formats,
-            Err(error) => debug!(code = error.code().as_str(), "{error:#}"),
+            Err(error) => gg_core::log_debug!(error),
         }
         self.choose_format();
     }
@@ -654,8 +654,8 @@ impl Swapchain {
                 // its semaphore signaled whether or not the wait succeeds. A failure leaves the
                 // wait to the next paced acquire, and the image is still given, to present.
                 if pace && let Err(error) = self.wait_available() {
-                    warn!(
-                        code = error.code().as_str(),
+                    gg_core::log_warn!(
+                        error,
                         swapchain = self.surface.name(),
                         "{error:#}; the frame goes unpaced"
                     );
@@ -699,7 +699,7 @@ impl Swapchain {
             if let Err(e) = done {
                 let subject = format_args!("fence \"{name} swapchain present {image}\"");
                 let error = vk_error("vkWaitForFences", subject, e);
-                debug!(code = error.code().as_str(), "{error:#}");
+                gg_core::log_debug!(error);
                 return None;
             }
         }
@@ -730,9 +730,7 @@ impl Swapchain {
                 "vkCreateFence",
                 format_args!("fence \"{name} swapchain present {i}\""),
             ));
-            let Ok(fence) =
-                made.inspect_err(|error| debug!(code = error.code().as_str(), "{error:#}"))
-            else {
+            let Ok(fence) = made.inspect_err(|error| gg_core::log_debug!(error)) else {
                 return;
             };
             // SAFETY: the fence is live.

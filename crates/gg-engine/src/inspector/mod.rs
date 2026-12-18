@@ -31,8 +31,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use egui::{KeyboardShortcut, Modifiers};
-use tracing::field::display;
-use tracing::warn;
 
 use commands::Command;
 use fields::{Fields, Slot};
@@ -1012,12 +1010,12 @@ impl Inspector {
                 let Edit {
                     component, path, ..
                 } = edit;
-                warn!(
-                    code = error.code().as_str(),
+                gg_core::log_warn!(
+                    error,
                     entity = %id,
                     component = component.as_str(),
                     path = path.as_str(),
-                    "{error}"
+                    "{error:#}"
                 );
                 if self.picked == Some(id) {
                     self.refuse(world, id, component, path, error.to_string());
@@ -1031,8 +1029,11 @@ impl Inspector {
                 self.not_done = refused.map(|error| error.to_string());
             }
             (Sending::Operations { entity, said, .. }, Err(error)) => {
-                let entity = entity.map(display);
-                warn!(code = error.code().as_str(), entity, operation = %said, "{error}");
+                if let Some(entity) = entity {
+                    gg_core::log_warn!(error, entity = %entity, operation = %said, "{error:#}");
+                } else {
+                    gg_core::log_warn!(error, operation = %said, "{error:#}");
+                }
                 self.not_done = Some(error.to_string());
             }
             (Sending::Operations { .. }, Ok(done)) => {

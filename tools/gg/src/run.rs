@@ -1145,7 +1145,7 @@ impl Supervisor<'_> {
             reason = "the child is being stopped, and it may have ended already"
         )]
         let _ = game.child.wait();
-        let (log, errors) = self.remains(peer, game);
+        let (log, errors, _) = self.remains(peer, game);
         let hung = json!({
             "event": "hung",
             "pid": game.pid,
@@ -1166,7 +1166,7 @@ impl Supervisor<'_> {
     /// A game that came to its own end logs `engine.perf`, and counts as exited at any status (1 if
     /// validation reported anything).
     fn ended(&mut self, peer: usize, game: &mut Game, status: ExitStatus) -> Happened {
-        let (log, errors) = self.remains(peer, game);
+        let (log, errors, own_perf) = self.remains(peer, game);
         let refusal = |error: &Value| {
             (error["code"].as_str()).is_some_and(|code| code.starts_with("snapshot."))
         };
@@ -1183,7 +1183,7 @@ impl Supervisor<'_> {
             }));
             return Happened::Refused;
         }
-        let own = status.success() || log.as_deref().is_some_and(ended_itself);
+        let own = status.success() || own_perf;
         let ended = json!({
             "event": if own { "exited" } else { "crashed" },
             "pid": game.pid,
@@ -1202,17 +1202,18 @@ impl Supervisor<'_> {
         }
     }
 
-    /// What `game` left: its log and errors. Removes its session file.
+    /// What `game` left: its log, errors, and whether it logged `engine.perf`. Removes its session
+    /// file.
     ///
     /// A snapshot in flight counts if it was written first. If it failed, the end is why.
-    fn remains(&mut self, peer: usize, game: &mut Game) -> (Option<PathBuf>, Vec<Value>) {
+    fn remains(&mut self, peer: usize, game: &mut Game) -> (Option<PathBuf>, Vec<Value>, bool) {
         if let Some(Ok(taken)) = game.landed() {
             self.note(peer, game, Ok(taken));
         }
         let log = log(&self.dir, game.pid, game.session.as_ref());
-        let errors = log.as_deref().map(errors).unwrap_or_default();
+        let (errors, own_perf) = log.as_deref().map(scan_log).unwrap_or_default();
         self.forget(game.pid);
-        (log, errors)
+        (log, errors, own_perf)
     }
 
     /// Removes the ended process `pid`'s session files. A process killed or aborted leaves its own,
@@ -1873,18 +1874,30 @@ fn log(dir: &Path, pid: u32, session: Option<&Session>) -> Option<PathBuf> {
     named.or_else(|| game::log_of(&dir.join("logs"), pid))
 }
 
-/// Whether the run came to its own end: it logged `engine.perf`, which a crash, hang or refusal
-/// doesn't.
-fn ended_itself(log: &Path) -> bool {
-    let mut events = game::events(log).into_iter();
-    events
-        .any(|event| event.get("code").and_then(Value::as_str) == Some(gg_api::events::ENGINE_PERF))
-}
-
-fn errors(log: &Path) -> Vec<Value> {
-    let events = game::events(log).into_iter();
-    let errors = events.filter(|event| event.get("level").and_then(Value::as_str) == Some("ERROR"));
-    errors.map(game::trimmed).collect()
+/// Scans `log` in one streaming pass, returning trimmed `ERROR` events and whether `engine.perf`
+/// was logged.
+///
+/// A run that came to its own end logs `engine.perf`, which a crash, hang or refusal doesn't.
+fn scan_log(log: &Path) -> (Vec<Value>, bool) {
+    let mut errors = Vec::new();
+    let mut own_perf = false;
+    game::each_event(
+        log,
+        |line| {
+            line.contains("ERROR")
+                || line.contains(gg_api::events::ENGINE_PERF)
+                || line.contains("\\u")
+        },
+        |event| {
+            if event.get("code").and_then(Value::as_str) == Some(gg_api::events::ENGINE_PERF) {
+                own_perf = true;
+            }
+            if event.get("level").and_then(Value::as_str) == Some("ERROR") {
+                errors.push(game::trimmed(event));
+            }
+        },
+    );
+    (errors, own_perf)
 }
 
 fn failed(exe: &Path, error: std::io::Error) -> Failure {
@@ -1935,17 +1948,27 @@ pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
     let status = wait(&mut child, check.timeout).map_err(|error| failed(&exe, error))?;
     let dir = exe.parent().unwrap_or(Path::new("."));
     let log = game::log_of(&dir.join("logs"), pid);
-    let events = log.as_deref().map(game::events).unwrap_or_default();
     let (mut warnings, mut errors, mut perf) = (Vec::new(), Vec::new(), Value::Null);
-    for event in events {
-        match event.get("level").and_then(Value::as_str) {
-            Some("ERROR") => errors.push(game::trimmed(event)),
-            Some("WARN") => warnings.push(game::trimmed(event)),
-            _ if event.get("code").and_then(Value::as_str) == Some(gg_api::events::ENGINE_PERF) => {
-                perf = game::trimmed(event);
-            }
-            _ => {}
-        }
+    if let Some(log) = log.as_deref() {
+        game::each_event(
+            log,
+            |line| {
+                line.contains("ERROR")
+                    || line.contains("WARN")
+                    || line.contains(gg_api::events::ENGINE_PERF)
+                    || line.contains("\\u")
+            },
+            |event| match event.get("level").and_then(Value::as_str) {
+                Some("ERROR") => errors.push(game::trimmed(event)),
+                Some("WARN") => warnings.push(game::trimmed(event)),
+                _ if event.get("code").and_then(Value::as_str)
+                    == Some(gg_api::events::ENGINE_PERF) =>
+                {
+                    perf = game::trimmed(event);
+                }
+                _ => {}
+            },
+        );
     }
     let code = status.and_then(|status| status.code());
     let passed = code == Some(0) && errors.is_empty();
@@ -2316,13 +2339,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gg-ended-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("a directory");
         let (ended, crashed) = (dir.join("ended.jsonl"), dir.join("crashed.jsonl"));
-        let error = r#"{"level":"ERROR","code":"engine.validation","fields":{}}"#;
-        let perf = r#"{"level":"INFO","code":"engine.perf","fields":{}}"#;
-        fs::write(&ended, format!("{perf}\n{error}\n")).expect("written");
-        fs::write(&crashed, format!("{error}\n")).expect("written");
-        let told = [ended_itself(&ended), ended_itself(&crashed)];
+        let info = r#"{"timestamp":"t","level":"INFO","message":"frame"}"#;
+        let error = r#"{"timestamp":"t","level":"ERROR","code":"engine.validation","fields":{}}"#;
+        let perf = r#"{"timestamp":"t","level":"INFO","code":"engine.perf","fields":{}}"#;
+        fs::write(&ended, format!("{info}\n{perf}\n{error}\n")).expect("written");
+        fs::write(&crashed, format!("{info}\n{error}\n{{\"level\":\"ERROR\"")).expect("written");
+        let (ended_errors, ended_own) = scan_log(&ended);
+        let (crashed_errors, crashed_own) = scan_log(&crashed);
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(told, [true, false]);
+        assert_eq!([ended_own, crashed_own], [true, false]);
+        let want = vec![json!({"level": "ERROR", "code": "engine.validation", "fields": {}})];
+        assert_eq!(ended_errors, want);
+        assert_eq!(crashed_errors, want);
     }
 
     #[test]

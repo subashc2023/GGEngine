@@ -30,13 +30,14 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::codes;
 
 /// The engine's crates, logged at debug in debug builds unless `RUST_LOG` says otherwise.
-const ENGINE_CRATES: [&str; 6] = [
+const ENGINE_CRATES: [&str; 7] = [
     "gg_core",
     "gg_gpu",
     "gg_renderer",
     "gg_world",
     "gg_sim",
     "gg_engine",
+    "gg_relay",
 ];
 
 /// The target panics log under.
@@ -101,6 +102,7 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
     let console = console.then(|| {
         tracing_subscriber::fmt::layer()
             .event_format(console::Console::new(start, colors()))
+            .fmt_fields(console::SpanFields)
             // Span fields are stored plain; the console format adds its own colors.
             .with_ansi(false)
             .with_writer(io::stderr)
@@ -164,6 +166,338 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
         }
     }
 }
+
+/// Starts stderr-only logging for a command-line tool.
+///
+/// Events go to stderr in the console format, without creating a JSON log file or populating
+/// [`EVENTS`]. The default filter passes warnings and errors, honors `RUST_LOG` when set, and
+/// warns with `log.filter` if `RUST_LOG` isn't a valid filter. `NO_COLOR` and `CLICOLOR_FORCE`
+/// control colors as in [`init`].
+///
+/// # Panics
+///
+/// - If logging has already started.
+pub fn init_tool() {
+    let start = Instant::now();
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let (filter, bad_filter) = tool_filter(rust_log.as_deref());
+    let console = tracing_subscriber::fmt::layer()
+        .event_format(console::Console::new(start, colors()))
+        .fmt_fields(console::SpanFields)
+        // Span fields are stored plain; the console format adds its own colors.
+        .with_ansi(false)
+        .with_writer(io::stderr);
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(console)
+        .init();
+
+    if let Some(value) = bad_filter {
+        warn!(
+            code = codes::LOG_FILTER.as_str(),
+            value,
+            "RUST_LOG isn't a filter, so the default applies; it takes the form `debug` or `info,gg_gpu=trace`"
+        );
+    }
+}
+
+#[doc(hidden)]
+pub use tracing as __tracing;
+
+/// Extracts a reference to [`Error`](crate::Error) through auto-ref and auto-deref.
+#[doc(hidden)]
+pub trait __AsError {
+    fn __as_error(&self) -> &crate::Error;
+}
+
+impl __AsError for crate::Error {
+    fn __as_error(&self) -> &crate::Error {
+        self
+    }
+}
+
+/// Formats an entity or asset ID as 16 lowercase hex digits, matching `gg_diag::About`.
+#[doc(hidden)]
+pub struct __HexId(u64);
+
+impl std::fmt::Display for __HexId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
+/// An error's code and `About` fields prepared for `tracing::event!`.
+#[doc(hidden)]
+pub struct __ErrorFields<'a> {
+    pub code: &'static str,
+    pub entity: Option<tracing::field::DisplayValue<__HexId>>,
+    pub asset: Option<tracing::field::DisplayValue<__HexId>>,
+    pub path: Option<&'a str>,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub component: Option<&'a str>,
+    pub field: Option<&'a str>,
+}
+
+/// Reads an error's code and optional `About` fields for the error-logging macros.
+#[doc(hidden)]
+pub fn __error_fields(error: &crate::Error) -> __ErrorFields<'_> {
+    let about = error.about();
+    __ErrorFields {
+        code: error.code().as_str(),
+        entity: about
+            .and_then(|about| about.entity)
+            .map(|id| tracing::field::display(__HexId(id))),
+        asset: about
+            .and_then(|about| about.asset)
+            .map(|id| tracing::field::display(__HexId(id))),
+        path: about.and_then(|about| about.path.as_deref()),
+        line: about.and_then(|about| about.line),
+        column: about.and_then(|about| about.column),
+        component: about.and_then(|about| about.component.as_deref()),
+        field: about.and_then(|about| about.field.as_deref()),
+    }
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __log_error_event {
+    (@start $level:expr, $error:expr, $($rest:tt)*) => {
+        $crate::__log_error_event!(
+            @parse
+            $level,
+            $error,
+            __about,
+            [entity = __about.entity,]
+            [asset = __about.asset,]
+            [path = __about.path,]
+            [line = __about.line,]
+            [column = __about.column,]
+            [component = __about.component,]
+            [field = __about.field,],
+            [] ;
+            $($rest)*
+        )
+    };
+    // Emit with the default `{error:#}` message.
+    (
+        @parse
+        $level:expr,
+        $error:expr,
+        $about:ident,
+        [$($entity:tt)*]
+        [$($asset:tt)*]
+        [$($path:tt)*]
+        [$($line:tt)*]
+        [$($column:tt)*]
+        [$($component:tt)*]
+        [$($field:tt)*],
+        [$($extra:tt)*] ;
+    ) => {{
+        use $crate::log::__AsError as _;
+        #[allow(clippy::match_single_binding)]
+        match &$error {
+            __raw => {
+                let __error: &$crate::Error = __raw.__as_error();
+                let $about = $crate::log::__error_fields(__error);
+                $crate::log::__tracing::event!(
+                    $level,
+                    code = $about.code,
+                    $($entity)*
+                    $($asset)*
+                    $($path)*
+                    $($line)*
+                    $($column)*
+                    $($component)*
+                    $($field)*
+                    $($extra)*
+                    "{:#}",
+                    __error
+                );
+            }
+        }
+    }};
+    // Emit with a caller-supplied format string and arguments.
+    (
+        @parse
+        $level:expr,
+        $error:expr,
+        $about:ident,
+        [$($entity:tt)*]
+        [$($asset:tt)*]
+        [$($path:tt)*]
+        [$($line:tt)*]
+        [$($column:tt)*]
+        [$($component:tt)*]
+        [$($field:tt)*],
+        [$($extra:tt)*] ;
+        $fmt:literal $(, $($args:tt)*)?
+    ) => {{
+        use $crate::log::__AsError as _;
+        #[allow(clippy::match_single_binding)]
+        match &$error {
+            __raw => {
+                let __error: &$crate::Error = __raw.__as_error();
+                let $about = $crate::log::__error_fields(__error);
+                $crate::log::__tracing::event!(
+                    $level,
+                    code = $about.code,
+                    $($entity)*
+                    $($asset)*
+                    $($path)*
+                    $($line)*
+                    $($column)*
+                    $($component)*
+                    $($field)*
+                    $($extra)*
+                    $fmt $(, $($args)*)?
+                );
+            }
+        }
+    }};
+    // Parse extra tracing fields (`k = %v`, `k = ?v`, `k = v`, `%k`, `?k`, `k`).
+    (
+        @parse $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, [$($extra:tt)*] ;
+        $k:ident = % $v:expr $(, $($rest:tt)*)?
+    ) => {
+        $crate::__log_error_event!(
+            @clear $k, $level, $error, $about, $e $a $p $l $c $comp $f, [$($extra)* $k = %$v,] ; $($($rest)*)?
+        )
+    };
+    (
+        @parse $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, [$($extra:tt)*] ;
+        $k:ident = ? $v:expr $(, $($rest:tt)*)?
+    ) => {
+        $crate::__log_error_event!(
+            @clear $k, $level, $error, $about, $e $a $p $l $c $comp $f, [$($extra)* $k = ?$v,] ; $($($rest)*)?
+        )
+    };
+    (
+        @parse $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, [$($extra:tt)*] ;
+        $k:ident = $v:expr $(, $($rest:tt)*)?
+    ) => {
+        $crate::__log_error_event!(
+            @clear $k, $level, $error, $about, $e $a $p $l $c $comp $f, [$($extra)* $k = $v,] ; $($($rest)*)?
+        )
+    };
+    (
+        @parse $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, [$($extra:tt)*] ;
+        % $k:ident $(, $($rest:tt)*)?
+    ) => {
+        $crate::__log_error_event!(
+            @clear $k, $level, $error, $about, $e $a $p $l $c $comp $f, [$($extra)* %$k,] ; $($($rest)*)?
+        )
+    };
+    (
+        @parse $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, [$($extra:tt)*] ;
+        ? $k:ident $(, $($rest:tt)*)?
+    ) => {
+        $crate::__log_error_event!(
+            @clear $k, $level, $error, $about, $e $a $p $l $c $comp $f, [$($extra)* ?$k,] ; $($($rest)*)?
+        )
+    };
+    (
+        @parse $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, [$($extra:tt)*] ;
+        $k:ident $(, $($rest:tt)*)?
+    ) => {
+        $crate::__log_error_event!(
+            @clear $k, $level, $error, $about, $e $a $p $l $c $comp $f, [$($extra)* $k,] ; $($($rest)*)?
+        )
+    };
+    // Reject explicit `code` fields so JSON and console logs never emit duplicate codes.
+    (@clear code, $($rest:tt)*) => {
+        compile_error!("`log_error!`/`log_warn!`/`log_debug!` already sets `code` from the error")
+    };
+    // Drop any `About` slot overridden by a caller-supplied field of the same name.
+    (@clear entity, $level:expr, $error:expr, $about:ident, $_e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, [] $a $p $l $c $comp $f, $extra ; $($rest)*)
+    };
+    (@clear asset, $level:expr, $error:expr, $about:ident, $e:tt $_a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, $e [] $p $l $c $comp $f, $extra ; $($rest)*)
+    };
+    (@clear path, $level:expr, $error:expr, $about:ident, $e:tt $a:tt $_p:tt $l:tt $c:tt $comp:tt $f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, $e $a [] $l $c $comp $f, $extra ; $($rest)*)
+    };
+    (@clear line, $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $_l:tt $c:tt $comp:tt $f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, $e $a $p [] $c $comp $f, $extra ; $($rest)*)
+    };
+    (@clear column, $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $_c:tt $comp:tt $f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, $e $a $p $l [] $comp $f, $extra ; $($rest)*)
+    };
+    (@clear component, $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $_comp:tt $f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, $e $a $p $l $c [] $f, $extra ; $($rest)*)
+    };
+    (@clear field, $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $_f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, $e $a $p $l $c $comp [], $extra ; $($rest)*)
+    };
+    (@clear $other:ident, $level:expr, $error:expr, $about:ident, $e:tt $a:tt $p:tt $l:tt $c:tt $comp:tt $f:tt, $extra:tt ; $($rest:tt)*) => {
+        $crate::__log_error_event!(@parse $level, $error, $about, $e $a $p $l $c $comp $f, $extra ; $($rest)*)
+    };
+}
+
+/// Logs an [`Error`](crate::Error) at `ERROR` with its code, `About` fields and cause chain.
+///
+/// Pass the error alone (by value or reference) to log `{error:#}`, or follow it with extra
+/// `tracing` fields and an optional format message (use `{error:#}` so causes stay intact). Unset
+/// `About` fields are omitted from both console and JSON logs; caller fields with the same name
+/// replace the corresponding `About` field.
+///
+/// ```
+/// use gg_core::{Error, log_error};
+///
+/// gg_diag::codes! {
+///     /// A stand-in code for the example.
+///     EXAMPLE_FAILED = "example.failed";
+/// }
+///
+/// let error = Error::new(EXAMPLE_FAILED, "couldn't open file")
+///     .with_about(gg_diag::About::default().path("scenes/arena.ron").line(4));
+/// log_error!(error);
+/// gg_core::log::log_warn!(&error, stage = "load", "{error:#}; kept previous");
+/// ```
+#[macro_export]
+macro_rules! log_error {
+    ($error:expr $(, $($rest:tt)*)?) => {
+        $crate::__log_error_event!(
+            @start
+            $crate::log::__tracing::Level::ERROR,
+            $error,
+            $($($rest)*)?
+        )
+    };
+}
+
+/// Logs an [`Error`](crate::Error) at `WARN` with its code, `About` fields and cause chain.
+///
+/// Takes the same forms as [`log_error!`].
+#[macro_export]
+macro_rules! log_warn {
+    ($error:expr $(, $($rest:tt)*)?) => {
+        $crate::__log_error_event!(
+            @start
+            $crate::log::__tracing::Level::WARN,
+            $error,
+            $($($rest)*)?
+        )
+    };
+}
+
+/// Logs an [`Error`](crate::Error) at `DEBUG` with its code, `About` fields and cause chain.
+///
+/// Takes the same forms as [`log_error!`].
+#[macro_export]
+macro_rules! log_debug {
+    ($error:expr $(, $($rest:tt)*)?) => {
+        $crate::__log_error_event!(
+            @start
+            $crate::log::__tracing::Level::DEBUG,
+            $error,
+            $($($rest)*)?
+        )
+    };
+}
+
+pub use crate::{log_debug, log_error, log_warn};
 
 /// Converts `duration` to milliseconds, rounded to the microsecond, like events' `ms` fields.
 pub fn millis(duration: Duration) -> f64 {
@@ -384,65 +718,126 @@ impl Default for Events {
 }
 
 /// The JSON layer's writer. It writes to `events`, and to the file if the file was made.
-struct Tee {
-    file: Option<Mutex<Filed>>,
+struct Tee<W = File> {
+    file: Option<Mutex<Filed<W>>>,
     events: &'static Events,
 }
 
 /// The JSON log's file, the bytes of lines written to it, and the most it takes ([`MOST_FILE`]
 /// but in tests).
-struct Filed {
-    file: File,
+struct Filed<W = File> {
+    file: W,
     written: u64,
     most: u64,
+    /// Latched once the file hits `most` or a write fails, so later writes skip the file.
+    stopped: bool,
 }
 
-impl Filed {
-    fn new(file: File, most: u64) -> Self {
+impl<W: io::Write> Filed<W> {
+    fn new(file: W, most: u64) -> Self {
         Self {
             file,
             written: 0,
             most,
+            stopped: false,
         }
     }
 
-    /// Writes `line`, an event's whole line, while the file's lines stay within its most.
+    /// Writes `line`, an event's whole line, while the file stays open and within its most.
     ///
-    /// The line that would pass the most is written as a `log.full` line instead, and the file
-    /// takes nothing after it.
-    fn write_line(&mut self, line: &[u8]) -> io::Result<()> {
-        if self.written >= self.most {
-            return Ok(());
+    /// Returns a JSON notice (without its trailing newline) to mirror into [`EVENTS`] when the
+    /// file transitions to stopped: `log.full` once `line` would pass `most`, or `log.file` on
+    /// the first I/O error. Later writes skip the file and return `None`.
+    fn write_line(&mut self, line: &[u8]) -> Option<String> {
+        if self.stopped {
+            return None;
         }
-        let written = self.written + line.len() as u64;
-        if written <= self.most {
-            self.written = written;
-            return io::Write::write_all(&mut self.file, line);
+        let next = self.written.saturating_add(line.len() as u64);
+        if next <= self.most {
+            return match self.file.write_all(line) {
+                Ok(()) => {
+                    self.written = next;
+                    None
+                }
+                Err(error) => {
+                    self.stopped = true;
+                    Some(log_file_line(&error))
+                }
+            };
         }
+        self.stopped = true;
         self.written = self.most;
-        let mut time = String::new();
-        SystemTime
-            .format_time(&mut Writer::new(&mut time))
-            .expect("a string takes any text");
-        let full = format!(
-            "{{\"timestamp\":\"{time}\",\"level\":\"WARN\",\"code\":\"{code}\",\"message\":\"The \
-             log's file has taken its most, {} bytes: later events go only to the console and to \
-             those kept in memory\",\"target\":\"gg_core::log\"}}\n",
-            self.most,
-            code = codes::LOG_FULL,
-        );
-        io::Write::write_all(&mut self.file, full.as_bytes())
+        let full = log_full_line(self.most);
+        let mut with_newline = String::with_capacity(full.len() + 1);
+        with_newline.push_str(&full);
+        with_newline.push('\n');
+        match self.file.write_all(with_newline.as_bytes()) {
+            Ok(()) => Some(full),
+            Err(error) => Some(log_file_line(&error)),
+        }
     }
 }
 
-struct TeeWriter<'a> {
-    file: Option<&'a Mutex<Filed>>,
+/// Formats the current UTC timestamp as `tracing-subscriber`'s JSON layer does.
+fn now_timestamp() -> String {
+    let mut time = String::new();
+    SystemTime
+        .format_time(&mut Writer::new(&mut time))
+        .expect("a string takes any text");
+    time
+}
+
+/// Formats a `log.full` JSON event line (without its trailing newline) for `most` bytes.
+fn log_full_line(most: u64) -> String {
+    let time = now_timestamp();
+    format!(
+        "{{\"timestamp\":\"{time}\",\"level\":\"WARN\",\"code\":\"{code}\",\"message\":\"The \
+         log's file has taken its most, {most} bytes: later events go only to the console and to \
+         those kept in memory\",\"target\":\"gg_core::log\"}}",
+        code = codes::LOG_FULL.as_str(),
+    )
+}
+
+/// Formats a `log.file` JSON event line (without its trailing newline) for a write failure.
+fn log_file_line(error: &io::Error) -> String {
+    let time = now_timestamp();
+    let mut escaped = String::new();
+    escape_json_str(&mut escaped, &error.to_string());
+    format!(
+        "{{\"timestamp\":\"{time}\",\"level\":\"WARN\",\"code\":\"{code}\",\"error\":\"{escaped}\",\
+         \"message\":\"Can't write the JSON log, so later events go only to the console and to \
+         those kept in memory\",\"target\":\"gg_core::log\"}}",
+        code = codes::LOG_FILE.as_str(),
+    )
+}
+
+/// Appends `text` to `out`, escaping characters that aren't valid raw inside a JSON string.
+fn escape_json_str(out: &mut String, text: &str) {
+    use std::fmt::Write as _;
+
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                write!(out, "\\u{:04x}", c as u32).expect("a string takes any text");
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+struct TeeWriter<'a, W = File> {
+    file: Option<&'a Mutex<Filed<W>>>,
     events: &'static Events,
     level: Level,
 }
 
-impl<'a> MakeWriter<'a> for Tee {
-    type Writer = TeeWriter<'a>;
+impl<'a, W: io::Write + Send + 'static> MakeWriter<'a> for Tee<W> {
+    type Writer = TeeWriter<'a, W>;
 
     /// Events come through [`make_writer_for`](Self::make_writer_for). What comes through here has
     /// no event's metadata, so it's kept at info.
@@ -462,21 +857,26 @@ impl<'a> MakeWriter<'a> for Tee {
     }
 }
 
-impl io::Write for TeeWriter<'_> {
-    /// Takes all of `buf`, an event's whole line, so that each line is kept whole. Fails only if
-    /// writing the file fails.
+impl<W: io::Write> io::Write for TeeWriter<'_, W> {
+    /// Takes all of `buf`, an event's whole line, so that each line is kept whole.
+    ///
+    /// A file write failure latches the file closed and records one `log.file` event in
+    /// [`EVENTS`] instead of returning `Err` to `tracing-subscriber`, which would print to stderr
+    /// even when the console is off.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let written = match self.file {
-            Some(file) => (file.lock())
+        let notice = self.file.and_then(|file| {
+            file.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .write_line(buf),
-            None => Ok(()),
-        };
+                .write_line(buf)
+        });
         if let Ok(text) = std::str::from_utf8(buf) {
             self.events
                 .push(self.level, text.strip_suffix('\n').unwrap_or(text));
         }
-        written.map(|()| buf.len())
+        if let Some(notice) = notice {
+            self.events.push(Level::WARN, &notice);
+        }
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -494,6 +894,16 @@ fn filter(rust_log: Option<&str>) -> (Targets, Option<&str>) {
     let default = Targets::new()
         .with_default(LevelFilter::INFO)
         .with_targets(ENGINE_CRATES.map(|target| (target, engine)));
+    filter_with_default(default, rust_log)
+}
+
+/// Returns the filter `RUST_LOG`'s value sets for [`init_tool`], defaulting to `WARN`.
+fn tool_filter(rust_log: Option<&str>) -> (Targets, Option<&str>) {
+    filter_with_default(Targets::new().with_default(LevelFilter::WARN), rust_log)
+}
+
+/// Merges `rust_log` onto `default`, returning the bad value when `rust_log` doesn't parse.
+fn filter_with_default(default: Targets, rust_log: Option<&str>) -> (Targets, Option<&str>) {
     // `Targets` doesn't trim, so ` gg_gpu=trace` would name target ` gg_gpu`. An empty directive
     // from a stray comma would set every target the value doesn't name to errors.
     let value = rust_log.map(|value| {
@@ -930,7 +1340,7 @@ mod tests {
     }
 
     /// The log's file takes lines up to its most, then a `log.full` line, then none. The events kept
-    /// in memory go on.
+    /// in memory keep both the events and the `log.full` notice.
     #[test]
     fn the_log_s_file_takes_lines_up_to_its_most_then_says_it_is_full() {
         use std::io::Write as _;
@@ -960,7 +1370,358 @@ mod tests {
             "{}",
             written[2]
         );
-        assert_eq!(all_from(events, None).lines.len(), 4, "kept in memory");
+        let kept = all_from(events, None);
+        assert_eq!(kept.lines.len(), 5, "4 events plus log.full kept in memory");
+        let full = events.read_coded(
+            None,
+            None,
+            Level::WARN,
+            Some(codes::LOG_FULL.as_str()),
+            Duration::ZERO,
+            usize::MAX,
+        );
+        assert_eq!(lines(&full), [written[2]]);
+    }
+
+    /// A failing file write latches the file closed, records one `log.file` event in memory, and
+    /// keeps later writes succeeding to memory without bubbling `Err` up to `tracing-subscriber`.
+    #[test]
+    fn a_file_write_error_latches_closed_and_records_one_log_file_event() {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FailingWriter {
+            allow: usize,
+            attempts: Arc<AtomicUsize>,
+        }
+
+        impl io::Write for FailingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let n = self.attempts.fetch_add(1, Ordering::Relaxed);
+                if n < self.allow {
+                    Ok(buf.len())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::StorageFull,
+                        "disk full on \"/logs\"\nretry",
+                    ))
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let events: &'static Events = Box::leak(Box::default());
+        let tee = Tee {
+            file: Some(Mutex::new(Filed::new(
+                FailingWriter {
+                    allow: 1,
+                    attempts: Arc::clone(&attempts),
+                },
+                MOST_FILE,
+            ))),
+            events,
+        };
+        let layer = tracing_subscriber::fmt::layer()
+            .json()
+            .flatten_event(true)
+            .with_writer(tee);
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            info!("first event");
+            info!("second event");
+            info!("third event");
+            info!("fourth event");
+        });
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            2,
+            "latched after the first failure"
+        );
+        let kept = all_from(events, None);
+        assert_eq!(kept.lines.len(), 5, "4 events plus one log.file notice");
+        let notices = events.read_coded(
+            None,
+            None,
+            Level::WARN,
+            Some(codes::LOG_FILE.as_str()),
+            Duration::ZERO,
+            usize::MAX,
+        );
+        assert_eq!(notices.lines.len(), 1, "only one log.file notice");
+        let notice = &*notices.lines[0];
+        assert!(
+            notice.contains(r#""error":"disk full on \"/logs\"\nretry""#),
+            "error escaped as JSON: {notice}"
+        );
+        assert!(
+            kept.lines.iter().any(|l| l.contains("fourth event")),
+            "events after failure still reach memory"
+        );
+        // Direct TeeWriter writes also return Ok on failure and after latching.
+        let direct_attempts = Arc::new(AtomicUsize::new(0));
+        let direct_events: &'static Events = Box::leak(Box::default());
+        let direct_tee = Tee {
+            file: Some(Mutex::new(Filed::new(
+                FailingWriter {
+                    allow: 0,
+                    attempts: Arc::clone(&direct_attempts),
+                },
+                MOST_FILE,
+            ))),
+            events: direct_events,
+        };
+        direct_tee
+            .make_writer()
+            .write_all(b"{\"n\":1}\n")
+            .expect("failing file write still returns Ok");
+        direct_tee
+            .make_writer()
+            .write_all(b"{\"n\":2}\n")
+            .expect("latched file write returns Ok");
+        assert_eq!(direct_attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(all_from(direct_events, None).lines.len(), 3);
+    }
+
+    #[test]
+    fn error_logging_macros_preserve_about_fields_omit_none_and_keep_caller_metadata() {
+        use std::sync::Mutex;
+
+        use gg_diag::About;
+
+        use crate::Error;
+
+        gg_diag::codes! {
+            /// A test error code.
+            TEST_FAILED = "test.failed";
+        }
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+
+        impl Capture {
+            fn text(&self) -> String {
+                String::from_utf8(self.0.lock().expect("lock").clone()).expect("utf8")
+            }
+        }
+
+        impl io::Write for Capture {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().expect("lock").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> MakeWriter<'a> for Capture {
+            type Writer = Self;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let json_out = Capture::default();
+        let console_out = Capture::default();
+        let json_layer = tracing_subscriber::fmt::layer()
+            .json()
+            .flatten_event(true)
+            .with_file(true)
+            .with_line_number(true)
+            .with_writer(json_out.clone());
+        let console_layer = tracing_subscriber::fmt::layer()
+            .event_format(console::Console::new(Instant::now(), false))
+            .fmt_fields(console::SpanFields)
+            .with_ansi(false)
+            .with_writer(console_out.clone());
+        let subscriber = tracing_subscriber::registry()
+            .with(json_layer)
+            .with(console_layer);
+
+        let full_error = Error::new(TEST_FAILED, "bad field")
+            .with_source(io::Error::other("root cause"))
+            .with_about(
+                About::default()
+                    .entity(0x5f3a_9c0e_12b4_7d68)
+                    .asset(1)
+                    .path("scenes/arena.ron")
+                    .line(3)
+                    .column(7)
+                    .component("Transform")
+                    .field("translation.x"),
+            );
+        let partial_error = Error::new(TEST_FAILED, "missing file")
+            .with_about(About::default().path("scenes/missing.ron"));
+        let bare_error = Error::new(TEST_FAILED, "plain failure");
+
+        let expected_line = line!() + 2;
+        tracing::subscriber::with_default(subscriber, || {
+            log_error!(full_error);
+            log_warn!(
+                &partial_error,
+                stage = "load",
+                "{partial_error:#}; kept old"
+            );
+            let override_path = "override.ron";
+            log_warn!(partial_error, path = override_path);
+            let extra = "detail";
+            log_debug!(bare_error, extra);
+            log_error!(Error::new(TEST_FAILED, "temporary"));
+            let disp = "display val";
+            let dbg = [1_u32, 2];
+            log_warn!(
+                bare_error,
+                path = %Path::new("a b.ron").display(),
+                %disp,
+                ?dbg,
+                "failed on {}: {bare_error:#}",
+                "item"
+            );
+        });
+
+        let json_text = json_out.text();
+        let json_lines: Vec<&str> = json_text.lines().collect();
+        assert_eq!(json_lines.len(), 6, "{json_text}");
+
+        // 1. Full error: all 7 About fields, cause chain, and caller file/line/target.
+        let first = json_lines[0];
+        assert!(first.contains(r#""level":"ERROR""#), "{first}");
+        assert!(first.contains(r#""code":"test.failed""#), "{first}");
+        assert!(first.contains(r#""entity":"5f3a9c0e12b47d68""#), "{first}");
+        assert!(first.contains(r#""asset":"0000000000000001""#), "{first}");
+        assert!(first.contains(r#""path":"scenes/arena.ron""#), "{first}");
+        assert!(first.contains(r#""line":3"#), "{first}");
+        assert!(first.contains(r#""column":7"#), "{first}");
+        assert!(first.contains(r#""component":"Transform""#), "{first}");
+        assert!(first.contains(r#""field":"translation.x""#), "{first}");
+        assert!(
+            first.contains(r#""message":"bad field: root cause""#),
+            "{first}"
+        );
+        assert!(
+            first.contains(r#""target":"gg_core::log::tests""#),
+            "{first}"
+        );
+        assert!(
+            first.contains(&format!(r#""line_number":{expected_line}"#)),
+            "{first}"
+        );
+        assert!(first.contains("log.rs"), "{first}");
+
+        // 2. Partial error: unset About fields are omitted (no null/empty keys).
+        let second = json_lines[1];
+        assert!(second.contains(r#""level":"WARN""#), "{second}");
+        assert!(
+            second.contains(r#""path":"scenes/missing.ron""#),
+            "{second}"
+        );
+        assert!(second.contains(r#""stage":"load""#), "{second}");
+        assert!(
+            second.contains(r#""message":"missing file; kept old""#),
+            "{second}"
+        );
+        for absent in ["entity", "asset", "line", "column", "component", "field"] {
+            assert!(
+                !second.contains(&format!(r#""{absent}":"#)),
+                "unset field `{absent}` leaked into JSON: {second}"
+            );
+        }
+
+        // 3. Explicit caller field replaces the matching About field with no duplicate.
+        let third = json_lines[2];
+        assert!(third.contains(r#""path":"override.ron""#), "{third}");
+        assert!(!third.contains("scenes/missing.ron"), "{third}");
+
+        // 4. Bare error at DEBUG with shorthand extra field: none of About emitted.
+        let fourth = json_lines[3];
+        assert!(fourth.contains(r#""level":"DEBUG""#), "{fourth}");
+        assert!(fourth.contains(r#""extra":"detail""#), "{fourth}");
+        assert!(!fourth.contains("null"), "{fourth}");
+
+        // 5. Temporary Error expression compiles and logs cleanly.
+        let fifth = json_lines[4];
+        assert!(fifth.contains(r#""message":"temporary""#), "{fifth}");
+
+        // 6. Display/debug extra fields and positional format args.
+        let sixth = json_lines[5];
+        assert!(sixth.contains(r#""path":"a b.ron""#), "{sixth}");
+        assert!(sixth.contains(r#""disp":"display val""#), "{sixth}");
+        assert!(sixth.contains(r#""dbg":"[1, 2]""#), "{sixth}");
+        assert!(
+            sixth.contains(r#""message":"failed on item: plain failure""#),
+            "{sixth}"
+        );
+
+        let console_text = console_out.text();
+        let console_lines: Vec<&str> = console_text.lines().collect();
+        assert_eq!(console_lines.len(), 6, "{console_text}");
+        assert!(
+            console_lines[0].contains("entity=5f3a9c0e12b47d68"),
+            "{}",
+            console_lines[0]
+        );
+        assert!(
+            console_lines[0].contains("bad field: root cause"),
+            "{}",
+            console_lines[0]
+        );
+        assert_eq!(
+            console_lines[2].matches("path=").count(),
+            1,
+            "no duplicate path field on console: {}",
+            console_lines[2]
+        );
+        assert!(
+            console_lines[5].contains(r#"path="a b.ron" disp="display val" dbg="[1, 2]""#),
+            "extra display/debug fields quoted on console: {}",
+            console_lines[5]
+        );
+        for absent in [
+            "entity=",
+            "asset=",
+            "line=",
+            "column=",
+            "component=",
+            "field=",
+        ] {
+            assert!(
+                !console_lines[1].contains(absent),
+                "unset `{absent}` leaked on console: {}",
+                console_lines[1]
+            );
+        }
+    }
+
+    #[test]
+    fn tool_filter_defaults_to_warn_and_honors_rust_log() {
+        for value in [None, Some(" "), Some("cook=loud")] {
+            let (targets, bad) = tool_filter(value);
+            assert_eq!(bad, value.filter(|value| !value.trim().is_empty()));
+            assert!(targets.would_enable("cook", &Level::WARN), "{value:?}");
+            assert!(targets.would_enable("gg_engine", &Level::WARN), "{value:?}");
+            assert!(!targets.would_enable("cook", &Level::INFO), "{value:?}");
+            assert!(
+                !targets.would_enable("gg_engine", &Level::INFO),
+                "{value:?}"
+            );
+            assert!(!targets.would_enable("gg_gpu", &Level::DEBUG), "{value:?}");
+        }
+        let (targets, bad) = tool_filter(Some("cook=debug"));
+        assert_eq!(bad, None);
+        assert!(targets.would_enable("cook", &Level::DEBUG));
+        assert!(targets.would_enable("gg_engine", &Level::WARN));
+        assert!(!targets.would_enable("gg_engine", &Level::INFO));
+
+        let (targets, bad) = tool_filter(Some("info"));
+        assert_eq!(bad, None);
+        assert!(targets.would_enable("cook", &Level::INFO));
+        assert!(targets.would_enable("gg_engine", &Level::INFO));
     }
 
     /// A run's start removes its app's earlier files past the most kept, oldest first.
@@ -1022,6 +1783,7 @@ mod tests {
             let (targets, bad) = filter(value);
             assert_eq!(bad, value.filter(|value| !value.trim().is_empty()));
             assert!(targets.would_enable("gg_gpu", &ENGINE), "{value:?}");
+            assert!(targets.would_enable("gg_relay", &ENGINE), "{value:?}");
             assert!(!targets.would_enable("gg_gpu", &Level::TRACE), "{value:?}");
             assert!(targets.would_enable("sandbox", &Level::INFO), "{value:?}");
             assert!(!targets.would_enable("sandbox", &Level::DEBUG), "{value:?}");

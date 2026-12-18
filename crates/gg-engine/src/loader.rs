@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use gg_core::{Error, Result};
 use gg_renderer::{Texels, Texture, Textures, add_levels, widen_by_normals};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::codes;
 use crate::image::{self, Format, Image};
@@ -172,8 +172,8 @@ impl Loader {
                     workers: Some(workers),
                 },
                 Err(error) => {
-                    warn!(
-                        code = error.code().as_str(),
+                    gg_core::log_warn!(
+                        error,
                         "{error:#}; images decode on the main thread as they're added"
                     );
                     Kind::Inline
@@ -374,8 +374,8 @@ fn fill(textures: &mut Textures, done: Done) {
         pixels,
     } = done;
     if let Err(error) = pixels.and_then(|pixels| textures.fill(texture, pixels)) {
-        warn!(
-            code = error.code().as_str(),
+        gg_core::log_warn!(
+            error,
             texture = &*name,
             path = %path.display(),
             "{error:#}; it samples as its stand-in, a pixel of white, until its file decodes, as a \

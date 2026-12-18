@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
-use std::io::Write as _;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -768,25 +768,111 @@ fn written(object: &Object, order: &[&str]) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
-/// Prints `read`'s events, and returns whether stdout took them. Stdout doesn't after a `head`
-/// ends.
+/// The most bytes read for one JSONL log line before skipping it.
+const MAX_LOG_LINE: usize = 4 * 1024 * 1024;
+
+/// Prints `read`'s events, and returns whether stdout took them.
+///
+/// Stdout stops taking lines after a `head` ends. When `read.missed` is above 0, writes a JSON
+/// warning naming `missed` to stderr so stdout stays pure log event lines.
 fn printed(read: &LogEvents) -> bool {
     let mut out = std::io::stdout().lock();
+    let mut err = std::io::stderr().lock();
+    write_events(read, &mut out, &mut err)
+}
+
+fn write_events(read: &LogEvents, out: &mut impl Write, err: &mut impl Write) -> bool {
+    if read.missed > 0 {
+        let noun = if read.missed == 1 { "event" } else { "events" };
+        let notice = json!({
+            "warning": {
+                "code": codes::GG_LOGS_MISSED.as_str(),
+                "missed": read.missed,
+                "message": format!(
+                    "{} log {noun} skipped (dropped for newer ones or over 1 MiB)",
+                    read.missed
+                ),
+            }
+        });
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a closed stderr leaves nowhere to report to"
+        )]
+        let _ = writeln!(err, "{notice}");
+    }
     (read.events.iter()).all(|event| writeln!(out, "{}", event.get()).is_ok())
 }
 
-/// All lines but a last one still being written.
-fn whole_lines(text: &str) -> impl Iterator<Item = &str> {
-    text.split_inclusive('\n')
-        .filter_map(|line| line.strip_suffix('\n'))
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+/// Reads one newline-terminated line up to `limit` bytes without loading whole files into memory.
+///
+/// Returns `None` at EOF or on an I/O error, `Some(true)` for a complete line within `limit`, and
+/// `Some(false)` for a trailing line without `\n` or a line past `limit` (draining to its `\n`).
+fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>, limit: usize) -> Option<bool> {
+    let mut any = false;
+    let mut oversized = false;
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok([]) => return any.then_some(false),
+            Ok(buf) => buf,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        any = true;
+        let newline = buf.iter().position(|&byte| byte == b'\n');
+        let take = newline.map_or(buf.len(), |at| at + 1);
+        if !oversized {
+            if out.len() + take <= limit {
+                out.extend_from_slice(&buf[..take]);
+            } else {
+                oversized = true;
+                out.clear();
+            }
+        }
+        reader.consume(take);
+        if newline.is_some() {
+            return Some(!oversized);
+        }
+    }
 }
 
-/// The events of the JSON log at `log`.
-pub(crate) fn events(log: &Path) -> Vec<Map<String, Value>> {
-    let text = fs::read_to_string(log).unwrap_or_default();
-    let events = whole_lines(&text).filter_map(|line| serde_json::from_str(line).ok());
-    events.collect()
+/// Streams complete JSON object lines from `log`, calling `visit` for each line matching `keep`.
+///
+/// Skips a trailing line without `\n` (still being written), lines past [`MAX_LOG_LINE`] bytes,
+/// invalid UTF-8, and lines that aren't JSON objects.
+pub(crate) fn each_event(
+    log: &Path,
+    keep: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(Map<String, Value>),
+) {
+    let Ok(file) = fs::File::open(log) else {
+        return;
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let Some(complete) = read_bounded_line(&mut reader, &mut line, MAX_LOG_LINE) else {
+            break;
+        };
+        if !complete {
+            continue;
+        }
+        if line.ends_with(b"\n") {
+            line.pop();
+        }
+        if line.ends_with(b"\r") {
+            line.pop();
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        if !keep(text) {
+            continue;
+        }
+        if let Ok(event) = serde_json::from_str::<Map<String, Value>>(text) {
+            visit(event);
+        }
+    }
 }
 
 /// `event` without where and when it was logged.
@@ -820,7 +906,6 @@ pub(crate) fn log_of(dir: &Path, pid: u32) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::BufReader;
     use std::net::{SocketAddr, TcpListener};
     use std::thread;
 
@@ -1293,5 +1378,107 @@ mod tests {
         );
         let (got, _) = together(true, Some("normal"));
         assert_eq!(got, ["status", r#"capture "normal""#]);
+    }
+
+    /// `write_events` writes events to stdout and surfaces `missed > 0` as a JSON warning on
+    /// stderr without polluting stdout.
+    #[test]
+    fn write_events_surfaces_missed_count_on_stderr_only_when_nonzero() {
+        let event =
+            RawValue::from_string(r#"{"level":"WARN","message":"hi"}"#.to_owned()).expect("JSON");
+        let clean = LogEvents {
+            run: 1,
+            next: 1,
+            end: 1,
+            missed: 0,
+            events: vec![event.clone()],
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert!(write_events(&clean, &mut out, &mut err));
+        assert_eq!(
+            String::from_utf8(out).expect("UTF-8"),
+            "{\"level\":\"WARN\",\"message\":\"hi\"}\n"
+        );
+        assert!(err.is_empty());
+
+        let gapped = LogEvents {
+            run: 1,
+            next: 50,
+            end: 50,
+            missed: 42,
+            events: vec![event],
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert!(write_events(&gapped, &mut out, &mut err));
+        assert_eq!(
+            String::from_utf8(out).expect("UTF-8"),
+            "{\"level\":\"WARN\",\"message\":\"hi\"}\n"
+        );
+        let warning: Value =
+            serde_json::from_str(std::str::from_utf8(&err).expect("UTF-8").trim()).expect("JSON");
+        assert_eq!(warning["warning"]["code"], "gg.logs_missed");
+        assert_eq!(warning["warning"]["missed"], 42);
+        assert!(
+            warning["warning"]["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("42 log events skipped"))
+        );
+
+        // Even when no events match the level filter, a nonzero `missed` count is surfaced.
+        let empty_gapped = LogEvents {
+            run: 1,
+            next: 51,
+            end: 51,
+            missed: 1,
+            events: Vec::new(),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert!(write_events(&empty_gapped, &mut out, &mut err));
+        assert!(out.is_empty());
+        let warning: Value =
+            serde_json::from_str(std::str::from_utf8(&err).expect("UTF-8").trim()).expect("JSON");
+        assert_eq!(warning["warning"]["code"], "gg.logs_missed");
+        assert_eq!(warning["warning"]["missed"], 1);
+        assert!(
+            warning["warning"]["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("1 log event skipped"))
+        );
+    }
+
+    /// `each_event` streams JSONL lines, skips trailing incomplete lines and non-matching lines,
+    /// and `read_bounded_line` skips lines past its cap without losing subsequent lines.
+    #[test]
+    fn each_event_streams_complete_lines_and_skips_oversized_lines() {
+        let dir = std::env::temp_dir().join(format!("gg-stream-log-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a directory");
+        let path = dir.join("run.jsonl");
+        let content = concat!(
+            "{\"level\":\"INFO\",\"message\":\"skip\"}\n",
+            "{\"level\":\"ERROR\",\"code\":\"e.1\"}\r\n",
+            "not json\n",
+            "{\"level\":\"ERROR\",\"code\":\"incomplete\""
+        );
+        fs::write(&path, content).expect("written");
+        let mut seen = Vec::new();
+        each_event(
+            &path,
+            |line| line.contains("ERROR"),
+            |event| seen.push(event),
+        );
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["code"], "e.1");
+
+        // Oversized line is drained and skipped; the line after it still parses cleanly.
+        let data = format!("{}\n{{\"ok\":true}}\n", "x".repeat(64));
+        let mut reader = BufReader::new(data.as_bytes());
+        let mut buf = Vec::new();
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 32), Some(false));
+        buf.clear();
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 32), Some(true));
+        assert_eq!(buf, b"{\"ok\":true}\n");
+        buf.clear();
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 32), None);
     }
 }

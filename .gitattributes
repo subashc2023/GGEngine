@@ -1,3 +1,17 @@
 # LF in every checkout, whatever core.autocrlf says (Git for Windows defaults it to true), so
 # worktrees and clones on every OS hold the same bytes as the repository.
 * text=auto eol=lf
+
+# Binary assets: keep exact bytes, because `text=auto` can treat files with ASCII headers (such
+# as `.pfm`) as text and rewrite embedded `0x0d 0x0a` bytes.
+*.pfm binary
+*.glb binary
+*.png binary
+*.ktx2 binary
+*.dds binary
+*.ttf binary
+*.otf binary
+*.ogg binary
+*.wav binary
+*.spv binary
+*.ggpk binary

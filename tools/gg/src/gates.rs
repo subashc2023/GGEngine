@@ -40,7 +40,7 @@ const GPU_SHARDS: usize = 4;
 ///
 /// The pool's load can stall a process's work for most of a minute: on 2026-12-16, three of the
 /// client-driven runs on a 16-core Windows PC took 48 s to start, and a thumbnail drawn on a thread
-/// took over 10 s. gg-engine's `net::` tests are paced by the clock.
+/// took over 10 s. gg-engine's `net::` tests and gg-relay's tests are paced by the clock.
 const ALONE: &[Alone] = &[
     Alone {
         name: "editor bin gg-editor",
@@ -59,6 +59,10 @@ const ALONE: &[Alone] = &[
     },
     Alone {
         name: "gg-engine test runs",
+        tests: None,
+    },
+    Alone {
+        name: "gg-relay lib",
         tests: None,
     },
 ];
@@ -245,20 +249,26 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
                 })
             })
             .collect();
-        let mut all = Ok(true);
-        for handle in runs {
-            match handle.join().unwrap_or(Ok(false)) {
-                Ok(ok) => {
-                    if let Ok(all) = &mut all {
-                        *all &= ok;
-                    }
-                }
-                Err(failure) if all.is_ok() => all = Err(failure),
-                Err(_) => {}
-            }
+        let mut outcomes = Vec::with_capacity(runs.len() + 1);
+        for (index, handle) in runs.into_iter().enumerate() {
+            outcomes.push((format!("worker {}", index + 1), handle.join()));
         }
-        let docs = documents.join().unwrap_or(Ok(false));
-        Ok::<_, Failure>(all? && docs?)
+        outcomes.push(("docs".to_owned(), documents.join()));
+        collect_pool(outcomes, |label, message| {
+            println!(
+                "{}",
+                json!({
+                    "gate": label,
+                    "passed": false,
+                    "error": message,
+                })
+            );
+            if message.starts_with(label) {
+                eprintln!("{message}");
+            } else {
+                eprintln!("{label} failed: {message}");
+            }
+        })
     })?;
     let mut solo_passed = true;
     for binary in &solo {
@@ -273,6 +283,64 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
 
 fn failed(message: String) -> Failure {
     Failure::new(codes::GG_GATES, message)
+}
+
+/// Extracts a readable message from a thread panic payload.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic payload".to_owned()
+    }
+}
+
+/// Joins the parallel pool's thread outcomes, turning any panic into a [`Failure`] and combining
+/// every failure so none is dropped.
+///
+/// Calls `report` with each failed thread's label and error message before returning.
+fn collect_pool(
+    outcomes: impl IntoIterator<Item = (String, std::thread::Result<Result<bool, Failure>>)>,
+    mut report: impl FnMut(&str, &str),
+) -> Result<bool, Failure> {
+    let mut passed = true;
+    let mut failures: Vec<(String, Failure)> = Vec::new();
+    for (label, joined) in outcomes {
+        match joined {
+            Ok(Ok(ok)) => passed &= ok,
+            Ok(Err(failure)) => {
+                report(&label, &failure.message);
+                failures.push((label, failure));
+            }
+            Err(payload) => {
+                let message = format!("{label} panicked: {}", panic_message(&*payload));
+                report(&label, &message);
+                failures.push((label, failed(message)));
+            }
+        }
+    }
+    if failures.is_empty() {
+        return Ok(passed);
+    }
+    if failures.len() == 1 {
+        return Err(failures.pop().expect("one failure").1);
+    }
+    let combined = failures
+        .iter()
+        .map(|(label, failure)| {
+            if failure.message.starts_with(label) {
+                failure.message.clone()
+            } else {
+                format!("{label}: {}", failure.message)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(failed(format!(
+        "{} gate workers failed: {combined}",
+        failures.len()
+    )))
 }
 
 /// `gg`'s executable moved aside while cargo runs, restored on drop if cargo didn't replace it.
@@ -1027,6 +1095,7 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
             artifact("showcase", "bin", "gg-showcase", true),
             artifact("gg-engine", "test", "runs", true),
             artifact("gg-engine", "test", "embedded", true),
+            artifact("gg-relay", "lib", "gg_relay", true),
             artifact("gg-engine", "test", "ticks", true),
             artifact("gg-engine", "lib", "gg_engine", true),
             artifact("gg-engine", "test", "frames", true),
@@ -1064,10 +1133,99 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
                 "gg-engine lib net",
                 "gg-engine test embedded",
                 "gg-engine test runs",
+                "gg-relay lib",
             ]
         );
         assert_eq!(solo[0].args, [thumbnail]);
-        assert!(solo[2].args.is_empty() && solo[3].args.is_empty());
+        assert!(solo[2].args.is_empty() && solo[3].args.is_empty() && solo[4].args.is_empty());
+    }
+
+    #[test]
+    fn collect_pool_reports_worker_panics_and_secondary_failures() {
+        let mut reported = Vec::new();
+        let ok = collect_pool(
+            [
+                ("worker 1".to_owned(), Ok(Ok(true))),
+                ("docs".to_owned(), Ok(Ok(false))),
+            ],
+            |label, msg| reported.push((label.to_owned(), msg.to_owned())),
+        );
+        assert_eq!(ok, Ok(false));
+        assert!(reported.is_empty());
+
+        let panicked = std::thread::scope(|scope| {
+            let static_str = scope.spawn(|| -> Result<bool, Failure> {
+                panic!("boom");
+            });
+            let owned_string = scope.spawn(|| -> Result<bool, Failure> {
+                panic!("broken {}", 42);
+            });
+            let mut reported = Vec::new();
+            let result = collect_pool(
+                [
+                    (
+                        "worker 1".to_owned(),
+                        Ok(Err(failed("first failure".to_owned()))),
+                    ),
+                    ("worker 2".to_owned(), static_str.join()),
+                    ("worker 3".to_owned(), owned_string.join()),
+                    (
+                        "docs".to_owned(),
+                        Ok(Err(failed("secondary failure".to_owned()))),
+                    ),
+                ],
+                |label, msg| reported.push((label.to_owned(), msg.to_owned())),
+            );
+            (result, reported)
+        });
+        let (result, reported) = panicked;
+        assert_eq!(
+            reported,
+            [
+                ("worker 1".to_owned(), "first failure".to_owned()),
+                ("worker 2".to_owned(), "worker 2 panicked: boom".to_owned()),
+                (
+                    "worker 3".to_owned(),
+                    "worker 3 panicked: broken 42".to_owned()
+                ),
+                ("docs".to_owned(), "secondary failure".to_owned()),
+            ]
+        );
+        let failure = result.expect_err("panics and failures must not be swallowed");
+        assert_eq!(failure.code, codes::GG_GATES.as_str());
+        assert!(
+            failure.message.contains("4 gate workers failed"),
+            "{failure:?}"
+        );
+        assert!(failure.message.contains("first failure"), "{failure:?}");
+        assert!(
+            failure.message.contains("worker 2 panicked: boom"),
+            "{failure:?}"
+        );
+        assert!(
+            failure.message.contains("worker 3 panicked: broken 42"),
+            "{failure:?}"
+        );
+        assert!(failure.message.contains("secondary failure"), "{failure:?}");
+
+        // A single panic returns a Failure naming the worker and panic payload.
+        let single_panic = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| -> Result<bool, Failure> {
+                panic!("solo panic");
+            });
+            let mut reported = Vec::new();
+            let result = collect_pool([("docs".to_owned(), handle.join())], |label, msg| {
+                reported.push((label.to_owned(), msg.to_owned()))
+            });
+            (result, reported)
+        });
+        assert_eq!(
+            single_panic.1,
+            [("docs".to_owned(), "docs panicked: solo panic".to_owned())]
+        );
+        let err = single_panic.0.expect_err("single panic returns Err");
+        assert_eq!(err.code, codes::GG_GATES.as_str());
+        assert_eq!(err.message, "docs panicked: solo panic");
     }
 
     #[test]

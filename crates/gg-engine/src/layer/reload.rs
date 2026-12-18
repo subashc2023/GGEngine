@@ -129,11 +129,7 @@ impl Context {
         let was_loaded = (self.project.loaded.fonts.values()).any(|&loaded| loaded == font);
         if !was_loaded && let Err(error) = self.within_root(&named, path) {
             let consequence = "the stand-in keeps its place";
-            warn!(
-                code = error.code().as_str(),
-                font = &*named,
-                "{error:#}; {consequence}"
-            );
+            gg_core::log_warn!(error, font = &*named, "{error:#}; {consequence}");
             return;
         }
         self.gpu.fonts.set(font, face);
@@ -178,11 +174,7 @@ impl Context {
             && let Err(error) = self.within_root(&named, path)
         {
             let consequence = "the stand-in keeps its place";
-            warn!(
-                code = error.code().as_str(),
-                texture = &*named,
-                "{error:#}; {consequence}"
-            );
+            gg_core::log_warn!(error, texture = &*named, "{error:#}; {consequence}");
             return;
         }
         if let Some((_, was)) = was
@@ -200,11 +192,7 @@ impl Context {
         }
         if let Err(error) = (self.gpu.textures).replace(&named, texture, size, pixels, texels) {
             let consequence = "the texture keeps drawing as it did";
-            warn!(
-                code = error.code().as_str(),
-                texture = &*named,
-                "{error:#}; {consequence}"
-            );
+            gg_core::log_warn!(error, texture = &*named, "{error:#}; {consequence}");
             return;
         }
         // The replacement fills the texture, so drop its pixels if they're still decoding.
@@ -268,8 +256,8 @@ impl Context {
         let (nodes, kept, added) = match reloaded {
             Ok(reloaded) => reloaded,
             Err(error) => {
-                warn!(
-                    code = error.code().as_str(),
+                gg_core::log_warn!(
+                    error,
                     model = &*named,
                     "{error:#}; the model keeps drawing as it did"
                 );
@@ -372,8 +360,8 @@ impl Context {
         let (refits, edited_refits) = match refits {
             Ok(refits) => refits,
             Err(error) => {
-                warn!(
-                    code = error.code().as_str(),
+                gg_core::log_warn!(
+                    error,
                     prefab = &*named,
                     "{error:#}; the prefab and its instances stay as they were"
                 );

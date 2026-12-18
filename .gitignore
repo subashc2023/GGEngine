@@ -4,3 +4,5 @@
 /games/*/gg.d.luau
 # Python that Blender compiles from tools/blender.
 __pycache__/
+# macOS Finder metadata.
+.DS_Store

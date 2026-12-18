@@ -1224,8 +1224,8 @@ impl Scripts {
         let Ok(loaded) = self.load_from(cx, &name, path, folder, true) else {
             return Err(failed);
         };
-        warn!(
-            code = failed.code().as_str(),
+        gg_core::log_warn!(
+            failed,
             script = name,
             "{failed:#}; the script and its modules load as the snapshot held them"
         );
@@ -1567,11 +1567,7 @@ impl Hosts {
                 true => "the module, and the scripts that require it, run as they did",
                 false => "the script runs as it did",
             };
-            warn!(
-                code = error.code().as_str(),
-                script = path,
-                "{error:#}; {then}"
-            );
+            gg_core::log_warn!(error, script = path, "{error:#}; {then}");
         }
         reloaded
     }

@@ -265,6 +265,8 @@ mod rumble;
 mod scene_files;
 mod script;
 mod shape;
+#[cfg(test)]
+mod sim_tests;
 mod skins;
 mod snapshot;
 mod state;
@@ -294,8 +296,6 @@ mod windows_frame;
 mod windows_private;
 // The main thread's wait for the render thread answers its windows' messages meanwhile.
 // Answering them is unsafe, allowed only in this module.
-#[cfg(test)]
-mod sim_tests;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_wait;
@@ -332,7 +332,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use args::Args;
 use package::{Files, Package};
@@ -398,6 +398,8 @@ pub use game_ui::{
 pub use gg_core::math;
 /// The engine's error, with its stable code, and its result.
 pub use gg_core::{Error, Result};
+/// Logs an [`Error`] with its code, `About` fields and cause chain.
+pub use gg_core::{log_debug, log_error, log_warn};
 /// Tracy zones, plots and frame marks. They compile to nothing without the `tracy` feature. Apps
 /// use them from here: `let _zone = gg_engine::zone!();`.
 pub use gg_core::{plot, profile, zone};
@@ -1437,14 +1439,14 @@ fn run_args(
         }
         Err(error) => {
             eprintln!(
-                "error[{}]: {error}\n\n{}",
+                "error[{}]: {error:#}\n\n{}",
                 error.code(),
                 args::usage(program)
             );
             // A build without `dev` has no console, so the log keeps the refusal.
             if !cfg!(feature = "dev") {
                 let _log = gg_core::log::init(app.name, Some(&log_dir(app.name)), true);
-                error!(code = error.code().as_str(), "{error:#}");
+                gg_core::log_error!(error);
             }
             return ExitCode::from(2);
         }
@@ -1469,7 +1471,7 @@ fn run_args(
                 // The game showed its own errors.
                 Ok(code) => code,
                 Err(error) => {
-                    error!(code = error.code().as_str(), "{error:#}");
+                    gg_core::log_error!(error);
                     if fatal::shown(&args) {
                         fatal::show(name, log.as_deref());
                     }
@@ -1512,7 +1514,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
     let vulkan = (args.replay.is_none() && !serves).then(|| main_loop::load_vulkan(&app, args));
     // Jobs start before the replay too, because the replay ticks on them like a run does.
     if let Err(error) = jobs::start(args.threads) {
-        error!(code = error.code().as_str(), "{error:#}");
+        gg_core::log_error!(error);
         return Ended::Code(ExitCode::FAILURE);
     }
     // Once the run has opened, so a run that ends as it starts ends on its error. Dropped, as a
@@ -1559,7 +1561,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
             }
         }
         Err(error) => {
-            error!(code = error.code().as_str(), "{error:#}");
+            gg_core::log_error!(error);
             Ended::Code(ExitCode::FAILURE)
         }
     }
@@ -1616,13 +1618,13 @@ fn log_start(app: &App, args: &Args, log: Option<&Path>) {
 /// launcher ([`App::launches`]). A failure is logged and ends the run with its code.
 fn open(app: &mut App, started: Instant, args: &Args) -> std::result::Result<(), ExitCode> {
     if let Some(Err(error)) = &app.project {
-        error!(code = error.code().as_str(), "{error:#}");
+        gg_core::log_error!(error);
         return Err(ExitCode::FAILURE);
     }
     // The package opens before the replay too, because the replay's layers load what they add
     // from it.
     if let Err(error) = app.open_package(args.package.as_deref()) {
-        error!(code = error.code().as_str(), "{error:#}");
+        gg_core::log_error!(error);
         return Err(ExitCode::FAILURE);
     }
     app.mods.clone_from(&args.mods);
@@ -1724,7 +1726,7 @@ fn start_api(
         Err(error) if args.embedded || args.stopped => Err(error),
         Err(error) => {
             let consequence = "tools can't reach this run";
-            warn!(code = error.code().as_str(), "{error:#}; {consequence}");
+            gg_core::log_warn!(error, "{error:#}; {consequence}");
             Ok(None)
         }
     }

@@ -210,9 +210,9 @@ impl Recipe {
     /// # Errors
     ///
     /// - `recipe.bad`: no stage; args that aren't a map; a Blender or Craft stage that writes
-    ///   nothing; a bake of no models; a Craft app that isn't one; a pixel stage with nothing to
-    ///   pass over, a picture no stage writes, or passes that don't check; a path that's absolute,
-    ///   empty or climbs out with `..`.
+    ///   nothing; a bake of no models, zero directions, or an invalid look name; a Craft app that
+    ///   isn't one; a pixel stage with nothing to pass over, a picture no stage writes, or passes
+    ///   that don't check; a path that isn't a safe cross-OS relative path inside its folder.
     pub fn check(&self) -> Result<(), Failure> {
         let bad = |message: String| Err(Failure::new(codes::RECIPE_BAD, message));
         if self.blender.is_none()
@@ -240,6 +240,15 @@ impl Recipe {
             if bake.models.is_empty() {
                 return bad("its bake has no models".to_owned());
             }
+            if bake.directions == Some(0) {
+                return bad("its bake's directions is 0, not at least 1".to_owned());
+            }
+            if !gg_api::is_folder_name(&bake.look) || bake.look.contains("..") {
+                return bad(format!(
+                    "its bake's look {:?} isn't a plain look name",
+                    bake.look
+                ));
+            }
             if let Frame::Tile(side) = bake.frame
                 && !(side.is_finite() && side > 0.0)
             {
@@ -247,7 +256,6 @@ impl Recipe {
             }
             paths.extend(&bake.models);
             paths.push(&bake.sheet);
-            paths.push(&bake.look);
         }
         if let Some(craft) = &self.craft {
             App::named(&craft.app)
@@ -277,13 +285,11 @@ impl Recipe {
             paths.extend(&pixel.pictures);
         }
         for path in paths {
-            let inside = !path.is_empty()
-                && Path::new(path)
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_)));
-            if !inside {
+            if !is_recipe_path(path) {
                 return bad(format!(
-                    "{path:?} isn't a path inside its folder: no `..`, root or drive"
+                    "{path:?} isn't a safe relative path inside its folder: use `/` between \
+                     portable path names with no `..`, drive, control or Windows-forbidden \
+                     characters, trailing `.` or space, or reserved device names"
                 ));
             }
         }
@@ -299,25 +305,34 @@ impl Recipe {
     }
 }
 
+/// Whether `path` is a safe cross-OS relative path inside its folder, with `/` between parts.
+fn is_recipe_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|part| {
+            let mut components = Path::new(part).components();
+            matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            ) && gg_api::is_folder_name(part)
+        })
+}
+
 /// Checks that `name` is a single recipe name inside its folder.
 ///
 /// # Errors
 ///
-/// - `recipe.bad`: `name` is empty, isn't a single normal path component, or contains `/`, `\`,
-///   `:`, `..`, or control characters.
+/// - `recipe.bad`: `name` is empty, isn't a safe single path component across Unix and Windows, or
+///   contains `..`.
 pub fn check_name(name: &str) -> Result<(), Failure> {
     let bad = || {
         let message = format!(
-            "{name:?} isn't a recipe name: use a plain name without `/`, `\\`, `:`, `..`, or \
-             control characters"
+            "{name:?} isn't a recipe name: use a plain name without `/`, `\\`, `:`, `..`, \
+             control or Windows-forbidden characters, trailing `.` or space, or reserved device \
+             names"
         );
         Failure::new(codes::RECIPE_BAD, message)
     };
-    if name.is_empty()
-        || name.contains(['/', '\\', ':'])
-        || name.contains("..")
-        || name.chars().any(char::is_control)
-    {
+    if !gg_api::is_folder_name(name) || name.contains("..") {
         return Err(bad());
     }
     let mut components = Path::new(name).components();
@@ -769,5 +784,104 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&place.project);
+    }
+
+    #[test]
+    fn bake_directions_and_look_names_are_validated() {
+        // Zero directions is refused; positive or None is accepted.
+        let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
+        recipe.bake.as_mut().expect("a bake").directions = Some(0);
+        assert_eq!(
+            recipe.check().expect_err("zero directions refused").code,
+            codes::RECIPE_BAD.as_str()
+        );
+        recipe.bake.as_mut().expect("a bake").directions = Some(1);
+        recipe.check().expect("positive directions accepted");
+
+        // Look must be a single safe stem without separators, traversal, or Windows hazards.
+        for ok in ["iso", "oblique", "top_down-2", "v1.2"] {
+            let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
+            recipe.bake.as_mut().expect("a bake").look = ok.to_owned();
+            recipe.check().unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for wrong in [
+            "",
+            ".",
+            "..",
+            "sub/oblique",
+            "sub\\oblique",
+            "../oblique",
+            "a..b",
+            "CON",
+            "nul.ron",
+            "com1",
+            "oblique.",
+            "oblique ",
+            "oblique?",
+            "oblique:1",
+            "oblique\n",
+        ] {
+            let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
+            recipe.bake.as_mut().expect("a bake").look = wrong.to_owned();
+            assert_eq!(
+                recipe.check().expect_err(wrong).code,
+                codes::RECIPE_BAD.as_str(),
+                "look {wrong:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn recipe_paths_enforce_cross_os_safety() {
+        for ok in [
+            "models/rock.glb",
+            "art/.building/bed.glb",
+            "sprites/my prop_01-v2",
+            "console/com10.glb",
+        ] {
+            let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
+            recipe.bake.as_mut().expect("a bake").sheet = ok.to_owned();
+            recipe.check().unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for wrong in [
+            "models\\rock.glb",
+            "C:rock.glb",
+            "C:/rock.glb",
+            "models/CON.glb",
+            "models/nul",
+            "aux/rock.glb",
+            "models/com1.glb",
+            "models/lpt0.glb",
+            "models/rock.",
+            "models/rock ",
+            "models./rock.glb",
+            "models /rock.glb",
+            "models/rock?.glb",
+            "models/a<b.glb",
+            "models/a>b.glb",
+            "models/a|b.glb",
+            "models/a*b.glb",
+            "models/a\"b.glb",
+            "models/rock\0.glb",
+            "models/rock\n.glb",
+            "models//rock.glb",
+            "models/./rock.glb",
+            "models/",
+        ] {
+            let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
+            recipe.blender.as_mut().expect("a script").writes = vec![wrong.to_owned()];
+            assert_eq!(
+                recipe.check().expect_err(wrong).code,
+                codes::RECIPE_BAD.as_str(),
+                "path {wrong:?}"
+            );
+        }
+        for wrong in ["CON", "nul", "rock.", "rock ", "rock?", "a|b"] {
+            assert_eq!(
+                check_name(wrong).expect_err(wrong).code,
+                codes::RECIPE_BAD.as_str(),
+                "name {wrong:?}"
+            );
+        }
     }
 }

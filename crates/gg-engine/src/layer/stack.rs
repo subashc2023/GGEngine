@@ -579,8 +579,8 @@ impl Stack {
                     #[cfg(feature = "dev")]
                     let text = text.map(|file| crate::snapshot::follow_file(file, cx.catalog()));
                     let unsent = |error: Error| {
-                        error!(
-                            code = error.code().as_str(),
+                        gg_core::log_error!(
+                            error,
                             "Can't send the joiner or a client the world: {error:#}"
                         );
                     };
@@ -631,11 +631,11 @@ impl Stack {
                 match ticks {
                     Ok(ticks) => restored = Some(net.restored(ticks, &cx.world)),
                     Err(error) if error.code() == codes::NET_SCRIPTS_DIFFER => {
-                        error!(code = error.code().as_str(), "{error:#}");
+                        gg_core::log_error!(error);
                         net.refuse(&error.to_string());
                     }
                     Err(error) => {
-                        error!(code = error.code().as_str(), "{error:#}");
+                        gg_core::log_error!(error);
                         net.lose("its world can't be restored");
                     }
                 }
@@ -821,8 +821,8 @@ impl Stack {
                     && !missing.is_empty()
                     && let Err(error) = cx.world().scene_loads(&text)
                 {
-                    warn!(
-                        code = error.code().as_str(),
+                    gg_core::log_warn!(
+                        error,
                         path = author,
                         "{author}: {error:#}; the world stays as it was, and the file's next save \
                          is compared with it as last applied"
@@ -1854,11 +1854,7 @@ impl Stack {
         if let Some(again) = sync_test.as_mut()
             && let Err(error) = Self::run_again(tickers, again, here, tick)
         {
-            error!(
-                code = error.code().as_str(),
-                tick = tick.number,
-                "{error:#}"
-            );
+            gg_core::log_error!(error, tick = tick.number, "{error:#}");
             here.fail_run();
             *sync_test = None;
         }

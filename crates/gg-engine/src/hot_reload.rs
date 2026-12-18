@@ -35,7 +35,6 @@ use std::time::{Duration, Instant, SystemTime};
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
 use gg_renderer::{Compiled, ShaderSource, Shaders, Texture, files_slangc_named};
-use tracing::{debug, warn};
 
 use crate::assets::Catalog;
 use crate::audio::{self, Encoded};
@@ -826,69 +825,74 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
                 }));
             }
             let news = files.failed(dirs, &why);
-            let (code, path) = (error.code().as_str(), source.path().display());
+            let path = source.path().display();
             match source {
-                Source::Shader(_) if news => warn!(
-                    code,
+                Source::Shader(_) if news => gg_core::log_warn!(
+                    error,
                     shader = source.name(),
                     path = %path,
                     "{why}; the shader keeps drawing as it did"
                 ),
-                Source::Texture { name, .. } if news => warn!(
-                    code,
+                Source::Texture { name, .. } if news => gg_core::log_warn!(
+                    error,
                     texture = name,
                     path = %path,
                     "{why}; the texture keeps drawing as it did"
                 ),
-                Source::Model { name, .. } if news => warn!(
-                    code,
+                Source::Model { name, .. } if news => gg_core::log_warn!(
+                    error,
                     model = name,
                     path = %path,
                     "{why}; the model keeps drawing as it did"
                 ),
-                Source::Font { name, .. } if news => warn!(
-                    code,
+                Source::Font { name, .. } if news => gg_core::log_warn!(
+                    error,
                     font = name,
                     path = %path,
                     "{why}; the font keeps drawing as it did"
                 ),
-                Source::Prefab { name, .. } if news => warn!(
-                    code,
+                Source::Prefab { name, .. } if news => gg_core::log_warn!(
+                    error,
                     prefab = name,
                     path = %path,
                     "{why}; the prefab and its instances stay as they were"
                 ),
-                Source::Ui { name, .. } if news => warn!(
-                    code,
+                Source::Ui { name, .. } if news => gg_core::log_warn!(
+                    error,
                     ui = name,
                     path = %path,
                     "{why}; the UI stays as it was"
                 ),
-                Source::Sound { name, .. } if news => warn!(
-                    code,
+                Source::Sound { name, .. } if news => gg_core::log_warn!(
+                    error,
                     sound = name,
                     path = %path,
                     "{why}; the sound plays as it did"
                 ),
-                Source::Music { name, .. } if news => warn!(
-                    code,
+                Source::Music { name, .. } if news => gg_core::log_warn!(
+                    error,
                     music = name,
                     path = %path,
                     "{why}; the music plays as it did"
                 ),
-                Source::Scene { author, .. } if news => warn!(
-                    code,
+                Source::Scene { author, .. } if news => gg_core::log_warn!(
+                    error,
                     scene = author,
                     path = %path,
                     "{why}; the scene stays as it was"
                 ),
-                Source::Cells { folder, .. } if news => warn!(
-                    code,
+                Source::Cells { folder, .. } if news => gg_core::log_warn!(
+                    error,
                     folder,
                     path = %path,
                     "{why}; the cells' listing stays as it was"
                 ),
-                _ => debug!(code, asset = source.name(), path = %path, "Fails as it did"),
+                _ => gg_core::log_debug!(
+                    error,
+                    asset = source.name(),
+                    path = %path,
+                    "Fails as it did"
+                ),
             }
         }
     }

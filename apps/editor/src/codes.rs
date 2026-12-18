@@ -27,4 +27,8 @@ gg_diag::codes! {
     EDITOR_NO_MICROPHONE = "editor.no_microphone";
     /// How old the game's frames were as the editor showed them, and how long their copies took.
     EDITOR_VIEW = "editor.view";
+    /// The thread that draws asset thumbnails couldn't start, so assets show placeholders instead.
+    EDITOR_NO_THUMBNAILS = "editor.no_thumbnails";
+    /// The game dropped log events before the editor read them, or a line was too long to keep.
+    EDITOR_LOGS_MISSED = "editor.logs_missed";
 }

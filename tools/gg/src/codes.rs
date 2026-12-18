@@ -107,6 +107,8 @@ gg_diag::codes! {
     GG_SIGN = "gg.sign";
     /// A game shipped for Windows isn't signed, so SmartScreen warns its players: a warning.
     GG_UNSIGNED = "gg.unsigned";
+    /// `gg logs` skipped events that fell off the buffer or passed 1 MiB: a warning.
+    GG_LOGS_MISSED = "gg.logs_missed";
     /// `gg gates` can't run a gate.
     GG_GATES = "gg.gates";
     /// `gg gates` can't move gg's executable back after cargo, so gg is missing: a warning.

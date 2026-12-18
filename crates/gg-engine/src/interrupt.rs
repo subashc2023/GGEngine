@@ -118,9 +118,11 @@ pub(crate) fn watch() {
         libc::signal(libc::SIGINT, handler) != libc::SIG_ERR
     };
     if !watched {
+        let error = std::io::Error::last_os_error();
         warn!(
             code = codes::ENGINE_INTERRUPT.as_str(),
-            "Can't take Ctrl+C, which ends the process at once, without the run's end"
+            error = %error,
+            "Can't take Ctrl+C, which ends the process at once, without the run's end: {error}"
         );
     }
 }

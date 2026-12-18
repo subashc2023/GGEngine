@@ -568,8 +568,8 @@ fn os_frame(_: Chrome, _: &Window) -> Result<()> {
 ///
 /// The dock then floats their groups over the main window.
 fn embed(egui: &egui::Context, error: &Error, title: &str) {
-    warn!(
-        code = error.code().as_str(),
+    gg_core::log_warn!(
+        error,
         window = title,
         "{error:#}; panels float over the main window instead"
     );

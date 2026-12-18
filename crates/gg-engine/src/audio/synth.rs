@@ -56,7 +56,7 @@
 //! |---|---|
 //! | `Tone` | `hz`, a value, required; `wave`: `Sine`, `Triangle`, `Saw` or `Square` (`Sine`); `fm`; `seconds`, a number (until the sound ends) |
 //! | `Noise` | `color`: `White`, `Pink` or `Brown` (`White`); `seconds`, a number (until the sound ends) |
-//! | `Recording` | `file`, a WAV, Ogg Vorbis, FLAC or MP3 file's path from the sound file's folder, required; `pitch`, a number: a rate, 2 an octave up and twice as fast (1) |
+//! | `Recording` | `file`, a WAV, Ogg Vorbis, FLAC or MP3 file's relative path from the sound file's folder, confined inside the asset root (`asset.outside_root` outside it), required; `pitch`, a number: a rate, 2 an octave up and twice as fast (1) |
 //!
 //! - `fm` is `Fm(ratio, depth)`: a sine at `ratio` (a number) times the tone's frequency moves the
 //!   tone's frequency up and down by `depth` Hz (a value).

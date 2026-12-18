@@ -364,8 +364,8 @@ impl Context {
                     Err(error) => {
                         let why = (path.clone(), format!("{error:#}"));
                         if !watch.told.contains(&why) {
-                            warn!(
-                                code = error.code().as_str(),
+                            gg_core::log_warn!(
+                                error,
                                 ui = &*file,
                                 name,
                                 "{error:#}; the UI is added once it's saved and reads"
@@ -392,8 +392,8 @@ impl Context {
                         "Added a sound saved to its folder"
                     ),
                     Err(error) => {
-                        warn!(
-                            code = error.code().as_str(),
+                        gg_core::log_warn!(
+                            error,
                             sound = &*file,
                             name,
                             "{error:#}; the sound is added once it's saved and decodes"
@@ -427,8 +427,8 @@ impl Context {
                         "Added a prefab saved to its folder"
                     ),
                     Err(error) => {
-                        warn!(
-                            code = error.code().as_str(),
+                        gg_core::log_warn!(
+                            error,
                             prefab = &*file,
                             name,
                             "{error:#}; the prefab is added once it's saved and reads"

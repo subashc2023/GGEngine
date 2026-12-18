@@ -62,25 +62,27 @@ engine better, as long as its tests, showcase scene and gates pass.
 ## Crates
 
 ```text
-sandbox  editor   player       apps/: executables          gg  tools/: tools
-       \    |    /                                         |
-        gg-engine              crates/: libraries          |
-            |  \  \_______________________________________ gg-api - gg-sha256
-            |   \  \______________________________________ gg-ui
-            |    \  \_________ gg-relay - relay
-            |     \  \________ gg-msdf
-            |      \__________ gg-bidi
-          gg-sim
-            |
-        gg-world - gg-macros
+sandbox  editor  player  cook   apps/: executables; cook, gg, art in tools/
+      \     \     /     /  |                            gg - art
+       \     \   /     /   |    crates/: libraries     / |    |
+        gg-engine <---+    |                          /  |    |
+            |  \  \        +-------------------------|---+----+-> gg-api - gg-sha256
+            |   \  \_________________________________|______________^
+            |    \  \_________ gg-relay - relay      v              |
+            |     \  \________ gg-msdf             gg-ui            |
+            |      \__________ gg-bidi             ^   ^            |
+            |       \______________________________+   |            |
+          gg-sim --------------------------------------+            |
+            |                                                       |
+        gg-world - gg-macros ---------------------------------------+
             |
        gg-renderer - gg-bvh
             |
           gg-gpu
             |
-         gg-core               every crate may use gg-core
+         gg-core                every crate may use gg-core
             |
-         gg-diag               and gg-diag
+         gg-diag                and gg-diag
 ```
 
 Each crate's root doc says what the crate owns. This list holds what the design needs beyond that:
@@ -197,8 +199,8 @@ Checks enforce some rules, and review checks the rest:
 
 - Cargo's cycle check enforces rule 1.
 - Cargo's cycle check enforces rule 2, except for the crates that don't depend on a base crate:
-  `gg-macros`, `gg-api` and `gg-sha256` for `gg-core`, and `gg-macros` and `gg-sha256` for
-  `gg-diag`.
+  `gg-macros`, `gg-api`, `gg-sha256` and `gg-bidi` for `gg-core`, and `gg-macros`, `gg-sha256`
+  and `gg-bidi` for `gg-diag`.
 - Cargo's cycle check doesn't see skip-level edges, such as `gg-engine` → `gg-gpu`.
 - [deny.toml](deny.toml) bans skip-level edges, `gg-sim` outside `gg-engine`, `gg-world` outside
   those two, `gg-macros` outside `gg-world`, and a library's use outside the crate that owns it.
@@ -378,8 +380,8 @@ the details.
   - gg reads the executable's symbols once a build. `dx tools hotpatch` pays about 0.35 s a patch
     to start, load cargo's metadata and read the symbols again.
   - gg also reads the last restart in place's patch's symbols once, to map its functions.
-  - Linux and Windows aren't ported because CI builds no patches, so a port there would go
-    unchecked.
+  - Linux and Windows still use `dx`: CI checks hot-reload patches only on Linux x86-64 (through
+    `dx`), not on Windows, and neither ELF nor PE patching is ported to `gg` yet.
 - **Luau runs in every build, for mods and quick scripts.** Players install sandboxed mods.
   Quests, dialogue and level events reload in milliseconds.
   - A script file declares one component, its fields and a tick per entity, like a native `Script`
@@ -1481,7 +1483,7 @@ A game can also host and join sessions from its own UI, so its players need no f
   - The stream stays on the relay, because TCP's hole punching gets through fewer routers.
   - Why not TURN: it relays only UDP. Why not iroh: it would rewrite the links on QUIC. The engine's
     relay carries both UDP and TCP.
-  - The relay builds on gg-core and gg-sha256, and on no other engine crate.
+  - The relay builds on gg-core, gg-diag and gg-sha256, and on no other engine crate.
 - **A relay sends a pair's datagrams only to an address that its end proved it receives at.**
   - A bind from an address the relay hasn't bound is answered with a proof: an HMAC of the address
     and the end's token under the relay's own secret. The bind that echoes it binds the address.

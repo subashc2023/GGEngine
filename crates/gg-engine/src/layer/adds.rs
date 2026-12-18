@@ -214,11 +214,7 @@ impl Context {
             Ok(None) => return self.add_assets(|assets| assets.set_sheet(texture, None)),
             Err(error) => {
                 let consequence = "its colors draw as a plain texture";
-                warn!(
-                    code = error.code().as_str(),
-                    sheet = &*named,
-                    "{error:#}; {consequence}"
-                );
+                gg_core::log_warn!(error, sheet = &*named, "{error:#}; {consequence}");
                 return self.add_assets(|assets| assets.set_sheet(texture, None));
             }
         };
@@ -829,8 +825,8 @@ impl Context {
         for path in &paths {
             match self.add_font(path, package::under(&root, path)) {
                 Ok(font) => fonts.push(font),
-                Err(error) => warn!(
-                    code = error.code().as_str(),
+                Err(error) => gg_core::log_warn!(
+                    error,
                     font = &**path,
                     "Text doesn't fall back to {path}, which doesn't load: {error:#}"
                 ),

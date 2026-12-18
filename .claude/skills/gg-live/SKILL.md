@@ -55,9 +55,15 @@ The game plays a copy of the world as edited.
   so keep `cargo gg` for what starts things.
 - `gg help <command>` says what a command answers, field by field, and its failures' codes. The gg
   MCP tools' `help` tool answers the same.
-- `gg mcp` serves the tool API's commands over MCP, except those that start things: `run`,
-  `check`, `ship`, `new` and `fetch` need a shell. `.mcp.json` registers it with agents that read
+- `gg mcp` serves the tool API's commands over MCP (including `system`, `sessions`, `art` and
+  `help`). Commands that start or manage builds or bypass MCP's bounds need a shell: `setup`,
+  `run`, `check`, `ship`, `fetch`, `gates`, `new`, `quit` and `call` (plus `logs --follow`, and
+  custom file paths on `capture` and `snapshot`). `.mcp.json` registers it with agents that read
   that file, as Claude Code does, and `.pi/mcp.json` with Pi.
+- With `--grant`, a connection is kept to the listed capabilities (else `api.ungranted`): `system`
+  needs `read`, an `input` with an aim or a `Point` action needs `view` too, sound analysis
+  commands (`spectrogram`, `fit_sound`, `refine_sound`) need `read` and `files`, and `gg mcp --grant`
+  refuses `art`.
 - Captures are images, which fill an agent's context: to look at many, hand them to a subagent
   that reports what it saw.
 

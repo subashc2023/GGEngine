@@ -17,6 +17,8 @@ test = false
 [dependencies]
 # Compresses textures to BC7, in KTX2.
 ctt.workspace = true
+# Tool logging to stderr.
+gg-core.workspace = true
 # Its codes (src/codes.rs).
 gg-diag.workspace = true
 # Reads the project's manifest and its assets' ID files, and walks its asset root.
@@ -31,7 +33,6 @@ serde_json.workspace = true
 [dev-dependencies]
 bcdec_rs.workspace = true
 gg-art.workspace = true
-gg-core.workspace = true
 png.workspace = true
 
 [lints]

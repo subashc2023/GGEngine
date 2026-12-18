@@ -914,6 +914,7 @@ impl Scratch {
         // How items on lines look. Found once a frame, and only for a frame that draws lines.
         let mut looks = None;
         let (mut texts_at, mut emitters_at) = ([None; AT_HAND], [None; AT_HAND]);
+        let _zone = gg_core::zone!("items");
         for group in groups.iter() {
             let items = &items[group.items.start as usize..group.items.end as usize];
             match group.kind {
@@ -1076,7 +1077,6 @@ impl Scratch {
                     }
                 }
                 Kind::Items => {
-                    let _zone = gg_core::zone!("items");
                     let belt = belt.expect("a table has lines");
                     let looks = looks.get_or_insert_with(|| item_looks(world));
                     let Some(looks) = *looks else {

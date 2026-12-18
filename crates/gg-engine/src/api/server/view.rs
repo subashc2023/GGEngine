@@ -253,7 +253,7 @@ impl Api {
                 && !mem::replace(&mut self.view_warned, true)
             {
                 let consequence = "frames go unpublished while that lasts";
-                warn!(code = error.code().as_str(), "{error:#}; {consequence}");
+                gg_core::log_warn!(error, "{error:#}; {consequence}");
             }
             publish.skip = self.apart();
             publish.ticks = ticks;

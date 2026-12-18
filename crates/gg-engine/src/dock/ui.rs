@@ -23,7 +23,6 @@ use egui::{
     ViewportId, pos2, vec2,
 };
 use gg_renderer::{ViewCallback, Viewport};
-use tracing::warn;
 
 use super::tree::{Arrangement, Axis, CENTRAL, Layout, NodeId, Place, Side, Zone};
 use super::{Docked, file};
@@ -433,8 +432,7 @@ impl Dock {
     ) -> Self {
         let mut layout = match &file {
             Some(path) => file::load(path, view).unwrap_or_else(|error| {
-                let code = error.code().as_str();
-                warn!(code, path = %path.display(), "{error:#}; the dock starts as new");
+                gg_core::log_warn!(error, path = %path.display(), "{error:#}; the dock starts as new");
                 Layout::new(view)
             }),
             None => Layout::new(view),
@@ -483,7 +481,7 @@ impl Dock {
         if let Some(path) = &self.file
             && let Err(error) = file::save(path, &self.layout.saved())
         {
-            warn!(code = error.code().as_str(), path = %path.display(), "{error:#}");
+            gg_core::log_warn!(error, path = %path.display(), "{error:#}");
         }
     }
 
@@ -824,8 +822,7 @@ impl Dock {
                         Some(Ok(layout)) => self.switch(layout),
                         Some(Err(error)) => {
                             let stays = "the dock stays as it was";
-                            let code = error.code().as_str();
-                            warn!(code, layout = %name, "{error:#}; {stays}");
+                            gg_core::log_warn!(error, layout = %name, "{error:#}; {stays}");
                         }
                         None => {}
                     }
@@ -833,7 +830,7 @@ impl Dock {
                 Choice::Save(name) => {
                     if let Some(path) = path {
                         if let Err(error) = file::save_named(path, &name, &self.layout.saved()) {
-                            warn!(code = error.code().as_str(), layout = %name, "{error:#}");
+                            gg_core::log_warn!(error, layout = %name, "{error:#}");
                         }
                         if let Some(menu) = &mut self.menu {
                             menu.saved = saved(path);
@@ -843,7 +840,7 @@ impl Dock {
                 Choice::Delete(name) => {
                     if let Some(path) = path {
                         if let Err(error) = file::delete_named(path, &name) {
-                            warn!(code = error.code().as_str(), layout = %name, "{error:#}");
+                            gg_core::log_warn!(error, layout = %name, "{error:#}");
                         }
                         if let Some(menu) = &mut self.menu {
                             menu.saved = saved(path);
@@ -1495,7 +1492,7 @@ impl ViewMenu {
                 ui.close();
             }
             Err(error) => {
-                warn!(code = error.code().as_str(), name = %self.name, "{error}");
+                gg_core::log_warn!(error, name = %self.name, "{error:#}");
                 self.refused = Some(error.to_string());
             }
         }
@@ -1505,7 +1502,7 @@ impl ViewMenu {
 /// The names of the layouts saved beside `path`. None, with a warning, if they can't be listed.
 fn saved(path: &Path) -> Vec<String> {
     file::names(path).unwrap_or_else(|error| {
-        warn!(code = error.code().as_str(), "{error:#}");
+        gg_core::log_warn!(error);
         Vec::new()
     })
 }

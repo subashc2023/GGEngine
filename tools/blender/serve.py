@@ -39,6 +39,7 @@ import contextlib
 import hmac
 import io
 import json
+import math
 import os
 import socket
 import sys
@@ -47,7 +48,8 @@ import traceback
 
 import bpy
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+SERVE_FILE = os.path.abspath(__file__)
+HERE = os.path.dirname(SERVE_FILE)
 LIBRARY = os.path.join(HERE, "gg_blender")
 # A request larger than this is refused, so a stray client can't fill memory.
 MOST_BYTES = 256 << 20
@@ -65,6 +67,8 @@ def read_message(conn):
             return None
         end = chunk.find(b"\0")
         if end >= 0:
+            if size + end > MOST_BYTES:
+                raise ValueError(f"a request over {MOST_BYTES} bytes")
             chunks.append(chunk[:end])
             return b"".join(chunks)
         chunks.append(chunk)
@@ -73,8 +77,75 @@ def read_message(conn):
             raise ValueError(f"a request over {MOST_BYTES} bytes")
 
 
+def _sanitize_json(value, seen=None):
+    """Replaces non-finite floats with their `repr`, so `json.dumps` never emits NaN or Infinity."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else repr(value)
+    if isinstance(value, dict):
+        if seen is None:
+            seen = set()
+        marker = id(value)
+        if marker in seen:
+            raise ValueError("circular reference in reply")
+        seen.add(marker)
+        try:
+            return {
+                (repr(key) if isinstance(key, float) and not math.isfinite(key) else key): (
+                    _sanitize_json(item, seen)
+                )
+                for key, item in value.items()
+            }
+        finally:
+            seen.remove(marker)
+    if isinstance(value, (list, tuple)):
+        if seen is None:
+            seen = set()
+        marker = id(value)
+        if marker in seen:
+            raise ValueError("circular reference in reply")
+        seen.add(marker)
+        try:
+            return [_sanitize_json(item, seen) for item in value]
+        finally:
+            seen.remove(marker)
+    return value
+
+
+def encode_reply(reply):
+    """Encodes `reply` as RFC 8259 JSON bytes followed by NUL, rejecting NaN and Infinity."""
+    try:
+        text = json.dumps(reply, default=repr, allow_nan=False)
+    except ValueError:
+        try:
+            text = json.dumps(_sanitize_json(reply), default=repr, allow_nan=False)
+        except Exception as error:
+            text = _encode_error_reply(reply, error)
+    except Exception as error:
+        text = _encode_error_reply(reply, error)
+    return text.encode("utf-8") + b"\0"
+
+
+def _encode_error_reply(reply, error):
+    fallback = {
+        "ok": False,
+        "error": {
+            "type": type(error).__name__,
+            "message": f"reply couldn't be encoded as JSON: {error}",
+            "traceback": "",
+        },
+    }
+    if isinstance(reply, dict):
+        for key in ("stdout", "stderr"):
+            if isinstance(reply.get(key), str):
+                fallback[key] = reply[key]
+        seconds = reply.get("seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds):
+            fallback["seconds"] = seconds
+    return json.dumps(fallback, allow_nan=False)
+
+
 def send(conn, reply):
-    conn.sendall(json.dumps(reply, default=repr).encode("utf-8") + b"\0")
+    conn.sendall(encode_reply(reply))
 
 
 class Library:
@@ -104,11 +175,25 @@ class Library:
 
 
 def forget_modules_under(folder):
-    """Drops the modules imported from `folder`, so the next run reads them anew."""
+    """Drops the modules imported from `folder`, so the next run reads them anew.
+
+    Never drops `__main__`, `serve.py` itself, or `gg_blender` (whose reloads `Library` tracks).
+    """
     folder = os.path.join(os.path.abspath(folder), "")
     for name, module in list(sys.modules.items()):
+        if (
+            name in ("__main__", __name__)
+            or name == "gg_blender"
+            or name.startswith("gg_blender.")
+        ):
+            continue
         path = getattr(module, "__file__", None)
-        if path and os.path.abspath(path).startswith(folder):
+        if not isinstance(path, (str, os.PathLike)):
+            continue
+        resolved = os.path.abspath(path)
+        if resolved == SERVE_FILE:
+            continue
+        if resolved.startswith(folder):
             del sys.modules[name]
 
 
@@ -141,7 +226,8 @@ def run(request, library):
         exec(compile(code, name, "exec"), scope)
     finally:
         if folder:
-            sys.path.remove(folder)
+            if folder in sys.path:
+                sys.path.remove(folder)
             forget_modules_under(folder)
     return scope["result"]
 
@@ -152,7 +238,17 @@ def serve_one(conn, token, library):
     if raw is None:
         return True
     request = json.loads(raw)
-    if not hmac.compare_digest(str(request.get("token", "")).encode(), token.encode()):
+    if not isinstance(request, dict):
+        send(
+            conn,
+            {
+                "ok": False,
+                "error": {"type": "request", "message": "a request must be a JSON object"},
+            },
+        )
+        return True
+    provided = request.get("token")
+    if not isinstance(provided, str) or not hmac.compare_digest(provided.encode(), token.encode()):
         send(conn, {"ok": False, "error": {"type": "token", "message": "a wrong token"}})
         return True
     op = request.get("op")
@@ -256,4 +352,5 @@ def main():
     print("serve.py: asked to quit", flush=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

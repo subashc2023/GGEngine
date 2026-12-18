@@ -325,7 +325,7 @@ impl Log {
                             entity = operation.entity().map(display),
                             operation = %operation,
                             "can't roll back {operation} as an append to its edit is refused: \
-                             {refused}; the edit stays applied and logged"
+                             {refused:#}; the edit stays applied and logged"
                         );
                         self.done.push(last);
                     }

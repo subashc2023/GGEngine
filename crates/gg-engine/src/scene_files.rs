@@ -846,8 +846,8 @@ mod watch {
                 made.dedup();
             }
             Err(error) => {
-                warn!(
-                    code = error.code().as_str(),
+                gg_core::log_warn!(
+                    error,
                     path = %path,
                     "{path}: {error:#}; the world stays as it was, and the file's next save is \
                      compared with it as last applied"

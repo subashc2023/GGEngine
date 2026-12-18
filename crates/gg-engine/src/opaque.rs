@@ -9,7 +9,6 @@ use std::mem;
 
 use gg_core::math::DVec3;
 use gg_renderer::{MeshDraw, Scene, Shaders};
-use tracing::warn;
 
 use crate::ecs::ComponentId;
 use crate::placed::Placements;
@@ -259,8 +258,8 @@ pub(crate) fn checked(
         // Written only here, because frames check draws again.
         let error = bad.error();
         let id = world.id(entity).expect("a row's entity is alive");
-        warn!(
-            code = error.code().as_str(),
+        gg_core::log_warn!(
+            error,
             entity = %id,
             "Entity {id}'s MeshDraw draws nothing: {error:#}. Later draws like it aren't warned of"
         );

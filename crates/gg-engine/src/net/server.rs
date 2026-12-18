@@ -754,8 +754,8 @@ impl Server {
             Ok(wrote) => wrote,
             Err(error) => {
                 if !mem::replace(&mut self.unsaved, true) {
-                    warn!(
-                        code = error.code().as_str(),
+                    gg_core::log_warn!(
+                        error,
                         "Can't send the clients the world, which they don't correct to: {error:#}"
                     );
                 }
@@ -1001,17 +1001,21 @@ impl Remote {
                     });
                     self.held += bytes;
                     if read.is_none() || !near {
+                        let preview = super::wire_preview(&stream);
                         return Err(Some(format!(
                             "the client sent inputs that aren't, or for a tick too far on: \
-                             {stream}"
+                             {preview}"
                         )));
                     }
                 }
                 Ok(())
             }
-            _ => Err(Some(format!(
-                "the client sent a line that isn't one: {line}"
-            ))),
+            _ => {
+                let preview = super::wire_preview(line);
+                Err(Some(format!(
+                    "the client sent a line that isn't one: {preview}"
+                )))
+            }
         }
     }
 

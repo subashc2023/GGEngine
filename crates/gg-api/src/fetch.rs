@@ -159,8 +159,8 @@ impl Fetch {
                 })?;
                 if !(source.files.contains_key(name) && AssetKind::of(Path::new(name)).is_some()) {
                     return bad(format!(
-                        "`ids` gives `{name}` an ID, but it isn't a texture, a model, a font or a \
-                         prefab that `files` names"
+                        "`ids` gives `{name}` an ID, but it isn't a texture, a model, a font, a \
+                         prefab or a UI that `files` names"
                     ));
                 }
                 if !ids.insert(parsed) {
@@ -229,6 +229,12 @@ mod tests {
         let fetch = Fetch::parse(&given).expect("a list with an ID");
         let ids: Vec<_> = fetch.files().map(|file| file.id).collect();
         assert_eq!(ids, [Some(id.parse().expect("an ID"))]);
+        // UI files are assets too and may carry an ID in `ids`.
+        let ui_text = list("https://example.com/a/b", "ui", "hud.ui", HASH);
+        let ui_given = with_ids(&ui_text, &format!("            \"hud.ui\": \"{id}\",\n"));
+        let ui_fetch = Fetch::parse(&ui_given).expect("a list with a UI ID");
+        let ui_ids: Vec<_> = ui_fetch.files().map(|file| file.id).collect();
+        assert_eq!(ui_ids, [Some(id.parse().expect("an ID"))]);
         assert_eq!(Fetch::parse("[]\n"), Ok(Fetch(Vec::new())));
     }
 
@@ -279,6 +285,7 @@ mod tests {
             (id("m.gltf", "5F3C9A1E07B2D846"), "m.gltf"),
             (id("m.gltf", "0000000000000000"), "m.gltf"),
             (id("z.bin", "0a1b2c3d4e5f6071"), "z.bin"),
+            (id("z.bin", "0a1b2c3d4e5f6071"), "UI"),
             (id("x.gltf", "0a1b2c3d4e5f6071"), "x.gltf"),
             (id("m.gltf", "5f3c9a1e07b2d846"), "twice"),
         ] {

@@ -26,6 +26,19 @@ pub(crate) struct SandTextures {
     pixels: Vec<u8>,
     /// Frames prepared, which tell a grid seen this frame.
     frame: u64,
+    /// Grids that couldn't get a texture, kept until their size changes, they leave, a spare of
+    /// their size arrives, or a full renderer has room again.
+    failed: Vec<Failed>,
+}
+
+/// A grid that failed to get a texture, so later frames skip rebuilding its pixels and warning.
+struct Failed {
+    id: EntityId,
+    size: [u32; 2],
+    /// Whether creation failed because the renderer had no texture slots left.
+    full: bool,
+    /// The frame that last saw it.
+    seen: u64,
 }
 
 /// A grid's texture.
@@ -50,7 +63,7 @@ impl SandTextures {
     /// Writes into `textures` what changed of each of `world`'s grids since the last frame, making
     /// a texture for a grid that has none.
     pub(crate) fn prepare(&mut self, world: &World, textures: &mut Textures) {
-        if world.component::<Sand>().is_none() && self.shown.is_empty() {
+        if world.component::<Sand>().is_none() && self.shown.is_empty() && self.failed.is_empty() {
             return;
         }
         let _zone = gg_core::zone!();
@@ -71,9 +84,27 @@ impl SandTextures {
                         let gone = self.shown.swap_remove(at);
                         self.spare.push((gone.texture, gone.size));
                     }
+                    if let Some(at) = self.failed.iter().position(|failed| failed.id == id) {
+                        let retry = self.failed[at].size != size
+                            || self.spare.iter().any(|&(_, spare)| spare == size)
+                            || (self.failed[at].full && textures.room() > 0);
+                        if !retry {
+                            self.failed[at].seen = self.frame;
+                            continue;
+                        }
+                        self.failed.swap_remove(at);
+                    }
                     match self.show(id, sand, textures) {
-                        Some(at) => at,
-                        None => continue,
+                        Ok(at) => at,
+                        Err(full) => {
+                            self.failed.push(Failed {
+                                id,
+                                size,
+                                full,
+                                seen: self.frame,
+                            });
+                            continue;
+                        }
                     }
                 }
             };
@@ -91,6 +122,14 @@ impl SandTextures {
             let gone = self.shown.swap_remove(i);
             self.spare.push((gone.texture, gone.size));
         }
+        let mut i = 0;
+        while i < self.failed.len() {
+            if self.failed[i].seen == frame {
+                i += 1;
+                continue;
+            }
+            self.failed.swap_remove(i);
+        }
     }
 
     /// The texture grid `id` draws with, and its size in cells.
@@ -100,9 +139,18 @@ impl SandTextures {
     }
 
     /// Shows grid `id` of `sand`, in a spare texture of its size or a new one, and returns where
-    /// it is among those shown. `None` if the renderer has no room.
-    fn show(&mut self, id: EntityId, sand: &Sand, textures: &mut Textures) -> Option<usize> {
+    /// it is among those shown. Fails with whether the renderer had no texture slots left.
+    fn show(&mut self, id: EntityId, sand: &Sand, textures: &mut Textures) -> Result<usize, bool> {
         let size = [sand.cells.width(), sand.cells.height()];
+        let spare = self.spare.iter().position(|&(_, spare)| spare == size);
+        if spare.is_none() && textures.room() == 0 {
+            tracing::warn!(
+                code = codes::SAND_NO_TEXTURE.as_str(),
+                entity = %id,
+                "sand grid {id} draws nothing: the renderer holds no more textures"
+            );
+            return Err(true);
+        }
         let mut shown = Shown {
             id,
             texture: Texture::WHITE,
@@ -117,7 +165,7 @@ impl SandTextures {
         for &cell in &shown.cells {
             pixels.extend_from_slice(&shown.color(cell));
         }
-        match self.spare.iter().position(|&(_, spare)| spare == size) {
+        match spare {
             Some(spare) => {
                 shown.texture = self.spare.swap_remove(spare).0;
                 textures.write(shown.texture, [0, 0], size, &pixels);
@@ -132,13 +180,13 @@ impl SandTextures {
                             entity = %id,
                             "sand grid {id} draws nothing: {error:#}"
                         );
-                        return None;
+                        return Err(textures.room() == 0);
                     }
                 }
             }
         }
         self.shown.push(shown);
-        Some(self.shown.len() - 1)
+        Ok(self.shown.len() - 1)
     }
 }
 
@@ -222,5 +270,51 @@ fn encoded(linear: f32) -> f32 {
         linear * 12.92
     } else {
         1.055 * powf(linear, 1.0 / 2.4) - 0.055
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_renderer::Textures;
+
+    use super::SandTextures;
+    use crate::{Sand, SandMaterial, World};
+
+    /// A grid that can't get a texture warns `sand.no_texture` once across repeated frames and
+    /// recovers when room returns.
+    #[test]
+    fn full_textures_warns_once_per_grid_and_recovers() {
+        let mut world = World::default();
+        let entity = world.spawn((Sand {
+            width: 8,
+            height: 8,
+            materials: vec![SandMaterial::default()],
+            ..Sand::default()
+        },));
+        crate::sand::step(&mut world);
+        let id = world.id(entity).expect("alive");
+
+        let mut full = Textures::default();
+        let pixel = [0u8; 4];
+        while full.room() > 0 {
+            full.add_written("fill", [1, 1], &pixel).expect("fits");
+        }
+
+        let logged = crate::testing::logged();
+        let mut sand = SandTextures::default();
+        for _ in 0..5 {
+            sand.prepare(&world, &mut full);
+        }
+        let warnings: Vec<_> = logged
+            .codes
+            .try_iter()
+            .filter(|code| code == "sand.no_texture")
+            .collect();
+        assert_eq!(warnings.len(), 1, "warned once while full");
+        assert!(sand.texture(id).is_none());
+
+        let mut fresh = Textures::default();
+        sand.prepare(&world, &mut fresh);
+        assert!(sand.texture(id).is_some(), "recovered when room returned");
     }
 }

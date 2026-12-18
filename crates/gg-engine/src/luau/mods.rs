@@ -402,10 +402,7 @@ impl Set {
             let manifest = match manifest(&text.manifest) {
                 Ok(manifest) => manifest,
                 Err(error) => {
-                    warn!(
-                        code = error.code().as_str(),
-                        "{error:#}; the game runs without it"
-                    );
+                    gg_core::log_warn!(error, "{error:#}; the game runs without it");
                     continue;
                 }
             };
@@ -711,8 +708,26 @@ impl Set {
 /// Warns that mod `name` is refused for `error`, naming it by its first bytes, as [`Set::check`]
 /// may refuse it for its length.
 fn refuse(name: &str, error: &Error) {
+    struct Hex(u64);
+    impl std::fmt::Display for Hex {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{:016x}", self.0)
+        }
+    }
+    let about = error.about();
     warn!(
         code = error.code().as_str(),
+        entity = about
+            .and_then(|about| about.entity)
+            .map(|id| tracing::field::display(Hex(id))),
+        asset = about
+            .and_then(|about| about.asset)
+            .map(|id| tracing::field::display(Hex(id))),
+        path = about.and_then(|about| about.path.as_deref()),
+        line = about.and_then(|about| about.line),
+        column = about.and_then(|about| about.column),
+        component = about.and_then(|about| about.component.as_deref()),
+        field = about.and_then(|about| about.field.as_deref()),
         "mod" = shown(name),
         "{error:#}; the game runs without the mod"
     );
@@ -1207,10 +1222,7 @@ fn installed_within(
         }
         match read(folder, &mut manifests_left, &mut left) {
             Ok(text) => mods.push(text),
-            Err(error) => warn!(
-                code = error.code().as_str(),
-                "{error:#}; the game runs without it"
-            ),
+            Err(error) => gg_core::log_warn!(error, "{error:#}; the game runs without it"),
         }
     }
     mods

@@ -14,12 +14,13 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gg_core::{Error, Result};
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info, trace, warn};
 
 #[cfg(doc)]
 use super::handshake::Heard;
 use super::handshake::{
-    Accepted, Answer, Handshaken, Hangup, Looking, connect, engine, hello, listen, port_of,
+    Accepted, Answer, Handshaken, Hangup, Looking, Warnings, connect, engine, hello, listen,
+    port_of,
 };
 #[cfg(doc)]
 use super::link::Trip;
@@ -282,6 +283,8 @@ pub(crate) struct Lockstep {
     /// They're kept until taken.
     #[cfg(feature = "dev")]
     pub(super) names: Vec<(Arc<str>, Arc<str>)>,
+    /// Rate limit for `net.bad_command` warnings from refused peer edits and scenes.
+    bad_commands: Warnings,
 }
 
 /// The patches `gg run` gave a peer since its process started.
@@ -437,6 +440,7 @@ impl Lockstep {
             named: (0, 0, 0, 0),
             #[cfg(feature = "dev")]
             names: Vec::new(),
+            bad_commands: Warnings::default(),
         })
     }
 
@@ -776,13 +780,14 @@ impl Lockstep {
             }
             "hello" if self.hosts() => self.hello(line),
             "refused" if !self.hosts() => {
+                let why = super::wire_preview(rest);
                 error!(
                     code = codes::NET_REFUSED.as_str(),
-                    "The lockstep host refused this peer: {rest}; it tries again in {} s",
+                    "The lockstep host refused this peer: {why}; it tries again in {} s",
                     REFUSED.as_secs()
                 );
-                self.refused = Some(rest.into());
-                self.lose("the host refused it");
+                self.refused = Some(why.as_ref().into());
+                self.drop_link();
                 self.find.again();
             }
             "world" if !self.hosts() => {
@@ -791,9 +796,10 @@ impl Lockstep {
                 let world = (number(), number(), number(), number());
                 let size = words.next().and_then(|size| size.parse::<usize>().ok());
                 let Some(size) = size.filter(|&size| size < MAX_WORLD) else {
+                    let preview = super::wire_preview(line);
                     self.lose(&format!(
                         "the host's world names no size of its text below {MAX_WORLD} bytes: \
-                         {line}"
+                         {preview}"
                     ));
                     return None;
                 };
@@ -829,10 +835,13 @@ impl Lockstep {
                         self.delay = self.delay.max(from - tick);
                         self.coming = Some((tick, size, String::new()));
                     }
-                    _ => self.lose(&format!(
-                        "the host's world names no tick, the joiner's first, patches or port: \
-                         {line}"
-                    )),
+                    _ => {
+                        let preview = super::wire_preview(line);
+                        self.lose(&format!(
+                            "the host's world names no tick, the joiner's first, patches or port: \
+                             {preview}"
+                        ));
+                    }
                 }
             }
             "joined" if self.hosts() => {
@@ -951,7 +960,8 @@ impl Lockstep {
     }
 
     fn bad_line(&mut self, line: &str) {
-        self.lose(&format!("the peer sent a line that isn't one: {line}"));
+        let preview = super::wire_preview(line);
+        self.lose(&format!("the peer sent a line that isn't one: {preview}"));
     }
 
     /// Counts `bytes` more of the other peer's inputs held, if they keep within the most
@@ -1581,10 +1591,12 @@ impl Lockstep {
                 match read {
                     Ok(edit) => merged.inputs.push((ticket, Outside::Edit(edit))),
                     Err(error) => {
-                        warn!(
-                            code = codes::NET_BAD_COMMAND.as_str(),
-                            "A peer's edit is refused: {error}"
-                        );
+                        if let Some(unlogged) = self.bad_commands.log(self.clock.now()) {
+                            warn!(
+                                code = codes::NET_BAD_COMMAND.as_str(),
+                                unlogged, "A peer's edit is refused: {error:#}"
+                            );
+                        }
                         if let Some(ticket) = ticket {
                             self.done.push((ticket, tick, Err(error)));
                         }
@@ -1593,10 +1605,12 @@ impl Lockstep {
             }
             for (ticket, scene) in mem::take(&mut peer.scenes) {
                 if player == 1 {
-                    warn!(
-                        code = codes::NET_BAD_COMMAND.as_str(),
-                        "A peer's scene file is refused: {HOSTS_ALONE}"
-                    );
+                    if let Some(unlogged) = self.bad_commands.log(self.clock.now()) {
+                        warn!(
+                            code = codes::NET_BAD_COMMAND.as_str(),
+                            unlogged, "A peer's scene file is refused: {HOSTS_ALONE}"
+                        );
+                    }
                     continue;
                 }
                 let read = Text::parse(&scene, 1).map(|text| text.value(cx.world()));
@@ -1614,10 +1628,17 @@ impl Lockstep {
                         let save = Outside::Scene { author, text };
                         merged.inputs.push((ticket, save));
                     }
-                    None => warn!(
-                        code = codes::NET_BAD_COMMAND.as_str(),
-                        "A peer's scene file isn't one: {scene}"
-                    ),
+                    None => {
+                        if let Some(unlogged) = self.bad_commands.log(self.clock.now()) {
+                            let preview = super::wire_preview(&scene);
+                            warn!(
+                                code = codes::NET_BAD_COMMAND.as_str(),
+                                bytes = scene.len(),
+                                unlogged,
+                                "A peer's scene file isn't one: {preview}"
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1758,7 +1779,7 @@ impl Lockstep {
         *rollbacks += 1;
         *again += ticks;
         *most = (*most).max(ticks);
-        debug!(tick = from, ticks, "Rolled back");
+        trace!(tick = from, ticks, "Rolled back");
     }
 
     /// Logs the session's numbers as the run ends.

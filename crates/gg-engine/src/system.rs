@@ -46,7 +46,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use tracing::{debug, info};
+use tracing::{info, warn};
 
 #[cfg(target_os = "linux")]
 use linux::Os;
@@ -372,7 +372,7 @@ impl Shared {
 }
 
 impl Watch {
-    /// Starts the thread, for a run that started at `started`. `None`, after a debug event, if the
+    /// Starts the thread, for a run that started at `started`. `None`, after a warning, if the
     /// thread can't start.
     pub(crate) fn start(started: Instant) -> Option<Self> {
         let shared = Arc::new(Shared {
@@ -389,7 +389,10 @@ impl Watch {
                 thread: Some(thread),
             }),
             Err(error) => {
-                debug!("Can't start the thread that reads the machine: {error}");
+                warn!(
+                    code = gg_core::codes::ENGINE_SYSTEM.as_str(),
+                    "Can't start the thread that reads the machine: {error}"
+                );
                 None
             }
         }

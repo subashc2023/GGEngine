@@ -254,12 +254,25 @@ impl Files {
     }
 }
 
+/// The most bytes a state file may hold: 1 GiB, matching the world and pipeline-cache ceiling so
+/// multi-save `scripts.saves` files with escaping load cleanly while runaway files are refused.
+const MOST_BYTES: u64 = 1 << 30;
+
 /// The bytes of the file at `path`, tried again while something else may hold it. `None` if there's
 /// no such file.
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    read_capped(path, MOST_BYTES)
+}
+
+/// Like [`read`], refusing a file longer than `most` bytes.
+fn read_capped(path: &Path, most: u64) -> io::Result<Option<Vec<u8>>> {
     let mut tries = 1;
     loop {
-        match dirs::read_file(path, u64::MAX) {
+        match dirs::read_file(path, most.saturating_add(1)) {
+            Ok(bytes) if bytes.len() as u64 > most => {
+                let message = format!("it's over {most} bytes");
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+            }
             Ok(bytes) => return Ok(Some(bytes)),
             Err(error) => match error.kind() {
                 io::ErrorKind::NotFound => return Ok(None),
@@ -446,5 +459,18 @@ mod tests {
             });
             assert_eq!(store.load(NAME, number), Kept::Read(1));
         });
+    }
+
+    #[test]
+    fn a_file_past_its_size_cap_is_refused() {
+        let dir = Scratch::new("state-cap");
+        fs::create_dir_all(&dir.0).expect("made");
+        let file = dir.0.join(NAME);
+        fs::write(&file, [b'a'; 64]).expect("written");
+        assert_eq!(read_capped(&file, 64).expect("fits"), Some(vec![b'a'; 64]));
+        fs::write(&file, [b'a'; 65]).expect("written");
+        let error = read_capped(&file, 64).expect_err("past the cap");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("over 64 bytes"), "{error}");
     }
 }

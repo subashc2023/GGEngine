@@ -11436,15 +11436,23 @@ fn compared_with_cycles(
             (spread.max(DVec3::ZERO) / batches).max(error * error * CYCLES_PATHS / f64::from(paths))
         })
         .collect();
+    let walked = if WALKED.load(Ordering::Relaxed) {
+        "_walked"
+    } else {
+        ""
+    };
     let engine = Engine {
-        what: format!("{paths} paths a pixel bouncing up to {bounces} times"),
+        what: format!(
+            "{paths} paths a pixel bouncing up to {bounces} times{}",
+            walked.replace('_', " ")
+        ),
         light: &mean,
         variance: &variance,
         toward_zero: None,
         precision: 0.0,
         left_out: None,
-        light_file: format!("traced_{bounces}"),
-        z_file: format!("z_{bounces}"),
+        light_file: format!("traced_{bounces}{walked}"),
+        z_file: format!("z_{bounces}{walked}"),
         parts: None,
     };
     held_to_cycles(&engine, &rendered);
@@ -11624,7 +11632,13 @@ fn held_to_cycles(engine: &Engine, rendered: &Rendered) {
     }
     let image_mean = |light: &[Vec3]| light.iter().copied().sum::<Vec3>() / pixels as f32;
     let (engine_mean, cycles_mean) = (image_mean(&mean), image_mean(cycles));
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let walked = if WALKED.load(Ordering::Relaxed) {
+        "_walked"
+    } else {
+        ""
+    };
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{name}{walked}-{}", std::process::id()));
     fs::create_dir_all(&out).expect("a folder for the test's images");
     let z_light: Vec<Vec3> = z.iter().map(|z| z.as_vec3()).collect();
     write_pfm(&out.join(format!("{}.pfm", engine.light_file)), size, &mean);

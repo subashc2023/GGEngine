@@ -14,13 +14,8 @@ use crate::dirs::{self, Kind};
 /// The most characters in a layout's name.
 const NAME: usize = 64;
 
-/// Names Windows reserves for devices, in any case: a file so named is the device. Superscript
-/// digits count as digits.
-const DEVICES: [&str; 30] = [
-    "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-    "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
-    "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
-];
+/// The most bytes a dock layout file may hold.
+const MOST_LAYOUT: u64 = 1 << 20;
 
 /// The app's layout file, in the OS's per-user state directory ([`dirs::dir`]). `os` is
 /// [`std::env::consts::OS`]; `var` reads the environment. `None` without the variables.
@@ -49,13 +44,16 @@ pub(crate) fn load_named(path: &Path, name: &str, view: Option<&'static str>) ->
 /// shows the game.
 fn read(path: &Path, view: Option<&'static str>) -> Result<Option<Layout>> {
     let message = format!("can't read the dock's layout from {}", path.display());
-    let bytes = match dirs::read_file(path, u64::MAX) {
+    let error =
+        |problem: String| Error::new(codes::ENGINE_DOCK_LAYOUT, format!("{message}: {problem}"));
+    let bytes = match dirs::read_file(path, MOST_LAYOUT + 1) {
+        Ok(bytes) if bytes.len() as u64 > MOST_LAYOUT => {
+            return Err(error(format!("it's over {} MiB", MOST_LAYOUT >> 20)));
+        }
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::new(codes::ENGINE_DOCK_LAYOUT, message).with_source(e)),
     };
-    let error =
-        |problem: String| Error::new(codes::ENGINE_DOCK_LAYOUT, format!("{message}: {problem}"));
     let text = String::from_utf8(bytes).map_err(|e| error(e.to_string()))?;
     let mut layout: Layout = ron::from_str(&text).map_err(|e| error(e.to_string()))?;
     layout.view = view;
@@ -145,10 +143,7 @@ pub(crate) fn name(typed: &str) -> Result<&str> {
             "a layout's name can't have {c:?}, only letters, digits, spaces, '-' and '_'"
         ));
     }
-    if DEVICES
-        .iter()
-        .any(|device| device.eq_ignore_ascii_case(name))
-    {
+    if gg_api::project::is_windows_device(name) {
         return refused(format!(
             "a layout can't be named {name:?}, which Windows keeps for a device"
         ));
@@ -338,8 +333,10 @@ mod tests {
             ("a/b", "can't have '/'"),
             ("a.ron", "can't have '.'"),
             ("con", "Windows keeps for a device"),
+            ("Com0", "Windows keeps for a device"),
             ("Com1", "Windows keeps for a device"),
             (" LPT9 ", "Windows keeps for a device"),
+            ("lpt¹", "Windows keeps for a device"),
             ("nul", "Windows keeps for a device"),
             ("com²", "Windows keeps for a device"),
         ] {
@@ -347,5 +344,16 @@ mod tests {
             assert_eq!(error.code(), "dock.bad_layout_name");
             assert!(error.to_string().contains(why), "{typed:?}: {error}");
         }
+    }
+
+    #[test]
+    fn an_oversized_layout_file_is_refused() {
+        let dir = Scratch::new("dock-oversized");
+        let file = dir.0.join("layout.ron");
+        fs::create_dir_all(&dir.0).expect("a directory");
+        fs::write(&file, vec![b' '; MOST_LAYOUT as usize + 1]).expect("written");
+        let error = load(&file, None).expect_err("over the layout size cap");
+        assert_eq!(error.code(), "engine.dock_layout");
+        assert!(error.to_string().contains("over 1 MiB"), "{error}");
     }
 }

@@ -334,7 +334,7 @@ impl Handler<'_> {
         );
         let icon = self.app.icon.and_then(|png| {
             window_icon(png)
-                .inspect_err(|error| warn!(code = error.code().as_str(), "{error:#}"))
+                .inspect_err(|error| gg_core::log_warn!(error))
                 .ok()
         });
         // Hidden until the layers have loaded, so the player doesn't watch an empty window that

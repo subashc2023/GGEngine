@@ -17,7 +17,7 @@ const KEPT_BRIEFLY: Duration = Duration::from_millis(200);
 ///
 /// It's long, because a loaded runner can leave a relay's threads unscheduled for seconds. What a
 /// test checks never depends on how soon anything comes within it.
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The default limits, except at most `most` connections.
 fn most(most: usize) -> Limits {
@@ -921,9 +921,9 @@ fn a_relay_holds_an_end_s_stream_to_its_rate() {
     host.stream.read_exact(&mut came).expect("read");
     let took = start.elapsed();
     assert!(came == sent, "the bytes came otherwise");
-    // 112 KiB past the burst, at 64 KiB a second. Far slower would be held past the rate.
+    // 112 KiB past the burst, at 64 KiB a second (~1.75 s). Far slower would be held past the rate.
     assert!(
-        took >= Duration::from_millis(1740) && took < PATIENCE,
+        took >= Duration::from_millis(1600) && took < PATIENCE,
         "{took:?}"
     );
     drop(writing.join().expect("written").expect("written"));

@@ -53,11 +53,16 @@
 //! - An end binds each second, so that its router keeps the mapping. A bind 15 s after its
 //!   address's last proof is answered `prove`. The relay forwards nothing to an address proved 30 s
 //!   or more before.
+//! - Each end's binds are held to a rate (4 a second, bursts of 12). Binds past it are dropped
+//!   before computing HMACs or sending replies.
 //!
 //! A room is its host's while the host's connection lasts, and for 30 s after, for the host to take
-//! back with its lease. Meanwhile a joiner finds no host, and anyone else is refused. The relay
-//! checks no one's right to a room. The runs check it themselves: a joiner refuses an end that
-//! doesn't hold the key its code names, so a run that takes another's room fails every handshake.
+//! back with its lease. Meanwhile a joiner finds no host, and anyone else is refused. Each address
+//! keeps at most [`Limits::per_address`] such rooms (by [`key`]), and the relay keeps at most
+//! 65,536 in all; a leaving host evicts only its own address's oldest kept room, never another
+//! address's unexpired lease. The relay checks no one's right to a room. The runs check it
+//! themselves: a joiner refuses an end that doesn't hold the key its code names, so a run that
+//! takes another's room fails every handshake.
 //!
 //! A relay holds each end of a pair to its [`Limits`]' rates. It refuses a connection past the most
 //! it holds, in all or from one address. It answers that connection `refused <why>` before the
@@ -113,8 +118,11 @@ const PROOF: Duration = Duration::from_secs(30);
 /// room.
 const KEPT: Duration = Duration::from_secs(30);
 
-/// The most rooms a relay keeps for hosts that left them: about 8 MiB. Past it, the oldest kept
-/// room frees as another host leaves.
+/// The most rooms a relay keeps for hosts that left them: about 8 MiB.
+///
+/// Each address (by [`key`]) also keeps at most [`Limits::per_address`]. Past either cap, a
+/// leaving host evicts only its own address's oldest kept room; if the global cap is still full,
+/// the leaving room is freed rather than evicting another address's unexpired lease.
 const MOST_KEPT: usize = 65_536;
 
 /// The most bytes a line may have, its `\n` included. The reader drops a connection past it.

@@ -1343,7 +1343,7 @@ struct Unattended {
 fn a_stop_no_client_asks_about_goes_on_with_its_breakpoints_cleared() {
     let _waits = waits();
     let (mut api, session) = started("Api Unattended");
-    api.debugger().lease(Duration::from_millis(300));
+    api.debugger().lease(Duration::from_millis(1_500));
     let dir = Scratch::new("api-unattended");
     let (mut cx, mut host) = counting(&api, &dir);
     let pinging = session.clone();
@@ -1355,8 +1355,18 @@ fn a_stop_no_client_asks_about_goes_on_with_its_breakpoints_cleared() {
         let mut pinged = Client::connect(&pinging, "pinger", DEADLINE).expect("it connects");
         let stopped = client.call_as("debug", asked).expect("an answer");
         let pulse: Pulse = pinged.call_as("ping", ()).expect("a pulse");
-        std::thread::sleep(Duration::from_millis(1_000));
-        let later = pinged.call_as("ping", ()).expect("a pulse");
+        let waited = Instant::now();
+        let later = loop {
+            let next: Pulse = pinged.call_as("ping", ()).expect("a pulse");
+            if next.waiting.as_deref() != Some("breakpoint") && next.frames > pulse.frames {
+                break next;
+            }
+            assert!(
+                waited.elapsed() < DEADLINE,
+                "stop never lapsed after its lease: {next:?}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
         let after = client.call_as("debug", json!({})).expect("an answer");
         let go_on = json!({"action": "continue"});
         let refused = client.call("debug", go_on).expect_err("refused");

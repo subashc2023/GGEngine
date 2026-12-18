@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use gg_core::Result;
 use gg_core::math::{Mat4, Vec2, Vec4};
-use tracing::{info, warn};
+use tracing::info;
 
 use super::flow::{self, Cover, Flow, Happened, Stage};
 use super::held_input::HeldInput;
@@ -463,7 +463,7 @@ impl Shell {
         }
         let music = game.music.as_ref().and_then(|path| {
             let added = cx.add_music("the menus' music", path);
-            (added.inspect_err(|error| warn!(code = error.code().as_str(), "{error:#}"))).ok()
+            (added.inspect_err(|error| gg_core::log_warn!(error))).ok()
         });
         let opened: Option<Arc<str>> = super::opened(cx).map(Arc::from);
         let scene = |named: &Option<String>| match named {

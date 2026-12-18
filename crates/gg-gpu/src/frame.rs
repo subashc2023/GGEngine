@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use gg_core::{Error, Result};
-use tracing::{error, warn};
+use tracing::error;
 
 use crate::bindless::PUSH_CONSTANTS;
 use crate::buffer::Buffer;
@@ -1027,9 +1027,10 @@ impl Frames {
 fn skip_lost(acquired: Result<Option<u32>>, target: usize) -> Result<Option<u32>> {
     match acquired {
         Err(error) if target > 0 && failure(&error) != Failure::Device => {
-            warn!(
-                code = error.code().as_str(),
-                target, "{error:#}; the frame goes on without the swapchain"
+            gg_core::log_warn!(
+                error,
+                target,
+                "{error:#}; the frame goes on without the swapchain"
             );
             Ok(None)
         }
@@ -2552,8 +2553,8 @@ impl<'a> Frame<'a> {
                 match heard(i, &error, swapchain.lost()) {
                     Heard::Device => drop(device_lost.get_or_insert(error)),
                     Heard::Returned => drop(first.get_or_insert(error)),
-                    Heard::Logged => warn!(
-                        code = error.code().as_str(),
+                    Heard::Logged => gg_core::log_warn!(
+                        error,
                         target = i,
                         "{error:#}; the frames go on without the swapchain until it's made again"
                     ),
@@ -2596,7 +2597,7 @@ fn outcome(device_lost: Option<Error>, first: Option<Error>) -> Result<()> {
     match (device_lost, first) {
         (Some(device_lost), first) => {
             if let Some(error) = first {
-                warn!(code = error.code().as_str(), "{error:#}");
+                gg_core::log_warn!(error);
             }
             Err(device_lost)
         }
@@ -2621,7 +2622,7 @@ impl Drop for Frame<'_> {
         if !self.submitted
             && let Err(error) = self.finish()
         {
-            error!(code = error.code().as_str(), "{error:#}");
+            gg_core::log_error!(error);
         }
         self.frames.spare_targets = emptied(std::mem::take(&mut self.targets));
     }

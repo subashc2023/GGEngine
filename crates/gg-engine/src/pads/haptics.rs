@@ -247,19 +247,19 @@ fn follow(shared: &Shared) {
     let _ends = Ends(shared);
     let mut open: Option<Engines> = None;
     let mut warned = false;
-    while let Some((haptics, swapped, motors)) = next(shared, &mut open) {
+    while let Some((pad, swapped, motors)) = next(shared, &mut open) {
         if swapped {
             open = None;
         }
-        let Some(haptics) = haptics else { continue };
+        let Some((pad, haptics)) = pad else { continue };
         if let Err(problem) = shake(&*haptics, &mut open, motors) {
             if !mem::replace(&mut warned, true) {
                 warn!(
                     code = codes::ENGINE_RUMBLE.as_str(),
-                    "A gamepad doesn't shake: {problem}"
+                    pad, "A gamepad doesn't shake: {problem}"
                 );
             } else {
-                debug!("A gamepad doesn't shake: {problem}");
+                debug!(pad, "A gamepad doesn't shake: {problem}");
             }
         }
     }
@@ -294,8 +294,9 @@ fn shake(
     followed
 }
 
-/// What the thread is to do next: the pad's haptics, whether the pad changed, and its motors.
-type Next = (Option<Arc<dyn Haptics>>, bool, [Told; 2]);
+/// What the thread is to do next: the pad's ID and haptics, whether the pad changed, and its
+/// motors.
+type Next = (Option<(u64, Arc<dyn Haptics>)>, bool, [Told; 2]);
 
 /// Waits for something to do, closing `open` once it's [`IDLE`]. `None` as the run ends.
 fn next(shared: &Shared, open: &mut Option<Engines>) -> Option<Next> {
@@ -319,12 +320,15 @@ fn next(shared: &Shared, open: &mut Option<Engines>) -> Option<Next> {
     if wanted.ends {
         return None;
     }
-    let haptics = wanted.pad.as_ref().map(|(_, haptics)| Arc::clone(haptics));
+    let pad = wanted
+        .pad
+        .as_ref()
+        .map(|(pad, haptics)| (*pad, Arc::clone(haptics)));
     let motors = wanted.motors;
     for told in &mut wanted.motors {
         (told.new, told.cut) = (false, false);
     }
-    Some((haptics, mem::take(&mut wanted.swapped), motors))
+    Some((pad, mem::take(&mut wanted.swapped), motors))
 }
 
 /// A pad's actuators, as GameController gives them.

@@ -54,6 +54,9 @@ pub(crate) struct Map {
     pixels: Vec<u8>,
     /// The topmost z of each image drawn this frame, in `written`'s order.
     tops: Vec<f64>,
+    /// `Textures::count()` when adding a page last failed, so later frames neither reallocate a
+    /// blank page nor warn again until `Textures` changes.
+    failed_at: Option<u32>,
 }
 
 /// A chunk's image on the map.
@@ -92,18 +95,41 @@ impl Map {
             return;
         }
         let pages = (chunks / SLOTS + 1).min(MAX_PAGES);
+        if self.failed_at == Some(textures.count()) {
+            return;
+        }
         while self.pages.len() < pages {
+            if textures.room() == 0 {
+                if self.failed_at.is_none() {
+                    tracing::warn!(
+                        code = codes::ENGINE_NO_MAP_PAGE.as_str(),
+                        pages = self.pages.len(),
+                        "the sprite map has {} pages and can't make another: the renderer holds \
+                         no more textures",
+                        self.pages.len()
+                    );
+                }
+                self.failed_at = Some(textures.count());
+                return;
+            }
             let _zone = gg_core::zone!("map page");
             let name = format!("sprite map {}", self.pages.len());
             let blank = vec![0; (PAGE * PAGE * 4) as usize];
             let page = match textures.add_written(&name, [PAGE; 2], &blank) {
-                Ok(page) => page,
+                Ok(page) => {
+                    self.failed_at = None;
+                    page
+                }
                 Err(error) => {
-                    tracing::warn!(
-                        code = codes::ENGINE_NO_MAP_PAGE.as_str(),
-                        "the sprite map has {} pages and can't make another: {error:#}",
-                        self.pages.len()
-                    );
+                    if self.failed_at.is_none() {
+                        tracing::warn!(
+                            code = codes::ENGINE_NO_MAP_PAGE.as_str(),
+                            pages = self.pages.len(),
+                            "the sprite map has {} pages and can't make another: {error:#}",
+                            self.pages.len()
+                        );
+                    }
+                    self.failed_at = Some(textures.count());
                     return;
                 }
             };
@@ -522,5 +548,47 @@ mod tests {
         frame(&world, &mut scratch, &mut textures);
         assert_eq!(scratch.map.written.len(), 1);
         assert_eq!(texel(&scratch, [0, 0], [5, 5]), [0, 255, 0, 255]);
+    }
+
+    /// A full `Textures` warns `engine.no_map_page` once across repeated frames and resets once a
+    /// page succeeds again.
+    #[test]
+    fn full_textures_warns_once_and_resets_when_room_returns() {
+        let mut full = Textures::default();
+        let pixel = [0u8; 4];
+        while full.room() > 0 {
+            full.add_written("fill", [1, 1], &pixel).expect("fits");
+        }
+        let logged = crate::testing::logged();
+        let mut map = super::Map {
+            below: Some(2.0),
+            scale: Some(1.0),
+            ..super::Map::default()
+        };
+        for _ in 0..5 {
+            map.prepare(&mut full, 1);
+        }
+        let warnings: Vec<_> = logged
+            .codes
+            .try_iter()
+            .filter(|code| code == "engine.no_map_page")
+            .collect();
+        assert_eq!(warnings.len(), 1, "warned once while full");
+        assert!(map.pages.is_empty());
+
+        let mut fresh = Textures::default();
+        map.prepare(&mut fresh, 1);
+        assert_eq!(map.pages.len(), 1, "recovered when room returned");
+
+        // Filling the renderer again when a second page is needed warns once more.
+        for _ in 0..3 {
+            map.prepare(&mut full, super::SLOTS);
+        }
+        let warnings: Vec<_> = logged
+            .codes
+            .try_iter()
+            .filter(|code| code == "engine.no_map_page")
+            .collect();
+        assert_eq!(warnings.len(), 1, "latch reset after success");
     }
 }

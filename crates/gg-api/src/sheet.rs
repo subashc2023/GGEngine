@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Failure;
 use crate::codes;
+use crate::project::is_folder_name;
 
 /// A set of sprite sheets' description, as its `.sheet` file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,14 +84,131 @@ impl Sheet {
         text
     }
 
-    /// Reads a sheet's description.
+    /// Reads a sheet's text, and checks it like [`check`](Self::check).
+    ///
+    /// # Errors
+    ///
+    /// - `sheet.bad`: the text isn't a sheet's, such as one with an unknown field, or `check`
+    ///   fails. The message starts with the line and column where ron stopped for syntax errors.
+    pub fn parse(text: &str) -> Result<Self, Failure> {
+        let sheet: Self = ron::from_str(text).map_err(|error| {
+            let at = error.span.end;
+            let message = format!("{}:{}: {}", at.line, at.col, error.code);
+            Failure::new(codes::SHEET_BAD, message)
+        })?;
+        sheet.check()?;
+        Ok(sheet)
+    }
+
+    /// Checks the sheet's dimensions, grid layout, float fields and map names.
+    ///
+    /// # Errors
+    ///
+    /// - `sheet.bad`: zero `size`, `cell`, `columns` or `directions`; gutter or grid arithmetic
+    ///   overflow; `size` too small to hold the grid; non-finite or out-of-range float fields; or
+    ///   empty, duplicate or unsafe `maps` entries.
+    pub fn check(&self) -> Result<(), Failure> {
+        let bad = |message: String| Err(Failure::new(codes::SHEET_BAD, message));
+        if self.size[0] == 0 || self.size[1] == 0 {
+            return bad(format!(
+                "`size` must have non-zero width and height, not {}×{}",
+                self.size[0], self.size[1]
+            ));
+        }
+        if self.cell[0] == 0 || self.cell[1] == 0 {
+            return bad(format!(
+                "`cell` must have non-zero width and height, not {}×{}",
+                self.cell[0], self.cell[1]
+            ));
+        }
+        if self.columns == 0 {
+            return bad("`columns` must be at least 1".to_owned());
+        }
+        if self.directions == 0 {
+            return bad("`directions` must be at least 1".to_owned());
+        }
+        let Some(double_gutter) = self.gutter.checked_mul(2) else {
+            return bad("`gutter` overflows".to_owned());
+        };
+        let Some(cell_w) = self.cell[0].checked_add(double_gutter) else {
+            return bad("`cell` width with gutters overflows".to_owned());
+        };
+        let Some(cell_h) = self.cell[1].checked_add(double_gutter) else {
+            return bad("`cell` height with gutters overflows".to_owned());
+        };
+        let Some(grid_w) = cell_w.checked_mul(self.columns) else {
+            return bad("`columns` width overflows".to_owned());
+        };
+        if grid_w > self.size[0] {
+            return bad(format!(
+                "`size` width {} is smaller than {} columns of {} pixels",
+                self.size[0], self.columns, cell_w
+            ));
+        }
+        let model_rows = self.models.len().max(1).div_ceil(self.columns as usize);
+        let Some(rows) = u32::try_from(model_rows)
+            .ok()
+            .and_then(|rows| rows.checked_mul(self.directions))
+        else {
+            return bad("grid rows overflow".to_owned());
+        };
+        let Some(grid_h) = cell_h.checked_mul(rows) else {
+            return bad("grid height overflows".to_owned());
+        };
+        if grid_h > self.size[1] {
+            return bad(format!(
+                "`size` height {} is smaller than {} rows of {} pixels",
+                self.size[1], rows, cell_h
+            ));
+        }
+        if self
+            .tile
+            .is_some_and(|side| !side.is_finite() || side <= 0.0)
+        {
+            return bad("`tile` must be finite and positive".to_owned());
+        }
+        if !self.pixels_per_metre.is_finite() || self.pixels_per_metre <= 0.0 {
+            return bad("`pixels_per_metre` must be finite and positive".to_owned());
+        }
+        if !self.y_scale.is_finite() || self.y_scale <= 0.0 {
+            return bad("`y_scale` must be finite and positive".to_owned());
+        }
+        if !self.span.is_finite() || self.span <= 0.0 {
+            return bad("`span` must be finite and positive".to_owned());
+        }
+        if !self.pivot.into_iter().all(f32::is_finite) {
+            return bad("`pivot` must be finite".to_owned());
+        }
+        if !self.camera.into_iter().all(f32::is_finite) {
+            return bad("`camera` must be finite".to_owned());
+        }
+        if !self.glow.is_finite() || self.glow < 0.0 {
+            return bad("`glow` must be finite and non-negative".to_owned());
+        }
+        if self.maps.is_empty() {
+            return bad("`maps` must name at least one map".to_owned());
+        }
+        for (index, map) in self.maps.iter().enumerate() {
+            if map.starts_with('.') || !is_folder_name(map) {
+                return bad(format!(
+                    "`maps` holds `{map}`, which isn't a valid map name"
+                ));
+            }
+            if self.maps[..index].contains(map) {
+                return bad(format!("`maps` holds `{map}` twice"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a sheet's description and checks it like [`check`](Self::check).
     ///
     /// # Errors
     ///
     /// - `sheet.read`: the file can't be read, isn't a regular file, isn't UTF-8, or is over
     ///   [`MOST_BYTES`](Self::MOST_BYTES).
-    /// - `sheet.bad`: its text isn't a sheet's. The message starts with the path, then the line
-    ///   and column where ron stopped.
+    /// - `sheet.bad`: its text isn't a sheet's, or fails [`check`](Self::check). The message
+    ///   starts with the path.
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let unread = |detail: &dyn std::fmt::Display| {
             let message = format!("can't read the sheet {}: {detail}", path.display());
@@ -116,10 +234,9 @@ impl Sheet {
             return Err(unread(&format!("file exceeds {} bytes", Self::MOST_BYTES)));
         }
         let text = String::from_utf8(bytes).map_err(|error| unread(&error))?;
-        ron::from_str(&text).map_err(|error| {
-            let at = error.span.end;
-            let message = format!("{}:{}:{}: {}", path.display(), at.line, at.col, error.code);
-            Failure::new(codes::SHEET_BAD, message)
+        Self::parse(&text).map_err(|failure| {
+            let message = format!("{}: {}", path.display(), failure.message);
+            Failure::new(failure.code, message)
         })
     }
 }
@@ -151,7 +268,7 @@ mod tests {
     #[test]
     fn a_sheets_text_reads_back() {
         let sheet = sheet();
-        let read: Sheet = ron::from_str(&sheet.text()).expect("reads");
+        let read = Sheet::parse(&sheet.text()).expect("reads");
         assert_eq!(read, sheet);
     }
 
@@ -161,6 +278,85 @@ mod tests {
         assert_eq!(sheet.at(0, 0), [2, 2]);
         assert_eq!(sheet.at(1, 0), [70, 2]);
         assert_eq!(sheet.at(2, 0), [2, 134]);
+    }
+
+    #[test]
+    fn sheet_read_and_check_refuse_invalid_fields() {
+        let dir = std::env::temp_dir().join(format!("gg-api-sheet-invalid-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+
+        let valid_path = dir.join("valid.sheet");
+        fs::write(&valid_path, sheet().text()).expect("valid sheet");
+        assert_eq!(Sheet::read(&valid_path).expect("valid reads"), sheet());
+
+        type Change = fn(&mut Sheet);
+        let cases: [(Change, &str); 32] = [
+            (|s| s.size = [0, 272], "size"),
+            (|s| s.size = [136, 0], "size"),
+            (|s| s.cell = [0, 128], "cell"),
+            (|s| s.cell = [64, 0], "cell"),
+            (|s| s.columns = 0, "columns"),
+            (|s| s.directions = 0, "directions"),
+            (|s| s.gutter = u32::MAX, "gutter"),
+            (|s| s.gutter = u32::MAX / 2 + 1, "gutter"),
+            (
+                |s| {
+                    s.cell = [u32::MAX, 128];
+                    s.gutter = 1;
+                },
+                "cell",
+            ),
+            (|s| s.size = [135, 272], "size"),
+            (|s| s.size = [136, 263], "size"),
+            (|s| s.directions = 2, "size"),
+            (|s| s.tile = Some(0.0), "tile"),
+            (|s| s.tile = Some(-1.0), "tile"),
+            (|s| s.tile = Some(f32::NAN), "tile"),
+            (|s| s.tile = Some(f32::INFINITY), "tile"),
+            (|s| s.pixels_per_metre = 0.0, "pixels_per_metre"),
+            (|s| s.pixels_per_metre = f32::NAN, "pixels_per_metre"),
+            (|s| s.y_scale = -1.0, "y_scale"),
+            (|s| s.y_scale = f32::INFINITY, "y_scale"),
+            (|s| s.span = 0.0, "span"),
+            (|s| s.span = f32::NAN, "span"),
+            (|s| s.pivot = [f32::NAN, 0.0], "pivot"),
+            (|s| s.pivot = [0.0, f32::NEG_INFINITY], "pivot"),
+            (|s| s.camera = [f32::NAN, 0.0, 0.0, 1.0], "camera"),
+            (|s| s.glow = -0.5, "glow"),
+            (|s| s.glow = f32::INFINITY, "glow"),
+            (|s| s.maps.clear(), "maps"),
+            (|s| s.maps = vec!["".into()], "maps"),
+            (|s| s.maps = vec!["../evil".into()], "maps"),
+            (|s| s.maps = vec!["CON".into()], "maps"),
+            (|s| s.maps = vec!["color".into(), "color".into()], "maps"),
+        ];
+        for (index, (change, field)) in cases.into_iter().enumerate() {
+            let mut bad = sheet();
+            change(&mut bad);
+            let check_err = bad.check().expect_err(field);
+            assert_eq!(check_err.code, codes::SHEET_BAD, "case {index} ({field})");
+            assert!(
+                check_err.message.contains(field),
+                "case {index}: {check_err:?}"
+            );
+
+            let path = dir.join(format!("bad-{index}.sheet"));
+            fs::write(&path, bad.text()).expect("write bad sheet");
+            let read_err = Sheet::read(&path).expect_err(field);
+            assert_eq!(read_err.code, codes::SHEET_BAD, "case {index} ({field})");
+            assert!(
+                read_err.message.contains(field),
+                "case {index}: {read_err:?}"
+            );
+        }
+        for bad_map in ["/abs", "a/b", r"a\b", ".hidden", "normal.", "lpt0"] {
+            let mut bad = sheet();
+            bad.maps = vec![bad_map.into()];
+            let err = bad.check().expect_err(bad_map);
+            assert_eq!(err.code, codes::SHEET_BAD, "{bad_map:?}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

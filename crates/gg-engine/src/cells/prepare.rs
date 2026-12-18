@@ -15,7 +15,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use gg_core::{Error, Result};
-use tracing::warn;
 
 use super::{Cell, Entering};
 use crate::assets::Asset;
@@ -216,8 +215,8 @@ impl Preparing {
             match Threads::start() {
                 Ok(threads) => self.workers = Workers::Threads(Some(threads)),
                 Err(error) => {
-                    warn!(
-                        code = error.code().as_str(),
+                    gg_core::log_warn!(
+                        error,
                         "{error:#}; cells are prepared on the main thread as they're asked for"
                     );
                     self.workers = Workers::default();

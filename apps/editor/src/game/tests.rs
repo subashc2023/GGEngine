@@ -2758,6 +2758,55 @@ fn the_games_events_reach_the_logs_with_their_codes_and_fields() {
     assert_eq!(logs, expected);
 }
 
+/// Dropped game log events (`read.missed > 0`) prepend a warning entry in the Logs panel.
+#[test]
+fn missed_log_events_surface_a_warning_in_the_logs() {
+    use gg_api::LogEvents;
+    use serde_json::value::RawValue;
+
+    let mut game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
+    let (asks, _) = mpsc::channel();
+    let (_, answers) = mpsc::channel();
+    let (log, logged) = mpsc::channel();
+    let (picks, _) = mpsc::channel();
+    let (_, picked) = mpsc::channel();
+    let (pixel_asks, _) = mpsc::channel();
+    let (_, pixels_read) = mpsc::channel();
+    game.talker = Some(Talker {
+        asks,
+        answers,
+        logged,
+        picks,
+        picked,
+        pixel_asks,
+        pixels_read,
+    });
+    let raw = RawValue::from_string(r#"{"level":"INFO","message":"Back online"}"#.to_owned())
+        .expect("valid JSON");
+    let read = LogEvents {
+        run: 1,
+        next: 10,
+        end: 10,
+        missed: 4,
+        events: vec![raw],
+    };
+    log.send(super::run::read_events(&read)).expect("sent");
+    game.take_logged();
+    let logs: Vec<_> = (game.logs.iter())
+        .map(|logged| (logged.level, logged.text.as_str()))
+        .collect();
+    assert_eq!(
+        logs,
+        [
+            (
+                Level::Warn,
+                "[editor.logs_missed] Missed 4 log events (dropped or too long to keep)  missed=4",
+            ),
+            (Level::Info, "Back online"),
+        ]
+    );
+}
+
 /// A primary-button drag from `from` to `to`, an event a frame.
 ///
 /// The pointer goes past a click's reach the frame after the press, then to `to`, then lets go.

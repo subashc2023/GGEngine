@@ -19,7 +19,7 @@ use gg_core::{Error, Result};
 use ron::extensions::Extensions;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "dev")]
-use tracing::{info, warn};
+use tracing::info;
 
 use super::{Actions, Binding, Change, Direction, Source};
 use crate::{Context, Key, MouseButton, PadButton, Stick, Trigger};
@@ -133,6 +133,8 @@ struct Watch {
     /// The file's modified time and length as last read. `None` while there's no file.
     stamp: Option<(SystemTime, u64)>,
     looked: Option<Instant>,
+    /// The failing stamp that already warned, so transient I/O retries warn once per stamp.
+    warned_stamp: Option<(SystemTime, u64)>,
 }
 
 impl Deref for ActionFile {
@@ -179,26 +181,37 @@ impl ActionFile {
         if stamp == watch.stamp {
             return;
         }
-        let read = match stamp {
-            None => Ok(Actions::default()),
-            // The file is being written, or held by its writer. A later look reads it, because
-            // the kept stamp stays unchanged.
-            Some(_) => match std::fs::read_to_string(&watch.path) {
-                Ok(text) => parse(&watch.path, &text),
-                Err(_) => return,
-            },
-        };
-        watch.stamp = stamp;
-        let mut actions = match read {
-            Ok(actions) => actions,
-            Err(error) => {
-                warn!(
-                    code = error.code().as_str(),
-                    path = %watch.path.display(),
-                    "{error:#}; the actions stay as they were"
-                );
-                return;
+        let mut actions = match stamp {
+            None => {
+                watch.stamp = None;
+                watch.warned_stamp = None;
+                Actions::default()
             }
+            Some(current) => match read_bounded(&cx.project.files, &watch.path) {
+                Ok(Some(actions)) => {
+                    watch.stamp = Some(current);
+                    watch.warned_stamp = None;
+                    actions
+                }
+                Ok(None) => {
+                    // Transient delete+recreate race: wait for the next poll to confirm deletion.
+                    return;
+                }
+                Err((error, transient_io)) => {
+                    if !transient_io {
+                        watch.stamp = Some(current);
+                    }
+                    if watch.warned_stamp != Some(current) {
+                        watch.warned_stamp = Some(current);
+                        gg_core::log_warn!(
+                            &error,
+                            path = %watch.path.display(),
+                            "{error:#}; the actions stay as they were"
+                        );
+                    }
+                    return;
+                }
+            },
         };
         self.actions
             .event_shared(cx, &crate::Event::Focused(false), changed);
@@ -230,21 +243,11 @@ impl Context {
     pub fn load_actions(&mut self, path: impl AsRef<Path>) -> Result<ActionFile> {
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let bad = |why: String| {
-            let message = format!("can't read the actions at {}: {why}", path.display());
-            Error::new(gg_core::codes::ACTIONS_BAD_FILE, message)
-        };
         #[cfg(feature = "dev")]
         let stamp = stamp(path);
-        let actions = match self.project.files.read(path, MOST + 1) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Actions::default(),
-            Err(error) => return Err(bad(error.to_string())),
-            Ok(bytes) if bytes.len() as u64 > MOST => return Err(bad("it's over 1 MiB".into())),
-            Ok(bytes) => {
-                let text = String::from_utf8(bytes).map_err(|error| bad(error.to_string()))?;
-                parse(path, &text)?
-            }
-        };
+        let actions = read_bounded(&self.project.files, path)
+            .map_err(|(error, _)| error)?
+            .unwrap_or_default();
         Ok(ActionFile {
             actions,
             #[cfg(feature = "dev")]
@@ -252,8 +255,32 @@ impl Context {
                 path: path.to_owned(),
                 stamp,
                 looked: None,
+                warned_stamp: None,
             }),
         })
+    }
+}
+
+/// Reads and parses the actions file at `path` within [`MOST`]. `Ok(None)` if the file isn't there.
+///
+/// The error flag is `true` for I/O read failures (which may clear without changing mtime/length)
+/// and `false` for deterministic size, UTF-8, or parse failures.
+fn read_bounded(
+    files: &crate::package::Files,
+    path: &Path,
+) -> std::result::Result<Option<Actions<ActionName>>, (Error, bool)> {
+    let bad = |why: String| {
+        let message = format!("can't read the actions at {}: {why}", path.display());
+        Error::new(gg_core::codes::ACTIONS_BAD_FILE, message)
+    };
+    match files.read(path, MOST + 1) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err((bad(error.to_string()), true)),
+        Ok(bytes) if bytes.len() as u64 > MOST => Err((bad("it's over 1 MiB".into()), false)),
+        Ok(bytes) => {
+            let text = String::from_utf8(bytes).map_err(|error| (bad(error.to_string()), false))?;
+            parse(path, &text).map(Some).map_err(|error| (error, false))
+        }
     }
 }
 
@@ -735,5 +762,77 @@ mod tests {
         actions.watch.as_mut().expect("watched").looked = None;
         actions.look(&mut cx, |_| ());
         assert!(actions.controls().bindings.is_empty(), "deleted");
+    }
+
+    /// Hot-reload enforces the 1 MiB bound, warns once on persistent read or parse errors instead
+    /// of retrying silently or spamming, and clears the latch once the file changes or loads.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn hot_reload_caps_size_and_warns_once_on_persistent_errors() {
+        let scratch = crate::dirs::tests::Scratch::new("action-file-reload-errors");
+        std::fs::create_dir_all(&scratch.0).expect("a directory");
+        let path = scratch.0.join("actions.ron");
+        std::fs::write(&path, FILE).expect("written");
+        let mut cx = Context::seeded(1).root(&scratch.0);
+        let mut actions = cx.load_actions(&path).expect("loaded");
+        let original = actions.controls().bindings.clone();
+
+        let look_now = |actions: &mut ActionFile, cx: &mut Context| {
+            actions.watch.as_mut().expect("watched").looked = None;
+            actions.look(cx, |_| ());
+        };
+        let logged = crate::test_support::logged();
+        let take_codes = || logged.codes.try_iter().collect::<Vec<_>>();
+
+        // Oversized file (> 1 MiB) is rejected once and leaves bindings intact.
+        std::fs::write(&path, vec![b' '; MOST as usize + 1]).expect("written");
+        look_now(&mut actions, &mut cx);
+        look_now(&mut actions, &mut cx);
+        assert_eq!(actions.controls().bindings, original);
+        assert_eq!(take_codes(), ["actions.bad_file"]);
+
+        // Invalid UTF-8 (`InvalidData`) warns once and does not spin silently.
+        std::fs::write(&path, [0xff_u8, 0xfe]).expect("written");
+        look_now(&mut actions, &mut cx);
+        look_now(&mut actions, &mut cx);
+        assert_eq!(actions.controls().bindings, original);
+        assert_eq!(take_codes(), ["actions.bad_file"]);
+
+        // Unreadable file (`PermissionDenied`) warns once while unreadable and reloads cleanly
+        // once permissions return, even if `(mtime, len)` never changes.
+        let single = "[(name: \"Jump\", kind: button, bindings: [[key(\"Space\")]])]";
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&path, single).expect("written");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod 000");
+            let unreadable = std::fs::read(&path).is_err();
+            if unreadable {
+                look_now(&mut actions, &mut cx);
+                look_now(&mut actions, &mut cx);
+                assert_eq!(actions.controls().bindings, original);
+                assert_eq!(take_codes(), ["actions.bad_file"]);
+            }
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 600");
+            if unreadable {
+                look_now(&mut actions, &mut cx);
+                assert_eq!(actions.controls().bindings.len(), 1);
+                assert_eq!(take_codes(), [gg_api::events::ACTIONS_BOUND]);
+            }
+        }
+
+        // Valid save reloads cleanly and resets the latch for any later failure.
+        std::fs::write(&path, single).expect("written");
+        look_now(&mut actions, &mut cx);
+        assert_eq!(actions.controls().bindings.len(), 1);
+        let _ = take_codes();
+
+        std::fs::write(&path, [0xff_u8, 0xfe, 0xfd]).expect("written");
+        look_now(&mut actions, &mut cx);
+        look_now(&mut actions, &mut cx);
+        assert_eq!(actions.controls().bindings.len(), 1);
+        assert_eq!(take_codes(), ["actions.bad_file"]);
     }
 }

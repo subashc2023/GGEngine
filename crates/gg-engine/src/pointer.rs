@@ -265,10 +265,7 @@ impl Pointers {
         if self.drawn.as_ref().is_none_or(|made| longer(made) != side) {
             let made = self.make(side);
             if let Err(error) = self.upload(textures, &made) {
-                warn!(
-                    code = error.code().as_str(),
-                    "{error:#}; the OS draws the pointer"
-                );
+                gg_core::log_warn!(error, "{error:#}; the OS draws the pointer");
                 self.broken = true;
                 return;
             }
@@ -323,11 +320,8 @@ impl Pointers {
     fn make(&mut self, side: u32) -> Made {
         let (image, hotspot) = self.image.get_or_insert_with(|| {
             let given = self.given.map(|(png, hotspot)| decode(png, hotspot));
-            let given = given.and_then(|image| {
-                image
-                    .inspect_err(|error| warn!(code = error.code().as_str(), "{error:#}"))
-                    .ok()
-            });
+            let given =
+                given.and_then(|image| image.inspect_err(|error| gg_core::log_warn!(error)).ok());
             given.unwrap_or_else(|| {
                 decode(ARROW, ARROW_TIP).expect("the engine's pointer is a PNG with its tip inside")
             })

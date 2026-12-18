@@ -14,6 +14,7 @@ use std::time::Instant;
 use nu_ansi_term::{Color, Style};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::field::RecordFields;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
 use tracing_subscriber::registry::LookupSpan;
@@ -87,13 +88,13 @@ where
             write!(w, "{}", s.dim.prefix())?;
             let mut separator = "  in ";
             for span in scope.from_root() {
-                write!(w, "{separator}{}", span.name())?;
+                write!(w, "{separator}{}", Value::Str(span.name()))?;
                 separator = " > ";
                 let extensions = span.extensions();
                 if let Some(fields) = extensions.get::<FormattedFields<N>>()
                     && !fields.is_empty()
                 {
-                    write!(w, "{{{fields}}}")?;
+                    write!(w, "{{{}}}", Value::Str(fields))?;
                 }
             }
             write!(w, "{}", s.dim.suffix())?;
@@ -252,27 +253,27 @@ impl Fields<'_, '_> {
 // `%` and `?` values arrive through `record_debug`, so they count as text at any type.
 impl Visit for Fields<'_, '_> {
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.write(field, Value::Debug(&value), self.s.number);
+        self.write(field, Value::Primitive(&value), self.s.number);
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.write(field, Value::Debug(&value), self.s.number);
+        self.write(field, Value::Primitive(&value), self.s.number);
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.write(field, Value::Debug(&value), self.s.number);
+        self.write(field, Value::Primitive(&value), self.s.number);
     }
 
     fn record_i128(&mut self, field: &Field, value: i128) {
-        self.write(field, Value::Debug(&value), self.s.number);
+        self.write(field, Value::Primitive(&value), self.s.number);
     }
 
     fn record_u128(&mut self, field: &Field, value: u128) {
-        self.write(field, Value::Debug(&value), self.s.number);
+        self.write(field, Value::Primitive(&value), self.s.number);
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.write(field, Value::Debug(&value), self.s.boolean);
+        self.write(field, Value::Primitive(&value), self.s.boolean);
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
@@ -284,12 +285,89 @@ impl Visit for Fields<'_, '_> {
     }
 }
 
+/// Formats span fields with the same quoting and control-character escaping as event fields.
+pub(super) struct SpanFields;
+
+impl<'writer> FormatFields<'writer> for SpanFields {
+    fn format_fields<R: RecordFields>(
+        &self,
+        mut writer: Writer<'writer>,
+        fields: R,
+    ) -> fmt::Result {
+        let mut visitor = SpanVisitor {
+            w: &mut writer,
+            first: true,
+            result: Ok(()),
+        };
+        fields.record(&mut visitor);
+        visitor.result
+    }
+}
+
+/// Writes a span's fields as space-separated `name=value` pairs through [`Quoted`].
+struct SpanVisitor<'a, 'w> {
+    w: &'a mut Writer<'w>,
+    first: bool,
+    result: fmt::Result,
+}
+
+impl SpanVisitor<'_, '_> {
+    fn write(&mut self, field: &Field, value: Value<'_>) {
+        if self.result.is_err() {
+            return;
+        }
+        let separator = if std::mem::take(&mut self.first) {
+            ""
+        } else {
+            " "
+        };
+        let name = field.name().strip_prefix("r#").unwrap_or(field.name());
+        self.result = write!(self.w, "{separator}{name}={}", Quoted(value));
+    }
+}
+
+impl Visit for SpanVisitor<'_, '_> {
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.write(field, Value::Primitive(&value));
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.write(field, Value::Primitive(&value));
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.write(field, Value::Primitive(&value));
+    }
+
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        self.write(field, Value::Primitive(&value));
+    }
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        self.write(field, Value::Primitive(&value));
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.write(field, Value::Primitive(&value));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.write(field, Value::Str(value));
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.write(field, Value::Debug(value));
+    }
+}
+
 /// A field's value, with control characters escaped.
 ///
 /// The escapes stop a logged string from moving the cursor or changing colors.
 #[derive(Clone, Copy)]
 enum Value<'a> {
     Str(&'a str),
+    /// A number or bool whose debug text is plain ASCII without spaces, quotes or control chars.
+    Primitive(&'a dyn fmt::Debug),
     Debug(&'a dyn fmt::Debug),
 }
 
@@ -298,21 +376,40 @@ impl fmt::Display for Value<'_> {
         let mut f = Escape(f);
         match self {
             Value::Str(text) => f.write_str(text),
-            Value::Debug(value) => write!(f, "{value:?}"),
+            Value::Primitive(value) | Value::Debug(value) => write!(f, "{value:?}"),
         }
     }
 }
 
-/// A value after the message. It's quoted if empty or holding spaces, so that its end is clear.
+/// Whether a field value needs quotes to stay readable and free of raw control characters.
+fn needs_quoting(text: &str) -> bool {
+    text.is_empty()
+        || text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '='))
+}
+
+/// Writes `text` quoted and escaped when [`needs_quoting`] says so, or verbatim otherwise.
+fn write_quoted(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    if needs_quoting(text) {
+        write!(f, "{text:?}")
+    } else {
+        f.write_str(text)
+    }
+}
+
+/// A value after the message. It's quoted if empty or holding spaces, quotes, `=` or control chars.
 struct Quoted<'a>(Value<'a>);
 
 impl fmt::Display for Quoted<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Value::Str(text) if text.is_empty() || text.contains(char::is_whitespace) => {
-                write!(f, "{text:?}")
+            Value::Str(text) => write_quoted(f, text),
+            Value::Primitive(value) => write!(f, "{value:?}"),
+            Value::Debug(value) => {
+                let rendered = format!("{value:?}");
+                write_quoted(f, &rendered)
             }
-            value => value.fmt(f),
         }
     }
 }
@@ -340,7 +437,41 @@ impl fmt::Write for Escape<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::layer::SubscriberExt;
+
     use super::*;
+
+    /// A shared in-memory writer for capturing formatted console lines in tests.
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl Capture {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().expect("lock").clone()).expect("utf8")
+        }
+    }
+
+    impl io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
 
     #[test]
     fn values_escape_control_characters_and_continue_lines_at_the_message() {
@@ -351,5 +482,108 @@ mod tests {
         assert_eq!(Quoted(Value::Str("two words")).to_string(), "\"two words\"");
         assert_eq!(Quoted(Value::Str("")).to_string(), "\"\"");
         assert_eq!(Quoted(Value::Str("one")).to_string(), "one");
+    }
+
+    #[test]
+    fn display_debug_and_special_fields_quote_and_escape_consistently() {
+        let spaced = tracing::field::display("dir with space/a.ron");
+        let multiline = tracing::field::display("line1\nline2\u{1b}[31m");
+        let plain = tracing::field::display("scenes/arena.ron");
+        let debug_vec = vec!["a", "b"];
+        let number = 42_u64;
+        let flag = true;
+
+        assert_eq!(
+            Quoted(Value::Debug(&spaced)).to_string(),
+            "\"dir with space/a.ron\""
+        );
+        assert_eq!(
+            Quoted(Value::Debug(&multiline)).to_string(),
+            "\"line1\\nline2\\u{1b}[31m\""
+        );
+        assert_eq!(Quoted(Value::Debug(&plain)).to_string(), "scenes/arena.ron");
+        assert_eq!(
+            Quoted(Value::Debug(&debug_vec)).to_string(),
+            "\"[\\\"a\\\", \\\"b\\\"]\""
+        );
+        assert_eq!(Quoted(Value::Str("a=b")).to_string(), "\"a=b\"");
+        assert_eq!(Quoted(Value::Str("a\"b")).to_string(), "\"a\\\"b\"");
+        assert_eq!(
+            Quoted(Value::Str("\u{1b}[31mred")).to_string(),
+            "\"\\u{1b}[31mred\""
+        );
+        assert_eq!(Quoted(Value::Primitive(&number)).to_string(), "42");
+        assert_eq!(Quoted(Value::Primitive(&flag)).to_string(), "true");
+    }
+
+    #[test]
+    fn console_escapes_and_quotes_event_and_span_fields() {
+        let out = Capture::default();
+        let layer = tracing_subscriber::fmt::layer()
+            .event_format(Console::new(Instant::now(), false))
+            .fmt_fields(SpanFields)
+            .with_ansi(false)
+            .with_writer(out.clone());
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(
+                "load",
+                path = %"my dir/a.ron",
+                raw = "\u{1b}[31mred\nnext",
+                count = 3_u64
+            );
+            let _entered = span.enter();
+            let items = vec!["x", "y"];
+            tracing::info!(
+                disp = %"two words\nmore",
+                dbg = ?items,
+                eq = "k=v",
+                ok = true,
+                n = 7,
+                "loaded"
+            );
+        });
+        let text = out.text();
+        assert!(!text.contains('\u{1b}'), "raw escape leaked: {text:?}");
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "fields stayed on one line: {text:?}"
+        );
+        assert!(
+            text.contains(r#"disp="two words\nmore""#),
+            "display field quoted: {text}"
+        );
+        assert!(
+            text.contains(r#"dbg="[\"x\", \"y\"]""#),
+            "debug field quoted: {text}"
+        );
+        assert!(text.contains(r#"eq="k=v""#), "equals field quoted: {text}");
+        assert!(
+            text.contains(" ok=true n=7 "),
+            "primitives unquoted: {text}"
+        );
+        assert!(
+            text.contains(r#"in load{path="my dir/a.ron" raw="\u{1b}[31mred\nnext" count=3}"#),
+            "span fields quoted and escaped: {text}"
+        );
+    }
+
+    #[test]
+    fn console_still_escapes_default_formatted_span_fields() {
+        let out = Capture::default();
+        let layer = tracing_subscriber::fmt::layer()
+            .event_format(Console::new(Instant::now(), false))
+            .with_ansi(false)
+            .with_writer(out.clone());
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("load", raw = "\u{1b}[31mred");
+            let _entered = span.enter();
+            tracing::info!("loaded");
+        });
+        let text = out.text();
+        assert!(!text.contains('\u{1b}'), "raw escape leaked: {text:?}");
+        assert!(text.contains(r"\u{1b}[31mred"), "escape shown: {text}");
     }
 }

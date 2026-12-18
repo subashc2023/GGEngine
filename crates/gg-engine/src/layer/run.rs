@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 use gg_core::{Error, Result};
 use gg_renderer::{Circle, Sprite};
 use gg_world::WorldInternal;
-use tracing::{error, warn};
+use tracing::warn;
 
 use super::{
     Asked, Context, Dev, DrawingPart, FramePart, GpuPart, Layer, OutputPart, PlayerPart,
@@ -940,7 +940,7 @@ impl Context {
     /// `Exited cleanly`, and its status is 1. A replay logs the error too. A replay's status says
     /// whether its hashes matched.
     pub fn fail(&mut self, error: Error) {
-        error!(code = error.code().as_str(), "{error:#}");
+        gg_core::log_error!(error);
         self.end_failed();
     }
 

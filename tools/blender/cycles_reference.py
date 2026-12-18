@@ -669,18 +669,29 @@ def build(read, bounces, shadows, point):
 
 
 def use_gpu(scene):
-    """Renders `scene` on Metal where Blender has it, else on the CPU. Returns the device's name."""
+    """Renders `scene` on the first GPU backend Cycles finds, else on the CPU.
+
+    Returns the selected device's name.
+    """
     preferences = bpy.context.preferences.addons['cycles'].preferences
-    try:
-        preferences.compute_device_type = 'METAL'
-        preferences.get_devices()
-        metal = [device for device in preferences.devices if device.type == 'METAL']
-    except TypeError:
-        metal = []
+    refresh = getattr(preferences, 'refresh_devices', None) or preferences.get_devices
+    for kind in ('METAL', 'OPTIX', 'CUDA', 'HIP', 'ONEAPI'):
+        try:
+            preferences.compute_device_type = kind
+        except TypeError:
+            continue
+        refresh()
+        found = [device for device in preferences.devices if device.type == kind]
+        if found:
+            for device in preferences.devices:
+                device.use = device.type == kind
+            scene.cycles.device = 'GPU'
+            return found[0].name
+    preferences.compute_device_type = 'NONE'
     for device in preferences.devices:
-        device.use = device in metal
-    scene.cycles.device = 'GPU' if metal else 'CPU'
-    return metal[0].name if metal else 'CPU'
+        device.use = False
+    scene.cycles.device = 'CPU'
+    return 'CPU'
 
 
 def write_pfm(path, pixels):
@@ -695,6 +706,10 @@ def main(args):
     read = read_scene(args['scene'])
     batches = int(args.get('batches', 16))
     samples = int(args.get('samples', 16384))
+    if batches < 1:
+        raise ValueError(f'batches must be at least 1, got {batches}')
+    if samples < 1:
+        raise ValueError(f'samples must be at least 1, got {samples}')
     shadows = bool(args.get('shadows', True))
     filtered = args.get('filter', 'box')
     if filtered not in ('box', 'point'):
@@ -706,25 +721,33 @@ def main(args):
     total = np.zeros((height, width, 3))
     squares = np.zeros((height, width, 3))
     seconds = []
-    folder = tempfile.mkdtemp(prefix='cycles_reference_')
-    for batch in range(batches):
-        scene.cycles.seed = batch
-        scene.render.filepath = os.path.join(folder, f'batch_{batch}.exr')
-        started = time.monotonic()
-        bpy.ops.render.render(write_still=True, scene=scene.name)
-        seconds.append(round(time.monotonic() - started, 2))
-        image = bpy.data.images.load(scene.render.filepath, check_existing=False)
-        pixels = np.empty(width * height * 4, dtype=np.float32)
-        image.pixels.foreach_get(pixels)
-        bpy.data.images.remove(image)
-        os.remove(scene.render.filepath)
-        light = pixels.reshape(height, width, 4)[:, :, :3].astype(np.float64)
-        total += light
-        squares += light * light
-    os.rmdir(folder)
+    with tempfile.TemporaryDirectory(prefix='cycles_reference_') as folder:
+        for batch in range(batches):
+            scene.cycles.seed = batch
+            exr_path = os.path.join(folder, f'batch_{batch}.exr')
+            scene.render.filepath = exr_path
+            started = time.monotonic()
+            try:
+                bpy.ops.render.render(write_still=True, scene=scene.name)
+                seconds.append(round(time.monotonic() - started, 2))
+                image = bpy.data.images.load(exr_path, check_existing=False)
+                try:
+                    pixels = np.empty(width * height * 4, dtype=np.float32)
+                    image.pixels.foreach_get(pixels)
+                finally:
+                    bpy.data.images.remove(image)
+            finally:
+                if os.path.exists(exr_path):
+                    os.remove(exr_path)
+            light = pixels.reshape(height, width, 4)[:, :, :3].astype(np.float64)
+            total += light
+            squares += light * light
     mean = total / batches
-    spread = np.maximum(squares - batches * mean * mean, 0.0) / (batches - 1)
-    error = np.sqrt(spread / batches)
+    if batches > 1:
+        spread = np.maximum(squares - batches * mean * mean, 0.0) / (batches - 1)
+        error = np.sqrt(spread / batches)
+    else:
+        error = np.zeros_like(mean)
     out = args['out']
     write_pfm(out + '.pfm', mean)
     write_pfm(out + '_error.pfm', error)

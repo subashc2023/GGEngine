@@ -15,6 +15,8 @@ def export_glb(objects, path, tangents=None):
     Returns `path`.
     """
     objects = list(objects) if isinstance(objects, (list, tuple, set)) else [objects]
+    if not objects:
+        raise ValueError("export_glb requires at least one object")
     if tangents is None:
         tangents = any(_has_normal_map(ob) for ob in objects)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -25,12 +27,12 @@ def export_glb(objects, path, tangents=None):
     layer.update()
     selected = [o for o in layer.objects if o.select_get()]
     active = layer.objects.active
-    for o in selected:
-        o.select_set(False)
-    for ob in objects:
-        ob.select_set(True)
-    layer.objects.active = objects[0]
     try:
+        for o in selected:
+            o.select_set(False)
+        for ob in objects:
+            ob.select_set(True)
+        layer.objects.active = objects[0]
         bpy.ops.export_scene.gltf(
             filepath=os.path.abspath(path),
             check_existing=False,

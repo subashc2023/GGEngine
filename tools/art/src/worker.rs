@@ -36,6 +36,8 @@ const PING: Duration = Duration::from_millis(1500);
 const QUIT: Duration = Duration::from_secs(10);
 /// How long a killed worker has to end.
 const KILLED: Duration = Duration::from_secs(5);
+/// The most bytes a worker's reply may hold before its terminating NUL byte: 16 MiB.
+const MAX_REPLY_BYTES: usize = 16 << 20;
 
 /// A worker, as its record holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,13 +369,10 @@ pub fn run(
 ///
 /// - `art.no_worker`: nothing listens on the worker's port.
 /// - `art.timeout`: no reply within `timeout`. The worker may still be running the request.
-/// - `art.crashed`: the worker closed the connection without a reply, as Blender does when it
-///   crashes. The message has its log's last lines.
+/// - `art.crashed`: the worker closed the connection without a reply, exceeded the reply size
+///   limit, sent malformed framing or non-object JSON, or a socket call failed. The message has
+///   its log's last lines.
 /// - `art.refused`: the worker refused the request, as for a wrong token.
-///
-/// # Panics
-///
-/// - If `timeout` is zero, which callers refuse before.
 pub fn call(
     record: &Record,
     mut request: Value,
@@ -402,24 +401,51 @@ pub fn call(
         );
         Failure::new(codes::ART_CRASHED, message)
     };
-    // Only a zero timeout is refused. Without one set, the call would wait for good.
-    stream.set_read_timeout(timeout).expect("a timeout above 0");
+    stream
+        .set_read_timeout(timeout)
+        .map_err(|error| crashed(format!("couldn't set read timeout: {error}")))?;
     let mut bytes = serde_json::to_vec(&request).expect("JSON");
     bytes.push(0);
     stream
         .write_all(&bytes)
         .map_err(|error| crashed(format!("refused the request: {error}")))?;
+    let reply = read_reply(&mut stream, MAX_REPLY_BYTES, &timed_out, &crashed)?;
+    parse_reply(&reply, record.port, &crashed)
+}
+
+/// Reads one NUL-terminated reply from `reader`, capped at `limit` bytes before the NUL.
+///
+/// Stops at the first NUL byte in each chunk and rejects trailing bytes after it, replies past
+/// `limit`, and EOF before the NUL.
+fn read_reply(
+    reader: &mut impl Read,
+    limit: usize,
+    timed_out: &dyn Fn() -> Failure,
+    crashed: &dyn Fn(String) -> Failure,
+) -> Result<Vec<u8>, Failure> {
     let mut reply = Vec::new();
-    let mut chunk = [0; 1 << 16];
+    let mut chunk = [0u8; 1 << 16];
     loop {
-        match stream.read(&mut chunk) {
+        match reader.read(&mut chunk) {
             Ok(0) => return Err(crashed("closed without a reply".to_owned())),
             Ok(read) => {
-                reply.extend_from_slice(&chunk[..read]);
-                if reply.last() == Some(&0) {
-                    reply.pop();
-                    break;
+                let data = &chunk[..read];
+                if let Some(nul) = data.iter().position(|&byte| byte == 0) {
+                    if reply.len().saturating_add(nul) > limit {
+                        return Err(crashed(format!("answered more than {limit} bytes")));
+                    }
+                    if nul + 1 < data.len() {
+                        return Err(crashed(
+                            "answered unexpected bytes after its reply's NUL terminator".to_owned(),
+                        ));
+                    }
+                    reply.extend_from_slice(&data[..nul]);
+                    return Ok(reply);
                 }
+                if reply.len().saturating_add(data.len()) > limit {
+                    return Err(crashed(format!("answered more than {limit} bytes")));
+                }
+                reply.extend_from_slice(data);
             }
             Err(error)
                 if matches!(
@@ -433,10 +459,21 @@ pub fn call(
             Err(error) => return Err(crashed(format!("failed: {error}"))),
         }
     }
-    let reply: Value = serde_json::from_slice(&reply)
+}
+
+/// Parses a worker's JSON reply, requiring a JSON object and mapping token refusal to `art.refused`.
+fn parse_reply(
+    bytes: &[u8],
+    port: u16,
+    crashed: &dyn Fn(String) -> Failure,
+) -> Result<Value, Failure> {
+    let reply: Value = serde_json::from_slice(bytes)
         .map_err(|error| crashed(format!("answered what isn't JSON: {error}")))?;
+    if !reply.is_object() {
+        return Err(crashed("answered JSON that isn't an object".to_owned()));
+    }
     if reply["ok"] != json!(true) && reply["error"]["type"] == "token" {
-        let message = format!("the worker on port {} refused its token", record.port);
+        let message = format!("the worker on port {port} refused its token");
         return Err(Failure::new(codes::ART_REFUSED, message));
     }
     Ok(reply)
@@ -768,5 +805,123 @@ mod tests {
         assert_ne!(started(pid), initial, "child killed and reaped");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<io::Result<Vec<u8>>>,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: impl IntoIterator<Item = io::Result<Vec<u8>>>) -> Self {
+            Self {
+                steps: steps.into_iter().collect(),
+            }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(step) = self.steps.pop_front() else {
+                return Ok(0);
+            };
+            let bytes = step?;
+            let count = bytes.len().min(buf.len());
+            buf[..count].copy_from_slice(&bytes[..count]);
+            if count < bytes.len() {
+                self.steps.push_front(Ok(bytes[count..].to_vec()));
+            }
+            Ok(count)
+        }
+    }
+
+    /// Framing stops at the first NUL byte, handles multi-chunk reads and EINTR, and rejects
+    /// trailing bytes after NUL or EOF before NUL.
+    #[test]
+    fn read_reply_handles_chunks_mid_chunk_nul_and_errors() {
+        let timed_out = || Failure::new(codes::ART_TIMEOUT, "timed out");
+        let crashed = |what: String| Failure::new(codes::ART_CRASHED, what);
+
+        // Multi-chunk reply with an Interrupted retry succeeds.
+        let mut reader = ScriptedReader::new([
+            Ok(b"{\"ok\":".to_vec()),
+            Err(io::Error::new(io::ErrorKind::Interrupted, "eintr")),
+            Ok(b"true}\0".to_vec()),
+        ]);
+        let bytes = read_reply(&mut reader, 64, &timed_out, &crashed).expect("valid framed reply");
+        assert_eq!(bytes, br#"{"ok":true}"#);
+
+        // A NUL byte mid-chunk with trailing bytes fails cleanly instead of looping or keeping junk.
+        let mut reader = ScriptedReader::new([Ok(b"{\"ok\":true}\0trailing".to_vec())]);
+        let err =
+            read_reply(&mut reader, 64, &timed_out, &crashed).expect_err("trailing bytes refused");
+        assert_eq!(err.code, codes::ART_CRASHED.as_str());
+
+        // EOF without a terminating NUL fails with art.crashed.
+        let mut reader = ScriptedReader::new([Ok(b"{\"ok\":true}".to_vec())]);
+        let err = read_reply(&mut reader, 64, &timed_out, &crashed).expect_err("eof refused");
+        assert_eq!(err.code, codes::ART_CRASHED.as_str());
+
+        // Socket timeout maps to art.timeout.
+        let mut reader =
+            ScriptedReader::new([Err(io::Error::new(io::ErrorKind::TimedOut, "timeout"))]);
+        let err = read_reply(&mut reader, 64, &timed_out, &crashed).expect_err("timeout");
+        assert_eq!(err.code, codes::ART_TIMEOUT.as_str());
+    }
+
+    /// Replies larger than the byte cap fail cleanly before unbounded buffering.
+    #[test]
+    fn read_reply_enforces_size_limit() {
+        let timed_out = || Failure::new(codes::ART_TIMEOUT, "timed out");
+        let crashed = |what: String| Failure::new(codes::ART_CRASHED, what);
+
+        // Exact limit before NUL succeeds, even across chunks.
+        let mut reader = ScriptedReader::new([Ok(b"12345678".to_vec()), Ok(b"\0".to_vec())]);
+        let bytes = read_reply(&mut reader, 8, &timed_out, &crashed).expect("exact limit fits");
+        assert_eq!(bytes, b"12345678");
+
+        // One byte past limit in a single NUL-terminated chunk fails.
+        let mut reader = ScriptedReader::new([Ok(b"123456789\0".to_vec())]);
+        let err = read_reply(&mut reader, 8, &timed_out, &crashed).expect_err("over limit");
+        assert_eq!(err.code, codes::ART_CRASHED.as_str());
+
+        // Exceeding the limit across chunks without a NUL fails immediately.
+        let mut reader = ScriptedReader::new([
+            Ok(b"12345".to_vec()),
+            Ok(b"6789".to_vec()),
+            Ok(b"\0".to_vec()),
+        ]);
+        let err = read_reply(&mut reader, 8, &timed_out, &crashed).expect_err("over limit");
+        assert_eq!(err.code, codes::ART_CRASHED.as_str());
+    }
+
+    /// Invalid JSON and non-object JSON replies fail with art.crashed; token refusal maps to
+    /// art.refused.
+    #[test]
+    fn parse_reply_rejects_invalid_and_non_object_json() {
+        let crashed = |what: String| Failure::new(codes::ART_CRASHED, what);
+
+        for invalid in [
+            b"{bad".as_slice(),
+            br#"{"ok":NaN}"#,
+            b"null",
+            b"[]",
+            b"123",
+            b"\"hi\"",
+            b"true",
+        ] {
+            let err = parse_reply(invalid, 4242, &crashed).expect_err("invalid reply refused");
+            assert_eq!(err.code, codes::ART_CRASHED.as_str(), "{invalid:?}");
+        }
+
+        let refused = parse_reply(
+            br#"{"ok":false,"error":{"type":"token","message":"a wrong token"}}"#,
+            4242,
+            &crashed,
+        )
+        .expect_err("token refused");
+        assert_eq!(refused.code, codes::ART_REFUSED.as_str());
+
+        let ok = parse_reply(br#"{"ok":true,"result":42}"#, 4242, &crashed).expect("valid object");
+        assert_eq!(ok["result"], json!(42));
     }
 }

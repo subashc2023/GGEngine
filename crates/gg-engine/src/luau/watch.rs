@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, mem};
 
-use tracing::warn;
-
 use crate::Context;
 use crate::layer::Stack;
 
@@ -131,8 +129,8 @@ fn added(files: &mut Files, saves: &mut Vec<(String, String)>, appeared: &mut Ve
                 missing: false,
             });
             if let Err(error) = compiles {
-                warn!(
-                    code = error.code().as_str(),
+                gg_core::log_warn!(
+                    error,
                     script = name,
                     "{error:#}; the script loads once it's saved and compiles"
                 );
@@ -190,8 +188,8 @@ fn modules(
             continue;
         }
         if let Err(error) = super::compiles(&module, &text) {
-            warn!(
-                code = error.code().as_str(),
+            gg_core::log_warn!(
+                error,
                 script = module,
                 "{error:#}; the module loads once it's saved and compiles"
             );
@@ -262,8 +260,8 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
         }
         file.text.clone_from(&text);
         if let Err(error) = super::compiles(&file.name, &text) {
-            warn!(
-                code = error.code().as_str(),
+            gg_core::log_warn!(
+                error,
                 script = file.name,
                 "{error:#}; the game keeps the text it last loaded"
             );

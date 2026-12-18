@@ -56,15 +56,23 @@ struct Stepping {
 
 impl Clone for Stepping {
     fn clone(&self) -> Self {
-        Self::default()
+        let mut cloned = Self::default();
+        cloned.table.warned = self.table.warned;
+        cloned.table.warned_next = self.table.warned_next;
+        cloned
     }
 }
 
+/// Distinct material digests warned for unknown names, kept inline so stepping never allocates.
+const WARNED_DIGESTS: usize = 32;
+
 /// A grid's materials, found by name and kept by index, so a step reads each cell's in a lookup.
-#[derive(Default)]
 struct Table {
     /// The digest of the materials found, 0 before any.
     digest: u64,
+    /// Material digests already warned with `sand.unknown_material` (0 means unused).
+    warned: [u64; WARNED_DIGESTS],
+    warned_next: usize,
     motion: Vec<SandMotion>,
     density: Vec<f32>,
     /// Whether liquid or gas: what lets others through.
@@ -80,6 +88,26 @@ struct Table {
     ranges: Vec<(u32, u32)>,
     /// How far a change reaches across in a step ([`super::reach`]).
     reach: u32,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            digest: 0,
+            warned: [0; WARNED_DIGESTS],
+            warned_next: 0,
+            motion: Vec::new(),
+            density: Vec::new(),
+            fluid: Vec::new(),
+            flow: Vec::new(),
+            decay: Vec::new(),
+            decays_into: Vec::new(),
+            inert: Vec::new(),
+            reactions: Vec::new(),
+            ranges: Vec::new(),
+            reach: 0,
+        }
+    }
 }
 
 /// A reaction found by index. [`KEEP`] keeps a cell as it is.
@@ -99,7 +127,7 @@ const MATERIALS: usize = 256;
 
 impl Table {
     /// Finds `sand`'s materials, unless they're the ones found last.
-    fn find(&mut self, sand: &Sand, digest: u64) {
+    fn find<'a>(&mut self, sand: &'a Sand, digest: u64) {
         if self.digest == digest {
             return;
         }
@@ -122,14 +150,14 @@ impl Table {
         self.ranges.clear();
         self.ranges.resize(MATERIALS, (0, 0));
         self.reactions.clear();
-        let mut unknown = None;
-        let mut named = |name: &str| -> u16 {
+        let mut unknown: Option<&'a str> = None;
+        let mut named = |name: &'a str| -> u16 {
             if name.is_empty() {
                 return KEEP;
             }
             index_of(materials, name).map_or_else(
                 || {
-                    unknown.get_or_insert_with(|| name.to_owned());
+                    unknown.get_or_insert(name);
                     KEEP
                 },
                 u16::from,
@@ -167,7 +195,11 @@ impl Table {
                 && start == self.reactions.len() as u32;
         }
         self.reach = super::reach(materials);
-        if let Some(name) = unknown {
+        if let Some(name) = unknown
+            && !self.warned.contains(&digest)
+        {
+            self.warned[self.warned_next] = digest;
+            self.warned_next = (self.warned_next + 1) % self.warned.len();
             warn!(
                 code = codes::SAND_UNKNOWN_MATERIAL.as_str(),
                 material = name,

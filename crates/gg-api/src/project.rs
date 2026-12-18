@@ -180,7 +180,9 @@ impl Project {
         }
         let named = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         let first = |c: char| c.is_ascii_alphabetic() || c == '_';
-        if !(self.game.starts_with(first) && self.game.chars().all(named)) || device(&self.game) {
+        if !(self.game.starts_with(first) && self.game.chars().all(named))
+            || is_windows_device(&self.game)
+        {
             return bad(format!(
                 "`game` is `{}`, which isn't a package's name: ASCII letters, digits, `-` and `_`, \
                  starting with a letter or `_`, and not a name Windows keeps for a device, as \
@@ -393,30 +395,55 @@ pub(crate) fn is_relative(path: &str) -> bool {
             (components.next(), components.next()),
             (Some(Component::Normal(_)), None)
         ) && !part.ends_with(['.', ' '])
-            && !is_device(part)
+            && !is_windows_device(part)
     };
     let refused = |c: char| c.is_control() || c == '\\' || c == ':';
     !path.contains(refused) && path.split('/').all(named)
 }
 
-/// Whether Windows treats `part` as a device, in any case and with any extension.
+/// Whether Windows treats `part` as a reserved device name, in any case and with any extension.
 ///
-/// The devices are `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and `COM` and `LPT` with a
-/// digit 1 to 9 or a superscript ¹, ² or ³. The name may come before a `.` or spaces, as in
-/// `nul.txt` or `aux .png`.
-fn is_device(part: &str) -> bool {
+/// Covers `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and `COM` or `LPT` followed by an
+/// ASCII digit `0`–`9` or superscript `¹`, `²` or `³`. Checks the stem before the first `.` after
+/// stripping trailing spaces, matching Windows NT path parsing (such as `con.game`, `nul .txt`,
+/// `com0` and `lpt¹.ron`).
+pub fn is_windows_device(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
-    let stem = stem.to_ascii_uppercase();
-    const NUMBERS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"];
-    let number = stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"));
-    let numbered = number.is_some_and(|number| NUMBERS.contains(&number));
-    numbered
-        || matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        )
+    if stem.eq_ignore_ascii_case("CON")
+        || stem.eq_ignore_ascii_case("PRN")
+        || stem.eq_ignore_ascii_case("AUX")
+        || stem.eq_ignore_ascii_case("NUL")
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
+    {
+        return true;
+    }
+    let Some((prefix, rest)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    if !(prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT")) {
+        return false;
+    }
+    matches!(
+        rest,
+        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+    )
+}
+
+/// Whether `name` is a single safe directory or file name component across Unix and Windows.
+///
+/// Accepts 1 to 255 bytes that are neither `.` nor `..`, contain no path separators (`/` or `\`),
+/// Windows-forbidden characters (`< > : " | ? *`) or control characters, do not end with `.` or a
+/// space, and are not a Windows reserved device name ([`is_windows_device`]).
+pub fn is_folder_name(name: &str) -> bool {
+    let forbidden = |c: char| {
+        c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+    };
+    (1..=255).contains(&name.len())
+        && !matches!(name, "." | "..")
+        && !name.ends_with(['.', ' '])
+        && !name.contains(forbidden)
+        && !is_windows_device(name)
 }
 
 /// Whether `identifier` names a game apart from others, as [`Project::check`] says.
@@ -428,7 +455,7 @@ fn is_identifier(identifier: &str) -> bool {
         && identifier.contains('.')
         && identifier.split('.').all(named)
         // Windows takes `con.game` for the device too.
-        && !identifier.split('.').next().is_some_and(device)
+        && !is_windows_device(identifier)
 }
 
 /// Whether `address` is a relay's `host:port`.
@@ -450,18 +477,6 @@ fn is_relay(address: &str) -> bool {
         }
     };
     port && host
-}
-
-/// Whether `name` is a Windows device's name, in any case, such as `CON` or `com1`.
-///
-/// No file or folder on Windows may have such a name.
-fn device(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let numbered = |prefix: &str| {
-        (name.strip_prefix(prefix))
-            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
-    };
-    matches!(name.as_str(), "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
 }
 
 /// Whether `path` is inside directory `dir`, both relative paths. Every path is inside `.`.
@@ -636,7 +651,7 @@ mod tests {
             change(&mut project);
             project
         };
-        let cases: [(Change, &str); 47] = [
+        let cases: [(Change, &str); 51] = [
             (|p| p.identifier = Some(String::new()), "identifier"),
             (|p| p.identifier = Some("shards".to_owned()), "identifier"),
             (
@@ -657,6 +672,14 @@ mod tests {
             ),
             (
                 |p| p.identifier = Some("con.shards".to_owned()),
+                "identifier",
+            ),
+            (
+                |p| p.identifier = Some("com0.shards".to_owned()),
+                "identifier",
+            ),
+            (
+                |p| p.identifier = Some("lpt0.shards".to_owned()),
                 "identifier",
             ),
             (|p| p.theme = Some("../night.theme".to_owned()), "theme"),
@@ -724,7 +747,9 @@ mod tests {
             (|p| p.game = "-shards".to_owned(), "game"),
             (|p| p.game = "nul".to_owned(), "game"),
             (|p| p.game = "Con".to_owned(), "game"),
+            (|p| p.game = "COM0".to_owned(), "game"),
             (|p| p.game = "COM1".to_owned(), "game"),
+            (|p| p.game = "lpt0".to_owned(), "game"),
         ];
         for (change, field) in cases {
             let project = changed(change);
@@ -766,7 +791,6 @@ mod tests {
             "games/x-y_z/scene.ron",
             ".gitignore",
             "console/cone.d/com10.png",
-            "lpt0.txt",
             "nulls.ron",
         ] {
             assert!(is_relative(path), "{path:?}");
@@ -793,7 +817,9 @@ mod tests {
             "CON",
             "a/nul.txt",
             "Aux .png",
+            "com0",
             "com1",
+            "lpt0.txt",
             "LPT9.tar.gz",
             "COM\u{b9}",
             "lpt\u{b3}.png",
@@ -801,6 +827,99 @@ mod tests {
             "CONOUT$.log",
         ] {
             assert!(!is_relative(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn windows_device_and_folder_name_checks_cover_all_reserved_forms() {
+        for device in [
+            "CON",
+            "con",
+            "PRN",
+            "prn.txt",
+            "AUX",
+            "aux .png",
+            "NUL",
+            "nul .txt",
+            "CONIN$",
+            "conin$.log",
+            "CONOUT$",
+            "ConOut$ .txt",
+            "con.game",
+            "COM0",
+            "com0.ron",
+            "COM1",
+            "COM9",
+            "LPT0",
+            "lpt0.txt",
+            "LPT1",
+            "LPT9",
+            "COM¹",
+            "com²",
+            "COM³.png",
+            "LPT¹",
+            "lpt¹.ron",
+            "LPT²",
+            "lpt³ .txt",
+            "CON   ",
+        ] {
+            assert!(is_windows_device(device), "{device:?}");
+            assert!(!is_folder_name(device), "{device:?}");
+        }
+        for safe in [
+            "console",
+            "com10",
+            "lpt10",
+            "com",
+            "lpt",
+            "_nul",
+            "nulls.ron",
+            "conin",
+            "conout",
+            "com.studio.game",
+            "Shards",
+            "my-game_2",
+            "My layout_2-b",
+            "Ünïcödé 名前",
+            ".gitignore",
+            &"x".repeat(255),
+        ] {
+            assert!(!is_windows_device(safe), "{safe:?}");
+            assert!(is_folder_name(safe), "{safe:?}");
+        }
+        assert!(!is_windows_device(""));
+        assert!(!is_windows_device("."));
+        assert!(!is_windows_device(".."));
+        assert!(!is_windows_device(" CON"));
+        for bad in [
+            "",
+            ".",
+            "..",
+            "...",
+            "foo.",
+            "foo ",
+            " ",
+            "a/b",
+            r"a\b",
+            "/a",
+            r"\a",
+            "a<b",
+            "a>b",
+            "a:b",
+            "C:",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "a\0b",
+            "a\nb",
+            "a\rb",
+            "a\tb",
+            "a\u{1b}b",
+            "a\u{7f}b",
+            &"x".repeat(256),
+        ] {
+            assert!(!is_folder_name(bad), "{bad:?}");
         }
     }
 

@@ -31,7 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_core::{Error, Result};
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info, trace, warn};
 
 use super::handshake::{Hangup, Warnings};
 use super::link::Reads;
@@ -580,7 +580,7 @@ impl Client {
 
     /// Takes `line` from the server. Returns its world's tick and text once the last line has come
     /// and it has unpacked.
-    fn read(&mut self, line: &str, now: Instant) -> Option<(u64, Vec<u8>)> {
+    pub(super) fn read(&mut self, line: &str, now: Instant) -> Option<(u64, Vec<u8>)> {
         if line == "end"
             && let Some((tick, size, packed)) = self.coming.take()
         {
@@ -620,12 +620,13 @@ impl Client {
                 }
             }
             "refused" => {
+                let why = super::wire_preview(rest);
                 error!(
                     code = codes::NET_REFUSED.as_str(),
-                    "The server refused this client: {rest}; it tries again in {} s",
+                    "The server refused this client: {why}; it tries again in {} s",
                     REFUSED.as_secs()
                 );
-                self.lose("the server refused it");
+                self.drop_link();
                 let endpoint = self.endpoint.clone();
                 let connecting = connect(endpoint, "the server", REFUSED, self.code, &self.looking);
                 self.connecting = Some(connecting);
@@ -662,7 +663,10 @@ impl Client {
                     )),
                 }
             }
-            _ => self.lose(&format!("the server sent a line that isn't one: {line}")),
+            _ => {
+                let preview = super::wire_preview(line);
+                self.lose(&format!("the server sent a line that isn't one: {preview}"));
+            }
         }
         None
     }
@@ -983,8 +987,8 @@ impl Client {
             Ok(hash) => hash,
             Err(error) => {
                 if !mem::replace(&mut self.unread, true) {
-                    warn!(
-                        code = error.code().as_str(),
+                    gg_core::log_warn!(
+                        error,
                         tick,
                         "Can't read the server's world after tick {tick}, which the client \
                          doesn't correct to, nor to those after until one reads: {error:#}"
@@ -1183,7 +1187,7 @@ impl Client {
         *corrections += 1;
         *again += ticks;
         *most = (*most).max(ticks);
-        debug!(tick = from, ticks, "Corrected toward the server");
+        trace!(tick = from, ticks, "Corrected toward the server");
     }
 
     /// Keeps the transforms, in the server's world after tick `tick`, of the entities of players
@@ -1320,8 +1324,15 @@ impl Client {
     /// It shuts the connection once the link has dropped ([`Hangup`]), so the link's threads end
     /// whatever the server does. The world stands still until it has the server's again.
     pub(crate) fn lose(&mut self, why: &str) {
-        if let Some(link) = self.link.take() {
+        if self.link.is_some() {
             warn!(code = codes::NET_LOST.as_str(), "Lost the server: {why}");
+        }
+        self.drop_link();
+    }
+
+    /// Lets go of the link, logging its traffic ([`Link::ended`]) and clearing in-flight state.
+    fn drop_link(&mut self) {
+        if let Some(link) = self.link.take() {
             link.ended("the server");
         }
         self.hangup = None;

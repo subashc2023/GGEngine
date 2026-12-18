@@ -3,9 +3,9 @@
 //!
 //! Also here: the session file ([`Session`]), the view's shared memory ([`view`]), a [`Client`],
 //! the project manifest ([`Project`]), assets' ID files ([`asset`]), the fetch list ([`Fetch`]), a
-//! game's source digest ([`build`]), looks ([`Look`]), sheets' descriptions ([`Sheet`]) and the
-//! Luau API's definitions for editors ([`luau`]). No engine crate is a dependency, so tools and
-//! build scripts build without the GPU's toolchain.
+//! game's source digest ([`build`]), looks ([`Look`]), sheets' descriptions ([`Sheet`]), machine
+//! readings ([`system`]) and the Luau API's definitions for editors ([`luau`]). No engine crate is
+//! a dependency, so tools and build scripts build without the GPU's toolchain.
 //!
 //! # Wire
 //!
@@ -35,8 +35,9 @@
 //!
 //! Where a request takes an entity, its value is an ID or a name.
 //!
-//! These take an entity: `entity`, `get`, `save_prefab`, `pick`'s `within`, `cast`'s `exclude`,
-//! `world_to_screen`'s `entity`, and the `id` and `parent` of [`Operation`]s.
+//! These take an entity: `entity`, `get`, `save_prefab`, `entities`' `parent`, `pick`'s `within`,
+//! `cast`'s `exclude`, `world_to_screen`'s `entity`, [`InputEvent::Aim`], and the `id` and `parent`
+//! of [`Operation`]s.
 //!
 //! - Text of 16 hex digits is an ID.
 //! - Any other text is the `Name` of the one entity that has it. The request fails with
@@ -199,21 +200,24 @@
 //!   `most_side`. Fails with `api.bad_params` for an image name that `viewport` refuses, a `rect`
 //!   of no area or a `most_side` of 0. Fails with `api.no_view` for a `rect` with none of the view.
 //! - `spectrogram`: decodes a sound's file whole and writes its spectrogram as a PNG, off the main
-
-#![cfg_attr(
-    test,
-    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
-)]
 //!   thread, and answers what it measured ([`SoundFacts`]). With `against`, the PNG shows where the
-//!   two sounds differ, and the answer says by how much ([`Compared`]). Fails with:
-//!   - `api.bad_params`: a `path` that isn't absolute, a size outside [`MOST_SPECTROGRAM`], or
+//!   two sounds differ, and the answer says by how much ([`Compared`]). `sound`, `against` and any
+//!   recordings a `.sound` file names are confined to the project's asset root (paths relative to
+//!   it, or absolute paths inside it). Fails with:
+//!   - `engine.no_root`: the game has no asset root;
+//!   - `asset.outside_root`: `sound`, `against`, or a `.sound` recording resolves outside the asset
+//!     root;
+//!   - `api.bad_params`: a PNG `path` that isn't absolute, a size outside [`MOST_SPECTROGRAM`], or
 //!     `seconds` or `hz` not finite, in order and apart, with `hz` above 0;
-//!   - `asset.bad_sound`: a file that can't be read, is past 64 MiB, or doesn't decode as WAV,
-//!     Ogg Vorbis, FLAC or MP3 of at most some 6 minutes at 48 kHz;
+//!   - `asset.bad_sound`: a file that can't be read, is past 64 MiB, or doesn't decode as a
+//!     `.sound` file or as WAV, Ogg Vorbis, FLAC or MP3 (1,000 to 384,000 Hz, at most some 6
+//!     minutes at 48 kHz);
 //!   - `api.capture_file`: a PNG it can't write.
 //! - `fit_sound`: decodes a recording whole, fits it with a sound file of tones and noise, and
-//!   writes the file, off the main thread. It answers how near the fit comes ([`Compared`]). Fails
-//!   with:
+//!   writes the file, off the main thread. It answers how near the fit comes ([`Compared`]). Both
+//!   `sound` and `path` are confined to the project's asset root. Fails with:
+//!   - `engine.no_root`: the game has no asset root;
+//!   - `asset.outside_root`: `sound` or `path` resolves outside the asset root;
 //!   - `api.bad_params`: a `path` that doesn't end `.sound`, or `tones` and `bands` past
 //!     [`MOST_FIT_LAYERS`] together;
 //!   - `asset.bad_sound`: a recording that `spectrogram` couldn't read, or one longer than 30 s,
@@ -221,7 +225,11 @@
 //!   - `api.sound_file`: a sound file it can't write.
 //! - `refine_sound`: searches a sound file's numbers for those that bring it nearest a recording,
 //!   rendering it up to `tries` times, and writes it, off the main thread. It answers how near it
-//!   comes before and after ([`Refined`]). Fails with:
+//!   comes before and after ([`Refined`]). `sound`, `against`, `path` and any `.sound` recordings
+//!   are confined to the project's asset root. Fails with:
+//!   - `engine.no_root`: the game has no asset root;
+//!   - `asset.outside_root`: `sound`, `against`, `path`, or a `.sound` recording resolves outside
+//!     the asset root;
 //!   - `api.bad_params`: a `sound` or `path` that doesn't end `.sound`, or `tries` of 0 or past
 //!     [`MOST_REFINE_TRIES`];
 //!   - `asset.bad_sound`: a sound file or recording that `spectrogram` couldn't read;
@@ -247,10 +255,11 @@
 //!   - `api.no_action`, naming the actions: an [`InputEvent::Action`] no layer binds.
 //!     `api.bad_params`: its value is of another kind than the action's, or none of its bindings
 //!     gives that value. Every action is checked before any event is handed, and read again as
-//!     it's handed;
-//!   - the codes `world_to_screen` fails with for an [`InputEvent::Aim`]'s entity or point.
-//!     `api.unseen`: the view doesn't show its point as it's handed. Events after it aren't handed,
-//!     and a `hold` lets go of what the events before it left down.
+//!     it's handed. An [`ActionKind::Point`] action is handed as an aim, so it needs `view` too;
+//!   - the codes `world_to_screen` fails with for an [`InputEvent::Aim`]'s entity or point, or for
+//!     an [`ActionKind::Point`] action. `api.unseen`: the view doesn't show its point as it's
+//!     handed. Events after it aren't handed, and a `hold` lets go of what the events before it
+//!     left down.
 //! - `actions`: lists the actions the layers bind, by name, with their bindings and what each
 //!   does. It also lists the controls the layers read apart from actions. Each layer's
 //!   `Layer::actions` gives them. A client learns the game's controls without reading its code,
@@ -281,9 +290,10 @@
 //!
 //!   Not refused: an outline that outlines nothing, an image name the frame doesn't make.
 //! - `pick`: answers the entity the view shows at a pixel as shown, with the viewport's settings.
-//!   The answer comes from the frame that reads the pixel, about four frames on. Fails with
-//!   `api.bad_params` for a `within` that isn't 16 hex digits. What the game draws over the world,
-//!   such as a crosshair on its canvas, shows on top: `pick` answers `null` there.
+//!   The answer comes from the frame that reads the pixel, about four frames on. `within` names
+//!   an entity by ID or `Name` ([Entities](#entities)): a name fails with `ecs.no_entity` or
+//!   `ecs.ambiguous_name`, while an ID of no living entity is treated as none. What the game draws
+//!   over the world, such as a crosshair on its canvas, shows on top: `pick` answers `null` there.
 //! - `cast`, `world_to_screen`: answer at once, from the viewpoint and view the last frame drew,
 //!   like the game's `Context::ray` reads them. `cast` sees the colliders as the last tick left
 //!   them. It sees 3D colliders, and 2D ones in the plane z = 0. Both fail with `api.no_view`
@@ -447,8 +457,8 @@
 //!
 //! # Threads
 //!
-//! The main thread answers all requests except `hello`, `ping`, `logs`, `system`, `note` and
-//! `debug`.
+//! The main thread answers all requests except `hello`, `prove`, `ping`, `logs`, `system`, `note`
+//! and `debug`.
 //!
 //! - It answers them as a frame starts: those that came before that frame then, and the rest as
 //!   the next frame starts.
@@ -460,10 +470,11 @@
 //! - Requests wait while a file dialog or Windows' window menu holds the main thread, or while a
 //!   script has stopped.
 //!
-//! The connection's own thread answers `hello`, `ping`, `logs`, `system`, `note` and `debug` as it
-//! reads them. So a `logs` or `debug` that waits holds up the connection's later requests. Follow
-//! the logs, or wait for a script, on a connection of its own. At most [`MOST_IN_FLIGHT`] requests
-//! are in flight, so a `ping` behind that many requests waiting for the main thread waits too.
+//! The connection's own thread answers `hello`, `prove`, `ping`, `logs`, `system`, `note` and
+//! `debug` as it reads them. So a `logs` or `debug` that waits holds up the connection's later
+//! requests. Follow the logs, or wait for a script, on a connection of its own. At most
+//! [`MOST_IN_FLIGHT`] requests are in flight, so a `ping` behind that many requests waiting for
+//! the main thread waits too.
 //!
 //! # Grants
 //!
@@ -474,9 +485,11 @@
 //!
 //! - `get` needs `read` of its component's type. `apply` needs `write` of the type each `set`,
 //!   `add`, `remove` and `revert` names, and `write` of the whole world for any other operation;
+//! - naming an entity by `Name` instead of its 16-hex-digit ID (in `get`, `apply`, `pick`'s
+//!   `within`, `cast`'s `exclude`, or `save_prefab`) needs `read` of `Name` too;
 //! - `pick` and `cast` name their entity only with `read` of `Name` too. `world_to_screen` of an
-//!   entity needs `read` too. An `input` with an aim needs `view` too, and `read` for an entity's
-//!   aim;
+//!   entity needs `read` too. An `input` with an aim or an [`ActionKind::Point`] action needs
+//!   `view` too, and `read` for an entity's aim;
 //! - an `input` with waits or a hold, or a `press` with `ticks`, needs `play` too;
 //! - a `capture` or `snapshot` given a path needs `files` too. A `snapshot` with `quit` needs
 //!   `quit` too.
@@ -517,6 +530,11 @@
 //! [`asset.bad_meta`]: codes::ASSET_BAD_META
 //! [`asset.meta_case`]: codes::ASSET_META_CASE
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 pub mod asset;
 pub mod build;
 /// The codes of gg-api's failures, of the protocol's that tools match on, and of the events tools
@@ -527,7 +545,7 @@ pub mod fetch;
 mod look;
 pub mod luau;
 pub mod pixel;
-mod project;
+pub mod project;
 mod sheet;
 pub mod system;
 // It maps memory another process shares, which only unsafe code reaches.
@@ -550,8 +568,25 @@ use serde_json::value::RawValue;
 pub use fetch::Fetch;
 pub use gg_diag::About;
 pub use look::Look;
-pub use project::{Project, UNBUILT};
+pub use project::{Project, UNBUILT, is_folder_name, is_windows_device};
 pub use sheet::Sheet;
+
+/// The glTF 2.0 extensions the engine's model reader understands.
+///
+/// Covers unlit materials, punctual lights, emission above 1, specular-glossiness materials,
+/// specular and transmission factors, glass IOR and volume, and DDS textures. Both `gg-engine`'s
+/// glTF loader and `gg-art`'s model lint share this list.
+pub const GLTF_READ_EXTENSIONS: [&str; 9] = [
+    "KHR_materials_unlit",
+    "KHR_lights_punctual",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_pbrSpecularGlossiness",
+    "KHR_materials_specular",
+    "KHR_materials_transmission",
+    "KHR_materials_ior",
+    "KHR_materials_volume",
+    "MSFT_texture_dds",
+];
 
 /// The most bytes a line may have, not counting its line break.
 ///
@@ -1434,7 +1469,8 @@ pub const MOST_SPECTROGRAM: [u32; 2] = [4096, 2048];
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spectrogram {
-    /// The sound's file: a path from the asset root, as `sounds/hit.wav`, or an absolute one.
+    /// The sound's file: a path from the asset root, as `sounds/hit.wav`, or an absolute path
+    /// inside the asset root.
     pub sound: PathBuf,
     /// Another sound's file to compare it with, named the same way: the target it should match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1466,8 +1502,9 @@ pub const MOST_FIT_LAYERS: u32 = 32;
 /// band-passes, what's left of it. Each tone's pitch and level, and each band's level, are curves
 /// over time. gg-engine's `audio/synth.rs` holds the format, and `audio/fit.rs` says how it fits.
 ///
-/// `path` is from the asset root, as `sounds/zap.sound`, or absolute, in a directory that exists.
-/// A file there is replaced. A game whose sounds folder holds it adds the sound as it appears.
+/// `path` is from the asset root, as `sounds/zap.sound`, or an absolute path inside the asset
+/// root, in a directory that exists. A file there is replaced. A game whose sounds folder holds it
+/// adds the sound as it appears.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FitSound {
@@ -1795,7 +1832,8 @@ pub enum InputEvent {
     /// It's handed as the events of the first binding that gives the value, on pad 0, like a
     /// player's keys or stick would be. It's also handed as the events of the other bindings let go
     /// of. Keys and buttons give only -1, 0 and 1. Sticks and triggers give values between. A point
-    /// is handed as [`InputEvent::Aim`] at it, so it's where the cursor then meets the plane.
+    /// ([`ActionKind::Point`]) is handed as [`InputEvent::Aim`] at it, so it's where the cursor
+    /// then meets the plane, and needs `view` ([Grants](crate#grants)).
     Action {
         name: String,
         /// A button's 1, pressed, the default, or 0; an axis's -1 to 1; a pair of axes' `[x, y]`; a
@@ -2439,7 +2477,8 @@ pub enum OverlayGroup {
 ///
 /// `within` is an entity's ID or name, as in an editor's pick. Where it's the root of the model
 /// drawn at the pixel, or one of its nodes, the answer is the node drawn there rather than the
-/// root. A `within` of no living entity is treated as none.
+/// root. A `within` ID of no living entity is treated as none; a name fails with `ecs.no_entity`
+/// or `ecs.ambiguous_name` ([Entities](crate#entities)).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pick {

@@ -69,11 +69,49 @@ def gn(modifier, **inputs):
 
 
 def _menu_item(group, socket, name):
+    """Finds `name`'s index in the Menu Switch fed by `group`'s input `socket`."""
+    queue = []
     for node in group.nodes:
-        if node.bl_idname == "GeometryNodeMenuSwitch":
-            for index, item in enumerate(node.enum_items):
-                if item.name == name:
-                    return index
+        if node.bl_idname == "NodeGroupInput":
+            for output in node.outputs:
+                if output.identifier == socket.identifier:
+                    queue.append((group, output))
+    visited = set()
+    options = []
+    while queue:
+        tree, out_socket = queue.pop(0)
+        owner = getattr(out_socket, "node", None)
+        key = (tree.name, owner.name if owner is not None else id(out_socket), out_socket.identifier)
+        if key in visited:
+            continue
+        visited.add(key)
+        for link in out_socket.links:
+            target = link.to_node
+            target_socket = link.to_socket
+            if target.bl_idname == "GeometryNodeMenuSwitch":
+                is_menu_input = target_socket.identifier == "Menu" or (
+                    len(target.inputs) > 0 and target_socket == target.inputs[0]
+                )
+                if is_menu_input:
+                    for index, item in enumerate(target.enum_items):
+                        if item.name == name:
+                            return index
+                        if item.name not in options:
+                            options.append(item.name)
+            elif target.bl_idname == "NodeReroute":
+                if target.outputs:
+                    queue.append((tree, target.outputs[0]))
+            elif target.bl_idname == "GeometryNodeGroup" and target.node_tree is not None:
+                sub = target.node_tree
+                for node in sub.nodes:
+                    if node.bl_idname == "NodeGroupInput":
+                        for output in node.outputs:
+                            if output.identifier == target_socket.identifier:
+                                queue.append((sub, output))
+    if options:
+        raise KeyError(
+            f"{group.name!r}'s menu {socket.name!r} has no item {name!r}; it has {options}"
+        )
     raise KeyError(f"{group.name!r}'s menu {socket.name!r} has no item {name!r}")
 
 
@@ -93,15 +131,17 @@ def unwrap(ob, margin=0.01, angle=66.0, size=None):
     mesh.uv_layers.new(name="UVMap")
     with _only_selected(ob):
         bpy.ops.object.mode_set(mode="EDIT")
-        bpy.ops.mesh.select_all(action="SELECT")
-        bpy.ops.uv.smart_project(
-            angle_limit=angle * 3.141592653589793 / 180.0,
-            island_margin=margin,
-            area_weight=0.0,
-            correct_aspect=True,
-            scale_to_bounds=False,
-        )
-        bpy.ops.object.mode_set(mode="OBJECT")
+        try:
+            bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.uv.smart_project(
+                angle_limit=angle * 3.141592653589793 / 180.0,
+                island_margin=margin,
+                area_weight=0.0,
+                correct_aspect=True,
+                scale_to_bounds=False,
+            )
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
     with edit(ob) as bm:
         uv = bm.loops.layers.uv.active
         covered = 0.0

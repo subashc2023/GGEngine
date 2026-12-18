@@ -1240,7 +1240,9 @@ fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
 ///
 /// A writing thread tells the host of joiners and says `k` each second. Drops the host once it's
 /// silent for [`SILENT`], or at a line that isn't `k`. Keeps the room for the host's lease after
-/// that, unless it keeps [`MOST_KEPT`] rooms already.
+/// that, capped at [`Limits::per_address`] per address (by [`key`]) and [`Times::most_kept`] in
+/// all: at either cap it evicts only that address's oldest kept room, and drops the leaving room
+/// rather than evicting another address's unexpired lease.
 fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
     let shared = &open.shared;
     // Drawn before the lock, and used only for a room no one holds.

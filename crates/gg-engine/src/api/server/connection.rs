@@ -6,7 +6,7 @@ use std::mem;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -296,7 +296,7 @@ pub(super) fn accept(
         let stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
-                debug!(
+                warn!(
                     code = codes::API_ACCEPT.as_str(),
                     "Can't accept a connection: {error}"
                 );
@@ -326,7 +326,7 @@ pub(super) fn accept(
             .name("gg-api-read".to_owned())
             .spawn(move || connection(stream, &token, &welcome, &to_main, &shared, place));
         if let Err(error) = serving {
-            debug!(
+            warn!(
                 code = codes::API_ACCEPT.as_str(),
                 "Can't serve a connection: {error}"
             );
@@ -372,7 +372,9 @@ pub(super) struct Flight(Arc<InFlight>, Option<Sender<()>>);
 
 impl Drop for Flight {
     fn drop(&mut self) {
-        *self.0.count.lock().expect("no thread panics holding it") -= 1;
+        let mut count = self.0.count.lock().unwrap_or_else(PoisonError::into_inner);
+        *count = count.saturating_sub(1);
+        drop(count);
         self.0.landed.notify_one();
         if let Some(landed) = self.1.take() {
             #[expect(
@@ -452,16 +454,14 @@ fn connection(
     let writer = thread::Builder::new()
         .name("gg-api-write".to_owned())
         .spawn(move || write_answers(writing, &answers));
-    if writer.is_err() {
+    if let Err(error) = writer {
+        warn!(
+            code = codes::API_ACCEPT.as_str(),
+            "Can't start a connection's writer: {error}"
+        );
         return;
     }
     let connection_id = shared.connections.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut viewed = Viewed {
-        connection: connection_id,
-        viewed: false,
-        to_main,
-        shared,
-    };
     let in_flight = Arc::new(InFlight::default());
     let reply = Reply {
         id,
@@ -470,8 +470,21 @@ fn connection(
         keyed: None,
     };
     reply.send(Ok(welcome.to_owned()));
-    let grant = Arc::new(grant);
     let names = grant.reads("Name");
+    let mut peer = Peer {
+        connection_id,
+        client,
+        grant: Arc::new(grant),
+        names,
+        viewed: Viewed {
+            connection: connection_id,
+            viewed: false,
+            to_main,
+            shared,
+        },
+        to_main,
+        shared,
+    };
     loop {
         let flight = in_flight.take();
         let Some(request) = next_request(&mut reader) else {
@@ -483,75 +496,95 @@ fn connection(
             flight,
             keyed: None,
         };
+        if !peer.handle(request, reply) {
+            return;
+        }
+    }
+}
+
+/// An authenticated connection's request handler.
+struct Peer<'a> {
+    connection_id: u64,
+    client: Arc<str>,
+    grant: Arc<Grant>,
+    names: bool,
+    viewed: Viewed<'a>,
+    to_main: &'a Sender<Message>,
+    shared: &'a Shared,
+}
+
+impl Peer<'_> {
+    /// Checks grants and parameters, looks up any key, and answers or forwards `request`.
+    ///
+    /// Returns `false` if the main loop has ended and the connection should close.
+    fn handle(&mut self, request: Request, reply: Reply) -> bool {
         let method = request.method.as_str();
-        // Granted before a kept answer is looked up, so a kept answer goes only to a connection
-        // that may make the request. `None` is a method this thread answers.
+        // Checked and granted before a kept answer is looked up, so malformed or ungranted
+        // requests never pollute `Keyed`, and a kept answer goes only to a connection that may
+        // make the request.
         let checked = if OWN.contains(&method) {
-            granted(&grant, method, &method_needs(method)).map(|()| None)
+            granted(&self.grant, method, &method_needs(method))
+                .and_then(|()| parse_own(method, &request.params).map(Checked::Own))
         } else {
             parse(&request).and_then(|call| {
-                granted(&grant, method, &needs(method, &call))?;
-                Ok(Some(call))
+                granted(&self.grant, method, &needs(method, &call))?;
+                Ok(Checked::Main(call))
             })
         };
-        let call = match checked {
-            Ok(call) => call,
+        let checked = match checked {
+            Ok(checked) => checked,
             Err(failure) => {
                 reply.send(Err(failure));
-                continue;
+                return true;
             }
         };
         // A request with a key already taken is answered like that one was, not done again.
         let reply = match request.key.as_deref() {
             Some(key) => match Keyed::take(
-                &shared.keyed,
+                &self.shared.keyed,
                 method,
                 key,
                 &request.params,
-                &grant,
+                &self.grant,
                 request.again,
                 reply,
             ) {
                 Some(reply) => reply,
-                None => continue,
+                None => return true,
             },
             None => reply,
         };
-        let Some(call) = call else {
-            reply.send(match method {
-                "ping" => Ok(serde_json::to_string(&pulse(shared)).expect("a pulse serializes")),
-                "logs" => logs(&request.params, shared),
-                "system" => system(&request.params, shared),
-                "note" => note(&request.params, &client),
-                "debug" => debug(&request.params, shared),
-                own => unreachable!("`OWN` names `{own}` without its answer"),
-            });
-            continue;
+        let call = match checked {
+            Checked::Own(own) => {
+                reply.send(answer_own(own, &self.client, self.shared));
+                return true;
+            }
+            Checked::Main(call) => call,
         };
         if matches!(call, Call::View(Some(_))) {
-            viewed.viewed = true;
+            self.viewed.viewed = true;
         }
-        let client = client.clone();
         let incoming = Incoming {
-            connection: connection_id,
+            connection: self.connection_id,
             call,
-            client,
-            names,
-            grant: Arc::clone(&grant),
+            client: Arc::clone(&self.client),
+            names: self.names,
+            grant: Arc::clone(&self.grant),
             reply,
         };
         if let Err(mpsc::SendError(Message::Request(incoming))) =
-            to_main.send(Message::Request(Box::new(incoming)))
+            self.to_main.send(Message::Request(Box::new(incoming)))
         {
-            viewed.viewed = false;
+            self.viewed.viewed = false;
             let message = "the game is ending, and took nothing of the request";
             incoming
                 .reply
                 .send(Err(Failure::new(gg_api::codes::API_CLOSED, message)));
-            return;
+            return false;
         }
-        shared.passed.fetch_add(1, Ordering::Release);
-        if let Some(wake) = shared
+        self.shared.passed.fetch_add(1, Ordering::Release);
+        if let Some(wake) = self
+            .shared
             .waker
             .lock()
             .expect("no thread panics holding it")
@@ -559,6 +592,76 @@ fn connection(
         {
             wake();
         }
+        true
+    }
+}
+
+/// A validated and granted request, either answered on the connection's thread or on the main loop.
+enum Checked {
+    Own(OwnCall),
+    Main(Call),
+}
+
+/// Validated parameters for an [`OWN`] method answered on the connection's thread.
+enum OwnCall {
+    Ping,
+    Logs(LogsCall),
+    System { last: usize },
+    Note(NoteCall),
+    Debug(DebugCall),
+}
+
+struct LogsCall {
+    from: Option<u64>,
+    run: Option<u64>,
+    last: Option<usize>,
+    min: Level,
+    code: Option<String>,
+    wait: Duration,
+}
+
+struct NoteCall {
+    code: String,
+    level: gg_api::NoteLevel,
+    message: String,
+    fields: Option<String>,
+}
+
+struct DebugCall {
+    breakpoints: Option<gg_api::Breakpoints>,
+    action: Option<gg_api::DebugAction>,
+    wait: Duration,
+}
+
+/// Checks a method that takes nothing got no parameters, `null` or `{}`.
+fn none(method: &str, params: &Value) -> Result<(), Failure> {
+    match params {
+        Value::Null => Ok(()),
+        Value::Object(map) if map.is_empty() => Ok(()),
+        _ => Err(bad_params(method, "takes nothing")),
+    }
+}
+
+/// Validates `params` for an [`OWN`] method before any [`Keyed`] lookup.
+fn parse_own(method: &str, params: &Value) -> Result<OwnCall, Failure> {
+    match method {
+        "ping" => none("ping", params).map(|()| OwnCall::Ping),
+        "logs" => parse_logs(params).map(OwnCall::Logs),
+        "system" => parse_system(params).map(|last| OwnCall::System { last }),
+        "note" => parse_note(params).map(OwnCall::Note),
+        "debug" => parse_debug(params).map(OwnCall::Debug),
+        own => unreachable!("`OWN` names `{own}` without its parser"),
+    }
+}
+
+/// Answers a validated [`OwnCall`] on the connection's thread.
+fn answer_own(call: OwnCall, client: &str, shared: &Shared) -> Result<String, Failure> {
+    match call {
+        OwnCall::Ping => Ok(serde_json::to_string(&pulse(shared)).expect("a pulse serializes")),
+        OwnCall::Logs(call) => Ok(answer_logs(call, shared)),
+        OwnCall::System { last } => answer_system(last, shared),
+        OwnCall::Note(call) => Ok(answer_note(call, client)),
+        OwnCall::Debug(call) => answer_debug(call, shared),
     }
 }
 
@@ -702,12 +805,11 @@ pub(super) fn granted(grant: &Grant, method: &str, needs: &[Capability]) -> Resu
     }
 }
 
-/// Answers `logs` (see gg-api's docs) from `shared`'s events, on the connection's thread. A wait
-/// holds that thread.
+/// Validates `logs` parameters (see gg-api's docs).
 ///
 /// Fails with `api.bad_params` for untaken parameters, an unknown `level`, or a wait over
 /// [`MOST_WAIT_MS`].
-fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
+fn parse_logs(params: &Value) -> Result<LogsCall, Failure> {
     let method = "logs";
     let gg_api::Logs {
         from,
@@ -734,13 +836,33 @@ fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
         let what = format!("waits at most {MOST_WAIT_MS} ms, not {wait_ms}");
         return Err(bad_params(method, what));
     }
+    Ok(LogsCall {
+        from,
+        run,
+        last,
+        min,
+        code,
+        wait: Duration::from_millis(wait_ms),
+    })
+}
+
+/// Answers `logs` (see gg-api's docs) from `shared`'s events, on the connection's thread. A wait
+/// holds that thread.
+fn answer_logs(call: LogsCall, shared: &Shared) -> String {
+    let LogsCall {
+        from,
+        run,
+        last,
+        min,
+        code,
+        wait,
+    } = call;
     // Another run's cursor numbers that run's own events, so all of this run's events are new to
     // it.
     let from = match (from, run) {
         (Some(_), Some(run)) if run != shared.run => Some(0),
         (from, _) => from,
     };
-    let wait = Duration::from_millis(wait_ms);
     let events = &shared.events;
     let read = events.read_coded(from, last, min, code.as_deref(), wait, gg_api::MAX_LINE / 2);
     // Each line is already a JSON object, the way the log wrote it.
@@ -755,18 +877,14 @@ fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
         answer.push_str(line);
     }
     answer.push_str("]}");
-    Ok(answer)
+    answer
 }
 
-/// Answers `system` (see gg-api's docs) from the readings the run's `gg-system` thread keeps. It
-/// runs on the connection's thread, so it answers while frames pause or hang.
+/// Validates `system` parameters (see gg-api's docs).
 ///
-/// Fails with:
-///
-/// - `api.bad_params` for untaken parameters, or a `last` past
-///   [`gg_api::system::KEPT_READINGS`];
-/// - `api.no_system` for a run that reads none of the machine.
-fn system(params: &Value, shared: &Shared) -> Result<String, Failure> {
+/// Fails with `api.bad_params` for untaken parameters, or a `last` past
+/// [`gg_api::system::KEPT_READINGS`].
+fn parse_system(params: &Value) -> Result<usize, Failure> {
     use gg_api::system::{Ask, KEPT_READINGS, RECENT_READINGS};
     let method = "system";
     let Ask { last } = take(method, params)?;
@@ -775,6 +893,14 @@ fn system(params: &Value, shared: &Shared) -> Result<String, Failure> {
         let what = format!("answers at most the last {KEPT_READINGS} readings, not {last}");
         return Err(bad_params(method, what));
     }
+    Ok(last)
+}
+
+/// Answers `system` (see gg-api's docs) from the readings the run's `gg-system` thread keeps. It
+/// runs on the connection's thread, so it answers while frames pause or hang.
+///
+/// Fails with `api.no_system` for a run that reads none of the machine.
+fn answer_system(last: usize, shared: &Shared) -> Result<String, Failure> {
     let Some(system) = &shared.system else {
         let message = "the run reads none of the machine, as `--no-system` asked";
         return Err(Failure::new(codes::API_NO_SYSTEM, message));
@@ -782,11 +908,7 @@ fn system(params: &Value, shared: &Shared) -> Result<String, Failure> {
     Ok(serde_json::to_string(&system.readings(last)).expect("readings serialize"))
 }
 
-/// Answers `note` (see gg-api's docs) by logging its event.
-///
-/// The event has the note's level, code, message and `client`. The note's fields go in one JSON
-/// text field, `fields`, because an event's fields are flat. It runs on the connection's thread,
-/// so a note comes through while frames pause.
+/// Validates `note` parameters (see gg-api's docs).
 ///
 /// Fails with `api.bad_params` for:
 ///
@@ -794,7 +916,7 @@ fn system(params: &Value, shared: &Shared) -> Result<String, Failure> {
 /// - a code that isn't a stable code's shape ([`is_code`]) or exceeds [`gg_api::MOST_NOTE_CODE`]
 ///   bytes;
 /// - an empty message, or a message or fields over [`gg_api::MOST_NOTE`] bytes.
-pub(super) fn note(params: &Value, client: &str) -> Result<String, Failure> {
+fn parse_note(params: &Value) -> Result<NoteCall, Failure> {
     let method = "note";
     let gg_api::Note {
         code,
@@ -832,27 +954,45 @@ pub(super) fn note(params: &Value, client: &str) -> Result<String, Failure> {
         );
         return Err(bad_params(method, what));
     }
+    Ok(NoteCall {
+        code,
+        level,
+        message,
+        fields,
+    })
+}
+
+/// Logs a validated `note` at its level as `client`.
+fn answer_note(call: NoteCall, client: &str) -> String {
+    let NoteCall {
+        code,
+        level,
+        message,
+        fields,
+    } = call;
     let (code, fields) = (code.as_str(), fields.as_deref());
     match level {
         gg_api::NoteLevel::Info => info!(code, client, fields, "{message}"),
         gg_api::NoteLevel::Warn => warn!(code, client, fields, "{message}"),
     }
-    Ok("{}".to_owned())
+    "{}".to_owned()
 }
 
-/// Answers `debug` (see gg-api's docs) from `shared`'s debugger, on the connection's thread.
+/// Answers `note` (see gg-api's docs) by logging its event.
 ///
-/// So it answers while a stopped script holds the main thread. A wait holds the connection's
-/// thread. Breakpoints and a pause wake the main loop. As a frame starts, the main loop places the
-/// breakpoints, or steps to the pause. Each `debug` keeps a stop waiting a while longer, as
-/// [`Debugger::heard`](crate::luau::Debugger::heard) says.
+/// The event has the note's level, code, message and `client`. The note's fields go in one JSON
+/// text field, `fields`, because an event's fields are flat. It runs on the connection's thread,
+/// so a note comes through while frames pause.
+#[cfg(test)]
+pub(super) fn note(params: &Value, client: &str) -> Result<String, Failure> {
+    parse_note(params).map(|call| answer_note(call, client))
+}
+
+/// Validates `debug` parameters (see gg-api's docs).
 ///
-/// Fails with:
-///
-/// - `api.bad_params`: untaken parameters, an empty script path, a line of 0, or a wait over
-///   [`MOST_WAIT_MS`].
-/// - `script.not_stopped`: a continue or step while no script has stopped.
-fn debug(params: &Value, shared: &Shared) -> Result<String, Failure> {
+/// Fails with `api.bad_params` for untaken parameters, an empty script path, a line of 0, or a
+/// wait over [`MOST_WAIT_MS`].
+fn parse_debug(params: &Value) -> Result<DebugCall, Failure> {
     let method = "debug";
     let gg_api::Debug {
         breakpoints,
@@ -874,6 +1014,27 @@ fn debug(params: &Value, shared: &Shared) -> Result<String, Failure> {
             return Err(bad_params(method, "takes lines from 1"));
         }
     }
+    Ok(DebugCall {
+        breakpoints,
+        action,
+        wait: Duration::from_millis(wait_ms),
+    })
+}
+
+/// Answers `debug` (see gg-api's docs) from `shared`'s debugger, on the connection's thread.
+///
+/// So it answers while a stopped script holds the main thread. A wait holds the connection's
+/// thread. Breakpoints and a pause wake the main loop. As a frame starts, the main loop places the
+/// breakpoints, or steps to the pause. Each `debug` keeps a stop waiting a while longer, as
+/// [`Debugger::heard`](crate::luau::Debugger::heard) says.
+///
+/// Fails with `script.not_stopped` for a continue or step while no script has stopped.
+fn answer_debug(call: DebugCall, shared: &Shared) -> Result<String, Failure> {
+    let DebugCall {
+        breakpoints,
+        action,
+        wait,
+    } = call;
     let debugger = &shared.debugger;
     debugger.heard();
     let wake = breakpoints.is_some() || action == Some(gg_api::DebugAction::Pause);
@@ -892,7 +1053,7 @@ fn debug(params: &Value, shared: &Shared) -> Result<String, Failure> {
     {
         wake();
     }
-    let answer = debugger.answer(Duration::from_millis(wait_ms));
+    let answer = debugger.answer(wait);
     Ok(serde_json::to_string(&answer).expect("an answer serializes"))
 }
 
@@ -1372,5 +1533,168 @@ mod tests {
                 denied.message
             );
         }
+    }
+
+    fn test_shared() -> Shared {
+        use std::sync::atomic::AtomicU64;
+
+        Shared {
+            frames: AtomicU64::new(0),
+            connections: AtomicU64::new(0),
+            passed: AtomicU64::new(0),
+            waker: Mutex::new(None),
+            events: &gg_core::log::EVENTS,
+            run: 1,
+            debugger: Arc::new(crate::luau::Debugger::default()),
+            keyed: Arc::new(Mutex::new(Keyed::default())),
+            system: None,
+        }
+    }
+
+    /// `ping` accepts `null` and `{}` and rejects any unexpected parameters with `api.bad_params`.
+    #[test]
+    fn ping_rejects_unexpected_params() {
+        use serde_json::json;
+
+        assert!(parse_own("ping", &Value::Null).is_ok());
+        assert!(parse_own("ping", &json!({})).is_ok());
+        for bad in [json!({"extra": 1}), json!([]), json!("now"), json!(42)] {
+            let failure = parse_own("ping", &bad).err().expect("rejected");
+            assert_eq!(failure.code, gg_api::codes::API_BAD_PARAMS, "{bad}");
+            assert!(
+                failure.message.contains("takes nothing"),
+                "{}",
+                failure.message
+            );
+        }
+    }
+
+    /// Malformed keyed `OWN` requests fail parameter validation before [`Keyed::take`], so they
+    /// never pollute [`Keyed`] or evict existing kept answers.
+    #[test]
+    fn bad_keyed_own_params_do_not_pollute_or_evict_kept_keys() {
+        use serde_json::json;
+
+        let shared = test_shared();
+        let (to_main, _from_peer) = mpsc::channel();
+        let (to_writer, answers) = mpsc::channel();
+        let in_flight = Arc::new(InFlight::default());
+        let grant = Arc::new(Grant::all());
+
+        // Fill `Keyed` to capacity with valid entries.
+        for i in 0..gg_api::KEPT_KEYS {
+            let reply = Keyed::take(
+                &shared.keyed,
+                "ping",
+                &format!("valid-{i}"),
+                &Value::Null,
+                &grant,
+                false,
+                test_reply(i as u64, &to_writer, &in_flight),
+            )
+            .expect("not kept yet");
+            reply.send(Ok(format!(r#"{{"frames":{i}}}"#)));
+            let _ = answers.try_recv().expect("answered");
+        }
+
+        let mut peer = Peer {
+            connection_id: 1,
+            client: "test".into(),
+            grant: Arc::clone(&grant),
+            names: true,
+            viewed: Viewed {
+                connection: 1,
+                viewed: false,
+                to_main: &to_main,
+                shared: &shared,
+            },
+            to_main: &to_main,
+            shared: &shared,
+        };
+
+        let malformed = [
+            ("ping", "bad-ping", json!({"extra": 1})),
+            ("logs", "bad-logs", json!({"wait_ms": MOST_WAIT_MS + 1})),
+            (
+                "system",
+                "bad-system",
+                json!({"last": gg_api::system::KEPT_READINGS + 1}),
+            ),
+            (
+                "note",
+                "bad-note",
+                json!({"code": "gg.test", "level": "info", "message": ""}),
+            ),
+            (
+                "debug",
+                "bad-debug",
+                json!({"breakpoints": {"script": "", "lines": [1]}}),
+            ),
+        ];
+
+        for (idx, (method, key, params)) in malformed.into_iter().enumerate() {
+            let request = Request {
+                id: 1000 + idx as u64,
+                method: method.to_owned(),
+                params,
+                key: Some(key.to_owned()),
+                again: false,
+            };
+            assert!(peer.handle(
+                request,
+                test_reply(1000 + idx as u64, &to_writer, &in_flight)
+            ));
+            let (line, _) = answers.try_recv().expect("bad_params answer sent");
+            assert!(line.contains("api.bad_params"), "{method}: {line}");
+        }
+
+        // Cache size is unchanged and the oldest valid entry was NOT evicted.
+        {
+            let guard = shared.keyed.lock().unwrap();
+            assert_eq!(guard.answers.len(), gg_api::KEPT_KEYS);
+            assert_eq!(guard.order.len(), gg_api::KEPT_KEYS);
+        }
+        let replay = Keyed::take(
+            &shared.keyed,
+            "ping",
+            "valid-0",
+            &Value::Null,
+            &grant,
+            true,
+            test_reply(2000, &to_writer, &in_flight),
+        );
+        assert!(replay.is_none(), "oldest valid key still kept");
+        let (line, _) = answers.try_recv().expect("cached answer sent");
+        assert!(line.contains(r#""frames":0"#), "{line}");
+    }
+
+    /// Dropping a [`Flight`] recovers cleanly from a poisoned mutex and saturates at zero instead
+    /// of double-panicking.
+    #[test]
+    fn flight_drop_survives_a_poisoned_mutex() {
+        let in_flight = Arc::new(InFlight::default());
+        let mut flight = in_flight.take();
+        let (landed, landing) = mpsc::channel();
+        flight.1 = Some(landed);
+
+        let poison = Arc::clone(&in_flight);
+        let joined = thread::spawn(move || {
+            let mut guard = poison.count.lock().expect("not poisoned yet");
+            *guard = 0;
+            panic!("poison in_flight mutex");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(in_flight.count.is_poisoned());
+
+        drop(flight);
+        assert_eq!(
+            *in_flight
+                .count
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            0
+        );
+        assert_eq!(landing.try_recv(), Ok(()));
     }
 }

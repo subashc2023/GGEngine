@@ -53,8 +53,6 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use tracing::error;
-
 use crate::args::{Args, Net};
 use crate::asks::Goes;
 use crate::assets;
@@ -328,10 +326,7 @@ pub(crate) fn update(cx: &mut Context, dt: Duration) {
             cx.ui.front.shell = Some(shell);
         }
         Err(error) => {
-            error!(
-                code = error.code().as_str(),
-                "The menus can't open: {error:#}"
-            );
+            gg_core::log_error!(error, "The menus can't open: {error:#}");
             cx.ui.front.opens = Opens::Asleep;
         }
     }

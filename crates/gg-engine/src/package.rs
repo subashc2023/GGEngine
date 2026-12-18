@@ -14,7 +14,7 @@
 //! The format, every number little-endian:
 //!
 //! ```text
-//! header   64 bytes: "GGPK", the version (12), the number of entries, the string table's length,
+//! header   64 bytes: "GGPK", the version (13), the number of entries, the string table's length,
 //!          then the asset root's path and the start scene's, each from the project's directory,
 //!          the project's relay, its UIs' theme's path from the asset root, its identifier, and its
 //!          fallback fonts' paths from the asset root, `\n` between them, as its manifest gives

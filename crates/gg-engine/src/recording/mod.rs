@@ -65,7 +65,7 @@ use std::time::Instant;
 
 use gg_core::{Error, Result};
 use gg_diag::About;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::args::Dump;
 use crate::assets::Counts;
@@ -977,7 +977,7 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
     let started = Instant::now();
     let failed = |error: Error, hint: &str| {
         let shown = path.display();
-        error!(code = error.code().as_str(), path = %shown, "{shown}: {error:#}{hint}");
+        gg_core::log_error!(error, path = %shown, "{shown}: {error:#}{hint}");
         ExitCode::FAILURE
     };
     // `fs::read`, not `dirs::read_file`: a recording may come through a pipe.

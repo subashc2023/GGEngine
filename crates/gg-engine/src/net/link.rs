@@ -215,8 +215,9 @@ pub(super) struct Link {
     packets: Vec<(Instant, Vec<u8>)>,
     /// When this peer last sent its packets.
     pub(super) sent: Option<Instant>,
-    /// Whether a packet couldn't be sent, warned once a link.
+    /// Whether a packet couldn't be sent or read, each warned once a link.
     unsendable: bool,
+    unreadable: bool,
     /// When the link was made: the epoch of this end's packet clock.
     ///
     /// `echo` is the other end's clock from its latest packet, and when that came. This end's
@@ -318,6 +319,7 @@ impl Link {
                             if error.kind() == ErrorKind::InvalidData {
                                 warn!(
                                     code = codes::NET_BAD_LINE.as_str(),
+                                    peer = peer.map(tracing::field::display),
                                     "Dropping the connection of a peer, client or server: {error}"
                                 );
                             }
@@ -366,6 +368,7 @@ impl Link {
             packets: Vec::new(),
             sent: None,
             unsendable: false,
+            unreadable: false,
             made: now,
             clock,
             echo: None,
@@ -770,6 +773,7 @@ impl Link {
                         if usual && !mem::replace(&mut self.forged, true) {
                             warn!(
                                 code = codes::NET_FORGED.as_str(),
+                                peer = %from,
                                 "Dropped a packet from the other end's address that doesn't \
                                  open under the link's keys, or came before: forged, changed on \
                                  the way or played again; those after are dropped unsaid"
@@ -822,10 +826,14 @@ impl Link {
                 // Windows' answer to a packet sent to a port nothing listens at.
                 Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
                 Err(error) => {
-                    warn!(
-                        code = codes::NET_LINK.as_str(),
-                        "Can't read the peer's packets: {error}"
-                    );
+                    if !mem::replace(&mut self.unreadable, true) {
+                        warn!(
+                            code = codes::NET_LINK.as_str(),
+                            peer = self.peer.map(tracing::field::display),
+                            "Can't read the peer's packets, which are lost, as those after may \
+                             be: {error}"
+                        );
+                    }
                     break;
                 }
             }
@@ -878,6 +886,7 @@ impl Link {
             Ok(_) => self.traffic.sent[way].add(self.sealed.len()),
             Err(error) if warned && !mem::replace(&mut self.unsendable, true) => warn!(
                 code = codes::NET_LINK.as_str(),
+                peer = %to,
                 "Can't send the peer a packet, which is lost, as those after may be: {error}"
             ),
             Err(_) => {}

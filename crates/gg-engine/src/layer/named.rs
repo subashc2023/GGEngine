@@ -559,9 +559,10 @@ impl Context {
         let texture = match self.gpu.textures.add(name, [8, 8], pixels, Mipmaps::None) {
             Ok(texture) => texture,
             Err(error) => {
-                warn!(
-                    code = error.code().as_str(),
-                    name, "Can't stand in for texture `{name}`: {error:#}"
+                gg_core::log_warn!(
+                    error,
+                    name,
+                    "Can't stand in for texture `{name}`: {error:#}"
                 );
                 return;
             }

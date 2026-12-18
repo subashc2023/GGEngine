@@ -318,8 +318,14 @@ pub fn from_arguments(
     manifest: Option<&Path>,
     timeout: Duration,
 ) -> Result<Art, Failure> {
-    let mut take = |name: &str| arguments.remove(name).filter(|value| !value.is_null());
-    let action = take("action").and_then(|value| value.as_str().map(str::to_owned));
+    let action = match take(&mut arguments, "action") {
+        Some(Value::String(action)) => action,
+        _ => {
+            let message = "`action` is one of `up`, `ls`, `down`, `run`, `look`, `bake`, `lint`, \
+                           `status`, `build`, `craft` and `pixel`";
+            return Err(bad(message.to_owned()));
+        }
+    };
     let port = |value: Option<Value>| -> Result<Option<u16>, Failure> {
         value
             .map(|value| {
@@ -328,21 +334,14 @@ pub fn from_arguments(
             })
             .transpose()
     };
-    let art = match action.as_deref() {
-        Some("up") => Art::Up {
-            count: match take("count") {
-                Some(count) => count
-                    .as_u64()
-                    .and_then(|count| u32::try_from(count).ok())
-                    .filter(|count| *count > 0)
-                    .ok_or_else(|| bad(format!("`count` is a number above 0, not {count}")))?,
-                None => 1,
-            },
-            tag: take("tag").and_then(|tag| tag.as_str().map(str::to_owned)),
+    let art = match action.as_str() {
+        "up" => Art::Up {
+            count: whole(take(&mut arguments, "count"), "count", 1, u32::MAX)?.unwrap_or(1),
+            tag: optional_string(take(&mut arguments, "tag"), "tag")?,
         },
-        Some("ls") => Art::Ls,
-        Some("down") => {
-            let ports = match take("ports") {
+        "ls" => Art::Ls,
+        "down" => {
+            let ports = match take(&mut arguments, "ports") {
                 Some(Value::Array(ports)) => {
                     let ports = ports.into_iter().map(|value| port(Some(value)));
                     ports
@@ -354,115 +353,113 @@ pub fn from_arguments(
             };
             Art::Down(ports)
         }
-        Some("run") => {
-            let file = take("file").and_then(|file| file.as_str().map(PathBuf::from));
-            let code = take("code").and_then(|code| code.as_str().map(str::to_owned));
+        "run" => {
+            let file = optional_string(take(&mut arguments, "file"), "file")?.map(PathBuf::from);
+            let code = optional_string(take(&mut arguments, "code"), "code")?;
             let script = match (file, code) {
                 (Some(file), None) => Script::File(file),
                 (None, Some(code)) => Script::Code(code),
                 _ => return Err(bad("`run` takes a `file` or `code`, one".to_owned())),
             };
-            let timeout = match take("timeout_s") {
-                Some(seconds) => Duration::from_secs(
-                    (seconds.as_u64().filter(|seconds| *seconds > 0)).ok_or_else(|| {
-                        bad(format!(
-                            "`timeout_s` is a number of seconds above 0, not {seconds}"
-                        ))
-                    })?,
-                ),
-                None => timeout,
-            };
+            let timeout = timeout_of(take(&mut arguments, "timeout_s"), timeout)?;
             Art::Run {
                 script,
-                args: object(take("args").unwrap_or_else(|| json!({})))?,
-                port: port(take("port"))?,
+                args: object(take(&mut arguments, "args").unwrap_or_else(|| json!({})))?,
+                port: port(take(&mut arguments, "port"))?,
                 timeout,
-                keep: take("keep").is_some_and(|keep| keep == json!(true)),
+                keep: optional_bool(take(&mut arguments, "keep"), "keep", false)?,
             }
         }
-        Some("look") => Art::Look {
-            name: take("name").and_then(|name| name.as_str().map(str::to_owned)),
-            assets: assets(manifest)?,
-        },
-        Some("bake") => {
-            let whole = |value: Option<Value>, name: &str| -> Result<Option<u32>, Failure> {
-                (value)
-                    .map(|value| {
-                        (value.as_u64().and_then(|n| u32::try_from(n).ok()))
-                            .ok_or_else(|| bad(format!("`{name}` is a whole number, not {value}")))
-                    })
-                    .transpose()
-            };
-            let text = |value: Option<Value>, name: &str| -> Result<String, Failure> {
-                (value.and_then(|value| value.as_str().map(str::to_owned)))
-                    .ok_or_else(|| bad(format!("`bake` takes `{name}`, a string")))
-            };
-            let tile = (take("tile"))
+        "look" => {
+            let name = optional_string(take(&mut arguments, "name"), "name")?;
+            no_extra(&arguments)?;
+            Art::Look {
+                name,
+                assets: assets(manifest)?,
+            }
+        }
+        "bake" => {
+            let tile = take(&mut arguments, "tile")
                 .map(|value| {
                     (value
                         .as_f64()
+                        .map(|side| side as f32)
                         .filter(|side| side.is_finite() && *side > 0.0))
-                    .map(|side| side as f32)
                     .ok_or_else(|| bad(format!("`tile` is metres above 0, not {value}")))
                 })
                 .transpose()?;
             Art::Bake(Baking {
-                models: paths(take("models"), "models")?,
-                sheet: PathBuf::from(text(take("sheet"), "sheet")?),
-                look: text(take("look"), "look")?,
+                models: paths(take(&mut arguments, "models"), "models")?,
+                sheet: PathBuf::from(required_string(
+                    take(&mut arguments, "sheet"),
+                    "sheet",
+                    "bake",
+                )?),
+                look: required_string(take(&mut arguments, "look"), "look", "bake")?,
                 tile,
-                directions: whole(take("directions"), "directions")?,
-                gutter: whole(take("gutter"), "gutter")?.unwrap_or(0),
-                columns: whole(take("columns"), "columns")?.unwrap_or(0),
-                shadow: take("shadow") != Some(json!(false)),
+                directions: whole(
+                    take(&mut arguments, "directions"),
+                    "directions",
+                    1,
+                    u32::MAX,
+                )?,
+                gutter: whole(take(&mut arguments, "gutter"), "gutter", 0, u32::MAX)?.unwrap_or(0),
+                columns: whole(take(&mut arguments, "columns"), "columns", 0, u32::MAX)?
+                    .unwrap_or(0),
+                shadow: optional_bool(take(&mut arguments, "shadow"), "shadow", true)?,
                 manifest: manifest.map(Path::to_path_buf),
             })
         }
-        Some("lint") => Art::Lint(paths(take("models"), "models")?),
-        Some("status") => Art::Status {
-            names: names(take("recipes"))?,
-            manifest: Some(project_of(manifest)?),
-        },
-        Some("build") => Art::Build {
-            names: names(take("recipes"))?,
-            force: take("force") == Some(json!(true)),
-            timeout: match take("timeout_s") {
-                Some(seconds) => Duration::from_secs(
-                    (seconds.as_u64().filter(|seconds| *seconds > 0)).ok_or_else(|| {
-                        bad(format!(
-                            "`timeout_s` is a number of seconds above 0, not {seconds}"
-                        ))
-                    })?,
-                ),
-                None => Duration::from_secs(RUN_TIMEOUT_S),
-            },
-            manifest: Some(project_of(manifest)?),
-        },
-        Some("craft") => {
-            let name = take("app").and_then(|name| name.as_str().map(str::to_owned));
-            let name = name.ok_or_else(|| bad("`craft` takes `app`, a string".to_owned()))?;
+        "lint" => Art::Lint(paths(take(&mut arguments, "models"), "models")?),
+        "status" => {
+            let names = names(take(&mut arguments, "recipes"))?;
+            no_extra(&arguments)?;
+            Art::Status {
+                names,
+                manifest: Some(project_of(manifest)?),
+            }
+        }
+        "build" => {
+            let names = names(take(&mut arguments, "recipes"))?;
+            let force = optional_bool(take(&mut arguments, "force"), "force", false)?;
+            let timeout = timeout_of(
+                take(&mut arguments, "timeout_s"),
+                Duration::from_secs(RUN_TIMEOUT_S),
+            )?;
+            no_extra(&arguments)?;
+            Art::Build {
+                names,
+                force,
+                timeout,
+                manifest: Some(project_of(manifest)?),
+            }
+        }
+        "craft" => {
+            let name = required_string(take(&mut arguments, "app"), "app", "craft")?;
             let app = App::named(&name).map_err(|failure| bad(failure.message))?;
-            let crafting = match (take("steps"), take("list")) {
-                (Some(steps), None) => Crafting::Steps(craft::steps(&steps.to_string(), &[])?),
+            let crafting = match (take(&mut arguments, "steps"), take(&mut arguments, "list")) {
+                (Some(steps), None) => {
+                    if !steps.is_array() {
+                        return Err(bad(format!("`steps` is an array of steps, not {steps}")));
+                    }
+                    Crafting::Steps(craft::steps(&steps.to_string(), &[])?)
+                }
                 (None, Some(list)) if list == json!("tools") => Crafting::Tools,
-                (None, Some(list)) if list == json!("commands") => Crafting::Commands(
-                    take("filter").and_then(|filter| filter.as_str().map(str::to_owned)),
-                ),
+                (None, Some(list)) if list == json!("commands") => {
+                    Crafting::Commands(optional_string(take(&mut arguments, "filter"), "filter")?)
+                }
+                (None, Some(list)) => {
+                    return Err(bad(format!("`list` is `tools` or `commands`, not {list}")));
+                }
                 _ => {
                     let message = "`craft` takes `steps`, or `list`: `tools` or `commands`, one";
                     return Err(bad(message.to_owned()));
                 }
             };
-            let timeout = match take("timeout_s") {
-                Some(seconds) => Duration::from_secs(
-                    (seconds.as_u64().filter(|seconds| *seconds > 0)).ok_or_else(|| {
-                        bad(format!(
-                            "`timeout_s` is a number of seconds above 0, not {seconds}"
-                        ))
-                    })?,
-                ),
-                None => Duration::from_secs(CRAFT_TIMEOUT_S),
-            };
+            let timeout = timeout_of(
+                take(&mut arguments, "timeout_s"),
+                Duration::from_secs(CRAFT_TIMEOUT_S),
+            )?;
             Art::Craft {
                 app,
                 crafting,
@@ -471,33 +468,27 @@ pub fn from_arguments(
                 timeout,
             }
         }
-        Some("pixel") => {
-            let whole = |value: Option<Value>, name: &str| -> Result<Option<u32>, Failure> {
-                (value)
-                    .map(|value| {
-                        (value.as_u64().and_then(|n| u32::try_from(n).ok()))
-                            .ok_or_else(|| bad(format!("`{name}` is a whole number, not {value}")))
-                    })
-                    .transpose()
-            };
+        "pixel" => {
             let alpha = match arguments.remove("alpha") {
                 None => Some(128),
                 Some(Value::Null) => None,
                 Some(value) => Some(
-                    (value.as_u64().and_then(|alpha| u8::try_from(alpha).ok()))
-                        .ok_or_else(|| bad(format!("`alpha` is 1 to 255 or null, not {value}")))?,
+                    (value
+                        .as_u64()
+                        .and_then(|alpha| u8::try_from(alpha).ok())
+                        .filter(|&alpha| alpha >= 1))
+                    .ok_or_else(|| bad(format!("`alpha` is 1 to 255 or null, not {value}")))?,
                 ),
             };
-            let mut take = |name: &str| arguments.remove(name).filter(|value| !value.is_null());
             let passes = Passes {
                 alpha,
-                colors: whole(take("colors"), "colors")?,
-                outline: take("outline").and_then(|outline| outline.as_str().map(str::to_owned)),
-                normals: whole(take("normals"), "normals")?,
-                exact: take("exact") != Some(json!(false)),
+                colors: whole(take(&mut arguments, "colors"), "colors", 1, 256)?,
+                outline: optional_string(take(&mut arguments, "outline"), "outline")?,
+                normals: whole(take(&mut arguments, "normals"), "normals", 1, 256)?,
+                exact: optional_bool(take(&mut arguments, "exact"), "exact", true)?,
             };
-            let sheet = take("sheet").and_then(|sheet| sheet.as_str().map(PathBuf::from));
-            let pictures = match take("pictures") {
+            let sheet = optional_string(take(&mut arguments, "sheet"), "sheet")?.map(PathBuf::from);
+            let pictures = match take(&mut arguments, "pictures") {
                 Some(pictures) => paths(Some(pictures), "pictures")?,
                 None => Vec::new(),
             };
@@ -516,12 +507,81 @@ pub fn from_arguments(
             return Err(bad(message.to_owned()));
         }
     };
+    no_extra(&arguments)?;
+    Ok(art)
+}
+
+fn take(arguments: &mut Map<String, Value>, name: &str) -> Option<Value> {
+    arguments.remove(name).filter(|value| !value.is_null())
+}
+
+fn no_extra(arguments: &Map<String, Value>) -> Result<(), Failure> {
     if let Some(name) = arguments.keys().next() {
         return Err(bad(format!(
             "the `art` tool's `{name}` isn't for this action"
         )));
     }
-    Ok(art)
+    Ok(())
+}
+
+fn optional_string(value: Option<Value>, name: &str) -> Result<Option<String>, Failure> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(other) => Err(bad(format!("`{name}` is a string, not {other}"))),
+    }
+}
+
+fn required_string(value: Option<Value>, name: &str, action: &str) -> Result<String, Failure> {
+    match value {
+        Some(Value::String(text)) => Ok(text),
+        Some(other) => Err(bad(format!("`{name}` is a string, not {other}"))),
+        None => Err(bad(format!("`{action}` takes `{name}`, a string"))),
+    }
+}
+
+fn optional_bool(value: Option<Value>, name: &str, default: bool) -> Result<bool, Failure> {
+    match value {
+        None => Ok(default),
+        Some(Value::Bool(on)) => Ok(on),
+        Some(other) => Err(bad(format!("`{name}` is true or false, not {other}"))),
+    }
+}
+
+fn whole(value: Option<Value>, name: &str, min: u32, max: u32) -> Result<Option<u32>, Failure> {
+    value
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (min..=max).contains(n))
+                .ok_or_else(|| {
+                    let message = if min == 0 && max == u32::MAX {
+                        format!("`{name}` is a whole number, not {value}")
+                    } else if min == 1 && max == u32::MAX {
+                        format!("`{name}` is a whole number above 0, not {value}")
+                    } else {
+                        format!("`{name}` is {min} to {max}, not {value}")
+                    };
+                    bad(message)
+                })
+        })
+        .transpose()
+}
+
+fn timeout_of(value: Option<Value>, default: Duration) -> Result<Duration, Failure> {
+    match value {
+        Some(seconds) => seconds
+            .as_u64()
+            .filter(|&seconds| seconds > 0)
+            .map(Duration::from_secs)
+            .ok_or_else(|| {
+                bad(format!(
+                    "`timeout_s` is a number of seconds above 0, not {seconds}"
+                ))
+            }),
+        None => Ok(default),
+    }
 }
 
 /// Does `art`, returning what to print.
@@ -1861,5 +1921,125 @@ mod tests {
         .expect("stopped before reading missing recipe");
         assert_eq!(built, json!([]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `from_arguments` rejects wrong-typed fields, unknown keys, and values outside the schema's
+    /// bounds (`directions: 0`, `alpha: 0`, `colors`/`normals` outside `1..=256`).
+    #[test]
+    fn from_arguments_rejects_wrong_types_unknown_keys_and_out_of_range_values() {
+        let arguments = |value: Value| value.as_object().expect("an object").clone();
+        let manifest = Path::new("project.ron");
+
+        let valid = from_arguments(
+            arguments(json!({
+                "action": "bake",
+                "models": ["a.glb"],
+                "sheet": "sheets/rock",
+                "look": "iso",
+                "tile": 1.5,
+                "directions": 1,
+                "gutter": 0,
+                "columns": 2,
+                "shadow": false,
+            })),
+            None,
+            Duration::from_secs(10),
+        );
+        assert!(matches!(
+            valid,
+            Ok(Art::Bake(Baking {
+                directions: Some(1),
+                shadow: false,
+                ..
+            }))
+        ));
+        let valid_pixel = from_arguments(
+            arguments(json!({
+                "action": "pixel",
+                "sheet": "sheets/rock",
+                "alpha": 1,
+                "colors": 256,
+                "outline": "#112233",
+                "normals": 1,
+                "exact": false,
+            })),
+            None,
+            Duration::from_secs(10),
+        );
+        assert!(matches!(
+            valid_pixel,
+            Ok(Art::Pixel {
+                passes: Passes {
+                    alpha: Some(1),
+                    colors: Some(256),
+                    normals: Some(1),
+                    exact: false,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        for wrong in [
+            // Wrong-typed fields across actions.
+            json!({"action": "up", "tag": 123}),
+            json!({"action": "run", "code": "x", "file": 123}),
+            json!({"action": "run", "file": "a.py", "code": 123}),
+            json!({"action": "run", "code": "x", "keep": "true"}),
+            json!({"action": "look", "name": 42}),
+            json!({"action": "bake", "models": ["a.glb"], "sheet": "s", "look": "iso", "shadow": "false"}),
+            json!({"action": "build", "force": "yes"}),
+            json!({"action": "craft", "app": "anicraft", "list": "commands", "filter": 7}),
+            json!({"action": "craft", "app": "anicraft", "steps": "not-array"}),
+            json!({"action": "craft", "app": "anicraft", "list": 42}),
+            json!({"action": "pixel", "sheet": "s", "outline": 99}),
+            json!({"action": "pixel", "sheet": "s", "exact": "false"}),
+            json!({"action": "pixel", "pictures": ["a.png"], "sheet": 42}),
+            // Out-of-range bounds matching schema `minimum`/`maximum`.
+            json!({"action": "bake", "models": ["a.glb"], "sheet": "s", "look": "iso", "directions": 0}),
+            json!({"action": "pixel", "sheet": "s", "alpha": 0}),
+            json!({"action": "pixel", "sheet": "s", "alpha": 256}),
+            json!({"action": "pixel", "sheet": "s", "colors": 0}),
+            json!({"action": "pixel", "sheet": "s", "colors": 257}),
+            json!({"action": "pixel", "sheet": "s", "normals": 0}),
+            json!({"action": "pixel", "sheet": "s", "normals": 257}),
+            // Unknown keys and stray keys from other actions (including `null` values).
+            json!({"action": "ls", "unknown": 1}),
+            json!({"action": "ls", "unknown": null}),
+            json!({"action": "up", "bogus": true}),
+            json!({"action": "status", "bogus": 1}),
+            json!({"action": "build", "bogus": 1}),
+            json!({"action": "craft", "app": "anicraft", "list": "tools", "filter": "draw"}),
+            json!({"action": "pixel", "sheet": "s", "bogus": "x"}),
+        ] {
+            let err = from_arguments(
+                arguments(wrong.clone()),
+                Some(manifest),
+                Duration::from_secs(10),
+            )
+            .expect_err(&format!("must reject {wrong}"));
+            assert_eq!(
+                err.code,
+                codes::GG_ARGS.as_str(),
+                "{wrong}: {}",
+                err.message
+            );
+        }
+
+        // Unknown keys on `status`/`build` fail with `gg.args` even outside a project.
+        for outside in [
+            json!({"action": "status", "bogus": 1}),
+            json!({"action": "build", "bogus": 1}),
+            json!({"action": "look", "bogus": 1}),
+        ] {
+            let err = from_arguments(arguments(outside.clone()), None, Duration::from_secs(10))
+                .expect_err(&format!("must reject {outside}"));
+            assert_eq!(
+                err.code,
+                codes::GG_ARGS.as_str(),
+                "{outside}: {}",
+                err.message
+            );
+        }
     }
 }

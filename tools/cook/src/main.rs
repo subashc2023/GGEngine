@@ -55,6 +55,7 @@ fn main() -> ExitCode {
         print(USAGE);
         return ExitCode::SUCCESS;
     }
+    gg_core::log::init_tool();
     if args.first().is_some_and(|arg| arg == "bake") {
         return bake(&args[1..]);
     }

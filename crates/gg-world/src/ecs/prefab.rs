@@ -822,8 +822,8 @@ impl World {
                 // A parent code moved it under keeps it where it is. So does a move the hierarchy
                 // refuses: under an entity code moved under it.
                 if let Err(error) = self.set_parent(entity, Some(to)) {
-                    tracing::warn!(
-                        code = error.code().as_str(),
+                    gg_core::log_warn!(
+                        error,
                         entity = %id,
                         "{error:#}; the prefab's file now puts it there, and it stays where it is"
                     );

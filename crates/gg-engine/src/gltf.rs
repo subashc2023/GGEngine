@@ -288,6 +288,9 @@ impl Memory<'_> {
 /// The extensions the engine reads: unlit materials, lights, emission above 1, specular-glossiness
 /// materials, the specular and transmission factors, glass's IOR and volume, and DDS images
 /// sampled instead of textures' sources.
+///
+/// Builds without `dev` have no gg-api, so the list is here too, and builds with `dev` check that
+/// it matches `gg_api::GLTF_READ_EXTENSIONS`.
 const READ_EXTENSIONS: [&str; 9] = [
     "KHR_materials_unlit",
     "KHR_lights_punctual",
@@ -299,6 +302,22 @@ const READ_EXTENSIONS: [&str; 9] = [
     "KHR_materials_volume",
     "MSFT_texture_dds",
 ];
+#[cfg(feature = "dev")]
+const _: () = {
+    assert!(READ_EXTENSIONS.len() == gg_api::GLTF_READ_EXTENSIONS.len());
+    let mut i = 0;
+    while i < READ_EXTENSIONS.len() {
+        let a = READ_EXTENSIONS[i].as_bytes();
+        let b = gg_api::GLTF_READ_EXTENSIONS[i].as_bytes();
+        assert!(a.len() == b.len());
+        let mut j = 0;
+        while j < a.len() {
+            assert!(a[j] == b[j]);
+            j += 1;
+        }
+        i += 1;
+    }
+};
 
 const GLB_MAGIC: u32 = u32::from_le_bytes(*b"glTF");
 const JSON_CHUNK: u32 = u32::from_le_bytes(*b"JSON");

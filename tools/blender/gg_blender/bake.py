@@ -71,6 +71,9 @@ def bake(ob, name, size=1024, ao=True, ao_distance=None, samples=16, ao_samples=
         pixels[:, 3] = alpha
     _store(color, pixels)
     _store(orm, np.stack([occlusion, roughness, metallic, np.ones_like(roughness)], axis=1))
+    if normal is not None:
+        # Packed, so the glTF exporter embeds the bake rather than looking for a file.
+        normal.pack()
     material = _material(name, color, orm, normal, wants_alpha)
     ob.data.materials.clear()
     ob.data.materials.append(material)

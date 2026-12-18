@@ -145,18 +145,32 @@ pub(crate) struct Limiter {
 impl Limiter {
     /// Sleeps until the next frame is due under `max`, if capped. Returns the wait.
     pub(crate) fn wait(&mut self, max: Option<NonZeroU32>) -> Duration {
+        self.wait_with(max, Instant::now, thread::sleep)
+    }
+
+    /// Runs [`wait`](Self::wait) with `clock` and `sleep`, so tests drive time without waiting on
+    /// the OS scheduler.
+    fn wait_with(
+        &mut self,
+        max: Option<NonZeroU32>,
+        mut clock: impl FnMut() -> Instant,
+        mut sleep: impl FnMut(Duration),
+    ) -> Duration {
         let Some(max) = max else {
             self.due = None;
             return Duration::ZERO;
         };
-        let now = Instant::now();
+        let now = clock();
         let due = self.due.unwrap_or(now);
-        if due > now {
-            thread::sleep(due - now);
-        }
-        let start = Instant::now();
+        let (start, waited) = if due > now {
+            sleep(due - now);
+            let start = clock();
+            (start, start.saturating_duration_since(now))
+        } else {
+            (now, Duration::ZERO)
+        };
         self.due = Some(next_due(due, start, Duration::from_secs(1) / max.get()));
-        start - now
+        waited
     }
 }
 
@@ -343,18 +357,53 @@ mod tests {
 
     #[test]
     fn a_limiter_waits_out_the_frames_share_of_a_second_while_capped() {
+        use std::cell::Cell;
+
+        let now = Cell::new(Instant::now());
+        let slept = Cell::new(Duration::ZERO);
+        let oversleep = Cell::new(Duration::ZERO);
+        let clock = || now.get();
+        let sleep = |duration| {
+            slept.set(slept.get() + duration);
+            now.set(now.get() + duration + oversleep.get());
+        };
         let mut limiter = Limiter::default();
         let hundred = NonZeroU32::new(100);
+        let period = Duration::from_millis(10);
+
         // The first frame is due at once, and the next a hundredth of a second after.
-        let first = Instant::now();
-        assert!(limiter.wait(hundred) < Duration::from_millis(1));
-        let waited = limiter.wait(hundred);
-        assert!(first.elapsed() >= Duration::from_millis(10));
-        assert!(waited >= Duration::from_millis(9), "{waited:?}");
+        assert_eq!(limiter.wait_with(hundred, clock, sleep), Duration::ZERO);
+        assert_eq!(slept.get(), Duration::ZERO);
+        assert_eq!(limiter.wait_with(hundred, clock, sleep), period);
+        assert_eq!(slept.get(), period);
+
+        // Frame work taking 3 ms leaves 7 ms to sleep; oversleeping by 2 ms keeps the cadence so
+        // the next frame sleeps 2 ms less.
+        now.set(now.get() + Duration::from_millis(3));
+        oversleep.set(Duration::from_millis(2));
+        assert_eq!(
+            limiter.wait_with(hundred, clock, sleep),
+            Duration::from_millis(9)
+        );
+        oversleep.set(Duration::ZERO);
+        assert_eq!(
+            limiter.wait_with(hundred, clock, sleep),
+            Duration::from_millis(8)
+        );
+
+        // A frame past its due time sleeps nothing and returns zero without re-reading the clock.
+        now.set(now.get() + Duration::from_millis(25));
+        assert_eq!(limiter.wait_with(hundred, clock, sleep), Duration::ZERO);
+
         // Uncapped, no frame waits. Neither does the first frame after a cap comes back.
-        assert_eq!(limiter.wait(None), Duration::ZERO);
-        assert_eq!(limiter.wait(None), Duration::ZERO);
-        assert!(limiter.wait(hundred) < Duration::from_millis(1));
+        assert_eq!(limiter.wait_with(None, clock, sleep), Duration::ZERO);
+        assert_eq!(limiter.wait_with(None, clock, sleep), Duration::ZERO);
+        assert_eq!(limiter.wait_with(hundred, clock, sleep), Duration::ZERO);
+
+        // The real-clock entry point returns zero immediately when due <= now or uncapped.
+        let mut live = Limiter::default();
+        assert_eq!(live.wait(hundred), Duration::ZERO);
+        assert_eq!(live.wait(None), Duration::ZERO);
     }
 
     /// Runs frame `frame` in a 1280 by 720 point window at 60 frames a second. Returns each text

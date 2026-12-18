@@ -17,7 +17,9 @@ use std::time::{Duration, SystemTime};
 
 use gg_engine::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use gg_engine::{Thumbnail, has_thumbnail};
-use tracing::debug;
+use tracing::{debug, warn};
+
+use crate::codes;
 
 /// A thumbnail's longer side, in pixels: a cell's 48-point icon at more than 2 pixels a point.
 pub(crate) const SIDE: u32 = 128;
@@ -175,7 +177,7 @@ fn start(ctx: egui::Context) -> Drawer {
                     Ok(path) => {
                         let drawn = thumbnails.of(&path, SIDE);
                         if answer
-                            .send((path, drawn.map_err(|error| error.to_string())))
+                            .send((path, drawn.map_err(|error| format!("{error:#}"))))
                             .is_err()
                         {
                             return;
@@ -188,7 +190,10 @@ fn start(ctx: egui::Context) -> Drawer {
             }
         });
     if let Err(error) = spawned {
-        debug!(%error, "The thumbnails' thread can't start");
+        warn!(
+            code = codes::EDITOR_NO_THUMBNAILS.as_str(),
+            "The thumbnails' thread can't start: {error}"
+        );
     }
     Drawer { asks, answers }
 }

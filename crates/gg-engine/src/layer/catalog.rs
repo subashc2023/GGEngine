@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use gg_api::asset::{AssetId, AssetKind};
-use tracing::warn;
 
 use super::Context;
 use crate::Prefab;
@@ -95,8 +94,8 @@ impl Context {
         if serves {
             match HotReload::start() {
                 Ok(hot_reload) => self.dev.hot_reload = Some(hot_reload),
-                Err(error) => warn!(
-                    code = error.code().as_str(),
+                Err(error) => gg_core::log_warn!(
+                    error,
                     "{error:#}; assets don't reload as their files change"
                 ),
             }
@@ -116,8 +115,8 @@ impl Context {
         let catalog = self.project.assets.catalog().clone();
         match AssetWatch::start(root, catalog, prints, writes, cache) {
             Ok(watch) => self.dev.asset_watch = Some(watch),
-            Err(error) => warn!(
-                code = error.code().as_str(),
+            Err(error) => gg_core::log_warn!(
+                error,
                 "{error:#}; the tool API's `assets` scans the asset root itself"
             ),
         }
