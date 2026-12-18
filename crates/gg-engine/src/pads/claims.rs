@@ -34,6 +34,7 @@ pub(super) struct Claims {
     /// gilrs's connected pads.
     pads: Vec<Theirs>,
     /// GameController's connected pads.
+    #[cfg(target_os = "macos")]
     apples: Vec<Apples>,
 }
 
@@ -53,15 +54,13 @@ enum Standing {
     Waiting,
     Shown,
     /// GameController reads it.
+    #[cfg(target_os = "macos")]
     Taken,
 }
 
 /// A pad of GameController's.
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "only macOS has GameController")
-)]
 struct Apples {
     key: u64,
     name: Option<String>,
@@ -94,7 +93,14 @@ impl Claims {
             since,
             standing: Standing::Waiting,
         });
-        self.settle(now)
+        #[cfg(target_os = "macos")]
+        {
+            self.settle(now)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Vec::new()
+        }
     }
 
     /// Pad `id` of gilrs's disconnected.
@@ -116,10 +122,7 @@ impl Claims {
     /// GameController gave pad `key`.
     ///
     /// Returns the pads of gilrs's that showed and no longer may.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "only macOS has GameController")
-    )]
+    #[cfg(target_os = "macos")]
     pub(super) fn apple_connected(
         &mut self,
         key: u64,
@@ -137,10 +140,7 @@ impl Claims {
     }
 
     /// GameController's pad `key` disconnected. gilrs's own waits again, as it mostly goes next.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "only macOS has GameController")
-    )]
+    #[cfg(target_os = "macos")]
     pub(super) fn apple_gone(&mut self, key: u64, now: Instant) {
         self.apples.retain(|apple| apple.key != key);
         self.settle(now);
@@ -148,6 +148,7 @@ impl Claims {
 
     /// Decides which pads of gilrs's GameController reads, as the module doc says. Returns those
     /// that showed until now.
+    #[cfg(target_os = "macos")]
     fn settle(&mut self, now: Instant) -> Vec<usize> {
         let Self { pads, apples } = self;
         let mut taken = vec![false; pads.len()];
@@ -200,6 +201,7 @@ impl Claims {
 }
 
 /// Whether two names are one product's: the same in any case, or one the other's start.
+#[cfg(target_os = "macos")]
 fn alike(a: &str, b: &str) -> bool {
     let starts = |long: &str, short: &str| {
         let start = long.as_bytes().get(..short.len());

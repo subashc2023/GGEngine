@@ -372,13 +372,7 @@ struct Recording {
     /// The mods the run loaded. A replay runs these, not the installed ones.
     mods: Vec<ModText>,
     /// Each texture not named by its path: its name and path.
-    #[cfg_attr(
-        not(feature = "dev"),
-        allow(
-            dead_code,
-            reason = "builds without `dev` name every texture by its path"
-        )
-    )]
+    #[cfg(feature = "dev")]
     names: Vec<(Arc<str>, Arc<str>)>,
     /// The names of the assets whose scenes the run's `load_scene_file` refused.
     refused: Vec<Arc<str>>,
@@ -516,9 +510,14 @@ impl Recording {
             read.ok_or_else(|| syntax(number, what))
         };
         // The textures the layers added as they loaded, before the attach.
+        #[cfg(feature = "dev")]
         let mut names = Vec::new();
         while let Some((number, line)) = lines.next_if(|(_, line)| line.starts_with("named ")) {
-            names.push(named(number, &line["named ".len()..])?);
+            let parsed = named(number, &line["named ".len()..])?;
+            #[cfg(feature = "dev")]
+            names.push(parsed);
+            #[cfg(not(feature = "dev"))]
+            let _ = parsed;
         }
         let mut refused = Vec::new();
         while let Some((number, line)) = lines.next_if(|(_, line)| line.starts_with("refused ")) {
@@ -538,6 +537,7 @@ impl Recording {
             layers,
             seed,
             mods,
+            #[cfg(feature = "dev")]
             names,
             refused,
             saves,
@@ -553,7 +553,11 @@ impl Recording {
             if line == "end" {
                 recording.complete = true;
             } else if let Some(texture) = line.strip_prefix("named ") {
-                recording.names.push(named(number, texture)?);
+                let parsed = named(number, texture)?;
+                #[cfg(feature = "dev")]
+                recording.names.push(parsed);
+                #[cfg(not(feature = "dev"))]
+                let _ = parsed;
             } else if let Some(library) = line.strip_prefix("patch ") {
                 let library = text::read_string(library, "patch ".len() + 1);
                 let library = library.ok_or_else(|| syntax(number, "a patch's is its library"))?;

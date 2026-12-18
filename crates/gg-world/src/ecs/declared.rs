@@ -11,8 +11,8 @@ use std::sync::Arc;
 use gg_core::math::Vec3;
 use gg_core::{Error, Result};
 
-use super::table::{AnyColumn, Stale};
-use super::{Entity, World, hash, hashed};
+use super::table::{AnyColumn, HashBlock, Stale, TermOut};
+use super::{Entity, World, hash};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Type, Value};
 
@@ -441,36 +441,28 @@ impl AnyColumn for Column {
         })
     }
 
-    fn add_terms(
-        &self,
-        start: usize,
-        mask: u64,
-        rows: &[Entity],
-        key: u64,
-        world: &World,
-        terms: &mut [u64; hashed::BLOCK],
-        held: &mut [hash::Held; hashed::BLOCK],
-    ) -> u8 {
+    #[inline]
+    fn add_terms(&self, block: &HashBlock<'_>, out: &mut TermOut<'_>) -> u8 {
         let mut reads = 0;
-        let mut bits = mask;
+        let mut bits = block.mask;
         while bits != 0 {
             let i = bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            let row = start + i;
+            let row = block.start + i;
             let term = hash::term(
-                rows[row],
-                key,
-                world,
+                block.rows[row],
+                block.key,
+                block.world,
                 &[],
                 &mut reads,
-                Some(&mut held[i]),
+                Some(&mut out.held[i]),
                 |to| {
                     for slot in self.row(row) {
                         slot.reflect().digest(to);
                     }
                 },
             );
-            terms[i] = terms[i].wrapping_add(term);
+            out.terms[i] = out.terms[i].wrapping_add(term);
         }
         reads
     }

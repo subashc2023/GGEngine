@@ -1552,8 +1552,11 @@ impl Device {
             "vkCreateCommandPool",
             format_args!("command pool {name:?}"),
         ))?;
-        // SAFETY: the pool is live.
-        unsafe { self.set_name(pool, name) };
+        let label = self.debug_utils.is_some().then(|| sanitized_c_name(name));
+        if let Some(label) = &label {
+            // SAFETY: the pool is live.
+            unsafe { self.set_c_name(pool, label) };
+        }
         let ran = (|| {
             let allocate_info = vk::CommandBufferAllocateInfo::default()
                 .command_pool(pool)
@@ -1561,7 +1564,8 @@ impl Device {
                 .command_buffer_count(1);
             let commands_named = format_args!("command buffer {name:?}");
             // SAFETY: the pool is live, and the command buffer is recorded, submitted and waited
-            // on in turn. The caller guarantees what's recorded.
+            // on in turn. Any debug label opened while recording closes before ending. The caller
+            // guarantees what's recorded.
             unsafe {
                 let commands = self
                     .raw
@@ -1573,8 +1577,14 @@ impl Device {
                     .begin_command_buffer(commands, &begin_info)
                     .map_err(vk_failed("vkBeginCommandBuffer", commands_named))?;
                 // Named once begun: RenderDoc forgets a command buffer's name as it's begun.
-                self.set_name(commands, name);
+                if let Some(label) = &label {
+                    self.set_c_name(commands, label);
+                    self.begin_label(commands, label);
+                }
                 record(commands);
+                if label.is_some() {
+                    self.end_label(commands);
+                }
                 self.raw
                     .end_command_buffer(commands)
                     .map_err(vk_failed("vkEndCommandBuffer", commands_named))?;
@@ -1604,9 +1614,8 @@ impl Device {
     ///
     /// `handle` must be a live object of this device or its instance.
     pub(crate) unsafe fn set_name(&self, handle: impl vk::Handle, name: &str) {
-        if self.debug_utils.is_some()
-            && let Ok(name) = CString::new(name)
-        {
+        if self.debug_utils.is_some() {
+            let name = sanitized_c_name(name);
             // SAFETY: the caller guarantees the handle.
             unsafe { self.set_c_name(handle, &name) };
         }
@@ -1831,6 +1840,19 @@ fn renderdoc_on(instance: &Instance, physical: vk::PhysicalDevice) -> Option<&'s
     active.then(capture::renderdoc).flatten()
 }
 
+/// Turns `name` into a C string for Vulkan debug names and labels.
+///
+/// Any embedded NUL byte becomes `?` so debug names are kept instead of dropped.
+fn sanitized_c_name(name: &str) -> CString {
+    CString::new(name).unwrap_or_else(|_| {
+        let bytes: Vec<u8> = name
+            .bytes()
+            .map(|byte| if byte == 0 { b'?' } else { byte })
+            .collect();
+        CString::new(bytes).expect("NUL bytes were replaced with '?'")
+    })
+}
+
 /// `file` as a pipeline cache's warnings name it.
 fn shown(file: Option<&Path>) -> Option<String> {
     file.map(|file| file.display().to_string())
@@ -1924,5 +1946,16 @@ mod tests {
         assert_eq!(numbers(retirement.sweep()), [1, 2]);
         // A resource let go of now goes at once.
         assert!(retirement.retire(pipeline(3)).is_some());
+    }
+
+    #[test]
+    fn sanitized_c_name_replaces_embedded_nuls_with_question_marks() {
+        assert_eq!(sanitized_c_name("").as_c_str(), c"");
+        assert_eq!(
+            sanitized_c_name("pipeline cache").as_c_str(),
+            c"pipeline cache"
+        );
+        assert_eq!(sanitized_c_name("a\0b").as_c_str(), c"a?b");
+        assert_eq!(sanitized_c_name("\0a\0\0b\0").as_c_str(), c"?a??b?");
     }
 }

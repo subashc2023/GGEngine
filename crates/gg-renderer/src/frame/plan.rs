@@ -10,19 +10,19 @@ use super::{
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
-use crate::cluster::{ClusterPlan, Lighting};
+use crate::cluster::ClusterPlan;
 use crate::depth_of_field::DepthOfFieldPass;
 use crate::exposure::ExposurePass;
 use crate::fog::{Cover, FogPass};
 use crate::lens::LensPass;
-use crate::mesh::{CullPlan, MeshPass};
+use crate::mesh::CullPlan;
 use crate::motion_blur::MotionBlurPass;
 use crate::particles::{self, ParticlePass, ParticlePlan};
+use crate::passes::Passes;
 use crate::reflections::ReflectionPass;
 use crate::shadow::{self, CASCADES, Moving, Redraw, TILES};
-use crate::skin::{SkinPlan, Skinning};
+use crate::skin::SkinPlan;
 use crate::smaa::SmaaPass;
-use crate::taa::TaaPass;
 use crate::tonemap::Look;
 use crate::trace::TracePass;
 use crate::view::OutlinePass;
@@ -137,53 +137,360 @@ impl<'r> Reads<'r> {
     }
 }
 
-/// Plans the game's view's passes into `graph`, as `viewing` says the frame renders the view.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer's parts it plans by, each borrowed apart"
-)]
-pub(super) fn plan_view(
-    graph: &mut Graph,
-    meshes: &MeshPass,
-    skinning: &mut Skinning,
-    particles: &mut ParticlePass,
-    lighting: &Lighting,
-    taa: &TaaPass,
-    missing: &mut Option<String>,
-    images: &mut Vec<FrameImage>,
-    data: &RenderData<'_>,
-    viewing: &Viewing<'_>,
-    shadowed: Option<&Shadowed>,
-) -> ViewPasses {
-    let cover = viewing.fog_volume.and_then(|volumed| volumed.cover());
-    let mut before = plan_before(
-        graph, meshes, skinning, particles, lighting, data, shadowed, cover,
-    );
-    let drawn = plan_draws(graph, &mut before, data, viewing);
-    let Before {
-        skin,
-        particles,
-        clusters,
-        shadows,
-        ..
-    } = &before;
-    let reads = Reads::new(skin, particles, clusters, shadows, data, viewing);
-    let (post, shown, ids) = plan_post(graph, &drawn, reads, taa, images, data, viewing);
-    let canvas = post.canvas.as_ref().map(|canvas| canvas.colors);
-    let shown = Showing {
-        colors: shown,
-        blurred: post.defocus.is_some(),
-        canvas,
-        bloom: post.bloom.as_ref().and_then(bloom::Plan::late),
-        ids,
-        maps: before.shadows.as_ref().map(|shadows| shadows.maps),
-    };
-    let finish = plan_finish(graph, missing, shown, data, viewing);
-    ViewPasses {
-        before,
-        drawn,
-        post,
-        finish,
+/// What planning the game's view borrows: the graph, the passes, the last missing image name, and
+/// the frame's image list.
+pub(super) struct Planner<'a> {
+    pub(super) graph: &'a mut Graph,
+    pub(super) passes: &'a mut Passes,
+    pub(super) missing: &'a mut Option<String>,
+    pub(super) images: &'a mut Vec<FrameImage>,
+}
+
+impl Planner<'_> {
+    /// Plans the game's view's passes into its graph, as `viewing` says the frame renders the view.
+    pub(super) fn plan_view(
+        mut self,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        shadowed: Option<&Shadowed>,
+    ) -> ViewPasses {
+        let _zone = gg_core::zone!();
+        let cover = viewing.fog_volume.and_then(|volumed| volumed.cover());
+        let mut before = self.plan_before(data, shadowed, cover);
+        let drawn = plan_draws(self.graph, &mut before, data, viewing);
+        let Before {
+            skin,
+            particles,
+            clusters,
+            shadows,
+            ..
+        } = &before;
+        let reads = Reads::new(skin, particles, clusters, shadows, data, viewing);
+        let (post, shown, ids) = self.plan_post(&drawn, reads, data, viewing);
+        let canvas = post.canvas.as_ref().map(|canvas| canvas.colors);
+        let shown = Showing {
+            colors: shown,
+            blurred: post.defocus.is_some(),
+            canvas,
+            bloom: post.bloom.as_ref().and_then(bloom::Plan::late),
+            ids,
+            maps: before.shadows.as_ref().map(|shadows| shadows.maps),
+        };
+        let finish = plan_finish(self.graph, self.missing, shown, data, viewing);
+        ViewPasses {
+            before,
+            drawn,
+            post,
+            finish,
+        }
+    }
+
+    /// Plans what comes before the view's first pass, in order: the skinning and the particles'
+    /// births, which the drawing passes read; the culling of the view's opaque runs, the cascades'
+    /// casters and what covers the fog; the shadows; the fog's cover; then the lights' binning.
+    ///
+    /// The culling and the binning run on the compute queue where there's one. The binning runs
+    /// beside the shadows.
+    ///
+    /// `shadowed` has the frame's cascades, if it casts shadows, and what it draws of each one's
+    /// kept maps. A still map drawn in part is drawn into one scratch map, which the frame's parts
+    /// share one after another, and copied from there. Then each moving map takes its tiles from
+    /// its still map, and what moves is drawn over them where the map holds them.
+    ///
+    /// `cover` is what covers the fog, if the frame fits one. It's drawn afresh, as a cascade's map
+    /// drawn whole is.
+    fn plan_before(
+        &mut self,
+        data: &RenderData<'_>,
+        shadowed: Option<&Shadowed>,
+        cover: Option<Cover>,
+    ) -> Before {
+        let graph = &mut *self.graph;
+        let passes = &mut *self.passes;
+        let skin = passes.skinning.plan(graph, data.draws, &passes.meshes);
+        let particles = passes.particles.plan(graph, data.draws);
+        // A frame culls only for the cascades whose maps it draws: once for a still map it draws,
+        // and once for what moves over a moving map. Then once for the glass that casts in them
+        // all, and once for the fog's cover.
+        let drawn = shadowed.map_or(0, |shadowed| {
+            let views = shadowed.steps.iter().map(|step| {
+                let moves = (step.moving).is_some_and(|moving| moving.drawn != [0; TILES]);
+                usize::from(step.still != Redraw::Hold) + usize::from(moves)
+            });
+            views.sum::<usize>() + usize::from(shadowed.passing)
+        }) + usize::from(cover.is_some());
+        let cull = (passes.meshes.cull_bounds(data.draws))
+            .map(|bounds| CullPlan::new(graph, bounds, drawn));
+        let shadows = shadowed.map(|shadowed| {
+            let labels = [
+                label!("shadow cascade 0"),
+                label!("shadow cascade 1"),
+                label!("shadow cascade 2"),
+                label!("shadow cascade 3"),
+            ];
+            let copies = [
+                label!("shadow cascade 0 tiles"),
+                label!("shadow cascade 1 tiles"),
+                label!("shadow cascade 2 tiles"),
+                label!("shadow cascade 3 tiles"),
+            ];
+            let moving_copies = [
+                label!("shadow cascade 0 still"),
+                label!("shadow cascade 1 still"),
+                label!("shadow cascade 2 still"),
+                label!("shadow cascade 3 still"),
+            ];
+            let moving_labels = [
+                label!("shadow cascade 0 moving"),
+                label!("shadow cascade 1 moving"),
+                label!("shadow cascade 2 moving"),
+                label!("shadow cascade 3 moving"),
+            ];
+            let size = shadowed.cascades.map_size();
+            let mut maps = std::array::from_fn(|i| graph.target(shadowed.first + i));
+            let mut scratch = None;
+            let draws = std::array::from_fn(|i| {
+                let drawing = |pass| culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                match shadowed.steps[i].still {
+                    Redraw::Hold => ShadowDraw::Held,
+                    Redraw::Fresh => ShadowDraw::Map {
+                        pass: drawing(graph.render(labels[i]).depth(maps[i])),
+                        tiles: None,
+                    },
+                    Redraw::Whole(tiles) => ShadowDraw::Map {
+                        pass: drawing(graph.render(labels[i]).depth(maps[i])),
+                        tiles: Some(tiles),
+                    },
+                    Redraw::Part(tiles) => {
+                        let scratch =
+                            *scratch.get_or_insert_with(|| graph.depth(shadow::SCRATCH, size));
+                        // Only the texels its tiles are copied from are cleared, drawn and stored.
+                        let origin = shadowed.cascades.origin(i);
+                        let (first, extent) = shadow::bounds(&tiles, origin, size[0]);
+                        let pass = (graph.render(labels[i]).depth(scratch)).within(first, extent);
+                        let pass = drawing(pass);
+                        let copy = graph.copy_depth(copies[i], scratch, maps[i]);
+                        ShadowDraw::Part { pass, copy, tiles }
+                    }
+                }
+            });
+            let moving = std::array::from_fn(|i| {
+                let Moving { copied, drawn } = shadowed.steps[i].moving?;
+                // The view reads the moving map in the still map's place.
+                let still = maps[i];
+                maps[i] = graph.target(shadowed.moving_first + i);
+                let copy = (copied != [0; TILES])
+                    .then(|| graph.copy_depth(moving_copies[i], still, maps[i]));
+                // A pass for each stretch of the map the tiles are in, over what the map holds
+                // there.
+                let mut passes = [None; 4];
+                let mut stretches = passes.iter_mut();
+                shadow::pieces(&drawn, shadowed.cascades.origin(i), size[0], |piece| {
+                    let pass = (graph.render(moving_labels[i]).keep_depth(maps[i]))
+                        .within(piece.first, piece.size);
+                    let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                    *stretches.next().expect("a map has four stretches") = Some((pass, piece));
+                });
+                Some(MovingDraw {
+                    copy,
+                    copied,
+                    drawn,
+                    passes,
+                })
+            });
+            // What glass lets through, each cascade's afresh, tested against the map the view
+            // reads.
+            let passing = shadowed.passing.then(|| {
+                let labels = [
+                    label!("shadow cascade 0 passing"),
+                    label!("shadow cascade 1 passing"),
+                    label!("shadow cascade 2 passing"),
+                    label!("shadow cascade 3 passing"),
+                ];
+                let size = shadowed.cascades.passing_size();
+                std::array::from_fn(|i| {
+                    let image = graph.hdr(shadow::PASSING_NAMES[i], size);
+                    let pass = graph.render(labels[i]).clear(image, [0.0; 4]);
+                    // Every cascade's, so the frame's data lists them all, as the view's does.
+                    let pass = maps.into_iter().fold(pass, RenderPass::sample);
+                    let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                    (pass, image)
+                })
+            });
+            ShadowPasses {
+                cascades: shadowed.cascades,
+                maps,
+                draws,
+                moving,
+                passing,
+            }
+        });
+        let cover = cover.map(|cover| {
+            let image = graph.depth("fog cover", cover.size());
+            let pass = graph.render(label!("fog cover")).depth(image);
+            let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+            (pass, image)
+        });
+        let clusters = passes.lighting.plan(graph);
+        Before {
+            skin,
+            particles,
+            cull,
+            clusters,
+            shadows,
+            cover,
+        }
+    }
+
+    /// Plans the passes after the draws, in [`RenderData`]'s order, and the canvas. Returns them,
+    /// then the colors and IDs the view shows at its own size.
+    ///
+    /// What each pass writes into:
+    ///
+    /// - TAA: one of its images, at the view's own size. It also writes the view's colors apart if
+    ///   what follows writes over them in place, because the next frame resolves against what only
+    ///   the resolve wrote, or if they're read back. SMAA: colors of its own, with no history.
+    /// - The passes after antialiasing run at [`Viewing::post_size`], reading depth and motion at
+    ///   the drawn size.
+    /// - Depth of field: those colors. Motion blur and the lens: their own, because they read the
+    ///   pixels round each.
+    /// - Bloom and color grading: the colors the view shows. A bloom alone that only the
+    ///   tonemapping reads after writes none: the tonemapping blends it in ([`bloom::Late`]).
+    /// - The view's blur: its own.
+    /// - The upscale, where the view is drawn below its size: colors of its own at the view's size,
+    ///   unless TAA resolved at it, and IDs of their own where they're read.
+    /// - The canvas: colors of its own, at the view's own size, which its tonemapping lays over it.
+    ///
+    /// Reflections keep the colors before all of these, so a reflection holds none of them. Depth
+    /// of field and motion blur come before bloom, like Unreal orders them.
+    fn plan_post(
+        &mut self,
+        drawn: &Drawn,
+        reads: Reads<'_>,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+    ) -> (Post, ImageId, ImageId) {
+        let graph = &mut *self.graph;
+        let taa = &self.passes.taa;
+        let images = &mut *self.images;
+        let Viewing {
+            size,
+            view_size,
+            post_size,
+            upscaled,
+            ids_read,
+            number,
+            antialiased,
+            smaa,
+            reflected,
+            resolved,
+            reflections_first,
+            read_light,
+            ..
+        } = *viewing;
+        let Drawn {
+            hdr,
+            ids,
+            motion,
+            depth,
+            ..
+        } = *drawn;
+        let blooms = bloom::blooms(data.bloom, post_size);
+        let grades = !data.color_grading.is_identity();
+        let circle = (data.depth_of_field)
+            .and_then(|focus| depth_of_field::Circle::new(focus, &data.viewpoint, post_size));
+        let blur = data.motion_blur.filter(MotionBlur::blurs);
+        let lensed = data.lens.shows();
+        // The tonemapping blends a bloom in where it reads the colors the bloom would write: no
+        // pass between them reads those colors, and bloom's last pass has no grading to do.
+        let late = blooms && !grades && !lensed && !upscaled && !view_blur::blurs(data.view_blur);
+        // Where the antialiasing's images start among the graph's own. A frame showing an image,
+        // drawn without antialiasing, doesn't make them, so the image list leaves them out and
+        // offers only what a show finds.
+        let unlisted_from = data.list_images.then(|| graph.images().count());
+        let taa = antialiased.then(|| {
+            // The resolve writes apart when what follows writes the resolved colors in place.
+            // That's depth of field, or bloom's last pass, unless motion blur wrote colors of its
+            // own before it. It does too where the light is read back, because nothing copies out
+            // of TAA's images, which are storage images.
+            let apart =
+                circle.is_some() || (blur.is_none() && (blooms || grades) && !late) || read_light;
+            let drawn = [hdr, depth, motion];
+            taa.plan(graph, resolved, number, size, view_size, drawn, apart)
+        });
+        let smaa = smaa.then(|| SmaaPass::plan(graph, hdr, size));
+        let unlisted = unlisted_from.map_or(0..0, |from| from..graph.images().count());
+        let shown = taa.as_ref().map_or(hdr, taa::Plan::shown);
+        let shown = smaa.as_ref().map_or(shown, smaa::Plan::shown);
+        // A frame showing something in place of the view's light keeps nothing. The next reflects
+        // what the last frame showing that light kept.
+        let keep = (reflected)
+            .filter(|_| data.view_mode.is_none())
+            .map(|_| ReflectionPass::plan_keep(graph, reflections_first, shown, post_size, size));
+        // The view is metered as resolved, before the camera's passes, bloom and the canvas. The
+        // reasons: the canvas's UI isn't lit, blurring keeps about the mean of what it blurs, and a
+        // lens's vignette and grain shouldn't move the exposure.
+        let from_viewport = data.from_viewport;
+        let metered = data.auto_exposure.is_some() && data.view_mode.is_none();
+        let exposure = metered.then(|| ExposurePass::plan(graph, shown, post_size, from_viewport));
+        let focus = circle
+            .map(|circle| DepthOfFieldPass::plan(graph, circle, shown, depth, post_size, size));
+        let blur = blur
+            .map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], post_size, size));
+        let shown = blur.as_ref().map_or(shown, motion_blur::Plan::blurred);
+        let bloom = (blooms || grades)
+            .then(|| BloomPass::plan(graph, shown, post_size, data.bloom, grades, late));
+        let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, post_size));
+        let shown = lens.as_ref().map_or(shown, lens::Plan::lensed);
+        let defocus = ViewBlurPass::plan(graph, data.view_blur, shown, post_size);
+        let shown = defocus.as_ref().map_or(shown, view_blur::Plan::blurred);
+        // A view drawn below its size has IDs of its own size for the canvas, drawn by the nearest
+        // texel where they're read. Its colors are upscaled too, unless TAA resolved them at its
+        // size.
+        let scaled = size != view_size;
+        let colors = upscaled.then(|| graph.hdr(UPSCALED, view_size));
+        let ids_upscaled = scaled.then(|| view_ids(graph, view_size, true));
+        let upscale = ids_upscaled
+            .filter(|_| upscaled || ids_read)
+            .map(|ids_upscaled| {
+                let pass = match colors {
+                    Some(colors) => {
+                        let pass = graph.render(label!("upscale")).sample(shown);
+                        let pass = pass.clear(colors, data.clear_color);
+                        if ids_read {
+                            pass.sample(ids).ids(ids_upscaled)
+                        } else {
+                            pass
+                        }
+                    }
+                    None => (graph.render(label!("upscale ids")))
+                        .sample(ids)
+                        .ids_alone(ids_upscaled),
+                };
+                Upscale {
+                    pass: pass.add(),
+                    sampled: (colors.map(|_| shown), ids_read.then_some(ids)),
+                }
+            });
+        let (shown, ids) = (colors.unwrap_or(shown), ids_upscaled.unwrap_or(ids));
+        let canvas = plan_canvas(graph, data, viewing, ids, |pass| reads.canvas(pass));
+        if data.list_images {
+            view_mode::list(images, graph, unlisted);
+        }
+        let post = Post {
+            taa,
+            smaa,
+            keep,
+            exposure,
+            focus,
+            blur,
+            bloom,
+            lens,
+            defocus,
+            upscale,
+            canvas,
+        };
+        (post, shown, ids)
     }
 }
 
@@ -295,166 +602,6 @@ fn plan_canvas(
         pass: pass.add(),
         colors,
     })
-}
-
-/// Plans what comes before the view's first pass, in order: the skinning and the particles'
-/// births, which the drawing passes read; the culling of the view's opaque runs, the cascades'
-/// casters and what covers the fog; the shadows; the fog's cover; then the lights' binning.
-///
-/// The culling and the binning run on the compute queue where there's one. The binning runs beside
-/// the shadows.
-///
-/// `shadowed` has the frame's cascades, if it casts shadows, and what it draws of each one's kept
-/// maps. A still map drawn in part is drawn into one scratch map, which the frame's parts share
-/// one after another, and copied from there. Then each moving map takes its tiles from its still
-/// map, and what moves is drawn over them where the map holds them.
-///
-/// `cover` is what covers the fog, if the frame fits one. It's drawn afresh, as a cascade's map
-/// drawn whole is.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer's parts it plans by, each borrowed apart"
-)]
-fn plan_before(
-    graph: &mut Graph,
-    meshes: &MeshPass,
-    skinning: &mut Skinning,
-    particles: &mut ParticlePass,
-    lighting: &Lighting,
-    data: &RenderData<'_>,
-    shadowed: Option<&Shadowed>,
-    cover: Option<Cover>,
-) -> Before {
-    let skin = skinning.plan(graph, data.draws, meshes);
-    let particles = particles.plan(graph, data.draws);
-    // A frame culls only for the cascades whose maps it draws: once for a still map it draws, and
-    // once for what moves over a moving map. Then once for the glass that casts in them all, and
-    // once for the fog's cover.
-    let drawn = shadowed.map_or(0, |shadowed| {
-        let views = shadowed.steps.iter().map(|step| {
-            let moves = (step.moving).is_some_and(|moving| moving.drawn != [0; TILES]);
-            usize::from(step.still != Redraw::Hold) + usize::from(moves)
-        });
-        views.sum::<usize>() + usize::from(shadowed.passing)
-    }) + usize::from(cover.is_some());
-    let cull = (meshes.cull_bounds(data.draws)).map(|bounds| CullPlan::new(graph, bounds, drawn));
-    let shadows = shadowed.map(|shadowed| {
-        let labels = [
-            label!("shadow cascade 0"),
-            label!("shadow cascade 1"),
-            label!("shadow cascade 2"),
-            label!("shadow cascade 3"),
-        ];
-        let copies = [
-            label!("shadow cascade 0 tiles"),
-            label!("shadow cascade 1 tiles"),
-            label!("shadow cascade 2 tiles"),
-            label!("shadow cascade 3 tiles"),
-        ];
-        let moving_copies = [
-            label!("shadow cascade 0 still"),
-            label!("shadow cascade 1 still"),
-            label!("shadow cascade 2 still"),
-            label!("shadow cascade 3 still"),
-        ];
-        let moving_labels = [
-            label!("shadow cascade 0 moving"),
-            label!("shadow cascade 1 moving"),
-            label!("shadow cascade 2 moving"),
-            label!("shadow cascade 3 moving"),
-        ];
-        let size = shadowed.cascades.map_size();
-        let mut maps = std::array::from_fn(|i| graph.target(shadowed.first + i));
-        let mut scratch = None;
-        let draws = std::array::from_fn(|i| {
-            let drawing = |pass| culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
-            match shadowed.steps[i].still {
-                Redraw::Hold => ShadowDraw::Held,
-                Redraw::Fresh => ShadowDraw::Map {
-                    pass: drawing(graph.render(labels[i]).depth(maps[i])),
-                    tiles: None,
-                },
-                Redraw::Whole(tiles) => ShadowDraw::Map {
-                    pass: drawing(graph.render(labels[i]).depth(maps[i])),
-                    tiles: Some(tiles),
-                },
-                Redraw::Part(tiles) => {
-                    let scratch =
-                        *scratch.get_or_insert_with(|| graph.depth(shadow::SCRATCH, size));
-                    // Only the texels its tiles are copied from are cleared, drawn and stored.
-                    let origin = shadowed.cascades.origin(i);
-                    let (first, extent) = shadow::bounds(&tiles, origin, size[0]);
-                    let pass = (graph.render(labels[i]).depth(scratch)).within(first, extent);
-                    let pass = drawing(pass);
-                    let copy = graph.copy_depth(copies[i], scratch, maps[i]);
-                    ShadowDraw::Part { pass, copy, tiles }
-                }
-            }
-        });
-        let moving = std::array::from_fn(|i| {
-            let Moving { copied, drawn } = shadowed.steps[i].moving?;
-            // The view reads the moving map in the still map's place.
-            let still = maps[i];
-            maps[i] = graph.target(shadowed.moving_first + i);
-            let copy =
-                (copied != [0; TILES]).then(|| graph.copy_depth(moving_copies[i], still, maps[i]));
-            // A pass for each stretch of the map the tiles are in, over what the map holds there.
-            let mut passes = [None; 4];
-            let mut stretches = passes.iter_mut();
-            shadow::pieces(&drawn, shadowed.cascades.origin(i), size[0], |piece| {
-                let pass = (graph.render(moving_labels[i]).keep_depth(maps[i]))
-                    .within(piece.first, piece.size);
-                let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
-                *stretches.next().expect("a map has four stretches") = Some((pass, piece));
-            });
-            Some(MovingDraw {
-                copy,
-                copied,
-                drawn,
-                passes,
-            })
-        });
-        // What glass lets through, each cascade's afresh, tested against the map the view reads.
-        let passing = shadowed.passing.then(|| {
-            let labels = [
-                label!("shadow cascade 0 passing"),
-                label!("shadow cascade 1 passing"),
-                label!("shadow cascade 2 passing"),
-                label!("shadow cascade 3 passing"),
-            ];
-            let size = shadowed.cascades.passing_size();
-            std::array::from_fn(|i| {
-                let image = graph.hdr(shadow::PASSING_NAMES[i], size);
-                let pass = graph.render(labels[i]).clear(image, [0.0; 4]);
-                // Every cascade's, so the frame's data lists them all, as the view's does.
-                let pass = maps.into_iter().fold(pass, RenderPass::sample);
-                let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
-                (pass, image)
-            })
-        });
-        ShadowPasses {
-            cascades: shadowed.cascades,
-            maps,
-            draws,
-            moving,
-            passing,
-        }
-    });
-    let cover = cover.map(|cover| {
-        let image = graph.depth("fog cover", cover.size());
-        let pass = graph.render(label!("fog cover")).depth(image);
-        let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
-        (pass, image)
-    });
-    let clusters = lighting.plan(graph);
-    Before {
-        skin,
-        particles,
-        cull,
-        clusters,
-        shadows,
-        cover,
-    }
 }
 
 /// Plans the view's draws: what's opaque, through a visibility buffer or not, the ambient occlusion
@@ -718,155 +865,6 @@ fn plan_draws(
         blended,
         glass,
     }
-}
-
-/// Plans the passes after the draws, in [`RenderData`]'s order, and the canvas. Returns them,
-/// then the colors and IDs the view shows at its own size.
-///
-/// What each pass writes into:
-///
-/// - TAA: one of its images, at the view's own size. It also writes the view's colors apart if
-///   what follows writes over them in place, because the next frame resolves against what only the
-///   resolve wrote, or if they're read back. SMAA: colors of its own, with no history.
-/// - The passes after antialiasing run at [`Viewing::post_size`], reading depth and motion at the
-///   drawn size.
-/// - Depth of field: those colors. Motion blur and the lens: their own, because they read the
-///   pixels round each.
-/// - Bloom and color grading: the colors the view shows. A bloom alone that only the tonemapping
-///   reads after writes none: the tonemapping blends it in ([`bloom::Late`]).
-/// - The view's blur: its own.
-/// - The upscale, where the view is drawn below its size: colors of its own at the view's size,
-///   unless TAA resolved at it, and IDs of their own where they're read.
-/// - The canvas: colors of its own, at the view's own size, which its tonemapping lays over it.
-///
-/// Reflections keep the colors before all of these, so a reflection holds none of them. Depth of
-/// field and motion blur come before bloom, like Unreal orders them.
-fn plan_post(
-    graph: &mut Graph,
-    drawn: &Drawn,
-    reads: Reads<'_>,
-    taa: &TaaPass,
-    images: &mut Vec<FrameImage>,
-    data: &RenderData<'_>,
-    viewing: &Viewing<'_>,
-) -> (Post, ImageId, ImageId) {
-    let Viewing {
-        size,
-        view_size,
-        post_size,
-        upscaled,
-        ids_read,
-        number,
-        antialiased,
-        smaa,
-        reflected,
-        resolved,
-        reflections_first,
-        read_light,
-        ..
-    } = *viewing;
-    let Drawn {
-        hdr,
-        ids,
-        motion,
-        depth,
-        ..
-    } = *drawn;
-    let blooms = bloom::blooms(data.bloom, post_size);
-    let grades = !data.color_grading.is_identity();
-    let circle = (data.depth_of_field)
-        .and_then(|focus| depth_of_field::Circle::new(focus, &data.viewpoint, post_size));
-    let blur = data.motion_blur.filter(MotionBlur::blurs);
-    let lensed = data.lens.shows();
-    // The tonemapping blends a bloom in where it reads the colors the bloom would write: no pass
-    // between them reads those colors, and bloom's last pass has no grading to do.
-    let late = blooms && !grades && !lensed && !upscaled && !view_blur::blurs(data.view_blur);
-    // Where the antialiasing's images start among the graph's own. A frame showing an image, drawn
-    // without antialiasing, doesn't make them, so the image list leaves them out and offers only
-    // what a show finds.
-    let unlisted_from = data.list_images.then(|| graph.images().count());
-    let taa = antialiased.then(|| {
-        // The resolve writes apart when what follows writes the resolved colors in place. That's
-        // depth of field, or bloom's last pass, unless motion blur wrote colors of its own before
-        // it. It does too where the light is read back, because nothing copies out of TAA's
-        // images, which are storage images.
-        let apart =
-            circle.is_some() || (blur.is_none() && (blooms || grades) && !late) || read_light;
-        let drawn = [hdr, depth, motion];
-        taa.plan(graph, resolved, number, size, view_size, drawn, apart)
-    });
-    let smaa = smaa.then(|| SmaaPass::plan(graph, hdr, size));
-    let unlisted = unlisted_from.map_or(0..0, |from| from..graph.images().count());
-    let shown = taa.as_ref().map_or(hdr, taa::Plan::shown);
-    let shown = smaa.as_ref().map_or(shown, smaa::Plan::shown);
-    // A frame showing something in place of the view's light keeps nothing. The next reflects what
-    // the last frame showing that light kept.
-    let keep = (reflected)
-        .filter(|_| data.view_mode.is_none())
-        .map(|_| ReflectionPass::plan_keep(graph, reflections_first, shown, post_size, size));
-    // The view is metered as resolved, before the camera's passes, bloom and the canvas. The
-    // reasons: the canvas's UI isn't lit, blurring keeps about the mean of what it blurs, and a
-    // lens's vignette and grain shouldn't move the exposure.
-    let from_viewport = data.from_viewport;
-    let metered = data.auto_exposure.is_some() && data.view_mode.is_none();
-    let exposure = metered.then(|| ExposurePass::plan(graph, shown, post_size, from_viewport));
-    let focus =
-        circle.map(|circle| DepthOfFieldPass::plan(graph, circle, shown, depth, post_size, size));
-    let blur =
-        blur.map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], post_size, size));
-    let shown = blur.as_ref().map_or(shown, motion_blur::Plan::blurred);
-    let bloom = (blooms || grades)
-        .then(|| BloomPass::plan(graph, shown, post_size, data.bloom, grades, late));
-    let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, post_size));
-    let shown = lens.as_ref().map_or(shown, lens::Plan::lensed);
-    let defocus = ViewBlurPass::plan(graph, data.view_blur, shown, post_size);
-    let shown = defocus.as_ref().map_or(shown, view_blur::Plan::blurred);
-    // A view drawn below its size has IDs of its own size for the canvas, drawn by the nearest
-    // texel where they're read. Its colors are upscaled too, unless TAA resolved them at its size.
-    let scaled = size != view_size;
-    let colors = upscaled.then(|| graph.hdr(UPSCALED, view_size));
-    let ids_upscaled = scaled.then(|| view_ids(graph, view_size, true));
-    let upscale = ids_upscaled
-        .filter(|_| upscaled || ids_read)
-        .map(|ids_upscaled| {
-            let pass = match colors {
-                Some(colors) => {
-                    let pass = graph.render(label!("upscale")).sample(shown);
-                    let pass = pass.clear(colors, data.clear_color);
-                    if ids_read {
-                        pass.sample(ids).ids(ids_upscaled)
-                    } else {
-                        pass
-                    }
-                }
-                None => (graph.render(label!("upscale ids")))
-                    .sample(ids)
-                    .ids_alone(ids_upscaled),
-            };
-            Upscale {
-                pass: pass.add(),
-                sampled: (colors.map(|_| shown), ids_read.then_some(ids)),
-            }
-        });
-    let (shown, ids) = (colors.unwrap_or(shown), ids_upscaled.unwrap_or(ids));
-    let canvas = plan_canvas(graph, data, viewing, ids, |pass| reads.canvas(pass));
-    if data.list_images {
-        view_mode::list(images, graph, unlisted);
-    }
-    let post = Post {
-        taa,
-        smaa,
-        keep,
-        exposure,
-        focus,
-        blur,
-        bloom,
-        lens,
-        defocus,
-        upscale,
-        canvas,
-    };
-    (post, shown, ids)
 }
 
 /// What the view shows at its own size after all its passes, for its tonemapping.

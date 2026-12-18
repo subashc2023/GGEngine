@@ -1558,6 +1558,21 @@ impl Table {
     }
 }
 
+/// A masked block of rows to hash into a table's cached terms.
+pub struct HashBlock<'a> {
+    pub(super) start: usize,
+    pub(super) mask: u64,
+    pub(super) rows: &'a [Entity],
+    pub(super) key: u64,
+    pub(super) world: &'a World,
+}
+
+/// Output buffers for one block of hashed terms and their read entity slots.
+pub struct TermOut<'a> {
+    pub(super) terms: &'a mut [u64; hashed::BLOCK],
+    pub(super) held: &'a mut [hash::Held; hashed::BLOCK],
+}
+
 /// A table column: one component type's `Vec` without its type.
 ///
 /// It serves changes that move rows of any type.
@@ -1687,23 +1702,12 @@ pub trait AnyColumn: Any + Send + Sync {
     /// client's view hides, by slot, read as dead where a value names them (`World::hash_seen`).
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64;
 
-    /// Adds to `terms[i]` the term of row `start + i` for each bit `i` set in `mask`, like
-    /// [`digest`](Self::digest)'s, noting in `held[i]` the slots of the entities it read. Returns
-    /// what the terms read ([`hashed`]'s flags).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a block of rows, what hashing it reads and what it writes, each apart"
-    )]
-    fn add_terms(
-        &self,
-        start: usize,
-        mask: u64,
-        rows: &[Entity],
-        key: u64,
-        world: &World,
-        terms: &mut [u64; hashed::BLOCK],
-        held: &mut [hash::Held; hashed::BLOCK],
-    ) -> u8;
+    /// Adds each masked row's hash term into `out.terms` and records read entity slots in
+    /// `out.held`.
+    ///
+    /// For each bit `i` set in `block.mask`, hashes row `block.start + i` like
+    /// [`digest`](Self::digest) and returns what the terms read ([`hashed`]'s flags).
+    fn add_terms(&self, block: &HashBlock<'_>, out: &mut TermOut<'_>) -> u8;
 }
 
 impl<T: Component> AnyColumn for Vec<T> {
@@ -1841,34 +1845,26 @@ impl<T: Component> AnyColumn for Vec<T> {
         hash::terms(self, rows, key, world, hidden)
     }
 
-    fn add_terms(
-        &self,
-        start: usize,
-        mask: u64,
-        rows: &[Entity],
-        key: u64,
-        world: &World,
-        terms: &mut [u64; hashed::BLOCK],
-        held: &mut [hash::Held; hashed::BLOCK],
-    ) -> u8 {
+    #[inline]
+    fn add_terms(&self, block: &HashBlock<'_>, out: &mut TermOut<'_>) -> u8 {
         let mut reads = 0;
-        let mut bits = mask;
+        let mut bits = block.mask;
         while bits != 0 {
             let i = bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            let row = start + i;
+            let row = block.start + i;
             let term = hash::term(
-                rows[row],
-                key,
-                world,
+                block.rows[row],
+                block.key,
+                block.world,
                 &[],
                 &mut reads,
-                Some(&mut held[i]),
+                Some(&mut out.held[i]),
                 |to| {
                     self[row].digest(to);
                 },
             );
-            terms[i] = terms[i].wrapping_add(term);
+            out.terms[i] = out.terms[i].wrapping_add(term);
         }
         reads
     }

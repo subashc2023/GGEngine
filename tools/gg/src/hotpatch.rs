@@ -33,8 +33,8 @@ use object::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::build;
 use crate::dx::plain;
+use crate::{build, ops};
 
 /// The environment variable naming the file gg, run as rustc's linker, writes its arguments to.
 const LINK_ARGS: &str = "GG_PATCH_LINK_ARGS";
@@ -246,11 +246,7 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
     let gg = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("can't find gg's own executable, rustc's linker: {error}"))?;
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a stale file is rewritten by the linker"
-    )]
-    let _ = fs::remove_file(build.link_args);
+    ops::remove_if_present(build.link_args);
 
     // Runs rustc like dx does: with only cargo's environment, the recorded arguments, and gg as
     // the linker. cargo ran rustc by its path, like here. Running rustc by path skips rustup's
@@ -322,24 +318,12 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
     if let Some(at) = linked.iter().position(|arg| arg == "-o")
         && let Some(out) = linked.get(at + 1)
     {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a file left behind is overwritten by the next patch"
-        )]
-        let _ = fs::remove_file(out);
+        ops::remove_if_present(Path::new(out));
     }
     for object in &objects {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a file left behind is overwritten by the next patch"
-        )]
-        let _ = fs::remove_file(object);
+        ops::remove_if_present(object);
         for bitcode in ["bc", "no-opt.bc"] {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a file left behind is overwritten by the next patch"
-            )]
-            let _ = fs::remove_file(object.with_extension(bitcode));
+            ops::remove_if_present(&object.with_extension(bitcode));
         }
     }
     let output = output?;
@@ -729,16 +713,8 @@ pub(crate) fn base_build(
         .map_err(|error| format!("can't create {}: {error}", base.cache.display()))?;
     let rustc_file = scratch.join("rustc_wrapper_args.txt");
     let base_link_file = scratch.join("base_link_args.txt");
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "stale scratch files may already be absent"
-    )]
-    let _ = fs::remove_file(&rustc_file);
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "stale scratch files may already be absent"
-    )]
-    let _ = fs::remove_file(&base_link_file);
+    ops::remove_if_present(&rustc_file);
+    ops::remove_if_present(&base_link_file);
 
     let crate_name = base.bin.replace('-', "_");
     drop_stale_bin_outputs(base.target, base.bin, &crate_name);
@@ -823,16 +799,8 @@ pub(crate) fn base_build(
     let status = child.wait();
     let captured_rustc = fs::read_to_string(&rustc_file);
     let captured_link = fs::read_to_string(&base_link_file);
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "Dx::forget sweeps any rustc_wrapper_args.txt that couldn't be removed"
-    )]
-    let _ = fs::remove_file(&rustc_file);
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "link args hold no environment"
-    )]
-    let _ = fs::remove_file(&base_link_file);
+    ops::remove_if_present(&rustc_file);
+    ops::remove_if_present(&base_link_file);
     let status = status.map_err(|error| format!("cargo didn't finish: {error}"))?;
     if !status.success() {
         if errors.is_empty() {
@@ -884,8 +852,7 @@ pub(crate) fn base_build(
 /// and the linker on the leaf binary while keeping incremental CGUs and `.rlib`s intact.
 fn drop_stale_bin_outputs(target: &Path, bin: &str, crate_name: &str) {
     let debug = target.join("debug");
-    #[expect(clippy::let_underscore_must_use, reason = "absent on a first build")]
-    let _ = fs::remove_file(debug.join(bin));
+    ops::remove_if_present(&debug.join(bin));
     let prefix = format!("{crate_name}-");
     for entry in fs::read_dir(debug.join("deps"))
         .into_iter()
@@ -900,11 +867,7 @@ fn drop_stale_bin_outputs(target: &Path, bin: &str, crate_name: &str) {
             continue;
         };
         if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup before cargo runs"
-            )]
-            let _ = fs::remove_file(entry.path());
+            ops::remove_if_present(&entry.path());
         }
     }
 }
@@ -1012,11 +975,7 @@ fn fat_link(
         .map_err(|error| format!("can't run cc, the executable's linker: {error}"));
 
     if let Some(old_out) = old_out.filter(|old| old != exe) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "dummy linker output is best-effort cleanup"
-        )]
-        let _ = fs::remove_file(old_out);
+        ops::remove_if_present(&old_out);
     }
     for arg in link_args
         .iter()
@@ -1024,17 +983,9 @@ fn fat_link(
         .filter(|arg| arg.ends_with(".rcgu.o"))
     {
         let object = Path::new(arg);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "saved-temps cleanup is best-effort"
-        )]
-        let _ = fs::remove_file(object);
+        ops::remove_if_present(object);
         for bitcode in ["bc", "no-opt.bc"] {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "saved-temps cleanup is best-effort"
-            )]
-            let _ = fs::remove_file(object.with_extension(bitcode));
+            ops::remove_if_present(&object.with_extension(bitcode));
         }
     }
 
@@ -1100,11 +1051,7 @@ fn write_rcgu_archive(
             fs::rename(&writing, out)
         })
         .map_err(|error| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup on failed rename"
-            )]
-            let _ = fs::remove_file(&writing);
+            ops::remove_if_present(&writing);
             format!("can't finish {}: {error}", out.display())
         })?;
     Ok((has_objects, kept))

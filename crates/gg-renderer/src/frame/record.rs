@@ -93,45 +93,44 @@ fn draw_canvas(
     drawn
 }
 
+/// What recording the game's view reads across its stages.
+#[derive(Clone, Copy)]
+pub(super) struct ViewInputs<'a, 'd> {
+    pub(super) data: &'a RenderData<'d>,
+    pub(super) viewing: &'a Viewing<'a>,
+    pub(super) exposure: f32,
+    pub(super) air: Option<u64>,
+    pub(super) occlusion_noise: u32,
+}
+
 impl Recorder<'_> {
-    /// Records `view`'s passes into `frame`, as `viewing` says the frame renders the view. Returns
+    /// Records `view`'s passes into `frame`, as `inputs` says the frame renders the view. Returns
     /// what its unculled draws drew, and whether the frame culled any.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what recording the view takes, each apart"
-    )]
     pub(super) fn record_view(
         mut self,
         frame: &mut Frame<'_>,
         view: ViewPasses,
-        data: &RenderData<'_>,
-        viewing: &Viewing<'_>,
-        exposure: f32,
-        air: Option<u64>,
-        occlusion_noise: u32,
+        inputs: &ViewInputs<'_, '_>,
     ) -> Result<(DrawCounts, bool)> {
-        let prepared = self.record_before(frame, &view, data, viewing, exposure)?;
+        let _zone = gg_core::zone!();
+        let prepared = self.record_before(frame, &view, inputs)?;
         // Facing the view, along its right and its up.
-        let facing = data.viewpoint.rotation;
+        let facing = inputs.data.viewpoint.rotation;
         let (right, up) = (facing * Vec3::X, facing * Vec3::Y);
         let born = (prepared
             .emitted
-            .filter(|_| !view_mode::shading(data.view_mode)))
+            .filter(|_| !view_mode::shading(inputs.data.view_mode)))
         .map(|emitted| self.passes.particles.draws(emitted, right, up));
-        let lit = self.record_draws(
-            frame,
-            &view,
-            data,
-            viewing,
-            &prepared,
-            born.as_ref(),
-            exposure,
-            air,
-            occlusion_noise,
-        )?;
+        let lit = self.record_draws(frame, &view, inputs, &prepared, born.as_ref())?;
         let mut counts = lit.counts;
-        counts += self.record_post(frame, &view, data, viewing, &prepared, &lit, exposure)?;
-        self.record_finish(frame, &view.finish, data, viewing, &prepared.shared)?;
+        counts += self.record_post(frame, &view, inputs, &prepared, &lit)?;
+        self.record_finish(
+            frame,
+            &view.finish,
+            inputs.data,
+            inputs.viewing,
+            &prepared.shared,
+        )?;
         Ok((counts, prepared.culled))
     }
 
@@ -207,10 +206,14 @@ impl Recorder<'_> {
         &mut self,
         frame: &mut Frame<'_>,
         view: &ViewPasses,
-        data: &RenderData<'_>,
-        viewing: &Viewing<'_>,
-        exposure: f32,
+        inputs: &ViewInputs<'_, '_>,
     ) -> Result<Prepared> {
+        let ViewInputs {
+            data,
+            viewing,
+            exposure,
+            ..
+        } = *inputs;
         let before = &view.before;
         let (skinning, meshes) = (&self.passes.skinning, &mut self.passes.meshes);
         skinning.record(frame, before.skin.as_ref(), data.draws, meshes)?;
@@ -470,22 +473,21 @@ impl Recorder<'_> {
 
     /// Records the view's draws: what's opaque, the ambient occlusion and reflections, the sky, the
     /// fog and what blends.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what recording the draws takes, each apart"
-    )]
     fn record_draws(
         &self,
         frame: &mut Frame<'_>,
         view: &ViewPasses,
-        data: &RenderData<'_>,
-        viewing: &Viewing<'_>,
+        inputs: &ViewInputs<'_, '_>,
         prepared: &Prepared,
         born: Option<&ParticleDraws<'_>>,
-        exposure: f32,
-        air: Option<u64>,
-        occlusion_noise: u32,
     ) -> Result<Lit> {
+        let ViewInputs {
+            data,
+            viewing,
+            exposure,
+            air,
+            occlusion_noise,
+        } = *inputs;
         let Viewing {
             size,
             unjittered,
@@ -963,20 +965,20 @@ impl Recorder<'_> {
 
     /// Records the passes after the draws, in [`RenderData`]'s order, then the canvas. Returns
     /// what the canvas drew.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what recording the passes after the draws takes, each apart"
-    )]
     fn record_post(
         &mut self,
         frame: &mut Frame<'_>,
         view: &ViewPasses,
-        data: &RenderData<'_>,
-        viewing: &Viewing<'_>,
+        inputs: &ViewInputs<'_, '_>,
         prepared: &Prepared,
         lit: &Lit,
-        exposure: f32,
     ) -> Result<DrawCounts> {
+        let ViewInputs {
+            data,
+            viewing,
+            exposure,
+            ..
+        } = *inputs;
         let post = &view.post;
         let mut counts = DrawCounts::default();
         let drawn = taa::Drawn {

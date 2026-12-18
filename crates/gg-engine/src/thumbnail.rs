@@ -13,10 +13,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use gg_api::asset::{AssetKind, Stamp};
+use gg_api::asset::{AssetKind, SOUND_EXTENSIONS, Stamp, has_extension};
+use gg_core::math::{linear_to_srgb, srgb_to_linear};
 use gg_core::{Error, Result};
 
-use crate::bake::{Bake, Baker, Framing, encoded, linear, png};
+use crate::bake::{Bake, Baker, Framing, png};
 use crate::codes;
 use crate::dirs::{self, Kind};
 use crate::gltf;
@@ -40,9 +41,6 @@ const LIGHT: [f32; 3] = [-0.4009, 0.5513, 0.7317];
 /// The light every pixel of a model's thumbnail takes, and what [`LIGHT`] adds facing it.
 const AMBIENT: f32 = 0.35;
 const DIFFUSE: f32 = 0.8;
-
-/// The extensions of sounds' files, as a sounds folder adds them.
-const SOUNDS: [&str; 5] = ["wav", "ogg", "flac", "mp3", "sound"];
 
 /// Draws thumbnails and keeps them on disk.
 ///
@@ -94,7 +92,7 @@ impl Drawn {
             Some(AssetKind::Texture) => Some(Self::Texture),
             Some(AssetKind::Model) => Some(Self::Model),
             Some(_) => None,
-            None => crate::assets::has_extension(path, &SOUNDS).then_some(Self::Sound),
+            None => has_extension(path, SOUND_EXTENSIONS).then_some(Self::Sound),
         }
     }
 }
@@ -389,8 +387,8 @@ fn lit(colors: &[u8], normals: &[u8]) -> Vec<u8> {
             .sum();
         let light = AMBIENT + DIFFUSE * facing.max(0.0);
         for channel in &mut pixel[..3] {
-            let shaded = linear(f32::from(*channel) / 255.0) * light;
-            *channel = (encoded(shaded.min(1.0)) * 255.0).round() as u8;
+            let shaded = srgb_to_linear(f32::from(*channel) / 255.0) * light;
+            *channel = (linear_to_srgb(shaded.clamp(0.0, 1.0)) * 255.0).round() as u8;
         }
     }
     pixels

@@ -179,6 +179,7 @@ pub(super) fn render_within(
     }
     let folder = path.parent().unwrap_or(Path::new(""));
     let mut recordings = Recordings::default();
+    #[cfg(any(feature = "dev", test))]
     let mut read = vec![path.to_path_buf()];
     for layer in &file.layers {
         if let Layer::Recording { file: recorded, .. } = layer {
@@ -202,14 +203,15 @@ pub(super) fn render_within(
                 )));
             }
             let at = folder.join(recorded);
-            if !recordings.0.contains_key(&at) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = recordings.0.entry(at) {
                 let source = match root {
-                    Some(root) => confine_recording(root, &at, files)?,
-                    None => at.clone(),
+                    Some(root) => confine_recording(root, slot.key(), files)?,
+                    None => slot.key().clone(),
                 };
                 let frames = recording(name, path, &source, files)?;
-                recordings.0.insert(at.clone(), frames);
-                read.push(if root.is_some() { source } else { at });
+                #[cfg(any(feature = "dev", test))]
+                read.push(source);
+                slot.insert(frames);
             }
         }
     }
@@ -239,6 +241,7 @@ pub(super) fn render_within(
             slice: None,
         },
         takes: takes.into(),
+        #[cfg(any(feature = "dev", test))]
         files: read,
     })
 }
@@ -735,8 +738,6 @@ struct Fm {
     depth: Value,
 }
 
-// The names are what sound files write.
-#[allow(clippy::enum_variant_names)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Filter {

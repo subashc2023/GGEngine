@@ -17,9 +17,11 @@
 //! - On a device with ray queries, a frame builds acceleration structures before its passes. On one
 //!   with micromaps, build passes also build BLASes over micromaps (see `builds`).
 
+#[deny(unsafe_code)]
 mod batches;
 mod builds;
 mod compute;
+#[deny(unsafe_code)]
 pub(crate) mod graph;
 mod pass;
 mod timer;
@@ -553,6 +555,7 @@ impl Frames {
         targets: impl IntoIterator<Item = Target<'a>>,
         graph: &'a Graph,
     ) -> Result<Option<Frame<'a>>> {
+        let _zone = gg_core::zone!();
         assert!(
             !self.recording,
             "frame {} was forgotten rather than submitted or dropped, so its images were never \
@@ -1726,6 +1729,30 @@ impl<'a> Frame<'a> {
 
     fn commands(&self) -> vk::CommandBuffer {
         self.commands
+    }
+
+    /// Sets the push constants, from offset 0, on the active pass's command buffer.
+    ///
+    /// # Panics
+    ///
+    /// - `bytes` is longer than 128 bytes or isn't a whole number of 4-byte words.
+    pub(super) fn push_constants(&self, bytes: &[u8]) {
+        assert!(
+            bytes.len() <= PUSH_CONSTANTS as usize && bytes.len().is_multiple_of(4),
+            "push constants are up to {PUSH_CONSTANTS} bytes, in 4-byte words; got {}",
+            bytes.len()
+        );
+        let device = &self.frames.device;
+        // SAFETY: the commands are recording, and the range lies within the layout's.
+        unsafe {
+            device.raw().cmd_push_constants(
+                self.commands(),
+                device.bindless().pipeline_layout(),
+                vk::ShaderStageFlags::ALL,
+                0,
+                bytes,
+            );
+        }
     }
 
     /// The format of `image`, which the frame has.

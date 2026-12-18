@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(any(feature = "dev", test))]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 use gg_core::{Error, Result};
 
@@ -32,10 +34,7 @@ const THREADS: usize = 2;
 ///
 /// A cell's preparing or the add itself reads them. Hot reload watches from when the read began.
 pub(crate) struct ModelRead {
-    #[cfg_attr(
-        not(feature = "dev"),
-        allow(dead_code, reason = "only hot reload watches")
-    )]
+    #[cfg(any(feature = "dev", test))]
     pub(crate) at: SystemTime,
     pub(crate) read: Result<(Imported, Vec<PathBuf>)>,
 }
@@ -46,12 +45,17 @@ impl ModelRead {
     /// From a package, it reads them as cooked and lists no files, since nothing watches a
     /// package. Else it reads them as glTF and lists the files read.
     pub(crate) fn now(name: &str, path: &Path, files: &Files) -> Self {
+        #[cfg(any(feature = "dev", test))]
         let at = SystemTime::now();
         let read = match files.packaged() {
             Some(_) => cooked::read(name, path, files).map(|imported| (imported, Vec::new())),
             None => gltf::read_listing(name, path, files),
         };
-        Self { at, read }
+        Self {
+            #[cfg(any(feature = "dev", test))]
+            at,
+            read,
+        }
     }
 }
 
@@ -450,4 +454,16 @@ pub(crate) fn parse(world: &World, texts: &Texts) -> Result<Box<Prepared>> {
             came_as,
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_read_records_read_time() {
+        let read = ModelRead::now("missing", Path::new("missing.glb"), &Files::default());
+        assert!(read.read.is_err());
+        assert!(read.at > SystemTime::UNIX_EPOCH);
+    }
 }

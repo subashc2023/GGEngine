@@ -7,38 +7,54 @@
 //!
 //! `gg-renderer` is its only client. The engine reaches the GPU through the renderer.
 
-// Vulkan through ash is an unsafe API. Wrapping it in safe types is this crate's job.
-#![allow(unsafe_code)]
 #![cfg_attr(
     test,
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
 
+// Vulkan through ash and OS display/window APIs are unsafe; only the modules below opt in.
+#[allow(unsafe_code)]
 mod accel;
+#[allow(unsafe_code)]
 mod bindless;
+#[allow(unsafe_code)]
 mod buffer;
+#[allow(unsafe_code)]
 mod capture;
 /// The codes of gg-gpu's errors and log events.
 pub mod codes;
 mod color_space;
+#[allow(unsafe_code)]
 mod device;
+#[allow(unsafe_code)]
 mod display_light;
+#[allow(unsafe_code)]
 mod frame;
 // Public only for the GPU tests' mains, gg-gpu's and gg-renderer's. A feature would have to be on
 // for gg-gpu's own tests, and Cargo does that only by skipping the tests while it's off.
+#[allow(unsafe_code)]
 #[doc(hidden)]
 pub mod harness;
+#[allow(unsafe_code)]
 mod image;
+#[allow(unsafe_code)]
 mod instance;
 mod loader;
+#[allow(unsafe_code)]
 mod pipeline;
 mod pipeline_cache;
+#[allow(unsafe_code)]
 mod storage;
+#[allow(unsafe_code)]
 mod surface;
+#[allow(unsafe_code)]
 mod swapchain;
+#[allow(unsafe_code)]
 mod texture;
+#[allow(unsafe_code)]
 mod vma;
 mod wait;
+#[allow(unsafe_code)]
 mod window_system;
 
 use std::fmt;

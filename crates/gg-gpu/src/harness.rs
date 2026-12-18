@@ -190,10 +190,22 @@ impl Tests {
         }
     }
 
+    fn matches(&self, name: &str) -> bool {
+        self.filters.is_empty()
+            || (self.filters.iter()).any(|filter| name.contains(filter.as_str()))
+    }
+
+    /// Whether the test filters match any name in `names`, without advancing sharding.
+    ///
+    /// Returns `true` if there are no filters or any filter is a substring of a name in `names`,
+    /// using the same rule as [`Tests::run`]. Callers can check this before building shared setup
+    /// for a group of tests.
+    pub fn matches_any(&self, names: &[&str]) -> bool {
+        self.filters.is_empty() || names.iter().any(|name| self.matches(name))
+    }
+
     fn pick(&mut self, name: &str) -> bool {
-        let picked = self.filters.is_empty()
-            || (self.filters.iter()).any(|filter| name.contains(filter.as_str()));
-        if !picked {
+        if !self.matches(name) {
             return false;
         }
         let current = self.matched;
@@ -517,5 +529,29 @@ mod tests {
                 "picks_answer by meshlets",
             ]
         );
+    }
+
+    #[test]
+    fn matches_any_follows_filters_without_advancing_shards() {
+        let unfiltered = Tests::from_iter(std::iter::empty::<&str>());
+        assert!(unfiltered.matches_any(&["lit_spheres", "picks_answer"]));
+        assert!(unfiltered.matches_any(&[]));
+
+        let mut filtered = Tests::from_iter(["--shard", "0/2", "picks", "shadows"]);
+        assert!(filtered.matches_any(&["lit_spheres", "picks_answer"]));
+        assert!(filtered.matches_any(&["shadows_fall"]));
+        assert!(!filtered.matches_any(&["lit_spheres", "models_match"]));
+        assert!(!filtered.matches_any(&[]));
+        assert_eq!(filtered.matched, 0);
+
+        let mut ran = Vec::new();
+        filtered.run("picks_a", || ran.push("picks_a"));
+        assert_eq!(filtered.matched, 1);
+        assert!(filtered.matches_any(&["picks_b", "shadows_fall"]));
+        assert_eq!(filtered.matched, 1);
+        filtered.run("shadows_fall", || ran.push("shadows_fall"));
+        filtered.run("picks_b", || ran.push("picks_b"));
+        assert_eq!(filtered.matched, 3);
+        assert_eq!(ran, ["picks_a", "picks_b"]);
     }
 }

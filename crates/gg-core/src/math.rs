@@ -34,6 +34,17 @@ pub fn srgb_to_linear(encoded: f32) -> f32 {
     }
 }
 
+/// The sRGB-encoded value of `linear`, a linear light channel, by sRGB's transfer function.
+///
+/// The inverse of [`srgb_to_linear`], left unclamped so callers choose how to bound HDR values.
+pub fn linear_to_srgb(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * libm::powf(linear, 1.0 / 2.4) - 0.055
+    }
+}
+
 /// Linear RGBA from a color in sRGB, such as a design's, each channel from 0 to 1.
 ///
 /// Alpha isn't encoded, so it stays as given.
@@ -185,6 +196,23 @@ mod tests {
             "#+fffff",
         ] {
             assert_eq!(hex(bad), None, "{bad:?}");
+        }
+    }
+
+    /// sRGB encode and decode invert each other across the linear toe and power curve.
+    #[test]
+    fn srgb_encode_inverts_decode() {
+        assert_eq!(linear_to_srgb(0.0), 0.0);
+        assert!((linear_to_srgb(1.0) - 1.0).abs() < 1e-6);
+        assert!((linear_to_srgb(0.003_130_8) - 0.040_449_936).abs() < 1e-6);
+        assert!((linear_to_srgb(0.5) - 0.735_356_9).abs() < 1e-6);
+        for byte in 0..=255u8 {
+            let encoded = f32::from(byte) / 255.0;
+            let round_trip = linear_to_srgb(srgb_to_linear(encoded));
+            assert!(
+                (round_trip - encoded).abs() < 1e-5,
+                "byte {byte}: {round_trip} != {encoded}"
+            );
         }
     }
 }

@@ -38,7 +38,9 @@
 //!             specular-glossiness),
 //!             then its metallic and roughness (an f32 each) or its specular color (3 f32s) and
 //!             glossiness (an f32), its normal scale and occlusion strength (an f32 each),
-//!             emission (3 f32s), transmission and specular factor (an f32 each); each of its
+//!             emission (3 f32s), transmission, ior and specular factor (an f32 each), and its
+//!             volume: a solidity flag (a byte: 0 for none, 1 for solid) followed, if solid, by
+//!             its attenuation color (3 f32s) and attenuation distance (an f32); each of its
 //!             textures in `Slot`'s order, as its image (u32::MAX for none), whether it's nearest
 //!             (a byte) and its wrap (a byte: clamp, repeat, mirror); its alpha mode (a byte:
 //!             opaque, mask, blend), the mask's cutoff (an f32), and whether it's double-sided and
@@ -680,6 +682,9 @@ impl<'a> Reader<'a> {
             _ => return Err(format!("has a light of kind {kind}")),
         };
         let [r, g, b, intensity, range, inner_cone, outer_cone] = self.floats()?;
+        if !(range.is_finite() && range >= 0.0) {
+            return Err("has a light whose range is negative or not finite".to_owned());
+        }
         let light = Light {
             kind,
             color: Vec3::new(r, g, b),
@@ -1031,3 +1036,61 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+
+    fn encoded_light(range: Option<f32>) -> Vec<u8> {
+        let light = Light {
+            kind: LightKind::Point,
+            color: Vec3::ONE,
+            intensity: 10.0,
+            range,
+            ..Light::default()
+        };
+        let imported = Imported {
+            parts: vec![Part {
+                name: None,
+                transform: Transform::IDENTITY,
+                parent: None,
+                primitive: None,
+                light: Some(light),
+                skin: None,
+            }],
+            primitives: Vec::new(),
+            images: Vec::new(),
+            skins: Vec::new(),
+            clips: Vec::new(),
+            ignored: Vec::new(),
+        };
+        encode(&imported, &[])
+    }
+
+    #[test]
+    fn negative_and_non_finite_light_ranges_are_rejected() {
+        for range in [
+            -1.0,
+            -f32::MIN_POSITIVE,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let bytes = encoded_light(Some(range));
+            let err = decode("lamp", Path::new("lamp.glb"), &bytes)
+                .expect_err("negative or non-finite light range must be rejected");
+            assert_eq!(err.code(), codes::ASSET_BAD_MODEL, "range={range}: {err}");
+        }
+
+        let none = decode("lamp", Path::new("lamp.glb"), &encoded_light(None))
+            .expect("zero range decodes as None");
+        assert_eq!(none.parts[0].light.as_ref().expect("light").range, None);
+
+        let finite = decode("lamp", Path::new("lamp.glb"), &encoded_light(Some(8.0)))
+            .expect("positive finite range decodes as Some");
+        assert_eq!(
+            finite.parts[0].light.as_ref().expect("light").range,
+            Some(8.0)
+        );
+    }
+}

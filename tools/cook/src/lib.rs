@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use gg_api::asset::{self, Found};
+use gg_api::asset::{self, AssetKind, Found, SOUND_EXTENSIONS, has_extension};
 use gg_api::{Fetch, Project};
 use gg_engine::cook::{self, Compressed, Kind, Texels, UiAsset, Writer};
 use gg_engine::{Error, Result};
@@ -46,7 +46,7 @@ pub struct Cooked {
 }
 
 /// What [`cook()`] makes of a file under the asset root, by its extension.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Take {
     /// As it is.
     File,
@@ -69,20 +69,29 @@ impl Take {
     /// `None` for what no run loads, such as code, docs, Luau `.d.luau` definitions, or a model's
     /// buffers, which its model holds.
     fn of(path: &str) -> Option<Self> {
-        let bytes = Path::new(path).file_name()?.as_encoded_bytes();
+        let path = Path::new(path);
+        let bytes = path.file_name()?.as_encoded_bytes();
         if bytes.len() >= b".d.luau".len()
             && bytes[bytes.len() - b".d.luau".len()..].eq_ignore_ascii_case(b".d.luau")
         {
             return None;
         }
-        let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+        if let Some(kind) = AssetKind::of(path) {
+            return Some(match kind {
+                AssetKind::Texture => Self::Texture,
+                AssetKind::Model => Self::Model,
+                AssetKind::Font => Self::Font,
+                AssetKind::Prefab => Self::File,
+                AssetKind::Ui => Self::Ui,
+            });
+        }
+        if has_extension(path, SOUND_EXTENSIONS) {
+            return Some(Self::File);
+        }
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match extension.as_str() {
-            "wav" | "ogg" | "flac" | "mp3" | "sound" | "ron" | "prefab" | "luau" => Self::File,
-            "png" | "jpg" | "jpeg" | "hdr" => Self::Texture,
-            "gltf" | "glb" => Self::Model,
-            "ttf" | "otf" => Self::Font,
+            "ron" | "luau" => Self::File,
             "slang" => Self::Shader,
-            "ui" => Self::Ui,
             "theme" => Self::Theme,
             "sheet" => Self::Sheet,
             _ => return None,
@@ -1763,6 +1772,40 @@ Targets fragment_main(Varyings input) {
                 spaced.iter().any(|word| word == expected),
                 "missing {expected} in {spaced:?}"
             );
+        }
+    }
+
+    #[test]
+    fn take_of_classifies_all_asset_extensions_case_insensitively() {
+        for (path, expected) in [
+            ("sounds/hit.wav", Some(Take::File)),
+            ("sounds/HIT.OGG", Some(Take::File)),
+            ("sounds/loop.flac", Some(Take::File)),
+            ("sounds/fx.MP3", Some(Take::File)),
+            ("sounds/beep.SOUND", Some(Take::File)),
+            ("scenes/main.ron", Some(Take::File)),
+            ("prefabs/tree.PREFAB", Some(Take::File)),
+            ("scripts/hero.luau", Some(Take::File)),
+            ("scripts/hero.LUAU", Some(Take::File)),
+            ("textures/stone.png", Some(Take::Texture)),
+            ("textures/sky.JPG", Some(Take::Texture)),
+            ("textures/sky.jpeg", Some(Take::Texture)),
+            ("textures/env.HDR", Some(Take::Texture)),
+            ("models/hero.gltf", Some(Take::Model)),
+            ("models/hero.GLB", Some(Take::Model)),
+            ("fonts/inter.ttf", Some(Take::Font)),
+            ("fonts/inter.OTF", Some(Take::Font)),
+            ("shaders/flat.SLANG", Some(Take::Shader)),
+            ("ui/hud.UI", Some(Take::Ui)),
+            ("ui/night.THEME", Some(Take::Theme)),
+            ("sprites/hero.SHEET", Some(Take::Sheet)),
+            ("scripts/gg.d.luau", None),
+            ("scripts/gg.D.LUAU", None),
+            ("models/hero.bin", None),
+            ("README.md", None),
+            ("no_extension", None),
+        ] {
+            assert_eq!(Take::of(path), expected, "{path}");
         }
     }
 }

@@ -10,7 +10,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_api::ListedAsset;
@@ -367,7 +366,7 @@ impl Shell {
                 return;
             }
         };
-        thread::spawn(move || {
+        crate::spawn_named("gg-ed-shell", move || {
             let output = child.wait_with_output();
             let why = match output {
                 Ok(output) if output.status.success() || cfg!(windows) => return,
@@ -711,6 +710,8 @@ fn back() -> Atom<'static> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::thread;
+
     use gg_engine::egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 
     use super::*;

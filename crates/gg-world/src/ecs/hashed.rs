@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
 
 use super::hash::{Held, absorb, block_seed};
-use super::table::{AnyColumn, Changed, ComponentId, RUN};
+use super::table::{AnyColumn, Changed, ComponentId, HashBlock, RUN, TermOut};
 use super::{Entity, EntityId, World};
 use crate::jobs;
 
@@ -512,7 +512,17 @@ impl Pass<'_> {
                 let key = self.world.components.key(id);
                 let mut terms = [0u64; BLOCK];
                 read |= column.add_terms(
-                    start, mask, entities, key, self.world, &mut terms, &mut held,
+                    &HashBlock {
+                        start,
+                        mask,
+                        rows: entities,
+                        key,
+                        world: self.world,
+                    },
+                    &mut TermOut {
+                        terms: &mut terms,
+                        held: &mut held,
+                    },
                 );
                 let mut bits = mask;
                 while bits != 0 {

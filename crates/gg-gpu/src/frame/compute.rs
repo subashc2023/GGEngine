@@ -19,7 +19,6 @@ use gg_core::Result;
 use super::graph::{BufferId, BufferUse, ImageDecl, ImageId, PassId, PassKind, Use};
 use super::{Frame, Target, Upload};
 use crate::ComputePipeline;
-use crate::bindless::PUSH_CONSTANTS;
 
 impl<'a> Frame<'a> {
     /// Records `pass`, which must be the graph's next pass to record and must compute.
@@ -199,22 +198,7 @@ impl<'a> Compute<'_, 'a> {
     ///
     /// If `bytes` is longer than 128 bytes or isn't a whole number of 4-byte words.
     pub fn push_constants(&mut self, bytes: &[u8]) {
-        assert!(
-            bytes.len() <= PUSH_CONSTANTS as usize && bytes.len().is_multiple_of(4),
-            "push constants are up to {PUSH_CONSTANTS} bytes, in 4-byte words; got {}",
-            bytes.len()
-        );
-        let device = &self.frame.frames.device;
-        // SAFETY: the commands are recording, and the range lies within the layout's.
-        unsafe {
-            device.raw().cmd_push_constants(
-                self.commands(),
-                device.bindless().pipeline_layout(),
-                vk::ShaderStageFlags::ALL,
-                0,
-                bytes,
-            );
-        }
+        self.frame.push_constants(bytes);
     }
 
     /// Dispatches `groups` workgroups across, down and deep with the pipeline set last.

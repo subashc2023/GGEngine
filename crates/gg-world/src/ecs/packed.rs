@@ -48,10 +48,11 @@ use gg_core::{Error, Result};
 
 use super::budget::{Budget, Tally};
 use super::file::{
-    Built, Changes, MigrateError, Note, Read, ReadTable, RowTarget, SKIP_WORK, Then, Why,
-    charge_opaque, set_default_at, set_field_default_at, set_migrated_f32_f64,
-    set_migrated_f32_int, set_migrated_f32_uint, set_migrated_f64_int, set_migrated_f64_uint,
-    set_migrated_int, set_migrated_quat, set_migrated_str, set_migrated_value, whole,
+    Built, Changes, IntTarget, MigrateError, MigrationPath, Note, Read, ReadTable, RowTarget,
+    SKIP_WORK, Then, Why, charge_opaque, set_default_at, set_field_default_at,
+    set_migrated_f32_f64, set_migrated_f32_int, set_migrated_f32_uint, set_migrated_f64_int,
+    set_migrated_f64_uint, set_migrated_int, set_migrated_quat, set_migrated_str,
+    set_migrated_value, whole,
 };
 use super::scene::NO_HINTS;
 use super::table::{AnyColumn, ComponentId};
@@ -393,198 +394,7 @@ impl World {
         schema: &Schema,
         built: &mut Built<'_, 't>,
     ) -> Result<()> {
-        let total = packed.slots.len();
-        self.tables[full_into as usize].reserve_exact(total);
-        let registered = self.tables[full_into as usize].components().len();
-        let types = self.components.types();
-        let plans: Vec<Option<(ComponentId, usize, Type, bool)>> = ids
-            .iter()
-            .map(|id| {
-                let id = (*id)?;
-                let pos = self.tables[full_into as usize]
-                    .position(id)
-                    .expect("its table holds its type");
-                let ty = self.components.ty(id);
-                let is_opaque = ty.is_opaque(types);
-                Some((id, pos, ty, is_opaque))
-            })
-            .collect();
-        let mut scratch_cols: Vec<Option<Box<dyn AnyColumn>>> = plans
-            .iter()
-            .map(|plan| {
-                plan.as_ref()
-                    .map(|&(id, ..)| self.components.new_column(id))
-            })
-            .collect();
-        let mut readers: Vec<(usize, Reader<'t>)> = packed
-            .columns
-            .iter()
-            .map(|column| {
-                let (base, bytes) = column.chunks.first().copied().unwrap_or((0, &[]));
-                (0, Reader::new(bytes, base))
-            })
-            .collect();
-        let mut opaque_cursor = 0usize;
-        let mut row_opaque: Vec<(usize, &'t str)> = Vec::new();
-        let mut pushed = vec![false; registered];
-        let mut tally = Tally::new(built.budget, "byte");
-
-        for row in 0..total {
-            pushed.fill(false);
-            let mut row_start = None;
-            for (column, (chunk, r)) in packed.columns.iter().zip(&mut readers) {
-                if row > 0 && row.is_multiple_of(CHUNK) {
-                    if !r.done() {
-                        return Err(r.fail("a chunk holds more than its rows"));
-                    }
-                    *chunk += 1;
-                    let (base, bytes) = column.chunks[*chunk];
-                    *r = Reader::new(bytes, base);
-                }
-                row_start.get_or_insert(r.base + r.at);
-            }
-            let row_line = row_start.unwrap_or(table.line);
-            row_opaque.clear();
-            while let Some(&(at_row, at, text)) = packed.opaque.get(opaque_cursor)
-                && at_row as usize == row
-            {
-                tally.at(row_line);
-                tally.charge(3 * size_of::<(usize, &str)>())?;
-                row_opaque.push((at as usize, text));
-                opaque_cursor += 1;
-            }
-            let entity = Entity {
-                index: packed.slots[row],
-                generation: self.meta[packed.slots[row] as usize].generation,
-            };
-
-            for (at, (column, (_, r))) in packed.columns.iter().zip(&mut readers).enumerate() {
-                let col_byte = r.base + r.at;
-                tally.at(col_byte);
-                built.changes.at(row_line);
-                let name = table.types[at];
-                match &plans[at] {
-                    None => {
-                        schema.skip(r, &column.ty, 1, &mut tally)?;
-                    }
-                    Some((id, pos, _, true)) => {
-                        let (id, pos) = (*id, *pos);
-                        schema.skip(r, &column.ty, 1, &mut tally)?;
-                        tally.at(row_line);
-                        let state = row_opaque.iter().find(|&&(col, _)| col == at);
-                        match state {
-                            Some((_, state)) if built.opaque => {
-                                charge_opaque(state, &mut tally)?;
-                                let col = self.tables[full_into as usize].column_raw_mut(pos);
-                                match col.push_opaque(state) {
-                                    Ok(()) => pushed[pos] = true,
-                                    Err(error) => {
-                                        let root = built.changes.root(name);
-                                        let why = Why::Said(format!("{error:#}").into());
-                                        built.changes.note_at(
-                                            self,
-                                            root,
-                                            Note::Failed(why, Then::LeftOut),
-                                        );
-                                    }
-                                }
-                            }
-                            Some(_) => built.unnamed.push((entity, id, name)),
-                            None => {
-                                let root = built.changes.root(name);
-                                let why = Why::Said("it's opaque, and keeps nothing".into());
-                                built
-                                    .changes
-                                    .note_at(self, root, Note::Failed(why, Then::LeftOut));
-                            }
-                        }
-                    }
-                    Some((_, pos, ty, false)) => {
-                        let pos = *pos;
-                        let pushed_row = self.tables[full_into as usize]
-                            .column_raw_mut(pos)
-                            .push_placeholder();
-                        match pushed_row {
-                            Err(error) => {
-                                schema.skip(r, &column.ty, 1, &mut tally)?;
-                                let root = built.changes.root(name);
-                                let why = Why::Said(format!("{error:#}").into());
-                                built
-                                    .changes
-                                    .note_at(self, root, Note::Failed(why, Then::LeftOut));
-                            }
-                            Ok(target_row) => {
-                                let root = built.changes.root(name);
-                                let temp_col = scratch_cols[at].as_mut().expect("scratch column");
-                                self.tables[full_into as usize].replace_column(pos, temp_col);
-                                let res = schema.migrate_into(
-                                    self,
-                                    r,
-                                    &column.ty,
-                                    ty,
-                                    &NO_HINTS,
-                                    RowTarget::Column {
-                                        column: &mut **temp_col,
-                                        row: target_row,
-                                    },
-                                    1,
-                                    root,
-                                    built.changes,
-                                    &mut tally,
-                                );
-                                self.tables[full_into as usize].replace_column(pos, temp_col);
-                                match res {
-                                    Ok(()) => pushed[pos] = true,
-                                    Err(MigrateBinaryError::Bytes(err)) => {
-                                        for (p, &was_pushed) in pushed.iter().enumerate() {
-                                            if was_pushed {
-                                                self.tables[full_into as usize]
-                                                    .column_raw_mut(p)
-                                                    .pop();
-                                            }
-                                        }
-                                        self.tables[full_into as usize].column_raw_mut(pos).pop();
-                                        return Err(err);
-                                    }
-                                    Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
-                                        for (p, &was_pushed) in pushed.iter().enumerate() {
-                                            if was_pushed {
-                                                self.tables[full_into as usize]
-                                                    .column_raw_mut(p)
-                                                    .pop();
-                                            }
-                                        }
-                                        self.tables[full_into as usize].column_raw_mut(pos).pop();
-                                        tally.check()?;
-                                        built.budget.check()?;
-                                        unreachable!("MigrateError::Over comes from budget failure")
-                                    }
-                                    Err(MigrateBinaryError::Migrate(err)) => {
-                                        self.tables[full_into as usize].column_raw_mut(pos).pop();
-                                        tally.check()?;
-                                        let why = err.into_why();
-                                        built.changes.at(row_line);
-                                        built.changes.note_at(
-                                            self,
-                                            root,
-                                            Note::Failed(why, Then::LeftOut),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            tally.at(row_line);
-            self.finish_streamed_row(full_into, entity, &pushed, &mut tally)?;
-            tally.built()?;
-        }
-
-        match readers.iter().find(|(_, r)| !r.done()) {
-            Some((_, r)) => Err(r.fail("a chunk holds more than its rows")),
-            None => Ok(()),
-        }
+        PackedRowStream::new(self, table, ids, full_into, packed, schema, built).stream_all()
     }
 
     /// The columns of `packed` that `modes` keep, each in chunks, and what matching their types
@@ -648,20 +458,25 @@ impl World {
                                     column.push_placeholder().map_err(|_| Fail::Value)?;
                                 let saved = &packed.columns[at].ty;
                                 let root = root.expect("a changed type's path");
-                                let res = schema.migrate_into(
-                                    self,
-                                    &mut r,
+                                let res = BinaryMigrate {
+                                    schema,
+                                    world: self,
+                                    reader: &mut r,
+                                    changes: &mut changes,
+                                    tally: &mut tally,
+                                }
+                                .migrate_into(
                                     saved,
-                                    &ty,
-                                    &NO_HINTS,
+                                    Dest {
+                                        ty: &ty,
+                                        hints: &NO_HINTS,
+                                        path: root,
+                                        depth: 1,
+                                    },
                                     RowTarget::Column {
                                         column: &mut *column,
                                         row: target_row,
                                     },
-                                    1,
-                                    root,
-                                    &mut changes,
-                                    &mut tally,
                                 );
                                 if let Err(err) = res {
                                     column.pop();
@@ -755,6 +570,305 @@ impl World {
         }
 
         Ok(Some((columns, changes)))
+    }
+}
+
+struct ColumnPlan {
+    id: ComponentId,
+    pos: usize,
+    ty: Type,
+    is_opaque: bool,
+}
+
+/// Streams packed table rows into `full_into` one row at a time when parallel chunk decoding
+/// falls back.
+struct PackedRowStream<'a, 'c, 't> {
+    world: &'a mut World,
+    table: &'a ReadTable<'t>,
+    full_into: u32,
+    packed: &'a Columns<'t>,
+    schema: &'a Schema,
+    built: &'a mut Built<'c, 't>,
+    plans: Vec<Option<ColumnPlan>>,
+    scratch_cols: Vec<Option<Box<dyn AnyColumn>>>,
+    readers: Vec<(usize, Reader<'t>)>,
+    opaque_cursor: usize,
+    row_opaque: Vec<(usize, &'t str)>,
+    pushed: Vec<bool>,
+    tally: Tally<'c>,
+}
+
+impl<'a, 'c, 't> PackedRowStream<'a, 'c, 't> {
+    fn new(
+        world: &'a mut World,
+        table: &'a ReadTable<'t>,
+        ids: &[Option<ComponentId>],
+        full_into: u32,
+        packed: &'a Columns<'t>,
+        schema: &'a Schema,
+        built: &'a mut Built<'c, 't>,
+    ) -> Self {
+        let total = packed.slots.len();
+        world.tables[full_into as usize].reserve_exact(total);
+        let registered = world.tables[full_into as usize].components().len();
+        let types = world.components.types();
+        let plans: Vec<Option<ColumnPlan>> = ids
+            .iter()
+            .map(|id| {
+                let id = (*id)?;
+                let pos = world.tables[full_into as usize]
+                    .position(id)
+                    .expect("its table holds its type");
+                let ty = world.components.ty(id);
+                let is_opaque = ty.is_opaque(types);
+                Some(ColumnPlan {
+                    id,
+                    pos,
+                    ty,
+                    is_opaque,
+                })
+            })
+            .collect();
+        let scratch_cols: Vec<Option<Box<dyn AnyColumn>>> = plans
+            .iter()
+            .map(|plan| {
+                plan.as_ref()
+                    .map(|plan| world.components.new_column(plan.id))
+            })
+            .collect();
+        let readers: Vec<(usize, Reader<'t>)> = packed
+            .columns
+            .iter()
+            .map(|column| {
+                let (base, bytes) = column.chunks.first().copied().unwrap_or((0, &[]));
+                (0, Reader::new(bytes, base))
+            })
+            .collect();
+        let tally = Tally::new(built.budget, "byte");
+        Self {
+            world,
+            table,
+            full_into,
+            packed,
+            schema,
+            built,
+            plans,
+            scratch_cols,
+            readers,
+            opaque_cursor: 0,
+            row_opaque: Vec::new(),
+            pushed: vec![false; registered],
+            tally,
+        }
+    }
+
+    fn stream_all(mut self) -> Result<()> {
+        let total = self.packed.slots.len();
+        for row in 0..total {
+            self.pushed.fill(false);
+            let row_line = self.advance_chunks(row)?;
+            self.collect_row_opaque(row, row_line)?;
+            let slot = self.packed.slots[row];
+            let entity = Entity {
+                index: slot,
+                generation: self.world.meta[slot as usize].generation,
+            };
+            for at in 0..self.packed.columns.len() {
+                self.stream_column(at, entity, row_line)?;
+            }
+            self.tally.at(row_line);
+            self.world.finish_streamed_row(
+                self.full_into,
+                entity,
+                &self.pushed,
+                &mut self.tally,
+            )?;
+            self.tally.built()?;
+        }
+
+        match self.readers.iter().find(|(_, r)| !r.done()) {
+            Some((_, r)) => Err(r.fail("a chunk holds more than its rows")),
+            None => Ok(()),
+        }
+    }
+
+    fn advance_chunks(&mut self, row: usize) -> Result<usize> {
+        let mut row_start = None;
+        for (column, (chunk, r)) in self.packed.columns.iter().zip(&mut self.readers) {
+            if row > 0 && row.is_multiple_of(CHUNK) {
+                if !r.done() {
+                    return Err(r.fail("a chunk holds more than its rows"));
+                }
+                *chunk += 1;
+                let (base, bytes) = column.chunks[*chunk];
+                *r = Reader::new(bytes, base);
+            }
+            row_start.get_or_insert(r.base + r.at);
+        }
+        Ok(row_start.unwrap_or(self.table.line))
+    }
+
+    fn collect_row_opaque(&mut self, row: usize, row_line: usize) -> Result<()> {
+        self.row_opaque.clear();
+        while let Some(&(at_row, at, text)) = self.packed.opaque.get(self.opaque_cursor)
+            && at_row as usize == row
+        {
+            self.tally.at(row_line);
+            self.tally.charge(3 * size_of::<(usize, &str)>())?;
+            self.row_opaque.push((at as usize, text));
+            self.opaque_cursor += 1;
+        }
+        Ok(())
+    }
+
+    fn stream_column(&mut self, at: usize, entity: Entity, row_line: usize) -> Result<()> {
+        let col_byte = {
+            let (_, r) = &self.readers[at];
+            r.base + r.at
+        };
+        self.tally.at(col_byte);
+        self.built.changes.at(row_line);
+        let plan = self.plans[at]
+            .as_ref()
+            .map(|plan| (plan.id, plan.pos, plan.is_opaque));
+        match plan {
+            None => {
+                let column = &self.packed.columns[at];
+                let (_, r) = &mut self.readers[at];
+                self.schema.skip(r, &column.ty, 1, &mut self.tally)
+            }
+            Some((id, pos, true)) => self.stream_opaque_column(at, id, pos, entity, row_line),
+            Some((_, pos, false)) => self.stream_reflected_column(at, pos, row_line),
+        }
+    }
+
+    fn stream_opaque_column(
+        &mut self,
+        at: usize,
+        id: ComponentId,
+        pos: usize,
+        entity: Entity,
+        row_line: usize,
+    ) -> Result<()> {
+        let name = self.table.types[at];
+        let column = &self.packed.columns[at];
+        let (_, r) = &mut self.readers[at];
+        self.schema.skip(r, &column.ty, 1, &mut self.tally)?;
+        self.tally.at(row_line);
+        let Some(&(_, state)) = self.row_opaque.iter().find(|&&(col, _)| col == at) else {
+            let root = self.built.changes.root(name);
+            let why = Why::Said("it's opaque, and keeps nothing".into());
+            self.built
+                .changes
+                .note_at(self.world, root, Note::Failed(why, Then::LeftOut));
+            return Ok(());
+        };
+        if !self.built.opaque {
+            self.built.unnamed.push((entity, id, name));
+            return Ok(());
+        }
+        charge_opaque(state, &mut self.tally)?;
+        let col = self.world.tables[self.full_into as usize].column_raw_mut(pos);
+        match col.push_opaque(state) {
+            Ok(()) => self.pushed[pos] = true,
+            Err(error) => {
+                let root = self.built.changes.root(name);
+                let why = Why::Said(format!("{error:#}").into());
+                self.built
+                    .changes
+                    .note_at(self.world, root, Note::Failed(why, Then::LeftOut));
+            }
+        }
+        Ok(())
+    }
+
+    fn stream_reflected_column(&mut self, at: usize, pos: usize, row_line: usize) -> Result<()> {
+        let full_into = self.full_into;
+        let name = self.table.types[at];
+        let target_row = match self.world.tables[full_into as usize]
+            .column_raw_mut(pos)
+            .push_placeholder()
+        {
+            Ok(row) => row,
+            Err(error) => {
+                let column = &self.packed.columns[at];
+                let (_, r) = &mut self.readers[at];
+                self.schema.skip(r, &column.ty, 1, &mut self.tally)?;
+                let root = self.built.changes.root(name);
+                let why = Why::Said(format!("{error:#}").into());
+                self.built
+                    .changes
+                    .note_at(self.world, root, Note::Failed(why, Then::LeftOut));
+                return Ok(());
+            }
+        };
+
+        let root = self.built.changes.root(name);
+        let res = {
+            let ty = &self.plans[at].as_ref().expect("reflected plan").ty;
+            let column = &self.packed.columns[at];
+            let (_, r) = &mut self.readers[at];
+            let temp_col = self.scratch_cols[at].as_mut().expect("scratch column");
+            self.world.tables[full_into as usize].replace_column(pos, temp_col);
+            let res = BinaryMigrate {
+                schema: self.schema,
+                world: self.world,
+                reader: r,
+                changes: self.built.changes,
+                tally: &mut self.tally,
+            }
+            .migrate_into(
+                &column.ty,
+                Dest {
+                    ty,
+                    hints: &NO_HINTS,
+                    path: root,
+                    depth: 1,
+                },
+                RowTarget::Column {
+                    column: &mut **temp_col,
+                    row: target_row,
+                },
+            );
+            self.world.tables[full_into as usize].replace_column(pos, temp_col);
+            res
+        };
+
+        match res {
+            Ok(()) => self.pushed[pos] = true,
+            Err(MigrateBinaryError::Bytes(err)) => {
+                self.rollback_row(pos);
+                return Err(err);
+            }
+            Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
+                self.rollback_row(pos);
+                self.tally.check()?;
+                self.built.budget.check()?;
+                unreachable!("MigrateError::Over comes from budget failure")
+            }
+            Err(MigrateBinaryError::Migrate(err)) => {
+                self.world.tables[full_into as usize]
+                    .column_raw_mut(pos)
+                    .pop();
+                self.tally.check()?;
+                let why = err.into_why();
+                self.built.changes.at(row_line);
+                self.built
+                    .changes
+                    .note_at(self.world, root, Note::Failed(why, Then::LeftOut));
+            }
+        }
+        Ok(())
+    }
+
+    fn rollback_row(&mut self, extra_pos: usize) {
+        let table = &mut self.world.tables[self.full_into as usize];
+        for (p, &was_pushed) in self.pushed.iter().enumerate() {
+            if was_pushed {
+                table.column_raw_mut(p).pop();
+            }
+        }
+        table.column_raw_mut(extra_pos).pop();
     }
 }
 
@@ -1169,165 +1283,112 @@ impl Schema {
         }
         Ok(())
     }
+}
 
-    /// Migrates a binary value of `saved_ty` directly into `target` (of current type `ty` under
-    /// `hints`), without intermediate [`Text`](crate::reflect::text::Text) or [`Value`] trees.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "migrating binary values directly into a target threads schema, types, paths, and budget"
-    )]
+/// Destination type, field hints, change path, and recursion depth for binary migration.
+#[derive(Clone, Copy)]
+struct Dest<'a> {
+    ty: &'a Type,
+    hints: &'a Hints,
+    path: u32,
+    depth: u32,
+}
+
+#[derive(Clone, Copy)]
+enum AssetKind {
+    Texture,
+    Model,
+    Font,
+    Prefab,
+}
+
+/// Migrates packed binary values directly into a row or reflected target in place.
+struct BinaryMigrate<'a, 'r, 'b> {
+    schema: &'a Schema,
+    world: &'a World,
+    reader: &'a mut Reader<'r>,
+    changes: &'a mut Changes,
+    tally: &'a mut Tally<'b>,
+}
+
+impl<'a, 'r, 'b> BinaryMigrate<'a, 'r, 'b> {
+    fn path(&mut self, path: u32) -> MigrationPath<'_> {
+        MigrationPath {
+            world: self.world,
+            path,
+            changes: self.changes,
+        }
+    }
+
+    fn skip(&mut self, saved_ty: &Saved, depth: u32) -> Result<()> {
+        self.schema.skip(self.reader, saved_ty, depth, self.tally)
+    }
+
+    fn skip_fields(&mut self, fields: &[(String, Saved)], depth: u32) -> Result<()> {
+        self.schema
+            .skip_fields(self.reader, fields, depth, self.tally)
+    }
+
+    /// Migrates a binary value of `saved_ty` directly into `target` (of current type `dest.ty`
+    /// under `dest.hints`), without intermediate [`Text`](crate::reflect::text::Text) or [`Value`]
+    /// trees.
     fn migrate_into(
-        &self,
-        world: &World,
-        r: &mut Reader<'_>,
+        &mut self,
         saved_ty: &Saved,
-        ty: &Type,
-        hints: &Hints,
+        dest: Dest<'_>,
         mut target: RowTarget<'_>,
-        depth: u32,
-        path: u32,
-        changes: &mut Changes,
-        tally: &mut Tally<'_>,
     ) -> std::result::Result<(), MigrateBinaryError> {
-        if tally.over() {
+        if self.tally.over() {
             return Err(MigrateBinaryError::Migrate(MigrateError::Over));
         }
-        if depth > MAX_DEPTH {
+        if dest.depth > MAX_DEPTH {
             return Err(MigrateBinaryError::Bytes(
-                r.fail(format!("a value nests deeper than {MAX_DEPTH}")),
+                self.reader
+                    .fail(format!("a value nests deeper than {MAX_DEPTH}")),
             ));
         }
-        let types = world.components.types();
-        if ty.is_opaque(types) {
-            self.skip(r, saved_ty, depth, tally)?;
+        if dest.ty.is_opaque(self.world.components.types()) {
+            self.skip(saved_ty, dest.depth)?;
             return Ok(());
         }
         match saved_ty {
             Saved::Bool => {
-                let b = r.bool()?;
-                match ty {
+                let b = self.reader.bool()?;
+                match dest.ty {
                     Type::Bool => set_migrated_value(&mut target, Value::Bool(b))?,
                     _ => return Err(MigrateError::Why(Why::Kind("Bool")).into()),
                 }
             }
-            &Saved::Int { bits, signed } => {
-                let kind = if signed { "Int" } else { "UInt" };
-                match r.int(bits, signed)? {
-                    Value::Int(n) => match ty {
-                        &Type::Int {
-                            bits: tb,
-                            signed: ts,
-                        } => set_migrated_int(
-                            world,
-                            &mut target,
-                            tb,
-                            ts,
-                            kind,
-                            Some(i128::from(n)),
-                            false,
-                            path,
-                            changes,
-                        )?,
-                        Type::F32 => {
-                            set_migrated_f32_int(world, &mut target, kind, n, path, changes)?;
-                        }
-                        Type::F64 => {
-                            set_migrated_f64_int(world, &mut target, kind, n, path, changes)?;
-                        }
-                        _ => return Err(MigrateError::Why(Why::Kind(kind)).into()),
-                    },
-                    Value::UInt(n) => match ty {
-                        &Type::Int {
-                            bits: tb,
-                            signed: ts,
-                        } => set_migrated_int(
-                            world,
-                            &mut target,
-                            tb,
-                            ts,
-                            kind,
-                            Some(i128::from(n)),
-                            false,
-                            path,
-                            changes,
-                        )?,
-                        Type::F32 => {
-                            set_migrated_f32_uint(world, &mut target, kind, n, path, changes)?;
-                        }
-                        Type::F64 => {
-                            set_migrated_f64_uint(world, &mut target, kind, n, path, changes)?;
-                        }
-                        _ => return Err(MigrateError::Why(Why::Kind(kind)).into()),
-                    },
-                    _ => unreachable!("an integer is read as one"),
-                }
-            }
-            Saved::F32 => {
-                let x = r.f32()?;
-                match ty {
-                    Type::F32 => set_migrated_value(&mut target, Value::F32(x))?,
-                    Type::F64 => {
-                        changes.note_at(world, path, Note::Converted("F32", "an `F64`"));
-                        set_migrated_value(&mut target, Value::F64(f64::from(x)))?;
-                    }
-                    &Type::Int { bits, signed } => set_migrated_int(
-                        world,
-                        &mut target,
-                        bits,
-                        signed,
-                        "F32",
-                        whole(f64::from(x)),
-                        true,
-                        path,
-                        changes,
-                    )?,
-                    _ => return Err(MigrateError::Why(Why::Kind("F32")).into()),
-                }
-            }
-            Saved::F64 => {
-                let x = r.f64()?;
-                match ty {
-                    Type::F64 => set_migrated_value(&mut target, Value::F64(x))?,
-                    Type::F32 => {
-                        set_migrated_f32_f64(world, &mut target, "F64", x, path, changes)?;
-                    }
-                    &Type::Int { bits, signed } => set_migrated_int(
-                        world,
-                        &mut target,
-                        bits,
-                        signed,
-                        "F64",
-                        whole(x),
-                        true,
-                        path,
-                        changes,
-                    )?,
-                    _ => return Err(MigrateError::Why(Why::Kind("F64")).into()),
-                }
-            }
+            &Saved::Int { bits, signed } => self.migrate_int(bits, signed, dest, &mut target)?,
+            Saved::F32 => self.migrate_f32(dest, &mut target)?,
+            Saved::F64 => self.migrate_f64(dest, &mut target)?,
             Saved::String => {
-                let s = r.str()?;
-                match ty {
-                    Type::String => set_migrated_str(&mut target, s, tally)?,
+                let s = self.reader.str()?;
+                match dest.ty {
+                    Type::String => set_migrated_str(&mut target, s, self.tally)?,
                     _ => {
-                        tally.charge(s.len())?;
+                        self.tally.charge(s.len())?;
                         return Err(MigrateError::Why(Why::Kind("String")).into());
                     }
                 }
             }
             Saved::Vec2 => {
-                let (x, y) = (r.f32()?, r.f32()?);
-                match ty {
+                let (x, y) = (self.reader.f32()?, self.reader.f32()?);
+                match dest.ty {
                     Type::Vec2 => set_migrated_value(&mut target, Value::Vec2([x, y].into()))?,
                     _ => return Err(MigrateError::Why(Why::Kind("Vec2")).into()),
                 }
             }
             Saved::Vec3 => {
-                let (x, y, z) = (r.f32()?, r.f32()?, r.f32()?);
-                match ty {
+                let (x, y, z) = (self.reader.f32()?, self.reader.f32()?, self.reader.f32()?);
+                match dest.ty {
                     Type::Vec3 => set_migrated_value(&mut target, Value::Vec3([x, y, z].into()))?,
                     Type::DVec3 => {
-                        changes.note_at(world, path, Note::Converted("Vec3", "a `DVec3`"));
+                        self.changes.note_at(
+                            self.world,
+                            dest.path,
+                            Note::Converted("Vec3", "a `DVec3`"),
+                        );
                         set_migrated_value(
                             &mut target,
                             Value::DVec3([x, y, z].map(f64::from).into()),
@@ -1337,8 +1398,13 @@ impl Schema {
                 }
             }
             Saved::Vec4 => {
-                let (x, y, z, w) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
-                match ty {
+                let (x, y, z, w) = (
+                    self.reader.f32()?,
+                    self.reader.f32()?,
+                    self.reader.f32()?,
+                    self.reader.f32()?,
+                );
+                match dest.ty {
                     Type::Vec4 => {
                         set_migrated_value(&mut target, Value::Vec4([x, y, z, w].into()))?;
                     }
@@ -1346,391 +1412,504 @@ impl Schema {
                 }
             }
             Saved::DVec3 => {
-                let (x, y, z) = (r.f64()?, r.f64()?, r.f64()?);
-                match ty {
+                let (x, y, z) = (self.reader.f64()?, self.reader.f64()?, self.reader.f64()?);
+                match dest.ty {
                     Type::DVec3 => set_migrated_value(&mut target, Value::DVec3([x, y, z].into()))?,
                     _ => return Err(MigrateError::Why(Why::Kind("DVec3")).into()),
                 }
             }
             Saved::Quat => {
-                let (x, y, z, w) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
-                match ty {
-                    Type::Quat => {
-                        set_migrated_quat(world, &mut target, x, y, z, w, path, changes)?;
-                    }
+                let xyzw = [
+                    self.reader.f32()?,
+                    self.reader.f32()?,
+                    self.reader.f32()?,
+                    self.reader.f32()?,
+                ];
+                match dest.ty {
+                    Type::Quat => set_migrated_quat(self.path(dest.path), &mut target, xyzw)?,
                     _ => return Err(MigrateError::Why(Why::Kind("Quat")).into()),
                 }
             }
-            Saved::Entity => match r.u64()? {
-                0 => match ty {
-                    Type::Entity => set_migrated_value(&mut target, Value::Entity(Entity::DEAD))?,
-                    _ => return Err(MigrateError::Why(Why::Kind("Dead")).into()),
-                },
-                number => {
-                    let id = EntityId::new(number)
-                        .ok_or_else(|| r.fail(format!("{number:016x} isn't an entity's ID")))?;
-                    match ty {
-                        Type::Entity => {
-                            let e = world.entity(id).unwrap_or(Entity::DEAD);
-                            set_migrated_value(&mut target, Value::Entity(e))?;
-                        }
-                        _ => return Err(MigrateError::Why(Why::Kind("Entity")).into()),
-                    }
-                }
-            },
-            Saved::Texture => match r.texture()? {
-                Some(name) => match ty {
-                    Type::Texture => match world.assets().texture(name) {
-                        Some(t) => set_migrated_value(&mut target, Value::Texture(t))?,
-                        None => {
-                            return Err(MigrateError::Why(Why::NoAsset(
-                                "texture",
-                                changes.child(path, name),
-                            ))
-                            .into());
-                        }
-                    },
-                    _ => {
-                        tally.charge(name.len())?;
-                        return Err(MigrateError::Why(Why::Kind("Texture")).into());
-                    }
-                },
-                None => return Err(MigrateError::Why(Why::Kind("Opaque")).into()),
-            },
-            Saved::Model => {
-                let name = r.str()?;
-                match ty {
-                    Type::Model => match world.assets().model(name) {
-                        Some(m) => set_migrated_value(&mut target, Value::Model(m))?,
-                        None => {
-                            return Err(MigrateError::Why(Why::NoAsset(
-                                "model",
-                                changes.child(path, name),
-                            ))
-                            .into());
-                        }
-                    },
-                    _ => {
-                        tally.charge(name.len())?;
-                        return Err(MigrateError::Why(Why::Kind("Model")).into());
-                    }
-                }
-            }
-            Saved::Font => {
-                let name = r.str()?;
-                match ty {
-                    Type::Font => match world.assets().font(name) {
-                        Some(f) => set_migrated_value(&mut target, Value::Font(f))?,
-                        None => {
-                            return Err(MigrateError::Why(Why::NoAsset(
-                                "font",
-                                changes.child(path, name),
-                            ))
-                            .into());
-                        }
-                    },
-                    _ => {
-                        tally.charge(name.len())?;
-                        return Err(MigrateError::Why(Why::Kind("Font")).into());
-                    }
-                }
-            }
-            Saved::Prefab => {
-                let name = r.str()?;
-                match ty {
-                    Type::Prefab => match world.assets().prefab(name) {
-                        Some(p) => set_migrated_value(&mut target, Value::Prefab(p))?,
-                        None => {
-                            return Err(MigrateError::Why(Why::NoAsset(
-                                "prefab",
-                                changes.child(path, name),
-                            ))
-                            .into());
-                        }
-                    },
-                    _ => {
-                        tally.charge(name.len())?;
-                        return Err(MigrateError::Why(Why::Kind("Prefab")).into());
-                    }
-                }
-            }
-            Saved::Option(saved_inner) => match r.u8()? {
-                0 => match ty {
-                    Type::Option(_) => target.set_none().map_err(MigrateError::Invalid)?,
-                    _ => return Err(MigrateError::Why(Why::Kind("None")).into()),
-                },
-                1 => match ty {
-                    Type::Option(inner) => match target.set_some() {
-                        Err(err) => {
-                            tally.charge(SKIP_WORK)?;
-                            self.skip(r, saved_inner, depth + 1, tally)?;
-                            return Err(MigrateError::Invalid(err).into());
-                        }
-                        Ok(dst) => {
-                            let res = self.migrate_into(
-                                world,
-                                r,
-                                saved_inner,
-                                inner,
-                                hints,
-                                RowTarget::Reflect(dst),
-                                depth + 1,
-                                path,
-                                changes,
-                                tally,
-                            );
-                            match res {
-                                Ok(()) => {}
-                                Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
-                                    changes.note_at(world, path, Note::Failed(why, Then::Nothing));
-                                    target.set_none().map_err(MigrateError::Invalid)?;
-                                }
-                                Err(other) => return Err(other),
-                            }
-                        }
-                    },
-                    _ => {
-                        tally.charge(SKIP_WORK)?;
-                        self.skip(r, saved_inner, depth + 1, tally)?;
-                        return Err(MigrateError::Why(Why::Kind("Some")).into());
-                    }
-                },
-                tag => return Err(r.fail(format!("`{tag}` isn't an option's tag")).into()),
-            },
-            Saved::List(saved_inner) | Saved::Array(saved_inner, _) => match ty {
-                Type::List(inner) => {
-                    let count = r.count()?;
-                    let Some(mut list) = target.as_list_mut() else {
-                        tally.charge(count.saturating_mul(SKIP_WORK))?;
-                        for _ in 0..count {
-                            self.skip(r, saved_inner, depth + 1, tally)?;
-                        }
-                        return Err(MigrateError::Why(Why::Kind("List")).into());
-                    };
-                    tally
-                        .keep(count.saturating_mul(list.element_bytes()))
-                        .map_err(|_| MigrateError::Over)?;
-                    list.begin(count.min(r.left()));
-                    let at = changes.elements(path);
-                    let mut first_invalid: Option<MigrateError> = None;
-                    for i in 0..count {
-                        if first_invalid.is_some() {
-                            self.skip(r, saved_inner, depth + 1, tally)?;
-                            continue;
-                        }
-                        let elem = match list.push() {
-                            Ok(elem) => elem,
-                            Err(err) => {
-                                self.skip(r, saved_inner, depth + 1, tally)?;
-                                first_invalid =
-                                    Some(MigrateError::Invalid(err).within_step(&format!("[{i}]")));
-                                continue;
-                            }
-                        };
-                        let res = self.migrate_into(
-                            world,
-                            r,
-                            saved_inner,
-                            inner,
-                            hints,
-                            RowTarget::Reflect(elem),
-                            depth + 1,
-                            at,
-                            changes,
-                            tally,
-                        );
-                        match res {
-                            Ok(()) => {
-                                if let Err(err) = list.end_element() {
-                                    first_invalid = Some(
-                                        MigrateError::Invalid(err).within_step(&format!("[{i}]")),
-                                    );
-                                }
-                            }
-                            Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
-                                list.pop();
-                                changes.note_at(world, at, Note::Failed(why, Then::Dropped));
-                            }
-                            Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
-                                return Err(MigrateError::Over.into());
-                            }
-                            Err(MigrateBinaryError::Migrate(err)) => {
-                                list.pop();
-                                first_invalid = Some(err.within_step(&format!("[{i}]")));
-                            }
-                            Err(MigrateBinaryError::Bytes(err)) => return Err(err.into()),
-                        }
-                    }
-                    if let Some(err) = first_invalid {
-                        return Err(err.into());
-                    }
-                    list.finish().map_err(MigrateError::Invalid)?;
-                }
+            Saved::Entity => self.migrate_entity(dest, &mut target)?,
+            Saved::Texture => self.migrate_asset(AssetKind::Texture, dest, &mut target)?,
+            Saved::Model => self.migrate_asset(AssetKind::Model, dest, &mut target)?,
+            Saved::Font => self.migrate_asset(AssetKind::Font, dest, &mut target)?,
+            Saved::Prefab => self.migrate_asset(AssetKind::Prefab, dest, &mut target)?,
+            Saved::Option(saved_inner) => self.migrate_option(saved_inner, dest, &mut target)?,
+            Saved::List(saved_inner) | Saved::Array(saved_inner, _) => match dest.ty {
+                Type::List(inner) => self.migrate_list(saved_inner, inner, dest, &mut target)?,
                 &Type::Array(ref inner, len) => {
-                    let count = r.count()?;
-                    if count != len as usize {
-                        changes.note_at(world, path, Note::Elements(count, len));
-                    }
-                    let at = changes.elements(path);
-                    let mut first_err: Option<MigrateError> = None;
-                    for i in 0..count {
-                        if first_err.is_some() || i >= len as usize {
-                            self.skip(r, saved_inner, depth + 1, tally)?;
-                            continue;
-                        }
-                        let elem = target.part_mut(i as u32).expect("array element");
-                        let res = self.migrate_into(
-                            world,
-                            r,
-                            saved_inner,
-                            inner,
-                            hints,
-                            RowTarget::Reflect(elem),
-                            depth + 1,
-                            at,
-                            changes,
-                            tally,
-                        );
-                        match res {
-                            Ok(()) => {}
-                            Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
-                                changes.note_at(world, at, Note::Failed(why, Then::Default));
-                                let elem = target.part_mut(i as u32).expect("array element");
-                                match set_default_at(types, elem, inner, hints, tally) {
-                                    Ok(()) => {}
-                                    Err(MigrateError::Over) => {
-                                        return Err(MigrateError::Over.into());
-                                    }
-                                    Err(err) => first_err = Some(err),
-                                }
-                            }
-                            Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
-                                return Err(MigrateError::Over.into());
-                            }
-                            Err(MigrateBinaryError::Migrate(err)) => {
-                                first_err = Some(err.within_step(&format!("[{i}]")));
-                            }
-                            Err(MigrateBinaryError::Bytes(err)) => return Err(err.into()),
-                        }
-                    }
-                    if let Some(err) = first_err {
-                        return Err(err.into());
-                    }
-                    for i in count..len as usize {
-                        let elem = target.part_mut(i as u32).expect("array element");
-                        set_default_at(types, elem, inner, hints, tally)?;
-                    }
+                    self.migrate_array(saved_inner, inner, len, dest, &mut target)?;
                 }
                 _ => {
-                    let count = r.count()?;
-                    tally.charge(count.saturating_mul(SKIP_WORK))?;
+                    let count = self.reader.count()?;
+                    self.tally.charge(count.saturating_mul(SKIP_WORK))?;
                     for _ in 0..count {
-                        self.skip(r, saved_inner, depth + 1, tally)?;
+                        self.skip(saved_inner, dest.depth + 1)?;
                     }
                     return Err(MigrateError::Why(Why::Kind("List")).into());
                 }
             },
-            &Saved::Named(saved_at) => match &self.named[saved_at as usize].1 {
-                SavedShape::Struct(saved_fields) => match ty {
-                    &Type::Named(index) => match &types.info(index).shape {
-                        Shape::Struct { fields, .. } => {
-                            self.migrate_fields(
-                                world,
-                                r,
-                                saved_fields,
-                                fields,
-                                false,
-                                &mut target,
-                                depth,
-                                path,
-                                changes,
-                                tally,
-                            )?;
-                            target.validate().map_err(MigrateError::Invalid)?;
-                        }
-                        _ => {
-                            self.skip_fields(r, saved_fields, depth, tally)?;
-                            return Err(MigrateError::Why(Why::NotStruct).into());
-                        }
-                    },
-                    _ => {
-                        self.skip_fields(r, saved_fields, depth, tally)?;
-                        return Err(MigrateError::Why(Why::Kind("Struct")).into());
-                    }
-                },
-                SavedShape::Enum(saved_variants) => {
-                    let v_idx = r.count()?;
-                    let (v_name, saved_fields) = saved_variants.get(v_idx).ok_or_else(|| {
-                        r.fail(format!("variant {v_idx} of {}", saved_variants.len()))
-                    })?;
-                    match ty {
-                        &Type::Named(index) => match &types.info(index).shape {
-                            Shape::Enum(variants) => {
-                                let v_path = changes.child(path, v_name);
-                                let Some(target_vi) =
-                                    variants.iter().position(|v| v.name == *v_name)
-                                else {
-                                    tally.charge(v_name.len())?;
-                                    self.skip_fields(r, saved_fields, depth, tally)?;
-                                    return Err(MigrateError::Why(Why::NoVariant(v_path)).into());
-                                };
-                                if let Err(err) = target.set_variant(target_vi) {
-                                    self.skip_fields(r, saved_fields, depth, tally)?;
-                                    return Err(MigrateError::Invalid(err).into());
-                                }
-                                self.migrate_fields(
-                                    world,
-                                    r,
-                                    saved_fields,
-                                    &variants[target_vi].fields,
-                                    true,
-                                    &mut target,
-                                    depth,
-                                    v_path,
-                                    changes,
-                                    tally,
-                                )?;
-                                target.validate().map_err(MigrateError::Invalid)?;
-                            }
-                            _ => {
-                                tally.charge(v_name.len())?;
-                                self.skip_fields(r, saved_fields, depth, tally)?;
-                                return Err(MigrateError::Why(Why::NotEnum).into());
-                            }
-                        },
-                        _ => {
-                            tally.charge(v_name.len())?;
-                            self.skip_fields(r, saved_fields, depth, tally)?;
-                            return Err(MigrateError::Why(Why::Kind("Variant")).into());
-                        }
-                    }
-                }
-                SavedShape::Opaque => return Err(MigrateError::Why(Why::Kind("Opaque")).into()),
-            },
+            &Saved::Named(saved_at) => self.migrate_named(saved_at, dest, &mut target)?,
             Saved::Opaque => return Err(MigrateError::Why(Why::Kind("Opaque")).into()),
         }
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "migrating struct or variant fields threads saved schema, target fields, and budget"
-    )]
+    fn migrate_int(
+        &mut self,
+        bits: u8,
+        signed: bool,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let kind = if signed { "Int" } else { "UInt" };
+        match self.reader.int(bits, signed)? {
+            Value::Int(n) => match dest.ty {
+                &Type::Int { bits, signed } => set_migrated_int(
+                    self.path(dest.path),
+                    target,
+                    IntTarget { bits, signed },
+                    kind,
+                    Some(i128::from(n)),
+                    false,
+                )?,
+                Type::F32 => {
+                    set_migrated_f32_int(self.world, target, kind, n, dest.path, self.changes)?;
+                }
+                Type::F64 => {
+                    set_migrated_f64_int(self.world, target, kind, n, dest.path, self.changes)?;
+                }
+                _ => return Err(MigrateError::Why(Why::Kind(kind)).into()),
+            },
+            Value::UInt(n) => match dest.ty {
+                &Type::Int { bits, signed } => set_migrated_int(
+                    self.path(dest.path),
+                    target,
+                    IntTarget { bits, signed },
+                    kind,
+                    Some(i128::from(n)),
+                    false,
+                )?,
+                Type::F32 => {
+                    set_migrated_f32_uint(self.world, target, kind, n, dest.path, self.changes)?;
+                }
+                Type::F64 => {
+                    set_migrated_f64_uint(self.world, target, kind, n, dest.path, self.changes)?;
+                }
+                _ => return Err(MigrateError::Why(Why::Kind(kind)).into()),
+            },
+            _ => unreachable!("an integer is read as one"),
+        }
+        Ok(())
+    }
+
+    fn migrate_f32(
+        &mut self,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let x = self.reader.f32()?;
+        match dest.ty {
+            Type::F32 => set_migrated_value(target, Value::F32(x))?,
+            Type::F64 => {
+                self.changes
+                    .note_at(self.world, dest.path, Note::Converted("F32", "an `F64`"));
+                set_migrated_value(target, Value::F64(f64::from(x)))?;
+            }
+            &Type::Int { bits, signed } => set_migrated_int(
+                self.path(dest.path),
+                target,
+                IntTarget { bits, signed },
+                "F32",
+                whole(f64::from(x)),
+                true,
+            )?,
+            _ => return Err(MigrateError::Why(Why::Kind("F32")).into()),
+        }
+        Ok(())
+    }
+
+    fn migrate_f64(
+        &mut self,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let x = self.reader.f64()?;
+        match dest.ty {
+            Type::F64 => set_migrated_value(target, Value::F64(x))?,
+            Type::F32 => {
+                set_migrated_f32_f64(self.world, target, "F64", x, dest.path, self.changes)?;
+            }
+            &Type::Int { bits, signed } => set_migrated_int(
+                self.path(dest.path),
+                target,
+                IntTarget { bits, signed },
+                "F64",
+                whole(x),
+                true,
+            )?,
+            _ => return Err(MigrateError::Why(Why::Kind("F64")).into()),
+        }
+        Ok(())
+    }
+
+    fn migrate_entity(
+        &mut self,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        match self.reader.u64()? {
+            0 => match dest.ty {
+                Type::Entity => set_migrated_value(target, Value::Entity(Entity::DEAD))?,
+                _ => return Err(MigrateError::Why(Why::Kind("Dead")).into()),
+            },
+            number => {
+                let id = EntityId::new(number).ok_or_else(|| {
+                    self.reader
+                        .fail(format!("{number:016x} isn't an entity's ID"))
+                })?;
+                match dest.ty {
+                    Type::Entity => {
+                        let e = self.world.entity(id).unwrap_or(Entity::DEAD);
+                        set_migrated_value(target, Value::Entity(e))?;
+                    }
+                    _ => return Err(MigrateError::Why(Why::Kind("Entity")).into()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate_asset(
+        &mut self,
+        asset: AssetKind,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let name = match asset {
+            AssetKind::Texture => match self.reader.texture()? {
+                Some(name) => name,
+                None => return Err(MigrateError::Why(Why::Kind("Opaque")).into()),
+            },
+            AssetKind::Model | AssetKind::Font | AssetKind::Prefab => self.reader.str()?,
+        };
+        let (label, found) = match (asset, dest.ty) {
+            (AssetKind::Texture, Type::Texture) => (
+                "texture",
+                self.world.assets().texture(name).map(Value::Texture),
+            ),
+            (AssetKind::Model, Type::Model) => {
+                ("model", self.world.assets().model(name).map(Value::Model))
+            }
+            (AssetKind::Font, Type::Font) => {
+                ("font", self.world.assets().font(name).map(Value::Font))
+            }
+            (AssetKind::Prefab, Type::Prefab) => (
+                "prefab",
+                self.world.assets().prefab(name).map(Value::Prefab),
+            ),
+            _ => {
+                let kind = match asset {
+                    AssetKind::Texture => "Texture",
+                    AssetKind::Model => "Model",
+                    AssetKind::Font => "Font",
+                    AssetKind::Prefab => "Prefab",
+                };
+                self.tally.charge(name.len())?;
+                return Err(MigrateError::Why(Why::Kind(kind)).into());
+            }
+        };
+        match found {
+            Some(value) => set_migrated_value(target, value)?,
+            None => {
+                return Err(MigrateError::Why(Why::NoAsset(
+                    label,
+                    self.changes.child(dest.path, name),
+                ))
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate_option(
+        &mut self,
+        saved_inner: &Saved,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        match self.reader.u8()? {
+            0 => match dest.ty {
+                Type::Option(_) => target.set_none().map_err(MigrateError::Invalid)?,
+                _ => return Err(MigrateError::Why(Why::Kind("None")).into()),
+            },
+            1 => match dest.ty {
+                Type::Option(inner) => match target.set_some() {
+                    Err(err) => {
+                        self.tally.charge(SKIP_WORK)?;
+                        self.skip(saved_inner, dest.depth + 1)?;
+                        return Err(MigrateError::Invalid(err).into());
+                    }
+                    Ok(dst) => {
+                        let child = Dest {
+                            ty: inner,
+                            depth: dest.depth + 1,
+                            ..dest
+                        };
+                        match self.migrate_into(saved_inner, child, RowTarget::Reflect(dst)) {
+                            Ok(()) => {}
+                            Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
+                                self.changes.note_at(
+                                    self.world,
+                                    dest.path,
+                                    Note::Failed(why, Then::Nothing),
+                                );
+                                target.set_none().map_err(MigrateError::Invalid)?;
+                            }
+                            Err(other) => return Err(other),
+                        }
+                    }
+                },
+                _ => {
+                    self.tally.charge(SKIP_WORK)?;
+                    self.skip(saved_inner, dest.depth + 1)?;
+                    return Err(MigrateError::Why(Why::Kind("Some")).into());
+                }
+            },
+            tag => {
+                return Err(self
+                    .reader
+                    .fail(format!("`{tag}` isn't an option's tag"))
+                    .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate_list(
+        &mut self,
+        saved_inner: &Saved,
+        inner: &Type,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let count = self.reader.count()?;
+        let Some(mut list) = target.as_list_mut() else {
+            self.tally.charge(count.saturating_mul(SKIP_WORK))?;
+            for _ in 0..count {
+                self.skip(saved_inner, dest.depth + 1)?;
+            }
+            return Err(MigrateError::Why(Why::Kind("List")).into());
+        };
+        self.tally
+            .keep(count.saturating_mul(list.element_bytes()))
+            .map_err(|_| MigrateError::Over)?;
+        list.begin(count.min(self.reader.left()));
+        let at = self.changes.elements(dest.path);
+        let child = Dest {
+            ty: inner,
+            path: at,
+            depth: dest.depth + 1,
+            ..dest
+        };
+        let mut first_invalid: Option<MigrateError> = None;
+        for i in 0..count {
+            if first_invalid.is_some() {
+                self.skip(saved_inner, dest.depth + 1)?;
+                continue;
+            }
+            let elem = match list.push() {
+                Ok(elem) => elem,
+                Err(err) => {
+                    self.skip(saved_inner, dest.depth + 1)?;
+                    first_invalid = Some(MigrateError::Invalid(err).within_step(&format!("[{i}]")));
+                    continue;
+                }
+            };
+            match self.migrate_into(saved_inner, child, RowTarget::Reflect(elem)) {
+                Ok(()) => {
+                    if let Err(err) = list.end_element() {
+                        first_invalid =
+                            Some(MigrateError::Invalid(err).within_step(&format!("[{i}]")));
+                    }
+                }
+                Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
+                    list.pop();
+                    self.changes
+                        .note_at(self.world, at, Note::Failed(why, Then::Dropped));
+                }
+                Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
+                    return Err(MigrateError::Over.into());
+                }
+                Err(MigrateBinaryError::Migrate(err)) => {
+                    list.pop();
+                    first_invalid = Some(err.within_step(&format!("[{i}]")));
+                }
+                Err(MigrateBinaryError::Bytes(err)) => return Err(err.into()),
+            }
+        }
+        if let Some(err) = first_invalid {
+            return Err(err.into());
+        }
+        list.finish().map_err(MigrateError::Invalid)?;
+        Ok(())
+    }
+
+    fn migrate_array(
+        &mut self,
+        saved_inner: &Saved,
+        inner: &Type,
+        len: u32,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let types = self.world.components.types();
+        let count = self.reader.count()?;
+        if count != len as usize {
+            self.changes
+                .note_at(self.world, dest.path, Note::Elements(count, len));
+        }
+        let at = self.changes.elements(dest.path);
+        let child = Dest {
+            ty: inner,
+            path: at,
+            depth: dest.depth + 1,
+            ..dest
+        };
+        let mut first_err: Option<MigrateError> = None;
+        for i in 0..count {
+            if first_err.is_some() || i >= len as usize {
+                self.skip(saved_inner, dest.depth + 1)?;
+                continue;
+            }
+            let elem = target.part_mut(i as u32).expect("array element");
+            match self.migrate_into(saved_inner, child, RowTarget::Reflect(elem)) {
+                Ok(()) => {}
+                Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
+                    self.changes
+                        .note_at(self.world, at, Note::Failed(why, Then::Default));
+                    let elem = target.part_mut(i as u32).expect("array element");
+                    match set_default_at(types, elem, inner, dest.hints, self.tally) {
+                        Ok(()) => {}
+                        Err(MigrateError::Over) => {
+                            return Err(MigrateError::Over.into());
+                        }
+                        Err(err) => first_err = Some(err),
+                    }
+                }
+                Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
+                    return Err(MigrateError::Over.into());
+                }
+                Err(MigrateBinaryError::Migrate(err)) => {
+                    first_err = Some(err.within_step(&format!("[{i}]")));
+                }
+                Err(MigrateBinaryError::Bytes(err)) => return Err(err.into()),
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err.into());
+        }
+        for i in count..len as usize {
+            let elem = target.part_mut(i as u32).expect("array element");
+            set_default_at(types, elem, inner, dest.hints, self.tally)?;
+        }
+        Ok(())
+    }
+
+    fn migrate_named(
+        &mut self,
+        saved_at: u32,
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let schema = self.schema;
+        let types = self.world.components.types();
+        match &schema.named[saved_at as usize].1 {
+            SavedShape::Struct(saved_fields) => match dest.ty {
+                &Type::Named(index) => match &types.info(index).shape {
+                    Shape::Struct { fields, .. } => {
+                        self.migrate_fields(
+                            saved_fields,
+                            fields,
+                            false,
+                            target,
+                            dest.depth,
+                            dest.path,
+                        )?;
+                        target.validate().map_err(MigrateError::Invalid)?;
+                        Ok(())
+                    }
+                    _ => {
+                        self.skip_fields(saved_fields, dest.depth)?;
+                        Err(MigrateError::Why(Why::NotStruct).into())
+                    }
+                },
+                _ => {
+                    self.skip_fields(saved_fields, dest.depth)?;
+                    Err(MigrateError::Why(Why::Kind("Struct")).into())
+                }
+            },
+            SavedShape::Enum(saved_variants) => self.migrate_enum(saved_variants, dest, target),
+            SavedShape::Opaque => Err(MigrateError::Why(Why::Kind("Opaque")).into()),
+        }
+    }
+
+    fn migrate_enum(
+        &mut self,
+        saved_variants: &[(String, Vec<(String, Saved)>)],
+        dest: Dest<'_>,
+        target: &mut RowTarget<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let types = self.world.components.types();
+        let v_idx = self.reader.count()?;
+        let (v_name, saved_fields) = saved_variants.get(v_idx).ok_or_else(|| {
+            self.reader
+                .fail(format!("variant {v_idx} of {}", saved_variants.len()))
+        })?;
+        let &Type::Named(index) = dest.ty else {
+            self.tally.charge(v_name.len())?;
+            self.skip_fields(saved_fields, dest.depth)?;
+            return Err(MigrateError::Why(Why::Kind("Variant")).into());
+        };
+        let Shape::Enum(variants) = &types.info(index).shape else {
+            self.tally.charge(v_name.len())?;
+            self.skip_fields(saved_fields, dest.depth)?;
+            return Err(MigrateError::Why(Why::NotEnum).into());
+        };
+        let v_path = self.changes.child(dest.path, v_name);
+        let Some(target_vi) = variants.iter().position(|v| v.name == *v_name) else {
+            self.tally.charge(v_name.len())?;
+            self.skip_fields(saved_fields, dest.depth)?;
+            return Err(MigrateError::Why(Why::NoVariant(v_path)).into());
+        };
+        if let Err(err) = target.set_variant(target_vi) {
+            self.skip_fields(saved_fields, dest.depth)?;
+            return Err(MigrateError::Invalid(err).into());
+        }
+        self.migrate_fields(
+            saved_fields,
+            &variants[target_vi].fields,
+            true,
+            target,
+            dest.depth,
+            v_path,
+        )?;
+        target.validate().map_err(MigrateError::Invalid)?;
+        Ok(())
+    }
+
     fn migrate_fields(
-        &self,
-        world: &World,
-        r: &mut Reader<'_>,
+        &mut self,
         saved_fields: &[(String, Saved)],
         fields: &[Field],
         is_variant: bool,
         target: &mut RowTarget<'_>,
         depth: u32,
         path: u32,
-        changes: &mut Changes,
-        tally: &mut Tally<'_>,
     ) -> std::result::Result<(), MigrateBinaryError> {
-        let types = world.components.types();
-        let plan = match changes.cached_plan(path, fields).filter(|plan| {
+        let types = self.world.components.types();
+        let plan = match self.changes.cached_plan(path, fields).filter(|plan| {
             plan.given.len() == saved_fields.len()
                 && plan
                     .given
@@ -1739,54 +1918,49 @@ impl Schema {
                     .all(|(a, (b, _))| **a == **b)
         }) {
             Some(plan) => {
-                changes.bump_plan(&plan);
+                self.changes.bump_plan(&plan);
                 plan
             }
             None => {
                 let names: Vec<&str> = saved_fields.iter().map(|(n, _)| n.as_str()).collect();
-                changes.match_names(world, fields, &names, path)
+                self.changes.match_names(self.world, fields, &names, path)
             }
         };
 
         let mut first_err: Option<MigrateError> = None;
         for (place, (_, saved_ty)) in saved_fields.iter().enumerate() {
             if first_err.is_some() {
-                self.skip(r, saved_ty, depth + 1, tally)?;
+                self.skip(saved_ty, depth + 1)?;
                 continue;
             }
             let Some(at) = plan.actions[place] else {
-                self.skip(r, saved_ty, depth + 1, tally)?;
+                self.skip(saved_ty, depth + 1)?;
                 continue;
             };
             let field = &fields[at];
             if field.ty.is_opaque(types) {
-                self.skip(r, saved_ty, depth + 1, tally)?;
+                self.skip(saved_ty, depth + 1)?;
                 continue;
             }
             let field_path = plan.paths[at];
             let part = target
                 .field_part_mut(is_variant, at as u32)
                 .expect("non-opaque field has a part");
-            let res = self.migrate_into(
-                world,
-                r,
-                saved_ty,
-                &field.ty,
-                &field.meta,
-                RowTarget::Reflect(part),
-                depth + 1,
-                field_path,
-                changes,
-                tally,
-            );
-            match res {
+            let child = Dest {
+                ty: &field.ty,
+                hints: &field.meta,
+                path: field_path,
+                depth: depth + 1,
+            };
+            match self.migrate_into(saved_ty, child, RowTarget::Reflect(part)) {
                 Ok(()) => {}
                 Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
-                    changes.note_at(world, field_path, Note::Failed(why, Then::Default));
+                    self.changes
+                        .note_at(self.world, field_path, Note::Failed(why, Then::Default));
                     let part = target
                         .field_part_mut(is_variant, at as u32)
                         .expect("non-opaque field has a part");
-                    match set_field_default_at(types, part, field, tally) {
+                    match set_field_default_at(types, part, field, self.tally) {
                         Ok(()) => {}
                         Err(MigrateError::Over) => return Err(MigrateError::Over.into()),
                         Err(err) => first_err = Some(err),
@@ -1809,7 +1983,7 @@ impl Schema {
             let part = target
                 .field_part_mut(is_variant, at as u32)
                 .expect("non-opaque field has a part");
-            set_field_default_at(types, part, field, tally)?;
+            set_field_default_at(types, part, field, self.tally)?;
         }
         Ok(())
     }

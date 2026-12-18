@@ -360,6 +360,8 @@ fn read_clock(device: &Device) -> Result<u64> {
     // SAFETY: the device is live.
     let pool = unsafe { device.raw().create_query_pool(&info, None) }
         .map_err(vk_failed("vkCreateQueryPool", "\"clock\""))?;
+    // SAFETY: the pool is live.
+    unsafe { device.set_c_name(pool, c"clock") };
     let mut timestamp = 0;
     // SAFETY: the pool is live; the commands reset its query before writing it, and the query is
     // read once they've run, after which nothing uses the pool.

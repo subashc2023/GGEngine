@@ -445,7 +445,7 @@ mod close_tests {
     fn stopped_debug_session() -> Session {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = listener.local_addr().expect("an address");
-        thread::spawn(move || {
+        crate::spawn_named("gg-ed-test-dbg", move || {
             let Ok((stream, _)) = listener.accept() else {
                 return;
             };

@@ -391,7 +391,7 @@ impl Rings {
             Some(full) if !self.warned => {
                 warn!(
                     code = codes::RENDERER_PARTICLES_FULL.as_str(),
-                    emitter = full.id,
+                    emitter = %format_args!("{:#018x}", full.id),
                     most = full.most,
                     pool = MAX_PARTICLES,
                     emitters = full.count,
@@ -1413,24 +1413,33 @@ mod tests {
         assert_eq!((rings.slots, rings.rings.len()), (0, 0));
     }
 
-    /// Counts the events logged with `code` on the thread that holds it as the default.
+    /// Counts the events logged with `code` on the thread that holds it as the default, and keeps
+    /// the last matching event's `emitter` field.
     struct Counting {
         code: &'static str,
         count: std::sync::atomic::AtomicUsize,
+        emitter: std::sync::Mutex<String>,
     }
 
-    /// An event's `code` field, empty if it has none.
+    /// An event's `code` and `emitter` fields, empty if absent.
     #[derive(Default)]
-    struct Code(String);
+    struct Fields {
+        code: String,
+        emitter: String,
+    }
 
-    impl tracing::field::Visit for Code {
+    impl tracing::field::Visit for Fields {
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
             if field.name() == "code" {
-                value.clone_into(&mut self.0);
+                value.clone_into(&mut self.code);
             }
         }
 
-        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "emitter" {
+                self.emitter = format!("{value:?}");
+            }
+        }
     }
 
     impl tracing::Subscriber for Counting {
@@ -1447,11 +1456,12 @@ mod tests {
         fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
         fn event(&self, event: &tracing::Event<'_>) {
-            let mut code = Code::default();
-            event.record(&mut code);
-            if code.0 == self.code {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            if fields.code == self.code {
                 self.count
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                *self.emitter.lock().expect("unpoisoned") = fields.emitter;
             }
         }
 
@@ -1468,12 +1478,13 @@ mod tests {
     /// that lacks room warns again.
     #[test]
     fn emitters_without_room_warn_once_for_all() {
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
 
         let counting = Arc::new(Counting {
             code: codes::RENDERER_PARTICLES_FULL.as_str(),
             count: AtomicUsize::new(0),
+            emitter: Mutex::new(String::new()),
         });
         // A second dispatcher, so tracing-core asks this thread's for each callsite's interest
         // even where another thread registers the callsite first.
@@ -1492,6 +1503,11 @@ mod tests {
             assert!(took.as_secs() < 5, "frame {frame}: {took:?}");
             assert_eq!(rings.planned.len(), 2, "frame {frame}: two fit");
             assert_eq!(warned(), 1, "frame {frame}: once for all");
+            assert_eq!(
+                counting.emitter.lock().expect("unpoisoned").as_str(),
+                "0x0000000000000002",
+                "frame {frame}: hex emitter ID"
+            );
         }
         rings.plan(&many[..2]);
         assert_eq!(warned(), 1, "all fit");

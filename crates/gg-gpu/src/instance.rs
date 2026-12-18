@@ -382,7 +382,9 @@ impl Instance {
     ///
     /// Only the first device to call it names them, because naming must be externally
     /// synchronized and devices may be made on several threads. A device names only its own GPU.
-    /// So a GPU that only later devices use keeps no name.
+    /// So a GPU that only later devices use keeps no name. The loader-owned validation messenger
+    /// is left unnamed because passing its handle into ICD `vkSetDebugUtilsObjectNameEXT`
+    /// crashes drivers that cast handles to driver objects.
     pub(crate) fn name_through(&self, device: &Device) {
         // SAFETY: the instance is live, and the device was made from it and from its GPU. That GPU
         // is the one physical device the device may name

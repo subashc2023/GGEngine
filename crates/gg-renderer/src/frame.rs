@@ -1008,19 +1008,13 @@ impl Renderer {
         });
         let planned = match decided.shows {
             Shows::View => {
-                let view = plan::plan_view(
+                let planner = plan::Planner {
                     graph,
-                    &self.passes.meshes,
-                    &mut self.passes.skinning,
-                    &mut self.passes.particles,
-                    &self.passes.lighting,
-                    &self.passes.taa,
-                    &mut self.missing,
-                    &mut self.images,
-                    &data,
-                    &viewing,
-                    shadowed.as_ref(),
-                );
+                    passes: &mut self.passes,
+                    missing: &mut self.missing,
+                    images: &mut self.images,
+                };
+                let view = planner.plan_view(&data, &viewing, shadowed.as_ref());
                 // The kept maps are targets, which the graph doesn't list.
                 if let (true, Some(shadowed)) = (data.list_images, &shadowed) {
                     self.images
@@ -1168,15 +1162,14 @@ impl Renderer {
         let (counts, shown, culled) = match planned {
             ViewPlan::View(view) => {
                 let shown = view.finish.shown_as();
-                let (counts, culled) = recorder.record_view(
-                    &mut frame,
-                    view,
-                    &data,
-                    &viewing,
+                let inputs = record::ViewInputs {
+                    data: &data,
+                    viewing: &viewing,
                     exposure,
                     air,
                     occlusion_noise,
-                )?;
+                };
+                let (counts, culled) = recorder.record_view(&mut frame, view, &inputs)?;
                 (counts, Some((shown, size)), culled)
             }
             ViewPlan::Kept(kept) => {

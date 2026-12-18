@@ -6,11 +6,13 @@
 
 use std::mem;
 
+#[cfg(any(target_os = "windows", test))]
+use egui::LayerId;
 use egui::emath::{TSTransform, easing};
 use egui::menu::{MenuConfig, MenuState, SubMenuButton};
 use egui::{
-    Align, Area, Atom, Button, Color32, Context, CornerRadius, CursorIcon, Frame, Id, LayerId,
-    Layout, Order, Painter, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Pos2, Rect,
+    Align, Area, Atom, Button, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Layout,
+    Order, Painter, Panel, PointerButton, Popup, PopupCloseBehavior, PopupKind, Pos2, Rect,
     RectAlign, ResizeDirection, Response, Sense, Shape, Stroke, StrokeKind, TextStyle,
     TextWrapMode, UiBuilder, UiKind, UiStackInfo, Vec2, ViewportCommand, WidgetText, pos2, vec2,
 };
@@ -153,8 +155,10 @@ pub(crate) struct TitleBar {
     had_menus: bool,
     /// Where the bar was right-clicked, in points, for the OS's window menu.
     window_menu: Option<Pos2>,
-    /// The bar's OS-owned parts last pass, and the maximize button's OS look.
+    /// The bar's OS-owned parts last pass.
+    #[cfg(any(target_os = "windows", test))]
     caption: Option<Caption>,
+    /// The maximize button's OS look.
     maximize: Look,
 }
 
@@ -194,6 +198,7 @@ impl TitleBar {
             shown: Vec::new(),
             had_menus: false,
             window_menu: None,
+            #[cfg(any(target_os = "windows", test))]
             caption: None,
             maximize: Look::Idle,
         }
@@ -399,7 +404,10 @@ impl TitleBar {
     /// The title doesn't show when controls take the middle. `sidebars` says per side: `None` if
     /// nothing is docked there, else whether it shows. Returns the side whose toggle was clicked.
     pub(crate) fn end(&mut self, sidebars: impl Fn(Sidebar) -> Option<bool>) -> Option<Sidebar> {
-        self.caption = None;
+        #[cfg(any(target_os = "windows", test))]
+        {
+            self.caption = None;
+        }
         // Dropped within the pass: a Ui's drop records its rect in egui.
         let (drawer, middle) = (self.drawer.take(), self.middle.take());
         let settings = self.settings.take();
@@ -577,6 +585,7 @@ impl TitleBar {
             edges(&ctx);
         }
         // The settings are open outside egui's memory.
+        #[cfg(any(target_os = "windows", test))]
         if self.chrome == Chrome::InWindowsFrame && !self.settings_open && !covered(&ctx, bar) {
             self.caption = Some(caption);
         }
@@ -585,20 +594,14 @@ impl TitleBar {
 
     /// The bar's OS-owned parts last pass. None unless the frame is Windows' own, and none while
     /// egui shows something over the bar.
-    #[cfg_attr(
-        not(target_os = "windows"),
-        allow(dead_code, reason = "only Windows' frame asks")
-    )]
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn caption(&self) -> Option<Caption> {
         self.caption
     }
 
     /// The maximize button's look from the next pass, as the OS reports it when it hit-tests the
     /// button.
-    #[cfg_attr(
-        not(target_os = "windows"),
-        allow(dead_code, reason = "only Windows' frame says")
-    )]
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn set_maximize(&mut self, look: Look) {
         self.maximize = look;
     }
@@ -611,6 +614,7 @@ impl TitleBar {
 
 /// Whether egui shows something over `bar` (a window), or has a menu open that a click on the bar
 /// should close. Then the UI takes the whole bar, leaving none to the OS.
+#[cfg(any(target_os = "windows", test))]
 fn covered(ctx: &Context, bar: Rect) -> bool {
     ctx.any_popup_open()
         || ctx.memory(|memory| {

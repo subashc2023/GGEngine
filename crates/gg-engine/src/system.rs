@@ -23,10 +23,8 @@
 //! - A source that's missing or fails leaves its fields out. Nothing it does fails the run.
 //! - A reading enumerates every process, some 5 ms of the thread's time.
 
-// The parsers of Linux's files build everywhere, for their tests. Its clock's ticks come from C,
-// which only unsafe code reaches.
+// The parsers of Linux's files build everywhere, for their tests.
 #[cfg(any(target_os = "linux", test))]
-#[allow(unsafe_code)]
 mod linux;
 // macOS's C APIs, which only unsafe code reaches.
 #[cfg(target_os = "macos")]

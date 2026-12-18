@@ -14,7 +14,6 @@
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 
 use gg_engine::egui::{self, Color32, Painter, Pos2, Shape, Stroke, vec2};
 use gg_engine::{DecodedSound, SoundBrush, SoundStroke};
@@ -263,7 +262,7 @@ impl Brush {
             let strokes = mem::take(&mut self.waiting);
             let (send, painted) = mpsc::channel();
             let (over, painting) = (sound.clone(), strokes.clone());
-            thread::spawn(move || {
+            crate::spawn_named("gg-ed-brush", move || {
                 #[expect(
                     clippy::let_underscore_must_use,
                     reason = "the panel may have moved on, and then nothing waits for the sound"

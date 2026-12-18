@@ -24,7 +24,7 @@ use gg_renderer::{
     Sprite, SpriteSlots,
 };
 
-use self::chunks::{Chunks, Holds, Kept, Quad, ROWS, Still};
+use self::chunks::{Chunks, Holds, Indexed, Kept, Quad, ROWS, Still};
 pub(crate) use self::colliders::draw_colliders;
 use self::fog::Fogs;
 pub(crate) use self::hitboxes::draw_hitboxes;
@@ -581,6 +581,203 @@ impl Scratch {
         }
     }
 
+    /// Brings the kept quads of the rows the view sees in indexed tables up to date on the job
+    /// system's threads.
+    ///
+    /// A quad the GPU places is a record, set once a tick at most for a row on its way, and drawn
+    /// by its entity's slot.
+    fn update_kept_quads(
+        &mut self,
+        drawn_transforms: &DrawnTransforms<'_>,
+        columns: Columns,
+        gpu_places: bool,
+    ) {
+        let _zone = gg_core::zone!("keep quads");
+        let (world, origin) = (drawn_transforms.world, drawn_transforms.origin);
+        let transform = drawn_transforms.transform;
+        let Columns {
+            sprite,
+            flipbook,
+            tint,
+            billboard,
+            ..
+        } = columns;
+        let Self {
+            shifts,
+            fogs,
+            facing,
+            lights,
+            squashes,
+            chunks,
+            listed,
+            kept_sprites,
+            ..
+        } = self;
+        let facing = *facing;
+        let lights = &*lights;
+        let tables = world.tables();
+        let now = world.change_tick();
+        let (alpha, quat) = (drawn_transforms.alpha, facing.to_array());
+        let from_bits = [
+            origin.x.to_bits(),
+            origin.y.to_bits(),
+            origin.z.to_bits(),
+            u64::from(quat[0].to_bits()) << 32 | u64::from(quat[1].to_bits()),
+            u64::from(quat[2].to_bits()) << 32 | u64::from(quat[3].to_bits()),
+            u64::from(lights.any()) | u64::from(fogs.any_hidden()) << 1,
+        ];
+        // What changes a quad without changing its row. Two views of one change tick, from two
+        // origins, keep no quads for each other.
+        if chunks.kept_from != Some(from_bits) || lights.any() || fogs.any_hidden() {
+            chunks.kept_epoch += 1;
+            chunks.kept_from = Some(from_bits);
+        }
+        let epoch = chunks.kept_epoch;
+        let copied = drawn_transforms.past.copied_at();
+        let sprite = sprite.expect("an indexed table has sprites");
+        for (index, indexed) in chunks.tables.iter_mut().enumerate() {
+            if !indexed.on || indexed.listed.is_empty() {
+                continue;
+            }
+            let seen = &listed[indexed.listed.start as usize..indexed.listed.end as usize];
+            let rows = &tables[index];
+            let transforms = rows.column::<Transform>(transform).expect("indexed");
+            let sprites = rows.column::<Sprite>(sprite).expect("indexed");
+            let flipbooks = flipbook.and_then(|id| rows.column::<Flipbook>(id));
+            let billboards = billboards_of(rows, billboard);
+            let tints = tint.and_then(|id| rows.column::<Tint>(id));
+            let from = drawn_transforms.from(index);
+            let changed = |id: Option<ComponentId>| id.and_then(|id| rows.changed(id));
+            let marks = [
+                Some(rows.joined()),
+                changed(Some(transform)),
+                changed(Some(sprite)),
+                changed(flipbook),
+                changed(billboard),
+                changed(tint),
+            ];
+            let table = index as u32;
+            let entities = rows.entities();
+            // A billboard turns to the view, which the GPU doesn't.
+            let placed_here = gpu_places && billboards.is_none();
+            let past = (placed_here)
+                .then(|| drawn_transforms.past.from(world, index))
+                .flatten();
+            let unmarked = |stamp: u64, row: usize| {
+                (marks.iter().flatten()).all(|marks| !marks.since(stamp) || marks.row(row) <= stamp)
+            };
+            // The sprite the tick left row `row` with, tinted.
+            let shown = |row: usize| {
+                let mut sprite = sprites[row];
+                if let Some(flipbooks) = flipbooks {
+                    sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
+                }
+                sprite.color *= tints.map_or(Vec4::ONE, |tints| tints[row].0);
+                sprite
+            };
+            let keep = |row: usize, kept: &mut Kept| {
+                let local = &transforms[row];
+                let slot = entities[row].slot();
+                // A cut sprite draws opaque, as the GPU's kept sprites don't.
+                if placed_here && sprites[row].cutoff.is_none() && slot < MAX_KEPT_SPRITES as usize
+                {
+                    // Where the copy at the tick's start had it, or where it is if it can't
+                    // blend from there.
+                    let from = past.map_or(*local, |past| {
+                        interpolation::between(&past[row], local, 0.0)
+                    });
+                    let still = match from == *local {
+                        true => Still::Always,
+                        false => Still::Not,
+                    };
+                    let fresh = kept.epoch == epoch
+                        && matches!(kept.quad, Quad::Placed(..))
+                        && (matches!(kept.still, Still::Always) || kept.copied == copied)
+                        && unmarked(kept.stamp, row);
+                    if fresh {
+                        return;
+                    }
+                    let pose = |at: &Transform| Pose {
+                        translation: (at.translation - origin).as_vec3(),
+                        rotation: at.rotation,
+                        scale: at.scale,
+                    };
+                    let id = world.id(entities[row]).expect("alive").get();
+                    let record = KeptSprite::new(pose(&from), pose(local), &shown(row), id);
+                    *kept = Kept {
+                        quad: Quad::Placed(record, slot as u32),
+                        stamp: now,
+                        epoch,
+                        still,
+                        copied,
+                        sent: false,
+                    };
+                    return;
+                }
+                let still = match from {
+                    Some(from) => match from[row] == *local {
+                        true => Still::Always,
+                        false => Still::Not,
+                    },
+                    None => Still::AtTicks,
+                };
+                let fresh = kept.epoch == epoch
+                    && matches!(kept.quad, Quad::Drawn(..))
+                    && match (kept.still, from) {
+                        (Still::Always, _) | (Still::AtTicks, None) => true,
+                        (Still::Not, _) | (Still::AtTicks, Some(_)) => false,
+                    }
+                    && unmarked(kept.stamp, row);
+                if fresh {
+                    return;
+                }
+                // As a root's quad is drawn in a frame that doesn't cull.
+                let drawn = match from {
+                    Some(from) => interpolation::between(&from[row], local, alpha),
+                    None => *local,
+                };
+                let unshifted = drawn.matrix_from(origin);
+                let at = match (hidden_at(tables, fogs, table, row), billboards) {
+                    (true, _) => Mat4::ZERO,
+                    (false, None) => shifted_at(tables, shifts, squashes, table, row, unshifted),
+                    (false, Some(billboards)) => shifted_at(
+                        tables,
+                        shifts,
+                        squashes,
+                        table,
+                        row,
+                        billboards[row].turn(unshifted, facing),
+                    ),
+                };
+                let mut sprite = shown(row);
+                if lights.any()
+                    && let Some(light) = lights.at(at.w_axis.truncate().truncate())
+                {
+                    sprite.color *= light.extend(1.0);
+                }
+                *kept = Kept {
+                    quad: Quad::Drawn(at, sprite),
+                    stamp: now,
+                    epoch,
+                    still,
+                    copied: None,
+                    sent: false,
+                };
+            };
+            keep_quads(&mut indexed.kept, 0, seen, &keep);
+            // Records changed go to the renderer, in the order seen.
+            if placed_here {
+                for &row in seen {
+                    let kept = &mut indexed.kept[row as usize];
+                    if let (false, Quad::Placed(record, slot)) = (kept.sent, &kept.quad) {
+                        kept_sprites.set(*slot, *record);
+                        kept.sent = true;
+                    }
+                }
+            }
+        }
+    }
+
     fn draw(
         &mut self,
         drawn_transforms: &DrawnTransforms<'_>,
@@ -590,27 +787,17 @@ impl Scratch {
         shaders: &mut Shaders,
         fonts: &mut Fonts,
     ) {
-        let (world, placed, origin) = (
-            drawn_transforms.world,
-            drawn_transforms.placed,
-            drawn_transforms.origin,
-        );
-        let transform = drawn_transforms.transform;
-        let Columns {
-            tile_map,
-            sand: _,
-            sprite,
-            flipbook,
-            belt,
-            circle,
-            text,
-            mesh,
-            emitter,
-            tint,
-            emissive,
-            billboard,
-            ..
-        } = columns;
+        #[cfg(test)]
+        let quads_drawn = self.quads_drawn;
+        #[cfg(not(test))]
+        let quads_drawn = false;
+        // Whether the GPU places indexed sprites between ticks: it can't light them by tile, or
+        // hide them in fog.
+        let gpu_places =
+            self.culled && !self.lights.any() && !self.fogs.any_hidden() && !quads_drawn;
+        if self.culled {
+            self.update_kept_quads(drawn_transforms, columns, gpu_places);
+        }
         let Self {
             segments,
             blended,
@@ -629,610 +816,660 @@ impl Scratch {
             chunks,
             map,
             tile_worlds,
-            listed,
-            culled,
             mapped,
-            kept_sprites,
             ..
         } = self;
-        #[cfg(test)]
-        let quads_drawn = self.quads_drawn;
-        #[cfg(not(test))]
-        let quads_drawn = false;
-        let facing = *facing;
-        let (view, lights) = (*view, &*lights);
-        let tables = world.tables();
-        // Row `row` of table `table`'s matrix as the tick or `drawn` has it, shifted by parallax
-        // and squashed by a motor's juice if at all.
-        let shifted_at = |table: u32, row: usize, matrix: Mat4| match shifts.any() || squashes.any()
-        {
-            false => matrix,
-            true => {
-                let entity = tables[table as usize].entities()[row];
-                squashes.on(entity, shifts.on(entity, matrix))
-            }
-        };
-        // Whether fog hides row `row` of table `table`'s entity this frame.
-        let hidden_at = |table: u32, row: usize| {
-            fogs.any_hidden() && fogs.hides(tables[table as usize].entities()[row])
-        };
-        // Whether the GPU places indexed sprites between ticks: it can't light them by tile, or
-        // hide them in fog.
-        let gpu_places = *culled && !lights.any() && !fogs.any_hidden() && !quads_drawn;
-        // The kept quads of the rows the view sees in indexed tables, brought up to date on the
-        // job system's threads. A quad the GPU places is a record, set once a tick at most for a
-        // row on its way, and drawn by its entity's slot.
-        if *culled {
-            let _zone = gg_core::zone!("keep quads");
-            let now = world.change_tick();
-            let (alpha, quat) = (drawn_transforms.alpha, facing.to_array());
-            let from_bits = [
-                origin.x.to_bits(),
-                origin.y.to_bits(),
-                origin.z.to_bits(),
-                u64::from(quat[0].to_bits()) << 32 | u64::from(quat[1].to_bits()),
-                u64::from(quat[2].to_bits()) << 32 | u64::from(quat[3].to_bits()),
-                u64::from(lights.any()) | u64::from(fogs.any_hidden()) << 1,
-            ];
-            // What changes a quad without changing its row. Two views of one change tick, from two
-            // origins, keep no quads for each other.
-            if chunks.kept_from != Some(from_bits) || lights.any() || fogs.any_hidden() {
-                chunks.kept_epoch += 1;
-                chunks.kept_from = Some(from_bits);
-            }
-            let epoch = chunks.kept_epoch;
-            let copied = drawn_transforms.past.copied_at();
-            let sprite = sprite.expect("an indexed table has sprites");
-            for (index, indexed) in chunks.tables.iter_mut().enumerate() {
-                if !indexed.on || indexed.listed.is_empty() {
-                    continue;
-                }
-                let seen = &listed[indexed.listed.start as usize..indexed.listed.end as usize];
-                let rows = &tables[index];
-                let transforms = rows.column::<Transform>(transform).expect("indexed");
-                let sprites = rows.column::<Sprite>(sprite).expect("indexed");
-                let flipbooks = flipbook.and_then(|id| rows.column::<Flipbook>(id));
-                let billboards = billboards_of(rows, billboard);
-                let tints = tint.and_then(|id| rows.column::<Tint>(id));
-                let from = drawn_transforms.from(index);
-                let changed = |id: Option<ComponentId>| id.and_then(|id| rows.changed(id));
-                let marks = [
-                    Some(rows.joined()),
-                    changed(Some(transform)),
-                    changed(Some(sprite)),
-                    changed(flipbook),
-                    changed(billboard),
-                    changed(tint),
-                ];
-                let table = index as u32;
-                let entities = rows.entities();
-                // A billboard turns to the view, which the GPU doesn't.
-                let placed_here = gpu_places && billboards.is_none();
-                let past = (placed_here)
-                    .then(|| drawn_transforms.past.from(world, index))
-                    .flatten();
-                let unmarked = |stamp: u64, row: usize| {
-                    (marks.iter().flatten())
-                        .all(|marks| !marks.since(stamp) || marks.row(row) <= stamp)
-                };
-                // The sprite the tick left row `row` with, tinted.
-                let shown = |row: usize| {
-                    let mut sprite = sprites[row];
-                    if let Some(flipbooks) = flipbooks {
-                        sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
-                    }
-                    sprite.color *= tints.map_or(Vec4::ONE, |tints| tints[row].0);
-                    sprite
-                };
-                let keep = |row: usize, kept: &mut Kept| {
-                    let local = &transforms[row];
-                    let slot = entities[row].slot();
-                    // A cut sprite draws opaque, as the GPU's kept sprites don't.
-                    if placed_here
-                        && sprites[row].cutoff.is_none()
-                        && slot < MAX_KEPT_SPRITES as usize
-                    {
-                        // Where the copy at the tick's start had it, or where it is if it can't
-                        // blend from there.
-                        let from = past.map_or(*local, |past| {
-                            interpolation::between(&past[row], local, 0.0)
-                        });
-                        let still = match from == *local {
-                            true => Still::Always,
-                            false => Still::Not,
-                        };
-                        let fresh = kept.epoch == epoch
-                            && matches!(kept.quad, Quad::Placed(..))
-                            && (matches!(kept.still, Still::Always) || kept.copied == copied)
-                            && unmarked(kept.stamp, row);
-                        if fresh {
-                            return;
-                        }
-                        let pose = |at: &Transform| Pose {
-                            translation: (at.translation - origin).as_vec3(),
-                            rotation: at.rotation,
-                            scale: at.scale,
-                        };
-                        let id = world.id(entities[row]).expect("alive").get();
-                        let record = KeptSprite::new(pose(&from), pose(local), &shown(row), id);
-                        *kept = Kept {
-                            quad: Quad::Placed(record, slot as u32),
-                            stamp: now,
-                            epoch,
-                            still,
-                            copied,
-                            sent: false,
-                        };
-                        return;
-                    }
-                    let still = match from {
-                        Some(from) => match from[row] == *local {
-                            true => Still::Always,
-                            false => Still::Not,
-                        },
-                        None => Still::AtTicks,
-                    };
-                    let fresh = kept.epoch == epoch
-                        && matches!(kept.quad, Quad::Drawn(..))
-                        && match (kept.still, from) {
-                            (Still::Always, _) | (Still::AtTicks, None) => true,
-                            (Still::Not, _) | (Still::AtTicks, Some(_)) => false,
-                        }
-                        && unmarked(kept.stamp, row);
-                    if fresh {
-                        return;
-                    }
-                    // As a root's quad is drawn in a frame that doesn't cull.
-                    let drawn = match from {
-                        Some(from) => interpolation::between(&from[row], local, alpha),
-                        None => *local,
-                    };
-                    let unshifted = drawn.matrix_from(origin);
-                    let at = match (hidden_at(table, row), billboards) {
-                        (true, _) => Mat4::ZERO,
-                        (false, None) => shifted_at(table, row, unshifted),
-                        (false, Some(billboards)) => {
-                            shifted_at(table, row, billboards[row].turn(unshifted, facing))
-                        }
-                    };
-                    let mut sprite = shown(row);
-                    if lights.any()
-                        && let Some(light) = lights.at(at.w_axis.truncate().truncate())
-                    {
-                        sprite.color *= light.extend(1.0);
-                    }
-                    *kept = Kept {
-                        quad: Quad::Drawn(at, sprite),
-                        stamp: now,
-                        epoch,
-                        still,
-                        copied: None,
-                        sent: false,
-                    };
-                };
-                keep_quads(&mut indexed.kept, 0, seen, &keep);
-                // Records changed go to the renderer, in the order seen.
-                if placed_here {
-                    for &row in seen {
-                        let kept = &mut indexed.kept[row as usize];
-                        if let (false, Quad::Placed(record, slot)) = (kept.sent, &kept.quad) {
-                            kept_sprites.set(*slot, *record);
-                            kept.sent = true;
-                        }
-                    }
-                }
-            }
-        }
-        let indexed = &chunks.tables;
-        // A segment's table, transforms, what its rows draw by, and its tints if it has them. Only
-        // meshes read emissives. An indexed table's listed rows draw their kept quads, or for
-        // lines, between ticks as they come, because they're few.
-        let placing = |index: u32| {
-            let segment = &segments[index as usize];
-            let table = &tables[segment.table as usize];
-            let transforms = table.column::<Transform>(transform);
-            let transforms = transforms.expect("it has transforms");
-            let sprites = || {
-                indexed
-                    .get(segment.table as usize)
-                    .filter(|indexed| indexed.on)
-            };
-            let drawn = match (segment.by, blends[segment.table as usize]) {
-                (By::Children, _) => Drawn::Placed(table.entities()),
-                (By::Listed, _) => match (sprites(), drawn_transforms.from(segment.table as usize))
-                {
-                    (Some(sprites), _) => Drawn::Kept(&sprites.kept),
-                    (None, Some(from)) => Drawn::Between(from),
-                    (None, None) => Drawn::Transforms,
-                },
-                (By::Roots, Some(start)) => Drawn::Blended(&blended[start..]),
-                (By::Roots, None) => Drawn::Transforms,
-            };
-            let tints = tint.and_then(|id| table.column::<Tint>(id));
-            (table, transforms, drawn, tints)
-        };
-        // An item's matrix as the tick or `drawn` has it, shifted by parallax and squashed by a
-        // motor's juice if at all.
-        let shifted = |item: &Item, matrix: Mat4| {
-            let table = segments[item.segment as usize].table;
-            shifted_at(table, item.row as usize, matrix)
-        };
-        // Whether fog hides an item's entity this frame.
-        let hidden =
-            |item: &Item| hidden_at(segments[item.segment as usize].table, item.row as usize);
-        // An item's matrix as drawn, before parallax shifts it.
-        let unshifted = |transforms: &[Transform], drawn: Drawn<'_>, item: &Item| {
-            let row = item.row as usize;
-            match drawn {
-                Drawn::Transforms => transforms[row].matrix_from(origin),
-                Drawn::Blended(blended) => blended[row],
-                // As `blend` blends it.
-                Drawn::Between(from) => {
-                    interpolation::between(&from[row], &transforms[row], drawn_transforms.alpha)
-                        .matrix_from(origin)
-                }
-                Drawn::Kept(kept) => kept[row].matrix(drawn_transforms.alpha),
-                Drawn::Placed(entities) => {
-                    let place = placed.drawn(world, entities[row]);
-                    from_origin(place.expect("a drawn entity is placed").matrix, origin)
-                }
-            }
-        };
-        // An item's matrix as drawn, or nothing's for one fog hides, so it draws no pixels.
-        let matrix = |transforms: &[Transform], drawn: Drawn<'_>, item: &Item| match hidden(item) {
-            true => Mat4::ZERO,
-            false => shifted(item, unshifted(transforms, drawn, item)),
-        };
-        // As `matrix`, turned to face the view where the row is a billboard.
-        let turned =
-            |transforms: &[Transform],
-             drawn: Drawn<'_>,
-             item: &Item,
-             billboards: Option<&[Billboard]>| match (hidden(item), billboards) {
-                (true, _) => Mat4::ZERO,
-                (false, None) => shifted(item, unshifted(transforms, drawn, item)),
-                (false, Some(billboards)) => {
-                    let at = unshifted(transforms, drawn, item);
-                    shifted(item, billboards[item.row as usize].turn(at, facing))
-                }
-            };
-        // A row's tint. A child's is its own times its ancestors', as placed. A root's is its own,
-        // read from the table's column, so a table without tints costs a multiply by white.
-        let tinted = |tints: Option<&[Tint]>, drawn: Drawn<'_>, row: usize| match drawn {
-            Drawn::Placed(entities) => placed.shade(world, entities[row]).tint,
-            Drawn::Transforms | Drawn::Blended(_) | Drawn::Between(_) | Drawn::Kept(_) => {
-                tints.map_or(Vec4::ONE, |tints| tints[row].0)
-            }
-        };
-        // Kept across groups. Each group's segments have different indices.
-        let (mut tiles_at, mut sprites_at) = ([None; AT_HAND], [None; AT_HAND]);
-        let mut sands_at = [None; AT_HAND];
         // Seconds into the run as drawn, which plays tiles' frames.
         let seconds = clock.drawn * f64::from(Tick::SECONDS);
-        let (mut circles_at, mut meshes_at) = ([None; AT_HAND], [None; AT_HAND]);
-        let mut lines_at = [None; AT_HAND];
+        let ctx = DrawCtx {
+            drawn_transforms,
+            world: drawn_transforms.world,
+            placed: drawn_transforms.placed,
+            origin: drawn_transforms.origin,
+            alpha: drawn_transforms.alpha,
+            transform: drawn_transforms.transform,
+            facing: *facing,
+            view: *view,
+            tables: drawn_transforms.world.tables(),
+            columns,
+            segments,
+            blended,
+            blends,
+            indexed: &chunks.tables,
+            shifts,
+            squashes,
+            fogs,
+            lights,
+            gpu_places,
+            seconds,
+        };
+        let mut at_hand = AtHand::default();
         // How items on lines look. Found once a frame, and only for a frame that draws lines.
         let mut looks = None;
-        let (mut texts_at, mut emitters_at) = ([None; AT_HAND], [None; AT_HAND]);
         let _zone = gg_core::zone!("items");
         for group in groups.iter() {
-            let items = &items[group.items.start as usize..group.items.end as usize];
+            let group_items = &items[group.items.start as usize..group.items.end as usize];
             match group.kind {
-                Kind::Tiles => {
-                    let tile_map = tile_map.expect("a table has tile maps");
-                    let columns = |index: u32| {
-                        let (table, transforms, drawn, tints) = placing(index);
-                        let maps = table.column::<TileMap>(tile_map).expect("it has tile maps");
-                        (transforms, maps, drawn, tints)
-                    };
-                    for item in items {
-                        let found = found(&mut tiles_at, item.segment, columns);
-                        let (transforms, maps, drawn, tints) = found;
-                        let row = item.row as usize;
-                        let at = matrix(transforms, drawn, item);
-                        let tint = tinted(tints, drawn, row);
-                        let window = tile_light::shown(view, at).unwrap_or(Window::ALL);
-                        let map = &maps[row];
-                        let described = map.sheet.and_then(|sheet| world.assets().sheet(sheet));
-                        let tiles = tile_map::sprites(map, at, (tint, described), seconds, window);
-                        let id = item.id.get();
-                        match lights.map(id) {
-                            Some(lit) => {
-                                draws.extend_shaded_sprites(tiles.map(|(at, sprite, spot)| {
-                                    (at, sprite, lights.shade(lit, spot), id)
-                                }))
-                            }
-                            None => {
-                                draws.extend_sprites(tiles.map(|(at, sprite, _)| (at, sprite, id)))
-                            }
-                        }
-                    }
-                }
-                Kind::TileWorld => {
-                    for item in items {
-                        let (table, _, drawn, tints) = placing(item.segment);
-                        let row = item.row as usize;
-                        let entity = table.entities()[row];
-                        let tint = tinted(tints, drawn, row);
-                        let at = (origin, view);
-                        let standing = standing_on(world, placed, fogs, entity);
-                        let lit = (seconds, lights);
-                        tile_worlds.draw(world, entity, tint, at, lit, standing, draws);
-                    }
-                }
-                Kind::Sand => {
-                    let columns = |index: u32| {
-                        let (_, transforms, drawn, tints) = placing(index);
-                        (transforms, (), drawn, tints)
-                    };
-                    let grids = items.iter().map(|item| {
-                        // A grid without a texture, as one the renderer had no room for, draws
-                        // no pixels.
-                        let Some((texture, [width, height])) = sand.texture(item.id) else {
-                            return (Mat4::ZERO, Sprite::default(), item.id.get());
-                        };
-                        let found = found(&mut sands_at, item.segment, columns);
-                        let (transforms, (), drawn, tints) = found;
-                        let row = item.row as usize;
-                        // Its cells run from its origin along +X and -Y, a unit each.
-                        let size = Vec3::new(width as f32, height as f32, 1.0);
-                        let middle = Vec3::new(size.x / 2.0, -size.y / 2.0, 0.0);
-                        let grid = Mat4::from_translation(middle) * Mat4::from_scale(size);
-                        let sprite = Sprite {
-                            color: tinted(tints, drawn, row),
-                            texture: Some(texture),
-                            sampler: Sampler::NearestClamp,
-                            ..Sprite::default()
-                        };
-                        (
-                            matrix(transforms, drawn, item) * grid,
-                            sprite,
-                            item.id.get(),
-                        )
-                    });
-                    draws.extend_sprites(grids);
-                }
+                Kind::Tiles => ctx.draw_tiles(group_items, &mut at_hand.tiles, draws),
+                Kind::TileWorld => ctx.draw_tile_worlds(group_items, tile_worlds, draws),
+                Kind::Sand => ctx.draw_sands(group_items, &mut at_hand.sands, sand, draws),
                 Kind::Sprite => {
-                    let sprite = sprite.expect("a table has sprites");
-                    let columns = |index: u32| {
-                        let (table, transforms, drawn, tints) = placing(index);
-                        let sprites = table.column::<Sprite>(sprite).expect("it has sprites");
-                        let flipbooks = flipbook.and_then(|id| table.column::<Flipbook>(id));
-                        let billboards = billboards_of(table, billboard);
-                        (transforms, (sprites, flipbooks, billboards), drawn, tints)
-                    };
-                    // An item's matrix and sprite as drawn.
-                    let quad = |at_hand: &mut [_; AT_HAND], item: &Item| {
-                        let found = found(at_hand, item.segment, columns);
-                        let (transforms, (sprites, flipbooks, billboards), drawn, tints) = found;
-                        let row = item.row as usize;
-                        if let Drawn::Kept(kept) = drawn {
-                            return match kept[row].quad {
-                                Quad::Drawn(at, sprite) => (at, sprite),
-                                Quad::Placed(..) => unreachable!("the GPU places it"),
-                            };
-                        }
-                        let mut sprite = sprites[row];
-                        // The flipbook's cell, which a tick would set. A stopped game has had none.
-                        if let Some(flipbooks) = flipbooks {
-                            sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
-                        }
-                        sprite.color *= tinted(tints, drawn, row);
-                        let at = turned(transforms, drawn, item, billboards);
-                        // Over a map lit by tile, the light where it stands.
-                        if lights.any()
-                            && let Some(light) = lights.at(at.w_axis.truncate().truncate())
-                        {
-                            sprite.color *= light.extend(1.0);
-                        }
-                        (at, sprite)
-                    };
-                    // The slot of an item the GPU places, if it does.
-                    let placed = |item: &Item| {
-                        let segment = &segments[item.segment as usize];
-                        let indexed = (indexed.get(segment.table as usize))
-                            .filter(|indexed| indexed.on && segment.by == By::Listed)?;
-                        match indexed.kept[item.row as usize].quad {
-                            Quad::Placed(_, slot) => Some(slot),
-                            Quad::Drawn(..) => None,
-                        }
-                    };
-                    // Stretches the GPU places, by slot, between those drawn here.
-                    let mut rest = items;
-                    while !rest.is_empty() {
-                        let on_gpu = gpu_places && placed(&rest[0]).is_some();
-                        let len = match gpu_places {
-                            true => (rest.iter())
-                                .position(|item| placed(item).is_some() != on_gpu)
-                                .unwrap_or(rest.len()),
-                            false => rest.len(),
-                        };
-                        let (items, after) = rest.split_at(len);
-                        rest = after;
-                        if on_gpu {
-                            let slots = items.iter().map(|item| placed(item).expect("placed"));
-                            draws.set_kept_alpha(drawn_transforms.alpha);
-                            draws.extend_kept_sprites(shaders, slots);
-                            continue;
-                        }
-                        // Many sprites are drawn on the job system's threads, unless one is cut.
-                        // Past the draws' cap, there are slots for only the first.
-                        if items.len() >= 2 * ROWS {
-                            let mark = draws.mark();
-                            let slots = draws.sprite_slots(items.len());
-                            let fitting = &items[..slots.len()];
-                            if fill_sprites(fitting, slots, &quad) == 0 {
-                                continue;
-                            }
-                            draws.take_back(mark);
-                        }
-                        draws.extend_sprites(items.iter().filter_map(|item| {
-                            let (at, sprite) = quad(&mut sprites_at, item);
-                            if sprite.cutoff.is_some() {
-                                cut.push((at, sprite, item.id.get()));
-                                return None;
-                            }
-                            Some((at, sprite, item.id.get()))
-                        }));
-                    }
+                    ctx.draw_sprites(group_items, &mut at_hand.sprites, cut, draws, shaders);
                 }
                 Kind::Items => {
-                    let belt = belt.expect("a table has lines");
-                    let looks = looks.get_or_insert_with(|| item_looks(world));
-                    let Some(looks) = *looks else {
-                        continue;
-                    };
-                    let columns = |index: u32| {
-                        let (table, transforms, drawn, tints) = placing(index);
-                        let belts = table.column::<Belt>(belt).expect("it has lines");
-                        (transforms, belts, drawn, tints)
-                    };
-                    for item in items {
-                        let found = found(&mut lines_at, item.segment, columns);
-                        let (transforms, belts, drawn, tints) = found;
-                        let row = item.row as usize;
-                        let line = &belts[row];
-                        let at = matrix(transforms, drawn, item);
-                        if line.is_empty() || at == Mat4::ZERO {
-                            continue;
-                        }
-                        let tint = tinted(tints, drawn, row);
-                        let quads = line_items(line, looks, at, view, tint);
-                        let id = item.id.get();
-                        draws.extend_sprites(quads.filter_map(|(at, mut sprite)| {
-                            // Over a map lit by tile, the light where it is.
-                            if lights.any()
-                                && let Some(light) = lights.at(at.w_axis.truncate().truncate())
-                            {
-                                sprite.color *= light.extend(1.0);
-                            }
-                            if sprite.cutoff.is_some() {
-                                cut.push((at, sprite, id));
-                                return None;
-                            }
-                            Some((at, sprite, id))
-                        }));
-                    }
+                    ctx.draw_items(group_items, &mut at_hand.lines, &mut looks, cut, draws);
                 }
                 Kind::Circle => {
-                    let circle = circle.expect("a table has circles");
-                    let columns = |index: u32| {
-                        let (table, transforms, drawn, tints) = placing(index);
-                        let circles = table.column::<Circle>(circle).expect("it has circles");
-                        (
-                            transforms,
-                            (circles, billboards_of(table, billboard)),
-                            drawn,
-                            tints,
-                        )
-                    };
-                    let circles = items.iter().map(|item| {
-                        let found = found(&mut circles_at, item.segment, columns);
-                        let (transforms, (circles, billboards), drawn, tints) = found;
-                        let row = item.row as usize;
-                        let mut circle = circles[row];
-                        circle.color *= tinted(tints, drawn, row);
-                        let at = turned(transforms, drawn, item, billboards);
-                        (at, circle, item.id.get())
-                    });
-                    draws.extend_circles(shaders, circles);
+                    ctx.draw_circles(group_items, &mut at_hand.circles, draws, shaders);
                 }
                 Kind::Text => {
-                    let text = text.expect("a table has texts");
-                    let columns = |index: u32| {
-                        let (table, transforms, drawn, tints) = placing(index);
-                        let texts = table.column::<Text>(text).expect("it has texts");
-                        (
-                            transforms,
-                            (texts, billboards_of(table, billboard)),
-                            drawn,
-                            tints,
-                        )
-                    };
-                    for item in items {
-                        let found = found(&mut texts_at, item.segment, columns);
-                        let (transforms, (texts, billboards), drawn, tints) = found;
-                        let row = item.row as usize;
-                        let at = turned(transforms, drawn, item, billboards);
-                        let shown = &texts[row];
-                        let mut style = shown.style();
-                        style.color *= tinted(tints, drawn, row);
-                        let glyphs = fonts.lay_out(at, &shown.text, &style, item.id.get());
-                        draws.extend_glyphs(shaders, glyphs);
-                    }
+                    ctx.draw_texts(group_items, &mut at_hand.texts, draws, shaders, fonts);
                 }
                 Kind::Mesh => {
-                    let mesh = mesh.expect("a table has meshes");
-                    let columns = |index: u32| {
-                        let (table, transforms, drawn, tints) = placing(index);
-                        let meshes = table.column::<MeshDraw>(mesh).expect("it has meshes");
-                        let emissives = emissive.and_then(|id| table.column::<Emissive>(id));
-                        (transforms, meshes, drawn, (tints, emissives))
-                    };
-                    for item in items {
-                        let found = found(&mut meshes_at, item.segment, columns);
-                        let (transforms, meshes, drawn, (tints, emissives)) = found;
-                        let row = item.row as usize;
-                        let at = matrix(transforms, drawn, item);
-                        // As `tinted`, with the row's emissive.
-                        let shade = match drawn {
-                            Drawn::Placed(entities) => placed.shade(world, entities[row]),
-                            Drawn::Transforms
-                            | Drawn::Blended(_)
-                            | Drawn::Between(_)
-                            | Drawn::Kept(_) => Shade::NONE.under(
-                                tints.map(|tints| &tints[row]),
-                                emissives.map(|emissives| &emissives[row]),
-                            ),
-                        };
-                        if shade == Shade::NONE {
-                            draws.push_draw(at, &meshes[row], item.id.get());
-                        } else {
-                            let draw = shade.on(&meshes[row], shaders);
-                            draws.push_draw(at, &draw, item.id.get());
-                        }
-                    }
+                    ctx.draw_meshes(group_items, &mut at_hand.meshes, draws, shaders);
                 }
                 Kind::Particles => {
-                    let emitter = emitter.expect("a table has emitters");
-                    let columns = |index: u32| {
-                        let (table, transforms, drawn, _) = placing(index);
-                        let emitters = table.column::<ParticleEmitter>(emitter);
-                        (transforms, emitters.expect("it has emitters"), drawn)
-                    };
-                    for item in items {
-                        let found = found(&mut emitters_at, item.segment, columns);
-                        let (transforms, emitted, drawn) = found;
-                        let row = item.row as usize;
-                        // Where it draws, even hidden, so its bursts are born where it is.
-                        let at = shifted(item, unshifted(transforms, drawn, item));
-                        // Where the latest tick left the emitter. Its bursts are born there.
-                        let ticked = shifted(
-                            item,
-                            match drawn {
-                                Drawn::Placed(entities) => {
-                                    let place = placed.kept(world, entities[row]);
-                                    from_origin(
-                                        place.expect("a drawn entity is placed").matrix,
-                                        origin,
-                                    )
-                                }
-                                Drawn::Transforms
-                                | Drawn::Blended(_)
-                                | Drawn::Between(_)
-                                | Drawn::Kept(_) => transforms[row].matrix_from(origin),
-                            },
-                        );
-                        let particles = emitters.emit(item.id, &emitted[row], at, ticked, clock);
-                        if !hidden(item) {
-                            draws.push_particles(particles);
-                        }
-                    }
+                    ctx.draw_particles(group_items, &mut at_hand.emitters, emitters, clock, draws);
                 }
             }
         }
         if *mapped {
-            map.draw(chunks, world, columns, origin, draws);
+            map.draw(
+                chunks,
+                drawn_transforms.world,
+                columns,
+                drawn_transforms.origin,
+                draws,
+            );
+        }
+    }
+}
+
+/// Row `row` of table `table`'s matrix, shifted by parallax and squashed by a motor's juice.
+#[inline]
+fn shifted_at(
+    tables: &[Table],
+    shifts: &Shifts,
+    squashes: &Squashes,
+    table: u32,
+    row: usize,
+    matrix: Mat4,
+) -> Mat4 {
+    match shifts.any() || squashes.any() {
+        false => matrix,
+        true => {
+            let entity = tables[table as usize].entities()[row];
+            squashes.on(entity, shifts.on(entity, matrix))
+        }
+    }
+}
+
+/// Whether fog hides row `row` of table `table`'s entity this frame.
+#[inline]
+fn hidden_at(tables: &[Table], fogs: &Fogs, table: u32, row: usize) -> bool {
+    fogs.any_hidden() && fogs.hides(tables[table as usize].entities()[row])
+}
+
+type AtHandSlot<T> = [Option<(u32, T)>; AT_HAND];
+type TileCols<'a> = (
+    &'a [Transform],
+    &'a [TileMap],
+    Drawn<'a>,
+    Option<&'a [Tint]>,
+);
+type SandCols<'a> = (&'a [Transform], Drawn<'a>, Option<&'a [Tint]>);
+type SpriteCols<'a> = (
+    &'a [Transform],
+    &'a [Sprite],
+    Option<&'a [Flipbook]>,
+    Option<&'a [Billboard]>,
+    Drawn<'a>,
+    Option<&'a [Tint]>,
+);
+type LineCols<'a> = (&'a [Transform], &'a [Belt], Drawn<'a>, Option<&'a [Tint]>);
+type CircleCols<'a> = (
+    &'a [Transform],
+    &'a [Circle],
+    Option<&'a [Billboard]>,
+    Drawn<'a>,
+    Option<&'a [Tint]>,
+);
+type TextCols<'a> = (
+    &'a [Transform],
+    &'a [Text],
+    Option<&'a [Billboard]>,
+    Drawn<'a>,
+    Option<&'a [Tint]>,
+);
+type MeshCols<'a> = (
+    &'a [Transform],
+    &'a [MeshDraw],
+    Drawn<'a>,
+    Option<&'a [Tint]>,
+    Option<&'a [Emissive]>,
+);
+type EmitterCols<'a> = (&'a [Transform], &'a [ParticleEmitter], Drawn<'a>);
+
+/// Segment column caches kept on the stack across groups. Each group's segments have different
+/// indices.
+#[derive(Default)]
+struct AtHand<'a> {
+    tiles: AtHandSlot<TileCols<'a>>,
+    sands: AtHandSlot<SandCols<'a>>,
+    sprites: AtHandSlot<SpriteCols<'a>>,
+    lines: AtHandSlot<LineCols<'a>>,
+    circles: AtHandSlot<CircleCols<'a>>,
+    texts: AtHandSlot<TextCols<'a>>,
+    meshes: AtHandSlot<MeshCols<'a>>,
+    emitters: AtHandSlot<EmitterCols<'a>>,
+}
+
+/// Immutable per-frame borrows shared across [`Scratch::draw`]'s kind passes.
+struct DrawCtx<'a> {
+    drawn_transforms: &'a DrawnTransforms<'a>,
+    world: &'a World,
+    placed: &'a Placements,
+    origin: DVec3,
+    alpha: f32,
+    transform: ComponentId,
+    facing: Quat,
+    view: Option<[Vec2; 2]>,
+    tables: &'a [Table],
+    columns: Columns,
+    segments: &'a [Segment],
+    blended: &'a [Mat4],
+    blends: &'a [Option<usize>],
+    indexed: &'a [Indexed],
+    shifts: &'a Shifts,
+    squashes: &'a Squashes,
+    fogs: &'a Fogs,
+    lights: &'a TileLights,
+    gpu_places: bool,
+    seconds: f64,
+}
+
+impl<'a> DrawCtx<'a> {
+    /// A segment's table, transforms, what its rows draw by, and its tints if it has them.
+    ///
+    /// Only meshes read emissives. An indexed table's listed rows draw their kept quads, or for
+    /// lines, between ticks as they come, because they're few.
+    #[inline]
+    fn placing(&self, index: u32) -> (&'a Table, &'a [Transform], Drawn<'a>, Option<&'a [Tint]>) {
+        let segment = &self.segments[index as usize];
+        let table = &self.tables[segment.table as usize];
+        let transforms = table.column::<Transform>(self.transform);
+        let transforms = transforms.expect("it has transforms");
+        let sprites = || {
+            self.indexed
+                .get(segment.table as usize)
+                .filter(|indexed| indexed.on)
+        };
+        let drawn = match (segment.by, self.blends[segment.table as usize]) {
+            (By::Children, _) => Drawn::Placed(table.entities()),
+            (By::Listed, _) => match (
+                sprites(),
+                self.drawn_transforms.from(segment.table as usize),
+            ) {
+                (Some(sprites), _) => Drawn::Kept(&sprites.kept),
+                (None, Some(from)) => Drawn::Between(from),
+                (None, None) => Drawn::Transforms,
+            },
+            (By::Roots, Some(start)) => Drawn::Blended(&self.blended[start..]),
+            (By::Roots, None) => Drawn::Transforms,
+        };
+        let tints = self.columns.tint.and_then(|id| table.column::<Tint>(id));
+        (table, transforms, drawn, tints)
+    }
+
+    #[inline]
+    fn shifted_at(&self, table: u32, row: usize, matrix: Mat4) -> Mat4 {
+        shifted_at(self.tables, self.shifts, self.squashes, table, row, matrix)
+    }
+
+    /// An item's matrix as the tick or `drawn` has it, shifted by parallax and squashed by a
+    /// motor's juice if at all.
+    #[inline]
+    fn shifted(&self, item: &Item, matrix: Mat4) -> Mat4 {
+        let table = self.segments[item.segment as usize].table;
+        self.shifted_at(table, item.row as usize, matrix)
+    }
+
+    #[inline]
+    fn hidden_at(&self, table: u32, row: usize) -> bool {
+        hidden_at(self.tables, self.fogs, table, row)
+    }
+
+    /// Whether fog hides an item's entity this frame.
+    #[inline]
+    fn hidden(&self, item: &Item) -> bool {
+        self.hidden_at(
+            self.segments[item.segment as usize].table,
+            item.row as usize,
+        )
+    }
+
+    /// An item's matrix as drawn, before parallax shifts it.
+    #[inline]
+    fn unshifted(&self, transforms: &[Transform], drawn: Drawn<'_>, item: &Item) -> Mat4 {
+        let row = item.row as usize;
+        match drawn {
+            Drawn::Transforms => transforms[row].matrix_from(self.origin),
+            Drawn::Blended(blended) => blended[row],
+            // As `blend` blends it.
+            Drawn::Between(from) => {
+                interpolation::between(&from[row], &transforms[row], self.alpha)
+                    .matrix_from(self.origin)
+            }
+            Drawn::Kept(kept) => kept[row].matrix(self.alpha),
+            Drawn::Placed(entities) => {
+                let place = self.placed.drawn(self.world, entities[row]);
+                from_origin(place.expect("a drawn entity is placed").matrix, self.origin)
+            }
+        }
+    }
+
+    /// An item's matrix as drawn, or nothing's for one fog hides, so it draws no pixels.
+    #[inline]
+    fn matrix(&self, transforms: &[Transform], drawn: Drawn<'_>, item: &Item) -> Mat4 {
+        match self.hidden(item) {
+            true => Mat4::ZERO,
+            false => self.shifted(item, self.unshifted(transforms, drawn, item)),
+        }
+    }
+
+    /// As [`matrix`](Self::matrix), turned to face the view where the row is a billboard.
+    #[inline]
+    fn turned(
+        &self,
+        transforms: &[Transform],
+        drawn: Drawn<'_>,
+        item: &Item,
+        billboards: Option<&[Billboard]>,
+    ) -> Mat4 {
+        match (self.hidden(item), billboards) {
+            (true, _) => Mat4::ZERO,
+            (false, None) => self.shifted(item, self.unshifted(transforms, drawn, item)),
+            (false, Some(billboards)) => {
+                let at = self.unshifted(transforms, drawn, item);
+                self.shifted(item, billboards[item.row as usize].turn(at, self.facing))
+            }
+        }
+    }
+
+    /// A row's tint: a child's is its own times its ancestors', as placed, and a root's is its
+    /// own.
+    #[inline]
+    fn tinted(&self, tints: Option<&[Tint]>, drawn: Drawn<'_>, row: usize) -> Vec4 {
+        match drawn {
+            Drawn::Placed(entities) => self.placed.shade(self.world, entities[row]).tint,
+            Drawn::Transforms | Drawn::Blended(_) | Drawn::Between(_) | Drawn::Kept(_) => {
+                tints.map_or(Vec4::ONE, |tints| tints[row].0)
+            }
+        }
+    }
+
+    fn draw_tiles(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<TileCols<'a>>,
+        draws: &mut Draws,
+    ) {
+        let tile_map = self.columns.tile_map.expect("a table has tile maps");
+        let columns = |index: u32| {
+            let (table, transforms, drawn, tints) = self.placing(index);
+            let maps = table.column::<TileMap>(tile_map).expect("it has tile maps");
+            (transforms, maps, drawn, tints)
+        };
+        for item in items {
+            let (transforms, maps, drawn, tints) = found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            let at = self.matrix(transforms, drawn, item);
+            let tint = self.tinted(tints, drawn, row);
+            let window = tile_light::shown(self.view, at).unwrap_or(Window::ALL);
+            let map = &maps[row];
+            let described = map.sheet.and_then(|sheet| self.world.assets().sheet(sheet));
+            let tiles = tile_map::sprites(map, at, (tint, described), self.seconds, window);
+            let id = item.id.get();
+            match self.lights.map(id) {
+                Some(lit) => draws.extend_shaded_sprites(
+                    tiles.map(|(at, sprite, spot)| (at, sprite, self.lights.shade(lit, spot), id)),
+                ),
+                None => draws.extend_sprites(tiles.map(|(at, sprite, _)| (at, sprite, id))),
+            }
+        }
+    }
+
+    fn draw_tile_worlds(&self, items: &[Item], tile_worlds: &mut WorldsDrawn, draws: &mut Draws) {
+        for item in items {
+            let (table, _, drawn, tints) = self.placing(item.segment);
+            let row = item.row as usize;
+            let entity = table.entities()[row];
+            let tint = self.tinted(tints, drawn, row);
+            let at = (self.origin, self.view);
+            let standing = standing_on(self.world, self.placed, self.fogs, entity);
+            let lit = (self.seconds, self.lights);
+            tile_worlds.draw(self.world, entity, tint, at, lit, standing, draws);
+        }
+    }
+
+    fn draw_sands(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<SandCols<'a>>,
+        sand: &SandTextures,
+        draws: &mut Draws,
+    ) {
+        let columns = |index: u32| {
+            let (_, transforms, drawn, tints) = self.placing(index);
+            (transforms, drawn, tints)
+        };
+        let grids = items.iter().map(|item| {
+            // A grid without a texture, as one the renderer had no room for, draws no pixels.
+            let Some((texture, [width, height])) = sand.texture(item.id) else {
+                return (Mat4::ZERO, Sprite::default(), item.id.get());
+            };
+            let (transforms, drawn, tints) = found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            // Its cells run from its origin along +X and -Y, a unit each.
+            let size = Vec3::new(width as f32, height as f32, 1.0);
+            let middle = Vec3::new(size.x / 2.0, -size.y / 2.0, 0.0);
+            let grid = Mat4::from_translation(middle) * Mat4::from_scale(size);
+            let sprite = Sprite {
+                color: self.tinted(tints, drawn, row),
+                texture: Some(texture),
+                sampler: Sampler::NearestClamp,
+                ..Sprite::default()
+            };
+            (
+                self.matrix(transforms, drawn, item) * grid,
+                sprite,
+                item.id.get(),
+            )
+        });
+        draws.extend_sprites(grids);
+    }
+
+    fn draw_sprites(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<SpriteCols<'a>>,
+        cut: &mut Vec<(Mat4, Sprite, u64)>,
+        draws: &mut Draws,
+        shaders: &mut Shaders,
+    ) {
+        let sprite = self.columns.sprite.expect("a table has sprites");
+        let columns = |index: u32| {
+            let (table, transforms, drawn, tints) = self.placing(index);
+            let sprites = table.column::<Sprite>(sprite).expect("it has sprites");
+            let flipbooks = self
+                .columns
+                .flipbook
+                .and_then(|id| table.column::<Flipbook>(id));
+            let billboards = billboards_of(table, self.columns.billboard);
+            (transforms, sprites, flipbooks, billboards, drawn, tints)
+        };
+        // An item's matrix and sprite as drawn.
+        let quad = |at_hand: &mut AtHandSlot<SpriteCols<'a>>, item: &Item| {
+            let (transforms, sprites, flipbooks, billboards, drawn, tints) =
+                found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            if let Drawn::Kept(kept) = drawn {
+                return match kept[row].quad {
+                    Quad::Drawn(at, sprite) => (at, sprite),
+                    Quad::Placed(..) => unreachable!("the GPU places it"),
+                };
+            }
+            let mut sprite = sprites[row];
+            // The flipbook's cell, which a tick would set. A stopped game has had none.
+            if let Some(flipbooks) = flipbooks {
+                sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
+            }
+            sprite.color *= self.tinted(tints, drawn, row);
+            let at = self.turned(transforms, drawn, item, billboards);
+            // Over a map lit by tile, the light where it stands.
+            if self.lights.any()
+                && let Some(light) = self.lights.at(at.w_axis.truncate().truncate())
+            {
+                sprite.color *= light.extend(1.0);
+            }
+            (at, sprite)
+        };
+        // The slot of an item the GPU places, if it does.
+        let placed = |item: &Item| {
+            let segment = &self.segments[item.segment as usize];
+            let indexed = (self.indexed.get(segment.table as usize))
+                .filter(|indexed| indexed.on && segment.by == By::Listed)?;
+            match indexed.kept[item.row as usize].quad {
+                Quad::Placed(_, slot) => Some(slot),
+                Quad::Drawn(..) => None,
+            }
+        };
+        // Stretches the GPU places, by slot, between those drawn here.
+        let mut rest = items;
+        while !rest.is_empty() {
+            let on_gpu = self.gpu_places && placed(&rest[0]).is_some();
+            let len = match self.gpu_places {
+                true => (rest.iter())
+                    .position(|item| placed(item).is_some() != on_gpu)
+                    .unwrap_or(rest.len()),
+                false => rest.len(),
+            };
+            let (items, after) = rest.split_at(len);
+            rest = after;
+            if on_gpu {
+                let slots = items.iter().map(|item| placed(item).expect("placed"));
+                draws.set_kept_alpha(self.alpha);
+                draws.extend_kept_sprites(shaders, slots);
+                continue;
+            }
+            // Many sprites are drawn on the job system's threads, unless one is cut.
+            // Past the draws' cap, there are slots for only the first.
+            if items.len() >= 2 * ROWS {
+                let mark = draws.mark();
+                let slots = draws.sprite_slots(items.len());
+                let fitting = &items[..slots.len()];
+                if fill_sprites(fitting, slots, &quad) == 0 {
+                    continue;
+                }
+                draws.take_back(mark);
+            }
+            draws.extend_sprites(items.iter().filter_map(|item| {
+                let (at, sprite) = quad(at_hand, item);
+                if sprite.cutoff.is_some() {
+                    cut.push((at, sprite, item.id.get()));
+                    return None;
+                }
+                Some((at, sprite, item.id.get()))
+            }));
+        }
+    }
+
+    fn draw_items(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<LineCols<'a>>,
+        looks: &mut Option<Option<&'a ItemLooks>>,
+        cut: &mut Vec<(Mat4, Sprite, u64)>,
+        draws: &mut Draws,
+    ) {
+        let belt = self.columns.belt.expect("a table has lines");
+        let looks = looks.get_or_insert_with(|| item_looks(self.world));
+        let Some(looks) = *looks else {
+            return;
+        };
+        let columns = |index: u32| {
+            let (table, transforms, drawn, tints) = self.placing(index);
+            let belts = table.column::<Belt>(belt).expect("it has lines");
+            (transforms, belts, drawn, tints)
+        };
+        for item in items {
+            let (transforms, belts, drawn, tints) = found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            let line = &belts[row];
+            let at = self.matrix(transforms, drawn, item);
+            if line.is_empty() || at == Mat4::ZERO {
+                continue;
+            }
+            let tint = self.tinted(tints, drawn, row);
+            let quads = line_items(line, looks, at, self.view, tint);
+            let id = item.id.get();
+            draws.extend_sprites(quads.filter_map(|(at, mut sprite)| {
+                // Over a map lit by tile, the light where it is.
+                if self.lights.any()
+                    && let Some(light) = self.lights.at(at.w_axis.truncate().truncate())
+                {
+                    sprite.color *= light.extend(1.0);
+                }
+                if sprite.cutoff.is_some() {
+                    cut.push((at, sprite, id));
+                    return None;
+                }
+                Some((at, sprite, id))
+            }));
+        }
+    }
+
+    fn draw_circles(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<CircleCols<'a>>,
+        draws: &mut Draws,
+        shaders: &mut Shaders,
+    ) {
+        let circle = self.columns.circle.expect("a table has circles");
+        let columns = |index: u32| {
+            let (table, transforms, drawn, tints) = self.placing(index);
+            let circles = table.column::<Circle>(circle).expect("it has circles");
+            (
+                transforms,
+                circles,
+                billboards_of(table, self.columns.billboard),
+                drawn,
+                tints,
+            )
+        };
+        let circles = items.iter().map(|item| {
+            let (transforms, circles, billboards, drawn, tints) =
+                found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            let mut circle = circles[row];
+            circle.color *= self.tinted(tints, drawn, row);
+            let at = self.turned(transforms, drawn, item, billboards);
+            (at, circle, item.id.get())
+        });
+        draws.extend_circles(shaders, circles);
+    }
+
+    fn draw_texts(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<TextCols<'a>>,
+        draws: &mut Draws,
+        shaders: &mut Shaders,
+        fonts: &mut Fonts,
+    ) {
+        let text = self.columns.text.expect("a table has texts");
+        let columns = |index: u32| {
+            let (table, transforms, drawn, tints) = self.placing(index);
+            let texts = table.column::<Text>(text).expect("it has texts");
+            (
+                transforms,
+                texts,
+                billboards_of(table, self.columns.billboard),
+                drawn,
+                tints,
+            )
+        };
+        for item in items {
+            let (transforms, texts, billboards, drawn, tints) =
+                found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            let at = self.turned(transforms, drawn, item, billboards);
+            let shown = &texts[row];
+            let mut style = shown.style();
+            style.color *= self.tinted(tints, drawn, row);
+            let glyphs = fonts.lay_out(at, &shown.text, &style, item.id.get());
+            draws.extend_glyphs(shaders, glyphs);
+        }
+    }
+
+    fn draw_meshes(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<MeshCols<'a>>,
+        draws: &mut Draws,
+        shaders: &mut Shaders,
+    ) {
+        let mesh = self.columns.mesh.expect("a table has meshes");
+        let columns = |index: u32| {
+            let (table, transforms, drawn, tints) = self.placing(index);
+            let meshes = table.column::<MeshDraw>(mesh).expect("it has meshes");
+            let emissives = self
+                .columns
+                .emissive
+                .and_then(|id| table.column::<Emissive>(id));
+            (transforms, meshes, drawn, tints, emissives)
+        };
+        for item in items {
+            let (transforms, meshes, drawn, tints, emissives) =
+                found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            let at = self.matrix(transforms, drawn, item);
+            // As `tinted`, with the row's emissive.
+            let shade = match drawn {
+                Drawn::Placed(entities) => self.placed.shade(self.world, entities[row]),
+                Drawn::Transforms | Drawn::Blended(_) | Drawn::Between(_) | Drawn::Kept(_) => {
+                    Shade::NONE.under(
+                        tints.map(|tints| &tints[row]),
+                        emissives.map(|emissives| &emissives[row]),
+                    )
+                }
+            };
+            if shade == Shade::NONE {
+                draws.push_draw(at, &meshes[row], item.id.get());
+            } else {
+                let draw = shade.on(&meshes[row], shaders);
+                draws.push_draw(at, &draw, item.id.get());
+            }
+        }
+    }
+
+    fn draw_particles(
+        &self,
+        items: &[Item],
+        at_hand: &mut AtHandSlot<EmitterCols<'a>>,
+        emitters: &mut Emitters,
+        clock: Clock,
+        draws: &mut Draws,
+    ) {
+        let emitter = self.columns.emitter.expect("a table has emitters");
+        let columns = |index: u32| {
+            let (table, transforms, drawn, _) = self.placing(index);
+            let emitters = table.column::<ParticleEmitter>(emitter);
+            (transforms, emitters.expect("it has emitters"), drawn)
+        };
+        for item in items {
+            let (transforms, emitted, drawn) = found(at_hand, item.segment, columns);
+            let row = item.row as usize;
+            // Where it draws, even hidden, so its bursts are born where it is.
+            let at = self.shifted(item, self.unshifted(transforms, drawn, item));
+            // Where the latest tick left the emitter. Its bursts are born there.
+            let ticked = self.shifted(
+                item,
+                match drawn {
+                    Drawn::Placed(entities) => {
+                        let place = self.placed.kept(self.world, entities[row]);
+                        from_origin(place.expect("a drawn entity is placed").matrix, self.origin)
+                    }
+                    Drawn::Transforms | Drawn::Blended(_) | Drawn::Between(_) | Drawn::Kept(_) => {
+                        transforms[row].matrix_from(self.origin)
+                    }
+                },
+            );
+            let particles = emitters.emit(item.id, &emitted[row], at, ticked, clock);
+            if !self.hidden(item) {
+                draws.push_particles(particles);
+            }
         }
     }
 }

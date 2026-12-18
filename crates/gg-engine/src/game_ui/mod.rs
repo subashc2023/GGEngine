@@ -150,10 +150,17 @@ impl UiHost for Context {}
 /// [`GameUi`]'s methods that set and read take it in place of the context. So a layer sets its UI
 /// from what it reads of the world, without copying that out first:
 ///
-/// ```ignore
+/// ```no_run
+/// # use gg_engine::{Context, GameUi, Reflect};
+/// # #[derive(Clone, Reflect)]
+/// # struct Run {
+/// #     gold: u32,
+/// # }
+/// # fn update(cx: &mut Context, hud: GameUi) {
 /// let (mut uis, world) = cx.uis_and_world();
 /// let run = world.resource::<Run>().expect("a run");
 /// hud.set_all(&mut uis, run);
+/// # }
 /// ```
 pub struct GameUis<'a>(pub(crate) Parts<'a>);
 

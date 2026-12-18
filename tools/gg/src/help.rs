@@ -1,0 +1,1482 @@
+//! `gg help`: overview text and per-command reference sections.
+
+use gg_api::Failure;
+
+use crate::cli::bad;
+
+/// `gg help`'s head.
+const OVERVIEW: &str = "\
+Usage: gg [options] <command> [options]   options before or after it: `gg --pid 7 status`
+       gg help [<command>]               a command's options, output and codes; `--help` after it too
+
+In a game's project (the directory of its `project.ron` beside its `Cargo.toml`, or one below it),
+or the one `--project` names, gg builds the project's game, runs cargo in its directory and talks to
+its games alone. Building that game, `run`, `check` and `ship` first check that it's the package
+beside `project.ron` (`gg.project`). A manifest that doesn't read is an error. Elsewhere, gg works
+on the whole workspace.
+";
+
+/// `gg help`'s tail.
+const OPTIONS: &str = "\
+Options for talking to a game:
+  --pid <PID>          The game in process PID, when several run (else `gg.which_game`, naming
+                       each); a lockstep session's peers are reached through the host, player 0,
+                       whose edits and patches apply to both
+  --app <NAME>         The game whose app is NAME, when several run
+  --timeout <SECONDS>  How long to wait for its answer (30)
+  --grant <LIST>       Keep the connection to these capabilities, not all: as `read,view`, which
+                       the API's `hello` takes. `rebuild`, `hold` and `release` need `patch`;
+                       `rebuild --fresh --discard` needs `scene` too; `quit` of a run without a
+                       game needs `quit` (else `api.ungranted`)
+Option for every command but `new`:
+  --project <PATH>     Work in this project, by its directory or its `project.ron`
+
+Each result is a line of JSON on stdout; an error, {\"error\":{\"code\":...,\"message\":...}} on stderr,
+with \"about\":{...} where what it's about is known: its `entity`, `asset`, `path`, `line`,
+`column`, `component` and `field`. A warning, {\"warning\":{\"code\":...,\"message\":...,\"path\":...}},
+goes to stderr too, as `gg.protocol` where a game speaks another revision of the tool API than gg,
+naming its session file. Exits 0 on success; 1 on an error, a check that failed or a run that
+didn't end cleanly; 2 on bad arguments.
+";
+
+/// A command's help.
+///
+/// `gg help` lists its name and summary, and `gg help <name>` adds its usage and details.
+struct Help {
+    name: &'static str,
+    /// What follows `gg `. Later lines are indented under its options.
+    usage: &'static str,
+    summary: &'static str,
+    /// Empty where the summary says it all.
+    details: &'static str,
+}
+
+/// The commands' help, by group, in `gg help`'s order.
+const COMMANDS: &[(&str, &[Help])] = &[
+    (
+        "Set up",
+        &[Help {
+            name: "setup",
+            usage: "setup",
+            summary: "Install the tools the engine's builds and runs need, for this user",
+            details: "\
+Installs, without admin rights, and keeps what's already there:
+- slangc, of the Slang release CI pins, checked against its digest, in the tools folder;
+- on macOS, the Vulkan SDK `gg ship` bundles (loader, KosmicKrisp, validation layer), checked
+  against its digest, in the tools folder, without the SDK's system-wide install;
+- on Linux and Windows, dx of the workspace's subsecond release, for patches (on macOS, gg builds
+  both patchable executables and patches itself);
+- cargo-about 0.9.2, for `gg ship`'s notices.
+The tools folder is `~/Library/Application Support/GGEngine/tools` on macOS,
+`%LOCALAPPDATA%\\GGEngine\\tools` on Windows, else `~/.local/share/ggengine/tools`. Setup writes
+`env.sh` and `env.ps1` there, which set `SLANGC` and, on macOS, `VULKAN_SDK`, `VK_DRIVER_FILES` and
+`VK_ADD_LAYER_PATH`: source one in your shell's profile. On Linux and Windows, it says what to
+install by hand for Vulkan, which takes admin rights. Prints a line per tool, `installed` or
+`kept`, then one naming the env files and what to do next (`gg.setup`).
+",
+        }],
+    ),
+    (
+        "Build and run",
+        &[
+            Help {
+                name: "run",
+                usage: "\
+run [PACKAGE] [--release] [--no-patch] [--hang <SECONDS>] [--snapshot <SECONDS>]
+              [--peers <N>] [--embedded] [-- <ARGS>...]",
+                summary: "Build and run the game, supervised: edits patch in or restart it from a snapshot",
+                details: "\
+Builds PACKAGE's development build (the project's game by default; `built`, with its time) and runs
+a copy with ARGS, the game's own flags. Each game gets `--supervised` and a stdin gg holds, so it
+ends when gg does, however gg ends. A second `run` of PACKAGE is refused (`gg.running`).
+
+  --release             Optimized, which no patch reaches
+  --no-patch            No patches, no watching: a rebuild of the executable restarts it (`rebuilt`)
+  --hang <SECONDS>      Frames stopped this long (10), while the game waits for nothing the user
+                        does, are a hang: gg ends it. The first frame, and a load of a scene or
+                        assets (`ping` says `loading`), get 120 s, or SECONDS if longer. 0: never
+  --snapshot <SECONDS>  Snapshot the world this often (5) from the first frame. 0: no restarts
+  --peers 2             A lockstep host (`--host`) and joiner (`--join`) from one build, at a free
+                        loopback port, with the host's key that gg makes beside its snapshots
+                        (`--key`); each `started` names its `player`. They patch and restart in
+                        place together, and stop and restart together as either ends or the game is
+                        rebuilt
+  --embedded            For the tool that started gg, such as the editor: the game gets
+                        `--embedded`, offscreen, the tool showing its view. When gg's stdin closes
+                        (`closed`), after any build under way, gg stops the game and ends cleanly.
+                        Unless the tool wrote a line `discard` first, edits the game says are
+                        unsaved are kept in a snapshot (`kept`), which the next run names
+                        (`recoverable`) and `-- --restore` restores
+  -- <ARGS>             A headless game given `--real-time` ticks in real time, to be watched
+
+Events, a JSON line each (the game's and cargo's output go to stderr): `started`, `serving` (the
+tool API, with the `ms` since its launch; on macOS, a `hint` once if that was slow), and as it ends
+`exited`, `crashed` or `hung`, with the errors its log holds. `hung` gives
+the file its threads' stacks were sampled into before it was ended, as `stacks`: by `sample` on
+macOS, `gdb` on Linux if it's installed and may attach; `null` where neither could. `gg wait` lists
+each crash and hang in `reloads`, with what followed, and fails once with `gg.crashed` or
+`gg.hung` (`gg help wait`).
+
+As a project's game starts serving, gg writes its Luau definitions to `gg.d.luau` beside the
+project's `project.ron`, as `gg types --luau` does. `luau_failed` says why it couldn't.
+
+Restarts, from the last snapshot: after a crash or a hang; after a rebuild (`rebuilt`), from a
+snapshot taken in the same request as the quit, so no edit is lost between them; and at once
+(`killed`, with what it waits for) for a game waiting where it can't answer: at a script's
+breakpoint, in a file dialog or in the window menu. A game that ends before its first snapshot waits
+for a rebuild (`waiting`); one that refuses its snapshot starts afresh (`refused`). So does a
+rebuild `gg rebuild --fresh` asks for. `snapshot_failed` says why one fails; a game that hasn't
+ticked since it started refuses one, and the next is asked for quietly. Pauses and stops last across
+restarts, as does the world as edited a project's game plays a copy of (`gg help play`). Only the
+world, its entities' components, survives, a restart in place's too; a layer's own fields and
+statics start over, and what `input` held down is up. Threads a layer started itself run their old
+code through a restart in place until they end. A value the code put in a component, as a shot's
+speed in its velocity, keeps the old constant's. A field a rebuild or restart in place adds takes
+its default, the game warning `snapshot.changed`. A layer's `load` makes its assets; its `attach`,
+which a restart skips, builds the world. A rebuilt `load` that adds assets ahead of its others
+leaves out the draws code made of its meshes, warning `snapshot.changed`; models' nodes draw as
+before.
+
+`run` ends as the game comes to its own end (its window closes, `quit` asks or its frames run out),
+whatever its status; as a game that never served the API ends; and, with restarts off
+(`--snapshot 0`, or `--record`, `--replay` or `--no-api` in ARGS), as the game ends at all. While it
+waits with no game, as after a failed build, `gg quit` ends it (`quit`).
+
+On macOS, gg builds both patchable executables and patches itself; elsewhere, or with
+`GG_DX_PATCHES=1`, patches need dx (Dioxus's tool) on the PATH, of the root Cargo.toml's `subsecond`
+release. They're off with `--no-patch`, `--release`, restarts off, or a library beside PACKAGE's
+binary, which no patch reaches (`patches_off` says why). gg builds the patchable executable (with
+`cargo rustc` on macOS, else `dx build --fat-binary`), printing each stage and, while compiling,
+progress every 5 s at most (`building`). One such build runs at a time in a target directory, as two
+fat links at once can contend on the shared archive: the others are `queued`, and their `build_ms`
+leaves that wait out, `queued_ms` beside it. After each, it removes archives of libraries, about
+1 GB each, that no package's last build links against (`pruned`). It watches PACKAGE's modules, the
+workspace's manifest and lock file, and the
+path packages it builds with: the workspace's, and an engine by path (`watching`). Once a build
+ends, it watches what the build read instead of those packages, as cargo's dep-info file beside
+the executable lists it (`watching` again, with `dep_info`): each path package's compiled modules,
+what they embed (`include_str!`), and what build scripts watch. So an edit to a package's docs, or
+to a module built only for its tests, rebuilds nothing. Nor does one to a module's doc comments or
+`#[cfg(test)]` items alone, since the build or a patch, nor a module's file saved before a `mod`
+line declares it. Then:
+- an edit inside function bodies of PACKAGE's modules is a patch, applied between ticks: `patched`
+  with `build_ms`, `apply_ms` and `saved_ms` (from the save), or `patch_failed` with rustc's
+  errors, the game running on. On macOS gg builds patches itself, from what the build recorded,
+  reading the executable's symbols once a build; elsewhere, or with `GG_DX_PATCHES=1`, `dx tools
+  hotpatch` builds each;
+- so is a function added, removed or re-signed, free or an inherent impl's: not a `const fn`,
+  `main`, one of another ABI, one given an attribute that may add code (a macro's, `#[no_mangle]`)
+  or one declaring items, or holding a macro that may;
+- so is a changed `use` whose names only function bodies use, but for a `pub use` or a glob's;
+- so is an edit to a `const`'s value that only function bodies use, rustc copying it into them.
+  Values the code already put in components keep the old one;
+- any other change to PACKAGE's modules is a patch with which the game restarts in place, if its
+  app names its function (`App::hot`) and it runs alone or as lockstep peers (`restarted`, or
+  `restart_failed`): any
+  change outside function bodies, as a new type, `const`, field, module or trait impl's method; a
+  change to a type, even one declared in a body; one to a macro in a body that may declare items,
+  any but those known not to, as `println!` and tracing's; one to code run as the game started (a
+  layer's `load`, `restored` and `ticks`, the app's function, and the functions only they reach);
+  an edit to a `const` a type, a `const fn` or that code uses, or to a `use` of a name used outside
+  function bodies or by that code. The game snapshots its world, ends its layers, applies the patch, builds
+  itself again with it and restores the snapshot, keeping its process, window and connections:
+  `restarted` gives `build_ms`, `restart_ms`, `saved_ms` and the game's stages. Peers restart
+  before the same tick, which the host picks, each into its own snapshot, keeping the session;
+  `restarted` comes once a peer, and the run's outcome once, its `restart_ms` the slower's. Rollback
+  peers rebuild, as either may have run past that tick on predictions. A game restarts in place
+  only between frames, which pause while its window is minimized: the restart waits until the
+  window shows again (`restart_held`, once, with the `pid`, `files` and `why`). From then on,
+  edits are compared with what that restart built, until a new process runs the build again. A
+  layer type a restart added, which the build lacks, takes patches on macOS, which map the
+  restart's functions by name. Elsewhere, or with `GG_DX_PATCHES=1`, dx builds the patches, which
+  can't: each edit restarts in place. A restart that fails after the layers ended ends the game,
+  which then rebuilds from that snapshot, as does a crash or hang after a restart in place, since
+  its build lays out its types as before: peers both, the joiner rejoining its host;
+- the rest rebuilds (`rebuilding`, with the file and why, then `rebuilt` or
+  `rebuild_failed`): an edit to `main` or the functions only it reaches; to a file outside
+  PACKAGE's modules; any change a restart in place carries, for a game that can't take one (it
+  names no app function, or its flags refuse one, as rollback peers', its `why` saying so) or
+  that refused one; and any change after a failed rebuild;
+- an edit to a layer's `attach` or `try_attach`, or to a function only they reach, or to a `const`
+  or `use` they use, patches. The game warns `gg.attach_changed` once for each, against the build
+  that built the world, after a rebuild too; `patched` names their modules in `attach`. Restarts
+  keep the world, so it shows once `gg rebuild --fresh` starts the game afresh.
+  `gg scene open <SCENE> --discard` reloads the open scene's entities from its file, a fresh world
+  without a new run; entities the game's code made stay.
+`run` follows calls by name across PACKAGE's modules, as a function taken as a value counts:
+`Game::new` and `Self::new` name the method, `x.fire()` any method `fire`. A trait impl's method,
+but for a layer's, and a function nothing names count as run as the game runs, where patches reach.
+A game waiting for a rebuild gets one at any change; a restarted one gets the edits since its build
+patched in at once. A layer's own methods (`update`, `tick`, `event`, `dev_ui`, `commands`...)
+patch, as the engine calls each through the patch table. `gg rebuild` asks for a rebuild, as for an
+edit patched in to code the game reaches only through `dyn` objects or function pointers of its own
+that it keeps. A patch never answered (`patch_unanswered`) is sent again with every edit since the
+build. The game logs failures as warnings too: `gg.patch_failed`, `gg.rebuild_failed`. Once the
+sources match the running build again after a failed rebuild, `recovered` says so, and the failure
+leaves the run's state.
+
+Builds leave out PACKAGE's test code, so while the game runs every edit and nothing builds, `run`
+checks it in the background: `cargo check --tests`, at a low priority, stopped by a change or
+a build. Edits to PACKAGE's `tests` count. Test code that stops building is `tests_broken`, with
+rustc's errors; once it builds again, `tests_fixed`. The first check builds every dependency's
+metadata, and cargo commands in the target directory wait for a check under way.
+
+Without dx, or where patches can't reach (as with `--release`), with restarts on and no
+`--no-patch`, gg builds with cargo and watches all the same (`watching`, `patches` false): every
+change rebuilds and restarts from a snapshot, rustc's errors in `rebuild_failed`. A failed first
+build waits for a change (`build_failed`).
+
+Scene and script files aren't Rust: `run` doesn't watch them. The game itself applies each save of a
+scene or script file it loaded, within a second, logging `scene.applied` or `script.reloaded`, and
+keeps its state; `gg wait` waits for it too.
+
+While no game answers, the commands that talk to it fail with what `run` is doing: `gg.rebuilding`,
+`gg.starting`, `gg.waiting`, or `gg.build_failed` with the last build's errors. `gg wait` waits
+until the game runs an edit, and says which patch, rebuild, scene or script reload ran it.
+",
+            },
+            Help {
+                name: "check",
+                usage: "check [PACKAGE] [--release] [--frames <N>] [--timeout <SECONDS>] [-- <ARGS>...]",
+                summary: "Build the game and run it headless: its status, warnings, errors and frame times",
+                details: "\
+Builds PACKAGE (the project's game by default) and runs it headless with ARGS for N frames (60),
+then prints its exit status, its warnings and errors, and its frame times. A run that takes longer
+than `--timeout` (600 s) is ended. First it warns on stderr (`gg.settings`) where PACKAGE's
+settings differ from the engine's: its clippy.toml lacks a method the engine's bans, or its
+rust-toolchain.toml pins another Rust release.
+",
+            },
+            Help {
+                name: "ship",
+                usage: "ship [PACKAGE]",
+                summary: "Build the game as it ships, with its cooked package, in `ship/PACKAGE`",
+                details: "\
+Builds PACKAGE (the project's game by default) without `dev`, in the shipping profile, and cooks its
+project, with the cooker of the engine it builds against, into its package beside its executable.
+Lays them out in `ship/PACKAGE` in the target directory, emptied first, named for the game with
+PACKAGE capitalized (`Shards.exe`, `Shards.ggpk`), with NOTICES.txt: the project's CREDITS.txt and
+the licenses of the crates it's built from, which cargo-about 0.9.2 writes from about.toml
+(`gg.notices`).
+- Windows: side by side, with the Visual C++ runtime from Visual Studio's redist (`gg.no_redist`).
+  Signed with signtool (`gg.sign`) by the certificate whose thumbprint `GG_SIGN_CERT` gives,
+  timestamped by `GG_SIGN_TIMESTAMP`'s server (DigiCert's by default). Unsigned, it warns
+  `gg.unsigned`: SmartScreen warns each player who downloads it.
+- Linux: side by side; GPUs' drivers install the Vulkan loader.
+- macOS: an app bundle (`Shards.app`) with the project's icon, signed ad hoc (`gg.sign`), with the
+  loader and KosmicKrisp of the Vulkan SDK 1.4.363.0 or later, whose `macOS` folder `VULKAN_SDK`
+  names (`gg.no_sdk`, `gg.sdk_version`).
+Symbols go in `ship/PACKAGE-symbols`, with build.txt naming the build (`gg.symbols`): the PDB on
+Windows, the unstripped executable (objcopy) on Linux, a dSYM (rustc's, packed as it links) on
+macOS. Prints a line naming the folders and each file in them, with sizes.
+",
+            },
+            Help {
+                name: "fetch",
+                usage: "fetch",
+                summary: "Fetch the files the project's `fetch.ron` lists, which its repository doesn't hold",
+                details: "\
+Fetches each file the fetch list (`fetch.ron`, beside `project.ron`) names, as models whose licenses
+keep them out of the repository: with curl, from a folder at a URL pinned to what it holds, into a
+folder of the project the repository ignores. Each must match its SHA-256 before it takes its place
+(`gg.fetch`); one there as the list has it is kept. A file whose size and modification time are
+as when gg last hashed it, as the target directory's `gg/fetched.json` records, isn't hashed
+again. Each that's an asset under the asset root (a
+texture, model, font, prefab or UI) gets an ID file holding the ID the list gives it, or else, if
+it has no ID file, a fresh one, as a development run would. Prints a `fetching` line as each
+download starts, then a line per file, `fetched` or `kept`, with the `id` it wrote; each has
+`file`, its place in the list, and `files`, the list's length. Then one for the list. On a
+terminal, curl draws each download's progress on stderr.
+",
+            },
+            Help {
+                name: "gates",
+                usage: "gates [--tests] [--locked]",
+                summary: "Run the engine's seven gates, the test binaries at once",
+                details: "\
+Runs the gates AGENTS.md lists, in the engine's workspace: fmt and the four clippy runs one after
+another, cargo's output on stderr; then builds every test binary and runs them across the CPU's
+cores, sharding gg-renderer's GPU tests four ways, while the docs build and the doc-tests run. Then
+it runs the tests that wait on the clock alone: gg-engine's `net::` tests and client-driven runs,
+and the editor's thumbnail test. Gives the same verdicts as the seven commands in about a third of
+the time (`gg.gates` outside the engine's workspace).
+  --tests   Build and run the test binaries and doc-tests alone, without fmt, clippy or `cargo doc`
+  --locked  Pass `--locked` to cargo
+Prints a line per gate, `gate` with `passed` and `seconds`; a line per test binary as it ends,
+`tests` with its counts, and for one that failed, the tests that did (`failures`) and its `log`,
+in the target directory's `gg/gates`; then one for them all, `gates` as `passed` or `failed`, with
+the tests' counts.
+",
+            },
+        ],
+    ),
+    (
+        "Make a game",
+        &[Help {
+            name: "new",
+            usage: "new <NAME> [--engine <SOURCE>]",
+            summary: "Write a new game, in the engine's workspace or in one of its own",
+            details: "\
+Writes over nothing: package NAME, whose binary `gg-NAME` is a development build of the engine's by
+default; its project, whose start scene `scenes/main.ron` holds a camera and a square; and its main
+module, whose layer moves the square by the arrow keys, WASD or a pad's left stick. Prints a line
+naming its directory, its files and `next`, the command that runs it.
+
+In the engine's workspace, the game is a member in `games/NAME`, which `new` adds to the root
+`Cargo.toml`'s members: they name each game, so a removed game's leftovers break no build. Elsewhere
+it's a workspace of its own in `NAME`, built against the engine `--engine` names: a checkout's
+directory, or `<GIT URL>#<REVISION>`. It gets copies of the engine's `.cargo/config.toml` (less
+its `cargo gg` alias), `clippy.toml`, `rust-toolchain.toml`, `about.toml`, `.gitattributes`,
+`.gitignore`, `Cargo.lock`, and the skills and subagents in `.claude`, and an AGENTS.md and
+CLAUDE.md pointing agents at the engine's docs.
+NAME can't be a package in the engine's lock, as `--package NAME` would name both.
+",
+        }],
+    ),
+    (
+        "Talk to a running game, through its tool API",
+        &[
+            Help {
+                name: "sessions",
+                usage: "sessions",
+                summary: "List the running games",
+                details: "\
+gg finds them by their session files, under the target directory cargo builds in from here, and
+under the one gg was built in. With none found, it warns `gg.no_sessions`, naming where it looked:
+a game built with another CARGO_TARGET_DIR is under that directory, which gg then needs too.
+",
+            },
+            Help {
+                name: "status",
+                usage: "status",
+                summary: "Its ticks, pause and stop state, frames, entities, view and open scene",
+                details: "\
+- `scene`: the open scene's file.
+- `unsaved`: whether the scene, as the world holds it now, differs from its file. A game playing
+  from its start changes it as it ticks, so it's true once anything moves.
+- `edited`: whether authors edited it since it was saved or opened, which ticks never set.
+- `cells`: in a world of cells, how many are in, and how many out keep what they held.
+- `cursor_grabbed`: whether the game wants the cursor grabbed, so it looks about by `motion`.
+- `held`: what `input` holds down, as `KeyR` or `mouse left`, until an event lets go of it.
+",
+            },
+            Help {
+                name: "wait",
+                usage: "wait [--timeout <SECONDS>]",
+                summary: "Wait until the game under `gg run` runs every edit saved before",
+                details: "\
+Waits at most `--timeout` (300 s) for code edits to be patched in or rebuilt, and for the game to
+look at its scene, script, UI, prefab and other asset files since, then prints what `run` is
+doing. `reloads` lists every outcome the run had since the last `wait` or `rebuild` answered,
+oldest first, at most 10 and `reloads_more` before them: save twice, wait once, and it shows both;
+save, wait, save, wait, and the second shows the second. `reload` is the latest patch or rebuild.
+Each has `at` (ms since the epoch, as `updated`):
+- {\"event\":\"patched\",\"files\":[...],\"build_ms\":..,\"apply_ms\":..,\"saved_ms\":..,\"at\":..},
+  the game's state untouched;
+- {\"event\":\"restarted\",\"files\":[...],\"why\":..,\"build_ms\":..,\"restart_ms\":..,\"saved_ms\":..,
+  \"at\":..}, the game restarted in place from a snapshot with the patch;
+- {\"event\":\"rebuilt\",\"why\":..,\"build_ms\":..,\"saved_ms\":..,\"at\":..}, the game started again
+  from a snapshot, `saved_ms` counted to when it serves again (every peer), for a rebuild a save
+  started;
+- {\"event\":\"patch_failed\", \"restart_failed\" or \"rebuild_failed\",\"error\":{..},\"at\":..}, a build
+  that failed, or a restart in place, which rebuilds;
+- {\"event\":\"tests_broken\",\"error\":{..},\"check_ms\":..,\"at\":..}, the game's test code no
+  longer building, as `run`'s check found after the edits listed before it; `tests_fixed` once it
+  builds again;
+- {\"event\":\"crashed\" or \"hung\",\"pid\":..,\"status\" or \"seconds\":..,\"errors\":[...],
+  \"errors_more\":..,\"log\":..,\"stacks\":..,\"restored\":{\"snapshot\":..,\"ticks\":..,
+  \"lost_ms\":..} or null,\"waits\":..,\"ended\":..,\"at\":..}, a process of the game that crashed
+  (its exit `status`) or hung (its frames stopped for `seconds`, and gg killed it). `errors` are the
+  first 5 its log holds, `errors_more` the rest; `stacks`, a hang's sampled threads. Then one of:
+  `restored`, the snapshot it restarted from, with the play since it was written lost (`lost_ms`),
+  and every edit since the build patched in again; `null`, started afresh; `waits`, why `run`
+  waits for a change to rebuild it; `ended`, true if `run` ended.
+A rebuild's `build_ms` leaves out the time it waited for another game's build, `queued_ms` if it
+waited. The game applies those files itself, as they're saved; `files_looked` is when it last
+looked at them all. `files` has the last event it logged of each file since the last `wait`
+answered, at most 20 files', with its `timestamp`: a scene's `scene.applied`, a script's `Script
+reloaded`, a UI's `ui.reloaded`, a prefab's `prefab.reloaded`, a shader's `shader.reloaded` (by
+its `path`), a texture's, model's or font's `texture.reloaded`, `model.reloaded` or
+`font.reloaded`, a sound's or music's `sound.reloaded` or `music.reloaded`, a UI or sound added
+from its folder (`ui.added`, `sound.added`), the actions' file bound again (`actions.bound`, by its
+`path`), a warning why one didn't apply, a script's error. The first `wait` of a run lists
+the latest 20.
+`warnings` lists the warnings and errors the game logged since the last `wait` answered, and those
+the restarted games logged after each rebuild or restart in place listed, as a restore's
+`snapshot.changed` or `gg.attach_changed`, or a script's `script.error` at a tick after its reload:
+each with its `code` and `message`, a `count` if it repeats, and under `--peers 2` the `pid` of the
+peer that logged it; at most 20, `warnings_more` more. A script's tick runs after the reload a
+`wait` answers, so its error shows in the next.
+Fails with:
+- `gg.build_failed` and rustc's errors, if the edits don't build;
+- `gg.crashed` or `gg.hung`, if a process of the game crashed or hung since the last answer: the
+  latest's first error, the snapshot it restarted from, its log and, for a hang, its stacks;
+- `gg.waiting`, if the game ended and waits for a change;
+- `gg.held`, while `gg hold` holds the edits;
+- `gg.no_run`, without a `gg run`, naming the target directories gg looked in; `gg.which_run`,
+  with several, which `--pid` tells apart;
+- `gg.timeout`.
+A wait that fails with `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it failed
+for, so the next `wait` lists only those after.
+",
+            },
+            Help {
+                name: "hold",
+                usage: "hold [--timeout <SECONDS>]",
+                summary: "Hold the edits saved from now on, for an edit across several files",
+                details: "\
+For an edit across several files. `run` builds each save once the sources are quiet for 50 ms, so
+each file saved alone would be patched, restarted or rebuilt as it lands; a half-done edit that
+builds could restart the game in place and drop field values the finished edit keeps. While held,
+`run` watches the sources but acts on none of them (`held`); `gg rebuild` still rebuilds, and the
+game runs its code as it was. `hold` returns once `run` holds, at most `--timeout` (30 s) after,
+with `run`'s state. `gg release` lets go. The hold lasts until then or the run's end; `gg wait`
+fails with `gg.held` meanwhile. Fails with:
+- `gg.no_rebuild`, if the run doesn't build the game itself: with `--no-patch`, or restarts off;
+- `gg.no_run`, without a `gg run`; `gg.which_run`, with several, which `--pid` tells apart;
+- `gg.timeout`.
+",
+            },
+            Help {
+                name: "release",
+                usage: "release [--timeout <SECONDS>]",
+                summary: "Let go of the edits `gg hold` held, and wait for the game to run them",
+                details: "\
+`run` acts on every edit saved since `gg hold` at once (`released`), as on one save. Then `release`
+waits at most `--timeout` (300 s) as `gg wait` does, and prints what it does. A release without a
+hold only waits. Fails as `gg wait` does, and with `gg.no_rebuild` as `gg hold` does.
+",
+            },
+            Help {
+                name: "rebuild",
+                usage: "rebuild [--fresh] [--discard] [--timeout <SECONDS>]",
+                summary: "Rebuild the game under `gg run` and start it again from a snapshot",
+                details: "\
+For an edit patched in that the game won't run again, as in a function it reaches only through `dyn`
+objects or function pointers of its own that it keeps. A layer's own methods (`update`, `event`,
+`dev_ui`...) and its ticker's (`tick`, `commands`...) patch: the engine calls each through the
+patch table. `run` restarts the game in place by itself for code only a layer's `load`, `restored`
+or `ticks` reach, and rebuilds for code only `main` reaches. `run` takes the request at
+once. Once no patch or build is under way, it rebuilds with every edit saved (`rebuilding`,
+why `` `gg rebuild` asked ``) and restarts the game, as an edit no patch carries does. Then
+`rebuild` waits at most `--timeout` (300 s) for the game to run the new build, and prints what
+`gg wait` does.
+
+`--fresh` starts the game afresh instead, its layers' `attach` building the world again: for an
+edit in `attach` (`gg.attach_changed`). The world's state, and the edits made to it, are lost.
+So `--fresh` is refused while the open scene has unsaved edits (`scene.unsaved`), unless given
+`--discard`: `gg scene save` writes them first. Peers start afresh together. Fails with:
+- `scene.unsaved`, for `--fresh` without `--discard` while the open scene has unsaved edits;
+- `api.ungranted`, under `--grant` without `patch`, or without `scene` for `--fresh --discard`;
+- `gg.build_failed` and rustc's errors, if the rebuild fails; the game runs on as it was;
+- `gg.crashed` or `gg.hung`, as `gg wait` does;
+- `gg.no_rebuild`, if the run doesn't build the game itself: with `--no-patch`, or restarts off;
+- `gg.waiting`, if the game ended as it started again;
+- `gg.no_run`, without a `gg run`, naming the target directories gg looked in; `gg.which_run`,
+  with several, which `--pid` tells apart;
+- `gg.timeout`.
+",
+            },
+            Help {
+                name: "pause",
+                usage: "pause",
+                summary: "Pause its simulation",
+                details: "",
+            },
+            Help {
+                name: "resume",
+                usage: "resume",
+                summary: "Run its simulation in real time again",
+                details: "",
+            },
+            Help {
+                name: "play",
+                usage: "play",
+                summary: "Play a copy of its world as edited, in its place, until `stop`",
+                details: "\
+A game already playing is left as it is. A project's game under `gg run` starts playing a copy of
+the world its layers' `attach` built. Edits and scene files' saves while a copy plays apply to both
+worlds; its ticks change the copy alone, as do `set --play` and `apply --play`. `undo` and `redo`
+in the copy step on into the edits made before the `play`, in both worlds.
+",
+            },
+            Help {
+                name: "stop",
+                usage: "stop",
+                summary: "Stop it: no tick runs, and its world is the world as edited",
+                details: "\
+Only edits, scene files' saves, `scene open` and `scene new` change the world as edited. While a copy
+plays, `stop` brings the world as edited back, with the edits made meanwhile; what the copy's ticks
+did goes. `play` then plays it again from there, its first tick applying again what the layers
+queued for it, as their `attach` does. Recorded runs and lockstep peers refuse it.
+",
+            },
+            Help {
+                name: "step",
+                usage: "step [N]",
+                summary: "Run N ticks (1) and stay paused; refused while it's stopped",
+                details: "",
+            },
+            Help {
+                name: "scene",
+                usage: "scene open <PATH> [--discard] | scene save [PATH] | scene new [--discard]",
+                summary: "Open, save or empty the open scene",
+                // The text doesn't open with `"\`, because that would take the first line's indent.
+                details: "  open <PATH>  Open the scene file at PATH, in one of the project's scenes folders: its
+               entities in place of the open scene's, the game's own kept
+  save [PATH]  Save the open scene's entities, never those the game's code made, to its file, or to
+               PATH, its file from then on: as edited, not as a playing copy's ticks left them.
+               A lockstep host saves to its file alone, which both peers then apply at a tick as
+               any save of it; a joiner refuses, saying to save through the host
+  new          Delete the open scene's entities, leaving it untitled
+`open` and `new` are refused while the scene has unsaved edits (`scene.unsaved`), unless
+`--discard`. They start every author's edits afresh. A game playing a copy plays one of the new
+scene.
+",
+            },
+            Help {
+                name: "capture",
+                usage: "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [--rect X,Y,W,H]
+                [--most-side <N>] [PATH]",
+                summary: "Write its view as a PNG, or a part of its shading or an image in place of its light",
+                details: "\
+Writes the view as it's shown, the viewport included, at PATH, or in `captures` beside the game,
+which keeps the newest 32.
+  --own              As the game shows it on its own
+  --rect X,Y,W,H     Keep only this rectangle of pixels from the view's top left, as a HUD's corner
+  --most-side N      Scale the PNG down so that its longer side has at most N pixels
+  --view-mode NAME   That capture alone shows view mode NAME in place of the view's light, as the
+                     viewport's `view_mode` does, each pixel's bytes as gg-api's `ViewMode` says: a
+                     part of shading, or else an image's debug name (`--view-mode \"view depth\"`).
+                     Several, as `--view-mode base_color,normal` or repeated, are captured in order
+                     from one world, pausing the game for them if it plays, and print an array of
+                     the answers; PATH refuses them
+Parts of shading: `base_color`, `normal`, `vertex_normal`, `metallic`, `roughness`, `occlusion`,
+`emissive`, `specular_color` (what it reflects head-on), `direct_light`, `sky_light`, `reflection`,
+`traced_reflection` (before its blur, at any roughness, black where its ray found nothing),
+`reflection_rays` (why each ray found what it did: green trusted, red passed behind what's there,
+orange out of the last frame's view, magenta from behind a surface no back face bounds, gray
+nothing opaque, yellow its own surface, cyan turned back, navy past its reach, blue off the view,
+white out of steps), `diffuse_light` and `specular_light` (the light it diffuses and reflects, of
+all three). An unlit material, a sprite, a circle or text shows its base color, and black for the
+rest; particles don't show. Or `path_traced`: the light as 1,024 paths a pixel traced through its
+models find it, a reference for the rest, slower on a GPU without ray queries; a capture waits up
+to 25 s for them.
+",
+            },
+            Help {
+                name: "frames",
+                usage: "frames <N> [--viewpoints <FILE>] [--rect X,Y,W,H] [--view-mode <NAME>] <DIR>",
+                summary: "Write its next N frames in a row, none skipped, as PNGs in DIR",
+                details: "\
+Writes `frame-0001.png` on, from the first frame with nothing on its way to the GPU. N is 1 to
+1000, holding at most 1 GiB of pixels. Prints each frame's PNG, size, ticks and viewpoint. Pause the
+game to see the view alone change.
+  --viewpoints <FILE>  Draw each frame from the next viewpoint in FILE, a JSON array of them as
+                       `viewport` takes its `viewpoint`, the last held for the frames after it; else
+                       as the view's shown
+  --rect X,Y,W,H       Crop each frame to this rectangle of pixels from the view's top left
+  --view-mode <NAME>   Show view mode NAME, as `capture --view-mode` does
+",
+            },
+            Help {
+                name: "viewport",
+                usage: "viewport [<SETTINGS>]",
+                summary: "Read or set its viewport: viewpoint, outline, grid, colliders, view_mode, skip, max_fps, render_scale",
+                details: "\
+The viewport is the view's settings, which any client sets; the last to set a part wins. SETTINGS
+is a JSON object of parts, as the API's `viewport` takes them, set before the viewport is printed;
+`null` gives a part back to the game:
+- `viewpoint`, `grid`, `colliders`;
+- `outline`, round entities and every entity under each: a band `width` pixels wide and a glow as
+  far again, {\"outline\":{\"ids\":[ID,ID],\"color\":[1,0.5,0,1],\"width\":3}};
+- `view_mode`, what the view shows in place of its light, a name as `capture --view-mode` takes it:
+  {\"view_mode\":\"roughness\"} or {\"view_mode\":{\"image\":\"view depth\"}};
+- `skip`, the passes the view leaves out, to narrow down which one makes what it shows:
+  {\"skip\":[\"reflections\",\"shadows\"]}, of `ambient_occlusion`, `reflections`, `shadows`,
+  `fog`, `bloom`, `depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`, `lens` and
+  `auto_exposure`;
+- `max_fps`, the most frames a second a game embedded in a tool renders, as the editor's game frame
+  rate limit sets it: {\"max_fps\":10};
+- `render_scale`, the share of the view's pixels rendered across and down, 0.25 to 1, in place of
+  the game's own, as the editor's game render scale sets it: {\"render_scale\":0.5}.
+",
+            },
+            Help {
+                name: "overlays",
+                usage: "overlays [--on <LIST>] [--off <LIST>] [--only] [--view-mode <NAME>] [--skip <LIST>] [--bar | --no-bar]",
+                summary: "Read or set its debug overlays: stats, panels, lines in the world, a part of shading, passes",
+                details: "\
+A game shows them with `App::debug_overlays`, in a development build; the key below Esc opens their
+bar, and `input` reaches its menus and panels as a person's clicks do. Prints each overlay's name,
+group (stats, inspect, world, game), whether it's on and, for a World overlay on, the lines and
+labels it `drew` in the last frame, 0 when it found nothing to show; then the names on that no
+overlay has yet (`waiting`), the view mode, the passes left out and whether the bar shows. A LIST is
+names separated by commas, in any case, `_` or `-` for a space. Which are on is kept for the game's
+next runs, unless it starts with `-- --overlays <LIST>`.
+  --on <LIST>         Turn these on; a name no overlay has yet waits for the game's own of that name
+  --off <LIST>        Turn these off
+  --only              Turn every overlay off first
+  --view-mode <NAME>  Show a part of shading in place of the light, named as `capture --view-mode`
+                      names it, or `light`; the viewport's `view_mode` wins over it
+  --skip <LIST>       Leave out these passes, named as the viewport's `skip` names them, or `none`
+  --bar, --no-bar     Show or hide the bar
+Stats, numbers over the view: `fps`, `frame`, `memory`, `rendering`, `simulation`, `input`,
+`network`, `log`. Inspect, panels: `performance`, `entities`, `inspector`. Game: the game's own, as
+it names them. Stats and panels are UI, which `capture` doesn't show. World, lines and labels drawn
+with the world, which `capture` shows; a shape round a first-person view's eye is left out:
+  colliders   Outlines and joints, green
+  contacts    Where colliders and characters touch: a cross, and an arrow along the push
+  velocities  Arrows as far as bodies and characters go in a quarter second, arcs as they turn
+  hitboxes    Hurt boxes blue and attack boxes red, as each flipbook's cell has them
+  navigation  The navmesh, agents' paths and flow fields
+  cells       The world's cells: blue in, red refused
+  bounds      The box round what each root entity draws, violet
+  axes        Arrows along each entity's X, Y and Z, half its scale along each long
+  names       Each root entity's name, else its ID, above what it draws
+  skeletons   Skinned models' joints, each joined to its parent
+  cameras     Other cameras' frusta
+  lights      Point lights' ranges, spot lights' cones, a directional light's arrow ahead
+  sounds      Where sounds play, with circles as far as they're heard
+Passes, for `--skip`: `ambient_occlusion`, `reflections`, `shadows`, `fog`, `bloom`,
+`depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`, `lens`, `auto_exposure`.
+",
+            },
+            Help {
+                name: "pick",
+                usage: "pick <X> <Y> [--within <ENTITY>]",
+                summary: "The entity its view shows at pixel X, Y",
+                details: "\
+Prints its ID and name, then its `parent` and `parent_name`, as a unit's for its shape; `null`s for
+none. X, Y are from the view's top left, as a capture has it, the viewport included. A model's node
+gives the model's root, but `--within` the root or one of its nodes gives the node itself, as the
+editor picks parts. ENTITY is an ID or a name, as `entity` takes it. What the game draws over the
+world shows on top: a crosshair or HUD gives `null`. `cast` says what a shot through the pixel would
+hit.
+",
+            },
+            Help {
+                name: "cast",
+                usage: "cast [<X> <Y>] [--exclude <ENTITY>]",
+                summary: "What a ray from its camera through pixel X, Y, or the view's middle, hits",
+                details: "\
+Prints the entity whose collider it hits first, by ID and name, with the `point` hit, the surface's
+`normal` there and the `distance` from the camera; `null`s for none. A 2D collider is hit where it
+holds the point the ray crosses z = 0, its normal along Z toward the camera. It reads the camera
+the last frame drew and the colliders as the last tick left them, as a game's own ray does, sensors
+skipped. X, Y are from the view's top left, as `pick` takes them; without them, the view's middle,
+where a crosshair is. It passes through colliders the camera is inside, as a first-person player's;
+`--exclude` passes through ENTITY's too, as a player's in front of the camera. `pick` says what
+shows rather than what's solid.
+",
+            },
+            Help {
+                name: "world-to-screen",
+                usage: "world-to-screen <ENTITY | X Y Z>",
+                summary: "Where its view shows an entity or a world point, and how far to turn to face it",
+                details: "\
+Prints `at`, the view's pixel [x, y] as `pick` takes it, or `null` outside the view or behind the
+camera; `turn`, the radians [right, up] the camera turns to face it, about its own axes, `null`
+without perspective; and `distance` from the camera. Hidden or not: `pick` at `at` says what shows.
+An entity's point is the middle of what it draws, as `entity`'s `bounds`, else its origin; ENTITY is
+an ID or a name. `input`'s {\"aim\":ENTITY} or {\"aim\":[X,Y,Z]} moves the cursor to `at`. To aim a game that
+turns its camera by mouse motion, move the mouse by `turn` divided by the game's sensitivity in
+radians per pixel, sign as the game reads it; a camera that orbits its player moves as it turns,
+so `world-to-screen` again.
+",
+            },
+            Help {
+                name: "images",
+                usage: "images",
+                summary: "The images its next frame makes that `--view-mode` and the viewport's `view_mode` name",
+                details: "\
+Each one's debug name (as `bloom 1` or `view depth`), what it holds and its size, in the order the
+frame makes them. A frame showing a part of shading makes none after the view's passes.
+",
+            },
+            Help {
+                name: "pixel",
+                usage: "pixel <X> <Y> [--own]",
+                summary: "What shading took and made at a pixel, as numbers",
+                details: "\
+To find what's wrong at a pixel: its material's values, its normal, and which light reaches it.
+Captures pixel X, Y, from the view's top left, not negative, as each part of shading, writing no PNG,
+with a pick and a read of the viewport, from one world, pausing the game for them if it plays. The
+view is as the viewport shows it, or with `--own`, as the game shows it on its own. Prints one JSON
+object:
+- `base_color`, `emissive`, `specular_color` (what it reflects head-on): linear RGB, from 0;
+- `normal` (with its normal map), `vertex_normal` (without): [x, y, z] in the world, -1 to 1;
+- `metallic`, `roughness` (from 0.045), `occlusion` (the share of the light from all around that
+  reaches the point): 0 to 1;
+- `direct_light`, `sky_light`, `reflection`, `diffuse_light`, `specular_light`, `shown` (the view's
+  pixel): sRGB bytes [r, g, b], 0 to 255, exposed and tonemapped as the view shows them, not linear;
+- `depth`: the view's reversed depth, 1 at the near plane and smaller farther, 0 where nothing drew;
+- `distance`: `near / depth` in world units, in front of the viewpoint, not from it; `null` where
+  nothing drew and without a perspective;
+- `entity`: what `pick` answers; and `size`, `at` and `ticks`;
+- `quantized`: values are read from 8-bit bytes, good to about 1/255, `distance` to about 3%.
+Every value is `null` for a pixel outside the view. On an unlit material, each part of shading but
+`base_color` is 0, and normals [-1, -1, -1].
+",
+            },
+            Help {
+                name: "input",
+                usage: "input [--hold <TICKS>] <EVENTS>",
+                summary: "Hand its layers input events, as its window would",
+                details: "\
+EVENTS is a JSON array of the API's input events, handed over in order as a frame starts:
+- a key down or up, by its W3C `code`: {\"key\":{\"key\":\"KeyW\",\"pressed\":true}};
+- text: {\"text\":\"w\"};
+- the cursor at a pixel of the view, from its top left: {\"cursor\":[X,Y]}; \"cursor_entered\",
+  \"cursor_left\";
+- the mouse's raw motion right and down, as with the cursor grabbed: {\"motion\":[X,Y]};
+- a mouse button: {\"button\":{\"button\":\"left\",\"pressed\":true}};
+- a scroll: {\"scroll\":{\"lines\":[0,1]}};
+- the keys' focus: {\"focused\":true};
+- N ticks before the events after it, 0 for none: {\"wait\":N};
+- the cursor at the pixel `world-to-screen` gives an entity, by ID or name, or a point of the world:
+  {\"aim\":\"Enemy 1\"}, {\"aim\":[26,0,-26]}. It's read as it's handed, after the waits before
+  it, so a moving target is aimed at where it is then. It fails with `api.unseen` where the view
+  doesn't show it, handing nothing after it;
+- a gamepad's button, its stick at [X,Y] (right and up positive, length 1 at most), or its trigger
+  from 0 to 1, on pad 0 unless `pad` says: {\"pad_button\":{\"button\":\"south\",\"pressed\":true}},
+  {\"pad_stick\":{\"stick\":\"left\",\"value\":[0.5,0]}},
+  {\"pad_trigger\":{\"trigger\":\"right\",\"value\":1}};
+- an action, by name as `actions` lists it: {\"action\":{\"name\":\"Jump\"}} presses a button, and
+  a `value` of 0 lets go; an axis takes -1 to 1, as {\"action\":{\"name\":\"Run\",\"value\":-1}},
+  and a pair of axes [X,Y]. It's handed as the first binding that gives the value, the others let
+  go of: keys and buttons give -1, 0 and 1; sticks and triggers, values between. A point takes
+  [X,Y] in the world, and is handed as an `aim` there. `api.no_action` names the actions for a
+  name no layer binds, and nothing is handed.
+
+A key or button stays down, and a stick or trigger away from rest, until an event lets go of it.
+A press of what's down already changes nothing: a layer sees a press only after a release. Without
+`--hold` or a wait, `input` prints at once what the tool's inputs hold down, `held` (`KeyR`,
+`mouse left`, `pad 0 south`...), and `already_down`, the presses that changed nothing; `{}` when
+neither has any. Paused, no tick sees the events before a `step`. With a wait, frames run no tick
+past it, and paused, it steps its ticks; it prints the status once the last event is handed, which
+lists `held` too, as `gg status` does.
+
+`--hold N` lets go of what the events press and leave down exactly N ticks (64 a second) after the
+last event, then prints the status, as `step` does. Events that leave nothing down, such as a
+click's, just run the N ticks. The next tick sees the release. Frames run no tick past it
+meanwhile. Paused, it steps the N ticks. The waits and N run 10,000 ticks at most together;
+past 30 s (1,920 ticks), give `--timeout`. Both are refused while the game is stopped.
+
+A click at (400, 300), then a tick:
+  gg input --hold 1 '[{\"cursor\":[400,300]}, {\"button\":{\"button\":\"left\",\"pressed\":true}},
+    {\"button\":{\"button\":\"left\",\"pressed\":false}}]'
+A drag from (330, 280) to (640, 390), the button down 8 ticks with the cursor at its end:
+  gg input --hold 8 '[{\"cursor\":[330,280]}, {\"button\":{\"button\":\"left\",\"pressed\":true}},
+    {\"cursor\":[640,390]}]'
+A jump held 20 ticks while running right, then a click on an enemy where it is then:
+  gg input --hold 1 '[{\"key\":{\"key\":\"KeyD\",\"pressed\":true}},
+    {\"key\":{\"key\":\"Space\",\"pressed\":true}}, {\"wait\":20},
+    {\"key\":{\"key\":\"Space\",\"pressed\":false}}, {\"aim\":\"Enemy 1\"},
+    {\"button\":{\"button\":\"left\",\"pressed\":true}},
+    {\"button\":{\"button\":\"left\",\"pressed\":false}}]'
+A run right with a 20-tick jump, by the actions `gg actions` names, let go of a tick after:
+  gg input --hold 1 '[{\"action\":{\"name\":\"Run\",\"value\":1}}, {\"action\":{\"name\":\"Jump\"}},
+    {\"wait\":20}, {\"action\":{\"name\":\"Jump\",\"value\":0}}]'
+A `.ui` button is pressed by name with `gg press`.
+",
+            },
+            Help {
+                name: "actions",
+                usage: "actions",
+                summary: "Its actions, what each control does, and the keys and pads bound to each",
+                details: "\
+Prints each action its layers bind, from the top layer down: `name`, `layer`, `kind`, `does` and
+`bindings`. `kind` is `button`, `axis` (-1 to 1), `axis2` ([x, y]) or `point` ([x, y] in the
+world, where the pointer meets z 0). `does` is what the game says it does: what its value moves,
+in what units, and when. Each binding lists what it reads: a button's source; an axis's negative,
+then positive; a pair of axes' left, right, down, up; a point's \"pointer\". Sources are named as
+`input` hands them: {\"key\":\"Space\"}, {\"button\":\"left\"}, {\"pad_button\":\"south\"},
+{\"pad_stick\":[\"left\",\"up\"]} or {\"pad_trigger\":\"right\"}.
+They're as bound now, with the player's own bindings over the game's. \"unbound\" is one whose
+source the player gave to another action.
+`input` sets an action by name: {\"action\":{\"name\":\"Jump\"}}.
+
+Then `controls`: what the layers read apart from their actions, each with its `layer`, `reads` and
+`does`. `reads` is a source, or the mouse's \"motion\", \"scroll\" or \"cursor\", which `input`
+hands as its events of those names. A look's `does` gives its radians a unit of motion.
+
+A layer lists them through `Layer::actions`, from its `Actions`' `describe` and
+`describe_control`; a game's layer that doesn't lists none. A game `new` made binds its actions in
+`actions.ron`, which holds what this lists, as RON, and binds again as it's saved.
+",
+            },
+            Help {
+                name: "press",
+                usage: "press <NODE> [--ui <UI>] [--ticks <N>]",
+                summary: "Click a `.ui` button or widget by name, as a player would",
+                details: "\
+NODE is a node's name, as `ui` lists it, with its item's key in a list: `row:vsync`. `--ui` names
+its UI, where several that take input have one so named. The click is at the middle of what shows of
+it, through `input`:
+- a button is pressed, a toggle flips, and a text field takes the focus, for `input`'s `text`;
+- a stepper goes to its next option. Where a label is at its middle, Enter steps it;
+- a slider takes its middle value. Where a label is at its middle it takes only the focus, and
+  `input`'s `ArrowLeft` and `ArrowRight` step it;
+- a drop-down opens or closes. With it open, `input`'s `ArrowDown` and `Enter` choose.
+`--ticks N` then runs N ticks before answering, as `step` does, so the game has acted on it.
+
+Prints the UI, the node, the pixel clicked `at`, the `ticks`, and `events`, what the UIs gave the
+game's layers. Each has its `ui`, its `kind`, its `node` and, where it has one, a `value` or `by`:
+- `pressed`; `focused`, the focus moved there; `changed`, with the `value` a widget took;
+- `stepped`, for a widget whose value is code's, with `by`, -1 or 1;
+- `next`, with `by`, `alt` and `back`, which have no node.
+No `events` means that no UI took the click, as when a panel covers the node, or that nothing came
+of it, as when a drop-down that had the focus opens.
+
+Refused, clicking nothing: `ui.disabled`, `ui.hidden` (it or a node above hidden, or scrolled or
+clipped out of sight), `ui.covered` (a drop-down's options are open, and take the click),
+`ui.wrong_kind` (no button or widget), `ui.no_input` (its UI takes no input, is hidden or didn't
+draw), `ui.no_node`, `ui.ambiguous_node` (give `--ui`), `ui.no_ui`.
+",
+            },
+            Help {
+                name: "snapshot",
+                usage: "snapshot [PATH]",
+                summary: "Write its world as a snapshot",
+                details: "At PATH, or in `snapshots` beside the game, which keeps the newest 8.\n",
+            },
+            Help {
+                name: "entities",
+                usage: "entities [<COMPONENT>] [--roots | --parent <ENTITY>] [--name <TEXT>]
+                [--fields <FIELDS>] [--skip <N>] [--take <N>] [--children <N>]",
+                summary: "List its entities, those with COMPONENT, N at a time (100)",
+                details: "\
+Each one's ID, name, parent, its first N children (16; `children_more` counts the rest) and
+components' types. `--with COMPONENT` is COMPONENT too.
+  --roots            Only roots: the level's top, not the nodes a model spawns
+  --parent ENTITY    Only ENTITY's children, in order, ENTITY as `entity` takes it
+  --name TEXT        Only those whose name holds TEXT, in any case
+  --fields FIELDS    Read fields of each too, under its `fields`, FIELDS split by `,`: a
+                     component's type for the whole component, or its type, `.` and a path as
+                     `get` takes it. An entity without the component goes without the field
+Every unit's position and health in one call:
+  gg entities Unit --fields Transform.translation,Unit.health
+Pages follow the order queries find entities in. While the game plays, an entity that gains or
+loses a component moves in it, so pages taken apart may skip it or list it twice.
+",
+            },
+            Help {
+                name: "entity",
+                usage: "entity <ENTITY> [--children <N>]",
+                summary: "An entity and its components' values",
+                details: "\
+ENTITY is an ID, or the name of the one entity with it: its `Name`, which `entities` lists. Prints
+its ID, name, parent, its first N children (16; `children_more` counts the rest, and `entities
+--parent` lists them) and components' values, and where they apply:
+- `bounds`, the sphere round what it and those under it draw, and `box`, the box along the world's
+  axes round the same, closer round a long wall or a scaled sprite;
+- `touching`, the entities its colliders touched at the last step of physics, each by ID and name
+  with whether a sensor's, and those a character hit as it moved or stands on.
+  A body whose transform or colliders were set since, as by `set`, is tested as they are now;
+- `instance`, for an instance's entity, its root or one its prefab gives: what differs from its
+  prefab, each component's fields, and the components it adds.
+",
+            },
+            Help {
+                name: "get",
+                usage: "get <ENTITY> <COMPONENT>[.<PATH>]",
+                summary: "A component's value, or its field at PATH, such as `translation.x`",
+                details: "\
+ENTITY is an ID or a name, as `entity` takes it. PATH follows its component's type and `.`, as
+`entities --fields` takes it, or comes as an argument of its own:
+  gg get Player Transform.translation.x
+  gg get Player Transform translation.x
+",
+            },
+            Help {
+                name: "types",
+                usage: "types [<TYPE>...] [--no-docs] | types --luau",
+                summary: "Its world's component types, their defaults and the types they hold",
+                details: "\
+Each with the value `add` gives it without one, and the descriptions of the types they hold, by
+which values are read and written. Every component's runs to some 100 KB: name the TYPEs to ask
+about, components or the types they hold, and only those come, with the types they hold.
+`--no-docs` leaves the types' and fields' docs out, for their shapes alone.
+  gg types PointLight RigidBody2D
+
+`--luau` writes them as Luau definitions for luau-lsp instead, to `gg.d.luau` beside the project's
+`project.ron`. Then `gg.component(\"Shard\")` returns the handles of `Shard`'s fields, and a
+misspelt field is an error in a `--!strict` script. `gg run` writes the file as its game starts.
+",
+            },
+            Help {
+                name: "hash",
+                usage: "hash",
+                summary: "Its world's hash",
+                details: "",
+            },
+            Help {
+                name: "cells",
+                usage: "cells",
+                summary: "Its world's cells, in a world of cells",
+                details: "\
+Those in, coming, kept, refused or filed; the streamed roots in each; which a scene save would
+write; and the streaming sources they come in around, the viewport's viewpoint among them while
+it's stopped.
+",
+            },
+            Help {
+                name: "assets",
+                usage: "assets [--kind <KIND>] [--skip <N>] [--take <N>]",
+                summary: "List its textures, models, fonts, prefabs and UIs, with their IDs",
+                details: "\
+By path from the asset root, N at a time (100), those of `--kind` (`texture`, `model`, `font`,
+`prefab` or `ui`): each one's ID, whether a layer has added it, and what's wrong with its ID file;
+and the ID files left without their assets.
+- ID files: the game, but a lockstep session's joiner, whose host does, writes each one's ID in a
+  file beside it, `<file>.meta`, as it starts and as it finds new files: commit it with its file. A
+  file renamed or moved alone keeps its ID, the game moving its ID file after it, unless it's edited
+  in the same step.
+- Reloads: an edited file of a texture, model, font, prefab, UI, sound or music the game has added
+  reloads in it, as a shader's does, with the nodes its `ModelRoot`s spawn, the instances its
+  `PrefabRoot`s link and the UIs of it. In a recorded run or a lockstep session, a model's nodes and
+  materials and a prefab's instances change as it next starts.
+",
+            },
+            Help {
+                name: "spectrogram",
+                usage: "spectrogram <SOUND> [--against <SOUND>] [--seconds <FROM,TO>] [--hz <LOW,HIGH>] [--width <N>] [--height <N>] [PATH]",
+                summary: "Write a sound's spectrogram as a PNG, and print what the sound measures; or where it differs from another",
+                details: "\
+To see a sound, which an agent can't hear. SOUND, `--against`, and any recordings a `.sound` file
+names are confined to the project's asset root (relative to it, as `sounds/hit.wav`, or an
+absolute path inside it; else `asset.outside_root`, or `engine.no_root` without a root). SOUND is
+WAV, Ogg Vorbis, FLAC or MP3, or a sound file (`.sound`), whose take 0 it renders. The game decodes
+it whole and writes the PNG at PATH, or in `captures` beside the game like a capture.
+- The image: time left to right over the whole sound or `--seconds`, 512 columns unless
+  `--width`; frequency up, spaced evenly in octaves from `low_hz` to `high_hz` (`--hz`), 256 rows
+  unless `--height`. Black is -80 dBFS or quieter, through purple and orange to pale yellow at 0
+  dBFS. Dashed gray lines mark 100 Hz, 1 kHz and 10 kHz, and a red strip along the top marks
+  columns with a clipped sample. Fewer octaves see pitch finer, a shorter stretch time.
+- What it prints: `seconds`, `rate`, `peak_db` and `rms_db` (dBFS, -120 for silence), `clipped`
+  (samples at full scale: more than a few is clipping), `silent` (seconds before and after the
+  sound), `loudest_hz`, `centroid_hz` (higher is brighter), and `bands` (the shares of energy
+  below 250 Hz, to 4 kHz, and above).
+- `--against`: compares SOUND with another, the target, both drawn from 0 to the longer one's end
+  over the frequencies both have. The image shows SOUND orange where it's louder, cyan where it's
+  quieter (full at 30 dB), and gray where they match. `compared` holds the target's facts,
+  `distance_db` (the mean difference a pixel, 0 for the same sound: smaller is closer), and the 8
+  `regions` that differ most, most first: their `seconds`, `hz`, `level_db` (positive where SOUND
+  is louder), `share` of the whole difference, each sound's `loudest_hz` there, and the `cents`
+  between them (1,200 an octave). Draw a region again with its `--seconds` and `--hz` to see it
+  finer.
+",
+            },
+            Help {
+                name: "fit-sound",
+                usage: "fit-sound <RECORDING> <PATH> [--tones <N>] [--bands <N>]",
+                summary: "Fit a recording with a sound file of tones and noise, and print how near it comes",
+                details: "\
+To make a sound like a recording as a sound file, short text to read and edit. RECORDING and PATH
+are confined to the project's asset root, named as `spectrogram`'s SOUND is. PATH is the sound file
+to write, ending `.sound`, as `sounds/zap.sound`; a file there is replaced, and a sounds folder's
+game adds it.
+- Tones are the recording's partials, at most `--tones` (16): sines whose pitch and level follow
+  them as curves. Noise is what's left, in at most `--bands` (6) bands split evenly in octaves:
+  white noise through a band-pass each, its level a curve. 32 together at most.
+- A tone or band stays only if the fit is nearer the recording with it, so a fit may hold fewer.
+- What it prints: the `path`, the `tones` and `bands` it holds, and `compared`, as `spectrogram
+  PATH --against RECORDING` prints it: `distance_db`, smaller nearer, and the regions that differ
+  most. Draw one with `spectrogram` to see it, edit the file, and compare again.
+- The fit is mono, and the window it hears through blurs time by some 20 ms either way. `gg
+  refine-sound PATH RECORDING` brings it nearer, sharpening what the window blurred.
+",
+            },
+            Help {
+                name: "refine-sound",
+                usage: "refine-sound <SOUND> <RECORDING> [--path <PATH>] [--tries <N>]",
+                summary: "Move a sound file's numbers to bring it nearer a recording, and print how near it comes",
+                details: "\
+To bring a sound file, written by hand or by `fit-sound`, nearer a recording. SOUND, RECORDING,
+`--path`, and any recordings the `.sound` file names are confined to the project's asset root,
+named as `spectrogram`'s SOUND is. The file is rewritten in place, or written at `--path`, only
+where a number moved, so its comments and layout stay.
+- The search moves frequencies, levels and times: a step up and down at a time, and a curve's or
+  envelope's levels or frequencies together. It keeps what brings the file nearer and halves a
+  step that doesn't. It ends when each step is at its finest, or after `--tries` (1,000) renders.
+- Ranges, pans, the sound's length and names stay, so write the layers the sound needs first.
+- What it prints: the `path`, `before_db`, the `numbers` it could move, how many it `changed`,
+  the `tries` it took, and `compared`, as `fit-sound` prints it.
+- A try takes some 20 ms on 18 cores in a development build, so it waits for the game's answer
+  for 120 s unless given `--timeout`.
+",
+            },
+            Help {
+                name: "ui",
+                usage: "ui | ui check [FILE...] [--theme <FILE>]",
+                summary: "Each UI its layers added, laid out: nodes' rectangles and state. `ui check` checks UI files",
+                details: "\
+`ui` prints the `view`'s size in pixels and `uis`, in the order layers added them, the engine's own
+pages among them. Each UI has:
+- its `name`, as scripts and `press` know it, its `asset` and its file's `path`, and the run's
+  `theme`, null for the engine's own;
+- `showing`, whether it's shown or still leaving; `drawn`, whether the last frame drew anything of
+  it, and in how many `runs` of draws; `input`, whether it takes any; and its `focus`;
+- `data`, each name its file declares with the value it holds, whether code, the player or the file
+  gave it. To see a state without playing to it, change the file's default;
+- `nodes`, while it's showing, in the file's order.
+Each node has:
+- its `name`, its `kind`, and its `parent`'s place among the nodes;
+- where it has them, the `key` of its list's item, its `style`, and the `component` it's written in;
+- `rect`, [x, y, width, height] from the view's top left in canvas units, 1,080 to the view's
+  height, and `pixels`, the same in the view's pixels, as `input` clicks at and `capture` has them;
+- `visible`, whether it and those above it show; `text`, what it says; and a widget's `value`;
+- `disabled`, `focused` and `pressed`, for a button or widget; `states`, the names of the states and
+  flags that hold of it, as styles name them; `opacity`, below 1; and `offset`, if it's moved.
+Press a button or widget by name with `press`.
+
+`ui check` needs no game. It reads each FILE, a `.ui` file or a theme (`.theme`), and the files it
+`use`s, as a game does, and looks in the project for the fonts, images and sounds they name. FILE is
+a path from the working directory, or else from the project's asset root. Without one, it checks
+every UI file and theme of the project.
+  --theme <FILE>  Check the UI files with this theme over the engine's default, in place of the one
+                  that `project.ron` names as the game's `theme`
+Prints a line for each fault, then one for the check. A fault has:
+- `file`, `line` and `column`, both from 1, the column in characters. One of the whole file, such as
+  a file that isn't there, has only `file`;
+- `level`: `error`, or `warning` for what a game takes though it's likely a mistake, such as a
+  theme's token that nothing reads and that's nearly one of the engine's;
+- `code`: `ui.*`, as gg-ui's reference lists them, or `asset.no_font`, `asset.no_texture` or
+  `asset.no_sound` for an asset the project doesn't have;
+- `message`: what's wrong, and what to write instead; and `source`, the line it's on.
+The check's line has `ui_check`, `passed` or `failed`; how many `files`, `faults` and `warnings`;
+the `theme`; and, if it failed, the `reference` of the language. Exits 1 on an error; a warning fails
+nothing. A file's assets are looked for once the file has no other fault. A file outside every
+project has its assets looked for in `--project`'s. The engine's own pages are checked in its
+checkout, by name: `gg ui check crates/gg-engine/assets/front_end/*.ui`.
+",
+            },
+            Help {
+                name: "apply",
+                usage: "apply [--play] <OPERATIONS>",
+                summary: "Apply operations as one edit, all or none, which `undo` takes back",
+                details: "\
+OPERATIONS is a JSON array of the API's operations, applied between ticks, in order. Each `id` and
+`parent` is an entity's ID or the name of the one entity with it. A value V is shaped as `entity`
+shows it, a field left out taking its default; `types` describes each type's fields.
+- {\"create\":{\"components\":{C:V,...},\"parent\":ENTITY,\"id\":ID}} spawns an entity, the last of
+  `parent`'s children; without `parent`, a root; without `id` (16 hex digits), one drawn;
+- {\"duplicate\":{\"id\":ENTITY,\"copies\":[ID,...]}} copies it and its descendants;
+- {\"delete\":{\"id\":ENTITY}} despawns it and its descendants;
+- {\"add\":{\"id\":ENTITY,\"component\":C,\"value\":V}} gives it C, as V or C's default;
+- {\"remove\":{\"id\":ENTITY,\"component\":C}} takes C away;
+- {\"set\":{\"id\":ENTITY,\"component\":C,\"path\":P,\"value\":V}} sets a field, as `set` does;
+- {\"reparent\":{\"id\":ENTITY,\"parent\":ENTITY}} makes it the last of `parent`'s children, or a
+  root for null, moving with it; `\"in_place\":true` keeps its place in the world;
+- {\"unlink\":{\"id\":ENTITY}} unlinks a prefab's instance into entities of its own;
+- {\"revert\":{\"id\":ENTITY,\"component\":C,\"path\":P}} sets a field of an instance's entity back
+  to its prefab's.
+Prints the ticks, the IDs its creates and duplicates spawned and, without `--play`, a `note`
+whether the world as edited keeps the edit. It doesn't where it refused what the playing copy took,
+as an edit of an entity the copy's code spawned: `not_kept` then says why. A kinematic platform:
+  gg apply '[{\"create\":{\"components\":{\"Name\":\"Lift\",
+    \"Transform\":{\"translation\":[5,1,0],\"scale\":[3,0.5,1]},
+    \"RigidBody2D\":{\"body_type\":\"Kinematic\"},\"BoxCollider2D\":{}}}}]'
+`gg scene save` then writes the world to its scene file.
+
+While a project's game plays a copy of its world as edited, an edit passes through to that world
+(`gg help play`). `--play` changes the copy alone, as its ticks do, for a test's setup: `stop`
+drops it and a scene save leaves it out, and `undo` and `redo` step it in the copy alone. Where no
+copy plays, it's any edit. Fails with `api.stopped` while the game is stopped.
+",
+            },
+            Help {
+                name: "save-prefab",
+                usage: "save-prefab <ENTITY> [PATH]",
+                summary: "Save an entity and its descendants as a new prefab, linked to it",
+                details: "\
+Writes the prefab and its ID file at PATH, in a folder under the asset root that its scan reaches,
+made if missing, or in `prefabs` named after the entity, writing over nothing; and links ENTITY to
+it as one edit, which `undo` unlinks, leaving the file. Its entities keep their IDs. While a copy
+plays, it saves them as the world as edited has them. Prints the prefab's path and name. ENTITY is
+an ID or a name, as `entity` takes it. The run that saves it has it loaded; a run started afresh has
+it only where code loads it (`Context::add_prefab`) or a scene names it, as a script's spawn needs.
+",
+            },
+            Help {
+                name: "set",
+                usage: "set [--play] <ENTITY> <COMPONENT>[.<PATH>] <VALUE>",
+                summary: "Set a component's field, or the whole component, as one edit",
+                details: "\
+PATH is a field, such as `translation.x`; without one, VALUE is the whole component. It follows its
+component's type and `.`, as `get` takes it, or comes as an argument of its own, empty for the
+whole. VALUE is JSON, or else a string, shaped as `entity` shows values. ENTITY is an ID or a name.
+`--play` changes the playing copy alone, as `apply`'s does: a test's setup, kept out of the world as
+edited and its scene file. Without it, the answer's `note` says whether the world as edited keeps
+the edit, as `apply`'s does. VALUE that starts as JSON does (`[`, `{`, `\"`, a digit, `-`, `true`,
+`false` or `null`) must be JSON.
+  gg set Player Player.speed 9
+  gg set Player Transform translation '[0, 2, 0]'
+  gg set --play Fight Fight.player_hp 0
+",
+            },
+            Help {
+                name: "undo",
+                usage: "undo [--author <NAME>] [--force]",
+                summary: "Undo gg's last edit, or author NAME's, printing it, or `null` if there's none",
+                details: "\
+An author is an MCP client's name, `gg`, a scene file's path, as `scenes/grid.ron`, or `inspector`,
+the game's own Inspector. An undo that would change what another author set since is refused and
+kept (`ops.overwrites`), naming them: undo theirs first, or `--force` it over theirs. What the
+game's ticks changed refuses nothing.
+",
+            },
+            Help {
+                name: "redo",
+                usage: "redo [--author <NAME>] [--force]",
+                summary: "Redo the last edit gg, or NAME, undid",
+                details: "Refused and forced like `undo`.\n",
+            },
+            Help {
+                name: "edits",
+                usage: "edits [--author <NAME>] [--last <N>]",
+                summary: "Each author's edits, or NAME's: those to undo and those to redo",
+                details: "\
+The last N (20) of each, those `undo` and `redo` step first; `done_more` and `undone_more` count
+the rest. A log keeps an author's last 1,000 edits.
+",
+            },
+            Help {
+                name: "logs",
+                usage: "logs [<LEVEL>] [--code <CODE>] [--last <N>] [--follow]",
+                summary: "Its log's last events at LEVEL (`warn`) and above",
+                details: "\
+Prints a line per event, as its JSON log has it, of the last N (200) of the 10,000 the game keeps;
+with `--follow`, then each as it's logged, until the game ends. If events were skipped (dropped for
+newer ones or over 1 MiB), a JSON warning (`gg.logs_missed`) naming `missed` goes to stderr. LEVEL is `error`, `warn`,
+`info`, `debug` or `trace`, given alone or as `--level`. `--code` keeps only the events whose code
+starts with CODE: `--code script.` for every script's error, `--code play.not_kept` for one code. A
+game's own `info!` lines, such as a goal reached, need `gg logs info`. An agent can't hear the
+game, but it logs each sound or music started, at `debug`: `Sound started` or `Music started`,
+with `silent` where it has no output, as headless. Paused, as for the ticks `step` runs, none
+starts.
+",
+            },
+            Help {
+                name: "system",
+                usage: "system [--last <N>]",
+                summary: "What the machine does as it runs: CPU, other processes, power, heat",
+                details: "\
+Prints the readings a thread of the game takes each second, so at most a second old, even while
+frames hang: the first as it started (`start`), the latest (`now`), the last N (5) of the 300 it
+keeps (`recent`), and all of them summed up (`run`). A reading has the CPUs' busy share, of them
+all, 0 to 1; the game's share (`process_cpu`); the three busiest other processes; the load; memory;
+the battery and low-power mode; macOS's thermal pressure, `nominal` to `sleeping`; Linux's sensors
+in °C; and the GPU's busy share, with NVIDIA's temperature, clock and power. What an OS gives only
+to root is left out: macOS and Windows give no temperature, and macOS only the user's own
+processes, so `unlisted_cpu` is what root's, other users' and the kernel took. A game started with
+`--no-system` reads nothing (`api.no_system`). Each run logs `engine.system` as it starts and ends,
+the end's with the summary.
+",
+            },
+            Help {
+                name: "debug",
+                usage: "debug [break <SCRIPT> [<LINE>...] | pause | continue | into | over | out]
+                [--wait <SECONDS>]",
+                summary: "Debug its Luau scripts: breakpoints, stepping, the stack and its locals",
+                details: "\
+Prints the debugger: where a script has stopped, with its stack and each function's locals and
+upvalues; the pause or step under way; the breakpoints; and the scripts.
+  break <SCRIPT> [<LINE>...]  Set SCRIPT's breakpoints, by its path from the project's root, such
+                              as `scripts/spin.luau`, at each LINE or the next line with code, in
+                              place of those it had; no LINE clears them
+  pause                       Stop the next line a script runs
+  continue                    From a stop, go on to the next
+  into, over, out             From a stop, step
+  --wait <SECONDS>            Wait up to SECONDS, at most 10, for a script to stop, if none has
+A stopped script waits inside its tick, and the game with it. The commands but `debug`, `logs` and
+`sessions` wait too, until `debug` has it go on. `gg run` doesn't take it for hung. A stop no
+`debug` asks about for 2 minutes goes on, every breakpoint cleared, as its client may have ended
+(`script.unattended`): ask `debug` meanwhile to keep it.
+",
+            },
+            Help {
+                name: "quit",
+                usage: "quit",
+                summary: "End it cleanly, as closing its window does, without asking",
+                details: "\
+With no game, as after a failed build, the `gg run` waiting for a change to rebuild it ends instead,
+answering `{\"run\": PID}`, its process.
+",
+            },
+            Help {
+                name: "retry",
+                usage: "retry",
+                summary: "Send the last unanswered call that changed it again, done once",
+                details: "\
+A command that changes the game goes with a key. If no answer comes (`api.timeout`, `api.closed`),
+the game may have taken it, and gg keeps it for that game: `retry` sends it again with that key,
+and the game answers as it did rather than doing it again. The game's end forgets it. Fails with
+`gg.no_retry` if none is kept; `api.forgotten`, doing nothing, if the game no longer keeps its
+answer, having answered 64 keyed calls since; and `gg.no_keys` for a game of an older engine, which
+ignores keys.
+",
+            },
+            Help {
+                name: "call",
+                usage: "call <METHOD> [<PARAMS>]",
+                summary: "Send METHOD with PARAMS, as JSON, and print what it answers",
+                details: "",
+            },
+        ],
+    ),
+    (
+        "Make art",
+        &[Help {
+            name: "art",
+            usage: "art up [N] [--tag NAME] | art ls | art down [PORT...]
+                art run [FILE.py] [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep]
+                art look [NAME]
+                art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions N]
+                    [--gutter PX] [--columns N] [--no-shadow]
+                art lint MODEL...
+                art status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S]
+                art craft APP tools | commands [FILTER] | call TOOL [JSON] | run STEPS.json
+                    [--images DIR] [--timeout S]
+                art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] [--colors N]
+                    [--outline #RRGGBB] [--normals N] [--inexact]",
+            summary: "Make art: run code in headless Blenders and Craft apps, bake sprites, make \
+                      pixel art, build recipes",
+            details: "  up [N]      Start N workers (1): Blenders without windows, reading none of the user's
+              settings, that run code sent to them. They run on until `art down`
+  ls          The workers: port, pid, Blender's version, log, and `idle` or `busy`
+  down        Stop the workers on these ports, or every one, killing one that doesn't quit in
+              10 s; never a process the OS gave a worker's pid since
+  run         Run FILE.py, or CODE, inside Blender with `bpy`, `gg` (the engine's tools/blender
+              library) and `args` (--args' object) in scope, and print what it sets `result` to,
+              with what it printed. On the worker on --port, else an idle one, else on one
+              started for the run and stopped after it, unless --keep. Blender's data persists
+              between runs on a worker; Python's globals don't. --timeout: seconds (3600)
+  look        The look NAME, or every look: the project's `looks/NAME.ron`, else a built-in one
+              (`iso`, `oblique`), with its camera's rotation and where a metre along each axis
+              lands on screen
+  bake        Draw glTF models into sprite sheets in look NAME, with the cooker of the engine the
+              project builds with: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
+              PATH.shadow.png, PATH.glow.png (emissive materials) and PATH.tint.png (materials
+              named `..._tint`) where they apply. PATH.sheet describes them. A model is a column
+              of a cell per direction, every cell framed alike: round the models' origin, or
+              --tile M, a square of ground M metres a side that tiles. --gutter repeats each
+              cell's edge PX pixels round it; --columns wraps models into rows
+  lint        What in each glTF model the engine or the baker would read wrongly: errors and
+              warnings, with the triangles it draws and its bounds
+  status      Each recipe, `art/NAME.art` beside the project's manifest, and its state: fresh,
+              unbuilt, stale (the files that changed), missing or edited (outputs changed since
+              it built them). Reads only the files and their stamps, `art/NAME.stamp`
+  build       Build those recipes, or every one that isn't fresh: run its script in a worker
+              (an idle one, else one started for the build), lint the models it writes, bake its
+              sheets, run its Craft steps, make its pixel art, then stamp it. --force builds
+              fresh ones, and overwrites edited outputs. Under `gg run`, a recipe builds as it or
+              a file it reads is saved
+  craft       Work in a headless session of Craft APP: photocraft, vectorcraft or anicraft. It
+              reads the project's art/ and asset root and writes only under the asset root;
+              outside a project, the current folder. `tools` lists its tools; `commands` its
+              engine's commands with their parameters, those holding FILTER; `call` runs one
+              tool; `run` runs STEPS.json, an array of {\"tool\", \"args\"}, in one session,
+              where `{assets}` and `{art}` in strings are those folders' absolute paths. Images
+              a tool gives are saved in --images DIR (the state folder's `craft`) and named.
+              --timeout: seconds each answer may take (300)
+  pixel       Make PICTUREs, and the sheets at --sheet PATH, pixel art, in place: alpha 0 or
+              255 at --alpha (128; `none` leaves it), one palette of --colors fitted in OKLab,
+              an --outline inside the silhouette, a sheet's normals cut to --normals directions.
+              A sheet's normal and surface maps take its colors' alpha. Their ID files say
+              `exact`, so packages keep them as RGBA8 rather than BC7, unless --inexact
+Blender is GG_BLENDER, else the OS's usual install, else `blender` on the PATH; version 5.3 or
+later. A Craft app's command-line tool is GG_PHOTOCRAFT, GG_VECTORCRAFT or GG_ANICRAFT, else the
+one `gg setup` installed. Workers' records and logs are in the user's GGEngine folder, under
+`art`. A recipe is RON: `blender: Some((script, args, writes, uses))`, `bake: Some((models,
+sheet, look, frame, directions, gutter, columns, shadow))`, `craft: Some((app, steps, writes,
+uses))` and `pixel: Some((pictures, alpha, colors, outline, normals, exact))`, run in that
+order; ARCHITECTURE.md's Art says more.
+",
+        }],
+    ),
+    (
+        "Serve agents",
+        &[Help {
+            name: "mcp",
+            usage: "mcp",
+            summary: "Serve the tool API to an agent that speaks MCP, on stdin and stdout",
+            details: "\
+A tool for each command that talks to a game but `quit`, `call`, `logs --follow`, and `capture`'s
+and `snapshot`'s PATHs; and `help`, which answers a tool's command's help, as tools' descriptions
+are kept short. Its `capture` answers the PNG's path, and with `inline` the PNG; `scene`'s
+and `save-prefab`'s paths are from the game's asset root. Each call reaches the game the options
+choose, kept to what `--grant` grants, as the agent: its MCP client's name authors its edits.
+`art` runs Python as the user, so `--grant` refuses it (`api.ungranted`). Calls run side by side,
+so a long `wait` holds up no other; one the client cancels goes unanswered.
+`wait` and `rebuild` wait 50 s unless given `timeout_s`, under the minute clients give a call.
+",
+        }],
+    ),
+];
+
+pub(crate) fn overview() -> String {
+    let mut text = OVERVIEW.to_owned() + "\n";
+    for (group, commands) in COMMANDS {
+        text += &format!("{group}:\n");
+        for help in commands.iter() {
+            text += &format!("  {:<12} {}\n", help.name, help.summary);
+        }
+    }
+    text + "\n" + OPTIONS.trim_end()
+}
+
+/// The help of command `name`.
+///
+/// Fails with `gg.args` for an unknown name, and the failure names the known ones.
+pub(crate) fn section(name: &str) -> Result<String, Failure> {
+    let all = COMMANDS.iter().flat_map(|(_, commands)| commands.iter());
+    let Some(help) = all.clone().find(|help| help.name == name) else {
+        let known: Vec<String> = all.map(|help| format!("`{}`", help.name)).collect();
+        return Err(bad(format!(
+            "there's no command `{name}`: it's one of {}",
+            known.join(", ")
+        )));
+    };
+    let mut text = format!("Usage: gg {}\n\n{}.", help.usage, help.summary);
+    if !help.details.is_empty() {
+        text += "\n\n";
+        text += help.details.trim_end();
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Command, parse};
+    use crate::codes;
+
+    fn parsed(args: &[&str]) -> Result<Command, Failure> {
+        let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+        parse(&args)
+    }
+
+    #[test]
+    fn viewports_help_names_every_pass() {
+        let viewport = section("viewport").expect("a `viewport` section");
+        for pass in gg_api::Pass::ALL {
+            let name = serde_json::to_value(pass).expect("a name");
+            let name = name.as_str().expect("a string");
+            assert!(viewport.contains(&format!("`{name}`")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_help_names_every_part_of_shading() {
+        let capture = section("capture").expect("a `capture` section");
+        let pixel = section("pixel").expect("a `pixel` section");
+        for name in gg_api::pixel::SHADING {
+            for help in [&capture, &pixel] {
+                assert!(help.contains(&format!("`{name}`")), "{name}: {help}");
+            }
+        }
+    }
+
+    /// Each code `gg help` names is one that a `codes.rs` gg builds with declares, or one of
+    /// `ELSEWHERE`'s. So the help can't name a code gg's crates no longer have.
+    #[test]
+    fn the_help_names_declared_codes() {
+        // The engine's codes, which gg doesn't build with, and names shaped like codes.
+        const ELSEWHERE: [&str; 29] = [
+            "api.forgotten",
+            "api.no_action",
+            "api.no_system",
+            "api.stopped",
+            "api.unseen",
+            "asset.no_font",
+            "asset.no_sound",
+            "asset.no_texture",
+            "asset.outside_root",
+            "engine.no_root",
+            "ops.overwrites",
+            "scene.applied",
+            "script.error",
+            "script.unattended",
+            "snapshot.changed",
+            "ui.ambiguous_node",
+            "ui.covered",
+            "ui.disabled",
+            "ui.hidden",
+            "ui.no_input",
+            "ui.no_ui",
+            "about.toml",
+            "actions.ron",
+            "clippy.toml",
+            "env.ps1",
+            "env.sh",
+            "fetch.ron",
+            "project.ron",
+            "translation.x",
+        ];
+        let mut help = overview();
+        for command in COMMANDS.iter().flat_map(|(_, commands)| commands.iter()) {
+            help += &section(command.name).expect("a section");
+        }
+        let alls = [
+            codes::ALL,
+            gg_api::codes::ALL,
+            gg_art::codes::ALL,
+            gg_core::codes::ALL,
+            gg_ui::codes::ALL,
+        ];
+        let declared = |name: &str| {
+            alls.iter()
+                .flat_map(|all| all.iter())
+                .any(|&(code, _)| code == name)
+        };
+        let named: Vec<&str> = (help.split('`').skip(1).step_by(2))
+            .filter(|&name| gg_diag::is_code(name))
+            .collect();
+        for name in &named {
+            assert!(
+                declared(name) || ELSEWHERE.contains(name),
+                "`gg help` names `{name}`, which no `codes.rs` gg builds with declares"
+            );
+        }
+        for name in ELSEWHERE {
+            assert!(named.contains(&name), "`gg help` no longer names `{name}`");
+        }
+    }
+
+    #[test]
+    fn help_lists_each_command_and_prints_its_section() {
+        let Ok(Command::Help(overview)) = parsed(&[]) else {
+            panic!("help");
+        };
+        assert!(matches!(parsed(&["help"]), Ok(Command::Help(listed)) if listed == overview));
+        for help in COMMANDS.iter().flat_map(|(_, commands)| commands.iter()) {
+            let name = help.name;
+            let listed = format!("  {name} ");
+            let shown = overview.lines().any(|line| line.starts_with(&listed));
+            assert!(shown, "{name}");
+            let refused = parsed(&[name]).err().map(|failure| failure.message);
+            let unknown = refused.is_some_and(|message| message.contains("there's no command"));
+            assert!(!unknown, "{name}");
+            for args in [["help", name], ["--help", name], [name, "--help"]] {
+                let Ok(Command::Help(text)) = parsed(&args) else {
+                    panic!("{args:?}");
+                };
+                assert!(text.starts_with(&format!("Usage: gg {name}")), "{text}");
+                assert!(text.contains(help.summary), "{text}");
+                assert!(text.contains(help.details.trim_end()), "{text}");
+            }
+        }
+        let game_help = parsed(&["run", "sandbox", "--", "--help"]);
+        assert!(
+            !matches!(game_help, Ok(Command::Help(_))),
+            "the game's own `--help`"
+        );
+        let refused = parsed(&["help", "nonsense"]).err().expect("refused");
+        assert_eq!(refused.code, codes::GG_ARGS.as_str());
+        for named in ["`nonsense`", "`run`", "`save-prefab`", "`gg help`"] {
+            assert!(refused.message.contains(named), "{}", refused.message);
+        }
+    }
+}

@@ -39,7 +39,7 @@ Each edit is marked `GG:`. Every rate is in `luau/VM/src/ggcharge.h`, beside how
 | `ltablib.cpp` | `table.foreach`, `table.maxn`, `table.clear` and `table.clone`. `table.move`, `table.insert` and `table.remove` settle what each value they move owed |
 | `lbuiltins.cpp`, `laux.cpp`, `lmathlib.cpp`, `lutf8lib.cpp` | Strings converted to numbers: the `tonumber` builtin, `luaL_checknumber`, `luaL_checkinteger`, `luaL_checkunsigned`, `math.noise` and a `utf8.codes` iterator's place; `luaL_addvalueany`'s `__tostring` strings. The `table.insert` and `rawset` builtins settle what their insert owed |
 | `luau/Compiler/src/Builtins.cpp`, `Compiler.cpp` | `disabledBuiltins` disables matching builtins unconditionally; `--!optimize`, `--!native` and `@native` cannot override `optimizationLevel` |
-| `luau/Common/include/Luau/ggpow.h` (new) | `gg_luau_pow`, which gg-engine's `luau/hooks.rs` defines |
+| `luau/Common/include/Luau/ggpow.h` (new) | `gg_luau_pow`, which gg-engine's `luau/hooks/raw.rs` defines |
 | `lnumutils.h`, `lvmexecute.cpp`, `lbuiltins.cpp`, `lmathlib.cpp` | The VM's powers through `gg_luau_pow`: `^` of numbers, of a constant exponent and of strings, and Luau's own `math.pow`, which the engine's replaces. POWK goes without its shortcuts for 2, 0.5 and 3 |
 | `luau/Compiler/src/ConstantFolding.cpp`, `BuiltinFolding.cpp`, `luau/Bytecode/include/Luau/Sccp.h` | The powers the compiler and the bytecode's optimizer fold, through `gg_luau_pow` |
 | `src/lib.rs` | `Build::GG_PATCHED`, and a rebuild of Luau when its C++ changes. `Build::enable_codegen`, which mlua-sys calls, refuses the JIT, and the code that built `CodeGen` and `Inliner` is gone |

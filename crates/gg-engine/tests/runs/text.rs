@@ -116,10 +116,6 @@ impl Layer for Texts {
 }
 
 pub(super) fn run() {
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-        return;
-    }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("text");
     fs::create_dir_all(&dir).expect("the test's directory is made");
     let bold = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter/Inter-Bold.ttf");

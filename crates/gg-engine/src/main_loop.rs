@@ -469,7 +469,11 @@ pub(crate) fn start(
         Some(snapshot) => {
             let (ticks, stopped) = stack.restore(cx, &snapshot, serves)?;
             stepper.start_at(ticks);
-            (stopped, snapshot.paused)
+            #[cfg(feature = "dev")]
+            let paused = snapshot.paused;
+            #[cfg(not(feature = "dev"))]
+            let paused = false;
+            (stopped, paused)
         }
         None => {
             stack.attach(cx)?;
@@ -830,10 +834,7 @@ pub(crate) struct Stepper {
     /// The ticks the run has run, in whichever world.
     ticked: u64,
     /// Whether the run started from a snapshot.
-    #[cfg_attr(
-        not(feature = "dev"),
-        allow(dead_code, reason = "only the tool API asks")
-    )]
+    #[cfg(feature = "dev")]
     restored: bool,
     /// The whole ticks the time owed held that no frame ran.
     dropped: u64,
@@ -867,7 +868,10 @@ impl Stepper {
     /// Numbers the ticks on from the starting snapshot's `ticks`.
     pub(crate) fn start_at(&mut self, ticks: u64) {
         self.ticks = ticks;
-        self.restored = true;
+        #[cfg(feature = "dev")]
+        {
+            self.restored = true;
+        }
     }
 
     /// Numbers the ticks on from `ticks`, those of a world that replaced the world mid-run.

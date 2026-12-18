@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread;
 use std::time::Duration;
 
 use gg_api::{Client, DebugAction, Debugging, Failure, Session, StopReason, Variable};
@@ -428,7 +427,7 @@ fn breakpoints(script: &str, lines: &BTreeSet<u32>) -> Value {
 fn connect(session: Session, client: String) -> Link {
     let (asks, asked) = mpsc::channel::<Value>();
     let (answer, answers) = mpsc::channel();
-    thread::spawn(move || {
+    crate::spawn_named("gg-ed-debug", move || {
         let connected = Client::connect(&session, &client, WAIT);
         let mut client = match connected {
             Ok(client) => client,

@@ -57,19 +57,19 @@ pub(crate) struct Decoded {
     /// audio file is one take.
     pub(crate) takes: Box<[usize]>,
     /// The files it was read from, its own first: a sound file's recordings follow.
-    #[cfg_attr(
-        not(feature = "dev"),
-        allow(dead_code, reason = "development builds alone watch files")
-    )]
+    #[cfg(any(feature = "dev", test))]
     pub(crate) files: Vec<PathBuf>,
 }
 
 impl Decoded {
     /// An audio file's sound, read from `path`: one take.
     fn whole(data: StaticSoundData, path: &Path) -> Self {
+        #[cfg(not(any(feature = "dev", test)))]
+        let _ = path;
         Self {
             takes: Box::new([data.frames.len()]),
             data,
+            #[cfg(any(feature = "dev", test))]
             files: vec![path.to_path_buf()],
         }
     }

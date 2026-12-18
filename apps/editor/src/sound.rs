@@ -33,7 +33,6 @@ use std::io::Read as _;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 
 use gg_api::{Compared, SoundFacts, SoundRegion};
 use gg_engine::egui::{
@@ -81,14 +80,7 @@ const PLAYHEAD: Color32 = Color32::from_rgb(120, 255, 140);
 /// Whether the file at `path` is one a spectrogram decodes: WAV, Ogg Vorbis, FLAC or MP3, or a
 /// sound file, by its extension in any case.
 pub fn is_sound(path: &Path) -> bool {
-    let extension = path
-        .extension()
-        .map(|extension| extension.to_ascii_lowercase());
-    extension.is_some_and(|extension| {
-        ["wav", "ogg", "flac", "mp3", "sound"]
-            .map(Into::into)
-            .contains(&extension)
-    })
+    gg_api::asset::has_extension(path, gg_api::asset::SOUND_EXTENSIONS)
 }
 
 /// What plays a sound to listen to it, and records one: the editor's [`Context`], or a test's.
@@ -320,7 +312,7 @@ impl Spectrograms {
         }
         let (send, decoded) = mpsc::channel();
         let read = path.clone();
-        thread::spawn(move || {
+        crate::spawn_named("gg-ed-snd-cmp", move || {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the panel may have moved on, and then nothing waits for the sound"
@@ -349,7 +341,7 @@ impl Spectrograms {
     pub fn open(&mut self, path: PathBuf) {
         let (send, drawn) = mpsc::channel();
         let read = path.clone();
-        thread::spawn(move || {
+        crate::spawn_named("gg-ed-snd-open", move || {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the panel may have moved on, and then nothing waits for the sound"
@@ -524,7 +516,7 @@ impl Looked {
     fn read_again(&mut self, path: &Path) {
         let (send, read) = mpsc::channel();
         let path = path.to_owned();
-        thread::spawn(move || {
+        crate::spawn_named("gg-ed-snd-read", move || {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the panel may have moved on, and then nothing waits for the sound"
@@ -954,7 +946,7 @@ impl Looked {
         let (send, drawn) = mpsc::channel();
         let (sound, span) = (self.sound.clone(), self.span);
         let against = self.against.as_ref().map(|against| against.sound.clone());
-        thread::spawn(move || {
+        crate::spawn_named("gg-ed-snd-draw", move || {
             let picture = match against {
                 Some(against) => Picture::Two(Box::new(sound.compare(&against, size, span))),
                 None => Picture::One(sound.draw(size, span)),
@@ -1332,6 +1324,8 @@ fn differences<'a>(ui: &mut egui::Ui, compared: &'a Compared) -> Option<&'a Soun
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::thread;
+
     use gg_engine::egui::{Event, PointerButton, RawInput};
 
     use super::*;

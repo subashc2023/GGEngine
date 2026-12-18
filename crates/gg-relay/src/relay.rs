@@ -68,6 +68,9 @@ pub(crate) const REFUSAL_LOGS: Rate = Rate {
     burst: 10,
 };
 
+/// How long an accept thread suppresses repeated accept errors after warning about one.
+const ACCEPT_WARN_INTERVAL: Duration = Duration::from_secs(10);
+
 /// UDP binds a second the relay answers for one end of a pair, in bursts of up to 12.
 ///
 /// An end binds once a second, and twice when proving a new address or renewing its proof, so
@@ -129,6 +132,12 @@ impl Datagrams {
 /// answer as its own family, and the relay keys a pair's ends by address, so each is kept unmapped.
 fn canonical(address: SocketAddr) -> SocketAddr {
     SocketAddr::new(address.ip().to_canonical(), address.port())
+}
+
+/// Shuts down `stream` in `how`, ignoring errors when the peer is already closed.
+fn shutdown_quietly(stream: &TcpStream, how: Shutdown) {
+    #[expect(clippy::let_underscore_must_use, reason = "peer may already be closed")]
+    let _ = stream.shutdown(how);
 }
 
 /// The times a relay waits and holds for: [`ANSWER`], [`TAKE`], [`KEPT`] and [`PROOF`], except in
@@ -193,6 +202,39 @@ impl Refusals {
             self.unlogged += 1;
             None
         }
+    }
+}
+
+/// Throttles repeated accept errors on one thread to at most one warning per
+/// [`ACCEPT_WARN_INTERVAL`].
+#[derive(Default)]
+struct AcceptWarnings {
+    last: Option<Instant>,
+    suppressed: u64,
+}
+
+impl AcceptWarnings {
+    /// Counts an accept error at `now`.
+    ///
+    /// Returns how many errors were suppressed since the previous warning when this one may log,
+    /// and `None` until [`ACCEPT_WARN_INTERVAL`] elapses.
+    fn log(&mut self, now: Instant) -> Option<u64> {
+        let ready = self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= ACCEPT_WARN_INTERVAL);
+        if ready {
+            self.last = Some(now);
+            Some(std::mem::take(&mut self.suppressed))
+        } else {
+            self.suppressed = self.suppressed.saturating_add(1);
+            None
+        }
+    }
+
+    /// Resets the throttle state after an accepted connection.
+    fn reset(&mut self) {
+        self.last = None;
+        self.suppressed = 0;
     }
 }
 
@@ -805,11 +847,7 @@ impl Relay {
             reason = "each connection shuts apart from the others"
         )]
         for stream in self.shared.lock().open.values() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a connection that is already closed needs no shutdown"
-            )]
-            let _ = stream.shutdown(Shutdown::Both);
+            shutdown_quietly(stream, Shutdown::Both);
         }
         self.wait();
         drop(wakes);
@@ -1000,20 +1038,26 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
     if shared.stopping.load(Ordering::SeqCst) {
         return;
     }
+    let mut accept_warnings = AcceptWarnings::default();
     for stream in listener.incoming() {
         if shared.stopping.load(Ordering::SeqCst) {
             return;
         }
         let mut stream = match stream {
-            Ok(stream) => stream,
+            Ok(stream) => {
+                accept_warnings.reset();
+                stream
+            }
             Err(error) => {
                 if shared.stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                warn!(
-                    code = codes::RELAY_ACCEPT.as_str(),
-                    "Can't accept a connection: {error}"
-                );
+                if let Some(suppressed) = accept_warnings.log(Instant::now()) {
+                    warn!(
+                        code = codes::RELAY_ACCEPT.as_str(),
+                        suppressed, "Can't accept a connection: {error}"
+                    );
+                }
                 // For errors such as running out of files, which would come again at once.
                 thread::sleep(Duration::from_millis(100));
                 continue;
@@ -1078,11 +1122,7 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
                     reason = "the refusal is a courtesy, and the connection closes next"
                 )]
                 let _ = stream.write_all(format!("refused {why}\n").as_bytes());
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a connection that is already closed needs no shutdown"
-                )]
-                let _ = stream.shutdown(Shutdown::Write);
+                shutdown_quietly(&stream, Shutdown::Write);
                 // Closed at once if `close` is full.
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -1222,11 +1262,7 @@ fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
         ),
     }
     if write_line(stream, &format!("refused {why}")).is_ok() {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a connection that is already closed needs no shutdown"
-        )]
-        let _ = stream.shutdown(Shutdown::Write);
+        shutdown_quietly(stream, Shutdown::Write);
         drain(stream, shared.times.answer);
     }
 }
@@ -1343,11 +1379,7 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
         }
     }
     drop(state);
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a connection that is already closed needs no shutdown"
-    )]
-    let _ = stream.shutdown(Shutdown::Both);
+    shutdown_quietly(&stream, Shutdown::Both);
 }
 
 /// Writes each ticket from `tickets` to a host's `stream`, and `k` after [`KEEP`] without one,
@@ -1360,11 +1392,7 @@ fn write_tickets(mut stream: TcpStream, tickets: &Receiver<Ticket>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if written.is_err() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a connection that is already closed needs no shutdown"
-            )]
-            let _ = stream.shutdown(Shutdown::Both);
+            shutdown_quietly(&stream, Shutdown::Both);
             return;
         }
     }
@@ -1417,11 +1445,7 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
             reason = "the joiner may have left, and the connection closes next"
         )]
         let _ = write_line(&mut stream, "none");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a connection that is already closed needs no shutdown"
-        )]
-        let _ = stream.shutdown(Shutdown::Write);
+        shutdown_quietly(&stream, Shutdown::Write);
         return;
     }
     let pair = match pairing.recv_timeout(open.shared.times.take) {
@@ -1516,16 +1540,8 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
     let told = write_line(&mut joiner, &format!("paired {}", tokens[0]))
         .and_then(|()| write_line(&mut stream, &format!("paired {}", tokens[1])));
     if told.is_err() {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a connection that is already closed needs no shutdown"
-        )]
-        let _ = joiner.shutdown(Shutdown::Both);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a connection that is already closed needs no shutdown"
-        )]
-        let _ = stream.shutdown(Shutdown::Both);
+        shutdown_quietly(&joiner, Shutdown::Both);
+        shutdown_quietly(&stream, Shutdown::Both);
     }
     // The joiner's thread copies the joiner's way, and counts the joiner's end.
     if paired.send((number, host)).is_err() {
@@ -1561,11 +1577,7 @@ fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: 
             Ok(0) => {
                 // Passes on the end shutting its sending side. The other end reads all that came,
                 // then the end, and closes without a reset.
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a connection that is already closed needs no shutdown"
-                )]
-                let _ = to.shutdown(Shutdown::Write);
+                shutdown_quietly(&to, Shutdown::Write);
                 break Ok(());
             }
             Ok(read) => {
@@ -1594,16 +1606,8 @@ fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: 
         }
     };
     if ended.is_err() {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a connection that is already closed needs no shutdown"
-        )]
-        let _ = from.shutdown(Shutdown::Both);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a connection that is already closed needs no shutdown"
-        )]
-        let _ = to.shutdown(Shutdown::Both);
+        shutdown_quietly(&from, Shutdown::Both);
+        shutdown_quietly(&to, Shutdown::Both);
     }
     end(&open.shared, number, side, bytes, held);
 }
@@ -1992,5 +1996,41 @@ mod tests {
         for handle in handles {
             handle.join().expect("stopped cleanly");
         }
+    }
+
+    /// Repeated accept errors log at most once per [`ACCEPT_WARN_INTERVAL`], count suppressed
+    /// errors, and reset cleanly after a successful accept.
+    #[test]
+    fn accept_warnings_throttle_and_reset_on_accept() {
+        let start = Instant::now();
+        let mut warnings = AcceptWarnings::default();
+
+        // First error logs immediately with zero suppressed.
+        assert_eq!(warnings.log(start), Some(0));
+
+        // Errors within the interval are suppressed and counted.
+        assert_eq!(warnings.log(start), None);
+        assert_eq!(warnings.log(start + Duration::from_millis(100)), None);
+        assert_eq!(
+            warnings.log(start + ACCEPT_WARN_INTERVAL - Duration::from_millis(1)),
+            None
+        );
+
+        // Once the interval elapses, the next error logs with the suppressed count and resets it.
+        let next_window = start + ACCEPT_WARN_INTERVAL;
+        assert_eq!(warnings.log(next_window), Some(3));
+        assert_eq!(warnings.log(next_window + Duration::from_millis(100)), None);
+        assert_eq!(warnings.log(next_window + ACCEPT_WARN_INTERVAL), Some(1));
+
+        // Suppress one error, then simulate a successful accept resetting the throttle state.
+        let after_second = next_window + ACCEPT_WARN_INTERVAL;
+        assert_eq!(warnings.log(after_second + Duration::from_millis(50)), None);
+        warnings.reset();
+
+        // After a reset, a new error logs immediately with a fresh suppressed count of 0.
+        let post_reset = after_second + Duration::from_millis(100);
+        assert_eq!(warnings.log(post_reset), Some(0));
+        assert_eq!(warnings.log(post_reset + Duration::from_millis(100)), None);
+        assert_eq!(warnings.log(post_reset + ACCEPT_WARN_INTERVAL), Some(1));
     }
 }

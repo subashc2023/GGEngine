@@ -67,10 +67,6 @@ impl Layer for Backdrop {
 }
 
 pub(super) fn run() {
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-        return;
-    }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("front_end");
     fs::create_dir_all(dir.join("sounds")).expect("the test's directory is made");
     fs::write(dir.join("backdrop.ui"), BACKDROP).expect("the UI's file is written");

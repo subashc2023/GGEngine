@@ -111,7 +111,7 @@ struct UiFile {
     asset: Arc<str>,
     /// Its path from the asset root now, `/` between parts. The library keeps the one it was loaded
     /// by.
-    #[cfg_attr(not(feature = "dev"), allow(dead_code, reason = "only tools list it"))]
+    #[cfg(feature = "dev")]
     path: Arc<str>,
     id: FileId,
 }
@@ -131,7 +131,7 @@ pub(super) struct State {
     pub(super) ui: UiInstance,
     /// What its layer named it.
     pub(super) name: Arc<str>,
-    #[cfg_attr(not(feature = "dev"), allow(dead_code, reason = "only tools list it"))]
+    #[cfg(any(feature = "dev", test))]
     file: usize,
     /// Whether it takes input. It does until told otherwise.
     pub(super) input: bool,
@@ -313,8 +313,15 @@ impl Uis {
         id: FileId,
         file: Option<PathBuf>,
     ) -> usize {
+        #[cfg(not(feature = "dev"))]
+        let _ = path;
         let index = self.files.len();
-        self.files.push(UiFile { asset, path, id });
+        self.files.push(UiFile {
+            asset,
+            #[cfg(feature = "dev")]
+            path,
+            id,
+        });
         if let Some(file) = file {
             self.by_file.insert(file, index);
         }
@@ -328,6 +335,7 @@ impl Uis {
         self.states.push(State {
             ui: UiInstance::new(library, self.files[file].id, name),
             name: name.into(),
+            #[cfg(any(feature = "dev", test))]
             file,
             input: true,
             drawn: None,

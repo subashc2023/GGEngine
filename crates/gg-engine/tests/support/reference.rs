@@ -62,7 +62,8 @@ pub fn matches(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<(), String> 
     if mismatched <= allowed {
         return Ok(());
     }
-    let actual = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.actual.png"));
+    let actual = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{name}-{}.actual.png", std::process::id()));
     png_file::write_png(&actual, size, |x, y| {
         let at = ((y * size[0] + x) * 4) as usize;
         pixels[at..at + 4].try_into().expect("a pixel")

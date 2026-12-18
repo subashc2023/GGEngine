@@ -18,7 +18,6 @@ use gg_core::Result;
 
 use super::graph::{BufferId, BufferUse, ImageDecl, ImageId, ImageKind, PassId, PassKind, Use};
 use super::{Frame, Upload};
-use crate::bindless::PUSH_CONSTANTS;
 use crate::{Device, Faces, Format, GpuBuffer, Pipeline};
 
 impl<'a> Frame<'a> {
@@ -418,22 +417,7 @@ impl<'a> Pass<'_, 'a> {
     ///
     /// If `bytes` is longer than 128 bytes or isn't a whole number of 4-byte words.
     pub fn push_constants(&mut self, bytes: &[u8]) {
-        assert!(
-            bytes.len() <= PUSH_CONSTANTS as usize && bytes.len().is_multiple_of(4),
-            "push constants are up to {PUSH_CONSTANTS} bytes, in 4-byte words; got {}",
-            bytes.len()
-        );
-        let device = &self.frame.frames.device;
-        // SAFETY: the commands are recording, and the range lies within the layout's.
-        unsafe {
-            device.raw().cmd_push_constants(
-                self.commands(),
-                device.bindless().pipeline_layout(),
-                vk::ShaderStageFlags::ALL,
-                0,
-                bytes,
-            );
-        }
+        self.frame.push_constants(bytes);
     }
 
     /// Draws `vertices` vertices, `instances` times, with the pipeline set last. The vertex shader

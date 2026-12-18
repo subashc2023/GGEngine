@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use gg_api::asset::{self, AssetKind as FileKind};
+use gg_api::asset::{self, AssetKind as FileKind, SOUND_EXTENSIONS, has_extension};
 use gg_api::{Failure, Project};
 use gg_ui::{AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library, Source};
 use serde_json::{Map, Value, json};
@@ -34,9 +34,6 @@ const FRONT_END: &str = "crates/gg-engine/assets/front_end";
 
 /// The game's file that replaces the engine's library.
 const OWN_LIBRARY: &str = "ui/gg.ui";
-
-/// The extensions of the files a game plays as sounds.
-const AUDIO: [&str; 5] = ["wav", "ogg", "flac", "mp3", "sound"];
 
 /// The most faults an MCP answer holds, so a broken file doesn't fill an agent's context.
 const MOST_ANSWERED: usize = 50;
@@ -892,21 +889,16 @@ fn read(path: &Path) -> Result<String, String> {
     })
 }
 
-fn has_extension(path: &str, extensions: &[&str]) -> bool {
-    let extension = Path::new(path).extension().and_then(|found| found.to_str());
-    extension.is_some_and(|found| extensions.iter().any(|one| found.eq_ignore_ascii_case(one)))
-}
-
 fn is_ui(path: &str) -> bool {
-    has_extension(path, &["ui"])
+    has_extension(Path::new(path), &["ui"])
 }
 
 fn is_theme(path: &str) -> bool {
-    has_extension(path, &["theme"])
+    has_extension(Path::new(path), &["theme"])
 }
 
 fn is_audio(path: &str) -> bool {
-    has_extension(path, &AUDIO)
+    has_extension(Path::new(path), SOUND_EXTENSIONS)
 }
 
 /// The kind of asset that `value`, a token's, names by its extension.
@@ -1116,5 +1108,28 @@ mod tests {
             let code = asked(refused.clone()).err().map(|failure| failure.code);
             assert_eq!(code.as_deref(), Some(codes::GG_ARGS.as_str()), "{refused}");
         }
+    }
+
+    #[test]
+    fn extensions_match_case_insensitively() {
+        for sound in [
+            "hit.wav",
+            "HIT.WAV",
+            "music.OGG",
+            "loop.flac",
+            "fx.Mp3",
+            "ui.SOUND",
+        ] {
+            assert!(is_audio(sound), "{sound}");
+            assert_eq!(kind_of(sound), Some(AssetKind::Sound), "{sound}");
+        }
+        assert!(is_ui("hud.UI"));
+        assert!(is_theme("night.Theme"));
+        assert!(!is_audio("hud.ui"));
+        assert!(!is_ui("night.theme"));
+        assert_eq!(kind_of("gg:move"), Some(AssetKind::Sound));
+        assert_eq!(kind_of("coin.PNG"), Some(AssetKind::Image));
+        assert_eq!(kind_of("inter.TTF"), Some(AssetKind::Font));
+        assert_eq!(kind_of("notes.txt"), None);
     }
 }

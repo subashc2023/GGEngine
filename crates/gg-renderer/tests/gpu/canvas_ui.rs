@@ -1,0 +1,1744 @@
+//! GPU tests for UI, sprites, circles, panels, text, canvas, outlines, grids, lines, and batches.
+
+use std::f32::consts::FRAC_PI_6;
+use std::f32::consts::PI;
+
+use gg_core::math;
+use gg_core::math::DVec3;
+use gg_core::math::Mat4;
+use gg_core::math::Quat;
+use gg_core::math::Vec2;
+use gg_core::math::Vec3;
+use gg_core::math::Vec4;
+use gg_renderer::{
+    Circle, DrawCounts, Draws, EguiFrame, Glyph, Grid, GridLines, KeptSprite, KeptSprites, Line,
+    Mipmaps, Outline, Panel, PixelPick, Pose, Projection, RenderData, RenderLight, RenderLightKind,
+    Renderer, Sampler, Sprite, Texels, Texture, Tonemapper, Viewpoint, Viewport,
+};
+
+use crate::support::*;
+
+/// A window of egui widgets against its reference.
+///
+/// The UI's pipeline is made by the first frame with a UI, so frames without one make none.
+pub(crate) fn ui_matches_its_reference() {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 200;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let draws = Draws::default();
+    let data = stores.data(filling([WIDTH, HEIGHT]), Viewpoint::default(), &draws);
+    render_without_ui(&mut renderer, data);
+    assert_eq!(renderer.ui_pipelines(), 0, "a frame without UI made one");
+
+    let egui = egui::Context::default();
+    // No animation, so the first frames show the window as it stays.
+    egui.global_style_mut(|style| style.animation_time = 0.0);
+    let mut value = 0.25;
+    // egui sizes a new window from the frame before: the second is the first settled.
+    for _ in 0..2 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH as f32, HEIGHT as f32),
+            )),
+            time: Some(0.0),
+            ..Default::default()
+        };
+        let mut output = egui.run_pass(input, |ctx| {
+            egui::Window::new("GGEngine")
+                .fixed_pos([16.0, 16.0])
+                .show(ctx, |ui| {
+                    ui.label("Rendered by gg-renderer");
+                    let _ = ui.button("A button");
+                    ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
+                });
+        });
+        let primitives = egui.tessellate(output.shapes, output.pixels_per_point);
+        let ui = EguiFrame {
+            primitives: &primitives,
+            textures: &mut output.textures_delta,
+            pixels_per_point: output.pixels_per_point,
+        };
+        let data = stores.data(filling([WIDTH, HEIGHT]), Viewpoint::default(), &draws);
+        assert!(
+            renderer.render_with_ui(data, ui, &mut []).expect("a frame"),
+            "an offscreen image can always be rendered into"
+        );
+    }
+    assert_eq!(renderer.ui_pipelines(), 1, "the UI's frames made one");
+    check(renderer, "ui", WIDTH, HEIGHT);
+}
+
+/// Sprites of a 4 by 4 sheet against their reference.
+///
+/// The sprites show the sheet whole, a quarter, flipped, tiled 3 by 2 and tinted half
+/// transparent. One sprite has only a color. What shows a fault:
+///
+/// - a color per texel: coordinates flipped, turned or misplaced change hundreds of pixels;
+/// - a half transparent quarter: alpha dropped changes hundreds more;
+/// - the color-only sprite, the white texture tinted: a tint dropped, or another default, shows.
+pub(crate) fn sprites_match_their_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 40 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    // sRGB, red growing rightward, green downward; the bottom left quarter half transparent.
+    let sheet: Vec<u8> = (0..16)
+        .flat_map(|i| {
+            let (x, y) = (i % 4, i / 4);
+            let alpha = if x < 2 && y >= 2 { 128 } else { 255 };
+            [40 + 60 * x, 40 + 60 * y, 120, alpha]
+        })
+        .collect();
+    let sheet = stores.textures.add("sheet", [4, 4], &sheet, Mipmaps::None);
+    let sheet = sheet.expect("a texture");
+    // Every sprite's edges fall between pixels.
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let whole = Sprite {
+        texture: Some(sheet),
+        sampler: Sampler::NearestClamp,
+        ..Sprite::default()
+    };
+    let mut draws = Draws::default();
+    // Along the top, 60 pixels across: 15 pixels a texel whole, 30 the quarter.
+    draws.push_sprite(place([-2.0, 1.0], [1.5, 1.5]), whole);
+    let quarter = Sprite {
+        rect: [Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.5)],
+        ..whole
+    };
+    draws.push_sprite(place([0.0, 1.0], [1.5, 1.5]), quarter);
+    let flipped = Sprite {
+        rect: [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)],
+        ..whole
+    };
+    draws.push_sprite(place([2.0, 1.0], [1.5, 1.5]), flipped);
+    // Tiled 8 pixels a texel, so no pixel's center is on a texel's edge; the tinted one over the
+    // orange's right third, 20 pixels.
+    let tiled = Sprite {
+        rect: [Vec2::ZERO, Vec2::new(3.0, 2.0)],
+        sampler: Sampler::NearestRepeat,
+        ..whole
+    };
+    draws.push_sprite(place([-1.75, -1.0], [2.4, 1.6]), tiled);
+    let orange = Sprite {
+        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        ..Sprite::default()
+    };
+    draws.push_sprite(place([0.5, -1.0], [1.5, 1.5]), orange);
+    let tinted = Sprite {
+        color: Vec4::new(0.3, 0.8, 1.0, 0.5),
+        ..whole
+    };
+    draws.push_sprite(place([1.5, -1.0], [1.5, 1.5]), tinted);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+    }
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    check(renderer, "sprites", WIDTH, HEIGHT);
+}
+
+/// Kept sprites draw as sprites at the transforms their records blend to, at the frame's alpha.
+///
+/// Each moves, turns and grows between its two poses, with its sheet's quarter and a tint. Drawn
+/// at alpha 0.25, then again at 0.75 with no record set between, they match sprites pushed at the
+/// blended transforms within a level a channel. So a frame between ticks moves them by its alpha
+/// alone. A slot never set draws nothing.
+pub(crate) fn kept_sprites_draw_as_sprites_between_ticks() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 120;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 3.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let sheet: Vec<u8> = (0..16)
+        .flat_map(|i| [40 + 60 * (i % 4), 40 + 60 * (i / 4), 120, 255])
+        .collect();
+    let sheet = stores.textures.add("sheet", [4, 4], &sheet, Mipmaps::None);
+    let sprite = Sprite {
+        texture: Some(sheet.expect("a texture")),
+        rect: [Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.5)],
+        sampler: Sampler::NearestClamp,
+        color: Vec4::new(1.0, 0.8, 0.6, 1.0),
+        ..Sprite::default()
+    };
+    let pose = |x: f32, turn: f32, size: f32| Pose {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::from_rotation_z(turn),
+        scale: Vec3::new(size, size, 1.0),
+    };
+    let records = [
+        KeptSprite::new(pose(-1.5, 0.0, 0.8), pose(-0.5, 0.6, 1.0), &sprite, 7),
+        KeptSprite::new(pose(1.5, -0.4, 0.6), pose(1.0, 0.0, 0.9), &sprite, 8),
+    ];
+    let mut kept = KeptSprites::default();
+    for (slot, record) in [(3, records[0]), (9, records[1])] {
+        assert!(kept.set(slot, record));
+    }
+    for alpha in [0.25, 0.75] {
+        let mut placed = Draws::default();
+        placed.set_kept_alpha(alpha);
+        placed.extend_kept_sprites(&mut stores.shaders, [3, 9, 5].into_iter());
+        let mut pushed = Draws::default();
+        for record in &records {
+            pushed.push_sprite(record.transform(alpha), sprite);
+        }
+        let mut shown = Vec::new();
+        for draws in [&placed, &pushed] {
+            for _ in 0..3 {
+                stores.uploads.take_kept_sprites(&mut kept);
+                let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, draws);
+                render_without_ui(&mut renderer, data);
+            }
+            shown.push(frame_pixels(&mut renderer));
+        }
+        let most = (shown[0].iter().zip(&shown[1]))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(
+            most <= Some(1),
+            "at alpha {alpha}, a channel differs by {most:?}"
+        );
+        let drawn = (shown[0].chunks(4))
+            .filter(|pixel| pixel[..3] != shown[0][..3])
+            .count();
+        assert!(
+            drawn > 1000,
+            "at alpha {alpha}, {drawn} pixels show sprites"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// Lit sprites shade by the frame's lights, facing as their normal maps bend them.
+///
+/// - Of three texels tilted left, flat and right, under a light from the right, the right is
+///   brightest and the left darkest.
+/// - A normal map bends a sprite's normals alike at any size: the left tilt shades the same on a
+///   sprite a unit wide as on one three wide.
+/// - A metallic gray of the surface map shades darker than the dielectric under the same light:
+///   a metal diffuses nothing.
+/// - An unlit sprite of the same color shows its color, and a lit one shows it without lights.
+pub(crate) fn lit_sprites_shade_by_their_normals_and_surfaces() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 80;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 20 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    // Normals tilted 0.6 left, flat, and 0.6 right, as their bytes store them.
+    let tilt = |x: f32| [((x * 0.5 + 0.5) * 255.0).round() as u8, 128, 255, 255];
+    let normals: Vec<u8> = [-0.6, 0.0, 0.6].into_iter().flat_map(tilt).collect();
+    let normals = stores
+        .textures
+        .add("normals", [3, 1], &normals, Mipmaps::None);
+    let normals = normals.expect("a texture");
+    // Unoccluded, half rough, wholly metallic.
+    let metal = stores
+        .textures
+        .add("metal", [1, 1], &[255, 128, 255, 255], Mipmaps::None);
+    let metal = metal.expect("a texture");
+    // White, the normal map's size: the maps are sampled where the texture's texels are.
+    let white = stores
+        .textures
+        .add("white", [3, 1], &[255; 12], Mipmaps::None);
+    let white = white.expect("a texture");
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let lit = Sprite {
+        color: gray,
+        texture: Some(white),
+        lit: true,
+        normal_map: Some(normals),
+        sampler: Sampler::NearestClamp,
+        ..Sprite::default()
+    };
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let mut draws = Draws::default();
+    // Across the top: the three tilts, 20 pixels each, from x -1.5 to 1.5.
+    draws.push_sprite(place([0.0, 1.0], [3.0, 1.0]), lit);
+    // At the top left, the left tilt alone, on a sprite a unit wide.
+    let leftward = stores
+        .textures
+        .add("leftward", [1, 1], &tilt(-0.6), Mipmaps::None);
+    let leftward = Sprite {
+        normal_map: Some(leftward.expect("a texture")),
+        ..lit
+    };
+    draws.push_sprite(place([-3.0, 1.0], [1.0, 1.0]), leftward);
+    // Along the bottom: flat dielectric, flat metal, unlit.
+    let flat = Sprite {
+        normal_map: None,
+        ..lit
+    };
+    draws.push_sprite(place([-2.5, -1.0], [1.0, 1.0]), flat);
+    let metallic = Sprite {
+        surface_map: Some(metal),
+        ..flat
+    };
+    draws.push_sprite(place([-0.5, -1.0], [1.0, 1.0]), metallic);
+    let unlit = Sprite {
+        color: gray,
+        ..Sprite::default()
+    };
+    draws.push_sprite(place([1.5, -1.0], [1.0, 1.0]), unlit);
+    // From the right and in front, shining down and to the left.
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
+        position: Vec3::ZERO,
+        direction: Vec3::new(-1.0, 0.0, -1.0).normalize(),
+        color: Vec3::splat(PI),
+        range: None,
+        shadow_distance: None,
+    }];
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = |renderer: &mut Renderer| {
+        renderer
+            .read_back()
+            .expect("the frame's pixels")
+            .expect("a headless renderer's frame can be read back")
+    };
+    let pixels = frame(&mut renderer);
+    // A unit's middle: pixel x 80 + 20 * x, y 40 - 20 * y.
+    let at = |x: f32, y: f32| {
+        pixel_at(
+            &pixels,
+            WIDTH,
+            [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32],
+        )
+    };
+    let [left, middle, right] = [-1.0, 0.0, 1.0].map(|x| at(x, 1.0)[0]);
+    assert!(left < middle && middle < right, "{left} {middle} {right}");
+    let narrow = at(-3.0, 1.0)[0];
+    assert!(
+        narrow.abs_diff(left) <= 1,
+        "a sprite's size bends its normals: the left tilt shades {narrow} a unit wide, {left} three"
+    );
+    let [dielectric, metallic, unlit] = [-2.5, -0.5, 1.5].map(|x| at(x, -1.0));
+    // A byte of 128 is 1/255 off flat.
+    let flat_like = dielectric[0].abs_diff(middle) <= 1;
+    assert!(
+        flat_like,
+        "a flat sprite shades as a flat normal: {dielectric:?} {middle}"
+    );
+    assert!(metallic[0] < dielectric[0], "{metallic:?} {dielectric:?}");
+    let half = encoded(0.5);
+    assert!(close(unlit, [half, half, half, 255]), "{unlit:?}");
+    // Without lights, a lit sprite shows its color as an unlit one does.
+    stores.lights.clear();
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    }
+    let pixels = frame(&mut renderer);
+    let at = |x: f32, y: f32| {
+        pixel_at(
+            &pixels,
+            WIDTH,
+            [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32],
+        )
+    };
+    assert_eq!(at(-2.5, -1.0), at(1.5, -1.0), "unlit without lights");
+    shut_down(renderer);
+}
+
+/// Cut sprites draw opaque, writing depth, cut out below their cutoffs, and snapped sprites stand
+/// on their texels.
+///
+/// - Two cut sprites crossing, each turned 30° about Y, each show where they're nearer, drawn in
+///   either order. Blending, the later covers the earlier.
+/// - A cut sprite's texels at or past its cutoff show whole, and those below it show nothing.
+/// - A snapped sprite 0.3 of a texel off draws as one on its texels. Unsnapped, it doesn't.
+pub(crate) fn cut_sprites_write_depth_and_cut_out() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 80;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 20 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -2.0,
+            far: 2.0,
+        },
+        ..Viewpoint::default()
+    };
+    // Alphas of 1, 0.2, 0.8 and 0, white.
+    let alphas: Vec<u8> = [255, 51, 204, 0]
+        .into_iter()
+        .flat_map(|alpha| [255, 255, 255, alpha])
+        .collect();
+    let alphas = stores
+        .textures
+        .add("alphas", [4, 1], &alphas, Mipmaps::None);
+    let alphas = alphas.expect("a texture");
+    // A checker of 4 by 4 texels.
+    let checker: Vec<u8> = (0..16)
+        .flat_map(|i| match (i % 4 + i / 4) % 2 {
+            0 => [255, 255, 255, 255],
+            _ => [40, 40, 40, 255],
+        })
+        .collect();
+    let checker = stores
+        .textures
+        .add("checker", [4, 4], &checker, Mipmaps::None);
+    let checker = checker.expect("a texture");
+    let crossing = |turn: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 1.6, 1.0),
+            Quat::from_rotation_y(turn),
+            Vec3::new(-2.0, 1.0, 0.0),
+        )
+    };
+    let tinted = |r, g| Sprite {
+        color: Vec4::new(r, g, 0.0, 1.0),
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    // Red's left is nearer, green's right.
+    let red = (crossing(FRAC_PI_6), tinted(1.0, 0.0), 0);
+    let green = (crossing(-FRAC_PI_6), tinted(0.0, 1.0), 0);
+    let cut_out = Sprite {
+        color: Vec4::new(0.0, 0.0, 1.0, 1.0),
+        texture: Some(alphas),
+        sampler: Sampler::NearestClamp,
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    let strip = Mat4::from_scale_rotation_translation(
+        Vec3::new(2.0, 1.0, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(-2.0, -1.0, 0.0),
+    );
+    let snapped = Sprite {
+        texture: Some(checker),
+        sampler: Sampler::NearestClamp,
+        snap: true,
+        ..Sprite::default()
+    };
+    // Half a unit a texel.
+    let checkered = |x: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 2.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(x, 0.0, 0.0),
+        )
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    let mut drawn = |stores: &mut Stores, draws: &Draws| {
+        settle(&mut renderer, stores, viewport, viewpoint, draws);
+        frame_pixels(&mut renderer)
+    };
+    let mut frames = Vec::new();
+    for (first, second) in [(red, green), (green, red)] {
+        let mut draws = Draws::default();
+        let sprites = [first, second, (strip, cut_out, 0)];
+        let sprites = sprites.map(|(at, sprite, id)| (at, sprite, id, None));
+        draws.extend_cut_sprites(&mut stores.shaders, sprites.into_iter());
+        draws.push_sprite(checkered(2.15), snapped);
+        frames.push(drawn(&mut stores, &draws));
+    }
+    let mut blended = Draws::default();
+    blended.push_sprite(red.0, red.1);
+    blended.push_sprite(green.0, green.1);
+    let blended = drawn(&mut stores, &blended);
+    let mut on_texels = Draws::default();
+    on_texels.push_sprite(checkered(2.0), snapped);
+    let on_texels = drawn(&mut stores, &on_texels);
+    let mut unsnapped = Draws::default();
+    unsnapped.push_sprite(
+        checkered(2.15),
+        Sprite {
+            snap: false,
+            ..snapped
+        },
+    );
+    let unsnapped = drawn(&mut stores, &unsnapped);
+    shut_down(renderer);
+    let at = |pixels: &[u8], x: f32, y: f32| {
+        pixel_at(
+            pixels,
+            WIDTH,
+            [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32],
+        )
+    };
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    for frame in &frames {
+        assert!(
+            close(at(frame, -2.5, 1.0), red),
+            "{:?}",
+            at(frame, -2.5, 1.0)
+        );
+        assert!(
+            close(at(frame, -1.5, 1.0), green),
+            "{:?}",
+            at(frame, -1.5, 1.0)
+        );
+        let blue = [0, 0, 255, 255];
+        for (x, shown) in [(-2.75, true), (-2.25, false), (-1.75, true), (-1.25, false)] {
+            let expected = if shown { blue } else { CLEARED };
+            let found = at(frame, x, -1.0);
+            assert!(
+                close(found, expected),
+                "at {x}: {found:?}, not {expected:?}"
+            );
+        }
+    }
+    assert!(frames[0] == frames[1], "the cut sprites' order shows");
+    assert!(
+        close(at(&blended, -2.5, 1.0), green),
+        "{:?}",
+        at(&blended, -2.5, 1.0)
+    );
+    let checkers = |pixels: &[u8]| region(pixels, WIDTH, [100, 0], [60, HEIGHT]);
+    assert!(
+        checkers(&frames[0]) == checkers(&on_texels),
+        "the snapped sprite is off its texels"
+    );
+    assert!(
+        checkers(&unsnapped) != checkers(&on_texels),
+        "the unsnapped sprite is on its texels"
+    );
+    compare("cut_sprites", WIDTH, HEIGHT, &frames[0]);
+}
+
+/// Sprites lit at their corners blend the light smoothly across them, as tiles a light lit.
+///
+/// - Two white squares side by side, sharing the light along their shared edge, show no seam.
+/// - A square lit alike at every corner shows that light, to within its packing.
+/// - A [lit](Sprite::lit) sprite takes its corners' mean as its color.
+pub(crate) fn sprites_lit_at_their_corners_blend_smoothly() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 80;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 20 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let place = |[x, y]: [f32; 2], size: f32| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_scale(Vec3::new(size, size, 1.0))
+    };
+    let white = Sprite::default();
+    let (dark, warm) = (Vec3::ZERO, Vec3::new(1.0, 0.6, 0.2));
+    let (blue, bright) = (Vec3::new(0.2, 0.2, 1.0), Vec3::ONE);
+    let quarter = Vec3::splat(0.25);
+    // Corners bottom left, bottom right, top right, top left.
+    let sprites = [
+        // From x -3.5 to -1.5, dark to warm; then on to x 0.5, warm to blue below and white above.
+        (place([-2.5, 0.0], 2.0), white, [dark, warm, warm, dark], 1),
+        (
+            place([-0.5, 0.0], 2.0),
+            white,
+            [warm, blue, bright, warm],
+            2,
+        ),
+        (place([2.5, 1.0], 1.5), white, [quarter; 4], 3),
+        (
+            place([2.5, -1.0], 1.5),
+            Sprite { lit: true, ..white },
+            [dark, bright, bright, dark],
+            4,
+        ),
+    ];
+    let mut draws = Draws::default();
+    draws.extend_shaded_sprites(sprites.into_iter());
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let pixels = renderer
+        .read_back()
+        .expect("the frame's pixels")
+        .expect("a headless renderer's frame can be read back");
+    // Pixel x 80 + 20 * x, y 40 - 20 * y.
+    let at = |x: f32, y: f32| {
+        let pixel = [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32];
+        pixel_at(&pixels, WIDTH, pixel)
+    };
+    // Across the shared edge, between pixel columns 49 and 50, the light steps no more than it
+    // does between the columns either side.
+    let step = |a: [u8; 4], b: [u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+    for row in [22, 30, 40, 50, 58] {
+        let [far_left, left, right, far_right] =
+            [48, 49, 50, 51].map(|column| pixel_at(&pixels, WIDTH, [column, row]));
+        let inside = step(far_left, left).max(step(right, far_right));
+        let across = step(left, right);
+        assert!(
+            across <= inside + 2,
+            "a seam at row {row}: {left:?} {right:?}"
+        );
+    }
+    let warm_edge = at(-1.55, 0.0);
+    assert!(
+        warm_edge[0] > warm_edge[1] && warm_edge[1] > warm_edge[2],
+        "{warm_edge:?}"
+    );
+    let even = at(2.5, 1.0);
+    let expected = encoded(0.25);
+    let within = even[..3]
+        .iter()
+        .all(|&channel| channel.abs_diff(expected) <= 6);
+    assert!(within, "a quarter's light: {even:?} against {expected}");
+    let half = encoded(0.5);
+    let mean = at(2.0, -1.0);
+    assert!(
+        mean[..3].iter().all(|&channel| channel.abs_diff(half) <= 1),
+        "{mean:?}"
+    );
+    check(renderer, "corner_lit_sprites", WIDTH, HEIGHT);
+}
+
+/// Circles against their reference.
+///
+/// - a disc;
+/// - a ring a fifth of its radius thick;
+/// - a disc faded over half its radius;
+/// - an ellipse;
+/// - a half transparent disc over a sprite's corner;
+/// - discs 8 and 3 pixels across, just as smooth.
+///
+/// Drawing the whole quad, or dropping alpha, changes hundreds of pixels.
+pub(crate) fn circles_match_their_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 40 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let colored = |color: [f32; 4]| Circle {
+        color: Vec4::from(color),
+        ..Circle::default()
+    };
+    let mut draws = Draws::default();
+    // First, under the purple disc.
+    let orange = Sprite {
+        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        ..Sprite::default()
+    };
+    draws.push_sprite(place([0.25, -1.25], [1.0, 1.0]), orange);
+    let ring = Circle {
+        thickness: 0.2,
+        ..colored([0.9, 0.5, 0.1, 1.0])
+    };
+    let faded = Circle {
+        fade: 0.5,
+        ..colored([0.1, 0.8, 0.9, 1.0])
+    };
+    for (at, size, circle) in [
+        ([-2.0, 1.0], [1.5, 1.5], Circle::default()),
+        ([0.0, 1.0], [1.5, 1.5], ring),
+        ([2.0, 1.0], [1.5, 1.5], faded),
+        ([-1.75, -1.0], [2.2, 1.2], colored([0.2, 0.8, 0.3, 1.0])),
+        ([0.75, -0.75], [1.2, 1.2], colored([0.6, 0.2, 0.9, 0.5])),
+        ([2.0, -1.0], [0.2, 0.2], Circle::default()),
+        ([2.5, -1.0], [0.075, 0.075], Circle::default()),
+    ] {
+        draws.push_circle(&mut stores.shaders, place(at, size), circle);
+    }
+    // More frames than are in flight.
+    for _ in 0..3 {
+        let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+    }
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    check(renderer, "circles", WIDTH, HEIGHT);
+}
+
+/// Panels against their reference.
+///
+/// - a rounded panel with a border;
+/// - a shade from opaque to clear across, over a sprite;
+/// - a soft glow;
+/// - a panel half revealed from the left;
+/// - a panel with a band of light across it;
+/// - a pill, its radius past half its height, and a border thinner than a pixel.
+///
+/// Dropping the rounding, the easing or the softness changes hundreds of pixels.
+pub(crate) fn panels_match_their_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // A pixel a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let blue = Vec4::new(0.05, 0.2, 0.8, 1.0);
+    let orange = Vec4::new(0.9, 0.35, 0.05, 1.0);
+    let size = Vec2::new(64.0, 56.0);
+    let under = Sprite {
+        color: orange,
+        ..Sprite::default()
+    };
+    let mut draws = Draws::default();
+    let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    draws.push_sprite(
+        at(0.0, 40.0) * Mat4::from_scale(Vec3::new(64.0, 24.0, 1.0)),
+        under,
+    );
+    let bordered = Panel {
+        radius: 14.0,
+        border: 4.0,
+        border_color: Vec4::ONE,
+        ..Panel::plain(size, blue)
+    };
+    let glow = Panel {
+        softness: 28.0,
+        ..Panel::plain(size, orange)
+    };
+    let revealed = Panel {
+        reveal: 0.5,
+        ..Panel::down(size, Vec4::ONE, blue)
+    };
+    let shining = Panel {
+        shine: Vec2::new(0.5, 0.2),
+        shine_color: Vec4::new(0.8, 0.8, 0.8, 0.0),
+        ..Panel::plain(size, blue)
+    };
+    let pill = Panel {
+        radius: 100.0,
+        border: 0.5,
+        border_color: Vec4::ONE,
+        ..Panel::plain(Vec2::new(64.0, 24.0), blue * 0.5)
+    };
+    for (x, y, panel) in [
+        (-78.0, 40.0, bordered),
+        (0.0, 40.0, Panel::across(size, blue, blue.with_w(0.0))),
+        (78.0, 40.0, glow),
+        (-78.0, -40.0, revealed),
+        (0.0, -40.0, shining),
+        (78.0, -40.0, pill),
+    ] {
+        draws.push_panel(&mut stores.shaders, at(x, y), &panel);
+    }
+    let view = filling([WIDTH, HEIGHT]);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+    }
+    settle(&mut renderer, &mut stores, view, viewpoint, &draws);
+    check(renderer, "panels", WIDTH, HEIGHT);
+}
+
+/// A panel shows only where its mask has alpha. Until the mask has streamed nothing shows, not the
+/// whole panel through the white pixel that stands in for a texture.
+pub(crate) fn a_panel_shows_through_its_mask_once_that_has_streamed() {
+    const SIDE: u32 = 32;
+    let mut renderer = renderer(SIDE, SIDE);
+    let mut stores = Stores::default();
+    let mask = (stores.textures)
+        .reserve("mask", [4, 4], Mipmaps::AlphaWeighted)
+        .expect("a texture");
+    let panel = Panel {
+        mask: Some(mask),
+        ..Panel::plain(Vec2::splat(32.0), Vec4::ONE)
+    };
+    let mut draws = Draws::default();
+    draws.push_panel(&mut stores.shaders, Mat4::IDENTITY, &panel);
+    let (view, viewpoint) = (filling([SIDE; 2]), pixel_viewpoint(SIDE));
+    // The middles of its left half and its right one.
+    let mut halves = |stores: &mut Stores| {
+        settle(&mut renderer, stores, view, viewpoint, &draws);
+        // What was streamed last shows in the frame after.
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+        let frame = frame_pixels(&mut renderer);
+        [[6, 16], [26, 16]].map(|at| pixel_at(&frame, SIDE, at))
+    };
+    let waits = halves(&mut stores);
+    // Its left half covers, and its right doesn't.
+    let pixels = [
+        [255, 255, 255, 255],
+        [255; 4],
+        [255, 255, 255, 0],
+        [255, 255, 255, 0],
+    ];
+    let pixels: Vec<u8> = pixels.concat().repeat(4);
+    (stores.textures).fill(mask, pixels).expect("its pixels");
+    let shows = halves(&mut stores);
+    shut_down(renderer);
+    for pixel in waits {
+        assert!(close(pixel, CLEARED), "{pixel:?} before its mask came");
+    }
+    assert!(close(shows[0], [255; 4]), "{:?} where it covers", shows[0]);
+    assert!(close(shows[1], CLEARED), "{:?} where it doesn't", shows[1]);
+}
+
+/// How far the distances of [`ring_and_square`]'s field reach, in its texels.
+const FIELD_RANGE: f32 = 8.0;
+
+/// A field of two cells, a ring then a square, as a page of glyphs holds them.
+fn ring_and_square(stores: &mut Stores) -> Texture {
+    /// Each cell's texels across and down.
+    const CELL: u32 = 32;
+    // Signed distances inward from the edges, in texels, at each texel's middle.
+    let ring = |x: f32, y: f32| {
+        let from = Vec2::new(x, y).length();
+        (12.0 - from).min(from - 6.0)
+    };
+    let square = |x: f32, y: f32| {
+        let outside = Vec2::new(x.abs() - 11.0, y.abs() - 11.0);
+        let past = outside.max(Vec2::ZERO).length();
+        if past > 0.0 {
+            -past
+        } else {
+            -outside.max_element()
+        }
+    };
+    let mut pixels = Vec::with_capacity((CELL * 2 * CELL * 4) as usize);
+    for y in 0..CELL {
+        for cell in [&ring as &dyn Fn(f32, f32) -> f32, &square] {
+            for x in 0..CELL {
+                let middle = CELL as f32 / 2.0;
+                let distance = cell(x as f32 + 0.5 - middle, y as f32 + 0.5 - middle);
+                let byte = ((distance / FIELD_RANGE + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                pixels.extend_from_slice(&[byte; 4]);
+            }
+        }
+    }
+    let field = (stores.textures).add("field", [CELL * 2, CELL], pixels, Texels::Data);
+    field.expect("a field")
+}
+
+/// Cell `cell` of [`ring_and_square`]'s `field`: 0 for the ring, 1 for the square.
+fn glyph_of(field: Texture, cell: f32, color: Vec4) -> Glyph {
+    Glyph {
+        color,
+        field,
+        rect: [Vec2::new(cell / 2.0, 0.0), Vec2::new(cell / 2.0 + 0.5, 1.0)],
+        range: FIELD_RANGE,
+        grow: 0.0,
+        softness: 0.0,
+        under: None,
+    }
+}
+
+/// Glyphs of a ring and a square against their reference.
+///
+/// This test computes the glyphs' distance field.
+///
+/// - Rings are 8 to 120 pixels across, from a quarter of a pixel a texel to nearly four. Each is
+///   smoothed over a pixel.
+/// - Squares keep square corners: one plain, one turned, one half transparent and one small.
+///
+/// Drawing the whole quad would change hundreds of pixels.
+pub(crate) fn text_matches_its_reference() {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let field = ring_and_square(&mut stores);
+    let glyph = |cell, color: [f32; 4]| glyph_of(field, cell, Vec4::from(color));
+    // 40 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let place = |[x, y]: [f32; 2], size: f32, angle: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(size, size, 1.0),
+            Quat::from_rotation_z(angle),
+            Vec3::new(x, y, 0.0),
+        )
+    };
+    let mut draws = Draws::default();
+    // First, under the half transparent square.
+    let orange = Sprite {
+        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        ..Sprite::default()
+    };
+    draws.push_sprite(place([1.25, -1.25], 1.0, 0.0), orange);
+    let white = [1.0; 4];
+    let rings = [
+        (-3.4, 0.2),
+        (-3.0, 0.4),
+        (-2.4, 0.8),
+        (-1.2, 1.6),
+        (1.2, 3.0),
+    ];
+    let mut glyphs: Vec<(Mat4, Glyph, u64)> = (rings.iter())
+        .map(|&(x, size)| (place([x, 1.0], size, 0.0), glyph(0.0, white), 0))
+        .collect();
+    glyphs.extend(
+        [
+            (
+                place([-3.0, -1.0], 1.2, 0.0),
+                glyph(1.0, [0.2, 0.8, 0.3, 1.0]),
+            ),
+            (
+                place([-1.25, -1.0], 1.2, 0.5),
+                glyph(1.0, [0.1, 0.8, 0.9, 1.0]),
+            ),
+            (
+                place([0.75, -0.75], 1.2, 0.0),
+                glyph(1.0, [0.6, 0.2, 0.9, 0.5]),
+            ),
+            (place([3.0, -1.0], 0.6, 0.0), glyph(1.0, white)),
+        ]
+        .map(|(at, glyph)| (at, glyph, 0)),
+    );
+    draws.extend_glyphs(&mut stores.shaders, glyphs.into_iter());
+    // More frames than are in flight.
+    for _ in 0..3 {
+        let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+    }
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    check(renderer, "text", WIDTH, HEIGHT);
+}
+
+/// Outlines, shadows and glows under glyphs, against their reference.
+///
+/// Along the top, over an orange bar:
+///
+/// - a ring and a square, each outlined, the square's outline round at its corners;
+/// - the two half transparent, whose outlines must not show through them;
+/// - an outline alone, its square left out.
+///
+/// Along the bottom: a soft shadow set off from its square, a glow round a ring, an outline and a
+/// glow that ask for more than the field reaches, and a small outlined ring.
+///
+/// Drawing the half transparent square's outline whole changes over 1,000 pixels.
+pub(crate) fn text_effects_match_their_reference() {
+    const WIDTH: u32 = 400;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let field = ring_and_square(&mut stores);
+    // A pixel a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let at = |x: f32, y: f32, size: f32| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_scale(Vec3::new(size, size, 1.0))
+    };
+    let mut draws = Draws::default();
+    let orange = Sprite {
+        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        ..Sprite::default()
+    };
+    let bar = Mat4::from_scale(Vec3::new(380.0, 24.0, 1.0));
+    draws.push_sprite(
+        Mat4::from_translation(Vec3::new(0.0, 40.0, 0.0)) * bar,
+        orange,
+    );
+    let blue = Vec4::new(0.05, 0.2, 0.8, 1.0);
+    let plain = |cell, color| glyph_of(field, cell, color);
+    let outline = |cell, grow, color: Vec4, under| Glyph {
+        grow,
+        under: Some(under),
+        ..glyph_of(field, cell, color)
+    };
+    let soft = |cell, grow, softness, color| Glyph {
+        grow,
+        softness,
+        ..glyph_of(field, cell, color)
+    };
+    let half = Vec4::new(1.0, 1.0, 1.0, 0.5);
+    let glyphs = [
+        (at(-160.0, 40.0, 72.0), outline(0.0, 2.0, blue, 1.0)),
+        (at(-160.0, 40.0, 72.0), plain(0.0, Vec4::ONE)),
+        (at(-80.0, 40.0, 72.0), outline(1.0, 2.0, blue, 1.0)),
+        (at(-80.0, 40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (
+            at(0.0, 40.0, 72.0),
+            outline(0.0, 2.0, blue.with_w(0.5), 0.5),
+        ),
+        (at(0.0, 40.0, 72.0), plain(0.0, half)),
+        (
+            at(80.0, 40.0, 72.0),
+            outline(1.0, 2.0, blue.with_w(0.5), 0.5),
+        ),
+        (at(80.0, 40.0, 72.0), plain(1.0, half)),
+        (at(160.0, 40.0, 72.0), outline(1.0, 2.0, Vec4::ONE, 0.0)),
+        (at(-156.0, -44.0, 72.0), soft(1.0, 0.0, 3.0, blue)),
+        (at(-160.0, -40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (at(-80.0, -40.0, 72.0), soft(0.0, 1.0, 3.0, orange.color)),
+        (at(-80.0, -40.0, 72.0), plain(0.0, Vec4::ONE)),
+        (at(0.0, -40.0, 72.0), outline(1.0, 100.0, blue, 1.0)),
+        (at(0.0, -40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (at(80.0, -40.0, 72.0), soft(0.0, 0.0, 100.0, orange.color)),
+        (at(150.0, -40.0, 16.0), outline(0.0, 2.0, blue, 1.0)),
+        (at(150.0, -40.0, 16.0), plain(0.0, Vec4::ONE)),
+    ];
+    let glyphs = glyphs.map(|(at, glyph)| (at, glyph, 0));
+    draws.extend_glyphs(&mut stores.shaders, glyphs.into_iter());
+    let view = filling([WIDTH, HEIGHT]);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+    }
+    settle(&mut renderer, &mut stores, view, viewpoint, &draws);
+    check(renderer, "text_effects", WIDTH, HEIGHT);
+}
+
+/// A view's canvas over its world, against its reference.
+///
+/// The canvas holds squares in its corners, a half transparent bar and a disc. The world holds a
+/// near opaque square and a nearer sprite. A canvas drawn at the far plane, under the square, makes
+/// 3,360 pixels differ.
+pub(crate) fn the_canvas_matches_its_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewport = Viewport {
+        origin: [40, 20],
+        size: [160, 120],
+    };
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.5,
+        },
+        ..Viewpoint::default()
+    };
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let mut draws = Draws::default();
+    // 0.7 ahead, where the view is about 0.81 by 1.08: all but its right edge.
+    let near = Mat4::from_scale_rotation_translation(
+        Vec3::new(1.0, 0.85, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(-0.1, 0.0, 3.3),
+    );
+    draws.push(square, flat, near, Vec4::new(0.4, 0.4, 0.4, 1.0));
+    let cyan = Sprite {
+        color: Vec4::new(0.1, 0.8, 0.9, 1.0),
+        ..Sprite::default()
+    };
+    // 0.55 ahead, about 15 pixels across.
+    let in_front = Mat4::from_scale_rotation_translation(
+        Vec3::new(0.08, 0.08, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(0.04, 0.0, 3.45),
+    );
+    draws.push_sprite(in_front, cyan);
+    // In pixels from the view's bottom left.
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let colored = |color: [f32; 4]| Sprite {
+        color: Vec4::from(color),
+        ..Sprite::default()
+    };
+    let mut canvas = Draws::default();
+    for (at, color) in [
+        ([8.0, 8.0], [0.9, 0.1, 0.1, 1.0]),
+        ([152.0, 8.0], [0.1, 0.8, 0.2, 1.0]),
+        ([8.0, 112.0], [0.1, 0.2, 0.9, 1.0]),
+        ([152.0, 112.0], [0.9, 0.8, 0.1, 1.0]),
+    ] {
+        canvas.push_sprite(place(at, [16.0, 16.0]), colored(color));
+    }
+    canvas.push_sprite(
+        place([80.0, 60.0], [120.0, 20.0]),
+        colored([1.0, 1.0, 1.0, 0.5]),
+    );
+    let orange = Circle {
+        color: Vec4::new(0.9, 0.5, 0.1, 1.0),
+        ..Circle::default()
+    };
+    canvas.push_circle(
+        &mut stores.shaders,
+        place([40.0, 90.0], [24.0, 24.0]),
+        orange,
+    );
+    // More frames than are in flight, and until everything is drawable.
+    for _ in 0..200 {
+        let data = RenderData {
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if renderer.streaming().is_empty() {
+            break;
+        }
+    }
+    assert!(renderer.streaming().is_empty());
+    check(renderer, "canvas", WIDTH, HEIGHT);
+}
+
+/// The canvas shows its colors as given under every tonemapper, over a view the tonemapper maps.
+///
+/// White on the canvas shows as 255 and a 0.2 gray as 124, give or take the dither's step. The
+/// world's white under it maps as the tonemapper says: ACES shows it at about 206. Half a canvas's
+/// white lays half over the view. The frame's output and the view read back agree, though only the
+/// read back keeps the view's tonemapped image.
+pub(crate) fn the_canvas_shows_its_colors_under_any_tonemapper() {
+    const WIDTH: u32 = 64;
+    const HEIGHT: u32 = 32;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint::default();
+    let mut draws = Draws::default();
+    draws.push_sprite(Mat4::from_scale(Vec3::splat(8.0)), Sprite::default());
+    // In pixels from the view's bottom left.
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let colored = |color: [f32; 4]| Sprite {
+        color: Vec4::from(color),
+        ..Sprite::default()
+    };
+    let mut canvas = Draws::default();
+    canvas.push_sprite(place([8.0, 16.0], [16.0, 32.0]), colored([1.0; 4]));
+    canvas.push_sprite(
+        place([24.0, 16.0], [16.0, 32.0]),
+        colored([0.2, 0.2, 0.2, 1.0]),
+    );
+    canvas.push_sprite(
+        place([40.0, 16.0], [16.0, 32.0]),
+        colored([0.0, 0.0, 0.0, 0.5]),
+    );
+    let viewport = filling([WIDTH, HEIGHT]);
+    let [white, gray, half, world] = [[8, 16], [24, 16], [40, 16], [56, 16]];
+    // Until everything is drawable: the first frame draws no sprite whose texture still streams.
+    for _ in 0..200 {
+        let data = RenderData {
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if renderer.streaming().is_empty() {
+            break;
+        }
+    }
+    assert!(renderer.streaming().is_empty());
+    for tonemapper in Tonemapper::ALL {
+        for read_view in [false, true] {
+            let data = RenderData {
+                tonemapper,
+                read_view,
+                canvas: &canvas,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            let frame = frame_pixels(&mut renderer);
+            let at = |pixel| pixel_at(&frame, WIDTH, pixel);
+            assert_eq!(at(white), [255; 4], "{tonemapper:?}'s canvas white");
+            let got = at(gray);
+            assert!(
+                close(got, [124, 124, 124, 255]),
+                "{tonemapper:?}'s canvas gray is {got:?}"
+            );
+            // Half black over the view halves its linear light.
+            let shown = at(world);
+            let halved = |channel: u8| encoded(0.5 * decoded(channel));
+            let [r, ..] = at(half);
+            assert!(
+                r.abs_diff(halved(shown[0])) <= 2,
+                "{tonemapper:?} shows {r} under half black, over {shown:?}"
+            );
+            if tonemapper == Tonemapper::Aces {
+                assert!(
+                    (200..=212).contains(&shown[0]),
+                    "ACES maps the world's white to {shown:?}"
+                );
+            }
+            let read = view_read(&renderer);
+            assert_eq!(read, read_view.then_some(([WIDTH, HEIGHT], frame)));
+        }
+    }
+    shut_down(renderer);
+}
+
+/// Outlines of IDs 3 and 7, 3 pixels wide, against their reference.
+///
+/// - An outline goes round a disc and a square of 7.
+/// - One shape's outline goes round 7's corner and a square of 3 over it.
+/// - An outline stops at the view's edge.
+/// - No outline goes round squares of no entity and of 5.
+///
+/// The band and glow are read off the disc's row.
+///
+/// - Outlines of no IDs, or 0, NaN and negative widths, change no pixel.
+/// - Picks are read back first: synchronization validation sees the outline's ID reads wait.
+/// - The view read back shows the outline as the frame does.
+pub(crate) fn outlines_match_their_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 40 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let colored = |[r, g, b]: [f32; 3]| Sprite {
+        color: Vec4::new(r, g, b, 1.0),
+        ..Sprite::default()
+    };
+    let mut draws = Draws::default();
+    let disc = Circle {
+        color: Vec4::new(0.2, 0.6, 0.9, 1.0),
+        ..Circle::default()
+    };
+    // 60 pixels across, its middle at (60, 50).
+    let disc = (place([-1.5, 0.75], [1.5, 1.5]), disc, 7);
+    draws.extend_circles(&mut stores.shaders, [disc].into_iter());
+    draws.extend_sprites(
+        [
+            // From (120, 110) to (180, 170), past the view's bottom.
+            (place([0.75, -1.5], [1.5, 1.5]), colored([0.3, 0.7, 0.3]), 7),
+            // From (160, 98) to (192, 130), over the square's corner.
+            (place([1.4, -0.85], [0.8, 0.8]), colored([0.8, 0.3, 0.3]), 3),
+            (
+                place([-1.5, -1.25], [0.8, 0.8]),
+                colored([0.6, 0.6, 0.6]),
+                0,
+            ),
+            (place([2.3, 1.0], [0.8, 0.8]), colored([0.8, 0.8, 0.2]), 5),
+        ]
+        .into_iter(),
+    );
+    let orange = Vec4::new(1.0, 0.35, 0.02, 1.0);
+    let outline = |ids, width| Outline {
+        ids,
+        color: orange,
+        width,
+    };
+    // A frame without an outline, everything drawable.
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    let mut plain = None;
+    let nothing = [
+        outline(&[], 3.0),
+        outline(&[7], 0.0),
+        outline(&[7], f32::NAN),
+        outline(&[3, 7], -1.0),
+    ];
+    for outlined in [None].into_iter().chain(nothing.map(Some)) {
+        let data = RenderData {
+            outline: outlined,
+            ..stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let pixels = (renderer.read_back())
+            .expect("the frame's pixels")
+            .expect("a headless renderer's frame can be read back");
+        let Some(plain) = &plain else {
+            plain = Some(pixels);
+            continue;
+        };
+        let differing = (pixels.iter().zip(plain))
+            .filter(|&(&a, &b)| a.abs_diff(b) > 1)
+            .count();
+        assert_eq!(differing, 0, "{outlined:?} outlined something");
+    }
+    // More frames than are in flight, each picking the disc's middle first.
+    let picks = [PixelPick {
+        tag: 1,
+        pixel: [60, 50],
+    }];
+    for _ in 0..3 {
+        let data = RenderData {
+            picks: &picks,
+            outline: Some(outline(&[3, 7], 3.0)),
+            read_view: true,
+            ..stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let read = view_read(&renderer);
+    let pixels = frame_pixels(&mut renderer);
+    assert_eq!(read, Some(([WIDTH, HEIGHT], pixels.clone())));
+    // Left of the disc (first pixel x = 30) along its middle row, red blends as light from 39 to
+    // 255 by alpha. The band is solid to 3 pixels and smoothed over the next. The glow follows:
+    // half the band's alpha at its inner edge, falling by the square to 0 at twice the width.
+    let (clear, orange_red) = (decoded(39), 1.0);
+    for (away, alpha) in [
+        (1, 1.0),
+        (2, 1.0),
+        (3, 1.0),
+        (4, 0.5 * (2.0f32 / 3.0) * (2.0 / 3.0)),
+        (5, 0.5 * (1.0f32 / 3.0) * (1.0 / 3.0)),
+        (6, 0.0),
+        (9, 0.0),
+    ] {
+        let red = f32::from(pixels[((50 * WIDTH + 30 - away) * 4) as usize]);
+        let want = f32::from(encoded(clear + alpha * (orange_red - clear)));
+        assert!(
+            (red - want).abs() <= 2.0,
+            "{away} pixels from the disc, red is {red}, not {want}"
+        );
+    }
+    shut_down(renderer);
+    compare("outlines", WIDTH, HEIGHT, &pixels);
+}
+
+/// Grids against their references, set up like the engine's grid sets them for its camera.
+///
+/// - On the ground in perspective: antialiased, each power of ten fading into the next, and all
+///   fading toward the horizon.
+/// - In XY, orthographic: crisp and a pixel wide, with the line at x = 10 brighter.
+pub(crate) fn grids_match_their_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let red = Vec3::new(0.8, 0.1, 0.1);
+    let green = Vec3::new(0.1, 0.7, 0.1);
+    let blue = Vec3::new(0.1, 0.3, 0.9);
+    // Showing the horizon; the square a thousand times the eye's height.
+    let above = Viewpoint {
+        position: DVec3::new(0.3, 2.0, 3.0),
+        rotation: Quat::from_rotation_x(-PI / 8.0),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let around_foot = Mat4::from_cols(
+        Vec4::new(2000.0, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 2000.0, 0.0),
+        Vec4::Y,
+        Vec4::new(0.3, 0.0, 3.0, 1.0),
+    );
+    let ground = Grid {
+        first: red,
+        first_center: 0.3,
+        second: blue,
+        second_center: 3.0,
+        eye: Vec3::new(0.0, 2.0, 0.0),
+        coarsest: 3.0,
+        normal: Vec3::Y,
+        lines: GridLines::Perspective,
+    };
+    // 16 pixels a unit; the square twice the view's width.
+    let facing = Viewpoint {
+        position: DVec3::new(5.0, 1.5, 0.0),
+        projection: Projection::Orthographic {
+            height: 10.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let over_view = Mat4::from_cols(
+        Vec4::new(30.0, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 10.0, 0.0, 0.0),
+        Vec4::Z,
+        Vec4::new(5.0, 1.5, 0.0, 1.0),
+    );
+    let upright = Grid {
+        first: red,
+        first_center: 5.0,
+        second: green,
+        second_center: 1.5,
+        eye: Vec3::NEG_Z,
+        coarsest: 3.0,
+        normal: Vec3::Z,
+        lines: GridLines::Crisp,
+    };
+    for (name, viewpoint, transform, grid) in [
+        ("grid_perspective", above, around_foot, ground),
+        ("grid_crisp", facing, over_view, upright),
+    ] {
+        let mut draws = Draws::default();
+        draws.push_grid(&mut stores.meshes, &mut stores.shaders, transform, grid);
+        // More frames than are in flight.
+        for _ in 0..3 {
+            let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws);
+            render_without_ui(&mut renderer, data);
+        }
+        settle(
+            &mut renderer,
+            &mut stores,
+            filling([WIDTH, HEIGHT]),
+            viewpoint,
+            &draws,
+        );
+        compare(name, WIDTH, HEIGHT, &frame_pixels(&mut renderer));
+    }
+    shut_down(renderer);
+}
+
+/// Lines in perspective against their reference.
+///
+/// - Lines 1, 2, 4 and 8 pixels wide, and one half a pixel wide, drawn a pixel wide at half
+///   brightness.
+/// - A turned square's outline, whose lines meet at its corners.
+/// - A receding line, as wide all along.
+/// - A line to behind the camera, cut at the near plane. Uncut, it would be mirrored through the
+///   view's middle.
+/// - A line behind an opaque square and one in front of it.
+/// - A wide half transparent line over a sprite.
+pub(crate) fn lines_match_their_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // At z = 0, 34.6 pixels a unit.
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.5,
+        },
+        ..Viewpoint::default()
+    };
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let mut draws = Draws::default();
+    let mut line = |draws: &mut Draws,
+                    transform: Mat4,
+                    [from, to]: [[f32; 3]; 2],
+                    color: [f32; 4],
+                    width: f32| {
+        let drawn = Line {
+            from: Vec3::from(from),
+            to: Vec3::from(to),
+            color: Vec4::from(color),
+            width,
+        };
+        draws.push_line(&mut stores.shaders, transform, drawn, 0);
+    };
+    for (y, color, width) in [
+        (2.0, [0.9, 0.9, 0.9, 1.0], 1.0),
+        (1.75, [0.9, 0.3, 0.3, 1.0], 2.0),
+        (1.5, [0.3, 0.9, 0.3, 1.0], 4.0),
+        (1.2, [0.3, 0.5, 0.9, 1.0], 8.0),
+        (0.9, [0.9, 0.9, 0.9, 1.0], 0.5),
+    ] {
+        let ends = [[-3.2, y, 0.0], [-0.8, y, 0.0]];
+        line(&mut draws, Mat4::IDENTITY, ends, color, width);
+    }
+    let receding = [[-1.0, -0.8, 2.5], [-1.0, -0.8, -40.0]];
+    line(
+        &mut draws,
+        Mat4::IDENTITY,
+        receding,
+        [0.1, 0.8, 0.9, 1.0],
+        3.0,
+    );
+    let behind = [[1.0, -1.0, 0.0], [1.0, -1.0, 8.0]];
+    line(
+        &mut draws,
+        Mat4::IDENTITY,
+        behind,
+        [0.9, 0.2, 0.8, 1.0],
+        4.0,
+    );
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let hiding =
+        Mat4::from_translation(Vec3::new(2.2, -1.4, 0.5)) * Mat4::from_scale(Vec3::splat(0.8));
+    draws.push(square, flat, hiding, gray);
+    let hidden = [[1.5, -1.4, 0.0], [2.9, -1.4, 0.0]];
+    line(
+        &mut draws,
+        Mat4::IDENTITY,
+        hidden,
+        [0.9, 0.5, 0.1, 1.0],
+        4.0,
+    );
+    let shown = [[1.8, -1.0, 1.0], [2.5, -1.7, 1.0]];
+    line(&mut draws, Mat4::IDENTITY, shown, [0.9, 0.5, 0.1, 1.0], 4.0);
+    let orange = Sprite {
+        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        ..Sprite::default()
+    };
+    draws.push_sprite(Mat4::from_translation(Vec3::new(0.2, 0.2, 0.0)), orange);
+    let across = [[-0.6, -0.4, 0.0], [1.0, 0.8, 0.0]];
+    line(
+        &mut draws,
+        Mat4::IDENTITY,
+        across,
+        [0.2, 0.4, 1.0, 0.5],
+        10.0,
+    );
+    let turned = Mat4::from_scale_rotation_translation(
+        Vec3::splat(1.2),
+        Quat::from_rotation_z(PI / 6.0),
+        Vec3::new(1.8, 1.3, 0.0),
+    );
+    let yellow = Vec4::new(0.9, 0.8, 0.1, 1.0);
+    draws.push_rect(&mut stores.shaders, turned, yellow, 3.0, 0);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+    }
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    check(renderer, "lines", WIDTH, HEIGHT);
+}
+
+/// A line lying on a face that slopes across it shows its whole width.
+///
+/// A gray square, turned 70 degrees from facing the camera, slopes across a red line 8 pixels wide
+/// drawn on it. Unbiased, the half of the line where the face comes nearer would be gray.
+pub(crate) fn lines_show_whole_over_faces_they_lie_on() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.5,
+        },
+        ..Viewpoint::default()
+    };
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    // 70 degrees.
+    let turned = Mat4::from_rotation_y(PI * 7.0 / 18.0);
+    let mut draws = Draws::default();
+    let face = turned * Mat4::from_scale(Vec3::splat(3.0));
+    draws.push(square, flat, face, Vec4::new(0.5, 0.5, 0.5, 1.0));
+    let line = Line {
+        from: Vec3::new(0.0, -1.0, 0.0),
+        to: Vec3::new(0.0, 1.0, 0.0),
+        color: Vec4::new(0.9, 0.1, 0.1, 1.0),
+        width: 8.0,
+    };
+    draws.push_line(&mut stores.shaders, turned, line, 0);
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    let pixels = frame_pixels(&mut renderer);
+    let at = |x: u32| {
+        let i = ((HEIGHT / 2 * WIDTH + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    // The line covers the 8 pixels about the view's middle, 116 to 123.
+    for x in 116..124 {
+        let [r, g, _] = at(x);
+        assert!(r > 2 * g, "pixel {x} of the line shows {:?}", at(x));
+    }
+    // The face shows gray a few pixels beside it, on both sides.
+    for x in [110, 129] {
+        let [r, g, b] = at(x);
+        let gray = r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2 && r > 64;
+        assert!(gray, "pixel {x} of the face shows {:?}", at(x));
+    }
+    shut_down(renderer);
+}
+
+/// Three runs, each one instanced draw, against their reference.
+///
+/// The runs are sprites, a mesh band, and sprites in reverse over the band, so one run read as
+/// another shows.
+///
+/// - Each sprite's texture, tint, scale and turn differ from its neighbors'. A sprite drawn with a
+///   neighbor's transform or parameters, or not drawn at all, fails the comparison.
+/// - The last run has 20,000 sprites, all but six out of view. Only the last frame draws it, in
+///   the first frame's slot. An arena merges what it grew into once its slot comes round, so the
+///   big run's megabyte lands in a buffer grown mid-frame.
+pub(crate) fn batches_match_their_reference() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    const BIG: usize = 20_000;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 40 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    // sRGB.
+    let quadrants = [
+        [220, 50, 40, 255],
+        [240, 200, 40, 255],
+        [40, 170, 70, 255],
+        [40, 80, 220, 255],
+    ];
+    let quadrants = (stores.textures)
+        .add("quadrants", [2, 2], quadrants.as_flattened(), Mipmaps::None)
+        .expect("a texture");
+    let (light, dark) = ([240, 240, 240, 255], [20, 20, 20, 255]);
+    let checker = [light, dark, dark, light];
+    let checker = (stores.textures)
+        .add("checker", [2, 2], checker.as_flattened(), Mipmaps::None)
+        .expect("a texture");
+    let white = Sprite::default().texture;
+    let looks = [
+        (white, Vec4::new(0.9, 0.4, 0.1, 1.0)),
+        (Some(quadrants), Vec4::ONE),
+        (Some(checker), Vec4::new(0.3, 0.8, 1.0, 1.0)),
+        (white, Vec4::new(0.6, 0.2, 0.9, 1.0)),
+        (Some(quadrants), Vec4::new(1.0, 1.0, 1.0, 0.5)),
+        (Some(checker), Vec4::new(1.0, 0.9, 0.3, 1.0)),
+    ];
+    // Each turned 25° more than the one before, wider or taller by turns.
+    let sprite = |place: usize, y: f32, look: usize| {
+        let (texture, color) = looks[look];
+        let size = if place.is_multiple_of(2) {
+            Vec3::new(0.8, 0.6, 1.0)
+        } else {
+            Vec3::new(0.6, 0.8, 1.0)
+        };
+        let transform = Mat4::from_scale_rotation_translation(
+            size,
+            Quat::from_rotation_z(math::to_radians(place as f32 * 25.0)),
+            Vec3::new(place as f32 - 2.5, y, 0.0),
+        );
+        let sprite = Sprite {
+            color,
+            texture,
+            sampler: Sampler::NearestClamp,
+            ..Sprite::default()
+        };
+        (transform, sprite)
+    };
+    // Positions, and a color a draw.
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let band = Mat4::from_scale(Vec3::new(5.8, 0.9, 1.0));
+    let slate = Vec4::new(0.25, 0.3, 0.4, 1.0);
+    let away = Mat4::from_translation(Vec3::new(100.0, 100.0, 0.0));
+    let unseen = Sprite {
+        color: Vec4::new(1.0, 0.0, 1.0, 1.0),
+        texture: Some(quadrants),
+        ..Sprite::default()
+    };
+    let mut draws = Draws::default();
+    // More frames than are in flight, the last in the slot of the first.
+    for frame in 0..3 {
+        draws.clear();
+        for place in 0..6 {
+            let (transform, sprite) = sprite(place, 1.2, place);
+            draws.push_sprite(transform, sprite);
+        }
+        draws.push(square, flat, band, slate);
+        if frame == 2 {
+            for i in 0..BIG {
+                // The first and last three are seen.
+                let place = match i {
+                    0..3 => i,
+                    _ if i >= BIG - 3 => i + 6 - BIG,
+                    _ => {
+                        draws.push_sprite(away, unseen);
+                        continue;
+                    }
+                };
+                let (transform, sprite) = sprite(place, -0.7, 5 - place);
+                draws.push_sprite(transform, sprite);
+            }
+        }
+        let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+    }
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    let drew = DrawCounts {
+        draws: 3,
+        instances: 6 + 1 + BIG,
+        triangles: 2 * (6 + 1 + BIG),
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    let drawn = drawn_again(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    assert_eq!(drawn, drew, "each run is one instanced draw");
+    check(renderer, "batches", WIDTH, HEIGHT);
+}

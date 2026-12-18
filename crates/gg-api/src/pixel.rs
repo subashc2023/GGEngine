@@ -205,13 +205,10 @@ pub fn decode(
 }
 
 /// The reversed depth at a capture of the depth's pixel. 0 for byte 0, where nothing drew.
-// The workspace bans std's powers for the simulation's bits. These read 8-bit bytes, good to 1/255
-// on any platform.
-#[allow(clippy::disallowed_methods)]
 fn captured_depth(depth: &Captured) -> Option<f64> {
     depth.pixel.map(|[byte, ..]| match byte {
         0 => 0.0,
-        byte => 2f64.powf(24.0 * (unit(byte) - 1.0)),
+        byte => libm::pow(2.0, 24.0 * (unit(byte) - 1.0)),
     })
 }
 
@@ -226,14 +223,12 @@ fn signed(byte: u8) -> f64 {
 }
 
 /// The linear value of `byte`, an sRGB-encoded channel.
-// Like in `captured_depth`, the platform's precision of `powf` is beyond what a byte holds.
-#[allow(clippy::disallowed_methods)]
 pub fn linear(byte: u8) -> f64 {
     let encoded = unit(byte);
     if encoded <= 0.04045 {
         encoded / 12.92
     } else {
-        ((encoded + 0.055) / 1.055).powf(2.4)
+        libm::pow((encoded + 0.055) / 1.055, 2.4)
     }
 }
 

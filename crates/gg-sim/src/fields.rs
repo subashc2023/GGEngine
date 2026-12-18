@@ -628,6 +628,7 @@ fn packed_at(world: &World, grid: Entity, tile: [i64; 2]) -> Option<step::Packed
 
 /// The most bytes [`World::add_tile_field`](WorldFields::add_tile_field) at `tile` of `grid`
 /// adds to the world's measure: a chunk, where its chunk holds no value yet.
+#[doc(hidden)]
 pub fn add_tile_field_bytes(world: &World, grid: Entity, tile: [i64; 2]) -> u64 {
     let Some(fields) = world.get::<TileFields>(grid) else {
         return 0;

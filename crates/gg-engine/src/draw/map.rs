@@ -14,8 +14,7 @@
 
 use std::sync::LazyLock;
 
-use gg_core::math::libm::powf;
-use gg_core::math::{DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+use gg_core::math::{DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, linear_to_srgb};
 use gg_renderer::{Draws, Sampler, Sprite, Texture, Textures};
 
 use super::chunks::{CHUNK, Chunk, Chunks, Member};
@@ -393,11 +392,7 @@ const LEVELS: usize = 4096;
 static ENCODED: LazyLock<[u8; LEVELS]> = LazyLock::new(|| {
     std::array::from_fn(|level| {
         let linear = level as f32 / (LEVELS - 1) as f32;
-        let encoded = match linear <= 0.003_130_8 {
-            true => linear * 12.92,
-            false => 1.055 * powf(linear, 1.0 / 2.4) - 0.055,
-        };
-        (encoded.clamp(0.0, 1.0) * 255.0).round() as u8
+        (linear_to_srgb(linear).clamp(0.0, 1.0) * 255.0).round() as u8
     })
 });
 

@@ -715,4 +715,14 @@ mod tests {
         assert_eq!(played.len(), 3, "every name plays");
         assert_eq!(played[2], first[0]);
     }
+
+    /// The audio and sound extensions match `gg_api::asset`'s lists.
+    #[test]
+    fn audio_and_sound_extensions_match_gg_api() {
+        assert_eq!(AUDIO.as_slice(), gg_api::asset::AUDIO_EXTENSIONS);
+        for ext in gg_api::asset::SOUND_EXTENSIONS {
+            let path = PathBuf::from(format!("clip.{ext}"));
+            assert!(is_sound(&path), "{ext}");
+        }
+    }
 }

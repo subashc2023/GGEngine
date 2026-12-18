@@ -46,9 +46,6 @@ mod events;
 mod factory;
 mod fields;
 mod finding;
-// Only this module may use unsafe code. It holds Luau's interrupt and debugger hooks, which mlua
-// reaches only through its raw API.
-#[allow(unsafe_code)]
 mod hooks;
 mod host;
 mod levels;

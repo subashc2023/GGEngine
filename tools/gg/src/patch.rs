@@ -738,19 +738,20 @@ impl Patches {
             }
             Act::Rebuild(file, why) => self.rebuild(&file, &why),
             Act::Patch(files, hashes, unreadable) => {
-                let serving = games
+                let processes = games
                     .iter()
-                    .filter_map(|game| Some((game.pid, game.session?.clone())));
+                    .filter_map(|game| Some((game.pid, game.session?.clone())))
+                    .collect();
                 let ran = ran_after(&files, &hashes, &texts);
-                self.patch(
-                    serving.collect(),
+                self.patch(PatchRun {
+                    processes,
                     files,
                     hashes,
                     unreadable,
                     prints,
                     ran,
-                    None,
-                );
+                    restart: None,
+                });
             }
             Act::Restart(file, _, _, _, _) if self.snapshots.len() != games.len() => {
                 self.rebuild(&file, "restarts are off, which a restart in place needs");
@@ -760,9 +761,10 @@ impl Patches {
                 self.hold(None, &files);
             }
             Act::Restart(file, why, files, hashes, unreadable) => {
-                let serving = games
+                let processes = games
                     .iter()
-                    .filter_map(|game| Some((game.pid, game.session?.clone())));
+                    .filter_map(|game| Some((game.pid, game.session?.clone())))
+                    .collect();
                 let running = self.layout.as_ref().unwrap_or(&self.baseline);
                 let layout = running.restarted(&self.sources, &self.looked, &texts, prints.clone());
                 let since = SystemTime::now();
@@ -772,16 +774,15 @@ impl Patches {
                     layout,
                     since,
                 };
-                let (serving, ran) = (serving.collect(), Ran::new());
-                self.patch(
-                    serving,
+                self.patch(PatchRun {
+                    processes,
                     files,
                     hashes,
                     unreadable,
                     prints,
-                    ran,
-                    Some(Box::new(restart)),
-                );
+                    ran: Ran::new(),
+                    restart: Some(Box::new(restart)),
+                });
             }
         }
     }
@@ -891,31 +892,27 @@ impl Patches {
         });
     }
 
-    /// Builds a patch of edits to `files` for each of `processes`, on its own thread.
+    /// Builds a patch for `run` on its own thread.
     ///
     /// - Each process (ID and session) gets a patch against its own `main`, and the processes apply
     ///   it at once. A lockstep joiner waits for its own at the tick its host's applies before.
-    /// - Afterwards the modules' hashes are `hashes`, and their functions' prints are `prints`. The
-    ///   modules the patch changed run as `ran` says.
-    /// - A patch whose sources changed as it built is dropped. With `unreadable`, a patch that
+    /// - Afterwards the modules' hashes are `run.hashes`, and their functions' prints are
+    ///   `run.prints`. The modules the patch changed run as `run.ran` says.
+    /// - A patch whose sources changed as it built is dropped. With `run.unreadable`, a patch that
     ///   builds isn't applied.
-    /// - With `restart`, each process restarts in place with the patch, writing its own snapshot
-    ///   first ([`Patch::restart`]). Peers restart before the same tick, and the game's warnings
-    ///   since are kept.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what a patch is built from and applied with, each moved in apart"
-    )]
-    fn patch(
-        &mut self,
-        processes: Vec<(u32, Session)>,
-        files: Vec<PathBuf>,
-        hashes: Hashes,
-        unreadable: Option<PathBuf>,
-        prints: Option<Prints>,
-        ran: Ran,
-        restart: Option<Box<Restarting>>,
-    ) {
+    /// - With `run.restart`, each process restarts in place with the patch, writing its own
+    ///   snapshot first ([`Patch::restart`]). Peers restart before the same tick, and the game's
+    ///   warnings since are kept.
+    fn patch(&mut self, run: PatchRun) {
+        let PatchRun {
+            processes,
+            files,
+            hashes,
+            unreadable,
+            prints,
+            ran,
+            restart,
+        } = run;
         let Builder::Dx(dx) = &self.builder else {
             let file = files.first().cloned().unwrap_or_default();
             return self.rebuild(&file, UNPATCHED);
@@ -1095,16 +1092,18 @@ impl Patches {
                 // One outcome per restart, however many processes restarted.
                 let mut told = None;
                 for (pid, outcome) in patching.outcomes {
-                    let (prints, to) = (prints.as_ref(), serving(pid));
-                    let built = patching.built;
                     let lib = (libs.iter()).find(|(of, _)| Some(*of) == pid);
                     let restarted = Restarted {
+                        pid,
+                        current,
+                        prints: prints.as_ref(),
                         restart: &restart,
                         files: &files,
                         lib: lib.map(|(_, lib)| lib.clone()),
-                        built,
+                        built: patching.built,
+                        to: serving(pid),
                     };
-                    self.restarted(pid, outcome, current, prints, restarted, to, &mut told);
+                    self.restarted(outcome, restarted, &mut told);
                 }
                 self.libs.extend(libs.into_iter().map(|(_, lib)| lib));
                 false
@@ -1250,12 +1249,12 @@ impl Patches {
 }
 
 impl Patches {
-    /// Notes how the restart in place `restarted` went for process `pid`, once its patch built.
+    /// Notes how the restart in place `restarted` went, once its patch built.
     ///
-    /// - `pid` is `None` for a failure to build the patch.
-    /// - `prints` are the functions' prints after the patch.
-    /// - `current` if the processes are still those the restart was for.
-    /// - `to` holds the serving sessions the restart was for. They log what it told.
+    /// - `restarted.pid` is `None` for a failure to build the patch.
+    /// - `restarted.prints` are the functions' prints after the patch.
+    /// - `restarted.current` if the processes are still those the restart was for.
+    /// - `restarted.to` holds the serving sessions the restart was for. They log what it told.
     ///
     /// Once restarted, the process runs the sources the patch built, and edits are compared with
     /// them from then on. Its snapshot is its peer's newest ([`taken`](Self::taken)). gg's own
@@ -1269,25 +1268,21 @@ impl Patches {
     /// The run's outcomes list a restart once. `told` is set once the outcome is listed. It holds
     /// the edits to code only `attach` reaches that the first answer found, and each process is
     /// told of them.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a restart's outcome and what it tells each process, each apart"
-    )]
     fn restarted(
         &mut self,
-        pid: Option<u32>,
         outcome: Outcome,
-        current: bool,
-        prints: Option<&Prints>,
-        restarted: Restarted,
-        to: Vec<Session>,
+        restarted: Restarted<'_>,
         told: &mut Option<Vec<Code>>,
     ) {
         let Restarted {
+            pid,
+            current,
+            prints,
             restart,
             files,
             lib,
             built,
+            to,
         } = restarted;
         let shown = match (pid, &self.processes[..]) {
             (Some(pid), _) | (None, &[pid]) => json!(pid),
@@ -1530,6 +1525,17 @@ enum Job {
     },
 }
 
+/// What [`Patches::patch`] builds a patch from and applies it with.
+struct PatchRun {
+    processes: Vec<(u32, Session)>,
+    files: Vec<PathBuf>,
+    hashes: Hashes,
+    unreadable: Option<PathBuf>,
+    prints: Option<Prints>,
+    ran: Ran,
+    restart: Option<Box<Restarting>>,
+}
+
 /// A restart in place under way.
 ///
 /// Holds the change it's for and why, and the sources its patch built. Its process runs those
@@ -1541,13 +1547,16 @@ struct Restarting {
     since: SystemTime,
 }
 
-/// A restart in place that built: what it was for, the files its patch carried, its library, and
-/// how long it built.
+/// A restart in place that built, and the context needed to report its outcome.
 struct Restarted<'a> {
+    pid: Option<u32>,
+    current: bool,
+    prints: Option<&'a Prints>,
     restart: &'a Restarting,
     files: &'a [PathBuf],
     lib: Option<PathBuf>,
     built: Duration,
+    to: Vec<Session>,
 }
 
 impl Job {
@@ -3510,20 +3519,16 @@ mod tests {
             };
             let outcome = Outcome::Applied(patched, Duration::from_millis(ms), Vec::new());
             let restarted = Restarted {
+                pid: Some(pid),
+                current: true,
+                prints: None,
                 restart: &restart,
                 files: &files,
                 lib: Some(root.join(lib)),
                 built: Duration::from_millis(500),
+                to: Vec::new(),
             };
-            patches.restarted(
-                Some(pid),
-                outcome,
-                true,
-                None,
-                restarted,
-                Vec::new(),
-                &mut told,
-            );
+            patches.restarted(outcome, restarted, &mut told);
         }
         let taken = patches.taken();
         let _ = fs::remove_dir_all(&root);
@@ -3581,14 +3586,17 @@ mod tests {
         };
         let files = [main.clone()];
         let restarted = Restarted {
+            pid: Some(7),
+            current: true,
+            prints: None,
             restart: &restart,
             files: &files,
             lib: None,
             built: Duration::from_millis(500),
+            to: Vec::new(),
         };
         let mut told = None;
-        let to = Vec::new();
-        patches.restarted(Some(7), Outcome::Held, true, None, restarted, to, &mut told);
+        patches.restarted(Outcome::Held, restarted, &mut told);
         let session = Session {
             app: "Game".to_owned(),
             pid: 7,

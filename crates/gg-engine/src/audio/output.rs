@@ -248,7 +248,10 @@ impl Devices for System {
         let found = speakers.is_none() || chosen.is_some();
         let device = (chosen.or_else(|| host.default_output_device()))
             .ok_or_else(|| "there's no output device".to_owned())?;
-        let config = device.default_output_config().map_err(describe)?.config();
+        let config = device
+            .default_output_config()
+            .map_err(|error| error.to_string())?
+            .config();
         shared.with_mix(|mix| mix.set_rate(config.sample_rate));
         let channels = config.channels;
         let playing = Arc::clone(shared);
@@ -257,13 +260,13 @@ impl Devices for System {
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| playing.play(out, channels),
             move |error: cpal::Error| {
                 if let Some(ends) = ends(error.kind()) {
-                    failed(ends, describe(error));
+                    failed(ends, error.to_string());
                 }
             },
             None,
         );
-        let stream = stream.map_err(describe)?;
-        stream.play().map_err(describe)?;
+        let stream = stream.map_err(|error| error.to_string())?;
+        stream.play().map_err(|error| error.to_string())?;
         Ok((stream, found))
     }
 
@@ -277,8 +280,12 @@ impl Devices for System {
             }
         };
         let speaker = |device: cpal::Device| {
-            let id = device.id().map_err(describe)?.to_string();
-            let name = device.description().map_err(describe)?.name().to_owned();
+            let id = device.id().map_err(|error| error.to_string())?.to_string();
+            let name = device
+                .description()
+                .map_err(|error| error.to_string())?
+                .name()
+                .to_owned();
             Ok::<_, String>(Speaker { id, name })
         };
         let listed = devices.map(speaker);
@@ -289,11 +296,6 @@ impl Devices for System {
         });
         listed.filter_map(Result::ok).collect()
     }
-}
-
-#[allow(clippy::needless_pass_by_value, reason = "for `map_err`")]
-fn describe(error: cpal::Error) -> String {
-    error.to_string()
 }
 
 /// Whether an error of this kind ends its stream. `None` if it's no failure at all.

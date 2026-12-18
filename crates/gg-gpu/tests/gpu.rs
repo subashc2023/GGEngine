@@ -332,7 +332,8 @@ fn spirv(shader: &str, entries: &[(&str, &str)]) -> Vec<u8> {
         .unwrap_or_else(|| exe.into());
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/shaders/{shader}.slang"));
-    let spirv = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{shader}.spv"));
+    let spirv =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{shader}-{}.spv", std::process::id()));
     let mut command = Command::new(&slangc);
     command
         .arg(&source)

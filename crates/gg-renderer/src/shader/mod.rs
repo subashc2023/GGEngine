@@ -1174,7 +1174,7 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
     debug!(
         shader = name,
         path = %path.display(),
-        ms = start.elapsed().as_millis() as u64,
+        ms = gg_core::log::millis(start.elapsed()),
         "Shader compiled"
     );
     Ok((spirv, files))

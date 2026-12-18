@@ -4,7 +4,6 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
 use std::time::Duration;
 
 use gg_api::pixel::Pixel;
@@ -103,8 +102,8 @@ impl Game {
         else {
             unreachable!("each was piped");
         };
-        read_lines(stdout, send.clone(), Line::Out);
-        read_lines(stderr, send, Line::Err);
+        read_lines("gg-ed-stdout", stdout, send.clone(), Line::Out);
+        read_lines("gg-ed-stderr", stderr, send, Line::Err);
         self.run = Some((child, stdin));
     }
 
@@ -479,11 +478,16 @@ pub(super) fn gg_run(release: bool, restore: Option<&Path>) -> Vec<String> {
     args
 }
 
-/// Reads `from` a line at a time on its own thread, until `from` ends.
+/// Reads `from` a line at a time on a thread named `name`, until `from` ends.
 ///
 /// Each line goes to `send`, wrapped by `line`.
-fn read_lines(from: impl Read + Send + 'static, send: Sender<Line>, line: fn(String) -> Line) {
-    thread::spawn(move || {
+fn read_lines(
+    name: &str,
+    from: impl Read + Send + 'static,
+    send: Sender<Line>,
+    line: fn(String) -> Line,
+) {
+    crate::spawn_named(name, move || {
         for text in BufReader::new(from).lines() {
             let Ok(text) = text else {
                 return;
@@ -650,12 +654,14 @@ impl Talker {
         let (pixel_asks, pixel_reading) = mpsc::channel();
         let (read, pixels_read) = mpsc::channel();
         let followed = session.clone();
-        thread::spawn(move || follow(&followed, &log));
+        crate::spawn_named("gg-ed-logs", move || follow(&followed, &log));
         let picker = session.clone();
-        thread::spawn(move || pick(&picker, picking, &found));
+        crate::spawn_named("gg-ed-pick", move || pick(&picker, picking, &found));
         let pixel_session = session.clone();
-        thread::spawn(move || read_pixels(&pixel_session, pixel_reading, &read));
-        thread::spawn(move || {
+        crate::spawn_named("gg-ed-pixel", move || {
+            read_pixels(&pixel_session, pixel_reading, &read);
+        });
+        crate::spawn_named("gg-ed-api", move || {
             let connected = Client::connect(&session, CLIENT, CONNECT)
                 .and_then(|mut client| client.set_timeout(None).map(|()| client));
             let mut client = match connected {

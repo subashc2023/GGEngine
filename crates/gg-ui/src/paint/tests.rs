@@ -1,7 +1,6 @@
 //! What's painted, on trees grown from files, laid out and settled.
 
-use gg_core::math::Vec3;
-use gg_core::math::libm::powf;
+use gg_core::math::{Vec3, srgb_to_linear};
 
 use super::*;
 use crate::allocations::counted;
@@ -53,14 +52,7 @@ fn reds(paint: &Paint) -> Vec<i32> {
         Piece::Panel { colors, .. } => {
             let sought = colors[0].x;
             (0..=255).min_by(|a, b| {
-                let off = |red: &i32| {
-                    let red = *red as f32 / 255.0;
-                    let linear = match red <= 0.04045 {
-                        true => red / 12.92,
-                        false => powf((red + 0.055) / 1.055, 2.4),
-                    };
-                    (linear - sought).abs()
-                };
+                let off = |red: &i32| (srgb_to_linear(*red as f32 / 255.0) - sought).abs();
                 off(a).total_cmp(&off(b))
             })
         }

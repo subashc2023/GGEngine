@@ -33,13 +33,20 @@ pub(super) struct Os {
     text: String,
 }
 
+/// The system's clock ticks per second (`_SC_CLK_TCK`).
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn clock_ticks() -> libc::c_long {
+    // SAFETY: `sysconf(_SC_CLK_TCK)` reads a process-wide kernel constant with no pointer
+    // arguments.
+    unsafe { libc::sysconf(libc::_SC_CLK_TCK) }
+}
+
 #[cfg(target_os = "linux")]
 impl Os {
     pub(super) fn new() -> Self {
-        // SAFETY: `sysconf` takes any name.
-        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         Self {
-            ticks: u64::try_from(ticks)
+            ticks: u64::try_from(clock_ticks())
                 .ok()
                 .filter(|&ticks| ticks > 0)
                 .unwrap_or(100),

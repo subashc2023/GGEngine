@@ -28,6 +28,7 @@ mod viewport;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::thread;
 
 use gg_engine::App;
 
@@ -91,6 +92,31 @@ fn gg(dir: &Path) -> Command {
     command
 }
 
+/// Whether `name` fits Linux's 15-byte ASCII thread-name limit.
+const fn valid_thread_name(name: &str) -> bool {
+    name.len() <= 15 && name.is_ascii()
+}
+
+/// Spawns an OS thread named `name`, within Linux's 15-byte ASCII limit.
+///
+/// # Panics
+/// - If `name` exceeds 15 bytes or contains non-ASCII characters in debug builds.
+/// - If the OS fails to spawn the thread.
+pub(crate) fn spawn_named<F, T>(name: &str, f: F) -> thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    debug_assert!(
+        valid_thread_name(name),
+        "thread name {name:?} exceeds Linux's 15-byte ASCII limit"
+    );
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(f)
+        .unwrap_or_else(|error| panic!("spawn {name} thread: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -125,6 +151,21 @@ mod tests {
         let manifest = std::fs::read_to_string(args[3]).expect("gg's manifest reads");
         assert_eq!(manifest.lines().nth(1), Some("name = \"gg\""), "{manifest}");
         assert_eq!(gg.get_current_dir(), Some(dir.as_path()));
+    }
+
+    /// `spawn_named` names the thread it starts, and `valid_thread_name` enforces Linux's 15-byte
+    /// ASCII limit.
+    #[test]
+    fn spawn_named_sets_the_threads_name() {
+        assert!(super::valid_thread_name("gg-ed-123456789"));
+        assert!(!super::valid_thread_name("gg-ed-1234567890"));
+        assert!(!super::valid_thread_name("gg-ed-é"));
+        let observed = super::spawn_named("gg-ed-test", || {
+            std::thread::current().name().map(str::to_owned)
+        })
+        .join()
+        .expect("named thread finished");
+        assert_eq!(observed.as_deref(), Some("gg-ed-test"));
     }
 
     /// A view offset from the window's top left, at [`SCALE`] pixels per point.

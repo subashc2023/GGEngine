@@ -1781,32 +1781,40 @@ pub(super) fn set_migrated_value(
     target.set_value(&value).map_err(MigrateError::Invalid)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "an integer conversion checks target width/sign, source value, and notes at path"
-)]
+/// The world, path, and change log for a value migration.
+pub(super) struct MigrationPath<'a> {
+    pub(super) world: &'a World,
+    pub(super) path: u32,
+    pub(super) changes: &'a mut Changes,
+}
+
+/// Target integer width and signedness for numeric migration.
+#[derive(Clone, Copy)]
+pub(super) struct IntTarget {
+    pub(super) bits: u8,
+    pub(super) signed: bool,
+}
+
 pub(super) fn set_migrated_int(
-    world: &World,
+    ctx: MigrationPath<'_>,
     target: &mut RowTarget<'_>,
-    bits: u8,
-    signed: bool,
+    int: IntTarget,
     kind: &'static str,
     n: Option<i128>,
     from_float: bool,
-    path: u32,
-    changes: &mut Changes,
 ) -> std::result::Result<(), MigrateError> {
-    let (least, most) = match signed {
-        true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
-        false => (0, (1i128 << bits) - 1),
+    let (least, most) = match int.signed {
+        true => (-(1i128 << (int.bits - 1)), (1i128 << (int.bits - 1)) - 1),
+        false => (0, (1i128 << int.bits) - 1),
     };
     let n = n
         .filter(|n| (least..=most).contains(n))
         .ok_or(MigrateError::Why(Why::Unheld))?;
     if from_float {
-        changes.note_at(world, path, Note::Converted(kind, "an integer"));
+        ctx.changes
+            .note_at(ctx.world, ctx.path, Note::Converted(kind, "an integer"));
     }
-    let value = if signed {
+    let value = if int.signed {
         Value::Int(n as i64)
     } else {
         Value::UInt(n as u64)
@@ -1908,26 +1916,18 @@ pub(super) fn set_migrated_str(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a quaternion migration checks normalization, notes at path, and sets target"
-)]
 pub(super) fn set_migrated_quat(
-    world: &World,
+    ctx: MigrationPath<'_>,
     target: &mut RowTarget<'_>,
-    x: f32,
-    y: f32,
-    z: f32,
-    w: f32,
-    path: u32,
-    changes: &mut Changes,
+    xyzw: [f32; 4],
 ) -> std::result::Result<(), MigrateError> {
+    let [x, y, z, w] = xyzw;
     let rotation = Quat::from_xyzw(x, y, z, w);
     let length = rotation.length();
     if rotation.is_normalized() {
         set_migrated_value(target, Value::Quat(rotation))
     } else if length.is_finite() && length > 0.0 {
-        changes.note_at(world, path, Note::Normalized);
+        ctx.changes.note_at(ctx.world, ctx.path, Note::Normalized);
         set_migrated_value(target, Value::Quat(rotation / length))
     } else {
         Err(MigrateError::Why(Why::NoRotation))
@@ -2603,15 +2603,16 @@ impl<'de> Visitor<'de> for TextValueSeed<'_, '_, '_> {
                 let n: i64 = variant.newtype_variant()?;
                 match self.ty {
                     &Type::Int { bits, signed } => Ok(set_migrated_int(
-                        self.world,
+                        MigrationPath {
+                            world: self.world,
+                            path: self.path,
+                            changes: self.changes,
+                        },
                         &mut self.target,
-                        bits,
-                        signed,
+                        IntTarget { bits, signed },
                         "Int",
                         Some(i128::from(n)),
                         false,
-                        self.path,
-                        self.changes,
                     )),
                     Type::F32 => Ok(set_migrated_f32_int(
                         self.world,
@@ -2636,15 +2637,16 @@ impl<'de> Visitor<'de> for TextValueSeed<'_, '_, '_> {
                 let n: u64 = variant.newtype_variant()?;
                 match self.ty {
                     &Type::Int { bits, signed } => Ok(set_migrated_int(
-                        self.world,
+                        MigrationPath {
+                            world: self.world,
+                            path: self.path,
+                            changes: self.changes,
+                        },
                         &mut self.target,
-                        bits,
-                        signed,
+                        IntTarget { bits, signed },
                         "UInt",
                         Some(i128::from(n)),
                         false,
-                        self.path,
-                        self.changes,
                     )),
                     Type::F32 => Ok(set_migrated_f32_uint(
                         self.world,
@@ -2681,15 +2683,16 @@ impl<'de> Visitor<'de> for TextValueSeed<'_, '_, '_> {
                         ))
                     }
                     &Type::Int { bits, signed } => Ok(set_migrated_int(
-                        self.world,
+                        MigrationPath {
+                            world: self.world,
+                            path: self.path,
+                            changes: self.changes,
+                        },
                         &mut self.target,
-                        bits,
-                        signed,
+                        IntTarget { bits, signed },
                         "F32",
                         whole(f64::from(x)),
                         true,
-                        self.path,
-                        self.changes,
                     )),
                     _ => Ok(Err(MigrateError::Why(Why::Kind("F32")))),
                 }
@@ -2707,15 +2710,16 @@ impl<'de> Visitor<'de> for TextValueSeed<'_, '_, '_> {
                         self.changes,
                     )),
                     &Type::Int { bits, signed } => Ok(set_migrated_int(
-                        self.world,
+                        MigrationPath {
+                            world: self.world,
+                            path: self.path,
+                            changes: self.changes,
+                        },
                         &mut self.target,
-                        bits,
-                        signed,
+                        IntTarget { bits, signed },
                         "F64",
                         whole(x),
                         true,
-                        self.path,
-                        self.changes,
                     )),
                     _ => Ok(Err(MigrateError::Why(Why::Kind("F64")))),
                 }
@@ -2788,17 +2792,16 @@ impl<'de> Visitor<'de> for TextValueSeed<'_, '_, '_> {
                 }
             }
             TextTag::Quat => {
-                let [x, y, z, w] = variant.tuple_variant(4, TupleFloats::<f32, 4>(PhantomData))?;
+                let xyzw = variant.tuple_variant(4, TupleFloats::<f32, 4>(PhantomData))?;
                 match self.ty {
                     Type::Quat => Ok(set_migrated_quat(
-                        self.world,
+                        MigrationPath {
+                            world: self.world,
+                            path: self.path,
+                            changes: self.changes,
+                        },
                         &mut self.target,
-                        x,
-                        y,
-                        z,
-                        w,
-                        self.path,
-                        self.changes,
+                        xyzw,
                     )),
                     _ => Ok(Err(MigrateError::Why(Why::Kind("Quat")))),
                 }

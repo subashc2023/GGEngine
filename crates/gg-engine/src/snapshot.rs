@@ -85,7 +85,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+#[cfg(feature = "dev")]
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use gg_core::{Error, Result};
 use gg_diag::Code;
@@ -694,13 +696,7 @@ pub(crate) struct Snapshot {
     /// The name its run gave each texture it named otherwise than by path, keyed by path.
     ///
     /// The snapshot's values name textures by these names.
-    #[cfg_attr(
-        not(feature = "dev"),
-        allow(
-            dead_code,
-            reason = "builds without `dev` name every texture by its path"
-        )
-    )]
+    #[cfg(feature = "dev")]
     pub(crate) names: HashMap<Arc<str>, Arc<str>>,
     /// Scripts: a path from the project's root and the text as last applied.
     pub(crate) scripts: Vec<(String, String)>,
@@ -717,23 +713,14 @@ pub(crate) struct Snapshot {
     world: WorldAt,
     pub(crate) stopped: bool,
     /// Whether its simulation was paused. A pause lasts across a stop.
-    #[cfg_attr(
-        not(feature = "dev"),
-        allow(dead_code, reason = "only development builds pause")
-    )]
+    #[cfg(feature = "dev")]
     pub(crate) paused: bool,
     /// The world as edited, if taken while a copy of it played.
     pub(crate) held: Option<Held>,
     /// Each layer's commands queued for the next tick of the world as edited, as a list per layer.
     ///
     /// They are keyed by the layer's name, bottom up.
-    #[cfg_attr(
-        not(feature = "dev"),
-        allow(
-            dead_code,
-            reason = "only development builds stop or hold a world as edited"
-        )
-    )]
+    #[cfg(feature = "dev")]
     queued: Vec<(String, Text)>,
     /// The type changes `snapshot.changed` warned of, one by one or by their count, kept only for
     /// a world as edited still to load. Only looked up; never iterated.
@@ -749,15 +736,16 @@ pub(crate) struct Snapshot {
 ///
 /// It holds the ticks, the hash, the scene files as last applied, the open scene (if any) and the
 /// line indexes.
-#[cfg_attr(
-    not(feature = "dev"),
-    allow(dead_code, reason = "only development builds hold one")
-)]
 pub(crate) struct Held {
+    #[cfg(feature = "dev")]
     pub(crate) ticks: u64,
+    #[cfg(feature = "dev")]
     hash: WorldHash,
+    #[cfg(feature = "dev")]
     pub(crate) scenes: Vec<SceneFile>,
+    #[cfg(feature = "dev")]
     pub(crate) open: Option<Open>,
+    #[cfg(feature = "dev")]
     world: WorldAt,
 }
 
@@ -951,18 +939,25 @@ impl Snapshot {
             assets.push(added.to_owned());
             world += 1;
         }
+        #[cfg(feature = "dev")]
         let mut names = HashMap::new();
         while let Some(named) = lines
             .get(world)
             .and_then(|line| line.strip_prefix("named "))
         {
-            let (name, path) = read_named(named).ok_or_else(|| {
+            let parsed = read_named(named).ok_or_else(|| {
                 refused(format!(
                     "line {}: a texture's name is a list of it and the path it names",
                     world + 1
                 ))
             })?;
-            names.insert(path, name);
+            #[cfg(feature = "dev")]
+            {
+                let (name, path) = parsed;
+                names.insert(path, name);
+            }
+            #[cfg(not(feature = "dev"))]
+            let _ = parsed;
             world += 1;
         }
         let mut scripts = Vec::new();
@@ -1053,23 +1048,28 @@ impl Snapshot {
             last -= 1;
         }
         // The `queued` lines, before `paused`.
+        #[cfg(feature = "dev")]
         let mut queued = Vec::new();
         while last > world
             && let Some(line) = lines[last - 1].strip_prefix("queued ")
         {
             last -= 1;
-            let read = line.split_once(' ').and_then(|(layer, commands)| {
+            let Some((layer, commands)) = line.split_once(' ').and_then(|(layer, commands)| {
                 let from = "queued ".len() + layer.len() + 2;
                 let commands = Text::parse(commands, from).ok()?;
-                matches!(commands, Text::List(_)).then(|| (layer.to_owned(), commands))
-            });
-            queued.push(read.ok_or_else(|| {
-                refused(format!(
+                matches!(commands, Text::List(_)).then_some((layer, commands))
+            }) else {
+                return Err(refused(format!(
                     "line {}: a layer's queued commands are its name and a list of them",
                     last + 1
-                ))
-            })?);
+                )));
+            };
+            #[cfg(feature = "dev")]
+            queued.push((layer.to_owned(), commands));
+            #[cfg(not(feature = "dev"))]
+            let _ = (layer, commands);
         }
+        #[cfg(feature = "dev")]
         queued.reverse();
         // The world's lines end at `end`, `paused`, `stopped` or `edited`. No world line starts
         // with those.
@@ -1095,7 +1095,7 @@ impl Snapshot {
         } else if let Some(edited) = lines[end].strip_prefix("edited ") {
             let read = edited
                 .split_once(' ')
-                .and_then(|(ticks, hash)| Some((ticks.parse().ok()?, world_hash(hash)?)));
+                .and_then(|(ticks, hash)| Some((ticks.parse::<u64>().ok()?, world_hash(hash)?)));
             let (ticks, hash) = read.ok_or_else(|| {
                 refused(format!(
                     "line {}: `edited` is followed by the ticks and the hash of the world as \
@@ -1110,13 +1110,22 @@ impl Snapshot {
                     at + 1
                 )));
             }
-            held = Some(Held {
-                ticks,
-                hash,
-                scenes,
-                open,
-                world: world_at(first, last)?,
-            });
+            let world = world_at(first, last)?;
+            #[cfg(feature = "dev")]
+            {
+                held = Some(Held {
+                    ticks,
+                    hash,
+                    scenes,
+                    open,
+                    world,
+                });
+            }
+            #[cfg(not(feature = "dev"))]
+            {
+                let _ = (ticks, hash, scenes, open, world);
+                held = Some(Held {});
+            }
         }
         let world = world_at(world, end)?;
         Ok(Self {
@@ -1126,6 +1135,7 @@ impl Snapshot {
             hash,
             shapes,
             assets,
+            #[cfg(feature = "dev")]
             names,
             scripts,
             mods,
@@ -1136,8 +1146,10 @@ impl Snapshot {
             open,
             world,
             stopped,
+            #[cfg(feature = "dev")]
             paused,
             held,
+            #[cfg(feature = "dev")]
             queued,
             file,
             sent: false,

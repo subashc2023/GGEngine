@@ -111,6 +111,7 @@ impl Shapes {
         if let Some(at) = self.find(key, face, text) {
             return at;
         }
+        let _zone = gg_core::zone!();
         let from = (self.glyphs.len(), self.widths.len());
         let rtl = shaper.shape(text, (&mut self.glyphs, &mut self.widths));
         self.keep(key, face, rtl, text, from);

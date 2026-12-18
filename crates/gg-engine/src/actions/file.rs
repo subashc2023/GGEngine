@@ -835,4 +835,175 @@ mod tests {
         assert_eq!(actions.controls().bindings.len(), 1);
         assert_eq!(take_codes(), ["actions.bad_file"]);
     }
+
+    /// Every action kind and source type in `actions::file` matches `gg_api`'s names and variants.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn schema_matches_gg_api() {
+        let kinds = [
+            gg_api::ActionKind::Button,
+            gg_api::ActionKind::Axis,
+            gg_api::ActionKind::Axis2,
+            gg_api::ActionKind::Point,
+        ];
+        for api in kinds {
+            let written = ron::to_string(&api).expect("serialized");
+            let parsed: Kind = ron::from_str(&written).expect("deserialized");
+            let back = match parsed {
+                Kind::Button => gg_api::ActionKind::Button,
+                Kind::Axis => gg_api::ActionKind::Axis,
+                Kind::Axis2 => gg_api::ActionKind::Axis2,
+                Kind::Point => gg_api::ActionKind::Point,
+            };
+            assert_eq!(back, api, "{written}");
+        }
+
+        let buttons = [
+            gg_api::Button::Left,
+            gg_api::Button::Right,
+            gg_api::Button::Middle,
+            gg_api::Button::Back,
+            gg_api::Button::Forward,
+            gg_api::Button::Other(9),
+        ];
+        for api in buttons {
+            let written = ron::to_string(&api).expect("serialized");
+            let parsed: ListedButton = ron::from_str(&written).expect("deserialized");
+            assert_eq!(ron::to_string(&parsed).expect("written"), written);
+            let back = match parsed {
+                ListedButton::Left => gg_api::Button::Left,
+                ListedButton::Right => gg_api::Button::Right,
+                ListedButton::Middle => gg_api::Button::Middle,
+                ListedButton::Back => gg_api::Button::Back,
+                ListedButton::Forward => gg_api::Button::Forward,
+                ListedButton::Other(number) => gg_api::Button::Other(number),
+            };
+            assert_eq!(back, api, "{written}");
+        }
+
+        for listed in ListedPadButton::ALL {
+            let written = ron::to_string(&listed).expect("serialized");
+            let api: gg_api::PadButton = ron::from_str(&written).expect("deserialized");
+            assert_eq!(ron::to_string(&api).expect("written"), written);
+            let back = match api {
+                gg_api::PadButton::South => ListedPadButton::South,
+                gg_api::PadButton::East => ListedPadButton::East,
+                gg_api::PadButton::North => ListedPadButton::North,
+                gg_api::PadButton::West => ListedPadButton::West,
+                gg_api::PadButton::LeftShoulder => ListedPadButton::LeftShoulder,
+                gg_api::PadButton::RightShoulder => ListedPadButton::RightShoulder,
+                gg_api::PadButton::LeftTrigger => ListedPadButton::LeftTrigger,
+                gg_api::PadButton::RightTrigger => ListedPadButton::RightTrigger,
+                gg_api::PadButton::Select => ListedPadButton::Select,
+                gg_api::PadButton::Start => ListedPadButton::Start,
+                gg_api::PadButton::Mode => ListedPadButton::Mode,
+                gg_api::PadButton::LeftThumb => ListedPadButton::LeftThumb,
+                gg_api::PadButton::RightThumb => ListedPadButton::RightThumb,
+                gg_api::PadButton::DPadUp => ListedPadButton::DPadUp,
+                gg_api::PadButton::DPadDown => ListedPadButton::DPadDown,
+                gg_api::PadButton::DPadLeft => ListedPadButton::DPadLeft,
+                gg_api::PadButton::DPadRight => ListedPadButton::DPadRight,
+            };
+            assert_eq!(back as usize, listed as usize, "{written}");
+        }
+
+        for api in [gg_api::Stick::Left, gg_api::Stick::Right] {
+            let written = ron::to_string(&api).expect("serialized");
+            let parsed: ListedSide = ron::from_str(&written).expect("deserialized");
+            assert_eq!(ron::to_string(&parsed).expect("written"), written);
+            let back = match parsed {
+                ListedSide::Left => gg_api::Stick::Left,
+                ListedSide::Right => gg_api::Stick::Right,
+            };
+            assert_eq!(back, api, "{written}");
+        }
+
+        for api in [gg_api::Trigger::Left, gg_api::Trigger::Right] {
+            let written = ron::to_string(&api).expect("serialized");
+            let parsed: ListedSide = ron::from_str(&written).expect("deserialized");
+            assert_eq!(ron::to_string(&parsed).expect("written"), written);
+            let back = match parsed {
+                ListedSide::Left => gg_api::Trigger::Left,
+                ListedSide::Right => gg_api::Trigger::Right,
+            };
+            assert_eq!(back, api, "{written}");
+        }
+
+        let directions = [
+            gg_api::Direction::Left,
+            gg_api::Direction::Right,
+            gg_api::Direction::Down,
+            gg_api::Direction::Up,
+        ];
+        for api in directions {
+            let written = ron::to_string(&api).expect("serialized");
+            let parsed: ListedDirection = ron::from_str(&written).expect("deserialized");
+            assert_eq!(ron::to_string(&parsed).expect("written"), written);
+            let back = match parsed {
+                ListedDirection::Left => gg_api::Direction::Left,
+                ListedDirection::Right => gg_api::Direction::Right,
+                ListedDirection::Down => gg_api::Direction::Down,
+                ListedDirection::Up => gg_api::Direction::Up,
+            };
+            assert_eq!(back, api, "{written}");
+        }
+
+        let sources = [
+            gg_api::Source::Key("Space".to_owned()),
+            gg_api::Source::Button(gg_api::Button::Other(9)),
+            gg_api::Source::PadButton(gg_api::PadButton::DPadUp),
+            gg_api::Source::PadStick(gg_api::Stick::Left, gg_api::Direction::Up),
+            gg_api::Source::PadTrigger(gg_api::Trigger::Right),
+            gg_api::Source::Pointer,
+            gg_api::Source::Unbound,
+        ];
+        for api in sources {
+            match &api {
+                gg_api::Source::Key(_)
+                | gg_api::Source::Button(_)
+                | gg_api::Source::PadButton(_)
+                | gg_api::Source::PadStick(_, _)
+                | gg_api::Source::PadTrigger(_)
+                | gg_api::Source::Pointer => {}
+                gg_api::Source::Unbound => continue,
+            }
+            let written = ron::to_string(&api).expect("serialized");
+            let parsed: ListedSource = ron::from_str(&written).expect("deserialized");
+            assert_eq!(ron::to_string(&parsed).expect("written"), written);
+            let round = match parsed {
+                ListedSource::Key(key) => gg_api::Source::Key(key),
+                ListedSource::Button(button) => gg_api::Source::Button(match button {
+                    ListedButton::Left => gg_api::Button::Left,
+                    ListedButton::Right => gg_api::Button::Right,
+                    ListedButton::Middle => gg_api::Button::Middle,
+                    ListedButton::Back => gg_api::Button::Back,
+                    ListedButton::Forward => gg_api::Button::Forward,
+                    ListedButton::Other(n) => gg_api::Button::Other(n),
+                }),
+                ListedSource::PadButton(button) => {
+                    ron::from_str::<gg_api::PadButton>(&ron::to_string(&button).expect("written"))
+                        .map(gg_api::Source::PadButton)
+                        .expect("pad button")
+                }
+                ListedSource::PadStick(side, dir) => gg_api::Source::PadStick(
+                    match side {
+                        ListedSide::Left => gg_api::Stick::Left,
+                        ListedSide::Right => gg_api::Stick::Right,
+                    },
+                    match dir {
+                        ListedDirection::Left => gg_api::Direction::Left,
+                        ListedDirection::Right => gg_api::Direction::Right,
+                        ListedDirection::Down => gg_api::Direction::Down,
+                        ListedDirection::Up => gg_api::Direction::Up,
+                    },
+                ),
+                ListedSource::PadTrigger(side) => gg_api::Source::PadTrigger(match side {
+                    ListedSide::Left => gg_api::Trigger::Left,
+                    ListedSide::Right => gg_api::Trigger::Right,
+                }),
+                ListedSource::Pointer => gg_api::Source::Pointer,
+            };
+            assert_eq!(round, api, "{written}");
+        }
+    }
 }

@@ -43,10 +43,6 @@ impl Layer for Themed {
 }
 
 pub(super) fn run() {
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-        return;
-    }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings");
     // The theme's sounds are the showcase's own.
     let brutal: String = (include_str!("../../../gg-ui/tests/files/poster.theme").lines())

@@ -3,7 +3,7 @@
 //! It's drawing's alone, outside the world: a texture follows whatever world a frame draws,
 //! rewound, restored or another, by comparing its cells with those it last wrote.
 
-use gg_core::math::libm::powf;
+use gg_core::math::linear_to_srgb;
 use gg_renderer::{Texture, Textures};
 
 use crate::codes;
@@ -244,7 +244,7 @@ impl Shown {
                     1.0 - material.shade.clamp(0.0, 1.0) * level as f32 / (SHADES - 1) as f32;
                 let color = material.color;
                 let channel = |linear: f32| {
-                    (encoded((linear * darker).clamp(0.0, 1.0)) * 255.0).round() as u8
+                    (linear_to_srgb((linear * darker).clamp(0.0, 1.0)) * 255.0).round() as u8
                 };
                 self.palette[index * SHADES + level] = [
                     channel(color.x),
@@ -261,15 +261,6 @@ impl Shown {
     fn color(&self, cell: u16) -> [u8; 4] {
         let (material, shade) = (usize::from(cell & 0xff), usize::from(cell >> 13));
         self.palette[material * SHADES + shade]
-    }
-}
-
-/// A linear channel, 0 to 1, sRGB-encoded.
-fn encoded(linear: f32) -> f32 {
-    if linear <= 0.003_130_8 {
-        linear * 12.92
-    } else {
-        1.055 * powf(linear, 1.0 / 2.4) - 0.055
     }
 }
 

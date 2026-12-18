@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use gg_api::Failure;
 use gg_api::Sheet;
 use gg_api::asset::{AssetId, Meta};
+use gg_core::math::{linear_to_srgb, srgb_to_linear};
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
@@ -441,7 +442,7 @@ fn unit(vector: [f64; 3]) -> [f64; 3] {
 /// An sRGB color in OKLab (Björn Ottosson's, 2020): lightness from 0 to 1, then two axes of hue
 /// and chroma.
 pub fn oklab(color: [u8; 3]) -> [f32; 3] {
-    let [r, g, b] = color.map(|channel| linear(f32::from(channel) / 255.0));
+    let [r, g, b] = color.map(|channel| srgb_to_linear(f32::from(channel) / 255.0));
     let l = libm::cbrtf(0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b);
     let m = libm::cbrtf(0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b);
     let s = libm::cbrtf(0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b);
@@ -463,7 +464,7 @@ pub fn srgb8(lab: [f32; 3]) -> [u8; 3] {
         -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
         -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
     ];
-    rgb.map(|value| (encoded(value.clamp(0.0, 1.0)) * 255.0).round() as u8)
+    rgb.map(|value| (linear_to_srgb(value.clamp(0.0, 1.0)) * 255.0).round() as u8)
 }
 
 fn squared<T: std::ops::Mul<Output = T> + Copy>(value: T) -> T {
@@ -472,22 +473,6 @@ fn squared<T: std::ops::Mul<Output = T> + Copy>(value: T) -> T {
 
 fn cubed(value: f32) -> f32 {
     value * value * value
-}
-
-fn linear(encoded: f32) -> f32 {
-    if encoded <= 0.040_45 {
-        encoded / 12.92
-    } else {
-        libm::powf((encoded + 0.055) / 1.055, 2.4)
-    }
-}
-
-fn encoded(linear: f32) -> f32 {
-    if linear <= 0.003_130_8 {
-        linear * 12.92
-    } else {
-        1.055 * libm::powf(linear, 1.0 / 2.4) - 0.055
-    }
 }
 
 /// Makes `path`'s ID file say `exact`, keeping its ID and its other settings, those this engine

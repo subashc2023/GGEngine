@@ -303,6 +303,8 @@ mod windows_wait;
 mod world_tests;
 
 // gg-world's modules keep their paths at the root.
+#[doc(hidden)]
+pub use gg_world::jobs;
 #[cfg(test)]
 use gg_world::{allocations, test_support};
 use gg_world::{
@@ -311,7 +313,7 @@ use gg_world::{
 };
 use gg_world::{cut, cut_had};
 #[doc(inline)]
-pub use gg_world::{ecs, jobs, reflect};
+pub use gg_world::{ecs, reflect};
 // gg-sim's modules keep their paths at the root too.
 use gg_sim::{
     animation, belts, camera_rig, chunk_index, clock, colony, data, fields, fog_of_war, footprint,

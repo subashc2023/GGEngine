@@ -9,7 +9,7 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::{Path, PathBuf};
 
-use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
+use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4, linear_to_srgb, srgb_to_linear};
 use gg_core::{Error, Result};
 #[cfg(doc)]
 use gg_renderer::Sprite;
@@ -1086,7 +1086,9 @@ impl Sampler {
                     continue;
                 }
                 let light = light / covered;
-                let [r, g, b] = light.to_array().map(|channel| byte(encoded(channel)));
+                let [r, g, b] = light
+                    .to_array()
+                    .map(|channel| byte(linear_to_srgb(channel)));
                 glow.extend([r, g, b, byte(covered / all)]);
             }
         }
@@ -1097,7 +1099,11 @@ impl Sampler {
 /// An sRGB-encoded color's bytes, decoded to linear.
 fn decoded(bytes: &[u8]) -> Vec3 {
     let srgb = Vec3::new(bytes[0].into(), bytes[1].into(), bytes[2].into()) / 255.0;
-    Vec3::new(linear(srgb.x), linear(srgb.y), linear(srgb.z))
+    Vec3::new(
+        srgb_to_linear(srgb.x),
+        srgb_to_linear(srgb.y),
+        srgb_to_linear(srgb.z),
+    )
 }
 
 /// 0 to 1 as 0 to 255.
@@ -1284,9 +1290,9 @@ impl Cell {
                 let at = pixel * 4;
                 let color = color / covered;
                 self.colors[at..at + 4].copy_from_slice(&[
-                    byte(encoded(color.x)),
-                    byte(encoded(color.y)),
-                    byte(encoded(color.z)),
+                    byte(linear_to_srgb(color.x)),
+                    byte(linear_to_srgb(color.y)),
+                    byte(linear_to_srgb(color.z)),
                     byte(covered / all),
                 ]);
                 let normal = normal.normalize_or(Vec3::Z) * 0.5 + Vec3::splat(0.5);
@@ -1459,24 +1465,6 @@ impl Sheets {
                 }
             }
         }
-    }
-}
-
-/// An sRGB-encoded channel, 0 to 1, decoded.
-pub(crate) fn linear(encoded: f32) -> f32 {
-    if encoded <= 0.04045 {
-        encoded / 12.92
-    } else {
-        gg_core::math::libm::powf((encoded + 0.055) / 1.055, 2.4)
-    }
-}
-
-/// A linear channel, 0 to 1, sRGB-encoded.
-pub(crate) fn encoded(linear: f32) -> f32 {
-    if linear <= 0.003_130_8 {
-        linear * 12.92
-    } else {
-        1.055 * gg_core::math::libm::powf(linear, 1.0 / 2.4) - 0.055
     }
 }
 

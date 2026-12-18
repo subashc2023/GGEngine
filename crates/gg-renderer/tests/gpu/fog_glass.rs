@@ -1,0 +1,2471 @@
+//! GPU tests for volumetric and height fog, raster glass, and path-traced glass and blends.
+
+use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::PI;
+
+use gg_core::math;
+use gg_core::math::DVec3;
+use gg_core::math::Mat4;
+use gg_core::math::Quat;
+use gg_core::math::Vec2;
+use gg_core::math::Vec3;
+use gg_core::math::Vec4;
+use gg_gpu::harness;
+use gg_renderer::{
+    AlphaMode, AmbientOcclusion, Antialiasing, Births, Bursts, Circle, Draws, Emission,
+    EmitterShape, Fog, Glyph, Material, Mesh, MeshDraw, Meshes, ModelVertex, PackedVertex,
+    Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, SkyImage, Sprite,
+    TRACED_BOUNCES, Texels, Texture, Tonemapper, Viewpoint, Viewport, Volume, Workflow,
+};
+
+use crate::cycles::{Finish, draw_triangles, flat};
+use crate::path_tracing::{
+    fresnel_dielectric, graded_sky, over_and_beside, slab_passes, slab_reflects,
+    square_over_a_floor,
+};
+use crate::support::*;
+
+/// The raster's glass checked against paths traced: a smooth pane of color C and transmission 0.8,
+/// double-sided, 1 above an unlit floor, under the graded sky, which lights the pane's own diffuse
+/// and reflection. Seen straight down, then 60 degrees from it, then blending at alpha 0.5 straight
+/// down, then in the scene straight down, as a world's glass is, without fog and in fog of opacity
+/// 0. That fog changes no pixel, but glass then draws in the fog's pass for what blends. Through the
+/// pane, the raster's mean light is within 2% each channel of 256 paths', and beside it within 1%.
+/// Drawn opaque, the pane would show its own light alone.
+pub(crate) fn the_rasters_glass_matches_paths_traced() {
+    const SIZE: u32 = 64;
+    let floor = Material {
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let pane = Material {
+        base_color: Vec4::new(0.9, 0.8, 0.7, 1.0),
+        workflow: metallic(0.0, 0.0),
+        double_sided: true,
+        transmission: 0.8,
+        ..Material::default()
+    };
+    let blending = Material {
+        base_color: Vec4::new(0.9, 0.8, 0.7, 0.5),
+        alpha: AlphaMode::Blend,
+        ..pane
+    };
+    // 60 degrees from straight down, toward -Z, at the pane's middle from 6 away. The pane spans
+    // the view's middle half across and quarter down.
+    let way = Vec3::new(0.0, -0.5, -math::libm::cosf(PI / 6.0));
+    let tilted = Viewpoint {
+        position: (Vec3::new(-1.0, 1.0, 0.0) - 6.0 * way).as_dvec3(),
+        rotation: Quat::from_rotation_x(-PI / 6.0),
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 1.0,
+            far: 20.0,
+        },
+    };
+    let down = looking_down(Vec3::new(0.0, 3.0, 0.0), 4.0, 10.0);
+    // Each case: its pane, its view, whether the pane is in the scene, its fog, and the pixels
+    // through the pane and beside it, each a center and how far round it.
+    let middles = [([16, 32], 8), ([48, 32], 8)];
+    let clear = Some(Fog {
+        density: 0.5,
+        opacity: 0.0,
+        ..Fog::default()
+    });
+    let cases = [
+        ("straight down", pane, down, false, None, middles),
+        (
+            "60 degrees from it",
+            pane,
+            tilted,
+            false,
+            None,
+            [([32, 32], 5), ([58, 32], 4)],
+        ),
+        (
+            "blending at alpha 0.5",
+            blending,
+            down,
+            false,
+            None,
+            middles,
+        ),
+        ("in the scene", pane, down, true, None, middles),
+        (
+            "in the scene, in clear fog",
+            pane,
+            down,
+            true,
+            clear,
+            middles,
+        ),
+    ];
+    for (name, pane, viewpoint, in_scene, fog, [through, beside]) in cases {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        let mut stores = Stores::default();
+        stores.sky = Some(graded_sky(&mut stores.textures));
+        let draws = if in_scene {
+            let square = model_square(&mut stores.meshes);
+            let [floor, pane] = [&floor, &pane].map(|material| {
+                let material = stores.materials.add(material);
+                MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+            });
+            let mut draws = Draws::default();
+            draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+            draws.draw_scene();
+            stores
+                .scene
+                .set(0, facing_up(2.0, Vec3::new(-1.0, 1.0, 0.0)), &pane, 1);
+            draws
+        } else {
+            square_over_a_floor(&mut stores, &floor, &pane)
+        };
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let data = stores.data(viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, RenderData { fog, ..data });
+        let raster = frame_pixels(&mut renderer);
+        let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+        let places = [
+            (through, 0.02, "through the pane"),
+            (beside, 0.01, "beside it"),
+        ];
+        for ((center, half), bound, place) in places {
+            let [raster, traced] =
+                [&raster, &traced].map(|frame| linear_mean(frame, SIZE, center, half));
+            let off = (raster / traced - 1.0).abs().max_element();
+            assert!(
+                off < bound,
+                "{name}, {place}: raster {raster}, traced {traced}: {off:.4} off"
+            );
+        }
+    }
+}
+
+/// A square floor `side` across at y = 0, facing up, double-sided, its vertex colors rising from 0
+/// to 1 in red from -X to +X, and in green from -Z to +Z, blue a quarter. So its light where it's
+/// unlit tells where it is.
+fn ramped_floor(meshes: &mut Meshes, side: f32) -> Mesh<PackedVertex> {
+    let half = side / 2.0;
+    let corner = |x: f32, z: f32| ModelVertex {
+        position: Vec3::new(x * half, 0.0, z * half),
+        uv: Vec2::ZERO,
+        color: Vec4::new((x + 1.0) / 2.0, (z + 1.0) / 2.0, 0.25, 1.0),
+        normal: Vec3::Y,
+        tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+    };
+    let corners = [
+        corner(-1.0, 1.0),
+        corner(1.0, 1.0),
+        corner(1.0, -1.0),
+        corner(-1.0, -1.0),
+    ];
+    add_model(meshes, "ramped floor", &corners, &[0, 1, 2, 2, 3, 0])
+}
+
+/// The raster's solid glass bends what's behind it as paths traced do.
+///
+/// A smooth sphere of IOR 1.5 stands over an unlit floor whose colors tell where it is
+/// ([`ramped_floor`]), under a uniform sky of 0.5, seen from above at a slant. It's clear, then
+/// absorbs toward cyan. Where the view meets the sphere at a cosine above 0.85, each pixel's light
+/// is within 0.03 of 1,024 paths', six times their noise, and their mean within 0.002: within 0.03
+/// of the floor's width, as the floor's colors place it. Out toward the sphere's edge, the paths
+/// reflect the floor at a glance, where the raster reflects the sky (docs/DEFECTS.md), and the
+/// floor's far edge shows through it, which the paths' pixels take a share of.
+///
+/// On lavapipe it draws only the raster, under validation: the paths' 1,024 frames take minutes
+/// there.
+pub(crate) fn the_rasters_solid_glass_bends_light_as_paths_traced_do() {
+    const SIZE: u32 = 96;
+    const CENTER: Vec3 = Vec3::new(0.0, 1.3, 0.0);
+    let eye = Vec3::new(0.0, 4.0, 4.0);
+    let forward = (Vec3::new(0.0, 1.1, 0.0) - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+        projection: Projection::Perspective {
+            fov: math::to_radians(40.0),
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    // The pixels whose view meets the sphere at a cosine above 0.85.
+    let world_from_clip = viewpoint.view_projection(1.0).inverse();
+    let middle: Vec<usize> = (0..SIZE * SIZE)
+        .filter(|&at| {
+            let [x, y] = [at % SIZE, at / SIZE].map(|side| (side as f32 + 0.5) / SIZE as f32);
+            let far = world_from_clip.project_point3(Vec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 0.5));
+            let way = (far - eye).normalize();
+            let along = (CENTER - eye).dot(way);
+            let apart = (CENTER - eye - along * way).length_squared();
+            apart < 1.0 && {
+                let hit = eye + (along - (1.0 - apart).sqrt()) * way;
+                (hit - CENTER).normalize().dot(-way) > 0.85
+            }
+        })
+        .map(|at| at as usize)
+        .collect();
+    assert!(
+        middle.len() > 500,
+        "{} pixels meet the sphere",
+        middle.len()
+    );
+    let cyan = Volume {
+        attenuation_color: Vec3::new(0.3, 0.8, 0.9),
+        attenuation_distance: 1.0,
+    };
+    for (name, absorbs) in [("clear", None), ("cyan", Some(cyan))] {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.5; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let floor = ramped_floor(&mut stores.meshes, 8.0);
+        let ball = sphere(&mut stores.meshes, 1.0, 48, 96);
+        let unlit = stores.materials.add(&Material {
+            unlit: true,
+            double_sided: true,
+            ..Material::default()
+        });
+        let glass = stores.materials.add(&Material {
+            workflow: metallic(0.0, 0.0),
+            transmission: 1.0,
+            volume: Some(absorbs.unwrap_or(Volume {
+                attenuation_color: Vec3::ONE,
+                attenuation_distance: f32::INFINITY,
+            })),
+            ..Material::default()
+        });
+        let floor = MeshDraw::with_material(floor, unlit, &stores.materials, &mut stores.shaders);
+        let ball = MeshDraw::with_material(ball, glass, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(Mat4::IDENTITY, &floor, 0);
+        draws.push_draw(Mat4::from_translation(CENTER), &ball, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let raster = light_read(&renderer);
+        if renderer.gpu_name().contains("llvmpipe") {
+            harness::skip("traced comparison takes too many frames on lavapipe");
+            continue;
+        }
+        let view = (viewport, viewpoint, &draws);
+        let traced = traced_light(&mut renderer, &mut stores, view, 1024, TRACED_BOUNCES);
+        let (mut most, mut most_at, mut signed) = (0.0f32, 0, Vec3::ZERO);
+        for &at in &middle {
+            let off = raster[at] - traced[at];
+            signed += off;
+            if off.abs().max_element() > most {
+                (most, most_at) = (off.abs().max_element(), at);
+            }
+        }
+        let signed = signed / middle.len() as f32;
+        let [x, y] = [most_at as u32 % SIZE, most_at as u32 / SIZE];
+        let summary = format!(
+            "{name}: {} pixels, their mean off by {signed}, the farthest {most:.4} at [{x}, {y}]: \
+             raster {}, traced {}",
+            middle.len(),
+            raster[most_at],
+            traced[most_at]
+        );
+        println!("{summary}");
+        assert!(most < 0.03, "a pixel strays too far: {summary}");
+        assert!(
+            signed.abs().max_element() < 0.002,
+            "the mean strays: {summary}"
+        );
+    }
+}
+
+/// The raster's frosted glass blurs what's behind it as paths traced do.
+///
+/// Rough glass stands over an unlit floor black to the left of X = 0 and white to the right, seen
+/// straight down under a uniform sky of 0.1: a pane, a thin wall of clear glass, 3 over the floor
+/// at roughness 0.3 and 1 over it at roughness 0.6; then a slab of clear glass 1.5 thick, 0.5 over
+/// the floor, at roughness 0.6. Across the view's middle rows, each column's light, as the floor's
+/// edge rises through the glass from black to white, is within 0.035 of 1,024 paths': each of a
+/// pane's, and each of the slab's 12 pixels or more inside its sides. The blur keeps GGX's long
+/// tails: a Gaussian as wide at half its height as GGX's lobe would leave the rise half as wide as
+/// the paths'.
+///
+/// On lavapipe it draws only the raster, under validation: the paths' 1,024 frames take minutes
+/// there.
+pub(crate) fn the_rasters_frosted_glass_blurs_as_paths_traced_do() {
+    const SIZE: u32 = 128;
+    // The slab's faces: a unit cube's, from `rough_glass_vanishes_in_a_uniform_sky`, 2.5 across,
+    // 1.5 tall and 0.5 over the floor.
+    let slab: Vec<[Vec3; 4]> = [Vec3::Z, Vec3::X, Vec3::Y]
+        .into_iter()
+        .flat_map(|axis| {
+            let (u, v) = (
+                Vec3::new(axis.z, axis.x, axis.y),
+                Vec3::new(axis.y, axis.z, axis.x),
+            );
+            [(axis, u, v), (-axis, v, u)].map(|(out, u, v)| {
+                [-u - v, u - v, u + v, v - u].map(|at| {
+                    (out + at) * 0.5 * Vec3::new(2.5, 1.5, 2.5) + Vec3::new(0.0, 1.25, 0.0)
+                })
+            })
+        })
+        .collect();
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let cases = [
+        ("a pane at roughness 0.3", 0.3, Some(3.0)),
+        ("a pane at roughness 0.6", 0.6, Some(1.0)),
+        ("a slab at roughness 0.6", 0.6, None),
+    ];
+    for (name, roughness, pane_height) in cases {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let unlit = |gray: f32| Material {
+            base_color: Vec4::new(gray, gray, gray, 1.0),
+            unlit: true,
+            double_sided: true,
+            ..Material::default()
+        };
+        let [black, white] = [unlit(0.0), unlit(1.0)].map(|material| {
+            let material = stores.materials.add(&material);
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+        });
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::new(-10.0, 0.0, 0.0)), &black, 0);
+        draws.push_draw(facing_up(20.0, Vec3::new(10.0, 0.0, 0.0)), &white, 0);
+        match pane_height {
+            Some(height) => {
+                let pane = stores.materials.add(&Material {
+                    workflow: metallic(0.0, roughness),
+                    transmission: 1.0,
+                    double_sided: true,
+                    ..Material::default()
+                });
+                let pane =
+                    MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+                draws.push_draw(facing_up(4.0, Vec3::new(0.0, height, 0.0)), &pane, 0);
+            }
+            None => {
+                let glass = Finish::Glass {
+                    color: Vec3::ONE,
+                    roughness,
+                    ior: 1.5,
+                    absorbs: None,
+                };
+                let vertices = flat(slab.iter().map(|corners| (corners, &uvs)));
+                draw_triangles(&mut stores, &mut draws, name, &vertices, &glass.material());
+            }
+        }
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.1; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let viewpoint = looking_down(Vec3::new(0.0, 6.0, 0.0), 4.0, 10.0);
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let raster = light_read(&renderer);
+        if renderer.gpu_name().contains("llvmpipe") {
+            harness::skip("traced comparison takes too many frames on lavapipe");
+            continue;
+        }
+        let view = (viewport, viewpoint, &draws);
+        let traced = traced_light(&mut renderer, &mut stores, view, 1024, TRACED_BOUNCES);
+        // Each column's mean light over the middle rows.
+        let profile = |light: &[Vec3]| -> Vec<f32> {
+            (0..SIZE)
+                .map(|x| {
+                    let rows = 48..80;
+                    let sum: f32 = rows.clone().map(|y| light[(y * SIZE + x) as usize].y).sum();
+                    sum / rows.len() as f32
+                })
+                .collect()
+        };
+        let [shown, paths] = [&raster, &traced].map(|light| profile(light));
+        // The slab's columns 12 or more inside its sides, which its rough ways leave through as
+        // paths traced find them, where the raster finds only its far face. A pane spans the view.
+        let columns = if pane_height.is_some() {
+            0..SIZE
+        } else {
+            36..92
+        };
+        let (most, at) =
+            (columns.map(|x| (x as usize, (shown[x as usize] - paths[x as usize]).abs()))).fold(
+                (0.0f32, 0),
+                |most, (x, off)| {
+                    if off > most.0 { (off, x) } else { most }
+                },
+            );
+        let summary = format!(
+            "{name}: the farthest column {at} off by {most:.4}, the raster's {} against the \
+             paths' {}; the ends {} and {} against {} and {}",
+            shown[at],
+            paths[at],
+            shown[0],
+            shown[SIZE as usize - 1],
+            paths[0],
+            paths[SIZE as usize - 1]
+        );
+        println!("{summary}");
+        assert!(most < 0.035, "{summary}");
+    }
+}
+
+/// A gray diffuse floor, 40 across at y = 0, as paths traced and the raster light it alike.
+fn gray_floor(stores: &mut Stores, square: Mesh<PackedVertex>) -> MeshDraw {
+    let material = stores.materials.add(&Material {
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        // Diffuse alone: a specular color of 0 reflects nothing.
+        workflow: Workflow::SpecularGlossiness {
+            specular: Vec3::ZERO,
+            glossiness: 0.0,
+        },
+        ..Material::default()
+    });
+    MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+}
+
+/// The raster's glass passes the sun's light as paths traced pass it: what its slab lets through
+/// along the light, colored.
+///
+/// A gray diffuse floor lies under the sun, 40 degrees from straight down, with no sky, and a
+/// smooth thin pane 2.4 across, 2 above it, seen straight down. Beside the pane, where the sun comes
+/// through it, the floor's light is within 2% of 128 paths' each channel, as is the open floor's.
+/// The panes are clear, tinted (0.9, 0.5, 0.3), and tinted so blending at alpha 0.5. Paths pass a
+/// smooth thin wall's light to their shadow rays by its slab (trace.slang's `passed`), and the
+/// raster casts it by the shadows' maps of what glass lets through (`passing_main` in model.slang).
+/// A pane of transmission below 1 is part diffuse, and the light it scatters back onto the floor
+/// isn't the raster's to show.
+///
+/// On lavapipe it draws only the raster, under validation: the paths' frames take minutes there.
+pub(crate) fn the_rasters_glass_passes_sunlight_as_paths_traced_do() {
+    const SIZE: u32 = 64;
+    let tint = Vec3::new(0.9, 0.5, 0.3);
+    let cases = [
+        ("clear", Vec3::ONE, 1.0),
+        ("tinted", tint, 1.0),
+        ("tinted, blending at alpha 0.5", tint, 0.5),
+    ];
+    let (sine, cosine) = math::libm::sincosf(math::to_radians(40.0));
+    for (name, color, alpha) in cases {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let floor = gray_floor(&mut stores, square);
+        let pane = stores.materials.add(&Material {
+            base_color: color.extend(alpha),
+            workflow: metallic(0.0, 0.0),
+            alpha: if alpha < 1.0 {
+                AlphaMode::Blend
+            } else {
+                AlphaMode::Opaque
+            },
+            double_sided: true,
+            transmission: 1.0,
+            ..Material::default()
+        });
+        let pane = MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        // From x -2.4 to 0; the sun's light through it falls 1.68 further along +X.
+        draws.push_draw(facing_up(2.4, Vec3::new(-1.2, 2.0, 0.0)), &pane, 0);
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(4.0),
+            ..sun(Vec3::new(sine, -cosine, 0.0), Some(20.0))
+        }];
+        // 6 units across, about 10.7 pixels a unit.
+        let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 6.0, 10.0);
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let raster = light_read(&renderer);
+        if renderer.gpu_name().contains("llvmpipe") {
+            harness::skip("traced comparison takes too many frames on lavapipe");
+            continue;
+        }
+        let view = (viewport, viewpoint, &draws);
+        let traced = traced_light(&mut renderer, &mut stores, view, 128, TRACED_BOUNCES);
+        // Beside the pane, x 0.4 to 1.3, where the sun comes through it and the view doesn't; and
+        // the open floor, x 2.1 to 2.8.
+        for (center, half, place) in [([41, 32], 5, "beside the pane"), ([58, 32], 4, "open")] {
+            let [raster, traced] =
+                [&raster, &traced].map(|light| light_mean(light, SIZE, center, half));
+            let off = (raster / traced - 1.0).abs().max_element();
+            println!("{name}, {place}: raster {raster}, traced {traced}: {off:.4} off");
+            assert!(
+                off < 0.02,
+                "{name}, {place}: raster {raster}, traced {traced}: {off:.4} off"
+            );
+        }
+    }
+}
+
+/// The raster's solid glass passes the sun's light that its faces and its absorption leave, and
+/// glass passes nothing to what's nearer the light than it.
+///
+/// A gray diffuse floor lies under the sun, 30 degrees from straight down, with no sky, seen
+/// straight down. A slab of smooth glass 2 across and 0.5 thick stands 2 over it, absorbing toward
+/// cyan: (0.5, 0.8, 0.9) left at a distance of 1. Beside the slab, where the sun comes through its
+/// top and bottom, the floor's light is the open floor's times what each face's Fresnel leaves at
+/// the sun's cosine and Beer and Lambert's law along the sun's straight way through it, within 1%
+/// each channel. It's seen from 5, 35, 60 and 90 over the floor, through a view 100 deep, whose
+/// even split puts the floor in each cascade in turn. Then an opaque plate stands 1.5 over the
+/// floor, under a clear pane 3 over it and over such a slab: beside the pane, the plate's light is
+/// its own open light times what the pane lets through, within 1%, as if no slab were under it.
+pub(crate) fn the_rasters_solid_glass_absorbs_the_sunlight_it_passes() {
+    const SIZE: u32 = 64;
+    let absorbs = (Vec3::new(0.5, 0.8, 0.9), 1.0);
+    let slab = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: 0.0,
+        ior: 1.5,
+        absorbs: Some(absorbs),
+    };
+    // A box's faces, from `low` to `high`, each facing out.
+    let cube = |low: Vec3, high: Vec3| -> Vec<[Vec3; 4]> {
+        [Vec3::Z, Vec3::X, Vec3::Y]
+            .into_iter()
+            .flat_map(|axis| {
+                let (u, v) = (
+                    Vec3::new(axis.z, axis.x, axis.y),
+                    Vec3::new(axis.y, axis.z, axis.x),
+                );
+                [(axis, u, v), (-axis, v, u)].map(|(out, u, v)| {
+                    [-u - v, u - v, u + v, v - u]
+                        .map(|at| low + (out + at + Vec3::ONE) * 0.5 * (high - low))
+                })
+            })
+            .collect()
+    };
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let (sine, cosine) = math::libm::sincosf(math::to_radians(30.0));
+    let light = RenderLight {
+        color: Vec3::splat(4.0),
+        ..sun(Vec3::new(sine, -cosine, 0.0), Some(100.0))
+    };
+    let viewport = filling([SIZE, SIZE]);
+    // Seen from `height` over the floor.
+    let lit = |boxes: &[(Vec3, Vec3)], plate: bool, height: f32| {
+        let viewpoint = looking_down(Vec3::new(0.0, height, 0.0), 6.0, 100.0);
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let floor = gray_floor(&mut stores, square);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        if plate {
+            // The plate from x -1 to 2.8, and the clear pane over it from x -2.4 to 0.
+            draws.push_draw(facing_up(3.8, Vec3::new(0.9, 1.5, 0.0)), &floor, 0);
+            let pane = Finish::Pane {
+                color: Vec3::ONE,
+                roughness: 0.0,
+                ior: 1.5,
+            };
+            let pane = stores.materials.add(&pane.material());
+            let pane =
+                MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+            draws.push_draw(facing_up(2.4, Vec3::new(-1.2, 3.0, 0.0)), &pane, 0);
+        }
+        for (i, &(low, high)) in boxes.iter().enumerate() {
+            let vertices = flat(cube(low, high).iter().map(|corners| (corners, &uvs)));
+            let name = ["slab", "slab under the plate"][i];
+            draw_triangles(&mut stores, &mut draws, name, &vertices, &slab.material());
+        }
+        stores.lights = vec![light];
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        light_read(&renderer)
+    };
+    // The slab from x -2.2 to -0.2, 2 to 2.5 over the floor; the sun through its top and bottom
+    // falls from x -0.76 to 0.96. The floor beside it, x 0.08 to 0.83, against the open floor, x
+    // 2.1 to 2.8.
+    let (color, distance) = absorbs;
+    let face = 1.0 - fresnel_dielectric(f64::from(cosine), 1.5);
+    let way = 0.5 / f64::from(cosine);
+    let absorbed = (color.as_dvec3().ln() / f64::from(distance) * way).exp();
+    let passed = face * face * absorbed;
+    for height in [5.0, 35.0, 60.0, 90.0] {
+        let slab = (Vec3::new(-2.2, 2.0, -1.0), Vec3::new(-0.2, 2.5, 1.0));
+        let floor = lit(&[slab], false, height);
+        let [beside, open] = [([37, 32], 4), ([58, 32], 4)]
+            .map(|(center, half)| light_mean(&floor, SIZE, center, half).as_dvec3());
+        let off = (beside / open / passed - DVec3::ONE).abs().max_element();
+        println!(
+            "from {height}: beside the slab {:.4} passed, {off:.4} off",
+            beside / open
+        );
+        assert!(
+            off < 0.01,
+            "from {height}, beside the slab, {beside} against {open} open: {:.4} passed, not \
+             {passed}, {off:.4} off",
+            beside / open
+        );
+    }
+    // The slab under the plate's lit part, x 0 to 1, 0.5 to 1 over the floor. The pane's light
+    // falls on the plate from x -1.53 to 0.87: the plate beside the pane, x 0.17 to 0.73, against
+    // its open part, x 1.6 to 2.4.
+    let plate = lit(
+        &[(Vec3::new(0.0, 0.5, -1.0), Vec3::new(1.0, 1.0, 1.0))],
+        true,
+        5.0,
+    );
+    let [beside, open] = [([36, 32], 3), ([53, 32], 4)]
+        .map(|(center, half)| light_mean(&plate, SIZE, center, half).as_dvec3());
+    let passed = slab_passes(f64::from(cosine), 1.5, DVec3::ONE);
+    let off = (beside / open / passed - DVec3::ONE).abs().max_element();
+    assert!(
+        off < 0.01,
+        "on the plate, {beside} against {open} open: {:.4} passed, not {passed}, {off:.4} off",
+        beside / open
+    );
+}
+
+/// The raster's glass reflects what the view shows, as paths traced reflect it.
+///
+/// A smooth thin pane of clear glass lies 0.5 over a black unlit floor, under a uniform sky of 0.1,
+/// seen from above at a slant, and a wall stands beyond it, unlit, its colors telling where it is
+/// ([`ramped_floor`]). Each pixel of the pane whose mirror way meets the wall where the view shows
+/// it is within 2% of what the pane's slab reflects there of the wall's light, and their mean within
+/// 0.5%: what paths traced find by the pane's reflection, which is a delta. The view's copy before
+/// glass gives the reflection (`found_shown` in refraction.slang).
+pub(crate) fn the_rasters_glass_reflects_what_the_view_shows() {
+    const SIZE: u32 = 96;
+    let eye = Vec3::new(0.0, 2.5, 3.0);
+    let forward = (Vec3::new(0.0, 0.5, -1.5) - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+        projection: Projection::Perspective {
+            fov: math::to_radians(50.0),
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let mut renderer = renderer(SIZE, SIZE);
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.1; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let ramp = ramped_floor(&mut stores.meshes, 8.0);
+    let unlit = |gray: f32| Material {
+        base_color: Vec4::new(gray, gray, gray, 1.0),
+        unlit: true,
+        double_sided: true,
+        ..Material::default()
+    };
+    let [black, white] = [unlit(0.0), unlit(1.0)].map(|material| stores.materials.add(&material));
+    let pane = stores.materials.add(
+        &Finish::Pane {
+            color: Vec3::ONE,
+            roughness: 0.0,
+            ior: 1.5,
+        }
+        .material(),
+    );
+    let floor = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let wall = MeshDraw::with_material(ramp, white, &stores.materials, &mut stores.shaders);
+    let pane = MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    // The ramp stood up at z = -3.5, facing +Z, from 0.6 over the floor: its point x, z at x,
+    // 4.6 - z. So the pane lets through only the floor.
+    let standing = Mat4::from_rotation_translation(
+        Quat::from_rotation_x(FRAC_PI_2),
+        Vec3::new(0.0, 4.6, -3.5),
+    );
+    draws.push_draw(standing, &wall, 0);
+    // From x -2 to 2 and z -3 to 1.
+    draws.push_draw(facing_up(4.0, Vec3::new(0.0, 0.5, -1.0)), &pane, 0);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let light = light_read(&renderer);
+    let clip_from_world = viewpoint.view_projection(1.0);
+    let world_from_clip = clip_from_world.inverse();
+    let (mut most, mut most_at, mut sum, mut count) = (0.0f64, 0, DVec3::ZERO, 0);
+    for at in 0..SIZE * SIZE {
+        let [x, y] = [at % SIZE, at / SIZE].map(|side| (side as f32 + 0.5) / SIZE as f32);
+        let far = world_from_clip.project_point3(Vec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 0.5));
+        let way = (far - eye).normalize();
+        // Where it meets the pane, well inside its sides.
+        let t = (0.5 - eye.y) / way.y;
+        let on = eye + t * way;
+        if !(t > 0.0 && on.x.abs() < 1.6 && on.z > -2.6 && on.z < 0.6) {
+            continue;
+        }
+        // Where its mirror way meets the wall, which the view must show away from its edges.
+        let mirrored = Vec3::new(way.x, -way.y, way.z);
+        let met = on + (-3.5 - on.z) / mirrored.z * mirrored;
+        let shown = clip_from_world.project_point3(met);
+        let inside = shown.truncate().abs().max_element() < 0.8;
+        if !(mirrored.z < 0.0 && met.x.abs() < 3.5 && met.y > 0.8 && met.y < 8.0 && inside) {
+            continue;
+        }
+        let color = DVec3::new(
+            f64::from((met.x / 4.0 + 1.0) / 2.0),
+            f64::from(((4.6 - met.y) / 4.0 + 1.0) / 2.0),
+            0.25,
+        );
+        let expected = slab_reflects(f64::from(-way.y), 1.5, DVec3::ONE) * color;
+        let off = (light[at as usize].as_dvec3() / expected - DVec3::ONE)
+            .abs()
+            .max_element();
+        if off > most {
+            (most, most_at) = (off, at);
+        }
+        sum += light[at as usize].as_dvec3() / expected;
+        count += 1;
+    }
+    assert!(count > 300, "{count} pixels reflect the wall");
+    let mean = (sum / f64::from(count) - DVec3::ONE).abs().max_element();
+    let [x, y] = [most_at % SIZE, most_at / SIZE];
+    let summary = format!(
+        "{count} pixels, their mean {mean:.4} off, the farthest {most:.4} off at [{x}, {y}]: {}",
+        light[most_at as usize]
+    );
+    println!("{summary}");
+    assert!(most < 0.02 && mean < 0.005, "{summary}");
+}
+
+/// What blends splits at the raster's nearest glass, a fragment at a time: glass covers what's
+/// behind it as it covers what's opaque, and what's in front covers the glass.
+///
+/// A smooth pane, which multiplies what's behind it, and a rough one, which lets through the view
+/// as drawn before glass, lie side by side over an unlit floor, seen straight down. Glass seen so
+/// shows what's behind it times what it lets through, plus its own light: floors of two grays give
+/// both at each pixel. A blended sheet crosses the panes along the view's middle row. Where it's
+/// behind the glass, it shows through as the floor does; where it's in front, it covers the glass
+/// by its alpha. Particles of the sheet's color, square, behind and in front of each pane, show
+/// alike.
+pub(crate) fn what_blends_splits_at_the_rasters_nearest_glass() {
+    const SIZE: u32 = 64;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Over {
+        Nothing,
+        Sheet,
+        Particles,
+    }
+    let viewpoint = looking_down(Vec3::new(0.0, 10.0, 0.0), 6.0, 100.0);
+    let viewport = filling([SIZE, SIZE]);
+    let (alpha, color) = (0.6, Vec3::new(1.0, 0.7, 0.4));
+    let [dark, light] = [0.2, 0.8];
+    // The sheet rises toward the eye as z falls, through the glass's height, 3, where z is 0.
+    let tilt = math::libm::atanf(0.5);
+    let sheet_height = |z: f32| 3.0 - 0.5 * z;
+    // Over each pane, behind it and in front.
+    let particles_at =
+        [-2.0, 2.0].map(|x| [(1.5, 1.5), (5.0, -1.5)].map(|(y, z)| Vec3::new(x, y, z)));
+    // Squares 2.8 wide, born at tick 0 if `born` and drawn at tick 64, each where it's born.
+    let particle = |id: u64, at: Vec3, born: bool| {
+        let at = Mat4::from_translation(at);
+        let births = Births {
+            first: 0,
+            count: u32::from(born),
+            time: 0.0,
+            every: 1.0,
+            from: at,
+            to: at,
+            along: 1.0,
+            step: 0.0,
+        };
+        let emission = Emission {
+            shape: EmitterShape::Point,
+            speed: [0.0; 2],
+            lifetime: [10.0; 2],
+            spin: [0.0; 2],
+            acceleration: Vec3::ZERO,
+            drag: 0.0,
+            size: [2.8; 2],
+            color: [color.extend(alpha); 2],
+            texture: Some(Texture::WHITE),
+            cells: [1, 1],
+            additive: false,
+            stretch: 0.0,
+            softness: 0.0,
+        };
+        Particles {
+            id,
+            fresh: false,
+            most: 1,
+            now: 64.0,
+            tick: 1.0 / 64.0,
+            births,
+            bursts: Bursts::none(at),
+            emission,
+        }
+    };
+    let lit = |floor: f32, over: Over| {
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        // Glass takes the sky's light: without light to see by, it covers as other materials do.
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.1; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let unlit = |color: Vec4, alpha| Material {
+            base_color: color,
+            unlit: true,
+            alpha,
+            double_sided: true,
+            ..Material::default()
+        };
+        let mut drawn = |material: &Material| {
+            let material = stores.materials.add(material);
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+        };
+        let ground = drawn(&unlit(Vec3::splat(floor).extend(1.0), AlphaMode::Opaque));
+        let [smooth, rough] = [0.0, 0.2].map(|roughness| {
+            let pane = Finish::Pane {
+                color: Vec3::new(0.9, 0.5, 0.3),
+                roughness,
+                ior: 1.5,
+            };
+            drawn(&pane.material())
+        });
+        let sheet = drawn(&unlit(color.extend(alpha), AlphaMode::Blend));
+        let scene = |born: bool| {
+            let mut draws = Draws::default();
+            draws.push_draw(facing_up(40.0, Vec3::ZERO), &ground, 0);
+            // The smooth pane from x -4 to 0 and the rough one from 0 to 4, each 8 deep.
+            let lying = Quat::from_rotation_x(-FRAC_PI_2);
+            for (glass, x) in [(&smooth, -2.0), (&rough, 2.0)] {
+                let size = Vec3::new(4.0, 8.0, 1.0);
+                let placed =
+                    Mat4::from_scale_rotation_translation(size, lying, Vec3::new(x, 3.0, 0.0));
+                draws.push_draw(placed, glass, 0);
+            }
+            if over == Over::Sheet {
+                let scale = Vec3::new(8.0, 8.0 / math::libm::cosf(tilt), 1.0);
+                let tilted = Quat::from_rotation_x(-FRAC_PI_2 + tilt);
+                let placed = Mat4::from_scale_rotation_translation(scale, tilted, Vec3::Y * 3.0);
+                draws.push_draw(placed, &sheet, 0);
+            }
+            if over == Over::Particles {
+                for (id, &at) in (1..).zip(particles_at.as_flattened()) {
+                    draws.push_particles(particle(id, at, born));
+                }
+            }
+            draws
+        };
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            viewpoint,
+            &scene(true),
+        );
+        render_without_ui(
+            &mut renderer,
+            stores.data(viewport, viewpoint, &scene(false)),
+        );
+        light_read(&renderer)
+    };
+    let dark_floor = lit(dark, Over::Nothing);
+    let light_floor = lit(light, Over::Nothing);
+    let world_from_clip = viewpoint.view_projection(1.0).inverse();
+    for over in [Over::Sheet, Over::Particles] {
+        let shown = lit(light, over);
+        // Of each pane, in front and behind: pixels, the farthest off, and how far what blends
+        // over the glass would be from what shows behind it.
+        let mut seen = [[(0, 0.0f32, 0.0f32); 2]; 2];
+        for at in 0..SIZE * SIZE {
+            let [x, y] = [at % SIZE, at / SIZE].map(|side| (side as f32 + 0.5) / SIZE as f32);
+            let point =
+                world_from_clip.project_point3(Vec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 0.5));
+            // Away from the panes' seam, from where the sheet crosses them, and from the
+            // particles' edges, which rough glass blurs.
+            let height = if over == Over::Sheet {
+                let height = sheet_height(point.z);
+                ((height - 3.0).abs() >= 0.4).then_some(height)
+            } else {
+                let inside = |at: &Vec3| (point.x - at.x).abs().max((point.z - at.z).abs()) < 0.6;
+                (particles_at.as_flattened().iter())
+                    .find(|at| inside(at))
+                    .map(|at| at.y)
+            };
+            let Some(height) = height.filter(|_| point.x.abs() >= 0.75) else {
+                continue;
+            };
+            let at = at as usize;
+            let passes = (light_floor[at] - dark_floor[at]) / (light - dark);
+            let own = light_floor[at] - passes * light;
+            let covering = alpha * color + (1.0 - alpha) * light_floor[at];
+            let behind = height < 3.0;
+            let expected = if behind {
+                passes * (alpha * color + (1.0 - alpha) * light) + own
+            } else {
+                covering
+            };
+            let off = (shown[at] / expected - Vec3::ONE).abs().max_element();
+            let unsplit = (covering / expected - Vec3::ONE).abs().max_element();
+            let entry = &mut seen[usize::from(point.x > 0.0)][usize::from(behind)];
+            *entry = (entry.0 + 1, entry.1.max(off), entry.2.max(unsplit));
+        }
+        let summary = format!("{seen:?}");
+        let name = ["the sheet", "the particles"][usize::from(over == Over::Particles)];
+        println!("{name}, of the smooth and the rough pane, in front and behind: {summary}");
+        let least = if over == Over::Sheet { 300 } else { 100 };
+        for (pane, sides) in seen.iter().enumerate() {
+            for (behind, &(count, most, unsplit)) in sides.iter().enumerate() {
+                let case = format!("{name}, pane {pane}, behind {behind}: {summary}");
+                assert!(count > least && most < 0.01, "{case}");
+                // What blends behind the glass shows otherwise than over it.
+                assert!(behind == 0 || unsplit > 0.1, "{case}");
+            }
+        }
+    }
+}
+
+/// A pane of glass, smooth and thin, of color C and transmission 0.8, seen straight down over an
+/// unlit floor, under no sky or lights. Through it, the floor shows times its glass's share, 0.8,
+/// of what its slab lets through head-on, C (1 - F)² / (1 - (C F)²), F 0.04, as Cycles' thin glass
+/// passes light. Within 2% each channel. Opaque, the pane shows black; a path through it that
+/// stopped showing unlit colors would too.
+pub(crate) fn path_traced_glass_passes_its_share_of_whats_behind() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    const FLOOR: f32 = 0.8;
+    let tint = Vec3::new(0.9, 0.8, 0.7);
+    let floor = Material {
+        base_color: Vec4::new(FLOOR, FLOOR, FLOOR, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let pane = Material {
+        base_color: tint.extend(1.0),
+        workflow: metallic(0.0, 0.0),
+        transmission: 0.8,
+        ..Material::default()
+    };
+    let draws = square_over_a_floor(&mut stores, &floor, &pane);
+    let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 4.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
+    let [through, beside] = over_and_beside(&frame);
+    let expected = 0.8 * slab_passes(1.0, 1.5, tint.as_dvec3()).as_vec3() * FLOOR;
+    let off = (through / expected - 1.0).abs().max_element();
+    assert!(
+        off < 0.02,
+        "through the pane, {through} against {expected}: {off:.3} off"
+    );
+    assert!(
+        (beside - FLOOR).abs().max_element() < 0.01,
+        "beside it, {beside}"
+    );
+}
+
+/// A white diffuse floor under the sun, 10 degrees from straight down, with no sky, and a smooth
+/// thin pane of glass of color C and transmission 1, double-sided, 2 above it, seen straight down.
+/// Under the pane, where the sun comes through it, the floor shows the open floor's light times
+/// what the pane's slab lets through on each crossing (dielectric.slang's `slab`), at the sun's
+/// cosine and then the view's. Within 3% each channel: what the pane reflects between them adds
+/// about 1%. Shadow rays that the pane stops leave the floor under it black, and an opaque pane
+/// shows its own color. The pane is drawn twice in one place, and passes light once: an exact copy
+/// is traced once.
+pub(crate) fn path_traced_sunlight_passes_through_glass() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let tint = Vec3::new(0.9, 0.8, 0.7);
+    let materials = [
+        // Diffuse alone: a specular color of 0 reflects nothing.
+        Material {
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            workflow: Workflow::SpecularGlossiness {
+                specular: Vec3::ZERO,
+                glossiness: 0.0,
+            },
+            ..Material::default()
+        },
+        Material {
+            base_color: tint.extend(1.0),
+            workflow: metallic(0.0, 0.0),
+            double_sided: true,
+            transmission: 1.0,
+            ..Material::default()
+        },
+    ];
+    let [floor, pane] = materials.map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    // From x -1.8 to 0.6; the sun's light through it falls 0.35 further along +X.
+    for _ in 0..2 {
+        draws.push_draw(facing_up(2.4, Vec3::new(-0.6, 2.0, 0.0)), &pane, 0);
+    }
+    let cosine = math::libm::cosf(math::to_radians(10.0));
+    let sine = math::libm::sinf(math::to_radians(10.0));
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(4.0),
+        ..sun(Vec3::new(sine, -cosine, 0.0), None)
+    }];
+    // 6 units across, about 10.7 pixels a unit.
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 6.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
+    // Under the pane, x -0.9 to 0, where both the sun and the view come through it; and the open
+    // floor, x 1.7 to 2.6.
+    let [under, open] = [[27, 32], [55, 32]].map(|center| linear_mean(&frame, SIZE, center, 5));
+    let color = tint.as_dvec3();
+    let passed =
+        (slab_passes(f64::from(cosine), 1.5, color) * slab_passes(1.0, 1.5, color)).as_vec3();
+    let off = (under / open / passed - 1.0).abs().max_element();
+    assert!(
+        off < 0.03,
+        "under the pane, {under} against {open} open: {:.3} passed, not {passed}, {off:.3} off",
+        under / open
+    );
+}
+
+/// A cube of white rough glass vanishes in a uniform sky, and so does a rough pane of it: paths
+/// traced through each show the sky's light.
+///
+/// - Neither absorbs light, and each scattering keeps it whole. The solid's GGX gets back what it
+///   scatters more than once by Cycles' multiscatter scale (trace.slang's `glass_again`), and the
+///   pane's slab reflects what it doesn't pass (dielectric.slang's `slab`).
+/// - The solid's BTDF rejects the microsurface's normals that face away from either way. Cycles'
+///   evaluation takes light through them ([`Renderer::trace_glass_as_cycles`]), and shows the cube
+///   5.2% too bright: 100 of its standard errors.
+/// - Each pixel's standard error is the spread of 64 batches of 16 paths. Each pixel is within 6 of
+///   them of the sky, and a half float's step, which the light is read back in. The pixels whose
+///   batches differ show the glass: their mean is within 4 of its standard errors and 0.1%, for
+///   that step and the tables' interpolation.
+/// - Paths bounce up to 32 times. At 8 the cube loses 1.2% of the light, and at 16 too little to
+///   show.
+pub(crate) fn rough_glass_vanishes_in_a_uniform_sky() {
+    const SIZE: u32 = 48;
+    const SKY: f32 = 0.5;
+    const PATHS: u32 = 1_024;
+    const BATCHES: u32 = 64;
+    const BOUNCES: u32 = 32;
+    const ROUGHNESS: f32 = 0.5;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    if renderer.gpu_name().contains("llvmpipe") {
+        harness::skip("2,048 frames are too many for lavapipe");
+        return;
+    }
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    // A unit cube's faces about the origin, +Z's first, each counterclockwise seen from outside:
+    // u × v is the way out.
+    let faces: Vec<[Vec3; 4]> = [Vec3::Z, Vec3::X, Vec3::Y]
+        .into_iter()
+        .flat_map(|axis| {
+            let (u, v) = (
+                Vec3::new(axis.z, axis.x, axis.y),
+                Vec3::new(axis.y, axis.z, axis.x),
+            );
+            [(axis, u, v), (-axis, v, u)]
+                .map(|(out, u, v)| [-u - v, u - v, u + v, v - u].map(|at| (out + at) * 0.5))
+        })
+        .collect();
+    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    let solid = Finish::Glass {
+        color: Vec3::ONE,
+        roughness: ROUGHNESS,
+        ior: 1.5,
+        absorbs: None,
+    };
+    let pane = Finish::Pane {
+        color: Vec3::ONE,
+        roughness: ROUGHNESS,
+        ior: 1.5,
+    };
+    // Toward the origin from above the cube's corner, so three of its faces show.
+    let eye = Vec3::new(1.6, 1.3, 2.0);
+    let forward = -eye.normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(
+            right,
+            right.cross(forward),
+            -forward,
+        )),
+        projection: Projection::Perspective {
+            fov: math::to_radians(30.0),
+            near: 0.01,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let (sky, batches) = (f64::from(SKY), f64::from(BATCHES));
+    // A half float's step from 0.5 to 1, 2⁻¹¹.
+    let step = 1.0 / 2048.0;
+    for (what, finish, faces) in [("a cube", solid, &faces[..]), ("a pane", pane, &faces[..1])] {
+        let vertices = flat(faces.iter().map(|corners| (corners, &uvs)));
+        let mut draws = Draws::default();
+        draw_triangles(&mut stores, &mut draws, what, &vertices, &finish.material());
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let view = (viewport, viewpoint, &draws);
+        // Each pixel's mean so far, and the sum of its batches' squared means.
+        let mut mean = vec![Vec3::ZERO; (SIZE * SIZE) as usize];
+        let mut squares = vec![DVec3::ZERO; mean.len()];
+        for batch in 1..=BATCHES {
+            let paths = batch * (PATHS / BATCHES);
+            let read = traced_light(&mut renderer, &mut stores, view, paths, BOUNCES);
+            for ((now, before), squares) in read.iter().zip(&mut mean).zip(&mut squares) {
+                let batch_mean = *now * batch as f32 - *before * (batch - 1) as f32;
+                *squares += (batch_mean * batch_mean).as_dvec3();
+                *before = *now;
+            }
+        }
+        let (mut farthest, mut sum, mut variance, mut glass) =
+            (0.0f64, DVec3::ZERO, DVec3::ZERO, 0);
+        for (mean, squares) in mean.iter().zip(&squares) {
+            let mean = mean.as_dvec3();
+            let spread = (*squares - batches * mean * mean) / (batches - 1.0);
+            let error = spread.max(DVec3::ZERO) / batches;
+            let z = (mean - sky).abs() / (error + step * step).powf(0.5);
+            farthest = farthest.max(z.max_element());
+            if spread.max_element() > 0.0 {
+                sum += mean;
+                variance += error;
+                glass += 1;
+            }
+        }
+        let (shown, error) = (
+            sum / f64::from(glass),
+            variance.powf(0.5) / f64::from(glass),
+        );
+        let summary = format!(
+            "{glass} pixels show {:.5} ± {:.5} of the sky's {SKY}, the farthest pixel {farthest:.2} \
+             standard errors off",
+            shown.max_element(),
+            error.max_element()
+        );
+        println!("{what}: {summary}");
+        assert!(farthest < 6.0, "{what}: a pixel strays too far: {summary}");
+        let off = ((shown - sky).abs() - 4.0 * error).max_element();
+        assert!(
+            off < 0.001 * sky,
+            "{what}: its pixels stray too far: {summary}"
+        );
+    }
+}
+
+/// An unlit square blending at alpha 0.5 over an unlit floor, seen straight down: traced, it shows
+/// what the raster blends, half its color and half the floor's, within 2% each channel, as paths
+/// pass a blended surface with the chance its alpha leaves. Without blended models traced, it
+/// shows the floor.
+pub(crate) fn path_traced_blends_cover_as_their_alpha() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let floor = Material {
+        base_color: Vec4::new(0.2, 0.5, 0.9, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let blended = Material {
+        base_color: Vec4::new(0.9, 0.5, 0.2, 0.5),
+        alpha: AlphaMode::Blend,
+        unlit: true,
+        ..Material::default()
+    };
+    let draws = square_over_a_floor(&mut stores, &floor, &blended);
+    let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 4.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let raster = frame_pixels(&mut renderer);
+    let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
+    let [raster, traced] = [&raster, &traced].map(|frame| over_and_beside(frame)[0]);
+    let half = Vec3::new(0.55, 0.5, 0.55);
+    assert!(
+        (raster - half).abs().max_element() < 0.02,
+        "the raster blends {raster}"
+    );
+    let off = (traced / raster - 1.0).abs().max_element();
+    assert!(
+        off < 0.02,
+        "traced, {traced} against the raster's {raster}: {off:.3} off"
+    );
+}
+
+/// The share of light `fog` lets through from `distance` along `way` (`None`: infinitely far).
+///
+/// It sums 100,000 midpoints in doubles. An unbounded way up ends at e^-40 of the start's density,
+/// and an unbounded way down never ends. The share is at least what the fog's opacity leaves.
+fn fog_through(fog: &Fog, origin: Vec3, way: Vec3, distance: Option<f32>) -> f32 {
+    let (falloff, start) = (f64::from(fog.falloff), f64::from(fog.start));
+    let least = 1.0 - fog.opacity;
+    let end = match distance {
+        Some(distance) => f64::from(distance),
+        None if way.y > 0.0 => start + 40.0 / (falloff * f64::from(way.y)),
+        None => return least,
+    };
+    if end <= start {
+        return 1.0;
+    }
+    const STEPS: u32 = 100_000;
+    let step = (end - start) / f64::from(STEPS);
+    let density = |along: f64| {
+        let y = f64::from(origin.y) + f64::from(way.y) * along;
+        f64::from(fog.density) * math::libm::exp(-falloff * (y - f64::from(fog.height)))
+    };
+    let depth: f64 = (0..STEPS)
+        .map(|i| density(start + (f64::from(i) + 0.5) * step) * step)
+        .sum();
+    (math::libm::exp(-depth) as f32).max(least)
+}
+
+/// Henyey-Greenstein's phase function of `g` at cosine `cos`, per steradian.
+fn henyey_greenstein(g: f32, cos: f32) -> f32 {
+    let spread = 1.0 + g * g - 2.0 * g * cos;
+    (1.0 - g * g) / (4.0 * PI * spread * math::libm::sqrtf(spread))
+}
+
+/// A rectangle of one linear color, blended by alpha, facing along `axis` at `at`, from `least` to
+/// `most` on the other two axes in order.
+#[derive(Clone, Copy, Debug)]
+struct Patch {
+    /// 1 for one facing along Y, 2 for one facing along Z.
+    axis: usize,
+    at: f32,
+    least: Vec2,
+    most: Vec2,
+    color: Vec4,
+}
+
+impl Patch {
+    /// One facing along Z, `side` across, its center at `center`.
+    fn facing(center: Vec3, side: f32, color: Vec4) -> Self {
+        let half = Vec2::splat(side / 2.0);
+        Self {
+            axis: 2,
+            at: center.z,
+            least: center.truncate() - half,
+            most: center.truncate() + half,
+            color,
+        }
+    }
+
+    /// How far along `way` from `origin` it is, if the way meets it.
+    fn met(&self, origin: Vec3, way: Vec3) -> Option<f32> {
+        let along = (self.at - origin[self.axis]) / way[self.axis];
+        let point = origin + way * along;
+        let across = if self.axis == 2 {
+            Vec2::new(point.x, point.y)
+        } else {
+            Vec2::new(point.x, point.z)
+        };
+        let inside = across.cmpge(self.least).all() && across.cmple(self.most).all();
+        (along > 0.0 && inside).then_some(along)
+    }
+}
+
+/// Asserts each of `pixels` shows the `patches` its way meets over the clear color, within 2 a
+/// channel.
+///
+/// The patches are fogged by [`fog_through`] and lit by the fog's luminance and `sun`'s
+/// Henyey-Greenstein lobe. `sun` holds the illuminance and the way toward the sun.
+fn assert_fogged(
+    frame: &[u8],
+    size: [u32; 2],
+    viewpoint: &Viewpoint,
+    fog: &Fog,
+    sun: Option<(Vec3, Vec3)>,
+    patches: &[Patch],
+    pixels: &[[u32; 2]],
+) {
+    let [width, height] = size.map(|side| side as f32);
+    let world_from_clip = viewpoint.view_projection(width / height).inverse();
+    let clear = Vec3::new(CLEAR[0], CLEAR[1], CLEAR[2]);
+    for &[x, y] in pixels {
+        let clip = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / Vec2::new(width, height) * 2.0 - 1.0;
+        let near = world_from_clip.project_point3(clip.extend(1.0));
+        // From the camera, or orthographic, from its plane.
+        let (origin, way) = match viewpoint.projection {
+            Projection::Perspective { .. } => {
+                let eye = viewpoint.position.as_vec3();
+                (eye, (near - eye).normalize())
+            }
+            Projection::Orthographic { .. } => {
+                let way = viewpoint.rotation * Vec3::NEG_Z;
+                (
+                    near - way * (near - viewpoint.position.as_vec3()).dot(way),
+                    way,
+                )
+            }
+        };
+        let sunlight = sun.map_or(Vec3::ZERO, |(light, to_sun)| {
+            light * fog.sun * henyey_greenstein(fog.anisotropy, way.dot(to_sun))
+        });
+        let light = fog.color * (fog.luminance + sunlight);
+        let fogged = |distance: Option<f32>, color: Vec3| {
+            let through = fog_through(fog, origin, way, distance);
+            color * through + light * (1.0 - through)
+        };
+        // The farthest first.
+        let mut met: Vec<(f32, Vec4)> = (patches.iter())
+            .filter_map(|patch| Some((patch.met(origin, way)?, patch.color)))
+            .collect();
+        met.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut expected = fogged(None, clear);
+        for (at, color) in met {
+            expected = fogged(Some(at), color.truncate()) * color.w + expected * (1.0 - color.w);
+        }
+        let [r, g, b] = expected.to_array().map(encoded);
+        let got = pixel_at(frame, size[0], [x, y]);
+        let near = got
+            .iter()
+            .zip([r, g, b, 255])
+            .all(|(&a, b)| a.abs_diff(b) <= 2);
+        assert!(
+            near,
+            "pixel ({x}, {y}) shows {got:?} in {fog:?} from {viewpoint:?}, not {expected} \
+             encoded, {:?}",
+            [r, g, b]
+        );
+    }
+}
+
+/// A frame of `draws` and `canvas` in `fog`: its pixels.
+#[expect(clippy::too_many_arguments, reason = "a frame's every part apart")]
+fn fogged_frame(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    size: [u32; 2],
+    viewpoint: Viewpoint,
+    draws: &Draws,
+    canvas: &Draws,
+    fog: Fog,
+    antialiasing: Antialiasing,
+) -> Vec<u8> {
+    let data = RenderData {
+        fog: Some(fog),
+        canvas,
+        antialiasing,
+        ..stores.data(filling(size), viewpoint, draws)
+    };
+    render_without_ui(renderer, data);
+    frame_pixels(renderer)
+}
+
+/// Height fog dims and lights each pixel as a numeric integral says.
+///
+/// The fog is lit by its luminance and a sun's lobe. The cases:
+///
+/// - quads before and past a black wall;
+/// - fog starting past the wall;
+/// - looking up and down;
+/// - orthographic;
+/// - nothing opaque, with the canvas unfogged;
+/// - antialiased;
+/// - from 100 units above, at e^-100 of the floor's density.
+pub(crate) fn fog_dims_and_lights_as_its_integral_says() {
+    const SIZE: [u32; 2] = [64, 48];
+    /// What's drawn on the engine's quad, across.
+    const SIDE: f32 = 1.5;
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let black = stores.materials.add(&black);
+    let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let wall = Mat4::from_scale_rotation_translation(
+        Vec3::new(60.0, 120.0, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(-30.0, 0.0, -10.0),
+    );
+    let wall_patch = Patch {
+        axis: 2,
+        at: -10.0,
+        least: Vec2::new(-60.0, -60.0),
+        most: Vec2::new(0.0, 60.0),
+        color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+    };
+    let floor = facing_up(400.0, Vec3::ZERO);
+    let floor_patch = Patch {
+        axis: 1,
+        at: 0.0,
+        least: Vec2::splat(-200.0),
+        most: Vec2::splat(200.0),
+        color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+    };
+    // Every texel inside a glyph's edges, so a glyph fills its quad.
+    let field = stores
+        .textures
+        .add("field", [4, 4], vec![255; 64], Texels::Data);
+    let field = field.expect("a field");
+    let quads = [
+        Vec3::new(-2.0, 1.2, -6.0),
+        Vec3::new(2.0, 2.6, -12.0),
+        Vec3::new(3.5, 1.0, -14.0),
+        Vec3::new(1.5, 0.6, -16.0),
+    ];
+    // The circle half transparent, so what's behind it shows how many times it's fogged.
+    let colors = [
+        Vec4::new(0.9, 0.2, 0.1, 1.0),
+        Vec4::new(0.2, 0.8, 0.3, 0.5),
+        Vec4::new(0.3, 0.4, 0.9, 1.0),
+        Vec4::new(0.9, 0.8, 0.2, 1.0),
+    ];
+    let patches: Vec<Patch> = (quads.iter().zip(colors))
+        .map(|(&at, color)| Patch::facing(at, SIDE, color))
+        .collect();
+    // Draws `models`, the quads and, if `particle`, a particle. The particle is born alike each
+    // frame, so it draws after a frame without it.
+    let drawn = |stores: &mut Stores, models: &[Mat4], particle: bool| {
+        let mut draws = Draws::default();
+        for &placed in models {
+            draws.push_draw(placed, &model, 0);
+        }
+        let placed = |at: Vec3| Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(SIDE));
+        let [sprite, circle, glyph, particle_color] = colors;
+        let sprite = Sprite {
+            color: sprite,
+            ..Sprite::default()
+        };
+        draws.push_sprite(placed(quads[0]), sprite);
+        let circle = Circle {
+            color: circle,
+            thickness: 1.0,
+            fade: 0.0,
+        };
+        draws.push_circle(&mut stores.shaders, placed(quads[1]), circle);
+        let glyph = Glyph {
+            color: glyph,
+            field,
+            rect: [Vec2::ZERO, Vec2::ONE],
+            range: 4.0,
+            grow: 0.0,
+            softness: 0.0,
+            under: None,
+        };
+        let glyphs = std::iter::once((placed(quads[2]), glyph, 0));
+        draws.extend_glyphs(&mut stores.shaders, glyphs);
+        if particle {
+            let at = Mat4::from_translation(quads[3]);
+            let emission = Emission {
+                shape: EmitterShape::Point,
+                speed: [0.0; 2],
+                lifetime: [10.0; 2],
+                spin: [0.0; 2],
+                acceleration: Vec3::ZERO,
+                drag: 0.0,
+                size: [SIDE; 2],
+                color: [particle_color; 2],
+                texture: Some(Texture::WHITE),
+                cells: [1, 1],
+                additive: false,
+                stretch: 0.0,
+                softness: 0.0,
+            };
+            let births = Births {
+                first: 0,
+                count: 1,
+                time: 0.0,
+                every: 1.0,
+                from: at,
+                to: at,
+                along: 0.0,
+                step: 1.0 / 16.0,
+            };
+            draws.push_particles(Particles {
+                id: 9,
+                fresh: false,
+                most: 64,
+                now: 16.0,
+                tick: 1.0 / 64.0,
+                births,
+                bursts: Bursts::none(at),
+                emission,
+            });
+        }
+        draws
+    };
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 2.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    let draws = drawn(&mut stores, &[wall], true);
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let none = Draws::default();
+    let low = Fog {
+        density: 0.08,
+        falloff: 0.3,
+        height: 1.0,
+        start: 10.5,
+        opacity: 1.0,
+        color: Vec3::ONE,
+        luminance: 1.0,
+        volume: 0.0,
+        ..Fog::default()
+    };
+    let sunlit = Fog {
+        density: 0.3,
+        falloff: 0.15,
+        height: 3.0,
+        start: 0.0,
+        opacity: 0.7,
+        color: Vec3::new(1.0, 0.8, 0.6),
+        luminance: 0.25,
+        sun: 1.0,
+        anisotropy: 0.5,
+        volume: 0.0,
+    };
+    let to_sun = Vec3::new(1.0, 0.2, -1.0).normalize();
+    let sun_light = RenderLight {
+        kind: RenderLightKind::Directional,
+        position: Vec3::ZERO,
+        direction: -to_sun,
+        color: Vec3::splat(0.8),
+        range: None,
+        shadow_distance: None,
+    };
+    let sunlight = Some((sun_light.color, to_sun));
+    let (unaliased, taa) = (Antialiasing::None, Antialiasing::Taa);
+    let grid: Vec<[u32; 2]> = [8, 30, 56]
+        .into_iter()
+        .flat_map(|x| [1, 10, 20, 26, 34, 46].map(|y| [x, y]))
+        .collect();
+    // The grid's pixels, and those `viewpoint` sees `quads`' centers at.
+    let seen = |viewpoint: &Viewpoint, quads: &[Vec3]| {
+        let centers = quads.iter().map(|&at| pixel_of(*viewpoint, SIZE, at));
+        grid.iter().copied().chain(centers).collect::<Vec<_>>()
+    };
+    let mut walled = vec![wall_patch];
+    walled.extend_from_slice(&patches);
+    // Fog lit and thinning about alike everywhere, through a volume reaching past the wall and
+    // short of the farther quads, so its froxels hold what the pixels' ways would. The sun's share
+    // is 1, which the volume's light takes for no shadows.
+    let even = Fog {
+        density: 0.12,
+        falloff: 0.05,
+        start: 2.0,
+        anisotropy: 0.0,
+        volume: 12.0,
+        ..sunlit
+    };
+    // Through perspective, before and after its start, then lit by the sun too, then through a
+    // volume.
+    let pixels = seen(&looking, &quads);
+    for (fog, sun) in [(low, None), (sunlit, sunlight), (even, sunlight)] {
+        stores.lights = sun.map_or(Vec::new(), |_| vec![sun_light]);
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        let frame = fogged_frame(
+            renderer, stores, SIZE, looking, &draws, &none, fog, unaliased,
+        );
+        assert_fogged(&frame, SIZE, &looking, &fog, sun, &walled, &pixels);
+    }
+    // Antialiased, at pixels away from edges.
+    let flat = [[8, 10], [8, 40], [56, 5], [56, 40]];
+    for _ in 0..16 {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        fogged_frame(renderer, stores, SIZE, looking, &draws, &none, sunlit, taa);
+    }
+    let frame = frame_pixels(&mut renderer);
+    assert_fogged(&frame, SIZE, &looking, &sunlit, sunlight, &walled, &flat);
+    // Orthographic, looking a little up out of the fog. No particle, because a particle faces the
+    // view.
+    let orthographic = Viewpoint {
+        rotation: Quat::from_rotation_x(0.3),
+        projection: Projection::Orthographic {
+            height: 12.0,
+            near: 0.1,
+            far: 100.0,
+        },
+        ..looking
+    };
+    let draws = drawn(&mut stores, &[wall], false);
+    let frame = fogged_frame(
+        &mut renderer,
+        &mut stores,
+        SIZE,
+        orthographic,
+        &draws,
+        &none,
+        sunlit,
+        unaliased,
+    );
+    let pixels = seen(&orthographic, &quads[..3]);
+    let flat_walled = &walled[..4];
+    assert_fogged(
+        &frame,
+        SIZE,
+        &orthographic,
+        &sunlit,
+        sunlight,
+        flat_walled,
+        &pixels,
+    );
+    // Nothing opaque, so the fog's pass fogs only the clear color. The canvas is unfogged.
+    let draws = drawn(&mut stores, &[], true);
+    let mut canvas = Draws::default();
+    let cornered =
+        Mat4::from_translation(Vec3::new(4.0, 4.0, 0.0)) * Mat4::from_scale(Vec3::splat(6.0));
+    let orange = Vec4::new(0.8, 0.5, 0.2, 1.0);
+    let sprite = Sprite {
+        color: orange,
+        ..Sprite::default()
+    };
+    canvas.push_sprite(cornered, sprite);
+    let frame = fogged_frame(
+        &mut renderer,
+        &mut stores,
+        SIZE,
+        looking,
+        &draws,
+        &canvas,
+        sunlit,
+        unaliased,
+    );
+    let pixels = seen(&looking, &quads);
+    assert_fogged(&frame, SIZE, &looking, &sunlit, sunlight, &patches, &pixels);
+    let [r, g, b] = orange.truncate().to_array().map(encoded);
+    let corner = pixel_at(&frame, SIZE[0], [4, SIZE[1] - 5]);
+    assert!(
+        close(corner, [r, g, b, 255]),
+        "the canvas shows {corner:?} in fog"
+    );
+    // From 100 units above the fog's height, looking down on a floor at it.
+    stores.lights.clear();
+    let above = Viewpoint {
+        position: DVec3::new(0.0, 100.0, 0.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_2),
+        ..looking
+    };
+    let high = Fog {
+        density: 0.5,
+        falloff: 1.0,
+        height: 0.0,
+        start: 0.0,
+        opacity: 1.0,
+        color: Vec3::ONE,
+        luminance: 1.0,
+        sun: 1.0,
+        anisotropy: 0.0,
+        volume: 0.0,
+    };
+    let mut draws = Draws::default();
+    draws.push_draw(floor, &model, 0);
+    let frame = fogged_frame(
+        &mut renderer,
+        &mut stores,
+        SIZE,
+        above,
+        &draws,
+        &none,
+        high,
+        unaliased,
+    );
+    let pixels = [[32, 24], [8, 8], [56, 40]];
+    assert_fogged(&frame, SIZE, &above, &high, None, &[floor_patch], &pixels);
+    shut_down(renderer);
+}
+
+/// Every kind of draw that fog fogs, under a sky and a shadowing sun.
+///
+/// Its particles are born in [`FoggedScene::settle`]'s last frame, so later frames at the same time
+/// draw alike.
+struct FoggedScene {
+    renderer: Renderer,
+    stores: Stores,
+    viewport: Viewport,
+    viewpoint: Viewpoint,
+    /// Each with its transform and ID, the glass last.
+    models: Vec<(Mat4, MeshDraw, u64)>,
+}
+
+impl FoggedScene {
+    fn new(width: u32, height: u32) -> Self {
+        let renderer = renderer(width, height);
+        let mut stores = Stores::default();
+        let [sky_width, sky_height] = [64, 32];
+        let sky = sky_texture(&mut stores.textures, [sky_width, sky_height], |_, y| {
+            let up = 1.0 - 2.0 * (y as f32 + 0.5) / sky_height as f32;
+            if up > 0.0 {
+                let pale = 1.0 - up;
+                [0.25 + 0.5 * pale, 0.45 + 0.35 * pale, 0.9]
+            } else {
+                [0.1, 0.08, 0.06]
+            }
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Directional,
+            position: Vec3::ZERO,
+            direction: -Vec3::new(0.6, 0.25, -1.0).normalize(),
+            color: Vec3::new(3.0, 2.8, 2.4),
+            range: None,
+            shadow_distance: Some(60.0),
+        }];
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 1.2, 5.0),
+            rotation: Quat::from_rotation_x(-0.08),
+            projection: Projection::Perspective {
+                fov: 0.9,
+                near: 0.1,
+            },
+        };
+        let viewport = filling([width, height]);
+        let mut models = Vec::new();
+        let mut model = |stores: &mut Stores, mesh, material: &Material, placed, id| {
+            let material = stores.materials.add(material);
+            let draw =
+                MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders);
+            models.push((placed, draw, id));
+        };
+        let square = model_square(&mut stores.meshes);
+        let ground = Material {
+            base_color: Vec4::new(0.5, 0.48, 0.45, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        };
+        let floor = facing_up(80.0, Vec3::new(0.0, 0.0, -20.0));
+        model(&mut stores, square, &ground, floor, 1);
+        let ball = sphere(&mut stores.meshes, 0.5, 16, 32);
+        let colors = [
+            Vec4::new(0.8, 0.2, 0.15, 1.0),
+            Vec4::new(0.2, 0.6, 0.25, 1.0),
+            Vec4::new(0.2, 0.3, 0.8, 1.0),
+            Vec4::new(0.85, 0.75, 0.3, 1.0),
+        ];
+        for i in 0..8 {
+            let material = Material {
+                base_color: colors[i % colors.len()],
+                workflow: metallic(0.0, 0.4),
+                ..Material::default()
+            };
+            let side = if i % 2 == 0 { -1.3 } else { 1.3 };
+            let at = Mat4::from_translation(Vec3::new(side, 0.5, -3.0 * i as f32));
+            model(&mut stores, ball, &material, at, 2 + i as u64);
+        }
+        let glass = Material {
+            base_color: Vec4::new(0.6, 0.8, 1.0, 0.35),
+            workflow: metallic(0.0, 0.1),
+            alpha: AlphaMode::Blend,
+            double_sided: true,
+            ..Material::default()
+        };
+        let pane = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.2, 1.2, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.3, 0.9, 1.5),
+        );
+        model(&mut stores, square, &glass, pane, 20);
+        Self {
+            renderer,
+            stores,
+            viewport,
+            viewpoint,
+            models,
+        }
+    }
+
+    /// Its models, the glass last, then the rest; the particles' births if `born`.
+    fn draws(&mut self, born: bool) -> Draws {
+        let stores = &mut self.stores;
+        let mut draws = Draws::default();
+        for (placed, draw, id) in &self.models {
+            draws.push_draw(*placed, draw, *id);
+        }
+        draws.push_sprite(
+            Mat4::from_translation(Vec3::new(-2.5, 1.5, -10.0)),
+            Sprite {
+                color: Vec4::new(1.0, 0.9, 0.3, 0.8),
+                ..Sprite::default()
+            },
+        );
+        let circle = Circle {
+            color: Vec4::new(0.9, 0.3, 0.9, 0.9),
+            ..Circle::default()
+        };
+        let far =
+            Mat4::from_translation(Vec3::new(2.6, 1.4, -14.0)) * Mat4::from_scale(Vec3::splat(1.5));
+        draws.push_circle(&mut stores.shaders, far, circle);
+        let at = Mat4::from_translation(Vec3::new(-0.2, 0.2, -2.5));
+        let disc = Emission {
+            shape: EmitterShape::Cone {
+                angle: 0.3,
+                radius: 0.05,
+            },
+            speed: [2.0, 2.6],
+            lifetime: [1.0, 1.2],
+            spin: [0.0; 2],
+            acceleration: Vec3::new(0.0, -3.0, 0.0),
+            drag: 0.2,
+            size: [0.25, 0.12],
+            color: [
+                Vec4::new(1.0, 0.5, 0.15, 0.9),
+                Vec4::new(1.0, 0.2, 0.05, 0.0),
+            ],
+            texture: None,
+            cells: [1, 1],
+            additive: false,
+            stretch: 0.0,
+            softness: 0.0,
+        };
+        let births = if born {
+            Births {
+                first: 0,
+                count: 65,
+                time: 0.0,
+                every: 0.25,
+                from: at,
+                to: at,
+                along: 0.0,
+                step: 0.25 / 16.0,
+            }
+        } else {
+            Births::none(at)
+        };
+        draws.push_particles(Particles {
+            id: 30,
+            fresh: false,
+            most: 96,
+            now: 16.0,
+            tick: 1.0 / 64.0,
+            births,
+            bursts: Bursts::none(at),
+            emission: disc,
+        });
+        draws
+    }
+
+    /// Its pixels in `fog`, its particles born in an earlier frame.
+    fn render(&mut self, fog: Option<Fog>) -> Vec<u8> {
+        let draws = self.draws(false);
+        let data = RenderData {
+            fog,
+            tonemapper: Tonemapper::PbrNeutral,
+            ..self.stores.data(self.viewport, self.viewpoint, &draws)
+        };
+        render_without_ui(&mut self.renderer, data);
+        frame_pixels(&mut self.renderer)
+    }
+
+    /// Settles it, and has a frame give its particles their births.
+    fn settle(&mut self) {
+        let (viewport, viewpoint) = (self.viewport, self.viewpoint);
+        let draws = self.draws(false);
+        settle(
+            &mut self.renderer,
+            &mut self.stores,
+            viewport,
+            viewpoint,
+            &draws,
+        );
+        let draws = self.draws(true);
+        let data = self.stores.data(viewport, viewpoint, &draws);
+        render_without_ui(&mut self.renderer, data);
+    }
+}
+
+/// Fog of no density or opacity draws [`FoggedScene`] as no fog.
+///
+/// Fog of no opacity still runs the fog's pass. Fog that takes light changes the scene. The same
+/// holds with ambient occlusion, with the sky fogged alike. Frames are compared 8 apart with it,
+/// because a still view cycles 8 frames' noise, and 2 apart without. So each fogged frame follows
+/// one without fog, and its volume starts afresh, with nothing to blend into.
+pub(crate) fn fog_of_no_density_or_opacity_changes_nothing() {
+    const SIZE: [u32; 2] = [96, 64];
+    let mut scene = FoggedScene::new(SIZE[0], SIZE[1]);
+    scene.settle();
+    let thin = Fog {
+        density: 0.0,
+        ..Fog::default()
+    };
+    let clear = Fog {
+        density: 0.5,
+        opacity: 0.0,
+        ..Fog::default()
+    };
+    let foggy = Fog {
+        density: 0.5,
+        ..Fog::default()
+    };
+    // The frame `apart` frames from now, in `fog`, those before it without.
+    let later = |scene: &mut FoggedScene, apart: usize, fog| {
+        for _ in 1..apart {
+            scene.render(None);
+        }
+        scene.render(fog)
+    };
+    let mut fogged = Vec::new();
+    for occlusion in [None, Some(AmbientOcclusion::default())] {
+        scene.stores.ambient_occlusion = occlusion;
+        let apart = if occlusion.is_some() {
+            for _ in 0..128 {
+                scene.render(None);
+            }
+            8
+        } else {
+            2
+        };
+        let without = scene.render(None);
+        for (name, fog) in [("no density", thin), ("no opacity", clear)] {
+            assert!(
+                later(&mut scene, apart, Some(fog)) == without,
+                "fog of {name} changes what's drawn, with ambient occlusion {occlusion:?}"
+            );
+        }
+        let frame = later(&mut scene, apart, Some(foggy));
+        assert!(
+            frame != without,
+            "fog changes nothing, with ambient occlusion {occlusion:?}"
+        );
+        fogged.push(frame);
+    }
+    for x in [10, 48, 86] {
+        let [without, with] =
+            [&fogged[0], &fogged[1]].map(|frame| pixel_at(frame, SIZE[0], [x, 2]));
+        assert!(
+            close(with, without),
+            "the fogged sky shows {with:?} with ambient occlusion, {without:?} without"
+        );
+    }
+    shut_down(scene.renderer);
+}
+
+/// [`FoggedScene`] in a low height fog against its reference image.
+pub(crate) fn fogged_scenes_match_their_reference() {
+    const WIDTH: u32 = 200;
+    const HEIGHT: u32 = 112;
+    let mut scene = FoggedScene::new(WIDTH, HEIGHT);
+    scene.settle();
+    let fog = Fog {
+        density: 0.06,
+        falloff: 0.5,
+        height: 0.0,
+        start: 0.0,
+        opacity: 1.0,
+        color: Vec3::ONE,
+        luminance: 1.0,
+        sun: 1.0,
+        anisotropy: 0.65,
+        volume: 0.0,
+    };
+    scene.render(Some(fog));
+    check(scene.renderer, "fog", WIDTH, HEIGHT);
+}
+
+/// Black models in fog lit by a sun alone: a roof with a slot along the view, a floor and a wall
+/// ahead, `along` the sun's way.
+fn under_a_slotted_roof(stores: &mut Stores) -> Draws {
+    let (mut draws, model) = a_floor_and_a_wall(stores);
+    let turned = Quat::from_rotation_x(-FRAC_PI_2);
+    // The roof's halves, 10 up, 2 apart, from behind the eye to past the wall.
+    for x in [-10.5, 10.5] {
+        let half = Vec3::new(19.0, 50.0, 1.0);
+        let at = Vec3::new(x, 10.0, -20.0);
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(half, turned, at),
+            &model,
+            0,
+        );
+    }
+    draws
+}
+
+/// `under_a_slotted_roof` without its roof: a black floor, and a black wall 30 along -Z. Their
+/// model draws them, unlit.
+fn a_floor_and_a_wall(stores: &mut Stores) -> (Draws, MeshDraw) {
+    let square = model_square(&mut stores.meshes);
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let black = stores.materials.add(&black);
+    let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(100.0, Vec3::new(0.0, 0.0, -20.0)), &model, 0);
+    let wall = Vec3::new(0.0, 5.0, -30.0);
+    let wall =
+        Mat4::from_scale_rotation_translation(Vec3::new(60.0, 20.0, 1.0), Quat::IDENTITY, wall);
+    draws.push_draw(wall, &model, 0);
+    (draws, model)
+}
+
+/// Fog under a roof with a slot along the view, lit by a sun from above alone, takes its shadows.
+///
+/// The air under the slot shows brighter than the air in the roof's shade beside it. With no
+/// volume, the fog takes no shadows, and the two show alike.
+pub(crate) fn fog_takes_the_suns_shadows() {
+    const SIZE: [u32; 2] = [96, 64];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let draws = under_a_slotted_roof(&mut stores);
+    let mut sun = sun(Vec3::new(0.05, -1.0, 0.02), Some(60.0));
+    sun.color = Vec3::splat(8.0);
+    stores.lights = vec![sun];
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 4.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let none = Draws::default();
+    let unaliased = Antialiasing::None;
+    let mut fogged = |fog| {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        fogged_frame(
+            renderer, stores, SIZE, looking, &draws, &none, fog, unaliased,
+        )
+    };
+    let shafted = fogged(fog);
+    let unshadowed = fogged(Fog { volume: 0.0, ..fog });
+    // Along the slot, and a quarter of the view to its left, at the eye's height.
+    let (slot, shade) = ([48, 32], [24, 32]);
+    let [lit, dark] = [slot, shade].map(|at| pixel_at(&shafted, SIZE[0], at));
+    assert!(
+        dark[0] + 40 < lit[0],
+        "the air under the slot shows {lit:?}, too near the shaded air's {dark:?}"
+    );
+    let [open, beside] = [slot, shade].map(|at| pixel_at(&unshadowed, SIZE[0], at));
+    assert!(
+        close(open, beside),
+        "without a volume, the air under the slot shows {open:?}, unlike the air beside's \
+         {beside:?}"
+    );
+    shut_down(renderer);
+}
+
+/// Fog lit by its luminance alone, as if by a sky, in `under_a_slotted_roof` from 4 up: its pixels
+/// after `frames` frames, without the roof's halves if not `roofed`.
+fn sky_lit_under_a_slotted_roof(fog: Fog, roofed: bool, frames: usize) -> Vec<u8> {
+    const SIZE: [u32; 2] = [96, 64];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let draws = if roofed {
+        under_a_slotted_roof(&mut stores)
+    } else {
+        a_floor_and_a_wall(&mut stores).0
+    };
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 4.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let none = Draws::default();
+    let mut frame = Vec::new();
+    for _ in 0..frames {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        frame = fogged_frame(
+            renderer,
+            stores,
+            SIZE,
+            looking,
+            &draws,
+            &none,
+            fog,
+            Antialiasing::None,
+        );
+    }
+    shut_down(renderer);
+    frame
+}
+
+/// Fog under a roof takes none of the sky's light.
+///
+/// In one frame, the air in the roof's shade shows darker than the air under its slot, lit by the
+/// fog's luminance alone. With no volume, the fog takes the whole sky's light everywhere, and the
+/// two show alike.
+///
+/// The fog starts 3 away: nearer, the shade's pixel's way still lies under the slot, so it would
+/// show air that sees the sky. The fog is dense enough that the wall's distance, which differs
+/// between the two pixels, changes nothing.
+pub(crate) fn fog_under_a_roof_takes_none_of_the_skys_light() {
+    const WIDTH: u32 = 96;
+    let fog = Fog {
+        density: 0.2,
+        falloff: 0.0,
+        start: 3.0,
+        luminance: 1.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let covered = sky_lit_under_a_slotted_roof(fog, true, 1);
+    let uncovered = sky_lit_under_a_slotted_roof(Fog { volume: 0.0, ..fog }, true, 1);
+    // Along the slot, and a quarter of the view to its left, at the eye's height.
+    let (slot, shade) = ([48, 32], [24, 32]);
+    let [open, dark] = [slot, shade].map(|at| pixel_at(&covered, WIDTH, at));
+    assert!(
+        u16::from(dark[0]) + 40 < u16::from(open[0]),
+        "the air under the slot shows {open:?}, too near the covered air's {dark:?}"
+    );
+    let [open, beside] = [slot, shade].map(|at| pixel_at(&uncovered, WIDTH, at));
+    assert!(
+        close(open, beside),
+        "without a volume, the air under the slot shows {open:?}, unlike the covered air's \
+         {beside:?}"
+    );
+}
+
+/// The air under a slot in a roof takes the share of the sky's light that the slot shows.
+///
+/// After 32 still frames, the air along the slot, in linear light, shows between half and twice
+/// that share of what it shows without the roof: 2·atan(1/6)/π = 0.105, for a slot 2 wide 6 above
+/// the eye. Air seen as open would show it whole.
+pub(crate) fn a_slot_lets_in_less_of_the_sky_than_the_open() {
+    const WIDTH: u32 = 96;
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 1.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let [slotted, open] = [true, false].map(|roofed| {
+        let frame = sky_lit_under_a_slotted_roof(fog, roofed, 32);
+        pixel_at(&frame, WIDTH, [48, 32])
+    });
+    let share = decoded(slotted[0]) / decoded(open[0]);
+    let slot = 2.0 * math::libm::atanf(1.0 / 6.0) / PI;
+    assert!(
+        (slot / 2.0..=slot * 2.0).contains(&share),
+        "the air under the slot shows {slotted:?}, {share} of the open's {open:?}, not near {slot}"
+    );
+}
+
+/// Fog's shafts settle in a still view: after 32 frames, each frame shows within 3 levels of the one
+/// before, though each moves the points its froxels are lit at. So does the sky's light it takes
+/// under a slotted roof, within 5, though each frame also turns the ways each point looks for the
+/// sky.
+///
+/// The shafts' edges run along the view, so every slice of a pixel's way crosses them. Without
+/// blending into the frames before, frames differ there by up to 20 levels. The cover's edges do
+/// the same to the sky's light, and froxels this large reach above the roof. So the sky's light
+/// flickers by the froxels' points as the shafts do, by up to 5 levels over frames 20 to 33. The
+/// ways add nothing to that: 16 fixed ways each frame flickered by up to 4, as 6 turned ones do.
+pub(crate) fn volumetric_fog_settles_in_a_still_view() {
+    const SIZE: [u32; 2] = [96, 64];
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let mut sun = sun(Vec3::new(0.05, -1.0, 0.02), Some(60.0));
+    sun.color = Vec3::splat(8.0);
+    let sky_lit = Fog {
+        luminance: 1.0,
+        ..fog
+    };
+    let cases = [
+        ("the sun", vec![sun], fog, 3),
+        ("the sky", Vec::new(), sky_lit, 5),
+    ];
+    for (name, lights, fog, bound) in cases {
+        let mut renderer = renderer(SIZE[0], SIZE[1]);
+        let mut stores = Stores::default();
+        let draws = under_a_slotted_roof(&mut stores);
+        stores.lights = lights;
+        let looking = Viewpoint {
+            position: DVec3::new(0.0, 4.0, 0.0),
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+            ..Viewpoint::default()
+        };
+        settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+        let none = Draws::default();
+        let frames: Vec<Vec<u8>> = (0..34)
+            .map(|_| {
+                let (renderer, stores) = (&mut renderer, &mut stores);
+                fogged_frame(
+                    renderer,
+                    stores,
+                    SIZE,
+                    looking,
+                    &draws,
+                    &none,
+                    fog,
+                    Antialiasing::None,
+                )
+            })
+            .collect();
+        for (number, pair) in (32..).zip(frames[32..].windows(2)) {
+            let most = (pair[0].iter().zip(&pair[1]))
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                most <= bound,
+                "lit by {name}, frame {number} differs from the one before by up to {most} levels"
+            );
+        }
+        shut_down(renderer);
+    }
+}
+
+/// A tool's viewport turning shows what a camera turning shows: the fog's volume and ambient
+/// occlusion keep their histories through the viewport's cuts, as TAA does.
+///
+/// [`FoggedScene`] turns a little each frame, in a fog with a volume or under ambient occlusion.
+/// Seen from the viewport, which cuts with every move, its last frame matches the camera's. Cut to
+/// each frame from the camera, it differs, because both histories go.
+pub(crate) fn the_viewport_turning_keeps_the_fog_and_occlusion_histories() {
+    const SIZE: [u32; 2] = [96, 64];
+    const FRAMES: usize = 16;
+    let fog = Fog {
+        density: 0.06,
+        falloff: 0.5,
+        luminance: 1.0,
+        ..Fog::default()
+    };
+    // The turn's last frame, each frame cut to or not, from the viewport or not.
+    let turned = |fog: Option<Fog>, occlusion, cut: bool, from_viewport: bool| {
+        let mut scene = FoggedScene::new(SIZE[0], SIZE[1]);
+        scene.stores.ambient_occlusion = occlusion;
+        scene.settle();
+        let draws = scene.draws(false);
+        let start = scene.viewpoint;
+        for frame in 0..FRAMES {
+            let viewpoint = Viewpoint {
+                rotation: Quat::from_rotation_y(0.01 * frame as f32) * start.rotation,
+                ..start
+            };
+            let data = RenderData {
+                fog,
+                cut,
+                from_viewport,
+                ..scene.stores.data(scene.viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut scene.renderer, data);
+        }
+        let pixels = frame_pixels(&mut scene.renderer);
+        shut_down(scene.renderer);
+        pixels
+    };
+    let cases = [
+        ("the fog's volume", Some(fog), None),
+        ("ambient occlusion", None, Some(AmbientOcclusion::default())),
+    ];
+    for (name, fog, occlusion) in cases {
+        let moved = turned(fog, occlusion, false, false);
+        assert!(
+            turned(fog, occlusion, true, true) == moved,
+            "{name} forgets its history as the viewport turns"
+        );
+        assert!(
+            turned(fog, occlusion, true, false) != moved,
+            "{name} turns alike when cut to, so the test tests nothing"
+        );
+    }
+}
+
+/// A lamp in fog in the dark lights the air round it.
+///
+/// The air the lamp is seen through shows brighter than the air a quarter of the view aside. With
+/// no volume, lamps light no fog, and the two show alike.
+pub(crate) fn lamps_light_the_fog_round_them() {
+    const SIZE: [u32; 2] = [96, 64];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let black = stores.materials.add(&black);
+    let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    let wall = Vec3::new(0.0, 2.0, -20.0);
+    let wall =
+        Mat4::from_scale_rotation_translation(Vec3::new(80.0, 60.0, 1.0), Quat::IDENTITY, wall);
+    draws.push_draw(wall, &model, 0);
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::new(0.0, 2.0, -8.0),
+        direction: Vec3::NEG_Z,
+        color: Vec3::splat(40.0),
+        range: Some(8.0),
+        shadow_distance: None,
+    }];
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 2.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let none = Draws::default();
+    let mut fogged = |fog| {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        fogged_frame(
+            renderer,
+            stores,
+            SIZE,
+            looking,
+            &draws,
+            &none,
+            fog,
+            Antialiasing::None,
+        )
+    };
+    let lit = fogged(fog);
+    let unlit = fogged(Fog { volume: 0.0, ..fog });
+    let (through, aside) = ([48, 32], [24, 32]);
+    let [near, far] = [through, aside].map(|at| pixel_at(&lit, SIZE[0], at));
+    assert!(
+        far[0] + 40 < near[0],
+        "the air through the lamp shows {near:?}, too near the air aside's {far:?}"
+    );
+    let [near, far] = [through, aside].map(|at| pixel_at(&unlit, SIZE[0], at));
+    assert!(
+        close(near, far),
+        "without a volume, the air through the lamp shows {near:?}, unlike the air aside's {far:?}"
+    );
+    shut_down(renderer);
+}
+
+/// A sprite just before a wall, of its color, fogs as the wall behind it does.
+///
+/// Within the volume, the sun lights the fog though its share is 0, which only the closed form
+/// takes. So a sprite fogged by the closed form would show darker than the wall beside it.
+pub(crate) fn a_sprite_fogs_as_what_is_behind_it() {
+    const SIZE: [u32; 2] = [64, 48];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let gray = Material {
+        base_color: Vec4::new(0.3, 0.3, 0.3, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let gray = stores.materials.add(&gray);
+    let model = MeshDraw::with_material(square, gray, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    let wall = Vec3::new(0.0, 2.0, -12.0);
+    let wall =
+        Mat4::from_scale_rotation_translation(Vec3::new(40.0, 30.0, 1.0), Quat::IDENTITY, wall);
+    draws.push_draw(wall, &model, 0);
+    let sprite = Sprite {
+        color: Vec4::new(0.3, 0.3, 0.3, 1.0),
+        ..Sprite::default()
+    };
+    let placed =
+        Mat4::from_translation(Vec3::new(0.0, 2.0, -11.95)) * Mat4::from_scale(Vec3::splat(3.0));
+    draws.push_sprite(placed, sprite);
+    let mut sun = sun(Vec3::new(1.0, -0.5, -1.0), None);
+    sun.color = Vec3::splat(8.0);
+    stores.lights = vec![sun];
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 2.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let fog = Fog {
+        density: 0.08,
+        falloff: 0.0,
+        luminance: 0.1,
+        sun: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let none = Draws::default();
+    let (renderer_, stores_) = (&mut renderer, &mut stores);
+    let frame = fogged_frame(
+        renderer_,
+        stores_,
+        SIZE,
+        looking,
+        &draws,
+        &none,
+        fog,
+        Antialiasing::None,
+    );
+    // The sprite's middle, and the wall a little left of its edge, which is 8 pixels away.
+    let [sprite, wall] = [[32, 24], [20, 24]].map(|at| pixel_at(&frame, SIZE[0], at));
+    let unfogged = encoded(0.3);
+    assert!(
+        wall[0] > unfogged + 20,
+        "the wall shows {wall:?}, too near its unfogged {unfogged}: the sun doesn't light the fog"
+    );
+    assert!(
+        sprite.iter().zip(wall).all(|(&a, b)| a.abs_diff(b) <= 3),
+        "the sprite shows {sprite:?}, unlike the wall behind's {wall:?}"
+    );
+    shut_down(renderer);
+}

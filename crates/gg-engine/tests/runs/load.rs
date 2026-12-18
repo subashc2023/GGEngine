@@ -28,10 +28,6 @@ impl Layer for Unloadable {
 }
 
 pub(super) fn run() {
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-        return;
-    }
     let app = App::new("Unloadable").layer(Unloadable);
     let status = gg_engine::run_with(app, ["--headless", "--frames", "1"]);
     assert_eq!(status, ExitCode::FAILURE);

@@ -21,7 +21,7 @@ use std::mem::offset_of;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
-use gg_core::math::{BVec3, Vec2, Vec3, libm};
+use gg_core::math::{BVec3, Vec2, Vec3, linear_to_srgb};
 
 use crate::mesh::{bad_mesh, check, check_lods};
 use crate::{Lod, Lods, ModelVertex};
@@ -192,7 +192,7 @@ const _: () = {
     assert!(offset_of!(GpuMeshlet, triangle_count) == 12);
 };
 
-/// What culls a meshlet, in the renderer's table of them: `MeshletBounds` in `shaders/cull.slang`.
+/// What culls a meshlet, in the renderer's table of them: `MeshletBounds` in `shaders/meshlets.slang`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 pub(crate) struct MeshletBounds {
@@ -359,8 +359,13 @@ impl ModelMesh {
                     normal: octahedral(normal),
                     tangent: octahedral(tangent),
                     uv: [0, 1].map(|i| quantize(uv[i], uv_offset[i], uv_scale[i])),
-                    color: [0, 1, 2, 3]
-                        .map(|i| unorm8(if i < 3 { srgb(color[i]) } else { color[i] })),
+                    color: [0, 1, 2, 3].map(|i| {
+                        unorm8(if i < 3 {
+                            linear_to_srgb(color[i])
+                        } else {
+                            color[i]
+                        })
+                    }),
                 }
             })
             .collect();
@@ -752,15 +757,6 @@ fn octahedral(v: Vec3) -> [i16; 2] {
         .map(|c| (c.clamp(-1.0, 1.0) * 32_767.0).round() as i16)
 }
 
-/// Linear `value`, of 0 to 1, sRGB-encoded.
-fn srgb(value: f32) -> f32 {
-    if value <= 0.003_130_8 {
-        value * 12.92
-    } else {
-        1.055 * libm::powf(value, 1.0 / 2.4) - 0.055
-    }
-}
-
 /// `value`, 0 to 1, as an 8-bit fraction rounded to the nearest. 0 for NaN.
 fn unorm8(value: f32) -> u8 {
     if value.is_nan() {
@@ -773,7 +769,7 @@ fn unorm8(value: f32) -> u8 {
 mod tests {
     use super::*;
     use crate::codes;
-    use gg_core::math::Vec4;
+    use gg_core::math::{Vec4, libm};
 
     fn vertex(position: Vec3) -> ModelVertex {
         ModelVertex {

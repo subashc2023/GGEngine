@@ -121,6 +121,22 @@ impl AssetKind {
     }
 }
 
+/// File extensions of recorded audio formats the engine decodes.
+pub const AUDIO_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3"];
+
+/// File extensions of sound files, covering recorded audio and `.sound` patches.
+pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "sound"];
+
+/// Whether `path`'s extension matches one of `extensions`, ignoring ASCII case.
+pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    extensions
+        .iter()
+        .any(|&wanted| ext.eq_ignore_ascii_case(wanted))
+}
+
 /// An asset's ID file, `<file>.meta` beside it.
 ///
 /// It's canonical RON, a part to a line, as [`text`](Self::text) writes it: `(`,
@@ -940,6 +956,37 @@ mod tests {
             let kind: AssetKind = serde_json::from_value(Value::from(name)).expect(name);
             assert_eq!(serde_json::to_value(kind).unwrap(), name);
         }
+    }
+
+    #[test]
+    fn audio_and_sound_extensions_match_ignoring_ascii_case() {
+        for ext in AUDIO_EXTENSIONS {
+            assert!(SOUND_EXTENSIONS.contains(ext), "{ext}");
+        }
+        assert!(SOUND_EXTENSIONS.contains(&"sound"));
+        assert!(!AUDIO_EXTENSIONS.contains(&"sound"));
+
+        for path in [
+            "hit.wav",
+            "sounds/hit.WAV",
+            "music/loop.Ogg",
+            "voice.FLAC",
+            "track.Mp3",
+        ] {
+            let path = Path::new(path);
+            assert!(has_extension(path, AUDIO_EXTENSIONS), "{path:?}");
+            assert!(has_extension(path, SOUND_EXTENSIONS), "{path:?}");
+        }
+        for path in ["zap.sound", "sounds/zap.SOUND"] {
+            let path = Path::new(path);
+            assert!(!has_extension(path, AUDIO_EXTENSIONS), "{path:?}");
+            assert!(has_extension(path, SOUND_EXTENSIONS), "{path:?}");
+        }
+        for path in ["hit.wav.meta", "logo.png", "wav", "sounds/hit", ""] {
+            let path = Path::new(path);
+            assert!(!has_extension(path, SOUND_EXTENSIONS), "{path:?}");
+        }
+        assert!(!has_extension(Path::new("hit.wav"), &[]));
     }
 
     /// A scan lists each asset with what its ID file holds, or why it doesn't, and the ID files

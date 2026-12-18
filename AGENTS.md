@@ -81,7 +81,7 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
   code](ARCHITECTURE.md#game-code). The AGENTS.md it gets: [gg new's template](tools/gg/src/new.rs).
 - The editor's panels, menus and controls: [its game layer's root](apps/editor/src/game.rs).
 - Tests to imitate: images against references, [gg-renderer's GPU
-  tests](crates/gg-renderer/tests/gpu.rs); frames that don't allocate,
+  tests](crates/gg-renderer/tests/gpu/main.rs); frames that don't allocate,
   [frames.rs](crates/gg-engine/tests/frames.rs); a run embedded in a tool,
   [embedded.rs](crates/gg-engine/tests/embedded.rs); UI driven by egui's input, [the
   dock's](crates/gg-engine/src/dock/ui.rs).
@@ -218,11 +218,11 @@ Each check runs at the earliest stage that can catch its failure, because later 
   its own license instead.
 - Dependencies, internal and third-party, are declared once in the root `[workspace.dependencies]`;
   members write `name.workspace = true`.
-- `unsafe_code` is denied. A crate that needs it opts in at its root, with the reason: for the whole
-  crate, `#![allow(unsafe_code)]` (gg-gpu); for one module, `#[allow(unsafe_code)]` on its `mod`
-  line (gg-engine's Windows window frame). Integration tests opt in on their own. Every unsafe block
-  has a `// SAFETY:` comment, and unsafe stays behind safe APIs: code that calls gg-gpu never needs
-  it.
+- `unsafe_code` is denied. Modules that need it opt in with `#[allow(unsafe_code)]` on their `mod`
+  line and state why; gg-gpu opts in per Vulkan submodule at its root, while pure-safe modules such
+  as `frame/graph` and `frame/batches` stay denied. Integration tests opt in on their own. Every
+  unsafe block has a `// SAFETY:` comment, and unsafe stays behind safe APIs: code that calls gg-gpu
+  never needs it.
 - Each crate root opens with a `//!` doc saying what the crate owns.
 - Anything that can fail at runtime (device loss, out of memory, missing or malformed assets)
   returns an error. Panics are for broken invariants.

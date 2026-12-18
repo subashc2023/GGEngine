@@ -91,7 +91,7 @@ pub use colony::{
 pub use data::{Data, DataValue, Prototype};
 pub use fields::{
     FieldCells, FieldChunk, FieldKind, FieldRule, FieldSource, FieldTrade, Fields, FireRule,
-    Matter, TileFields, WorldFields, add_tile_field_bytes, fields_at, fields_looked, step_fields,
+    Matter, TileFields, WorldFields, fields_at, step_fields,
 };
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
 pub use footprint::{Footprint, MOST_ACROSS, fits, footprints_on};

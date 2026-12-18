@@ -20,7 +20,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gg_api::{Failure, Project};
@@ -890,7 +889,7 @@ fn new_project(name: &str) -> Result<(), String> {
 /// Runs `command`, `gg new` from [`Making::command`], on its own thread. [`made`] reads its result.
 fn make(mut command: Command) -> Receiver<Result<PathBuf, String>> {
     let (send, made_it) = mpsc::channel();
-    thread::spawn(move || {
+    crate::spawn_named("gg-ed-hub-new", move || {
         let output = command.output();
         let result = output
             .map_err(|error| format!("can't run `gg new`: {error}"))
