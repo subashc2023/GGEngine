@@ -589,7 +589,7 @@ pub(crate) fn traced(
     for _ in 0..frames {
         let data = RenderData {
             view_mode: Some(ViewMode::PathTraced {
-                samples,
+                samples: Some(samples),
                 bounces: TRACED_BOUNCES,
             }),
             ..stores.data(viewport, viewpoint, draws)
@@ -618,7 +618,10 @@ pub(crate) fn traced_light(
     let frames = samples + 100;
     for _ in 0..frames {
         let data = RenderData {
-            view_mode: Some(ViewMode::PathTraced { samples, bounces }),
+            view_mode: Some(ViewMode::PathTraced {
+                samples: Some(samples),
+                bounces,
+            }),
             ..stores.data(viewport, viewpoint, draws)
         };
         render_without_ui(renderer, data);

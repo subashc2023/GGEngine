@@ -612,7 +612,7 @@ pub(crate) fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
     for _ in 0..200 {
         let data = RenderData {
             view_mode: Some(ViewMode::PathTraced {
-                samples: 64,
+                samples: Some(64),
                 bounces: TRACED_BOUNCES,
             }),
             ..stores.data(viewport, viewpoint, &draws)
@@ -1415,20 +1415,165 @@ pub(crate) fn path_traced_light_accumulates_until_the_view_moves() {
         (3.4..4.6).contains(&ratio),
         "variance fell {ratio:.2} times"
     );
+    // Unbounded accumulation continues past the prior cap on every still frame.
+    let mut prev = renderer.path_traced().expect("paths traced");
+    assert_eq!(prev, 256);
+    for _ in 0..3 {
+        let data = RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: None,
+                bounces: TRACED_BOUNCES,
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let now = renderer.path_traced().expect("paths traced");
+        assert!(now > prev, "unbounded accumulation stopped at {now}");
+        prev = now;
+    }
     let moved = looking_down(Vec3::new(0.1, 2.0, 0.0), 4.0, 4.0);
     let data = RenderData {
         view_mode: Some(ViewMode::PathTraced {
-            samples: 256,
+            samples: None,
             bounces: TRACED_BOUNCES,
         }),
         ..stores.data(viewport, moved, &draws)
     };
     render_without_ui(&mut renderer, data);
+    let restarted = renderer.path_traced().expect("paths traced after move");
     assert!(
-        renderer.path_traced().is_some_and(|taken| taken < 256),
-        "{:?} paths a pixel after the view moved",
+        restarted < 256,
+        "{restarted} paths a pixel after the view moved"
+    );
+    // Unbounded accumulation continues cleanly right after a restart too.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: None,
+                bounces: TRACED_BOUNCES,
+            }),
+            ..stores.data(viewport, moved, &draws)
+        },
+    );
+    assert!(
+        renderer
+            .path_traced()
+            .is_some_and(|taken| taken > restarted),
+        "{:?} paths a pixel on the frame after restarting unbounded",
         renderer.path_traced()
     );
+}
+
+/// Two-level block summation across the 4,096-path block boundary is invariant to frame splits,
+/// keeps expected radiance, and continues past the boundary when unbounded (`samples: None`).
+pub(crate) fn path_traced_block_summation_matches_across_frame_splits() {
+    const SIZE: u32 = 4;
+    const BLOCK: u32 = 4_096;
+    const TOTAL: u32 = BLOCK + 104;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    if renderer.gpu_name().contains("llvmpipe") {
+        harness::skip("4,200 paths take too many frames on lavapipe");
+        return;
+    }
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [16, 8], |x, _| {
+        if x < 8 { [0.6; 3] } else { [0.0; 3] }
+    });
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let white = Material {
+        base_color: Vec4::ONE,
+        workflow: Workflow::SpecularGlossiness {
+            specular: Vec3::ZERO,
+            glossiness: 0.0,
+        },
+        ..Material::default()
+    };
+    let white = stores.materials.add(&white);
+    let floor = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    let viewpoint = looking_down(Vec3::new(0.0, 2.0, 0.0), 4.0, 4.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+    // Split 1: pause at exact `SUM_BLOCK` (4,096), then continue to `TOTAL` (4,200).
+    let _ = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        BLOCK,
+        0,
+    );
+    let split = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        TOTAL,
+        0,
+    );
+
+    // Restart by shifting viewpoint for one frame, then trace `TOTAL` straight from 0.
+    let reset = looking_down(Vec3::new(0.25, 2.0, 0.0), 4.0, 4.0);
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: Some(1),
+                bounces: 0,
+            }),
+            ..stores.data(viewport, reset, &draws)
+        },
+    );
+    let straight = traced_light(
+        &mut renderer,
+        &mut stores,
+        (viewport, viewpoint, &draws),
+        TOTAL,
+        0,
+    );
+
+    assert_eq!(split.len(), straight.len());
+    for (i, (a, b)) in split.iter().zip(&straight).enumerate() {
+        assert_eq!(
+            a.to_array().map(f32::to_bits),
+            b.to_array().map(f32::to_bits),
+            "pixel {i} differed across block boundary split: {a:?} vs {b:?}"
+        );
+    }
+    // Half the sky is 0.6 and half is 0.0, so white Lambertian floor expects ~0.3 linear light.
+    let mean = split.iter().map(|c| c.y).sum::<f32>() / split.len() as f32;
+    assert!(
+        (0.27..0.33).contains(&mean),
+        "expected mean near 0.30 across 4,200 paths, got {mean:.4}"
+    );
+
+    // Continuing with `samples: None` keeps accumulating past `TOTAL`.
+    let mut prev = renderer.path_traced().expect("paths traced");
+    assert_eq!(prev, TOTAL);
+    for _ in 0..2 {
+        render_without_ui(
+            &mut renderer,
+            RenderData {
+                view_mode: Some(ViewMode::PathTraced {
+                    samples: None,
+                    bounces: 0,
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            },
+        );
+        let now = renderer.path_traced().expect("paths traced");
+        assert!(now > prev, "unbounded accumulation stopped at {now}");
+        prev = now;
+    }
 }
 
 /// Path-traced masks cover the view like the raster draws them.
@@ -1642,7 +1787,7 @@ pub(crate) fn path_traced_micromaps_change_no_pixel() {
         for _ in 0..4 * SAMPLES {
             let data = RenderData {
                 view_mode: Some(ViewMode::PathTraced {
-                    samples: SAMPLES,
+                    samples: Some(SAMPLES),
                     bounces: TRACED_BOUNCES,
                 }),
                 ..stores.data(viewport, viewpoint, &draws)
@@ -2528,7 +2673,7 @@ pub(crate) fn a_renderer_tracing_nothing_shows_black(log: &Path) {
     for _ in 0..3 {
         let data = RenderData {
             view_mode: Some(ViewMode::PathTraced {
-                samples: 4,
+                samples: Some(4),
                 bounces: TRACED_BOUNCES,
             }),
             ..stores.data(viewport, viewpoint, &draws)
@@ -2610,7 +2755,7 @@ pub(crate) fn path_traced_scene_follows_a_floating_origin_rebase() {
             let data = RenderData {
                 origin,
                 view_mode: Some(ViewMode::PathTraced {
-                    samples: SAMPLES,
+                    samples: Some(SAMPLES),
                     bounces: TRACED_BOUNCES,
                 }),
                 ..stores.data(viewport, viewpoint, &draws)
@@ -2768,7 +2913,7 @@ pub(crate) fn path_traced_keeps_picks_and_outline_working() {
     let viewport = filling([SIZE, SIZE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let mode = Some(ViewMode::PathTraced {
-        samples: 4,
+        samples: Some(4),
         bounces: 2,
     });
     // Without picks or outlines, path tracing skips all raster color/depth/id/shadow/AO targets.
@@ -3110,7 +3255,7 @@ pub(crate) fn many_emitters_build_deterministically_and_refit() {
     // settled full rebuild can run.
     let refit_frame = RenderData {
         view_mode: Some(ViewMode::PathTraced {
-            samples: 4,
+            samples: Some(4),
             bounces: 0,
         }),
         ..stores.data(viewport, viewpoint, &refit_draws)

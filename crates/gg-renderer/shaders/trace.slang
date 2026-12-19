@@ -161,8 +161,9 @@ struct TracePush {
     Trace* trace;
     Frame* frame;
     Traced* traced;
-    // Each pixel's light, summed over its paths, unexposed: RGB, by `y * width + x`; for
-    // `rt_reflections_main`, `uint*` packed missed pixels (`x | (y << 16)`).
+    // Each pixel's light, summed over its paths in two `float4`s (current block sum at `2 * i`,
+    // folded total at `2 * i + 1`, `i = y * width + x`), unexposed: RGB; for `rt_reflections_main`,
+    // `uint*` packed missed pixels (`x | (y << 16)`).
     float4* sums;
     // Each emitter, a triangle whose material gives off light: its instance's index in `traced`
     // and its index in the instance's mesh.
@@ -2607,6 +2608,10 @@ float3 nearest_half(float3 x) {
     return select(x < 6.103515625e-5, round(x * 16777216.0) / 16777216.0, asfloat(kept));
 }
 
+// Paths summed into one pixel's block slot before folding into its total slot (`SUM_BLOCK` is a
+// power of two), so long runs preserve f32 precision without holding an accumulator across paths.
+static const uint SUM_BLOCK = 4096u;
+
 // Traces `pixel`'s paths of this frame through `scene`, and writes its light so far. Each path runs
 // in its own inner loop rather than flattening `(sample, bounce)` into one loop: flattening kept
 // `PathState` live across divergent sample restarts and corrupted isolated textured pixels to NaN
@@ -2617,20 +2622,29 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     }
     // Loaded whole, as model.slang's `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
-    uint index = pixel.y * trace.size.x + pixel.x;
+    uint base = (pixel.y * trace.size.x + pixel.x) * 2u;
     // Each path's light goes into the sums as it's traced, so no sum is held across a path. Held
     // there, the sums' blue restarted from 0 for one SIMD group in a frame, on an M5 Max under
     // KosmicKrisp, in most runs of 65,536 paths a pixel, though no code wrote it.
     if (trace.taken == 0) {
-        push.sums[index] = float4(0.0);
+        push.sums[base] = float4(0.0);
+        push.sums[base + 1u] = float4(0.0);
     }
     for (uint s = 0; s < trace.samples; s++) {
-        PathState p = start_path(trace, pixel, trace.taken + s);
+        uint n = trace.taken + s;
+        PathState p = start_path(trace, pixel, n);
         while (step_path(frame, scene, trace.bounces, p)) {
         }
-        push.sums[index] = push.sums[index] + float4(p.light, 0.0);
+        float4 block = push.sums[base] + float4(p.light, 0.0);
+        if (((n + 1u) & (SUM_BLOCK - 1u)) == 0u) {
+            push.sums[base + 1u] = push.sums[base + 1u] + block;
+            push.sums[base] = float4(0.0);
+        } else {
+            push.sums[base] = block;
+        }
     }
-    float3 mean = push.sums[index].rgb / float(trace.taken + trace.samples);
+    float3 mean = (push.sums[base + 1u].rgb + push.sums[base].rgb)
+        / float(trace.taken + trace.samples);
     float3 shown = min(mean * frame.exposure, BRIGHTEST);
     storage[trace.target][uint3(pixel, 0)] = float4(nearest_half(shown), 1.0);
 }

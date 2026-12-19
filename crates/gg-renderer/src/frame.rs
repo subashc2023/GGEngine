@@ -1371,7 +1371,7 @@ impl Renderer {
         self.exposed = exposure;
         debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
         self.passes.meshes.upload(&mut frame, data.uploads)?;
-        let traces_paths = decided.path_traced == Some(true) && decided.samples.is_some();
+        let traces_paths = decided.path_traced == Some(true);
         let (has_before_traced, planned_bounce_state) = match &planned {
             ViewPlan::View(ViewPasses {
                 raster: ViewRaster::Full(FullRaster { before, .. }),
@@ -1402,8 +1402,7 @@ impl Renderer {
             }
             _ => None,
         };
-        if let (Some(samples), true, Some(trace), Some(traced), Some(gathered)) = (
-            decided.samples,
+        if let (true, Some(trace), Some(traced), Some(gathered)) = (
             traces_paths,
             &mut self.passes.trace,
             &mut self.passes.traced,
@@ -1423,7 +1422,7 @@ impl Renderer {
                 turn: sky.map_or(0.0, |(source, _)| source.turn()),
                 exposure,
                 uploaded: self.passes.meshes.uploaded(),
-                samples,
+                samples: decided.samples,
                 bounces: decided.bounces,
                 glass_as_cycles: self.glass_as_cycles,
                 gpu_time: frame.gpu_time(),

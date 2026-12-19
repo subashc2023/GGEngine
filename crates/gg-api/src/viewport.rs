@@ -437,12 +437,13 @@ pub enum ViewMode {
     /// - Navy: passed its reach. Blue: left the view. White: took its last step.
     /// - Black: nothing opaque, or the view has no reflections.
     ReflectionRays,
-    /// The view's light as paths traced through its models find it, [`PATH_SAMPLES`] a pixel.
+    /// The view's light as paths traced through its models find it, accumulating frame by frame.
     ///
     /// It's light as it travels, as Cycles renders it, read as [`ViewMode::DirectLight`]: emitters
-    /// light what they face, and nothing is clamped. It leaves out fog, haze, skinned meshes and
-    /// games' own shaders. The view grows less noisy frame by frame. A capture waits until every
-    /// pixel has taken all its paths, at most 25 s. After that, it fails with `api.path_traced`,
+    /// light what they face, and nothing is clamped. It leaves out fog, haze and games' own
+    /// shaders (and skinned meshes without ray queries). The view keeps growing less noisy frame
+    /// by frame until something it reads changes. A capture waits until every pixel has taken at
+    /// least [`PATH_SAMPLES`] paths, at most 25 s. After that, it fails with `api.path_traced`,
     /// saying how many each took. A GPU without ray queries, as macOS's are, traces the same
     /// light several times slower.
     PathTraced,
@@ -462,7 +463,7 @@ pub enum ViewMode {
 /// The most bytes a [`ViewMode::Image`]'s name has.
 pub const MOST_IMAGE_NAME: usize = 64;
 
-/// The paths a pixel takes when the view shows [`ViewMode::PathTraced`].
+/// The minimum paths a pixel takes before a capture of [`ViewMode::PathTraced`] completes.
 pub const PATH_SAMPLES: u32 = 1_024;
 
 /// What `viewport` answers: the viewport once set, each part `None` where it's the game's own.

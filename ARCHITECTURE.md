@@ -3457,8 +3457,10 @@ a mode games ship with.
   - A ray query's BLAS is built for that while an instance of its mesh lets light through, and
     gg-bvh holds each triangle in one leaf.
   - An exact copy of an instance is traced once, because shadow rays would pass both.
-- Light accumulates over frames until the samples asked for. It starts over when anything it reads
-  changes.
+- Light accumulates over frames until the samples asked for, or without a cap while the view stays
+  still (`samples: None`, as the viewport uses it; captures wait for at least 1,024 paths a pixel).
+  Each pixel sums paths in 4,096-path blocks folded into a total slot so long runs keep `f32`
+  precision. Accumulation starts over when anything it reads changes.
   - A frame takes the paths that come nearest 33 ms on the GPU, by the time of the last frame
     measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
     the frame rate, and dear ones don't hold the frames up.

@@ -62,8 +62,9 @@ from all around that bounce light's probes bring, black without it), each light 
 tonemapped as the view's. An \
 unlit material, a sprite, a circle or text shows its base color, and black for the rest; \
 particles don't show. Or `path_traced`: the light as \
-1,024 paths a pixel traced through its models find it, a reference for the rest, slower on a GPU \
-without ray queries; a capture waits up to 25 s for them. Or \
+paths traced through its models find it, a reference for the rest that keeps accumulating frame \
+by frame until the view or scene changes, slower on a GPU without ray queries; a capture waits \
+up to 25 s for at least 1,024 paths a pixel. Or \
 an image the frame makes, by debug name: any other string, as `view depth`, or `{\"image\": name}` \
 (at most 64 bytes), read by its kind: colors as they are, HDR tonemapped, depth as 1 + log2(depth) \
 / 24 (white at the near plane, a 24th darker per doubling of distance, black where nothing drew), \

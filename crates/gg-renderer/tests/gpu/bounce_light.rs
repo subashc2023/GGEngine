@@ -631,7 +631,7 @@ pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
             clear_color: [0.0, 0.0, 0.0, 1.0],
             bounce_light: Some(light),
             view_mode: Some(ViewMode::PathTraced {
-                samples: 1,
+                samples: Some(1),
                 bounces: 1,
             }),
             ..stores.data(viewport, viewpoint, &draws)

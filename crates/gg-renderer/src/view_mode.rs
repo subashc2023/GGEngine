@@ -41,8 +41,9 @@ pub enum ViewMode<'a> {
     ///
     /// An image the frame doesn't make shows black, warning `renderer.no_image` once.
     Image(&'a str),
-    /// The view's light as paths traced through its models find it: `samples` paths a pixel, each
-    /// bouncing at most `bounces` times, shown like a light channel is.
+    /// The view's light as paths traced through its models find it: `samples` paths a pixel
+    /// (`Some(n)` stops at `n.max(1)`; `None` accumulates until something the paths read changes,
+    /// up to `u32::MAX`), each bouncing at most `bounces` times, shown like a light channel is.
     ///
     /// - It's light as it travels, the plain mean of its paths, as Cycles renders it: emitters
     ///   light what they face, and nothing is clamped or reweighted. `shaders/trace.slang` says
@@ -50,11 +51,11 @@ pub enum ViewMode<'a> {
     /// - `bounces` counts as Cycles' Max Bounces does: at 0, points are lit only straight from
     ///   emitters, lights and the sky. Each more adds the light that bounced once more.
     ///   [`TRACED_BOUNCES`] loses a closed room of albedo 0.8 under 3% of its light.
-    /// - Changing `bounces` starts tracing over.
+    /// - Changing `bounces` starts tracing over; changing `samples` does not.
     /// - [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black,
     ///   warning `renderer.no_tracing` once, if the renderer traces nothing
     ///   ([`Tracing::Off`](crate::Tracing::Off)).
-    PathTraced { samples: u32, bounces: u32 },
+    PathTraced { samples: Option<u32>, bounces: u32 },
 }
 
 /// The bounces a view of [`ViewMode::PathTraced`] takes unless told otherwise: what's left past

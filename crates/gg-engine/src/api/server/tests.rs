@@ -5561,6 +5561,38 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     let (id, code, _) = answer(DEADLINE).expect("an answer once all are taken");
     assert_eq!((id, code), (2, None));
     assert!(!frame.dev.capture, "nothing rides once both are answered");
+
+    // Interactive path tracing accumulates without a sample cap, and a capture asked once the
+    // viewport has already accumulated past `PATH_SAMPLES` completes immediately.
+    assert_eq!(
+        ViewMode::PathTraced.renderer(),
+        gg_renderer::ViewMode::PathTraced {
+            samples: None,
+            bounces: gg_renderer::TRACED_BOUNCES,
+        }
+    );
+    api.asked.push(Capturing {
+        reply: reply(3, &to),
+        path: Some(dir.0.join("3.png")),
+        at: None,
+        own: false,
+        view_mode: Some(ViewMode::PathTraced),
+        rect: None,
+        most_side: None,
+        since: Instant::now(),
+    });
+    api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+    api.frame_back(&mut frame, &cx, &stepper);
+    assert!(frame.dev.capture);
+    frame.dev.path_traced = Some(gg_api::PATH_SAMPLES + 512);
+    frame.dev.captured = Some(Ok(Shot {
+        size: [1, 1],
+        pixels: vec![0; 4],
+    }));
+    api.frame_back(&mut frame, &cx, &stepper);
+    let (id, code, _) = answer(DEADLINE).expect("an answer past PATH_SAMPLES");
+    assert_eq!((id, code), (3, None));
+    assert!(!frame.dev.capture);
 }
 
 /// An `images` has frames list their images until one frame brings its images back.

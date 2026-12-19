@@ -560,9 +560,10 @@ nothing opaque, yellow its own surface, cyan turned back, navy past its reach, b
 white out of steps), `diffuse_light` and `specular_light` (the light it diffuses and reflects, of
 all three), `bounce_light` (the light from all around that bounce light's probes bring, black
 without it). An unlit material, a sprite, a circle or text shows its base color, and black for the
-rest; particles don't show. Or `path_traced`: the light as 1,024 paths a pixel traced through its
-models find it, a reference for the rest, slower on a GPU without ray queries; a capture waits up
-to 25 s for them.
+rest; particles don't show. Or `path_traced`: the light as paths traced through its models find
+it, a reference for the rest that keeps accumulating frame by frame until the view or scene
+changes, slower on a GPU without ray queries; a capture waits up to 25 s for at least 1,024 paths
+a pixel.
 ",
             },
             Help {

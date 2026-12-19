@@ -9,8 +9,9 @@
 //! - The sky's distribution, by which paths draw ways toward its light, is in a graph buffer that
 //!   two passes make as the sky changes: its cells' weights, then their sums.
 //! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
-//!   name. A pixel takes the paths per frame nearest [`FRAME_TIME`] on the GPU, one at least
-//!   ([`Pace`]), until the requested samples finish.
+//!   name (a block slot of 4,096 paths and a folded total slot, so long runs keep `f32` precision).
+//!   A pixel takes the paths per frame nearest [`FRAME_TIME`] on the GPU, one at least ([`Pace`]),
+//!   until the requested samples finish, or without a cap when `samples` is `None`.
 //! - Tracing starts over as what it reads changes: the viewpoint or view size, the traced scene,
 //!   the lights, the sky, exposure, bounces, uploads, or an untraced frame in between.
 //! - A frame that omits an instance whose hierarchy or initial dynamic BLAS is still building or
@@ -65,6 +66,11 @@ const FRAME_TIME: Duration = Duration::from_millis(33);
 ///
 /// So a GPU time read too short costs one frame of about this many times [`FRAME_TIME`].
 const GROWTH: u32 = 4;
+
+/// Paths remaining for each pixel before reaching `samples`, or `u32::MAX` when unbounded (`None`).
+fn remaining_samples(samples: Option<u32>, taken: u32) -> u32 {
+    samples.map_or(u32::MAX, |n| n.max(1)).saturating_sub(taken)
+}
 
 /// How many paths a pixel takes a frame: those that come nearest [`FRAME_TIME`] on the GPU.
 ///
@@ -242,8 +248,9 @@ pub(crate) struct Seen<'a> {
     pub(crate) exposure: f32,
     /// As [`MeshPass::uploaded`] says.
     pub(crate) uploaded: bool,
-    /// The paths a pixel takes in all: at least one.
-    pub(crate) samples: u32,
+    /// The paths a pixel takes in all: `Some(n)` stops at `n.max(1)`; `None` accumulates without a
+    /// cap (up to `u32::MAX`).
+    pub(crate) samples: Option<u32>,
     /// The most a path bounces ([`ViewMode::PathTraced`](crate::ViewMode::PathTraced)).
     pub(crate) bounces: u32,
     /// [`Renderer::trace_glass_as_cycles`](crate::Renderer::trace_glass_as_cycles).
@@ -366,7 +373,8 @@ impl TracePass {
         let traced = plan_traced(graph, skin, room, baking, uses_queries, true);
         let shown = graph.hdr("path traced", size);
         let pixels = u64::from(size[0]) * u64::from(size[1]);
-        let sums = graph.buffer("path traced light", pixels * 16);
+        // Two `float4`s a pixel: the current `SUM_BLOCK` block sum and the folded total sum.
+        let sums = graph.buffer("path traced light", pixels * 32);
         let weights = graph.buffer("path traced sky", SKY_BYTES);
         // Added every frame that traces, so the frames keep the sky's distribution: it is rebuilt
         // only as what it reads changes.
@@ -452,7 +460,7 @@ impl TracePass {
         }
         self.number = seen.number;
         self.waiting = traced.is_partial();
-        let left = seen.samples.max(1).saturating_sub(self.taken);
+        let left = remaining_samples(seen.samples, self.taken);
         self.taking = self.pace.next(seen.gpu_time, left);
     }
 
@@ -628,5 +636,23 @@ mod tests {
         // Frames forgotten fit nothing: their times aren't the ones read.
         pace.forget();
         assert_eq!(pace.next(Some(Duration::ZERO), 100), FIRST);
+    }
+
+    #[test]
+    fn remaining_samples_respects_bounds_and_never_overflows() {
+        assert_eq!(remaining_samples(Some(0), 0), 1);
+        assert_eq!(remaining_samples(Some(0), 1), 0);
+        assert_eq!(remaining_samples(Some(16), 0), 16);
+        assert_eq!(remaining_samples(Some(16), 10), 6);
+        assert_eq!(remaining_samples(Some(16), 16), 0);
+        assert_eq!(remaining_samples(Some(16), 20), 0);
+        assert_eq!(remaining_samples(None, 0), u32::MAX);
+        assert_eq!(remaining_samples(None, 1_024), u32::MAX - 1_024);
+        assert_eq!(remaining_samples(None, u32::MAX - 2), 2);
+        assert_eq!(remaining_samples(None, u32::MAX), 0);
+        let mut pace = Pace::new();
+        let taking = pace.next(None, remaining_samples(None, u32::MAX - 2));
+        assert_eq!(taking, 2);
+        assert_eq!((u32::MAX - 2).checked_add(taking), Some(u32::MAX));
     }
 }

@@ -56,7 +56,8 @@ pub(super) struct Decided<'a> {
     pub(super) picks_read: bool,
     /// The image the view shows in place of its light, if it renders.
     pub(super) image_shown: Option<&'a str>,
-    /// How many paths a pixel takes, if the view renders paths traced.
+    /// The sample cap per pixel when the view renders paths traced; `None` accumulates without a
+    /// cap (up to `u32::MAX`) or when not path tracing.
     pub(super) samples: Option<u32>,
     /// The most a path bounces; 0 without paths traced.
     pub(super) bounces: u32,
@@ -114,11 +115,12 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
         Shows::Nothing
     };
     let renders = shows == Shows::View;
-    let (samples, bounces) = match data.view_mode {
-        Some(ViewMode::PathTraced { samples, bounces }) if renders => (Some(samples), bounces),
-        _ => (None, 0),
+    let (path_traced, samples, bounces) = match data.view_mode {
+        Some(ViewMode::PathTraced { samples, bounces }) if renders => {
+            (Some(facts.traces), samples, bounces)
+        }
+        _ => (None, None, 0),
     };
-    let path_traced = samples.map(|_| facts.traces);
     let ids_read = renders
         && (picks_read
             || outlined
@@ -406,7 +408,14 @@ mod tests {
         };
         const TRACED: Change = |data| RenderData {
             view_mode: Some(ViewMode::PathTraced {
-                samples: 4,
+                samples: Some(4),
+                bounces: 8,
+            }),
+            ..data
+        };
+        const UNBOUNDED: Change = |data| RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: None,
                 bounces: 8,
             }),
             ..data
@@ -421,8 +430,14 @@ mod tests {
         );
         assert_eq!(modes(TRACED, DRAWN), (None, Some(4), Some(true)));
         assert_eq!(modes(TRACED, untraced), (None, Some(4), Some(false)));
+        assert_eq!(modes(UNBOUNDED, DRAWN), (None, None, Some(true)));
+        assert_eq!(modes(UNBOUNDED, untraced), (None, None, Some(false)));
         assert_eq!(modes(SAME, DRAWN), (None, None, None));
-        let unseen: [Change; 2] = [|data| IMAGE(flat(data)), |data| TRACED(flat(data))];
+        let unseen: [Change; 3] = [
+            |data| IMAGE(flat(data)),
+            |data| TRACED(flat(data)),
+            |data| UNBOUNDED(flat(data)),
+        ];
         for change in unseen {
             assert_eq!(modes(change, DRAWN), (None, None, None));
         }
@@ -472,7 +487,7 @@ mod tests {
         let none = Draws::default();
         const TRACED: Change = |data| RenderData {
             view_mode: Some(ViewMode::PathTraced {
-                samples: 4,
+                samples: Some(4),
                 bounces: 8,
             }),
             ..data
@@ -484,6 +499,14 @@ mod tests {
         };
         assert_eq!(flags(TRACED, DRAWN), (Shows::View, false, true, false));
         assert_eq!(flags(TRACED, SETTLED), (Shows::View, false, true, false));
+        const UNBOUNDED: Change = |data| RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: None,
+                bounces: 8,
+            }),
+            ..data
+        };
+        assert_eq!(flags(UNBOUNDED, DRAWN), (Shows::View, false, true, false));
         let untraced = Facts {
             traces: false,
             ..DRAWN
@@ -607,7 +630,7 @@ mod tests {
         // Disabled while path tracing (whether or not the renderer traces).
         let traced: Change = |data| RenderData {
             view_mode: Some(ViewMode::PathTraced {
-                samples: 4,
+                samples: Some(4),
                 bounces: 8,
             }),
             ..BOUNCED(data)
