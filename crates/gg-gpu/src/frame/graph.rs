@@ -101,9 +101,9 @@ pub enum ImageKind {
     /// unsigned integers. Vulkan requires every device to render into the format, copy from it and
     /// sample it.
     Ids,
-    /// Motion beside a pass's colors and IDs, as 16-bit floats in RGBA, in [`Hdr`]'s format.
-    /// Passes render it, the pipelines that write depth write it, compute passes write it as
-    /// storage, and later passes sample it.
+    /// Motion as 16-bit floats in RGBA, in [`Hdr`]'s format. Passes render it beside their colors
+    /// (with or without IDs) or as their primary color target, compute passes write it as storage,
+    /// and later passes sample it.
     ///
     /// [`Hdr`]: Self::Hdr
     Motion,
@@ -209,8 +209,8 @@ pub(crate) enum Use {
     /// The IDs beside the pass's color target, cleared first to 0, for none. With `kept`, the IDs
     /// stay as the image's last use left them.
     Ids { kept: bool },
-    /// The motion beside the pass's color target and IDs, cleared first to 0. With `kept`, the
-    /// motion stays as the image's last use left it.
+    /// The motion beside the pass's color target (with or without IDs), cleared first to 0. With
+    /// `kept`, the motion stays as the image's last use left it.
     Motion { kept: bool },
     /// The depth the pass's draws test and write, cleared first to 0, as far away as depth goes.
     /// With `kept`, the depth stays as the image's last use left it.
@@ -309,6 +309,9 @@ pub(crate) enum BufferUse {
     ComputeRead,
     /// Written and read by its compute shaders, through the buffer's address.
     ComputeWrite,
+    /// The commands its indirect dispatches take. Its compute shaders may read them too, through
+    /// the buffer's address.
+    ComputeIndirect,
     /// Read by its draws' vertex, mesh or fragment shaders, through the buffer's address.
     Read,
     /// The commands its indirect draws take. Its draws' shaders may read them too, through the
@@ -344,6 +347,11 @@ impl BufferUse {
                 S::COMPUTE_SHADER,
                 A::SHADER_STORAGE_READ,
                 A::SHADER_STORAGE_WRITE,
+            ),
+            Self::ComputeIndirect => access(
+                S::DRAW_INDIRECT | S::COMPUTE_SHADER,
+                A::INDIRECT_COMMAND_READ | A::SHADER_STORAGE_READ,
+                A::NONE,
             ),
             // Every stage before rasterizing, so that a mesh shader's reads are among them.
             Self::Read => access(
@@ -519,9 +527,9 @@ impl Graph {
     }
 
     /// A graph image of motion, `size` pixels, named `name`, 16-bit floats in RGBA. A pass renders
-    /// it beside its colors and IDs ([`RenderPass::motion`]), through pipelines made for a format
-    /// [`with_motion`](crate::Format::with_motion) that write depth. Compute passes write it as
-    /// storage, and later passes sample it.
+    /// it as its primary color target or beside its colors ([`RenderPass::motion`]) through
+    /// pipelines made for a format [`with_motion`](crate::Format::with_motion). Compute passes
+    /// write it as storage, and later passes sample it.
     ///
     /// # Panics
     ///
@@ -942,9 +950,8 @@ impl RenderPass<'_> {
         self.with(ids, Use::Color(Some([0.0; 4])))
     }
 
-    /// Draws the draws' motion into `motion`, a graph image of motion, beside their IDs, cleared
-    /// first to 0. Pipelines made for a format [`with_motion`](crate::Format::with_motion) write it
-    /// where they write depth.
+    /// Draws the draws' motion into `motion`, a graph image of motion, cleared first to 0.
+    /// Pipelines made for a format [`with_motion`](crate::Format::with_motion) write it.
     pub fn motion(self, motion: ImageId) -> Self {
         self.with(motion, Use::Motion { kept: false })
     }
@@ -1007,8 +1014,8 @@ impl RenderPass<'_> {
     ///
     /// # Panics
     ///
-    /// - It has neither one color target, beside at most one image of IDs, one of motion beside
-    ///   those and one of depth, nor only one image of depth.
+    /// - It has neither one color target, beside at most one image of IDs, one of motion and one
+    ///   of depth, nor only one image of depth.
     /// - It uses an image twice, as another kind of image, or as graph images of different sizes.
     /// - The pixels it's limited to ([`RenderPass::within`]) have no area, or reach past a graph
     ///   image it draws into.
@@ -1030,13 +1037,11 @@ impl RenderPass<'_> {
             count(|use_| matches!(use_, Use::Motion { .. })),
             count(|use_| matches!(use_, Use::Depth { .. })),
         );
-        // Motion is the third color attachment, so it's only beside IDs.
         assert!(
-            (colors == 1 && ids <= 1 && motions <= ids && depths <= 1)
+            (colors == 1 && ids <= 1 && motions <= 1 && depths <= 1)
                 || (colors, ids, motions, depths) == (0, 0, 0, 1),
             "pass {label:?} draws into one color target, beside at most one image of IDs, one of \
-             motion beside those, and one of depth, or into one image of depth alone; it has \
-             {uses:?}"
+             motion, and one of depth, or into one image of depth alone; it has {uses:?}"
         );
         let mut size = None;
         for (i, &(image, use_)) in uses.iter().enumerate() {
@@ -1055,7 +1060,9 @@ impl RenderPass<'_> {
                 }
                 Use::Color(_) => matches!(
                     kind,
-                    None | Some(ImageKind::Color | ImageKind::Hdr | ImageKind::Normals)
+                    None | Some(
+                        ImageKind::Color | ImageKind::Hdr | ImageKind::Normals | ImageKind::Motion
+                    )
                 ),
                 Use::Ids { .. } => kind == Some(ImageKind::Ids),
                 Use::Motion { .. } => kind == Some(ImageKind::Motion),
@@ -1172,6 +1179,18 @@ impl ComputePass<'_> {
         self.graph
             .buffer_uses
             .push((buffer, BufferUse::ComputeWrite));
+        self
+    }
+
+    /// Takes the commands of indirect dispatches from `buffer` as an earlier pass wrote them.
+    ///
+    /// [`Compute::dispatch_indirect`](crate::Compute::dispatch_indirect) dispatches them. The
+    /// pass's shaders may read the buffer too, through the address
+    /// [`Compute::address`](crate::Compute::address) gives.
+    pub fn indirect(self, buffer: BufferId) -> Self {
+        self.graph
+            .buffer_uses
+            .push((buffer, BufferUse::ComputeIndirect));
         self
     }
 
@@ -1895,5 +1914,98 @@ mod tests {
         graph.clear();
         assert_eq!(graph.image_named("ids"), None, "cleared");
         assert_eq!(graph.images().count(), 0, "cleared");
+    }
+
+    #[test]
+    fn compute_indirect_waits_for_compute_write_with_indirect_and_shader_reads() {
+        let mut graph = Graph::default();
+        let commands = graph.buffer("commands", 12);
+        let written = graph.compute(label()).write_buffer(commands).add();
+        let dispatched = graph.compute(label()).indirect(commands).add();
+        assert_eq!(
+            graph.buffer_uses(written),
+            [(commands, BufferUse::ComputeWrite)]
+        );
+        assert_eq!(
+            graph.buffer_uses(dispatched),
+            [(commands, BufferUse::ComputeIndirect)]
+        );
+        let mut hazard = Hazard::default();
+        let mut layout = vk::ImageLayout::UNDEFINED;
+        let write = BufferUse::ComputeWrite.access(false);
+        let _ = hazard.follow(&mut layout, write);
+        let barrier = hazard
+            .follow(&mut layout, BufferUse::ComputeIndirect.access(false))
+            .expect("indirect dispatch waits for the compute write");
+        assert_eq!(
+            (barrier.src_stages, barrier.src_access),
+            (S::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE)
+        );
+        assert_eq!(
+            (barrier.dst_stages, barrier.dst_access),
+            (
+                S::DRAW_INDIRECT | S::COMPUTE_SHADER,
+                A::INDIRECT_COMMAND_READ | A::SHADER_STORAGE_READ
+            )
+        );
+        assert_eq!(barrier.old_layout, barrier.new_layout, "no transition");
+        let again = hazard
+            .follow(&mut layout, write)
+            .expect("write after indirect dispatch");
+        assert_eq!(
+            again.src_stages,
+            S::DRAW_INDIRECT | S::COMPUTE_SHADER,
+            "waits for both indirect command fetch and compute reads"
+        );
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut graph = Graph::default();
+            let unwritten = graph.buffer("unwritten", 12);
+            graph.compute(label()).indirect(unwritten).add();
+        }));
+        assert!(refused.is_err(), "indirect dispatch before any write");
+    }
+
+    #[test]
+    fn motion_attaches_with_or_without_ids_or_alone_as_color() {
+        let mut graph = Graph::default();
+        let size = [4, 4];
+        let (normals, motion, depth) = (
+            graph.normals("normals", size),
+            graph.motion("motion", size),
+            graph.depth("depth", size),
+        );
+        let early = graph
+            .render(label())
+            .clear(normals, [0.0; 4])
+            .motion(motion)
+            .depth(depth)
+            .add();
+        assert_eq!(
+            graph.uses(early),
+            [
+                (normals, Use::Color(Some([0.0; 4]))),
+                (motion, Use::Motion { kept: false }),
+                (depth, Use::Depth { kept: false }),
+            ]
+        );
+        let standalone = graph
+            .render(label())
+            .clear(motion, [0.0; 4])
+            .keep(depth)
+            .add();
+        assert_eq!(
+            graph.uses(standalone),
+            [
+                (motion, Use::Color(Some([0.0; 4]))),
+                (depth, Use::Depth { kept: true }),
+            ]
+        );
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut graph = Graph::default();
+            let motion = graph.motion("motion", [4, 4]);
+            let depth = graph.depth("depth", [4, 4]);
+            graph.render(label()).motion(motion).depth(depth).add();
+        }));
+        assert!(refused.is_err(), "motion without a color target");
     }
 }

@@ -1,5 +1,6 @@
 //! GPU tests for TAA, TAAU, and SMAA.
 
+use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::FRAC_PI_4;
 use std::f32::consts::PI;
 use std::f32::consts::SQRT_2;
@@ -11,11 +12,13 @@ use gg_core::math::Quat;
 use gg_core::math::Vec2;
 use gg_core::math::Vec3;
 use gg_core::math::Vec4;
+use gg_gpu::harness;
 use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Births, Blend, Bursts, ColorGrading, DepthOfField, Draws,
-    Emission, EmitterShape, Fog, Material, Mesh, MeshDraw, Meshes, ModelMesh, MotionBlur,
-    Particles, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Shader,
-    SkyImage, Sprite, Tonemapper, Viewpoint,
+    AlphaMode, AmbientOcclusion, Antialiasing, Births, Blend, BounceLight, Bursts, ColorGrading,
+    DepthOfField, Draws, Emission, EmitterShape, Fog, Line, Material, Mesh, MeshDraw, Meshes,
+    ModelMesh, MotionBlur, Particles, Projection, Reflections, RenderData, RenderLight,
+    RenderLightKind, Renderer, Sampled, Settings, Shader, SkyImage, Sprite, Texels, Tonemapper,
+    Tracing, Viewpoint,
 };
 
 use crate::occlusion_reflections::reflection_scene;
@@ -1998,4 +2001,1018 @@ pub(crate) fn smaa_blends_light_up_to_a_half_floats_brightest() {
         .filter(|(a, b)| a[1] != b[1])
         .count();
     assert!(blended > 20, "SMAA blended {blended} pixels' green");
+}
+
+/// TAA preserves saturated HDR blue, still thin bars, and panning dark slats under exposure ramps.
+///
+/// - Saturated HDR blue (`B > 10`) stays finite and accurate under `history_scale != 1.0`, where
+///   Rec. 709 weighing pushed YCoCg Y past 1.
+/// - Still lit thin bars keep `repeats` locked across a 0.5%-per-frame exposure ramp (`4%` per
+///   8-frame cycle, well past `SAME = 0.2%`) because `seen_first` and `seen_second` rescale.
+/// - Panning dark lit slats hold steady during a gradual exposure ramp without truncating negative
+///   `swing` / `unsettled` deltas.
+pub(crate) fn antialiasing_keeps_hdr_blue_and_thin_bars_steady_under_exposure_ramp() {
+    // Part 1: Saturated HDR blue (`B > 10`) through a gradual exposure ramp (`history_scale != 1`).
+    {
+        const SIZE: u32 = 64;
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let plate = model_square(&mut stores.meshes);
+        let blue = stores.materials.add(&Material {
+            base_color: Vec4::new(0.0, 0.0, 1.0, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let draw = MeshDraw::with_material(plate, blue, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(Mat4::from_scale(Vec3::splat(4.0)), &draw, 0);
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Directional,
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Z,
+            color: Vec3::new(0.0, 0.0, 35.0),
+            range: None,
+            shadow_distance: None,
+        }];
+        let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let ref_data = RenderData {
+            antialiasing: Antialiasing::None,
+            exposure: 1.5,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, ref_data);
+        let center_idx = ((SIZE / 2) * SIZE + SIZE / 2) as usize;
+        let expected_blue = light_read(&renderer)[center_idx].z;
+        assert!(
+            expected_blue > 14.0,
+            "expected saturated HDR blue > 14.0 at exposure 1.5, got {expected_blue}"
+        );
+        for _ in 0..16 {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                exposure: 1.0,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        for step in 1..=16 {
+            let exposure = 1.0 + 0.5 * step as f32 / 16.0;
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                exposure,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let hdr = light_read(&renderer);
+        shut_down(renderer);
+        assert!(
+            hdr.iter().all(|pixel| pixel.is_finite()),
+            "HDR blue under TAA exposure ramp produced non-finite pixels"
+        );
+        let center = hdr[center_idx];
+        assert!(
+            (center.z / expected_blue - 1.0).abs() < 0.02 && center.x < 0.01 && center.y < 0.01,
+            "saturated HDR blue collapsed under exposure ramp: got {center:?}, expected blue \
+             {expected_blue}"
+        );
+    }
+
+    // Part 2: Still lit thin bars stay settled during a 0.5%-per-frame exposure ramp.
+    {
+        const SIZE: u32 = 64;
+        const WARM: usize = 96;
+        const RAMP: usize = 24;
+        const MEASURED: usize = 16;
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let plate = model_square(&mut stores.meshes);
+        let bright = stores.materials.add(&Material {
+            base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let dark = stores.materials.add(&Material {
+            base_color: Vec4::new(0.01, 0.01, 0.01, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let bright_draw =
+            MeshDraw::with_material(plate, bright, &stores.materials, &mut stores.shaders);
+        let dark_draw =
+            MeshDraw::with_material(plate, dark, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        let behind =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -0.5)) * Mat4::from_scale(Vec3::splat(4.0));
+        draws.push_draw(behind, &bright_draw, 0);
+        for i in 0..5 {
+            let bar = Mat4::from_scale_rotation_translation(
+                Vec3::new(0.016, 2.6, 1.0),
+                Quat::from_rotation_z(0.15 + 0.3 * i as f32),
+                Vec3::new(-1.0 + 0.5 * i as f32, 0.0, 0.0),
+            );
+            draws.push_draw(bar, &dark_draw, 0);
+        }
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Directional,
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Z,
+            color: Vec3::splat(PI),
+            range: None,
+            shadow_distance: None,
+        }];
+        let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..WARM {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                exposure: 1.0,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let mut normalized = Vec::with_capacity(MEASURED);
+        for step in 0..RAMP {
+            let exposure = math::libm::powf(1.005, (step + 1) as f32);
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                exposure,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if step >= RAMP - MEASURED {
+                let frame: Vec<u8> = light_read(&renderer)
+                    .into_iter()
+                    .flat_map(|p| {
+                        [
+                            encoded((p.x / exposure).clamp(0.0, 1.0)),
+                            encoded((p.y / exposure).clamp(0.0, 1.0)),
+                            encoded((p.z / exposure).clamp(0.0, 1.0)),
+                            255,
+                        ]
+                    })
+                    .collect();
+                normalized.push(frame);
+            }
+        }
+        shut_down(renderer);
+        let (mut worst_step, mut worst_range) = (0u8, 0u8);
+        for channel in (0..(SIZE * SIZE * 4) as usize).filter(|c| c % 4 != 3) {
+            let values = normalized.iter().map(|frame| frame[channel]);
+            let range = values.clone().max().unwrap_or(0) - values.min().unwrap_or(0);
+            worst_range = worst_range.max(range);
+            for pair in normalized.windows(2) {
+                worst_step = worst_step.max(pair[0][channel].abs_diff(pair[1][channel]));
+            }
+        }
+        assert!(
+            worst_step <= 2 && worst_range <= 4,
+            "still lit thin bars flickered under exposure ramp: worst consecutive jump \
+             {worst_step}, worst 16-frame normalized range {worst_range}"
+        );
+    }
+
+    // Part 3: Panning dark lit slats under a gradual exposure ramp keep flicker protection.
+    {
+        const SIZE: u32 = 96;
+        const WARM: usize = 64;
+        const SAMPLES: usize = 6;
+        let pan = Pan {
+            across: 1,
+            down: 1,
+            over: 3,
+        };
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let plate = model_square(&mut stores.meshes);
+        let bright = stores.materials.add(&Material {
+            base_color: Vec4::splat(SLATS_PLATE).with_w(1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let dark = stores.materials.add(&Material {
+            base_color: Vec4::splat(SLAT_LIGHT).with_w(1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let bright_draw =
+            MeshDraw::with_material(plate, bright, &stores.materials, &mut stores.shaders);
+        let dark_draw =
+            MeshDraw::with_material(plate, dark, &stores.materials, &mut stores.shaders);
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Directional,
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Z,
+            color: Vec3::splat(PI),
+            range: None,
+            shadow_distance: None,
+        }];
+        let unit = pixels_a_unit(SIZE);
+        let apart = SLATS_APART / unit;
+        let half = SIZE as f32 / (2.0 * unit);
+        let drawing = |frame: usize| {
+            let camera = pan.seeing(frame, SIZE).position.as_vec3();
+            let mut draws = Draws::default();
+            let behind = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.01))
+                * Mat4::from_scale(Vec3::splat(800.0));
+            draws.push_draw(behind, &bright_draw, 0);
+            let middle = ((camera.y - camera.x * SLAT_RISE) / apart).round() as i32;
+            let rows = ((half * (1.0 + SLAT_RISE) + 0.2) / apart).ceil() as i32;
+            for row in middle - rows..=middle + rows {
+                let slat = Mat4::from_scale_rotation_translation(
+                    Vec3::new(800.0, SLAT_TALL / unit, 1.0),
+                    Quat::from_rotation_z(math::libm::atanf(SLAT_RISE)),
+                    Vec3::new(0.0, row as f32 * apart, 0.0),
+                );
+                draws.push_draw(slat, &dark_draw, 0);
+            }
+            draws
+        };
+        let viewport = filling([SIZE, SIZE]);
+        let initial = drawing(0);
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            pan.seeing(0, SIZE),
+            &initial,
+        );
+        let total = WARM + SAMPLES * pan.over;
+        let mut frames = Vec::with_capacity(SAMPLES * pan.over);
+        for frame in 0..total {
+            let draws = drawing(frame);
+            let exposure = math::libm::powf(1.005, frame as f32);
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                exposure,
+                ..stores.data(viewport, pan.seeing(frame, SIZE), &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame >= WARM {
+                let norm: Vec<u8> = light_read(&renderer)
+                    .into_iter()
+                    .flat_map(|p| {
+                        [
+                            encoded((p.x / exposure).clamp(0.0, 1.0)),
+                            encoded((p.y / exposure).clamp(0.0, 1.0)),
+                            encoded((p.z / exposure).clamp(0.0, 1.0)),
+                            255,
+                        ]
+                    })
+                    .collect();
+                frames.push(norm);
+            }
+        }
+        shut_down(renderer);
+        let (points, over, mean) = wander(&frames, SIZE, pan, SAMPLES);
+        assert!(points > 1500, "expected > 1500 aged points, got {points}");
+        assert!(
+            over * 20 <= points && mean <= 5.0,
+            "panning dark slats under exposure ramp: of {points} points {over} ranged over 8 \
+             levels, mean range {mean}"
+        );
+    }
+}
+
+/// Glossy thin edges and strips under a non-uniform bright-window sky hold still under TAA.
+///
+/// Locking `sky_noise` to TAA's 8-frame Halton phase on still views lets `repeats` settle cleanly
+/// with and without ambient occlusion, keeping every channel within 2 levels over 16 frames.
+pub(crate) fn antialiasing_steadies_glossy_thin_edges_under_a_non_uniform_sky() {
+    const SIZE: u32 = 64;
+    const SETTLE: usize = 160;
+    const FRAMES: usize = 16;
+    for ao in [None, Some(AmbientOcclusion::default())] {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [128, 64], |x, y| {
+            if ((x / 8) + (y / 8)) % 2 == 0 {
+                [12.0, 10.0, 8.0]
+            } else {
+                [0.04, 0.05, 0.08]
+            }
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.ambient_occlusion = ao;
+        let plate = model_square(&mut stores.meshes);
+        let matte = stores.materials.add(&Material {
+            base_color: Vec4::new(0.05, 0.05, 0.05, 1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let glossy = stores.materials.add(&Material {
+            base_color: Vec4::new(0.95, 0.85, 0.7, 1.0),
+            workflow: metallic(1.0, 0.25),
+            ..Material::default()
+        });
+        let matte_draw =
+            MeshDraw::with_material(plate, matte, &stores.materials, &mut stores.shaders);
+        let glossy_draw =
+            MeshDraw::with_material(plate, glossy, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        let behind =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -0.5)) * Mat4::from_scale(Vec3::splat(4.0));
+        draws.push_draw(behind, &matte_draw, 0);
+        for i in 0..5 {
+            let bar = Mat4::from_scale_rotation_translation(
+                Vec3::new(0.016, 2.6, 1.0),
+                Quat::from_rotation_z(0.15 + 0.3 * i as f32),
+                Vec3::new(-1.0 + 0.5 * i as f32, 0.0, 0.0),
+            );
+            draws.push_draw(bar, &glossy_draw, 0);
+        }
+        let strip = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.4, 0.4, 1.0),
+            Quat::from_rotation_x(-0.25),
+            Vec3::new(0.0, -0.8, 0.1),
+        );
+        draws.push_draw(strip, &glossy_draw, 0);
+        let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let mut drawn = Vec::with_capacity(FRAMES);
+        for frame in 0..SETTLE + FRAMES {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame >= SETTLE {
+                drawn.push(frame_pixels(&mut renderer));
+            }
+        }
+        shut_down(renderer);
+        let brightest = drawn
+            .last()
+            .expect("frames")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0].max(p[1]).max(p[2]))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            brightest > 100,
+            "expected bright glossy sky reflections, got max channel {brightest}"
+        );
+        let (mut worst, mut at, mut moving) = (0u8, 0usize, 0usize);
+        for channel in (0..(SIZE * SIZE * 4) as usize).filter(|c| c % 4 != 3) {
+            let values = drawn.iter().map(|frame| frame[channel]);
+            let range = values.clone().max().unwrap_or(0) - values.min().unwrap_or(0);
+            if range > 2 {
+                moving += 1;
+            }
+            if range > worst {
+                (worst, at) = (range, channel / 4);
+            }
+        }
+        let at = [at as u32 % SIZE, at as u32 / SIZE];
+        assert!(
+            worst <= 2,
+            "with ao={ao:?}, glossy pixel at {at:?} moved {worst} levels over {FRAMES} still \
+             frames ({moving} channels > 2)"
+        );
+    }
+}
+
+/// Still bounce-lit thin bars hold within 2 sRGB levels over 16 TAA frames once DDGI settles.
+///
+/// The back wall and thin bars face perpendicular to the directional light so all their light
+/// arrives through DDGI probes. Freezing settled static probes keeps bounce-lit surfaces within
+/// TAA's `SAME` (0.2%) window.
+pub(crate) fn antialiasing_steadies_bounce_lit_thin_bars() {
+    const SIZE: u32 = 64;
+    const MAX_BOUNCE_SETTLE: usize = 120;
+    const SETTLE_TAA: usize = 160;
+    const FRAMES: usize = 16;
+    let opts = Settings {
+        tracing: Tracing::Best,
+        bounce_light: true,
+        ..settings(None)
+    };
+    let mut renderer = Renderer::headless_on(&harness::instance(), &opts, SIZE, SIZE)
+        .expect("a bounce-light renderer");
+    let mut stores = Stores::default();
+    let plate = model_square(&mut stores.meshes);
+    let white = stores.materials.add(&Material {
+        base_color: Vec4::new(0.85, 0.85, 0.85, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let red = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.2, 0.1, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let green = stores.materials.add(&Material {
+        base_color: Vec4::new(0.2, 0.9, 0.2, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let dark = stores.materials.add(&Material {
+        base_color: Vec4::new(0.02, 0.02, 0.02, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let white_draw = MeshDraw::with_material(plate, white, &stores.materials, &mut stores.shaders);
+    let red_draw = MeshDraw::with_material(plate, red, &stores.materials, &mut stores.shaders);
+    let green_draw = MeshDraw::with_material(plate, green, &stores.materials, &mut stores.shaders);
+    let dark_draw = MeshDraw::with_material(plate, dark, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(4.0, Vec3::new(0.0, -1.5, 0.0)), &white_draw, 0);
+    draws.push_draw(
+        Mat4::from_translation(Vec3::new(-2.0, 0.0, 0.0))
+            * Mat4::from_rotation_y(FRAC_PI_2)
+            * Mat4::from_scale(Vec3::splat(4.0)),
+        &red_draw,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0))
+            * Mat4::from_rotation_y(-FRAC_PI_2)
+            * Mat4::from_scale(Vec3::splat(4.0)),
+        &green_draw,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_translation(Vec3::new(0.0, 0.0, -0.5)) * Mat4::from_scale(Vec3::splat(4.0)),
+        &white_draw,
+        0,
+    );
+    for i in 0..5 {
+        let bar = Mat4::from_scale_rotation_translation(
+            Vec3::new(0.016, 2.6, 1.0),
+            Quat::from_rotation_z(0.15 + 0.3 * i as f32),
+            Vec3::new(-1.0 + 0.5 * i as f32, 0.0, 0.0),
+        );
+        draws.push_draw(bar, &dark_draw, 0);
+    }
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
+        position: Vec3::ZERO,
+        direction: Vec3::NEG_Y,
+        color: Vec3::splat(16.0),
+        range: None,
+        shadow_distance: None,
+    }];
+    let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let bounce = BounceLight { spacing: 0.5 };
+    let mut settled = false;
+    for frame in 0..MAX_BOUNCE_SETTLE {
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            bounce_light: Some(bounce),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if frame >= 2 && !renderer.bounce_light_settling() {
+            settled = true;
+            break;
+        }
+    }
+    assert!(
+        settled,
+        "bounce light did not settle in {MAX_BOUNCE_SETTLE} frames"
+    );
+    let mut drawn = Vec::with_capacity(FRAMES);
+    for frame in 0..SETTLE_TAA + FRAMES {
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            bounce_light: Some(bounce),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if frame >= SETTLE_TAA {
+            drawn.push(frame_pixels(&mut renderer));
+        }
+    }
+    shut_down(renderer);
+    let last = drawn.last().expect("frames");
+    let mean_level: f32 = last
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2]))
+        .sum::<f32>()
+        / (3 * SIZE * SIZE) as f32;
+    assert!(
+        mean_level > 40.0,
+        "expected bounce-lit back wall mean > 40 sRGB levels, got {mean_level:.1}"
+    );
+    let (mut worst, mut at, mut moving) = (0u8, 0usize, 0usize);
+    for channel in (0..(SIZE * SIZE * 4) as usize).filter(|c| c % 4 != 3) {
+        let values = drawn.iter().map(|frame| frame[channel]);
+        let range = values.clone().max().unwrap_or(0) - values.min().unwrap_or(0);
+        if range > 2 {
+            moving += 1;
+        }
+        if range > worst {
+            (worst, at) = (range, channel / 4);
+        }
+    }
+    let at = [at as u32 % SIZE, at as u32 / SIZE];
+    assert!(
+        worst <= 2,
+        "bounce-lit pixel at {at:?} moved {worst} levels over {FRAMES} still frames ({moving} \
+         channels > 2)"
+    );
+}
+
+/// Moving `AlphaMode::Blend` models and 3D lines show crisply and leave no trail under TAA.
+///
+/// Reactive coverage written to `motion.w` (and dilated 3 by 3 in `taa.slang`) keeps moving
+/// blended geometry responsive on its leading edge while clearing pixels behind its trailing edge.
+pub(crate) fn antialiasing_leaves_no_trail_behind_blended_models_and_lines() {
+    const SIZE: u32 = 64;
+    const STILL: usize = 32;
+    const MOVES: usize = 18;
+    const SPEED: f32 = 2.5;
+    // Pixels a unit at z = 0.1, 3.9 from the camera whose view is a quarter turn tall.
+    let unit = SIZE as f32 / (2.0 * 3.9 * math::libm::tanf(PI / 8.0));
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = seeing_from(Vec3::ZERO);
+
+    // Case 1: Moving AlphaMode::Blend model over a settled bright plate.
+    {
+        const HALF: f32 = 0.15;
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let bg_square = square(&mut stores.meshes);
+        let model = model_square(&mut stores.meshes);
+        let blended = stores.materials.add(&Material {
+            base_color: Vec4::new(0.05, 0.1, 0.8, 0.8),
+            alpha: AlphaMode::Blend,
+            unlit: true,
+            ..Material::default()
+        });
+        let draw = MeshDraw::with_material(model, blended, &stores.materials, &mut stores.shaders);
+        let x_at = |frame: usize| -1.1 + SPEED * frame as f32 / unit;
+        let drawing = |frame: usize| {
+            let mut draws = Draws::default();
+            bright_plate(&mut draws, bg_square, flat);
+            let placed = Mat4::from_translation(Vec3::new(x_at(frame), 0.0, 0.1))
+                * Mat4::from_scale(Vec3::splat(2.0 * HALF));
+            draws.push_draw(placed, &draw, 1);
+            draws
+        };
+        let initial = drawing(0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &initial);
+        for frame in (0..STILL).map(|_| 0).chain(0..=MOVES) {
+            let draws = drawing(frame);
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        let center_x = SIZE as f32 / 2.0 + x_at(MOVES) * unit;
+        let center = pixel_at(&pixels, SIZE, [center_x.round() as u32, SIZE / 2]);
+        assert!(
+            center[1] + 40 < PLATE[1],
+            "moving blended model barely showed at center ({center:?} over plate {PLATE:?})"
+        );
+        let reach = HALF * unit + 3.5;
+        let trailing: Vec<[u32; 2]> = (0..SIZE * SIZE)
+            .map(|i| [i % SIZE, i / SIZE])
+            .filter(|&[x, y]| {
+                (x as f32 + 0.5 - center_x).abs() > reach
+                    && !close(pixel_at(&pixels, SIZE, [x, y]), PLATE)
+            })
+            .collect();
+        assert!(
+            trailing.is_empty(),
+            "moving AlphaMode::Blend model at x={center_x:.1} trailed at {trailing:?}"
+        );
+    }
+
+    // Case 2: Moving 3D line over a settled bright plate.
+    {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let bg_square = square(&mut stores.meshes);
+        let x_at = |frame: usize| -1.1 + SPEED * frame as f32 / unit;
+        let drawing = |stores: &mut Stores, frame: usize| {
+            let mut draws = Draws::default();
+            bright_plate(&mut draws, bg_square, flat);
+            let x = x_at(frame);
+            let line = Line {
+                from: Vec3::new(x, -0.9, 0.1),
+                to: Vec3::new(x, 0.9, 0.1),
+                color: Vec4::new(0.05, 0.1, 0.8, 1.0),
+                width: 3.0,
+            };
+            draws.push_line(&mut stores.shaders, Mat4::IDENTITY, line, 1);
+            draws
+        };
+        let initial = drawing(&mut stores, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &initial);
+        for frame in (0..STILL).map(|_| 0).chain(0..=MOVES) {
+            let draws = drawing(&mut stores, frame);
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        let line_x = SIZE as f32 / 2.0 + x_at(MOVES) * unit;
+        let center = pixel_at(&pixels, SIZE, [line_x.round() as u32, SIZE / 2]);
+        assert!(
+            center[1] + 40 < PLATE[1],
+            "moving 3D line barely showed at center ({center:?} over plate {PLATE:?})"
+        );
+        let trailing: Vec<[u32; 2]> = (0..SIZE * SIZE)
+            .map(|i| [i % SIZE, i / SIZE])
+            .filter(|&[x, y]| {
+                (x as f32 + 0.5 - line_x).abs() > 4.5
+                    && !close(pixel_at(&pixels, SIZE, [x, y]), PLATE)
+            })
+            .collect();
+        assert!(
+            trailing.is_empty(),
+            "moving 3D line at x={line_x:.1} trailed at {trailing:?}"
+        );
+    }
+}
+
+/// A TAAU cut frame at `render_scale = 0.5` is Catmull-Rom smooth without 2x2 blocks or ringing.
+///
+/// Without history, `taa.slang` samples drawn colors by clamped Catmull-Rom so cut frames match
+/// spatial upscaling smoothly across 2x2 drawn-pixel blocks instead of showing blocky steps.
+pub(crate) fn antialiasing_upscaling_cut_frame_is_smooth() {
+    const SIZE: u32 = 64;
+    const LARGER: u32 = 4;
+    const BEFORE: usize = 8;
+    let color = Vec4::new(0.85, 0.85, 0.95, 1.0);
+    let turned = Mat4::from_scale_rotation_translation(
+        Vec3::splat(1.3),
+        Quat::from_rotation_z(0.35),
+        Vec3::ZERO,
+    );
+    let render_cut = || {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let square = square(&mut stores.meshes);
+        let mut draws = Draws::default();
+        draws.push(square, flat, turned, color);
+        let viewport = filling([SIZE, SIZE]);
+        let away = seeing_from(Vec3::new(-1.5, 0.3, 0.0));
+        let target = seeing_from(Vec3::ZERO);
+        settle(&mut renderer, &mut stores, viewport, away, &draws);
+        for _ in 0..BEFORE {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                render_scale: 0.5,
+                ..stores.data(viewport, away, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            render_scale: 0.5,
+            cut: true,
+            ..stores.data(viewport, target, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        pixels
+    };
+    let render_single = |scale: u32, render_scale: f32| {
+        let size = SIZE * scale;
+        let mut renderer = renderer(size, size);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let square = square(&mut stores.meshes);
+        let mut draws = Draws::default();
+        draws.push(square, flat, turned, color);
+        let (viewport, viewpoint) = (filling([size, size]), seeing_from(Vec3::ZERO));
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let data = RenderData {
+            antialiasing: Antialiasing::None,
+            render_scale,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        pixels
+    };
+    let cut_frame = render_cut();
+    let spatial = render_single(1, 0.5);
+    let truth = averaged_down(&render_single(LARGER, 1.0), SIZE * LARGER, LARGER);
+
+    let luma = |x: u32, y: u32| {
+        let p = pixel_at(&cut_frame, SIZE, [x, y]);
+        luminance(Vec3::new(decoded(p[0]), decoded(p[1]), decoded(p[2])))
+    };
+    let (mut within_x, mut across_x) = (0.0f32, 0.0f32);
+    for y in 0..SIZE {
+        for u in 1..SIZE / 2 - 1 {
+            within_x += (luma(2 * u + 1, y) - luma(2 * u, y)).abs();
+            across_x += (luma(2 * u, y) - luma(2 * u - 1, y)).abs();
+        }
+    }
+    let (mut within_y, mut across_y) = (0.0f32, 0.0f32);
+    for x in 0..SIZE {
+        for v in 1..SIZE / 2 - 1 {
+            within_y += (luma(x, 2 * v + 1) - luma(x, 2 * v)).abs();
+            across_y += (luma(x, 2 * v) - luma(x, 2 * v - 1)).abs();
+        }
+    }
+    assert!(
+        across_x > 1.0 && across_y > 1.0,
+        "expected visible edges in cut frame (across_x={across_x}, across_y={across_y})"
+    );
+    assert!(
+        within_x > 0.50 * across_x && within_y > 0.50 * across_y,
+        "TAAU cut frame is 2x2 blocky: within_x/across_x={:.3}, within_y/across_y={:.3}",
+        within_x / across_x,
+        within_y / across_y
+    );
+    let from_spatial = linear_distance(&cut_frame, &spatial);
+    let from_truth = linear_distance(&cut_frame, &truth);
+    assert!(
+        from_spatial < 0.03 && from_truth < 0.03,
+        "TAAU cut frame strayed: {from_spatial} from spatial upscale, {from_truth} from 4x truth"
+    );
+    let square_srgb = [encoded(color.x), encoded(color.y), encoded(color.z), 255];
+    let bounds: [(u8, u8); 4] = std::array::from_fn(|c| {
+        (
+            square_srgb[c].min(CLEARED[c]),
+            square_srgb[c].max(CLEARED[c]),
+        )
+    });
+    let outside = cut_frame.as_chunks::<4>().0.iter().position(|pixel| {
+        pixel
+            .iter()
+            .zip(bounds)
+            .any(|(&v, (least, most))| v < least.saturating_sub(2) || v > most.saturating_add(2))
+    });
+    assert!(
+        outside.is_none(),
+        "TAAU cut frame rang outside {bounds:?} at pixel {outside:?}"
+    );
+}
+
+/// TAAU at `render_scale = 0.5` rejects stale history on newly disoccluded high-contrast stripes.
+///
+/// A bright opaque plate at `z = -2` sweeps 20 shown pixels per frame across 5-shown-pixel-wide
+/// light/dark background stripes at `z = -5`. Previous-frame depth rejection clears the stale
+/// bright plate history so a newly uncovered dark stripe resolves cleanly without ghosting.
+pub(crate) fn antialiasing_upscaling_rejects_disoccluded_history_over_stripes() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 96;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    let fov = PI / 3.0;
+    let viewpoint = Viewpoint {
+        projection: Projection::Perspective { fov, near: 0.1 },
+        ..Viewpoint::default()
+    };
+    let viewport = filling(SIZE);
+    let px_at = |depth: f32| 2.0 * depth * math::libm::tanf(fov * 0.5) / HEIGHT as f32;
+    let bg_px = px_at(5.0);
+    let fg_px = px_at(2.0);
+    let stripe_w = 5.0 * bg_px;
+    let plate_w = 60.0 * fg_px;
+    let plate_h = 60.0 * fg_px;
+
+    let render_sweep = |render_scale: f32| {
+        let mut renderer = renderer(WIDTH, HEIGHT);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let plain = square(&mut stores.meshes);
+        let plate_mesh = model_square(&mut stores.meshes);
+        let plate_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.95, 0.95, 0.95, 1.0),
+            unlit: true,
+            ..Material::default()
+        });
+        let plate_draw = MeshDraw::with_material(
+            plate_mesh,
+            plate_mat,
+            &stores.materials,
+            &mut stores.shaders,
+        );
+        let mut draws = Draws::default();
+        draws.draw_scene();
+        for stripe in -18i32..18 {
+            let x = (stripe as f32 + 0.5) * stripe_w;
+            let at = Mat4::from_scale_rotation_translation(
+                Vec3::new(stripe_w, 6.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(x, 0.0, -5.0),
+            );
+            let shade = if stripe.rem_euclid(2) == 0 {
+                0.85
+            } else {
+                0.03
+            };
+            draws.push(plain, flat, at, Vec4::new(shade, shade, shade, 1.0));
+        }
+        // Plate left edge advances 20 shown pixels per frame: 20, 40, 60, 80.
+        // Pixels x = 60..80 are covered on frames 0..=2 and freshly uncovered on frame 3.
+        let plate_at = |frame: usize| {
+            let left_px = 20.0 + 20.0 * frame as f32;
+            let center_px = left_px + 30.0 - WIDTH as f32 * 0.5;
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(plate_w, plate_h, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(center_px * fg_px, 0.0, -2.0),
+            )
+        };
+        stores.scene.set(0, plate_at(0), &plate_draw, 1);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for frame in 0..=3 {
+            stores.scene.set(0, plate_at(frame), &plate_draw, 1);
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                render_scale,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        pixels
+    };
+
+    let full = render_sweep(1.0);
+    let half = render_sweep(0.5);
+    let y = HEIGHT / 2;
+    // Stripe -3 spans shown x = 65..70 (dark); stripe -2 spans x = 70..75 (bright).
+    let dark_full = pixel_at(&full, WIDTH, [67, y])[0];
+    let dark_half = (66..=68)
+        .map(|x| pixel_at(&half, WIDTH, [x, y])[0])
+        .min()
+        .expect("dark stripe interior");
+    let bright_half = (71..=73)
+        .map(|x| pixel_at(&half, WIDTH, [x, y])[0])
+        .max()
+        .expect("bright stripe interior");
+    assert!(
+        dark_full < 65,
+        "expected full-scale disoccluded dark stripe under 65, got {dark_full}"
+    );
+    assert!(
+        dark_half <= dark_full + 20 && dark_half < 85,
+        "TAAU kept bright plate ghost over disoccluded dark stripe: half={dark_half}, \
+         full={dark_full}"
+    );
+    assert!(
+        bright_half > 190,
+        "expected disoccluded bright stripe above 190, got {bright_half}"
+    );
+}
+
+/// TAA applies a `-0.5` texture mip bias at `render_scale = 1.0` while leaving the canvas unbiased.
+///
+/// A 64x64 texture with explicit solid-color mip levels (level 0 red, level 1 green, level 2 blue)
+/// is drawn onto 32x32 quads (2 texels per pixel, base LOD 1.0). Without TAA every quad samples
+/// level 1 (green); under TAA view sprites and models sample ~LOD 0.5 (half red, half green) on
+/// both visibility-buffer and forward paths, while the canvas sprite stays pure level 1 green.
+pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 48;
+    let viewport = filling([WIDTH, HEIGHT]);
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let colors: [[u8; 4]; 7] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 255, 255],
+        [255, 255, 255, 255],
+        [255, 255, 255, 255],
+        [255, 255, 255, 255],
+    ];
+    let mut mip_texels = Vec::new();
+    for (level, color) in colors.into_iter().enumerate() {
+        let side = 64u32 >> level;
+        for _ in 0..side * side {
+            mip_texels.extend_from_slice(&color);
+        }
+    }
+    let placed = |left: f32| {
+        let center = Vec3::new(
+            left + 16.0 - WIDTH as f32 / 2.0,
+            HEIGHT as f32 / 2.0 - 24.0,
+            0.0,
+        );
+        Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0))
+    };
+
+    for visibility_buffer in [true, false] {
+        let settings = Settings {
+            visibility_buffer,
+            ..settings(None)
+        };
+        let instance = harness::instance();
+        let mut renderer =
+            Renderer::headless_on(&instance, &settings, WIDTH, HEIGHT).expect("a renderer");
+        let mut stores = Stores::default();
+        let texture = stores
+            .textures
+            .add("colored mips", [64, 64], &mip_texels, Texels::ColorLevels)
+            .expect("a mipmapped texture");
+        let sprite = Sprite {
+            texture: Some(texture),
+            ..Sprite::default()
+        };
+        let square = model_square(&mut stores.meshes);
+        let mut draws = Draws::default();
+        draws.push_sprite(placed(8.0), sprite);
+        for (alpha, left) in [
+            (AlphaMode::Opaque, 48.0),
+            (AlphaMode::Mask { cutoff: 0.5 }, 88.0),
+        ] {
+            let material = stores.materials.add(&Material {
+                base_color_texture: Sampled::of(texture),
+                alpha,
+                unlit: true,
+                ..Material::default()
+            });
+            let model =
+                MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+            draws.push_draw(placed(left), &model, 0);
+        }
+        let mut canvas = Draws::default();
+        canvas.push_sprite(
+            Mat4::from_translation(Vec3::new(140.0, 24.0, 0.0))
+                * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0)),
+            sprite,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let mut render_mode = |antialiasing, frames| {
+            for _ in 0..frames {
+                let data = RenderData {
+                    antialiasing,
+                    canvas: &canvas,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(&mut renderer, data);
+            }
+            frame_pixels(&mut renderer)
+        };
+        let without = render_mode(Antialiasing::None, 2);
+        let with_taa = render_mode(Antialiasing::Taa, 10);
+        shut_down(renderer);
+
+        let view_centers = [[24, 24], [64, 24], [104, 24]];
+        let canvas_center = [140, 24];
+        for pixel in view_centers.into_iter().chain([canvas_center]) {
+            let p = pixel_at(&without, WIDTH, pixel);
+            assert!(
+                p[0] <= 5 && p[1] >= 250 && p[2] <= 5,
+                "without TAA (visibility_buffer={visibility_buffer}) {pixel:?} expected level 1 \
+                 green, got {p:?}"
+            );
+        }
+        for pixel in view_centers {
+            let p = pixel_at(&with_taa, WIDTH, pixel);
+            let (r, g, b) = (decoded(p[0]), decoded(p[1]), decoded(p[2]));
+            assert!(
+                (0.42..=0.58).contains(&r) && (0.42..=0.58).contains(&g) && b < 0.02,
+                "under TAA (visibility_buffer={visibility_buffer}) {pixel:?} expected ~LOD 0.5 \
+                 mix of red and green, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
+            );
+        }
+        let canvas_taa = pixel_at(&with_taa, WIDTH, canvas_center);
+        assert!(
+            canvas_taa[0] <= 5 && canvas_taa[1] >= 250 && canvas_taa[2] <= 5,
+            "canvas under TAA (visibility_buffer={visibility_buffer}) should stay unbiased green, \
+             got {canvas_taa:?}"
+        );
+    }
 }

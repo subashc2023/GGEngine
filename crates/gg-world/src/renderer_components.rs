@@ -1436,7 +1436,7 @@ impl Reflect for BounceLight {
 
 /// Taken apart whole, like ambient occlusion. Defaults are the default reflections'.
 ///
-/// Each field is at least 0, and `max_roughness` is at most 1.
+/// Each float field is at least 0, and `max_roughness` is at most 1.
 impl Reflect for Reflections {
     fn describe(types: &mut Types) -> Result<Type> {
         let field =
@@ -1454,8 +1454,9 @@ impl Reflect for Reflections {
             };
         let base = Reflections::default();
         let doc = "How what's opaque reflects what the view shows: each point seen in its mirror, \
-                   by a ray traced through the view's depth, in place of the sky's specular light \
-                   where it finds something, blurred as the point's roughness spreads it.";
+                   by a ray traced through the view's depth, or through the scene when ray-traced, \
+                   in place of the sky's specular light where it finds something, blurred as the \
+                   point's roughness spreads it.";
         types.add::<Self>("Reflections".into(), doc.into(), |_| {
             let fields = vec![
                 field(
@@ -1480,6 +1481,19 @@ impl Reflect for Reflections {
                     "The roughness past which a surface takes the sky's specular light alone, \
                      fading over its last quarter.",
                 ),
+                Field {
+                    name: "ray_traced".into(),
+                    ty: Type::Bool,
+                    meta: Meta {
+                        doc:
+                            "Whether rays trace the scene's geometry instead of the view's depth, \
+                              reflecting off-screen surfaces too."
+                                .into(),
+                        ..Meta::default()
+                    },
+                    default: Some(base.ray_traced.to_value()),
+                    aliases: &[],
+                },
             ];
             Ok(Shape::Struct {
                 fields,
@@ -1525,14 +1539,27 @@ impl Reflect for Reflections {
             distance,
             thickness,
             max_roughness,
+            ray_traced,
         } = self;
-        let parts: [&mut dyn Reflect; 3] = [distance, thickness, max_roughness];
+        let parts: [&mut dyn Reflect; 4] = [distance, thickness, max_roughness, ray_traced];
         parts.into_iter().nth(index as usize)
     }
 
     fn digest(&self, to: &mut Digest<'_>) {
-        for part in reflections_parts(self) {
-            part.digest(to);
+        let Reflections {
+            distance,
+            thickness,
+            max_roughness,
+            ray_traced,
+        } = self;
+        distance.digest(to);
+        thickness.digest(to);
+        max_roughness.digest(to);
+        // Hashed only when set, after its index, as a derived `hashed_when_set` field is:
+        // screen-space reflections hash as before `ray_traced` was added.
+        if *ray_traced {
+            3u32.digest(to);
+            ray_traced.digest(to);
         }
     }
 
@@ -1552,17 +1579,18 @@ impl Reflect for Reflections {
     }
 }
 
-const REFLECTIONS_FIELDS: [&str; 3] = ["distance", "thickness", "max_roughness"];
+const REFLECTIONS_FIELDS: [&str; 4] = ["distance", "thickness", "max_roughness", "ray_traced"];
 
 /// `reflections`' fields in [`REFLECTIONS_FIELDS`]' order, taken apart whole, so a field
 /// `gg-renderer` adds fails to compile here until described.
-fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 3] {
+fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 4] {
     let Reflections {
         distance,
         thickness,
         max_roughness,
+        ray_traced,
     } = reflections;
-    [distance, thickness, max_roughness]
+    [distance, thickness, max_roughness, ray_traced]
 }
 
 /// A snapshot keeps the mesh's and shader's indices, whether it's batched ([`MeshDraw::batch`]),

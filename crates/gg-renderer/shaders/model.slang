@@ -9,8 +9,9 @@
 // - Only MASKED discards, below the cutoff: discarding while writing depth loses early depth
 //   testing on some GPUs. Its shadows are cut out by `shadow_main`; opaque ones draw whole,
 //   without a fragment shader.
-// - Both draw normals by `normal_main` for the view's reflections, where they aren't drawn into
-//   the visibility buffer.
+// - Both draw normals and motion by `normal_main` for reflections and ambient occlusion, or motion
+//   alone by `motion_main` when ambient occlusion runs without reflections, where they aren't
+//   drawn into the visibility buffer.
 // model_glass.slang includes it with GLASS defined, for glass in any alpha mode: `through_main`
 // multiplies what's behind by what passes through it, then `fragment_main` adds its own light,
 // which reflects the view as drawn before glass (refraction.slang).
@@ -69,17 +70,20 @@ struct Varyings {
     float4 color;
     float3 normal;
     float4 tangent;
-    // In x, -1 where the instance's transform mirrors it, else 1. A vector: Debian 13's validation
-    // layer (1.4.309) warns of a scalar output the next stage doesn't read, as `shadow_main`
-    // doesn't.
+    // In x, -1 where the instance's transform mirrors it, else 1. Both are vectors: the validation
+    // layer warns of a scalar output the next stage doesn't read, as `shadow_main` and opaque
+    // `motion_main` don't.
     nointerpolation float2 side;
-    nointerpolation uint instance;
+    nointerpolation uint2 instance;
     nointerpolation uint2 id;
 };
 
 [shader("vertex")]
 Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
-    return placed(unpacked(index), instance);
+    Header header = *(Header*)push.vertices;
+    Vertex v = unpack(header, push.vertices[HEADER + index]);
+    float3 prev = previous_position(header, push.vertices, index, v.position);
+    return placed(v, prev, instance);
 }
 
 // The most vertices and triangles a meshlet has: `MAX_MESHLET_VERTICES` and
@@ -120,7 +124,8 @@ uint2 meshlet_corner(uint corner, uint kept) {
 [shader("vertex")]
 Varyings meshlet_vertex_main(uint corner: SV_VulkanVertexID, uint kept: SV_VulkanInstanceID) {
     uint2 vertex = meshlet_corner(corner, kept);
-    return placed(unpacked(vertex.x), vertex.y);
+    Vertex v = unpacked(vertex.x);
+    return placed(v, v.position, vertex.y);
 }
 
 // A kept meshlet, through a mesh shader: a workgroup each, `ACROSS` across and as many rows as they
@@ -148,7 +153,8 @@ void mesh_main(uint3 group: SV_GroupID, uint thread: SV_GroupIndex,
     SetMeshOutputCounts(vertex_count, triangle_count);
     if (thread < vertex_count) {
         uint index = ((uint*)push.vertices)[header.meshlet_vertices + first_vertex + thread];
-        vertices[thread] = placed(unpacked(index), entry.x);
+        Vertex v = unpacked(index);
+        vertices[thread] = placed(v, v.position, entry.x);
     }
     for (uint t = thread; t < triangle_count; t += MAX_VERTICES) {
         uint byte = first_triangle + 3 * t;
@@ -157,11 +163,12 @@ void mesh_main(uint3 group: SV_GroupID, uint thread: SV_GroupIndex,
     }
 }
 
-// `vertex` placed by `instance` in the world and the view, and by its transform the frame before.
-Varyings placed(Vertex vertex, uint instance) {
+// `vertex` placed by `instance` in the world and the view, and its previous local position
+// `prev_local` by its transform the frame before.
+Varyings placed(Vertex vertex, float3 prev_local, uint instance) {
     float4x4 transform = push.transforms[instance];
     float4 world = mul(transform, float4(vertex.position, 1.0));
-    float4 was = mul(push.transforms[instance + push.previous], float4(vertex.position, 1.0));
+    float4 was = mul(push.transforms[instance + push.previous], float4(prev_local, 1.0));
     Turned turned = turned(vertex, transform);
     Varyings out;
     out.position = mul(push.clip_from_world, world);
@@ -172,7 +179,7 @@ Varyings placed(Vertex vertex, uint instance) {
     out.normal = turned.normal;
     out.tangent = turned.tangent;
     out.side = float2(turned.side, 0.0);
-    out.instance = instance;
+    out.instance = uint2(instance, 0);
     out.id = push.ids[instance];
     return out;
 }
@@ -191,23 +198,25 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // where used, as shading.slang's `lit` says why.
     Frame whole = loadAligned<8>(push.frame);
     Frame* frame = push.frame;
-    Material material = whole.materials[push.params[input.instance].material];
+    Material material = whole.materials[push.params[input.instance.x].material];
     // Every texture sampled before any branch or discard, which would leave the derivatives that
     // pick their levels undefined, and the normal's too. Base, emission and specular-glossiness
     // specular colors decode from sRGB as sampled; other maps, and glossiness in alpha, read as
     // stored.
     float4 color =
         sampled(material, 0, input.uv, whole.mip_bias) * material.base_color * input.color
-        * tint_of(input.instance);
+        * tint_of(input.instance.x);
     float4 surface = sampled(material, 1, input.uv, whole.mip_bias);
     float2 mapped = sampled(material, 2, input.uv, whole.mip_bias).xy * 2.0 - 1.0;
     float occluded = sampled(material, 3, input.uv, whole.mip_bias).r;
     float occlusion = 1.0 + material.occlusion_strength * (occluded - 1.0);
     float3 emission = sampled(material, 4, input.uv, whole.mip_bias).rgb * material.emissive
-        + emissive_of(input.instance);
-    // Widened by the normal's change a pixel across and down.
+        + emissive_of(input.instance.x);
+    // Widened by the normal's change a pixel across and down, and the face's geometric normal
+    // before any discard so screen-space derivatives stay well-defined.
     float3 unit = normalize(input.normal);
     float roughness = filtered_roughness(roughness_of(material, surface), ddx(unit), ddy(unit));
+    float3 face = cross(ddy(input.world), ddx(input.world));
 #if defined(MASKED)
     if (color.a < material.cutoff) {
         discard;
@@ -239,6 +248,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // Vulkan's front winds counterclockwise as seen, whichever faces the run draws; a mirroring
     // transform shows its mesh's backs so.
     bool shows_front = front != (input.side.x < 0.0);
+    float3 view = normalize(frame.eye.xyz - input.world * frame.eye.w);
+    float3 geometric = geometric_normal(face, view, input.normal);
     float4 reflected = float4(0.0);
     uint2 pixel = uint2(input.position.xy);
     // What blends takes the sky's specular by the split sum: TAA holds less of the history under it.
@@ -250,10 +261,12 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     reflected = reflection(frame, pixel, roughness);
     taps = true;
 #elif defined(GLASS)
-    // Glass reflects the view as drawn before it.
-    reflected = glass_reflection(frame, material, input, shows_front, mapped, roughness);
+    // Glass reflects the view as drawn before it, using unfloored glass roughness so smooth panes
+    // stay sharp.
+    reflected = glass_reflection(frame, material, input, geometric, shows_front, surface, mapped,
+                                 glass_roughness(material, surface));
 #endif
-    out.color = lit(frame, whole.lights, whole.coat, material, input.world, input.normal,
+    out.color = lit(frame, whole.lights, whole.coat, material, input.world, geometric, input.normal,
                     input.tangent, shows_front, color, surface, roughness, mapped, occlusion,
                     emission, reflected, pixel, taps, true);
     out.motion = float4(input.moved, 0.0);
@@ -262,7 +275,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // which is hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T), as
     // `GLASS` below takes it. What it doesn't cover shows past it, by premultiplied alpha.
     float a = color.a;
-    Through through = refracting(frame, material, input, shows_front, color, surface, mapped);
+    Through through =
+        refracting(frame, material, input, geometric, shows_front, color, surface, mapped);
     float3 passed = through.passed;
     float3 inscattered = float3(0.0);
     if (frame.view_mode == VIEW_MODE_LIGHT) {
@@ -272,11 +286,15 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     float4 fog = fog_at(*frame, input.world);
     float3 shown = own * fog.a + a * (fog.rgb * (1.0 - passed) + passed * through.light);
     out.color = float4(min(shown, BRIGHTEST), a);
+    // Refracting glass writes depth and overwrites motion, so mark TAA reactive wherever refracted
+    // or background pixels show through.
+    out.motion.w = saturate(max(1.0 - out.color.a, material.transmission));
 #elif defined(GLASS)
     // Its light where it covers, `a`, added to what `through_main` left of what's behind, which is
     // hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T).
     float a = color.a;
-    float3 passed = glass_passing(frame, material, input, shows_front, color, surface, mapped);
+    float3 passed =
+        glass_passing(frame, material, input, geometric, shows_front, color, surface, mapped);
     float3 inscattered = float3(0.0);
     if (frame.view_mode == VIEW_MODE_LIGHT) {
         inscattered = hazed(frame, input.world, float3(0.0));
@@ -284,8 +302,13 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     float3 own = a * (out.color.rgb - passed * inscattered);
     float4 fog = fog_at(*frame, input.world);
     out.color = float4(min(own * fog.a + fog.rgb * (a * (1.0 - passed)), BRIGHTEST), 0.0);
+    // Thin glass writes no depth (`motion.w` blends by MAX); mark reactive by opacity or glass
+    // transmission coverage so TAA does not ghost moving reflections or panes.
+    float opaque_share = 1.0 - min(passed.r, min(passed.g, passed.b));
+    out.motion.w = saturate(a * max(opaque_share, 0.5 * material.transmission));
 #elif !defined(OPAQUE) && !defined(MASKED)
     out.color = fogged(fog_at(*frame, input.world), out.color);
+    out.motion.w = saturate(out.color.a);
 #endif
     return out;
 }
@@ -304,16 +327,16 @@ float covered(Material material, float alpha) {
 // takes the view's reflections: what the mirror's way off its shading normal finds, exposed,
 // blurred by its lobe of `roughness`, and 1 in alpha. Else nothing, and `lit` takes the sky's light.
 // None where the view shows an input, or without the view as drawn before glass, as on the canvas.
-float4 glass_reflection(Frame* frame, Material material, Varyings input, bool shows_front,
-                        float2 mapped, float roughness) {
+float4 glass_reflection(Frame* frame, Material material, Varyings input, float3 geometric,
+                        bool shows_front, float4 surface, float2 mapped, float roughness) {
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
     if (input_shown || frame.behind.levels == 0) {
         return float4(0.0);
     }
     float3 to_eye = normalize(frame.eye.xyz - input.world * frame.eye.w);
     float3 vertex_normal;
-    float3 normal = shading_normal(material, input.normal, input.tangent, shows_front, mapped,
-                                   vertex_normal);
+    float3 normal = adapted_shading_normal(material, geometric, to_eye, input.normal, input.tangent,
+                                           shows_front, surface, mapped, true, vertex_normal);
     // A mirror turns a way twice as far as its normal: GGX's slopes spread by alpha² / 2 each way,
     // a reflection's ways by 2 alpha² (`spread_roughness`).
     float alpha = roughness * roughness;
@@ -324,16 +347,16 @@ float4 glass_reflection(Frame* frame, Material material, Varyings input, bool sh
 
 // What passes straight through glass toward the view (`passing`); none where the view shows an
 // input, or has no light to see by, where it covers as other materials do.
-float3 glass_passing(Frame* frame, Material material, Varyings input, bool shows_front,
-                     float4 color, float4 surface, float2 mapped) {
+float3 glass_passing(Frame* frame, Material material, Varyings input, float3 geometric,
+                     bool shows_front, float4 color, float4 surface, float2 mapped) {
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
     bool unlit = frame.light_count == 0 && frame.specular_levels == 0
         && frame.probes.irradiance == 0;
     if (input_shown || unlit) {
         return float3(0.0);
     }
-    return passing(frame, material, input.world, input.normal, input.tangent, shows_front,
-                   color.rgb, surface, mapped);
+    return passing(frame, material, input.world, geometric, input.normal, input.tangent,
+                   shows_front, color.rgb, surface, mapped);
 }
 
 // What of the view's colors behind glass shows through it, 1 less what it hides, a (1 - T), which
@@ -343,19 +366,23 @@ Shaded through_main(Varyings input, bool front: SV_IsFrontFace) {
     // Loaded whole for its addresses, as `fragment_main`'s is; the rest read through `frame`.
     Frame whole = loadAligned<8>(push.frame);
     Frame* frame = push.frame;
-    Material material = whole.materials[push.params[input.instance].material];
-    // Sampled before the discard, as `fragment_main` says why.
+    Material material = whole.materials[push.params[input.instance.x].material];
+    // Sampled and differentiated before the discard, as `fragment_main` says why.
     float4 color =
         sampled(material, 0, input.uv, whole.mip_bias) * material.base_color * input.color
-        * tint_of(input.instance);
+        * tint_of(input.instance.x);
     float4 surface = sampled(material, 1, input.uv, whole.mip_bias);
     float2 mapped = sampled(material, 2, input.uv, whole.mip_bias).xy * 2.0 - 1.0;
+    float3 face = cross(ddy(input.world), ddx(input.world));
     float a = covered(material, color.a);
     if (a == 0.0) {
         discard;
     }
     bool shows_front = front != (input.side.x < 0.0);
-    float3 passed = glass_passing(frame, material, input, shows_front, color, surface, mapped);
+    float3 view = normalize(frame.eye.xyz - input.world * frame.eye.w);
+    float3 geometric = geometric_normal(face, view, input.normal);
+    float3 passed =
+        glass_passing(frame, material, input, geometric, shows_front, color, surface, mapped);
     Shaded out;
     out.color = float4(1.0 - a * (1.0 - passed), 1.0);
     out.id = input.id;
@@ -387,11 +414,11 @@ float4 passing_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     // Loaded whole, as `shadow_main` says why; the shadows read through `frame`.
     Frame whole = loadAligned<8>(push.frame);
     Frame* frame = push.frame;
-    Material material = whole.materials[push.params[input.instance].material];
+    Material material = whole.materials[push.params[input.instance.x].material];
     // Sampled before the discard, as `fragment_main` says why. The maps have their own texels, so
     // no bias.
     float4 color = sampled(material, 0, input.uv, 0.0) * material.base_color * input.color
-        * tint_of(input.instance);
+        * tint_of(input.instance.x);
     float4 surface = sampled(material, 1, input.uv, 0.0);
     float a = covered(material, color.a);
     if (a == 0.0) {
@@ -436,7 +463,7 @@ float4 passing_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
         float3 through = coming_in ? 1.0 - a * (1.0 - weight * face) : face;
         deep = -log(max(through, LEAST_PASSED));
     }
-    float4x4 transform = push.transforms[input.instance];
+    float4x4 transform = push.transforms[input.instance.x];
     float4 origin = float4(transform[0][3], transform[1][3], transform[2][3], 1.0);
     float held_z = (held - placed.w) / placed.z / cascade.w + cascade.z;
     float toward = max(light.z, held_z) - mul(light_from_world, origin).z;
@@ -449,8 +476,8 @@ float4 passing_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
 // What glass that bends light lets through toward the view where it shows (refraction.slang): none
 // where the view shows an input, or has no light to see by, where it covers as other materials do,
 // and none without the view as drawn before it, as on the canvas.
-Through refracting(Frame* frame, Material material, Varyings input, bool shows_front,
-                   float4 color, float4 surface, float2 mapped) {
+Through refracting(Frame* frame, Material material, Varyings input, float3 geometric,
+                   bool shows_front, float4 color, float4 surface, float2 mapped) {
     Through none = none_through();
     bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
     bool unlit = frame.light_count == 0 && frame.specular_levels == 0
@@ -460,8 +487,8 @@ Through refracting(Frame* frame, Material material, Varyings input, bool shows_f
     }
     float3 to_eye = normalize(frame.eye.xyz - input.world * frame.eye.w);
     float3 vertex_normal;
-    float3 normal = shading_normal(material, input.normal, input.tangent, shows_front, mapped,
-                                   vertex_normal);
+    float3 normal = adapted_shading_normal(material, geometric, to_eye, input.normal, input.tangent,
+                                           shows_front, surface, mapped, true, vertex_normal);
     bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
     float metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
     float weight = (1.0 - metallic) * material.transmission;
@@ -487,11 +514,11 @@ Through refracting(Frame* frame, Material material, Varyings input, bool shows_f
 float4 back_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     // Loaded whole, as `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
-    Material material = frame.materials[push.params[input.instance].material];
+    Material material = frame.materials[push.params[input.instance.x].material];
     // Sampled before the discard, as `fragment_main` says why.
     float4 color =
         sampled(material, 0, input.uv, frame.mip_bias) * material.base_color * input.color
-        * tint_of(input.instance);
+        * tint_of(input.instance.x);
     float2 mapped = sampled(material, 2, input.uv, frame.mip_bias).xy * 2.0 - 1.0;
     bool seen_front = front != (input.side.x < 0.0);
     if ((material.flags & SOLID) == 0 || seen_front || covered(material, color.a) == 0.0) {
@@ -513,10 +540,10 @@ void shadow_main(Varyings input) {
     // (25.10.30) miscompiles beside a texture sample: it reads the frame at address 0 and loses
     // the device.
     Frame frame = loadAligned<8>(push.frame);
-    Material material = frame.materials[push.params[input.instance].material];
+    Material material = frame.materials[push.params[input.instance.x].material];
     // Biased as `fragment_main` is, for the depth drawn before it shades to have its holes.
     float alpha = sampled(material, 0, input.uv, frame.mip_bias).a * material.base_color.a
-        * input.color.a * tint_of(input.instance).a;
+        * input.color.a * tint_of(input.instance.x).a;
     if (alpha < material.cutoff) {
         discard;
     }
@@ -524,29 +551,62 @@ void shadow_main(Varyings input) {
 #endif
 
 #if defined(OPAQUE) || defined(MASKED)
+// The world normal and world motion of what's opaque, drawn together before reflections and
+// ambient occlusion run.
+struct NormalTargets {
+    float4 normal : SV_Target0;
+    float4 motion : SV_Target1;
+};
+
 // The world normal of what's opaque, as `fragment_main` shades it, and `normal_alpha` in alpha, for
-// the view's reflections' rays. Drawn against the finished depth, where nearest, before anything
-// shades; none below a masked material's cutoff.
+// the view's reflections' rays, beside its world motion since the frame before. Drawn against the
+// finished depth, where nearest, before anything shades; none below a masked material's cutoff.
 [shader("fragment")]
-float4 normal_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
+NormalTargets normal_main(Varyings input, bool front: SV_IsFrontFace) {
     // Loaded whole, as `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
-    Material material = frame.materials[push.params[input.instance].material];
-    // Sampled before the discard, as `fragment_main` says why.
+    Material material = frame.materials[push.params[input.instance.x].material];
+    // Sampled and differentiated before the discard, as `fragment_main` says why.
     float2 mapped = sampled(material, 2, input.uv, frame.mip_bias).xy * 2.0 - 1.0;
     float4 surface = sampled(material, 1, input.uv, frame.mip_bias);
+    float3 face = cross(ddy(input.world), ddx(input.world));
 #if defined(MASKED)
     float alpha = sampled(material, 0, input.uv, frame.mip_bias).a * material.base_color.a
-        * input.color.a * tint_of(input.instance).a;
+        * input.color.a * tint_of(input.instance.x).a;
     if (alpha < material.cutoff) {
         discard;
     }
 #endif
     bool shows_front = front != (input.side.x < 0.0);
+    float3 view = normalize(frame.eye.xyz - input.world * frame.eye.w);
+    float3 geometric = geometric_normal(face, view, input.normal);
     float3 vertex_normal;
-    return float4(shading_normal(material, input.normal, input.tangent, shows_front, mapped,
-                                 vertex_normal),
-                  normal_alpha(material, surface, frame.reflections.max_roughness));
+    NormalTargets out;
+    out.normal = float4(adapted_shading_normal(material, geometric, view, input.normal,
+                                               input.tangent, shows_front, surface, mapped, true,
+                                               vertex_normal),
+                        normal_alpha(material, surface, frame.reflections.max_roughness));
+    out.motion = float4(input.moved, 0.0);
+    return out;
+}
+
+// The world motion of what's opaque since the frame before, drawn against the finished depth before
+// ambient occlusion when reflections don't run `normal_main`; none below a masked material's
+// cutoff.
+[shader("fragment")]
+float4 motion_main(Varyings input) : SV_Target0 {
+#if defined(MASKED)
+    // Loaded whole, as `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    Material material = frame.materials[push.params[input.instance.x].material];
+    // Biased as `fragment_main` is, matching the depth drawn before shading.
+    float alpha = sampled(material, 0, input.uv, frame.mip_bias).a * material.base_color.a
+        * input.color.a * tint_of(input.instance.x).a;
+    if (alpha < material.cutoff) {
+        discard;
+    }
+#endif
+    return float4(input.moved, 0.0);
 }
 #endif
 

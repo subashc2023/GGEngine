@@ -75,12 +75,17 @@ void velocity_main(uint3 pixel: SV_DispatchThreadID) {
     }
     // Loaded whole, as the model shaders load the frame's data.
     Seen seen = *push.seen;
-    // The depth and motion under the pixel's center.
+    // Sample at the drawn texel under this pixel's center without dilating foreground depth onto
+    // background pixels (`gather_main` handles foreground/background overlap from per-pixel depth
+    // and tile-max velocity), and compute `clip` at that drawn texel's center so depth/motion
+    // unprojection stays consistent under TAAU (`depth_size < size`).
+    int2 last = int2(push.depth_size) - 1;
     float2 under = (float2(pixel.xy) + 0.5) * float2(push.depth_size) / float2(push.size);
-    int3 at = int3(min(int2(under), int2(push.depth_size) - 1), 0);
+    int2 center = min(int2(under), last);
+    int3 at = int3(center, 0);
     float depth = textures[push.depth].Load(at).r;
     float2 size = float2(push.size);
-    float2 clip = (float2(pixel.xy) + 0.5) / size * 2.0 - 1.0;
+    float2 clip = (float2(center) + 0.5) / float2(push.depth_size) * 2.0 - 1.0;
     // Where it is, homogeneous, at infinity for depth 0 under perspective, and where it was.
     float4 world = mul(seen.world_from_clip, float4(clip, depth, 1.0));
     float3 moved = textures[push.motion].Load(at).xyz;

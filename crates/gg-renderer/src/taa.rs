@@ -8,21 +8,28 @@
 //! shown pixel gathers the drawn samples that land near it over the offsets. So the passes after
 //! the resolve run at the view's size.
 //!
-//! A [`History`] holds three pairs of images at the view's size. Each frame writes one image of a
-//! pair and reads the other:
+//! A [`History`] holds two pairs of images at the view's size (resolved colors and the flicker
+//! test's state), the previous frame's depth at the drawn size, and 1, 2, or 4 packed `Rgba32ui`
+//! images at the view's size holding what each of the 8, 16, or 32 Halton offsets last drew:
 //!
-//! - the resolved colors;
-//! - what each pixel's offsets drew, which keeps a still pixel's history unclipped where only the
-//!   offsets change it;
-//! - the flicker test's, which keeps the luminance of a pixel that flickers as the view moves.
+//! - the resolved colors (ping-pong);
+//! - the flicker test's state (ping-pong), which keeps the luminance of a pixel that flickers as
+//!   the view moves;
+//! - the previous frame's depth, for disocclusion rejection;
+//! - what each pixel's offsets drew (8 half-floats per `Rgba32ui` image), which keeps a still
+//!   pixel's history unclipped where only the offsets change it.
 
+use std::iter;
 use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Result, label};
-use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageImage, Target};
+use gg_gpu::{
+    ComputePipeline, CopyRegion, DepthImage, Device, Frame, Graph, ImageId, PassId, StorageFormat,
+    StorageImage, Target,
+};
 
 use crate::exposure::rescale;
 
@@ -35,7 +42,7 @@ const GROUP: u32 = 16;
 /// names it. The canvas is drawn after and isn't antialiased.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Antialiasing {
-    /// Draws the view off by a cycle of 8 subpixel offsets.
+    /// Draws the view off by a cycle of subpixel offsets (8 at full scale, 16 or 32 when upscaling).
     ///
     /// Each pixel blends with its reprojected history, clipped to its neighborhood. Edges average
     /// what's drawn across their pixels. A view drawn below its size resolves at its size, so it
@@ -67,13 +74,31 @@ impl Antialiasing {
     pub const ALL: [Self; 3] = [Self::Taa, Self::None, Self::Smaa];
 }
 
-/// How many Halton offsets the view cycles through: `OFFSETS` in `shaders/taa.slang`.
-///
-/// The shader's two images of the offsets' draws hold four each.
-const OFFSETS: u64 = 8;
+/// Maximum Halton offsets the view cycles through: `MAX_OFFSETS` in `shaders/taa.slang`.
+pub(crate) const MAX_OFFSETS: usize = 32;
 
-/// Frame targets a [`History`] takes, from [`TaaPass::plan`]'s `first`.
-pub(crate) const TARGETS: usize = 6;
+/// Maximum number of `seen` storage images (`MAX_OFFSETS / 8`, 8 half-floats each).
+const MAX_SEEN_IMAGES: usize = MAX_OFFSETS / 8;
+
+/// Fixed frame targets a [`History`] takes before its scale-tier `seen` images:
+/// two resolved-color images, two flicker-test images, and the previous frame's depth.
+const FIXED_TARGETS: usize = 5;
+
+/// Halton offset cycle length for a view drawn at `drawn_size` and resolved at `view_size`.
+///
+/// Uses 8 offsets at native resolution, 16 at moderate upscaling, and 32 when the drawn area is at
+/// most 3/8 of the view's area.
+pub(crate) fn offsets_for(drawn_size: [u32; 2], view_size: [u32; 2]) -> usize {
+    if drawn_size == view_size {
+        8
+    } else if u64::from(drawn_size[0]) * u64::from(drawn_size[1]) * 8
+        <= u64::from(view_size[0]) * u64::from(view_size[1]) * 3
+    {
+        32
+    } else {
+        16
+    }
+}
 
 /// The `index`th base-`base` Halton number: its digits mirrored about the point.
 pub(crate) fn halton(mut index: u64, base: u64) -> f32 {
@@ -88,9 +113,10 @@ pub(crate) fn halton(mut index: u64, base: u64) -> f32 {
 
 /// The `resolved`th resolving frame's offset in pixels, -0.5 to 0.5 each way.
 ///
-/// It uses Halton bases 2 and 3 from index 1, cycling through [`OFFSETS`].
-fn offset(resolved: u64) -> Vec2 {
-    let index = resolved % OFFSETS + 1;
+/// Uses Halton bases 2 and 3 from index 1, cycling through `offsets` (`8`, `16`, or `32`).
+fn offset(resolved: u64, offsets: usize) -> Vec2 {
+    debug_assert!((1..=MAX_OFFSETS).contains(&offsets));
+    let index = resolved % offsets as u64 + 1;
     Vec2::new(halton(index, 2), halton(index, 3)) - 0.5
 }
 
@@ -120,9 +146,12 @@ struct Resolve {
     world_from_clip: Mat4,
     previous_clip_from_world: Mat4,
     jitter: [f32; 2],
+    prev_jitter: [f32; 2],
     size: [u32; 2],
+    drawn_size: [u32; 2],
     colors: u32,
     depth: u32,
+    prev_depth: u32,
     motion: u32,
     history: u32,
     target: u32,
@@ -130,23 +159,38 @@ struct Resolve {
     held: u32,
     writes_resolved: u32,
     history_scale: f32,
-    seen_first: u32,
-    seen_second: u32,
+    seen: [u32; MAX_SEEN_IMAGES],
     phase: u32,
+    offsets: u32,
     flicker: u32,
     flickers: u32,
-    drawn_size: [u32; 2],
+    _pad: [u32; 2],
 }
 
 const _: () = {
-    assert!(size_of::<Resolve>() == 208);
+    assert!(size_of::<Resolve>() == 240);
     assert!(offset_of!(Resolve, world_from_clip) == 0);
     assert!(offset_of!(Resolve, previous_clip_from_world) == 64);
     assert!(offset_of!(Resolve, jitter) == 128);
-    assert!(offset_of!(Resolve, size) == 136);
-    assert!(offset_of!(Resolve, colors) == 144);
-    assert!(offset_of!(Resolve, history_scale) == 176);
-    assert!(offset_of!(Resolve, drawn_size) == 200);
+    assert!(offset_of!(Resolve, prev_jitter) == 136);
+    assert!(offset_of!(Resolve, size) == 144);
+    assert!(offset_of!(Resolve, drawn_size) == 152);
+    assert!(offset_of!(Resolve, colors) == 160);
+    assert!(offset_of!(Resolve, depth) == 164);
+    assert!(offset_of!(Resolve, prev_depth) == 168);
+    assert!(offset_of!(Resolve, motion) == 172);
+    assert!(offset_of!(Resolve, history) == 176);
+    assert!(offset_of!(Resolve, target) == 180);
+    assert!(offset_of!(Resolve, resolved) == 184);
+    assert!(offset_of!(Resolve, held) == 188);
+    assert!(offset_of!(Resolve, writes_resolved) == 192);
+    assert!(offset_of!(Resolve, history_scale) == 196);
+    assert!(offset_of!(Resolve, seen) == 200);
+    assert!(offset_of!(Resolve, phase) == 216);
+    assert!(offset_of!(Resolve, offsets) == 220);
+    assert!(offset_of!(Resolve, flicker) == 224);
+    assert!(offset_of!(Resolve, flickers) == 228);
+    assert!(offset_of!(Resolve, _pad) == 232);
 };
 
 /// `Push` in `shaders/taa.slang`.
@@ -165,12 +209,14 @@ const _: () = {
 /// The last resolving frame.
 ///
 /// It holds the sizes it drew and resolved at, the frame's unjittered world-to-clip matrix, its
-/// exposure, and how many frames in a row its resolve holds, its own included.
+/// jitter in normalized coordinates, its exposure, and how many frames in a row its resolve holds,
+/// its own included.
 #[derive(Clone, Copy)]
 struct Resolved {
     frame: u64,
     sizes: [[u32; 2]; 2],
     clip_from_world: Mat4,
+    jitter: [f32; 2],
     exposure: f32,
     held: u32,
 }
@@ -181,46 +227,106 @@ struct Resolved {
 pub(crate) struct TaaPass {
     resolve: ComputePipeline,
     resolved: u64,
+    /// Resolving frames whose unjittered camera moved from the previous resolved frame.
+    moving: u64,
     last: Option<Resolved>,
+}
+
+struct HistoryImages {
+    /// Resolved colors (`0`, `1`) and flicker test state (`2`, `3`) at `view_size`.
+    ping_pong: [StorageImage; 4],
+    /// Previous frame's drawn depth, at `drawn_size`.
+    prev_depth: DepthImage,
+    /// Packed IEEE-FP16 luminance per Halton phase (8 phases per `Rgba32ui` image), at `view_size`.
+    /// Length is `offsets_for(drawn_size, view_size) / 8`: `1`, `2`, or `4`.
+    seen: Vec<StorageImage>,
 }
 
 /// The images the view resolves into and against.
 ///
-/// They are made again as the view's size changes, as the [module](self) says. Each frame writes
-/// the colors and flicker test's images that the frame before didn't write. It writes the offsets'
-/// draws in place. Frames take all six as targets, apart from [`TaaPass`], while they record the
-/// resolve.
+/// They are made again as the view's size, drawn size, or offset tier changes, as the
+/// [module](self) says. Each frame writes the colors and flicker test's images that the frame
+/// before didn't write, copies drawn depth into `prev_depth`, and updates the `seen` images in
+/// place. Frames take all of them as targets, apart from [`TaaPass`], while recording the resolve.
 #[derive(Default)]
 pub(crate) struct History {
-    images: Option<[StorageImage; TARGETS]>,
+    images: Option<HistoryImages>,
 }
 
 impl History {
-    /// Makes its images again at `size`, the view's, if they're another size or none yet. The
-    /// frame then resolves against none.
+    /// Ensures images match `drawn_size`, `view_size`, and their offset tier.
     ///
-    /// Returns whether it made them. The caller then [forgets](TaaPass::forget) the frame before,
-    /// because a frame that didn't begin leaves the next frame its number. A change of render scale
-    /// alone keeps them: [`TaaPass::plan`] takes no history drawn at another size.
-    pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<bool> {
-        if (self.images.as_ref()).is_some_and(|images| images[0].size() == size) {
-            return Ok(false);
+    /// Returns whether any image was created or replaced. When `true`, the caller calls
+    /// [`TaaPass::forget`] so the next frame resolves with no history (`held = 0`).
+    pub(crate) fn prepare(
+        &mut self,
+        device: &Arc<Device>,
+        drawn_size: [u32; 2],
+        view_size: [u32; 2],
+    ) -> Result<bool> {
+        let seen_count = offsets_for(drawn_size, view_size) / 8;
+        if let Some(images) = &mut self.images
+            && images.ping_pong[0].size() == view_size
+        {
+            let depth_changed = images.prev_depth.size() != drawn_size;
+            let seen_changed = images.seen.len() != seen_count;
+            if !depth_changed && !seen_changed {
+                return Ok(false);
+            }
+            let updated: Result<()> = (|| {
+                if depth_changed {
+                    images.prev_depth = DepthImage::new(device, "taa prev depth", drawn_size)?;
+                }
+                if seen_changed {
+                    images.seen.clear();
+                    images.seen.reserve(seen_count);
+                    for i in 0..seen_count {
+                        images.seen.push(StorageImage::with_format(
+                            device,
+                            view_size,
+                            1,
+                            StorageFormat::Rgba32ui,
+                            &format!("taa seen {i}"),
+                        )?);
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = updated {
+                self.images = None;
+                return Err(error);
+            }
+            return Ok(true);
         }
-        // Those there retire until the GPU is done with them.
+        // Existing images retire until the GPU is done with them.
         self.images = None;
-        let image = |name| StorageImage::new(device, size, 1, false, name);
-        self.images = Some([
+        let image = |name| StorageImage::new(device, view_size, 1, false, name);
+        let ping_pong = [
             image("taa history 0")?,
             image("taa history 1")?,
-            image("taa seen 0")?,
-            image("taa seen 1")?,
             image("taa flicker 0")?,
             image("taa flicker 1")?,
-        ]);
+        ];
+        let prev_depth = DepthImage::new(device, "taa prev depth", drawn_size)?;
+        let mut seen = Vec::with_capacity(seen_count);
+        for i in 0..seen_count {
+            seen.push(StorageImage::with_format(
+                device,
+                view_size,
+                1,
+                StorageFormat::Rgba32ui,
+                &format!("taa seen {i}"),
+            )?);
+        }
+        self.images = Some(HistoryImages {
+            ping_pong,
+            prev_depth,
+            seen,
+        });
         Ok(true)
     }
 
-    /// Lets its images go, so a view that stopped antialiasing doesn't hold 48 bytes a pixel.
+    /// Lets its images go so a view that stopped antialiasing releases its GPU memory.
     ///
     /// They retire until the GPU is done with them. The next resolving frame makes them again, so
     /// it resolves against none.
@@ -228,23 +334,41 @@ impl History {
         self.images = None;
     }
 
-    /// Its images as a frame's targets, at the indices [`TaaPass::plan`] gives them.
+    /// How many frame targets this history currently holds (`0` when unprepared or released).
+    pub(crate) fn target_count(&self) -> usize {
+        self.images
+            .as_ref()
+            .map_or(0, |images| FIXED_TARGETS + images.seen.len())
+    }
+
+    /// Its images as a frame's targets, in [`TaaPass::plan`]'s order.
     ///
     /// # Panics
     ///
     /// - [`prepare`](Self::prepare) hasn't made them.
-    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+    pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
         let images =
             (self.images.as_mut()).expect("a frame binds TAA's history once it's prepared");
-        images.each_mut().map(Target::Storage)
+        let HistoryImages {
+            ping_pong,
+            prev_depth,
+            seen,
+        } = images;
+        ping_pong
+            .each_mut()
+            .map(Target::Storage)
+            .into_iter()
+            .chain(iter::once(Target::Depth(prev_depth)))
+            .chain(seen.iter_mut().map(Target::Storage))
     }
 }
 
 /// A frame's resolve in its graph.
 ///
-/// `history` and `flicker` are the frame before's. They are there if that frame's resolve can be
-/// taken. `resolved` holds the view's resolved colors when written apart, for the canvas to draw
-/// over.
+/// `history`, `flicker`, and `prev_depth` are the frame before's. They are there if that frame's
+/// resolve can be taken. `resolved` holds the view's resolved colors when written apart, for the
+/// canvas to draw over. `prev_depth_target` receives this frame's drawn depth via
+/// [`TaaPass::plan_keep_depth`] after passes that sample `prev_depth` finish.
 pub(crate) struct Plan {
     pass: PassId,
     /// The frame's number, as the last resolving frame's is told.
@@ -255,7 +379,9 @@ pub(crate) struct Plan {
     drawn: [ImageId; 3],
     target: ImageId,
     history: Option<ImageId>,
-    seen: [ImageId; 2],
+    prev_depth: Option<ImageId>,
+    prev_depth_target: ImageId,
+    seen: [Option<ImageId>; MAX_SEEN_IMAGES],
     flickers: ImageId,
     flicker: Option<ImageId>,
     resolved: Option<ImageId>,
@@ -265,6 +391,11 @@ impl Plan {
     /// What the view shows: `resolved` if written, else `target`.
     pub(crate) fn shown(&self) -> ImageId {
         self.resolved.unwrap_or(self.target)
+    }
+
+    /// The previous frame's drawn depth, if TAA has valid history at matching drawn and view sizes.
+    pub(crate) fn prev_depth(&self) -> Option<ImageId> {
+        self.prev_depth
     }
 }
 
@@ -305,30 +436,53 @@ impl TaaPass {
         Ok(Self {
             resolve: ComputePipeline::new(device, "taa resolve", SPIRV, c"resolve_main")?,
             resolved: 0,
+            moving: 0,
             last: None,
         })
     }
 
-    /// The next resolving frame's offset in pixels, by [`offset`]. It counts resolving frames, not
-    /// frame numbers, so a run's offsets follow only from what it antialiased.
-    pub(crate) fn offset(&self) -> Vec2 {
-        offset(self.resolved)
+    /// The next resolving frame's offset in pixels, cycling through `offsets`.
+    ///
+    /// Counts resolving frames, not frame numbers, so offsets follow only from antialiased frames.
+    pub(crate) fn offset(&self, offsets: usize) -> Vec2 {
+        offset(self.resolved, offsets)
     }
 
-    /// Which of the [`OFFSETS`] the next resolving frame draws at: [`offset`](Self::offset)'s.
-    pub(crate) fn phase(&self) -> u32 {
-        (self.resolved % OFFSETS) as u32
+    /// Which of the `offsets` the next resolving frame draws at: [`offset`](Self::offset)'s.
+    pub(crate) fn phase(&self, offsets: usize) -> u32 {
+        debug_assert!((1..=MAX_OFFSETS).contains(&offsets));
+        (self.resolved % offsets as u64) as u32
+    }
+
+    /// The `Frame::sky_noise` frame index (`1..=64`) for the next TAA-resolved frame: locks to the
+    /// `offsets` jitter cycle while still so glossy thin edges repeat cleanly, and steps through
+    /// all 64 frames of `noise_at` as the view moves, independent of ambient occlusion.
+    pub(crate) fn sky_noise(&self, offsets: usize, unjittered: Mat4) -> u32 {
+        debug_assert!((1..=MAX_OFFSETS).contains(&offsets));
+        let phase = self.phase(offsets);
+        let moved = u64::from(
+            self.last
+                .is_none_or(|last| last.clip_from_world != unjittered),
+        );
+        let offsets = offsets as u64;
+        let cycles = 64 / offsets;
+        let cycle = (((self.moving + moved) / offsets) % cycles) as u32;
+        1 + phase + offsets as u32 * cycle
     }
 
     /// Declares in `graph` the resolve of frame `frame`'s `drawn` colors, depth and motion,
     /// `drawn_size` pixels, into the view's `size`. Frames that showed a kept view don't count in
     /// `frame`.
     ///
-    /// A [`History`]'s targets start at `first`, in pairs: colors, offsets' draws, flicker test's.
+    /// A [`History`]'s targets start at `first`: resolved colors (2), flicker test (2), previous
+    /// drawn depth (1), then `offsets_for(drawn_size, size) / 8` packed `seen` images (`1`, `2`, or
+    /// `4`).
     ///
     /// - Colors and flicker test: into the one the frame before didn't write. Against the other if
     ///   that frame drew and resolved at these sizes.
-    /// - Offsets' draws: in place.
+    /// - Previous depth: sampled only when history is taken; the caller later declares
+    ///   [`plan_keep_depth`](Self::plan_keep_depth) once all passes sampling it are planned.
+    /// - Offsets' draws: in place across the active `seen` images.
     /// - If `apart`, into the view's resolved colors too, made in `graph`.
     #[expect(
         clippy::too_many_arguments,
@@ -345,34 +499,47 @@ impl TaaPass {
         apart: bool,
     ) -> Plan {
         let images = [graph.target(first), graph.target(first + 1)];
-        let seen = [graph.target(first + 2), graph.target(first + 3)];
-        let states = [graph.target(first + 4), graph.target(first + 5)];
+        let states = [graph.target(first + 2), graph.target(first + 3)];
+        let prev_depth_target = graph.target(first + 4);
+        let seen_count = offsets_for(drawn_size, size) / 8;
+        let mut seen = [None; MAX_SEEN_IMAGES];
+        for (i, slot) in seen.iter_mut().take(seen_count).enumerate() {
+            *slot = Some(graph.target(first + FIXED_TARGETS + i));
+        }
         let (into, against) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
         let (target, flickers) = (images[into], states[into]);
         let sizes = [drawn_size, size];
         let taken = (self.last).filter(|last| last.frame + 1 == frame && last.sizes == sizes);
         let history = taken.map(|_| images[against]);
         let flicker = taken.map(|_| states[against]);
+        let prev_depth = taken.map(|_| prev_depth_target);
         let resolved = apart.then(|| graph.hdr("view resolved", size));
         let pass = graph.compute(label!("taa resolve"));
         let pass = drawn
             .into_iter()
             .chain(history)
             .chain(flicker)
+            .chain(prev_depth)
             .fold(pass, |pass, image| pass.sample(image));
         let pass = [target, flickers]
             .into_iter()
             .chain(resolved)
             .fold(pass, |pass, image| pass.overwrite(image));
-        let pass = seen.into_iter().fold(pass, |pass, image| pass.write(image));
+        let pass = seen
+            .into_iter()
+            .flatten()
+            .fold(pass, |pass, image| pass.write(image));
+        let pass = pass.add();
         Plan {
-            pass: pass.add(),
+            pass,
             frame,
             drawn_size,
             size,
             drawn,
             target,
             history,
+            prev_depth,
+            prev_depth_target,
             seen,
             flickers,
             flicker,
@@ -380,7 +547,17 @@ impl TaaPass {
         }
     }
 
-    /// Records `plan`'s resolve against the frame before's, and keeps this frame's view for the
+    /// Declares in `graph` the copy of this frame's drawn depth into `plan`'s previous-depth
+    /// target, after any passes that sample [`Plan::prev_depth`].
+    pub(crate) fn plan_keep_depth(graph: &mut Graph, plan: &Plan) -> PassId {
+        graph.copy_depth(
+            label!("taa keep depth"),
+            plan.drawn[1],
+            plan.prev_depth_target,
+        )
+    }
+
+    /// Records `plan`'s resolve against the frame before's and keeps this frame's view for the
     /// next.
     pub(crate) fn resolve(
         &mut self,
@@ -394,14 +571,22 @@ impl TaaPass {
         // The history at this frame's exposure, because an adapting exposure changes it.
         let history_scale = last.map_or(1.0, |last| rescale(drawn.exposure, last.exposure));
         let held = last.map_or(0, |last| last.held);
+        let offsets = offsets_for(plan.drawn_size, plan.size);
         let [colors, depth, motion] = plan.drawn.map(|image| pass.sampled(image));
+        let mut seen = [0u32; MAX_SEEN_IMAGES];
+        for (slot, image) in seen.iter_mut().zip(plan.seen.into_iter().flatten()) {
+            *slot = pass.storage(image, 0);
+        }
         let resolve = Resolve {
             world_from_clip: drawn.clip_from_world.inverse(),
             previous_clip_from_world: previous,
             jitter: drawn.jitter.to_array(),
+            prev_jitter: last.map_or([0.0; 2], |last| last.jitter),
             size: plan.size,
+            drawn_size: plan.drawn_size,
             colors,
             depth,
+            prev_depth: plan.prev_depth.map_or(0, |prev| pass.sampled(prev)),
             motion,
             history: plan.history.map_or(0, |history| pass.sampled(history)),
             target: pass.storage(plan.target, 0),
@@ -411,12 +596,12 @@ impl TaaPass {
             held,
             writes_resolved: u32::from(plan.resolved.is_some()),
             history_scale,
-            seen_first: pass.storage(plan.seen[0], 0),
-            seen_second: pass.storage(plan.seen[1], 0),
-            phase: self.phase(),
+            seen,
+            phase: self.phase(offsets),
+            offsets: offsets as u32,
             flicker: plan.flicker.map_or(0, |flicker| pass.sampled(flicker)),
             flickers: pass.storage(plan.flickers, 0),
-            drawn_size: plan.drawn_size,
+            _pad: [0; 2],
         };
         let push = ResolvePush {
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
@@ -425,15 +610,35 @@ impl TaaPass {
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);
+        drop(pass);
+        if self
+            .last
+            .is_none_or(|last| last.clip_from_world != drawn.unjittered)
+        {
+            self.moving += 1;
+        }
         self.resolved += 1;
         self.last = Some(Resolved {
             frame: plan.frame,
             sizes: [plan.drawn_size, plan.size],
             clip_from_world: drawn.unjittered,
+            jitter: drawn.jitter.to_array(),
             exposure: drawn.exposure,
             held: held.saturating_add(1),
         });
         Ok(())
+    }
+
+    /// Records the depth copy declared by [`plan_keep_depth`](Self::plan_keep_depth).
+    pub(crate) fn record_keep_depth(&self, frame: &mut Frame<'_>, keep_depth: PassId, plan: &Plan) {
+        frame.copy_depth(
+            keep_depth,
+            &[CopyRegion {
+                from: [0, 0],
+                to: [0, 0],
+                size: plan.drawn_size,
+            }],
+        );
     }
 }
 
@@ -445,10 +650,10 @@ mod tests {
     /// pixel each way and average to the pixel's center.
     #[test]
     fn offsets_cycle_through_eight_across_a_pixel() {
-        let offsets: Vec<Vec2> = (0..8).map(offset).collect();
+        let offsets: Vec<Vec2> = (0..8).map(|i| offset(i, 8)).collect();
         assert_eq!(offsets[0], Vec2::new(0.0, 1.0 / 3.0 - 0.5));
         assert_eq!(offsets[1], Vec2::new(-0.25, 2.0 / 3.0 - 0.5));
-        assert_eq!(offset(8), offsets[0]);
+        assert_eq!(offset(8, 8), offsets[0]);
         let mean = offsets.iter().sum::<Vec2>() / 8.0;
         assert!(mean.abs().max_element() < 0.07, "{mean}");
         for offset in &offsets {
@@ -458,12 +663,41 @@ mod tests {
         assert!((0..8).all(distinct));
     }
 
+    /// `offsets_for` picks 8, 16, or 32 by drawn-to-view area ratio, and the 32-entry cycle
+    /// extends the 8-entry cycle identically while staying centered and distinct.
+    #[test]
+    fn offsets_for_scales_and_thirty_two_entry_cycle() {
+        assert_eq!(offsets_for([1920, 1080], [1920, 1080]), 8);
+        assert_eq!(offsets_for([1440, 810], [1920, 1080]), 16);
+        assert_eq!(offsets_for([1200, 675], [1920, 1080]), 16);
+        assert_eq!(offsets_for([3, 1], [8, 1]), 32);
+        assert_eq!(offsets_for([960, 540], [1920, 1080]), 32);
+        assert_eq!(offsets_for([480, 270], [1920, 1080]), 32);
+
+        let offsets: Vec<Vec2> = (0..MAX_OFFSETS as u64)
+            .map(|i| offset(i, MAX_OFFSETS))
+            .collect();
+        for (i, &actual) in offsets.iter().enumerate().take(8) {
+            assert_eq!(actual, offset(i as u64, 8));
+        }
+        assert_eq!(offset(MAX_OFFSETS as u64, MAX_OFFSETS), offsets[0]);
+        let mean = offsets.iter().sum::<Vec2>() / MAX_OFFSETS as f32;
+        assert!(mean.abs().max_element() < 0.03, "{mean}");
+        for off in &offsets {
+            assert!(off.abs().max_element() <= 0.5, "{off}");
+        }
+        let distinct = |i: usize| offsets[..i].iter().all(|before| *before != offsets[i]);
+        assert!((0..MAX_OFFSETS).all(distinct));
+    }
+
     /// The resolve's table of the offsets, which weighs a scaled pixel's offsets by how near each
     /// lands, holds these offsets in their order.
     #[test]
     fn the_resolve_offsets_as_the_frames_do() {
         let source = include_str!("../shaders/taa.slang");
-        let start = source.find("OFFSET_TABLE[OFFSETS] = {").expect("the table");
+        let start = source
+            .find("OFFSET_TABLE[MAX_OFFSETS] = {")
+            .expect("the table");
         let table = &source[start..];
         let table = &table[..table.find("};").expect("the table's end")];
         let numbers: Vec<f32> = (table.split("float2(").skip(1))
@@ -473,10 +707,10 @@ mod tests {
                     .map(|n| n.trim().parse::<f32>().expect("a number"))
             })
             .collect();
-        assert_eq!(numbers.len(), 2 * OFFSETS as usize);
+        assert_eq!(numbers.len(), 2 * MAX_OFFSETS);
         for (k, pair) in numbers.chunks(2).enumerate() {
             let shader = Vec2::new(pair[0], pair[1]);
-            let frames = offset(k as u64);
+            let frames = offset(k as u64, MAX_OFFSETS);
             assert!(
                 (shader - frames).abs().max_element() < 1.0e-6,
                 "{k}: {shader} {frames}"

@@ -79,7 +79,7 @@ pub use frame::{
 pub use image::{ColorImage, DepthImage};
 pub use instance::{Instance, InstanceDesc, Validation};
 pub use pipeline::{Blend, ComputePipeline, Faces, Format, GraphicsDesc, Pipeline};
-pub use storage::StorageImage;
+pub use storage::{StorageFormat, StorageImage};
 pub use surface::{Surface, Window};
 pub use swapchain::Swapchain;
 pub use texture::{MAX_TEXTURE_SIZE, Texture, TextureFormat, mip_sizes};

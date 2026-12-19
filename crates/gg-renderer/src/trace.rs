@@ -363,7 +363,7 @@ impl TracePass {
         uses_queries: bool,
         read: bool,
     ) -> Plan {
-        let traced = plan_traced(graph, skin, room, baking, uses_queries);
+        let traced = plan_traced(graph, skin, room, baking, uses_queries, true);
         let shown = graph.hdr("path traced", size);
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let sums = graph.buffer("path traced light", pixels * 16);
@@ -385,7 +385,7 @@ impl TracePass {
             pass = pass.read_buffer(skin);
         }
         let pass = pass
-            .read_buffer(traced.emitter_tree())
+            .read_buffer(traced.emitter_tree().expect("path tracing plans emitters"))
             .read_buffer(weights)
             .write_buffer(sums)
             .overwrite(shown)
@@ -538,7 +538,11 @@ impl TracePass {
         push.trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
         push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
         push.sums = pass.address(plan.sums);
-        push.tree = pass.address(plan.traced.emitter_tree());
+        push.tree = pass.address(
+            plan.traced
+                .emitter_tree()
+                .expect("path tracing plans emitters"),
+        );
         push.sky = pass.address(plan.sky);
         pass.set_pipeline(&self.pipeline);
         pass.push_constants(bytemuck::bytes_of(&push));

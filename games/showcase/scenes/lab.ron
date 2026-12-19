@@ -208,6 +208,7 @@
                     distance: 100.0,
                     thickness: 0.25,
                     max_roughness: 0.6,
+                    ray_traced: true,
                 )),
                 depth_of_field: None,
                 motion_blur: None,

@@ -2923,8 +2923,8 @@ pub(crate) fn focus_scene(stores: &mut Stores) -> FocusScene {
 /// - What is farther blurs.
 /// - A larger circle behind never spreads past a nearer one's.
 ///
-/// TAA and SMAA blur alike. TAA's edges shimmer no more than docs/DEFECTS.md says. f/1000, an
-/// orthographic projection and the canvas blur nothing.
+/// TAA and SMAA blur alike; temporal CoC resolution keeps focused edges stable under TAA and TAAU.
+/// f/1000, an orthographic projection and the canvas blur nothing.
 pub(crate) fn depth_of_field_blurs_what_is_off_its_focus() {
     const WIDTH: u32 = 640;
     const HEIGHT: u32 = 360;
@@ -3007,6 +3007,51 @@ pub(crate) fn depth_of_field_blurs_what_is_off_its_focus() {
     };
     render_without_ui(&mut renderer, data);
     let beside = frame_pixels(&mut renderer);
+    // Under TAAU (render_scale = 0.5, 32 Halton offsets), warm up past a full offset cycle, then
+    // measure across 32 frames to verify temporal CoC resolution holds edge shimmer down here too.
+    let mut taau_frames = |depth_of_field| {
+        const WARMUP: usize = 40;
+        const MEASURE: usize = 32;
+        for i in 0..WARMUP {
+            let data = RenderData {
+                depth_of_field,
+                antialiasing: Antialiasing::Taa,
+                render_scale: 0.5,
+                cut: i == 0,
+                canvas: &canvas,
+                ..stores.data(viewport, viewpoint, &scene.draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let mut drawn = Vec::with_capacity(MEASURE);
+        for _ in 0..MEASURE {
+            let data = RenderData {
+                depth_of_field,
+                antialiasing: Antialiasing::Taa,
+                render_scale: 0.5,
+                canvas: &canvas,
+                ..stores.data(viewport, viewpoint, &scene.draws)
+            };
+            render_without_ui(&mut renderer, data);
+            drawn.push(frame_pixels(&mut renderer));
+        }
+        drawn
+    };
+    let taau_focused_frames = taau_frames(Some(focus));
+    let taau_sharp_frames = taau_frames(None);
+    // Cut and toggle smoke frames: verify CoC history reset, release, and re-prepare cleanly under
+    // Vulkan synchronization validation.
+    for (depth_of_field, cut) in [(Some(focus), true), (None, false), (Some(focus), false)] {
+        let data = RenderData {
+            depth_of_field,
+            antialiasing: Antialiasing::Taa,
+            render_scale: 0.5,
+            cut,
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, &scene.draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
     shut_down(renderer);
     // 5 pixels into the yellow square, twice its circle, there's no blue. The white behind (a
     // 6.2-pixel circle) stops at its own, even though the red's widens the gather
@@ -3017,12 +3062,11 @@ pub(crate) fn depth_of_field_blurs_what_is_off_its_focus() {
         inside[2] <= 8,
         "the white behind the square just past the focus spreads 5 pixels into it: {inside:?}"
     );
-    // Under TAA, on the focused square's edges, no channel moves over 16 further across the
-    // offsets' cycle than without depth of field. The edge's own pixels take the circle behind in
-    // some frames, about 10 further, as docs/DEFECTS.md says.
+    // Under TAA and TAAU, temporal CoC resolution keeps focused square edges within 3 levels of
+    // the unfocused baseline across a full offset cycle.
     let [gx, gy] = pixel_of(viewpoint, size, scene.focused);
-    let spread = |drawn: &[Vec<u8>], p: [u32; 2]| {
-        let cycle = drawn[drawn.len() - 8..]
+    let spread = |drawn: &[Vec<u8>], window: usize, p: [u32; 2]| {
+        let cycle = drawn[drawn.len() - window..]
             .iter()
             .map(|frame| pixel_at(frame, WIDTH, p));
         let (least, most) = cycle.fold(([u8::MAX; 4], [0; 4]), |(least, most), pixel| {
@@ -3037,12 +3081,21 @@ pub(crate) fn depth_of_field_blurs_what_is_off_its_focus() {
     let across = across.chain((gy + 59..gy + 68).map(|y| [gx + 20, y]));
     for p in across.chain((gx + 59..gx + 68).map(|x| [x, gy])) {
         let (focused, unfocused) = (
-            spread(&antialiased_frames, p),
-            spread(&antialiased_sharp_frames, p),
+            spread(&antialiased_frames, 8, p),
+            spread(&antialiased_sharp_frames, 8, p),
         );
         assert!(
-            focused <= unfocused + 16,
+            focused <= unfocused + 3,
             "antialiased, the edge in focus at {p:?} moves {focused} over the offsets' cycle, \
+             against {unfocused} without depth of field"
+        );
+        let (focused, unfocused) = (
+            spread(&taau_focused_frames, 32, p),
+            spread(&taau_sharp_frames, 32, p),
+        );
+        assert!(
+            focused <= unfocused + 3,
+            "at render_scale 0.5, the edge in focus at {p:?} moves {focused} over 32 frames, \
              against {unfocused} without depth of field"
         );
     }

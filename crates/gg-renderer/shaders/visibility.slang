@@ -11,9 +11,11 @@
 // which pick texture levels and widen roughness as a quad's derivatives would. Applied to the
 // corners as placed the frame before, they give the view's motion; 0 where nothing drew.
 //
-// Where the view reflects, `normal_main` first finds each pixel's smooth shading normal the same
-// way, for reflections.slang's rays: a curved mesh's depth facets aren't smooth. It marks the
-// pixels that show no reflection, which then trace none.
+// Where the view reflects, `normal_main` first finds each pixel's smooth shading normal and world
+// motion the same way, for reflections.slang's rays and ao.slang's history: a curved mesh's depth
+// facets aren't smooth. It marks the pixels that show no reflection, which then trace none. When
+// ambient occlusion runs without reflections, `motion_main` finds world motion alone without
+// reading materials or textures.
 //
 // `ShadePush` and `Shading` match their namesakes in src/mesh/visibility.rs field for field. A
 // change here needs AMD's ISA checked again, under both slangc releases the build may use, as
@@ -59,8 +61,9 @@ struct ShadePush {
     // the material's index, then the tint, then the emissive.
     float4x4* transforms;
     uint* params;
-    // The visibility buffer, bindless, and the view's colors and motion, storage images; for
-    // `normal_main`, its normals, and no motion.
+    // The visibility buffer, bindless, and the view's colors (or normals) and motion, storage
+    // images. `motion` is `NO_MOTION` when `shade_main` skips writing motion already written
+    // earlier.
     uint visibility;
     uint target;
     uint motion;
@@ -70,6 +73,9 @@ struct ShadePush {
 
 // How many pixels across and down a workgroup takes: `GROUP` in src/mesh/visibility.rs.
 static const uint GROUP = 8;
+// Sentinel for `ShadePush::motion` when no motion is written: `NO_MOTION` in
+// src/mesh/visibility.rs. Storage slots start at 0, so 0 cannot mean none.
+static const uint NO_MOTION = 0xFFFFFFFF;
 
 // A corner of the triangle a pixel shows, as the draw placed it.
 struct Placed {
@@ -109,6 +115,7 @@ struct Shown {
     float2 uv_down;
     float4 vertex_color;
     float3 normal;
+    float3 geometric;
     float3 normal_across;
     float3 normal_down;
     float4 tangent;
@@ -119,7 +126,7 @@ struct Shown {
 // index + its view pass; in y, its meshlet and triangle. It takes the material table's address, not
 // the frame: given a frame, slangc 2026 reads the table through a pointer into it, which AMD's
 // driver miscompiles, as model.slang's `shadow_main` says.
-Shown shown_at(Shading shading, Material* materials, uint2 pixel, uint2 seen) {
+Shown shown_at(Shading shading, Material* materials, float4 eye, uint2 pixel, uint2 seen) {
     uint drawn = seen.x - 1;
     Run run = push.runs[drawn >> 1];
     bool second = (drawn & 1) != 0;
@@ -197,7 +204,64 @@ Shown shown_at(Shading shading, Material* materials, uint2 pixel, uint2 seen) {
         + weight_down.y * b.turned.normal + weight_down.z * c.turned.normal) - unit;
     out.tangent =
         weight.x * a.turned.tangent + weight.y * b.turned.tangent + weight.z * c.turned.tangent;
+    float3 view = normalize(eye.xyz - out.world * eye.w);
+    out.geometric = geometric_normal(cross(b.world - a.world, c.world - a.world), view, out.normal);
     return out;
+}
+
+// Only `packed`'s mesh-space position, unpacked as its mesh's `header` says.
+float3 unpack_position(Header header, PackedVertex packed) {
+    float3 steps = float3(packed.position_xy & 0xFFFF, packed.position_xy >> 16,
+                          packed.position_z_sign & 0xFFFF);
+    return header.offset + steps * header.step;
+}
+
+// World-space motion (`world - was`) at `pixel`, where the visibility buffer holds `seen`, without
+// reading materials, params, normals, or textures.
+float3 moved_at(Shading shading, uint2 pixel, uint2 seen) {
+    uint drawn = seen.x - 1;
+    Run run = push.runs[drawn >> 1];
+    bool second = (drawn & 1) != 0;
+    uint slot = second ? shading.slots.y : shading.slots.x;
+    uint meshlets = second ? shading.meshlets.y : shading.meshlets.x;
+    uint entry = meshlets + run.meshlet_draw + 8 + 2 * (seen.y >> 7);
+    uint place = push.commands[entry];
+    uint meshlet = push.commands[entry + 1];
+    float4x4 transform = push.transforms[slot * shading.instances + run.output + place];
+    uint before = second ? shading.previous.y : shading.previous.x;
+    float4x4 previous = push.transforms[before * shading.instances + run.output + place];
+    uint* words = bit_cast<uint*>(run.vertices);
+    Header header = *(Header*)words;
+    uint first_vertex = words[header.meshlets + meshlet * 4];
+    uint byte = words[header.meshlets + meshlet * 4 + 2] + 3 * (seen.y & 0x7F);
+    uint3 local = uint3(byte_of(words[header.triangles + byte / 4], byte),
+                        byte_of(words[header.triangles + (byte + 1) / 4], byte + 1),
+                        byte_of(words[header.triangles + (byte + 2) / 4], byte + 2));
+    uint first = header.meshlet_vertices + first_vertex;
+    uint3 index = uint3(words[first + local.x], words[first + local.y], words[first + local.z]);
+    PackedVertex* vertices = (PackedVertex*)words;
+    float3 pa = unpack_position(header, vertices[HEADER + index.x]);
+    float3 pb = unpack_position(header, vertices[HEADER + index.y]);
+    float3 pc = unpack_position(header, vertices[HEADER + index.z]);
+    float4 wa = mul(transform, float4(pa, 1.0));
+    float4 wb = mul(transform, float4(pb, 1.0));
+    float4 wc = mul(transform, float4(pc, 1.0));
+    float4x4 clip = shading.clip_from_world;
+    float3 ha = mul(clip, wa).xyw;
+    float3 hb = mul(clip, wb).xyw;
+    float3 hc = mul(clip, wc).xyw;
+    float3 ea = cross(hb, hc);
+    float3 eb = cross(hc, ha);
+    float3 ec = cross(ha, hb);
+    float2 step = 2.0 / float2(shading.size);
+    float3 point = float3((float2(pixel) + 0.5) * step - 1.0, 1.0);
+    float3 here = float3(dot(ea, point), dot(eb, point), dot(ec, point));
+    float3 weight = here / (here.x + here.y + here.z);
+    float3 world = weight.x * wa.xyz + weight.y * wb.xyz + weight.z * wc.xyz;
+    float3 was = weight.x * mul(previous, float4(pa, 1.0)).xyz
+        + weight.y * mul(previous, float4(pb, 1.0)).xyz
+        + weight.z * mul(previous, float4(pc, 1.0)).xyz;
+    return world - was;
 }
 
 [shader("compute")]
@@ -211,15 +275,19 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
     uint2 seen = visibilities[push.visibility].Load(int3(pixel.xy, 0));
     if (seen.x == 0) {
         storage[push.target][at] = shading.clear;
-        storage[push.motion][at] = float4(0.0);
+        if (push.motion != NO_MOTION) {
+            storage[push.motion][at] = float4(0.0);
+        }
         return;
     }
     // Loaded whole for its addresses, as model.slang's `shadow_main` says why; the rest read
     // through `frame` where used, as `lit` says why.
     Frame whole = loadAligned<8>(push.frame);
     Frame* frame = push.frame;
-    Shown shown = shown_at(shading, whole.materials, pixel.xy, seen);
-    storage[push.motion][at] = float4(shown.world - shown.was, 0.0);
+    Shown shown = shown_at(shading, whole.materials, frame.eye, pixel.xy, seen);
+    if (push.motion != NO_MOTION) {
+        storage[push.motion][at] = float4(shown.world - shown.was, 0.0);
+    }
     Material material = shown.material;
     float2 uv = shown.uv;
     float2 uv_across = shown.uv_across;
@@ -239,13 +307,14 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
                                          shown.normal_down);
     float4 reflected = reflection(frame, pixel.xy, roughness);
     storage[push.target][at] =
-        lit(frame, whole.lights, whole.coat, material, shown.world, shown.normal, shown.tangent,
-            shown.front, color, surface, roughness, mapped, occlusion, emission, reflected,
-            pixel.xy, true, true);
+        lit(frame, whole.lights, whole.coat, material, shown.world, shown.geometric, shown.normal,
+            shown.tangent, shown.front, color, surface, roughness, mapped, occlusion, emission,
+            reflected, pixel.xy, true, true);
 }
 
 // Each pixel's unit normal in the world, as shading turns it, with its normal map's bumps, in RGB,
-// and `normal_alpha` in alpha, where a meshlet's triangle drew; 0 elsewhere.
+// and `normal_alpha` in alpha, where a meshlet's triangle drew; 0 elsewhere. Also writes world
+// motion into `push.motion` for reflections and ambient occlusion.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void normal_main(uint3 pixel: SV_DispatchThreadID) {
@@ -257,17 +326,43 @@ void normal_main(uint3 pixel: SV_DispatchThreadID) {
     uint2 seen = visibilities[push.visibility].Load(int3(pixel.xy, 0));
     if (seen.x == 0) {
         storage[push.target][at] = float4(0.0);
+        if (push.motion != NO_MOTION) {
+            storage[push.motion][at] = float4(0.0);
+        }
         return;
     }
     // Loaded whole, as model.slang's `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
-    Shown shown = shown_at(shading, frame.materials, pixel.xy, seen);
+    Shown shown = shown_at(shading, frame.materials, frame.eye, pixel.xy, seen);
+    if (push.motion != NO_MOTION) {
+        storage[push.motion][at] = float4(shown.world - shown.was, 0.0);
+    }
     float2 mapped =
         sampled_by(shown.material, 2, shown.uv, shown.uv_across, shown.uv_down).xy * 2.0 - 1.0;
-    float3 vertex_normal;
-    float3 normal = shading_normal(shown.material, shown.normal, shown.tangent, shown.front, mapped,
-                                   vertex_normal);
     float4 surface = sampled_by(shown.material, 1, shown.uv, shown.uv_across, shown.uv_down);
+    float3 view = normalize(frame.eye.xyz - shown.world * frame.eye.w);
+    float3 vertex_normal;
+    float3 normal = adapted_shading_normal(shown.material, shown.geometric, view, shown.normal,
+                                           shown.tangent, shown.front, surface, mapped, true,
+                                           vertex_normal);
     float alpha = normal_alpha(shown.material, surface, frame.reflections.max_roughness);
     storage[push.target][at] = float4(normal, alpha);
+}
+
+// Each pixel's world motion since the frame before, where a meshlet's triangle drew; 0 elsewhere.
+// Runs before ambient occlusion when reflections don't run `normal_main`.
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void motion_main(uint3 pixel: SV_DispatchThreadID) {
+    Shading shading = *push.shading;
+    if (pixel.x >= shading.size.x || pixel.y >= shading.size.y) {
+        return;
+    }
+    uint3 at = uint3(pixel.xy, 0);
+    uint2 seen = visibilities[push.visibility].Load(int3(pixel.xy, 0));
+    if (seen.x == 0) {
+        storage[push.motion][at] = float4(0.0);
+        return;
+    }
+    storage[push.motion][at] = float4(moved_at(shading, pixel.xy, seen), 0.0);
 }

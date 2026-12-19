@@ -8,11 +8,11 @@ use gg_gpu::{Device, Graph, Target};
 
 use crate::atmosphere::AtmosphereData;
 use crate::sky::{SkyLight, SkyLit, Source};
-use crate::{ao, atmosphere, bounce_light, fog, reflections, shadow, sky, taa};
+use crate::{ao, atmosphere, bounce_light, depth_of_field, fog, reflections, shadow, sky, taa};
 
-/// The images frames carry from one to the next: TAA's history, the reflections' kept colors, the
-/// ambient occlusion's history, the atmosphere's tables, the sky's light, the fog's volume, bounce
-/// light's probes and the shadow maps.
+/// The images frames carry from one to the next: TAA's history, depth of field's CoC history, the
+/// reflections' kept colors, the ambient occlusion's history, the atmosphere's tables, the sky's
+/// light, the fog's volume, bounce light's probes and the shadow maps.
 ///
 /// They're kept apart from their passes, because a frame takes their images as targets while
 /// recording. A frame binds the sets it uses as its targets after its output and other windows, in
@@ -21,6 +21,7 @@ use crate::{ao, atmosphere, bounce_light, fog, reflections, shadow, sky, taa};
 #[derive(Default)]
 pub(crate) struct Carried {
     pub(super) taa: taa::History,
+    pub(crate) dof_coc: depth_of_field::History,
     pub(super) reflections: reflections::Images,
     pub(super) ao: ao::History,
     pub(super) tables: atmosphere::Tables,
@@ -34,7 +35,9 @@ pub(crate) struct Carried {
 #[derive(Clone, Copy)]
 pub(super) struct Bound {
     pub(super) windows: usize,
-    pub(super) taa: bool,
+    /// Number of TAA history targets bound this frame (0 when TAA is off; varies with render scale).
+    pub(super) taa: usize,
+    pub(crate) dof_coc: bool,
     pub(super) reflections: bool,
     pub(super) ao: bool,
     pub(super) tables: bool,
@@ -51,6 +54,7 @@ pub(super) struct Bound {
 #[derive(Clone, Copy)]
 pub(super) struct Firsts {
     pub(super) taa: usize,
+    pub(crate) dof_coc: usize,
     pub(super) reflections: usize,
     pub(super) ao: usize,
     pub(super) tables: usize,
@@ -67,7 +71,8 @@ impl Bound {
     pub(super) fn firsts(self) -> Firsts {
         let after = |first: usize, bound: bool, count: usize| first + if bound { count } else { 0 };
         let taa = 1 + self.windows;
-        let reflections = after(taa, self.taa, taa::TARGETS);
+        let dof_coc = taa + self.taa;
+        let reflections = after(dof_coc, self.dof_coc, depth_of_field::COC_TARGETS);
         let ao = after(reflections, self.reflections, reflections::TARGETS);
         let tables = after(ao, self.ao, ao::TARGETS);
         let sky_light = after(tables, self.tables, atmosphere::TARGETS);
@@ -77,6 +82,7 @@ impl Bound {
         let moving_shadows = after(shadows, self.shadows, shadow::TARGETS);
         Firsts {
             taa,
+            dof_coc,
             reflections,
             ao,
             tables,
@@ -176,6 +182,7 @@ impl Carried {
     ) -> impl Iterator<Item = Target<'a>> {
         let Self {
             taa,
+            dof_coc,
             reflections,
             ao,
             tables,
@@ -188,7 +195,24 @@ impl Carried {
         let mut next = 1 + bound.windows;
         let next = &mut next;
         let targets = iter::once(output).chain(windows);
-        let targets = targets.chain(joined(next, firsts.taa, bound.taa.then(|| taa.targets())));
+        let taa_targets = if bound.taa > 0 {
+            debug_assert_eq!(
+                *next, firsts.taa,
+                "carried targets out of order with Bound::firsts"
+            );
+            debug_assert_eq!(
+                bound.taa,
+                taa.target_count(),
+                "Bound::taa disagrees with taa::History::target_count"
+            );
+            *next += bound.taa;
+            Some(taa.targets())
+        } else {
+            None
+        };
+        let targets = targets.chain(taa_targets.into_iter().flatten());
+        let dof_coc = bound.dof_coc.then(|| dof_coc.targets());
+        let targets = targets.chain(joined(next, firsts.dof_coc, dof_coc));
         let reflected = bound.reflections.then(|| reflections.targets());
         let targets = targets.chain(joined(next, firsts.reflections, reflected));
         let targets = targets.chain(joined(next, firsts.ao, bound.ao.then(|| ao.targets())));

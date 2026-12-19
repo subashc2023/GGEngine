@@ -1867,7 +1867,7 @@ impl<'a> Frame<'a> {
             ImageDecl::Target(target) => match &self.targets[target] {
                 Target::Swapchain(swapchain) => swapchain.format().color,
                 Target::Image(image) => image.format().color,
-                Target::Storage(_) => StorageImage::FORMAT,
+                Target::Storage(image) => image.format().vk(),
                 Target::Depth(_) => ImageKind::Depth.format(),
             },
             ImageDecl::Transient { kind, .. } => kind.format(),

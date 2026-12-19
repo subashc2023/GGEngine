@@ -2641,3 +2641,145 @@ pub(crate) fn an_image_sky_renders_as_it_did_before_an_atmosphere() {
     );
     shut_down(renderer);
 }
+
+/// Coarse smooth spheres pass the white-furnace test without black rims or Fresnel blowup.
+///
+/// Four `12×8` coarse smooth spheres (white metal at roughness 0.05 and 0.5, white smooth
+/// dielectric at roughness 0.05, and white matte Lambertian at roughness 1.0) sit under a uniform
+/// white sky of 1. Every covered pixel, including the outermost silhouette ring, stays within
+/// `[0.85, 1.03]` luminance.
+pub(crate) fn coarse_smooth_spheres_pass_the_white_furnace() {
+    const SIDE: u32 = 64;
+    const SPHERES: u32 = 4;
+    const WIDTH: u32 = SIDE * SPHERES;
+    let mut renderer = renderer(WIDTH, SIDE);
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [1.0; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    // Coarse 12-segment by 8-ring smooth sphere whose facets turn sharply from vertex normals at
+    // the silhouette.
+    let ball = sphere(&mut stores.meshes, 0.45, 8, 12);
+    let white = Material {
+        base_color: Vec4::ONE,
+        ..Material::default()
+    };
+    let cases = [
+        (
+            "white metal r=0.05",
+            Material {
+                workflow: metallic(1.0, 0.05),
+                ..white
+            },
+        ),
+        (
+            "white metal r=0.5",
+            Material {
+                workflow: metallic(1.0, 0.5),
+                ..white
+            },
+        ),
+        (
+            "white smooth dielectric r=0.05",
+            Material {
+                workflow: metallic(0.0, 0.05),
+                ..white
+            },
+        ),
+        (
+            "white matte r=1.0",
+            Material {
+                workflow: metallic(0.0, 1.0),
+                specular: 0.0,
+                ..white
+            },
+        ),
+    ];
+    let tilt = Mat4::from_rotation_x(0.35) * Mat4::from_rotation_y(0.25);
+    let mut draws = Draws::default();
+    for (i, (_, material)) in cases.iter().enumerate() {
+        let material = stores.materials.add(material);
+        let draw = MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders);
+        let x = (i as f32 - (SPHERES - 1) as f32 * 0.5) * 1.55;
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * tilt,
+            &draw,
+            0,
+        );
+    }
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 6.0),
+        projection: Projection::Perspective {
+            fov: PI / 12.0,
+            near: 0.5,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([WIDTH, SIDE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    let lit = light_read(&renderer);
+    // Base-color channel draws no sky, giving the exact per-pixel coverage mask of all four
+    // spheres including every silhouette pixel.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            view_mode: Some(ViewMode::Shading(Channel::BaseColor)),
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    let mask = light_read(&renderer);
+    for (i, (label, _)) in cases.iter().enumerate() {
+        let x0 = i as u32 * SIDE;
+        let x1 = x0 + SIDE;
+        let mut covered = 0usize;
+        let mut min_lum = f32::INFINITY;
+        let mut max_lum = f32::NEG_INFINITY;
+        let mut worst_low = [0u32; 2];
+        let mut worst_high = [0u32; 2];
+        for y in 0..SIDE {
+            for x in x0..x1 {
+                let idx = (y * WIDTH + x) as usize;
+                if mask[idx].x <= 0.5 {
+                    continue;
+                }
+                covered += 1;
+                let color = lit[idx];
+                assert!(
+                    color.is_finite(),
+                    "{label} at [{x}, {y}]: non-finite radiance {color}"
+                );
+                let lum = luminance(color);
+                if lum < min_lum {
+                    min_lum = lum;
+                    worst_low = [x, y];
+                }
+                if lum > max_lum {
+                    max_lum = lum;
+                    worst_high = [x, y];
+                }
+            }
+        }
+        assert!(
+            covered >= 400,
+            "{label}: expected at least 400 covered sphere pixels, got {covered}"
+        );
+        assert!(
+            min_lum >= 0.85 && max_lum <= 1.03,
+            "{label}: covered sphere pixels ({covered}) strayed outside [0.85, 1.03]: \
+             min={min_lum:.4} at {worst_low:?}, max={max_lum:.4} at {worst_high:?}"
+        );
+    }
+    shut_down(renderer);
+}

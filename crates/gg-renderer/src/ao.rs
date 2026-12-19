@@ -192,19 +192,23 @@ const _: () = {
 #[derive(Clone, Copy, NoUninit)]
 struct Accumulation {
     previous_clip_from_view: Mat4,
+    previous_clip_from_world: Mat4,
     history: u32,
     accumulated: u32,
     taken: u32,
-    unused: u32,
+    motions: [u32; 2],
+    unused: [u32; 3],
 }
 
 const _: () = {
     assert!(offset_of!(Accumulation, previous_clip_from_view) == 0);
-    assert!(offset_of!(Accumulation, history) == 64);
-    assert!(offset_of!(Accumulation, accumulated) == 68);
-    assert!(offset_of!(Accumulation, taken) == 72);
-    assert!(offset_of!(Accumulation, unused) == 76);
-    assert!(size_of::<Accumulation>() == 80);
+    assert!(offset_of!(Accumulation, previous_clip_from_world) == 64);
+    assert!(offset_of!(Accumulation, history) == 128);
+    assert!(offset_of!(Accumulation, accumulated) == 132);
+    assert!(offset_of!(Accumulation, taken) == 136);
+    assert!(offset_of!(Accumulation, motions) == 140);
+    assert!(offset_of!(Accumulation, unused) == 148);
+    assert!(size_of::<Accumulation>() == 160);
 };
 
 /// Maps the occlusion's view space to where an earlier frame saw each point.
@@ -386,6 +390,7 @@ pub(crate) struct Plan {
     size: [u32; 2],
     view: [u32; 2],
     depths: [ImageId; 2],
+    motions: [Option<ImageId>; 2],
     levels: BufferId,
     /// The occlusion writes them, and the denoises read and write them by turns.
     terms: [BufferId; 2],
@@ -438,22 +443,33 @@ impl AoPass {
     /// Declares frame `frame`'s ambient occlusion in `graph`.
     ///
     /// - It computes at `size`, which is [`occlusion_size`] of `view`, the view's size.
-    /// - It reads `depths`, where the nearest is what's opaque.
+    /// - It reads `depths`, where the nearest is what's opaque, and `motions`, the world-space
+    ///   motion pairing with `depths`, for per-pixel history reprojection in the last denoise.
     /// - It writes an image of the view's size, which shading then samples.
     /// - It's denoised [`DENOISES`] times. The last denoise accumulates into whichever of a
     ///   [`History`]'s two images (targets `first` and `first + 1`) the frame before didn't. It
     ///   accumulates against the other, if `against` gives that frame's matrix
     ///   ([`History::against`]).
     /// - At half size, a last pass upsamples what it accumulated.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each graph input of the occlusion passes is distinct"
+    )]
     pub(crate) fn plan(
         graph: &mut Graph,
         depths: [ImageId; 2],
+        motions: [Option<ImageId>; 2],
         view: [u32; 2],
         size: [u32; 2],
         first: usize,
         frame: u64,
         against: Option<Mat4>,
     ) -> Plan {
+        let distinct_depths = &depths[..if depths[0] == depths[1] { 1 } else { 2 }];
+        let distinct_motions = match motions {
+            [Some(a), Some(b)] if a == b => [Some(a), None],
+            other => other,
+        };
         let (_, bytes) = levels(size);
         let levels = graph.buffer("ambient occlusion view depths", bytes);
         let pixels = u64::from(size[0]) * u64::from(size[1]) * 4;
@@ -467,12 +483,10 @@ impl AoPass {
         let (into, from) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
         let accumulated = images[into];
         let history = against.map(|matrix| (images[from], matrix));
-        let prefilter = graph.compute(label!("ambient occlusion prefilter"));
-        let prefilter = if depths[0] == depths[1] {
-            prefilter.sample(depths[0])
-        } else {
-            prefilter.sample(depths[0]).sample(depths[1])
-        };
+        let prefilter = distinct_depths.iter().fold(
+            graph.compute(label!("ambient occlusion prefilter")),
+            |pass, &depth| pass.sample(depth),
+        );
         let prefilter = prefilter.write_buffer(levels).add();
         let occlusion = (graph.compute(label!("ambient occlusion")))
             .read_buffer(levels)
@@ -488,6 +502,10 @@ impl AoPass {
                     Some((history, _)) => pass.sample(history),
                     None => pass,
                 };
+                let pass = distinct_depths
+                    .iter()
+                    .chain(distinct_motions.iter().flatten())
+                    .fold(pass, |pass, &image| pass.sample(image));
                 let pass = if half { pass } else { pass.overwrite(image) };
                 pass.overwrite(accumulated)
             } else {
@@ -496,18 +514,17 @@ impl AoPass {
             pass.add()
         });
         let upsample = half.then(|| {
-            let pass = graph.compute(label!("ambient occlusion upsample"));
-            let pass = if depths[0] == depths[1] {
-                pass.sample(depths[0])
-            } else {
-                pass.sample(depths[0]).sample(depths[1])
-            };
+            let pass = distinct_depths.iter().fold(
+                graph.compute(label!("ambient occlusion upsample")),
+                |pass, &depth| pass.sample(depth),
+            );
             pass.sample(accumulated).overwrite(image).add()
         });
         Plan {
             size,
             view,
             depths,
+            motions,
             levels,
             terms,
             image,
@@ -582,18 +599,23 @@ impl AoPass {
                     Some((history, previous)) => (pass.sampled(history), Some(previous)),
                     None => (0, None),
                 };
+                let motions =
+                    (plan.motions).map(|motion| motion.map_or(0, |motion| pass.sampled(motion)));
                 let accumulation = Accumulation {
                     previous_clip_from_view: previous.map_or(Mat4::IDENTITY, |previous| {
                         reprojection(previous, seen.world_from_view)
                     }),
+                    previous_clip_from_world: previous.unwrap_or(Mat4::IDENTITY),
                     history,
                     accumulated: pass.storage(plan.accumulated, 0),
                     taken: u32::from(previous.is_some()),
-                    unused: 0,
+                    motions,
+                    unused: [0; 3],
                 };
                 Push {
                     levels: pass.address(plan.levels),
                     terms: pass.address(term(i)),
+                    depths: plan.depths.map(|depth| pass.sampled(depth)),
                     target: match plan.upsample {
                         Some(_) => 0,
                         None => pass.storage(plan.image, 0),

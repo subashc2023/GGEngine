@@ -21,12 +21,14 @@ use crate::mesh::CullPlan;
 use crate::motion_blur::MotionBlurPass;
 use crate::particles::{self, ParticlePass, ParticlePlan};
 use crate::passes::Passes;
-use crate::reflections::ReflectionPass;
+use crate::reflections::{ReflectionPass, RtPlanInputs};
 use crate::shadow::{self, CASCADES, Moving, Redraw, TILES};
 use crate::skin::SkinPlan;
 use crate::smaa::SmaaPass;
+use crate::taa::TaaPass;
 use crate::tonemap::Look;
 use crate::trace::TracePass;
+use crate::traced::{TracedPlan, plan_traced};
 use crate::view::OutlinePass;
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
@@ -150,7 +152,7 @@ impl<'r> Reads<'r> {
         self,
         pass: RenderPass<'g>,
         kept: Option<&CullPlan>,
-        early: [Option<ImageId>; 3],
+        early: [Option<ImageId>; 4],
     ) -> RenderPass<'g> {
         let pass = particled(self.born, culled(kept, skinned(self.skin, pass)));
         let sampled = self.lit().chain(early.into_iter().flatten());
@@ -181,7 +183,12 @@ impl Planner<'_> {
         shadowed: Option<&Shadowed>,
     ) -> ViewPasses {
         let _zone = gg_core::zone!();
-        let skin = (self.passes.skinning).plan(self.graph, data.draws, &self.passes.meshes);
+        let skin = (self.passes.skinning).plan(
+            self.graph,
+            data.draws,
+            &self.passes.meshes,
+            viewing.number,
+        );
         let (raster, shown) = if viewing.raster_skipped {
             if data.list_images {
                 view_mode::list(self.images, self.graph, 0..0);
@@ -350,16 +357,29 @@ impl Planner<'_> {
         }) + usize::from(cover.is_some());
         let cull = (passes.meshes.cull_bounds(data.draws))
             .map(|bounds| CullPlan::new(graph, bounds, drawn));
+        let runs_rt_reflections = viewing.rt_reflections && cull.is_some();
+        let traced = (viewing.bounce.is_some() || runs_rt_reflections).then(|| {
+            plan_traced(
+                graph,
+                skin.map(SkinPlan::buffer),
+                viewing.emitter_room,
+                viewing.baking,
+                viewing.uses_queries,
+                viewing.bounce.is_some(),
+            )
+        });
         let bounce = viewing.bounce.map(|state| {
             let sky = viewing.plan.iter().flat_map(sky::Plan::sampled);
+            let emitter_tree = traced
+                .as_ref()
+                .and_then(TracedPlan::emitter_tree)
+                .expect("before-view traced scene planned with emitters for bounce light");
             BounceLightPass::plan_before(
                 graph,
                 state,
                 sky,
                 skin.map(SkinPlan::buffer),
-                viewing.emitter_room,
-                viewing.baking,
-                viewing.uses_queries,
+                emitter_tree,
             )
         });
         let shadows = shadowed.map(|shadowed| {
@@ -476,6 +496,7 @@ impl Planner<'_> {
         Before {
             particles,
             cull,
+            traced,
             bounce,
             clusters,
             shadows,
@@ -512,7 +533,8 @@ impl Planner<'_> {
         viewing: &Viewing<'_>,
     ) -> (Post, ImageId, ImageId) {
         let graph = &mut *self.graph;
-        let taa = &self.passes.taa;
+        let taa_pass = &self.passes.taa;
+        let depth_of_field = &self.passes.depth_of_field;
         let images = &mut *self.images;
         let Viewing {
             size,
@@ -525,6 +547,8 @@ impl Planner<'_> {
             smaa,
             reflected,
             resolved,
+            dof_coc,
+            dof_coc_first,
             reflections_first,
             read_light,
             ..
@@ -557,8 +581,33 @@ impl Planner<'_> {
             let apart =
                 circle.is_some() || (blur.is_none() && (blooms || grades) && !late) || read_light;
             let drawn = [hdr, depth, motion];
-            taa.plan(graph, resolved, number, size, view_size, drawn, apart)
+            taa_pass.plan(graph, resolved, number, size, view_size, drawn, apart)
         });
+        let coc = taa
+            .as_ref()
+            .zip(circle.filter(depth_of_field::Circle::uses_depth))
+            .filter(|_| dof_coc)
+            .map(|(taa_plan, circle)| {
+                depth_of_field.plan_coc(
+                    graph,
+                    dof_coc_first,
+                    number,
+                    circle,
+                    size,
+                    view_size,
+                    depth,
+                    motion,
+                    taa_plan.prev_depth(),
+                )
+            });
+        debug_assert_eq!(
+            coc.is_some(),
+            dof_coc,
+            "temporal CoC resolve planned iff its carried history is bound"
+        );
+        let taa_keep_depth = taa
+            .as_ref()
+            .map(|taa_plan| TaaPass::plan_keep_depth(graph, taa_plan));
         let smaa = smaa.then(|| SmaaPass::plan(graph, hdr, size));
         let unlisted = unlisted_from.map_or(0..0, |from| from..graph.images().count());
         let shown = taa.as_ref().map_or(hdr, taa::Plan::shown);
@@ -574,8 +623,17 @@ impl Planner<'_> {
         let from_viewport = data.from_viewport;
         let metered = data.auto_exposure.is_some() && data.view_mode.is_none();
         let exposure = metered.then(|| ExposurePass::plan(graph, shown, post_size, from_viewport));
-        let focus = circle
-            .map(|circle| DepthOfFieldPass::plan(graph, circle, shown, depth, post_size, size));
+        let focus = circle.map(|circle| {
+            DepthOfFieldPass::plan(
+                graph,
+                circle,
+                shown,
+                depth,
+                coc.as_ref().map(depth_of_field::CocPlan::image),
+                post_size,
+                size,
+            )
+        });
         let blur = blur
             .map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], post_size, size));
         let shown = blur.as_ref().map_or(shown, motion_blur::Plan::blurred);
@@ -620,6 +678,8 @@ impl Planner<'_> {
         }
         let post = Post {
             taa,
+            coc,
+            taa_keep_depth,
             smaa,
             keep,
             exposure,
@@ -768,6 +828,7 @@ fn plan_draws(
         occluded_against,
         occlusion_size,
         traced,
+        rt_reflections,
         reflections_first,
         occlusion_first,
         ..
@@ -779,6 +840,7 @@ fn plan_draws(
         clusters,
         shadows,
         cover,
+        ..
     } = before;
     let reads = Reads::new(skin, particles, clusters, shadows, bounce, data, viewing);
     let hdr = graph.hdr("view colors", size);
@@ -789,7 +851,7 @@ fn plan_draws(
     let depth = graph.depth("view depth", size);
     // Adds a view pass named `label` that draws over those before it and shades as it draws.
     let shading =
-        |graph: &mut Graph, label, kept: Option<&CullPlan>, early: [Option<ImageId>; 3]| {
+        |graph: &mut Graph, label, kept: Option<&CullPlan>, early: [Option<ImageId>; 4]| {
             let pass = reads.shading(graph.render(label), kept, early);
             pass.keep(hdr).keep(ids).keep(motion).keep(depth).add()
         };
@@ -812,7 +874,7 @@ fn plan_draws(
             culled(cull.as_ref(), first).depth(opaque_depth)
         }
         (None, None) => {
-            let first = reads.shading(graph.render(label!("view")), cull.as_ref(), [None; 3]);
+            let first = reads.shading(graph.render(label!("view")), cull.as_ref(), [None; 4]);
             first
                 .clear(hdr, data.clear_color)
                 .ids(ids)
@@ -841,7 +903,7 @@ fn plan_draws(
                 let second = cull.drawn(skinned(skin, graph.render(label)));
                 second.keep(opaque_depth).add()
             }
-            (None, None) => shading(graph, label!("view second"), Some(&*cull), [None; 3]),
+            (None, None) => shading(graph, label!("view second"), Some(&*cull), [None; 4]),
         }
     });
     let cull = cull.as_ref();
@@ -854,15 +916,37 @@ fn plan_draws(
             (visibility.filter(|_| traced.is_some()).zip(cull)).map(|(visibility, cull)| {
                 let normals = graph.normals("view normals", size);
                 let find = graph.compute(label!("view normals")).sample(visibility);
-                (cull.shaded(find).overwrite(normals).add(), normals)
+                let pass = cull.shaded(find).overwrite(normals).overwrite(motion).add();
+                (pass, normals)
             });
+        let motion_pass = (visibility
+            .filter(|_| occluded.is_some() && traced.is_none())
+            .zip(cull))
+        .map(|(visibility, cull)| {
+            let find = graph.compute(label!("view motion")).sample(visibility);
+            cull.shaded(find).overwrite(motion).add()
+        });
+        let opaque_motion = opaque_depth.map(|_| graph.motion("opaque motion", size));
         let drawn_normals = opaque_depth
             .filter(|_| traced.is_some())
-            .map(|opaque_depth| {
+            .zip(opaque_motion)
+            .map(|(opaque_depth, opaque_motion)| {
                 let normals = graph.normals("opaque normals", size);
                 let draw = skinned(skin, graph.render(label!("opaque normals")));
-                let draw = culled(cull, draw).clear(normals, [0.0; 4]);
+                let draw = culled(cull, draw)
+                    .clear(normals, [0.0; 4])
+                    .motion(opaque_motion);
                 (draw.keep(opaque_depth).add(), normals)
+            });
+        let drawn_motion = opaque_depth
+            .filter(|_| occluded.is_some() && traced.is_none())
+            .zip(opaque_motion)
+            .map(|(opaque_depth, opaque_motion)| {
+                let draw = skinned(skin, graph.render(label!("opaque motion")));
+                culled(cull, draw)
+                    .clear(opaque_motion, [0.0; 4])
+                    .keep(opaque_depth)
+                    .add()
             });
         let back = traced.is_some().then(|| {
             let back = graph.depth("opaque back depth", size);
@@ -871,11 +955,19 @@ fn plan_draws(
         });
         let alone = opaque_depth.unwrap_or(depth);
         let depths = [if visibility.is_some() { depth } else { alone }, alone];
+        let early_motion = normals.is_some() || motion_pass.is_some();
+        let motions = match (early_motion, opaque_motion) {
+            (true, Some(opaque_motion)) => [Some(motion), Some(opaque_motion)],
+            (true, None) => [Some(motion), Some(motion)],
+            (false, Some(opaque_motion)) => [Some(opaque_motion), Some(opaque_motion)],
+            (false, None) => [None, None],
+        };
         let ao = occluded.map(|_| {
             let against = occluded_against;
             AoPass::plan(
                 graph,
                 depths,
+                motions,
                 size,
                 occlusion_size,
                 occlusion_first,
@@ -887,18 +979,38 @@ fn plan_draws(
         let found = [normals, drawn_normals].map(|pair| pair.map(|(_, normals)| normals));
         // The back faces are drawn whenever the view traces reflections.
         let reflections = back.map(|(_, back)| {
-            ReflectionPass::plan(graph, reflections_first, depths, back, found, size)
+            let rt_inputs = rt_reflections.then(|| RtPlanInputs {
+                skin: reads.skin.map(SkinPlan::buffer),
+                clusters: reads.clusters.map(|clusters| clusters.buffer),
+                shadows: reads.maps,
+                passing: reads.passing,
+                bounce: reads.probes,
+                sky: reads.sky.map(sky::Plan::sampled),
+            });
+            ReflectionPass::plan(
+                graph,
+                reflections_first,
+                depths,
+                back,
+                found,
+                motions,
+                size,
+                rt_inputs,
+            )
         });
         EarlyPasses {
             depth: rest,
             normals,
+            motion: motion_pass,
             drawn_normals,
+            drawn_motion,
+            early_motion,
             back,
             ao,
             reflections,
         }
     });
-    let sampled_early = early.as_ref().map_or([None; 3], EarlyPasses::sampled);
+    let sampled_early = early.as_ref().map_or([None; 4], EarlyPasses::sampled);
     let opaque = match (visibility.zip(cull), second, early) {
         (Some((visibility, cull)), Some(second), early) => {
             let shade = graph.compute(label!("view shading")).sample(visibility);
@@ -908,7 +1020,14 @@ fn plan_draws(
                 Some(clusters) => shade.read_buffer(clusters.buffer),
                 None => shade,
             };
-            let shade = cull.shaded(shade).overwrite(hdr).overwrite(motion).add();
+            let shade = cull.shaded(shade).overwrite(hdr);
+            let early_motion = early.as_ref().is_some_and(|early| early.early_motion);
+            let shade = if early_motion {
+                shade
+            } else {
+                shade.overwrite(motion)
+            };
+            let shade = shade.add();
             let rest = shading(graph, label!("view rest"), Some(cull), sampled_early);
             Opaque::Visibility {
                 visibility,

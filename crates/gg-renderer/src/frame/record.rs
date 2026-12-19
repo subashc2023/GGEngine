@@ -10,17 +10,17 @@ use super::{
 };
 use crate::atmosphere::AerialData;
 use crate::behind::{BehindData, SplitData};
-use crate::bounce_light::ProbesData;
+use crate::bounce_light::{ProbesData, StaticInputs};
 use crate::cluster::ClusterData;
 use crate::display::OutputLight;
 use crate::fog::FogData;
 use crate::light::GpuLight;
 use crate::mesh::{
-    Casting, CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Part, Runs, Shaded, Uploaded,
-    Way,
+    Casting, CullPlan, CullView, FIRST, FrameData, MeshPass, Motion, Normals, Part, Runs, Shaded,
+    Uploaded, Way,
 };
 use crate::particles::{Emitted, ParticleDraws};
-use crate::reflections::ReflectionData;
+use crate::reflections::{ReflectionData, ReflectionPlanesData};
 use crate::shadow::{self, CASCADES, OUTLINE, ShadowData, TILES};
 use crate::skin::SkinPlan;
 use crate::sky::{SkyData, SkyLit, Source};
@@ -29,10 +29,6 @@ use crate::{
     Channel, DrawCounts, Reflections, RenderData, ViewMode, ao, atmosphere, exposure, fog,
     reflections, taa, view_mode,
 };
-
-/// The frames of noise the sky's specular taps turn through under TAA: `noise_at`'s 64 in
-/// `shaders/common.slang`.
-const SKY_NOISE_FRAMES: u64 = 64;
 
 /// What the passes before the view's draws leave its draws.
 struct Prepared {
@@ -302,6 +298,7 @@ impl Recorder<'_> {
             behind: BehindData::default(),
             split: SplitData::default(),
             probes: ProbesData::default(),
+            reflection_planes: ReflectionPlanesData::default(),
         }
     }
 
@@ -426,7 +423,11 @@ impl Recorder<'_> {
             frame.upload(bytemuck::cast_slice(gpu_lights))?.address()
         };
         let shared = FrameData {
-            mip_bias: libm::log2f(upscale::mip_scale(viewing.size, viewing.view_size)),
+            mip_bias: libm::log2f(upscale::texture_scale(
+                viewing.size,
+                viewing.view_size,
+                viewing.antialiased,
+            )),
             ..self.frame_data(data, exposure, lights, gpu_lights.len() as u32)
         };
         // The part of the frame's data that the casters, the visibility buffer's draws and the
@@ -455,6 +456,18 @@ impl Recorder<'_> {
         } else {
             partial
         };
+        // Builds or refits the traced scene once before any before-view ray-tracing pass runs.
+        if let Some(traced_plan) = &before.traced {
+            let traced = (self.passes.traced.as_mut()).expect("made as the frame decided it");
+            traced.record(
+                frame,
+                traced_plan,
+                &self.passes.meshes,
+                skin_buffer,
+                self.passes.meshes.coat_address(),
+                partial,
+            )?;
+        }
         // Bounce light's probes, before the view's draws: its rays share this frame's uploaded
         // light array and take the unadapted scene exposure (`data.exposure`).
         if let Some(plan) = &before.bounce {
@@ -470,17 +483,23 @@ impl Recorder<'_> {
                     ..shared
                 }
             };
-            let bounce = (self.passes.bounce_light.as_ref()).expect("made as the frame decided it");
-            let traced = (self.passes.traced.as_mut()).expect("made as the frame decided it");
+            let bounce = (self.passes.bounce_light.as_mut()).expect("made as the frame decided it");
+            let traced = (self.passes.traced.as_ref()).expect("made as the frame decided it");
+            let static_inputs = StaticInputs {
+                draws: data.draws,
+                lights: self.passes.lighting.lights(),
+                sky: viewing.sky,
+                sky_prefiltered: viewing.plan.is_some(),
+                atmosphere: data.atmosphere,
+            };
             bounce.record_before(
                 frame,
                 plan,
                 traced,
                 &self.passes.meshes,
-                skin_buffer,
-                partial,
                 lights,
                 data.exposure,
+                static_inputs,
                 traced_data,
             )?;
         }
@@ -646,6 +665,14 @@ impl Recorder<'_> {
         let (before, drawn) = (&full.before, &full.drawn);
         let cull = before.cull.as_ref();
         let meshes = &self.passes.meshes;
+        // The ambient occlusion's and reflections' view-to-clip matrix, off by the frame's offset
+        // as it's drawn, and the reflections' view-to-world.
+        let aspect = data.viewport.aspect();
+        let clip_from_view = taa::jitter(jitter) * data.viewpoint.projection_matrix(aspect);
+        let world_from_view = Mat4::from_rotation_translation(
+            data.viewpoint.rotation,
+            data.viewpoint.position.as_vec3(),
+        );
         // The view's data. Its shading pass samples the sky's light, the shadows' maps, the
         // ambient occlusion and the reflections through `sampled`'s indices.
         let early = drawn.opaque.early();
@@ -676,7 +703,8 @@ impl Recorder<'_> {
                 radiance,
                 radiance_size,
                 sky_noise: if viewing.antialiased {
-                    1 + (viewing.number % SKY_NOISE_FRAMES) as u32
+                    let offsets = taa::offsets_for(viewing.size, viewing.view_size);
+                    self.passes.taa.sky_noise(offsets, viewing.unjittered)
                 } else {
                     0
                 },
@@ -700,18 +728,13 @@ impl Recorder<'_> {
                     .flatten()
                     .map(|plan| plan.data(sampled))
                     .unwrap_or_default(),
+                reflection_planes: reflections
+                    .map(|plan| plan.planes_data(sampled, ao::Unprojection::new(clip_from_view)))
+                    .unwrap_or_default(),
                 ..shared
             };
             (shared, lit)
         };
-        // The ambient occlusion's and reflections' view-to-clip matrix, off by the frame's offset
-        // as it's drawn, and the reflections' view-to-world.
-        let aspect = data.viewport.aspect();
-        let clip_from_view = taa::jitter(jitter) * data.viewpoint.projection_matrix(aspect);
-        let world_from_view = Mat4::from_rotation_translation(
-            data.viewpoint.rotation,
-            data.viewpoint.position.as_vec3(),
-        );
         let occlusion_seen = occluded.map(|mut settings| {
             let bounce_spacing = bounce_lit
                 .then(|| {
@@ -746,6 +769,40 @@ impl Recorder<'_> {
                     ),
                 },
             );
+        let rt_frame_data = |sampled: &dyn Fn(ImageId) -> u32| {
+            let lit = sky_data(viewing, sampled);
+            let shadows = (before.shadows.as_ref()).map(|shadows| {
+                let passing = (shadows.passing).map(|passing| passing.map(|(_, map)| sampled(map)));
+                shadows.cascades.data(shadows.maps.map(sampled), passing)
+            });
+            let shadow_places = (before.shadows.as_ref())
+                .map_or([Vec4::ZERO; CASCADES], |shadows| shadows.cascades.places());
+            let [radiance, radiance_size] = lit.map_or([0; 2], |sky| sky.radiance);
+            FrameData {
+                lights: view_lights,
+                sky: lit.map(|sky| sky.data).unwrap_or_default(),
+                radiance,
+                radiance_size,
+                shadows: shadows.unwrap_or_default(),
+                shadow_places,
+                clusters,
+                probes: bounce_lit
+                    .then_some(before.bounce.as_ref())
+                    .flatten()
+                    .map(|plan| plan.data(sampled))
+                    .unwrap_or_default(),
+                ..shared
+            }
+        };
+        let rt_record = viewing.rt_reflections.then(|| reflections::RtRecordInputs {
+            traced: self
+                .passes
+                .traced
+                .as_ref()
+                .expect("made when ray-traced reflections are enabled"),
+            coat: meshes.coat_address(),
+            frame_data: &rt_frame_data,
+        });
         // Records the occlusion and reflections `early` has, as the frame's next passes.
         let (ao_pass, reflection_pass) = (&self.passes.ao, &self.passes.reflections);
         let record_early = |frame: &mut Frame<'_>, early: &EarlyPasses| {
@@ -753,7 +810,7 @@ impl Recorder<'_> {
                 ao_pass.record(frame, plan, seen)?;
             }
             if let (Some(plan), Some(seen)) = (&early.reflections, &reflections_seen) {
-                reflection_pass.record(frame, plan, seen)?;
+                reflection_pass.record(frame, plan, seen, rt_record.as_ref())?;
             }
             Ok::<_, Error>(())
         };
@@ -777,20 +834,24 @@ impl Recorder<'_> {
             }
             Ok::<_, Error>(())
         };
-        // Draws the normals of the culled runs whose depth only was drawn, where they're nearest,
-        // then the far sides. It draws all those runs, or, with `beside_visibility`, those drawn
-        // other than into the visibility buffer.
-        let draw_reflected =
+        // Draws the normals and/or motion of the culled runs whose depth only was drawn, where
+        // they're nearest, then the far sides. It draws all those runs, or, with
+        // `beside_visibility`, those drawn other than into the visibility buffer.
+        let draw_early =
             |frame: &mut Frame<'_>, early: &EarlyPasses, plan: &CullPlan, beside_visibility| {
                 if let Some((drawn, _)) = early.drawn_normals {
                     draw_kept(frame, drawn, plan, Way::Normals { beside_visibility })?;
+                }
+                if let Some(drawn) = early.drawn_motion {
+                    draw_kept(frame, drawn, plan, Way::Motion { beside_visibility })?;
                 }
                 if let Some((back, _)) = early.back {
                     draw_kept(frame, back, plan, Way::BackFaces)?;
                 }
                 Ok::<_, Error>(())
             };
-        let mip_scale = upscale::mip_scale(viewing.size, viewing.view_size);
+        let mip_scale =
+            upscale::texture_scale(viewing.size, viewing.view_size, viewing.antialiased);
         // Draws what's opaque as `Opaque` says, and opens the pass that draws the sky and the runs
         // after: the view's rest, its pass after the occlusion and reflections, or, drawn forward,
         // its first pass.
@@ -839,13 +900,26 @@ impl Recorder<'_> {
                             mip_scale,
                             visibility,
                             normals,
+                            motion: drawn.motion,
                             frame: partial,
                         };
                         meshes.find_normals(&mut pass, plan, &view)?;
                     }
-                    draw_reflected(frame, early, plan, true)?;
+                    if let Some(find) = early.motion {
+                        let mut pass = frame.compute(find);
+                        let view = Motion {
+                            clip_from_world: view_projection,
+                            size,
+                            visibility,
+                            motion: drawn.motion,
+                            frame: partial,
+                        };
+                        meshes.find_motion(&mut pass, plan, &view)?;
+                    }
+                    draw_early(frame, early, plan, true)?;
                     record_early(frame, early)?;
                 }
+                let early_motion = early.as_ref().is_some_and(|early| early.early_motion);
                 let mut shade = frame.compute(shade);
                 let (frame_data, lit) = view_data(&|image| shade.sampled(image));
                 let shared = shade.upload(bytemuck::bytes_of(&frame_data))?.address();
@@ -856,7 +930,7 @@ impl Recorder<'_> {
                     mip_scale,
                     visibility,
                     colors: drawn.hdr,
-                    motion: drawn.motion,
+                    motion: (!early_motion).then_some(drawn.motion),
                     frame: shared,
                 };
                 meshes.shade(&mut shade, plan, &seen)?;
@@ -882,7 +956,7 @@ impl Recorder<'_> {
                     (frame.render(second)).expect("the graph's own images are always there");
                 draw_depth(&mut pass, Runs::Culled(plan, plan.second()), false)?;
                 drop(pass);
-                draw_reflected(frame, early, plan, false)?;
+                draw_early(frame, early, plan, false)?;
                 record_early(frame, early)?;
                 let mut pass =
                     (frame.render(view)).expect("the graph's own images are always there");
@@ -1102,6 +1176,7 @@ impl Recorder<'_> {
             && drawn.fog.is_none()
             && frame_data.aerial == AerialData::default()
             && frame_data.reflections == ReflectionData::default()
+            && frame_data.reflection_planes == ReflectionPlanesData::default()
             && frame_data.view_mode == 0
             && frame_data.mip_bias == 0.0
         {
@@ -1113,6 +1188,7 @@ impl Recorder<'_> {
                 fog: FogData::default(),
                 aerial: AerialData::default(),
                 reflections: ReflectionData::default(),
+                reflection_planes: ReflectionPlanesData::default(),
                 view_mode: 0,
                 mip_bias: 0.0,
                 ..frame_data
@@ -1150,6 +1226,12 @@ impl Recorder<'_> {
         };
         if let Some(plan) = &post.taa {
             self.passes.taa.resolve(frame, plan, drawn)?;
+        }
+        if let Some(plan) = &post.coc {
+            self.passes.depth_of_field.record_coc(frame, plan, drawn)?;
+        }
+        if let (Some(keep_depth), Some(plan)) = (post.taa_keep_depth, &post.taa) {
+            self.passes.taa.record_keep_depth(frame, keep_depth, plan);
         }
         if let Some(plan) = &post.smaa {
             let smaa = self

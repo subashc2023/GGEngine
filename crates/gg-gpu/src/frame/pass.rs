@@ -104,7 +104,9 @@ impl<'a> Frame<'a> {
             Some(color) => Format::new(self.format_of(color)),
             None => Format::new(vk::Format::UNDEFINED),
         };
-        let mut attachments = [vk::RenderingAttachmentInfo::default(); 3];
+        let mut color_attachment = None;
+        let mut ids_attachment = None;
+        let mut motion_attachment = None;
         let mut depth_attachment = None;
         for &(image, use_) in uses {
             let (_, view, _) = self.parts(image);
@@ -138,24 +140,27 @@ impl<'a> Frame<'a> {
                             float32: clear.unwrap_or_default(),
                         }
                     };
-                    attachments[0] =
+                    color_attachment = Some(
                         attachment
                             .load_op(clear.map_or(vk::AttachmentLoadOp::LOAD, |_| {
                                 vk::AttachmentLoadOp::CLEAR
                             }))
-                            .clear_value(vk::ClearValue { color });
+                            .clear_value(vk::ClearValue { color }),
+                    );
                 }
                 Use::Ids { kept } => {
                     format = format.with_ids();
-                    attachments[1] = attachment.load_op(load(kept)).clear_value(vk::ClearValue {
-                        color: vk::ClearColorValue { uint32: [0; 4] },
-                    });
+                    ids_attachment =
+                        Some(attachment.load_op(load(kept)).clear_value(vk::ClearValue {
+                            color: vk::ClearColorValue { uint32: [0; 4] },
+                        }));
                 }
                 Use::Motion { kept } => {
                     format = format.with_motion();
-                    attachments[2] = attachment.load_op(load(kept)).clear_value(vk::ClearValue {
-                        color: vk::ClearColorValue { float32: [0.0; 4] },
-                    });
+                    motion_attachment =
+                        Some(attachment.load_op(load(kept)).clear_value(vk::ClearValue {
+                            color: vk::ClearColorValue { float32: [0.0; 4] },
+                        }));
                 }
                 Use::Depth { kept } => {
                     format = format.with_depth();
@@ -174,10 +179,16 @@ impl<'a> Frame<'a> {
                 | Use::CopyDestination => {}
             }
         }
-        // Motion is only beside IDs, as the graph checked, so the attachments are in order.
-        let colors = usize::from(color.is_some())
-            + usize::from(format.ids != vk::Format::UNDEFINED)
-            + usize::from(format.motion != vk::Format::UNDEFINED);
+        // Pack present color attachments contiguously in order: color, IDs, motion.
+        let mut attachments = [vk::RenderingAttachmentInfo::default(); 3];
+        let mut colors = 0;
+        for attachment in [color_attachment, ids_attachment, motion_attachment]
+            .into_iter()
+            .flatten()
+        {
+            attachments[colors] = attachment;
+            colors += 1;
+        }
         let attachments = &attachments[..colors];
         let mut rendering = vk::RenderingInfo::default()
             .render_area(area)

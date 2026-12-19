@@ -12,10 +12,11 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, AmbientOcclusion, Antialiasing, Births, Bursts, Circle, Draws, Emission,
-    EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, ModelVertex, PackedVertex,
-    Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, SkyImage,
-    Sprite, TRACED_BOUNCES, Texels, Texture, Tonemapper, Viewpoint, Viewport, Volume, Workflow,
+    AlphaMode, AmbientOcclusion, Antialiasing, Births, BounceLight, Bursts, Circle, Draws,
+    Emission, EmitterShape, Fog, Glyph, Map, Material, Mesh, MeshDraw, Meshes, ModelVertex,
+    PackedVertex, Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer,
+    Sampled, Settings, SkyImage, Sprite, TRACED_BOUNCES, Texels, Texture, Tonemapper, Viewpoint,
+    Viewport, Volume, Workflow,
 };
 
 use crate::cycles::{Finish, draw_triangles, flat};
@@ -2761,4 +2762,256 @@ pub(crate) fn nested_solid_glass_preserves_outer_absorption_and_relative_ior() {
         "nested glass green/blue {center} should suffer no inner Fresnel loss (~0.92)"
     );
     shut_down(renderer);
+}
+
+/// Smooth glass reflections stay sharp at higher resolution and respect indoor DDGI probes.
+///
+/// First, a smooth (`roughness = 0.0`) thin pane at `256×256` mirrors a sharp black-to-white wall
+/// edge: the reflected transition stays crisp within two pixels of the seam instead of blurring
+/// across mip levels. Second, a clear solid glass sphere inside a closed room lit by bounce light
+/// under a bright outdoor sky (`20.0`) modulates sky fallback via DDGI probes so no bright outdoor
+/// sky leaks into indoor refractions or internal reflections.
+pub(crate) fn smooth_glass_reflection_stays_sharp_and_respects_indoor_probes() {
+    // Part 1: Sharp reflection of a vertical black/white edge on smooth glass at 256×256.
+    {
+        const SIZE: u32 = 256;
+        let eye = Vec3::new(0.0, 2.5, 3.0);
+        let forward = (Vec3::new(0.0, 0.5, -1.5) - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let viewpoint = Viewpoint {
+            position: eye.as_dvec3(),
+            rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+            projection: Projection::Perspective {
+                fov: math::to_radians(50.0),
+                near: 0.1,
+            },
+        };
+        let viewport = filling([SIZE, SIZE]);
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.1; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let unlit = |gray: f32| Material {
+            base_color: Vec4::new(gray, gray, gray, 1.0),
+            unlit: true,
+            double_sided: true,
+            ..Material::default()
+        };
+        let [black, white] =
+            [unlit(0.0), unlit(1.0)].map(|material| stores.materials.add(&material));
+        let pane = stores.materials.add(
+            &Finish::Pane {
+                color: Vec3::ONE,
+                roughness: 0.0,
+                ior: 1.5,
+            }
+            .material(),
+        );
+        let floor = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+        let dark_wall =
+            MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+        let bright_wall =
+            MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+        let pane = MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(8.0, 8.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(-4.0, 4.6, -3.5),
+            ),
+            &dark_wall,
+            0,
+        );
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(8.0, 8.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(4.0, 4.6, -3.5),
+            ),
+            &bright_wall,
+            0,
+        );
+        draws.push_draw(facing_up(4.0, Vec3::new(0.0, 0.5, -1.0)), &pane, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let light = light_read(&renderer);
+        let [_, row] = pixel_of(viewpoint, [SIZE, SIZE], Vec3::new(0.0, 0.5, -1.0));
+        let sample = |x: u32| light[(row * SIZE + x) as usize].y;
+        let dark_plateau = sample(SIZE / 2 - 16);
+        let bright_plateau = sample(SIZE / 2 + 16);
+        let left_near = sample(SIZE / 2 - 2);
+        let right_near = sample(SIZE / 2 + 1);
+        assert!(
+            dark_plateau < 0.005 && bright_plateau > 0.1,
+            "unexpected smooth glass reflection plateaus at row {row}: dark {dark_plateau}, \
+             bright {bright_plateau}"
+        );
+        assert!(
+            left_near < 0.05 * bright_plateau && right_near > 0.95 * bright_plateau,
+            "smooth glass reflection blurred across the edge at 256×256: left {left_near}, right \
+             {right_near}, bright plateau {bright_plateau}"
+        );
+        shut_down(renderer);
+    }
+
+    // Part 2: Closed DDGI-lit room glass does not leak bright outdoor sky through `sky_toward`.
+    {
+        const SIZE: u32 = 64;
+        let bounce_settings = Settings {
+            bounce_light: true,
+            ..settings(None)
+        };
+        let mut renderer =
+            Renderer::headless_on(&harness::instance(), &bounce_settings, SIZE, SIZE)
+                .expect("a renderer");
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [20.0; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let box_faces = |low: Vec3, high: Vec3| -> Vec<[Vec3; 4]> {
+            [Vec3::Z, Vec3::X, Vec3::Y]
+                .into_iter()
+                .flat_map(|axis| {
+                    let (u, v) = (
+                        Vec3::new(axis.z, axis.x, axis.y),
+                        Vec3::new(axis.y, axis.z, axis.x),
+                    );
+                    [(axis, u, v), (-axis, v, u)].map(|(out, u, v)| {
+                        [-u - v, u - v, u + v, v - u]
+                            .map(|at| low + (out + at + Vec3::ONE) * 0.5 * (high - low))
+                    })
+                })
+                .collect()
+        };
+        let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+        let wall = Material {
+            base_color: Vec4::new(0.4, 0.4, 0.4, 1.0),
+            workflow: metallic(0.0, 0.95),
+            ..Material::default()
+        };
+        let lamp = Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            workflow: metallic(0.0, 1.0),
+            emissive: Vec3::splat(0.5),
+            ..Material::default()
+        };
+        let mut draws = Draws::default();
+        let slabs = [
+            (
+                "floor",
+                Vec3::new(-3.1, -0.6, -3.1),
+                Vec3::new(3.1, 0.0, 3.1),
+            ),
+            (
+                "ceiling",
+                Vec3::new(-3.1, 3.0, -3.1),
+                Vec3::new(3.1, 3.6, 3.1),
+            ),
+            (
+                "back wall",
+                Vec3::new(-3.1, -0.6, -3.1),
+                Vec3::new(3.1, 3.6, -2.5),
+            ),
+            (
+                "front wall",
+                Vec3::new(-3.1, -0.6, 2.5),
+                Vec3::new(3.1, 3.6, 3.1),
+            ),
+            (
+                "left wall",
+                Vec3::new(-3.1, -0.6, -3.1),
+                Vec3::new(-2.5, 3.6, 3.1),
+            ),
+            (
+                "right wall",
+                Vec3::new(2.5, -0.6, -3.1),
+                Vec3::new(3.1, 3.6, 3.1),
+            ),
+        ];
+        for (name, low, high) in slabs {
+            let vertices = flat(box_faces(low, high).iter().map(|corners| (corners, &uvs)));
+            draw_triangles(&mut stores, &mut draws, name, &vertices, &wall);
+        }
+        let lamp_faces = box_faces(Vec3::new(-0.8, 2.85, -1.2), Vec3::new(0.8, 2.99, 0.2));
+        draw_triangles(
+            &mut stores,
+            &mut draws,
+            "ceiling lamp",
+            &flat(lamp_faces.iter().map(|corners| (corners, &uvs))),
+            &lamp,
+        );
+        let ball = sphere(&mut stores.meshes, 0.45, 20, 40);
+        let glass = stores.materials.add(
+            &Finish::Glass {
+                color: Vec3::ONE,
+                roughness: 0.0,
+                ior: 1.5,
+                absorbs: None,
+            }
+            .material(),
+        );
+        let ball = MeshDraw::with_material(ball, glass, &stores.materials, &mut stores.shaders);
+        draws.push_draw(Mat4::from_translation(Vec3::new(0.0, 1.5, -0.4)), &ball, 0);
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 1.5, 1.3),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: math::to_radians(50.0),
+                near: 0.1,
+            },
+        };
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        // Without bounce probes, solid glass TIR / refraction falls back to the 20.0 outdoor sky.
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let unprobed = light_read(&renderer);
+        let max_unprobed = unprobed
+            .iter()
+            .map(|p| p.max_element())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_unprobed > 2.0,
+            "expected unprobed indoor glass to sample bright sky, got max {max_unprobed}"
+        );
+        // With bounce probes settled inside the closed room, outdoor sky is occluded (`sky_vis ≈ 0`).
+        let bounce = BounceLight { spacing: 0.5 };
+        for frame in 1..=120 {
+            let data = RenderData {
+                bounce_light: Some(bounce),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame >= 2 && !renderer.bounce_light_settling() {
+                break;
+            }
+        }
+        let probed = light_read(&renderer);
+        let mut max_probed = 0.0f32;
+        for (i, pixel) in probed.iter().enumerate() {
+            assert!(
+                pixel.is_finite() && pixel.min_element() >= 0.0,
+                "indoor probed glass pixel {i} invalid: {pixel:?}"
+            );
+            max_probed = max_probed.max(pixel.max_element());
+        }
+        assert!(
+            max_probed < 1.5,
+            "indoor DDGI-lit glass leaked bright outdoor sky: max {max_probed} (unprobed \
+             {max_unprobed})"
+        );
+        shut_down(renderer);
+    }
 }

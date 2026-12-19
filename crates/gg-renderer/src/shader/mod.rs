@@ -1572,7 +1572,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 996 bytes, past the 984 the engine's take",
+                "its frame's data, Frame, take 1028 bytes, past the 1008 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );

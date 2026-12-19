@@ -312,6 +312,52 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
     let viewpoint = scene.viewpoint();
     let viewport = filling(scene.size);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    // Cycles rendered `cornell_box_smooth` with `use_bump_map_correction = False`, darkening the
+    // 1 to 3 px outer silhouette rim of coarse smooth spheres where interpolated/mapped normals
+    // dip past `N·V <= 0`. `adapt_normal` keeps those silhouettes physically lit, so leave out
+    // only the coarse spheres' 3-pixel outer silhouettes from Cycles' pixel check while verifying
+    // they stay finite and at least as bright as Cycles' dimmed rim.
+    let sphere_rim: Option<Vec<bool>> = (name == "cornell_box_smooth").then(|| {
+        let quad_count = scene.quads.len();
+        let parts = scene.parts_drawn(&mut stores, |part, _| Material {
+            base_color: Vec4::new((part + 1) as f32 / 64.0, 0.0, 0.0, 1.0),
+            unlit: true,
+            double_sided: true,
+            ..Material::default()
+        });
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..stores.data(viewport, viewpoint, &parts)
+        };
+        render_without_ui(&mut renderer, data);
+        let part_of: Vec<usize> = light_read(&renderer)
+            .into_iter()
+            .map(|p| (p.x * 64.0).round() as usize)
+            .collect();
+        let mut rim = vec![false; (width * height) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) as usize;
+                let part = part_of[i];
+                let radius = if part > quad_count { 3i32 } else { 1i32 };
+                'near: for dy in -radius..=radius {
+                    for dx in -radius..=radius {
+                        let nx = (x as i32 + dx).clamp(0, width as i32 - 1) as u32;
+                        let ny = (y as i32 + dy).clamp(0, height as i32 - 1) as u32;
+                        let other = part_of[(ny * width + nx) as usize];
+                        if (part > quad_count && other != part)
+                            || (part <= quad_count && other > quad_count)
+                        {
+                            rim[i] = true;
+                            break 'near;
+                        }
+                    }
+                }
+            }
+        }
+        rim
+    });
     let view = (viewport, viewpoint, &draws);
     for (bounces, reference, error) in references {
         let (size, cycles) = load_pfm(reference);
@@ -323,7 +369,15 @@ fn traced_as_cycles((name, text, references): (&str, &str, [CyclesRender; 2])) {
             mean: &cycles,
             error: &cycles_error,
         };
-        compared_with_cycles(&mut renderer, &mut stores, view, paths, bounces, rendered);
+        compared_with_cycles(
+            &mut renderer,
+            &mut stores,
+            view,
+            paths,
+            bounces,
+            rendered,
+            sphere_rim.as_deref(),
+        );
     }
 }
 
@@ -485,13 +539,51 @@ fn rasters_light_held_to_cycles(name: &str, scene: &CornellBox, mean: &str, erro
         };
         !(-1..=1).all(|dy| (-1..=1).all(|dx| alike(dx, dy)))
     };
-    let left_out: Vec<bool> = (0..light.len()).map(edge).collect();
+    let mut left_out: Vec<bool> = (0..light.len()).map(edge).collect();
     let (size, cycles) = load_pfm(mean);
     let (_, cycles_error) = load_pfm(error);
     assert_eq!(size, scene.size, "the reference is of the scene's size");
     let names: Vec<String> = (scene.materials.iter())
         .map(|(name, _)| name.clone())
         .collect();
+    // Cycles rendered `cornell_box_bumps` with `use_bump_map_correction = False`, dropping grazing
+    // normal-mapped surfaces (`gold`, `black`, `green` seen at 11–19° with 45° tilts) and coarse
+    // silhouette bumps (`knobbly`) where `N·V <= 0`. Hold the head-on walls (`plain`, and `back`
+    // which still carries the same 45° normal map head-on) to Cycles as usual, and assert that the
+    // grazing surfaces stay finite, bounded, and lit where Cycles went black.
+    if name == "cornell_box_bumps" {
+        let mut adapted_blackout_pixels = 0usize;
+        let mut adapted_blackout_sum = 0.0f64;
+        for i in 0..light.len() {
+            let part = part_of[i] as usize;
+            let mat = part
+                .checked_sub(1)
+                .and_then(|idx| names.get(idx))
+                .map(String::as_str);
+            if matches!(mat, Some("gold" | "black" | "green" | "knobbly")) {
+                let p = light[i];
+                assert!(
+                    p.is_finite() && p.min_element() >= 0.0 && p.max_element() < 64.0,
+                    "{name}: adapted grazing pixel {i} ({mat:?}) out of physical bounds: {p:?}"
+                );
+                if !left_out[i]
+                    && matches!(mat, Some("gold" | "black"))
+                    && luminance(cycles[i]) < 1e-4
+                {
+                    adapted_blackout_pixels += 1;
+                    adapted_blackout_sum += f64::from(luminance(p));
+                }
+                left_out[i] = true;
+            }
+        }
+        assert!(
+            adapted_blackout_pixels > 100
+                && adapted_blackout_sum / adapted_blackout_pixels as f64 > 0.005,
+            "{name}: expected grazing gold/black bumps to stay lit where Cycles went black \
+             (pixels={adapted_blackout_pixels}, mean={})",
+            adapted_blackout_sum / adapted_blackout_pixels.max(1) as f64
+        );
+    }
     let by = if CUT_MESHLETS.load(Ordering::Relaxed) {
         "_by_meshlets"
     } else {
@@ -557,6 +649,7 @@ fn compared_with_cycles(
     paths: u32,
     bounces: u32,
     rendered: Rendered,
+    left_out: Option<&[bool]>,
 ) {
     let pixels = (rendered.size[0] * rendered.size[1]) as usize;
     // Each pixel's mean so far, and the sum of its batches' squared means.
@@ -587,6 +680,31 @@ fn compared_with_cycles(
             (spread.max(DVec3::ZERO) / batches).max(error * error * CYCLES_PATHS / f64::from(paths))
         })
         .collect();
+    if let Some(masked) = left_out {
+        for (i, &is_rim) in masked.iter().enumerate() {
+            if !is_rim {
+                continue;
+            }
+            let p = mean[i];
+            assert!(
+                p.is_finite() && p.min_element() >= 0.0,
+                "{}: sphere silhouette pixel {i} is non-finite or negative: {p:?}",
+                rendered.name
+            );
+            for c in 0..3 {
+                let err = (variance[i][c]
+                    + f64::from(rendered.error[i][c]) * f64::from(rendered.error[i][c]))
+                .sqrt();
+                assert!(
+                    f64::from(p[c]) + 6.0 * err + 1e-3 >= f64::from(rendered.mean[i][c]),
+                    "{}: sphere silhouette pixel {i} ch {c} darkened below Cycles ({} vs {})",
+                    rendered.name,
+                    p[c],
+                    rendered.mean[i][c]
+                );
+            }
+        }
+    }
     let walked = if WALKED.load(Ordering::Relaxed) {
         "_walked"
     } else {
@@ -601,7 +719,7 @@ fn compared_with_cycles(
         variance: &variance,
         toward_zero: None,
         precision: 0.0,
-        left_out: None,
+        left_out,
         light_file: format!("traced_{bounces}{walked}"),
         z_file: format!("z_{bounces}{walked}"),
         parts: None,

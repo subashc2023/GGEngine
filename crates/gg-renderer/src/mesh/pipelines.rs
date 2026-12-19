@@ -42,7 +42,8 @@ impl Geometry<'_> {
     /// The pipeline blends by `blend`, and writes IDs if `ids` ([`shader::Added::ids`]). If it
     /// writes depth, this also makes its depth-only pipelines, by its geometry, and by
     /// `shadow_main` if its shadows are cut out. If it writes depth, this also makes its normals
-    /// pipeline by `normal_main`, if it has their module. With a module of what passes through, it
+    /// and motion pipelines by `normal_main` and `motion_main`, if it has their module. With a
+    /// module of what passes through, it
     /// also makes the pipeline that multiplies the view's colors by that first. With a module of
     /// back faces, its pipeline writes depth too, as glass that bends light does, and this makes
     /// the pipeline drawing its solids' back faces. With either, as glass has, this also makes the
@@ -102,8 +103,8 @@ impl Geometry<'_> {
                 },
             )
         };
-        // Normals go into an HDR-format image. They test against the depth-only depth without
-        // writing it, so only what's nearest there draws.
+        // Normals and motion go into HDR and motion images. They test against the depth-only depth
+        // without writing it, so only what's nearest there draws.
         let normals = |name: &str, spirv, constants: &[u32]| {
             Pipeline::graphics(
                 device,
@@ -113,7 +114,28 @@ impl Geometry<'_> {
                     vertex: self.entry,
                     mesh: self.mesh,
                     fragment: Some(c"normal_main"),
-                    format: Format::HDR.with_depth(),
+                    format: Format::HDR.with_motion().with_depth(),
+                    blend: Blend::Opaque,
+                    depth_write: false,
+                    ids_write: false,
+                    depth_bias: 0.0,
+                    depth_clamp: false,
+                    constants,
+                },
+            )
+        };
+        // Motion alone goes into a motion image, testing against the depth-only depth without
+        // writing it, when ambient occlusion runs without reflections.
+        let motion = |name: &str, spirv, constants: &[u32]| {
+            Pipeline::graphics(
+                device,
+                &GraphicsDesc {
+                    name,
+                    spirv,
+                    vertex: self.entry,
+                    mesh: self.mesh,
+                    fragment: Some(c"motion_main"),
+                    format: Format::MOTION.with_depth(),
                     blend: Blend::Opaque,
                     depth_write: false,
                     ids_write: false,
@@ -183,7 +205,8 @@ impl Geometry<'_> {
         let normals_spirv = self.normals.filter(|_| writes_depth);
         // Each on a thread of its own, because a driver compiles a pipeline's shaders as it's made.
         thread::scope(|scope| {
-            let (shaded, depth_only, normals, through) = (&shaded, &depth_only, &normals, &through);
+            let (shaded, depth_only, normals, motion, through) =
+                (&shaded, &depth_only, &normals, &motion, &through);
             let (backs, cast) = (&backs, &passing);
             let pipeline = parallel::make(scope, move || shaded(name, &[]));
             let back_faces = (self.backs)
@@ -216,10 +239,13 @@ impl Geometry<'_> {
                         normals(&format!("{name} normals"), spirv, &[])
                     })
                 });
-                (parallel::make(scope, both), normals)
+                let motion = normals_spirv.map(|spirv| {
+                    parallel::make(scope, move || motion(&format!("{name} motion"), spirv, &[]))
+                });
+                (parallel::make(scope, both), normals, motion)
             });
-            // Depth samples the view's textures only through `shadow_main`, and shadow maps have
-            // their own pixels.
+            // Depth and motion sample the view's textures only for masked shaders (`self.shadow`),
+            // and shadow maps have their own pixels.
             let scaled = scaled.then(|| {
                 let made =
                     parallel::make(scope, move || shaded(&format!("{name} scaled"), &SCALED));
@@ -233,32 +259,42 @@ impl Geometry<'_> {
                         normals(&format!("{name} normals scaled"), spirv, &SCALED)
                     })
                 });
+                let motion = normals_spirv
+                    .filter(|_| self.shadow.is_some())
+                    .map(|spirv| {
+                        parallel::make(scope, move || {
+                            motion(&format!("{name} motion scaled"), spirv, &SCALED)
+                        })
+                    });
                 let passing = (self.through).map(|spirv| {
                     parallel::make(scope, move || {
                         through(&format!("{name} through scaled"), spirv, &SCALED)
                     })
                 });
-                (made, depth, normals, passing)
+                (made, depth, normals, motion, passing)
             });
             let shaded = pipeline.made()?;
             let through = passing.map(Making::made).transpose()?;
             let backs = back_faces.map(Making::made).transpose()?;
             let passing = casting.map(Making::made).transpose()?;
             let glass_depth = glass_depth.map(Making::made).transpose()?;
-            let depth_only = depth.map(|(both, normals)| {
+            let depth_only = depth.map(|(both, normals, motion)| {
                 let (shadow, view) = both.made()?;
                 let normals = normals.map(Making::made).transpose()?;
+                let motion = motion.map(Making::made).transpose()?;
                 Ok::<_, Error>(DepthOnly {
                     shadow,
                     view,
                     normals,
+                    motion,
                 })
             });
-            let scaled = scaled.map(|(made, depth, normals, passing)| {
+            let scaled = scaled.map(|(made, depth, normals, motion, passing)| {
                 Ok::<_, Error>(Scaled {
                     shaded: made.made()?,
                     depth: depth.map(Making::made).transpose()?,
                     normals: normals.map(Making::made).transpose()?,
+                    motion: motion.map(Making::made).transpose()?,
                     through: passing.map(Making::made).transpose()?,
                 })
             });

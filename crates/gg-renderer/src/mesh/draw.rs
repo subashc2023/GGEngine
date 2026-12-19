@@ -297,6 +297,17 @@ impl MeshPass {
                         .and_then(|scaled| scaled.normals.as_ref())
                         .unwrap_or(normals)
                 }
+                (Way::Motion { beside_visibility }, visible) => {
+                    let Some(motion) = depth_only.as_ref().and_then(|d| d.motion.as_ref()) else {
+                        continue;
+                    };
+                    if beside_visibility && visible.is_some() {
+                        continue;
+                    }
+                    scaled
+                        .and_then(|scaled| scaled.motion.as_ref())
+                        .unwrap_or(motion)
+                }
                 (Way::BackFaces, _) => {
                     let Some(depth_only) = depth_only else {
                         continue;
@@ -513,12 +524,19 @@ pub(crate) enum Way {
     /// Only depth, for the view's ambient occlusion, by the depth pipelines of runs that write
     /// depth. Beside a visibility buffer, not the runs the buffer holds.
     Depth { beside_visibility: bool },
-    /// Normals for reflections, where nearest in [`Way::Depth`]'s depth.
+    /// Normals and motion for reflections and ambient occlusion, where nearest in [`Way::Depth`]'s
+    /// depth.
     ///
     /// They are drawn by the opaque and masked model shaders' normals pipelines. Beside a
     /// visibility buffer, not the runs the buffer covers. Reflections find the rest's normals from
     /// depth.
     Normals { beside_visibility: bool },
+    /// World motion for ambient occlusion when reflections don't draw normals, where nearest in
+    /// [`Way::Depth`]'s depth.
+    ///
+    /// Drawn by the opaque and masked model shaders' motion pipelines. Beside a visibility buffer,
+    /// not the runs the buffer covers.
+    Motion { beside_visibility: bool },
     /// The depth of the far sides of what's opaque, for reflections.
     ///
     /// It draws culled runs, by the depth pipelines of those that write depth, with faces flipped.
@@ -925,6 +943,10 @@ pub(crate) struct FrameData {
     /// Bounce light's probes ([`ProbesData`](crate::bounce_light::ProbesData)). All zeros without
     /// bounce light, and in passes that don't shade the view or trace probe rays.
     pub(crate) probes: crate::bounce_light::ProbesData,
+    /// The reflections' plane-distance pyramid
+    /// ([`ReflectionPlanesData`](crate::reflections::ReflectionPlanesData)). All zeros without
+    /// reflections, and in passes that don't shade the view.
+    pub(crate) reflection_planes: crate::reflections::ReflectionPlanesData,
 }
 
 const _: () = {
@@ -942,5 +964,6 @@ const _: () = {
     assert!(offset_of!(FrameData, behind) == 752);
     assert!(offset_of!(FrameData, split) == 864);
     assert!(offset_of!(FrameData, probes) == 872);
-    assert!(size_of::<FrameData>() == 984);
+    assert!(offset_of!(FrameData, reflection_planes) == 984);
+    assert!(size_of::<FrameData>() == 1008);
 };

@@ -24,14 +24,19 @@ use std::mem::offset_of;
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
-use gg_core::math::{Mat4, Vec3};
+use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_core::{Result, label};
 use gg_gpu::{
-    BufferId, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageImage, Target,
-    mip_sizes,
+    BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageFormat,
+    StorageImage, Target, mip_sizes,
 };
 
 use crate::ao::Unprojection;
+use crate::bounce_light;
+use crate::mesh::FrameData;
+use crate::shadow::CASCADES;
+use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
+use crate::traced::TracedScene;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reflections.spv"));
 
@@ -85,6 +90,11 @@ pub struct Reflections {
     /// materials past it trace no rays, so a lower one costs less. If it isn't positive and finite,
     /// nothing reflects, and none of it runs.
     pub max_roughness: f32,
+    /// Whether screen-space reflection misses fall back to ray-traced reflections.
+    ///
+    /// False by default (screen-space reflections alone). On a renderer that traces nothing
+    /// ([`Tracing::Off`](crate::Tracing::Off)), reflections fall back to screen-space tracing.
+    pub ray_traced: bool,
 }
 
 impl Default for Reflections {
@@ -93,6 +103,7 @@ impl Default for Reflections {
             distance: 100.0,
             thickness: 0.25,
             max_roughness: 0.6,
+            ray_traced: false,
         }
     }
 }
@@ -122,6 +133,25 @@ const _: () = {
     assert!(offset_of!(ReflectionData, max_roughness) == 8);
 };
 
+/// The reflections' plane-distance pyramid part of the frame's data: `ReflectionPlanes` in
+/// `shaders/mesh.slang`, field for field. All 0 for none.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, NoUninit)]
+pub(crate) struct ReflectionPlanesData {
+    pub(crate) view_mul: Vec2,
+    pub(crate) view_add: Vec2,
+    pub(crate) planes: u32,
+    pub(crate) _pad: u32,
+}
+
+const _: () = {
+    assert!(size_of::<ReflectionPlanesData>() == 24);
+    assert!(offset_of!(ReflectionPlanesData, view_mul) == 0);
+    assert!(offset_of!(ReflectionPlanesData, view_add) == 8);
+    assert!(offset_of!(ReflectionPlanesData, planes) == 16);
+    assert!(offset_of!(ReflectionPlanesData, _pad) == 20);
+};
+
 impl ReflectionData {
     /// What the passes that find normals for the trace read: the roughness past which they mark a
     /// surface as showing no reflection.
@@ -139,6 +169,40 @@ impl ReflectionData {
         }
     }
 }
+
+/// `RtReflectionData` in `shaders/trace.slang`, field for field (128 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct RtReflectionData {
+    world_from_ahead: Mat4,
+    view_mul: [f32; 2],
+    view_add: [f32; 2],
+    depth_mul: f32,
+    depth_add: f32,
+    distance: f32,
+    _pad0: u32,
+    size: [u32; 2],
+    depths: [u32; 2],
+    reflected: u32,
+    surfaces: u32,
+    _pad1: [u32; 2],
+}
+
+const _: () = {
+    assert!(size_of::<RtReflectionData>() == 128);
+    assert!(offset_of!(RtReflectionData, world_from_ahead) == 0);
+    assert!(offset_of!(RtReflectionData, view_mul) == 64);
+    assert!(offset_of!(RtReflectionData, view_add) == 72);
+    assert!(offset_of!(RtReflectionData, depth_mul) == 80);
+    assert!(offset_of!(RtReflectionData, depth_add) == 84);
+    assert!(offset_of!(RtReflectionData, distance) == 88);
+    assert!(offset_of!(RtReflectionData, _pad0) == 92);
+    assert!(offset_of!(RtReflectionData, size) == 96);
+    assert!(offset_of!(RtReflectionData, depths) == 104);
+    assert!(offset_of!(RtReflectionData, reflected) == 112);
+    assert!(offset_of!(RtReflectionData, surfaces) == 116);
+    assert!(offset_of!(RtReflectionData, _pad1) == 120);
+};
 
 /// `Trace` in `shaders/reflections.slang`, field for field.
 #[repr(C)]
@@ -161,11 +225,15 @@ struct Trace {
     scale: f32,
     normals: [u32; 2],
     rays: u32,
-    unused: [u32; 2],
+    planes: u32,
+    motions: [u32; 2],
+    rt_flags: u32,
+    rt_max_roughness: f32,
+    unused0: u32,
 }
 
 const _: () = {
-    assert!(size_of::<Trace>() == 256);
+    assert!(size_of::<Trace>() == 272);
     assert!(offset_of!(Trace, previous_clip_from_view) == 0);
     assert!(offset_of!(Trace, view_from_world) == 64);
     assert!(offset_of!(Trace, view_mul) == 128);
@@ -173,7 +241,12 @@ const _: () = {
     assert!(offset_of!(Trace, starts) == 184);
     assert!(offset_of!(Trace, scale) == 232);
     assert!(offset_of!(Trace, normals) == 236);
-    assert!(offset_of!(Trace, unused) == 248);
+    assert!(offset_of!(Trace, rays) == 244);
+    assert!(offset_of!(Trace, planes) == 248);
+    assert!(offset_of!(Trace, motions) == 252);
+    assert!(offset_of!(Trace, rt_flags) == 260);
+    assert!(offset_of!(Trace, rt_max_roughness) == 264);
+    assert!(offset_of!(Trace, unused0) == 268);
 };
 
 /// `Push` in `shaders/reflections.slang`, field for field, for every pass.
@@ -192,11 +265,14 @@ struct Push {
     depth_mul: f32,
     depth_add: f32,
     thickness: f32,
+    planes: [u32; 2],
+    missed_pixels: u64,
+    dispatch_args: u64,
 }
 
 const _: () = {
     assert!(size_of::<Push>() <= 128);
-    assert!(size_of::<Push>() == 72);
+    assert!(size_of::<Push>() == 96);
     assert!(offset_of!(Push, pyramid) == 0);
     assert!(offset_of!(Push, trace) == 8);
     assert!(offset_of!(Push, depths) == 16);
@@ -204,6 +280,9 @@ const _: () = {
     assert!(offset_of!(Push, source_size) == 32);
     assert!(offset_of!(Push, surfaces) == 48);
     assert!(offset_of!(Push, thickness) == 68);
+    assert!(offset_of!(Push, planes) == 72);
+    assert!(offset_of!(Push, missed_pixels) == 80);
+    assert!(offset_of!(Push, dispatch_args) == 88);
 };
 
 /// The size of depth pyramid level `level`: the view's halved that many times, rounded up.
@@ -234,12 +313,13 @@ fn pyramid(size: [u32; 2]) -> (usize, [u32; MOST_LEVELS], u64) {
 }
 
 /// Frame targets an [`Images`] takes, from [`ReflectionPass::plan`]'s `first`.
-pub(crate) const TARGETS: usize = 3;
+pub(crate) const TARGETS: usize = 4;
 
 /// The reflections' images, kept from frame to frame.
 ///
 /// - The view's colors, as the last reflecting frame kept them.
-/// - The view's reflections and their surfaces, in levels, [`padded`].
+/// - The view's reflections, their surfaces and their plane-distance pyramid, in levels,
+///   [`padded`].
 ///
 /// They are remade when the view's size changes, and dropped by a frame without reflections.
 /// Either forgets how the last frame drew the kept colors. They are apart from [`ReflectionPass`]
@@ -283,8 +363,16 @@ impl Images {
         self.forget();
         let kept = StorageImage::new(device, size, 1, false, "reflections kept")?;
         let in_levels = |name| StorageImage::new(device, padded(size), LEVELS, false, name);
+        let reflected = in_levels("reflections")?;
         let surfaces = in_levels("reflections surfaces")?;
-        self.images = Some([kept, in_levels("reflections")?, surfaces]);
+        let planes = StorageImage::with_format(
+            device,
+            padded(size),
+            LEVELS,
+            StorageFormat::Rg32f,
+            "reflection planes",
+        )?;
+        self.images = Some([kept, reflected, surfaces, planes]);
         Ok(())
     }
 
@@ -297,12 +385,26 @@ impl Images {
         self.last = None;
     }
 
-    /// What frame `frame` traces against, if the frame before kept colors at `size`.
+    /// Forgets the kept colors, keeping the images allocated.
+    ///
+    /// A cut calls this so the view never reprojects into colors from before the cut, even if the
+    /// cut frame doesn't render.
+    pub(crate) fn cut(&mut self) {
+        self.last = None;
+    }
+
+    /// What frame `frame` traces against, if the frame before kept colors at `size` and the view
+    /// isn't `cut`.
     ///
     /// It is the world-to-clip matrix (without antialiasing's offset) and exposure of those colors.
-    pub(crate) fn traced_against(&self, frame: u64, size: [u32; 2]) -> Option<(Mat4, f32)> {
+    pub(crate) fn traced_against(
+        &self,
+        frame: u64,
+        size: [u32; 2],
+        cut: bool,
+    ) -> Option<(Mat4, f32)> {
         (self.last)
-            .filter(|last| last.frame + 1 == frame && last.size == size)
+            .filter(|last| !cut && last.frame + 1 == frame && last.size == size)
             .map(|last| (last.clip_from_world, last.exposure))
     }
 
@@ -349,13 +451,47 @@ impl Images {
 
 /// Traces the view's reflections and keeps its colors.
 ///
-/// Its pipelines are the depth pyramid (first level and the rest), trace, blur, and keep.
+/// Its pipelines are the depth pyramid (first level and the rest), trace, indirect dispatch
+/// preparation, optional ray-traced fallback (built lazily on first active frame), blur, and keep.
 pub(crate) struct ReflectionPass {
     depth: ComputePipeline,
     reduce: ComputePipeline,
     trace: ComputePipeline,
+    prepare_dispatch: ComputePipeline,
+    rt: Option<ComputePipeline>,
     blur: ComputePipeline,
     keep: ComputePipeline,
+    /// Whether a frame asking for ray-traced reflections without a traced scene was warned of.
+    pub(crate) warned_no_rt: bool,
+}
+
+/// Graph resources read by `rt_reflections_main` when ray-traced reflection fallback is planned.
+#[derive(Clone, Copy)]
+pub(crate) struct RtPlanInputs {
+    pub(crate) skin: Option<BufferId>,
+    pub(crate) clusters: Option<BufferId>,
+    pub(crate) shadows: Option<[ImageId; CASCADES]>,
+    pub(crate) passing: Option<[ImageId; CASCADES]>,
+    pub(crate) bounce: Option<[ImageId; bounce_light::TARGETS]>,
+    pub(crate) sky: Option<[ImageId; 4]>,
+}
+
+/// Callback building [`FrameData`] for ray-traced reflection shading from a bindless lookup.
+pub(crate) type RtFrameDataFn<'a> = dyn Fn(&dyn Fn(ImageId) -> u32) -> FrameData + 'a;
+
+/// Runtime inputs for recording the ray-traced reflection fallback pass.
+pub(crate) struct RtRecordInputs<'a> {
+    pub(crate) traced: &'a TracedScene,
+    pub(crate) coat: u64,
+    pub(crate) frame_data: &'a RtFrameDataFn<'a>,
+}
+
+/// Ray-traced reflection fallback buffers and passes inside [`Plan`].
+struct RtPlan {
+    missed_pixels: BufferId,
+    dispatch_args: BufferId,
+    prepare_dispatch: PassId,
+    rt_pass: PassId,
 }
 
 /// A frame's reflections in its graph.
@@ -364,19 +500,27 @@ pub(crate) struct Plan {
     depths: [ImageId; 2],
     back: ImageId,
     normals: [Option<ImageId>; 2],
+    motions: [Option<ImageId>; 2],
     pyramid: BufferId,
     levels: [Option<PassId>; MOST_LEVELS],
     kept: ImageId,
     reflected: ImageId,
     surfaces: ImageId,
+    planes: ImageId,
     trace: PassId,
+    rt: Option<RtPlan>,
     blurs: [PassId; LEVELS as usize - 1],
 }
 
 impl Plan {
-    /// What shading samples: the reflections and their surfaces.
-    pub(crate) fn sampled(&self) -> [ImageId; 2] {
-        [self.reflected, self.surfaces]
+    /// Whether this plan includes the ray-traced reflection fallback passes.
+    pub(crate) fn has_rt(&self) -> bool {
+        self.rt.is_some()
+    }
+
+    /// What shading samples: the reflections, their surfaces and their planes.
+    pub(crate) fn sampled(&self) -> [ImageId; 3] {
+        [self.reflected, self.surfaces, self.planes]
     }
 
     /// The reflections' part of the frame's data, for `settings`.
@@ -391,6 +535,24 @@ impl Plan {
             colors: sampled(self.reflected),
             surfaces: sampled(self.surfaces),
             max_roughness: settings.max_roughness,
+        }
+    }
+
+    /// The reflections' plane-distance pyramid part of the frame's data, for `unprojection`.
+    ///
+    /// Scales `view_mul` per pixel so shading reconstructs view-space positions directly from pixel
+    /// and mip-texel coordinates.
+    pub(crate) fn planes_data(
+        &self,
+        sampled: impl Fn(ImageId) -> u32,
+        unprojection: Unprojection,
+    ) -> ReflectionPlanesData {
+        let size = Vec2::new(self.size[0] as f32, self.size[1] as f32);
+        ReflectionPlanesData {
+            view_mul: unprojection.view_mul / size,
+            view_add: unprojection.view_add,
+            planes: sampled(self.planes),
+            _pad: 0,
         }
     }
 }
@@ -427,9 +589,36 @@ impl ReflectionPass {
             depth: pipeline("reflections depth", c"depth_main")?,
             reduce: pipeline("reflections depth levels", c"reduce_main")?,
             trace: pipeline("reflections", c"trace_main")?,
+            prepare_dispatch: pipeline("reflections dispatch", c"prepare_dispatch_main")?,
+            rt: None,
             blur: pipeline("reflections blur", c"blur_main")?,
             keep: pipeline("reflections keep", c"keep_main")?,
+            warned_no_rt: false,
         })
+    }
+
+    /// Lazily builds the ray-traced reflection fallback pipeline on first active frame.
+    pub(crate) fn ensure_rt(&mut self, device: &Arc<Device>, uses_queries: bool) -> Result<()> {
+        if self.rt.is_some() {
+            return Ok(());
+        }
+        let spirv = if uses_queries { QUERIED } else { WALKED };
+        self.rt = Some(ComputePipeline::new(
+            device,
+            "reflections rt",
+            spirv,
+            c"rt_reflections_main",
+        )?);
+        Ok(())
+    }
+
+    /// Upper-bounds extra frame-arena bytes uploaded by [`record`](Self::record) when ray-traced
+    /// reflections run.
+    pub(crate) fn rt_upload_bytes() -> u64 {
+        let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
+        aligned(size_of::<RtReflectionData>())
+            + aligned(size_of::<TraceData>())
+            + aligned(size_of::<FrameData>())
     }
 
     /// Declares the reflections at `size` in `graph`.
@@ -440,31 +629,58 @@ impl ReflectionPass {
     ///   there is one;
     /// - `back`: the depth of what's opaque's nearest back faces
     ///   ([`Way::BackFaces`](crate::mesh::Way::BackFaces));
-    /// - the shading `normals` an earlier pass found.
+    /// - the shading `normals` an earlier pass found;
+    /// - the world-space `motions` pairing with `depths`, for reprojecting moving hits;
+    /// - optional `rt` graph dependencies for the ray-traced reflection fallback passes.
     ///
     /// They trace against the colors the frame before kept in the [`Images`]' first, at target
-    /// `first`. They trace into its second and third, at `first + 1` and `first + 2`. The passes:
+    /// `first`. They trace into its second, third and fourth, at `first + 1`, `first + 2` and
+    /// `first + 3`. The passes:
     ///
     /// - the depth pyramid's levels, in a buffer of the graph's;
-    /// - the trace, into the first level of the reflections and of their surfaces;
+    /// - the trace, into the first level of the reflections, their surfaces and their planes;
+    /// - optional dispatch preparation and ray-traced fallback over SSR misses;
     /// - the blurs of the levels after.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each graph planning input is passed separately"
+    )]
     pub(crate) fn plan(
         graph: &mut Graph,
         first: usize,
         depths: [ImageId; 2],
         back: ImageId,
         normals: [Option<ImageId>; 2],
+        motions: [Option<ImageId>; 2],
         size: [u32; 2],
+        rt: Option<RtPlanInputs>,
     ) -> Plan {
-        // Each depth once; the two may be one image.
+        // Each depth and motion once; a pair may name one image twice.
         let distinct = &depths[..if depths[0] == depths[1] { 1 } else { 2 }];
+        let distinct_motions = match motions {
+            [Some(a), Some(b)] if a == b => [Some(a), None],
+            other => other,
+        };
         let (count, _, bytes) = pyramid(size);
         let pyramid = graph.buffer("reflections depth pyramid", bytes);
+        let rt_buffers = rt.map(|inputs| {
+            let pixels = u64::from(size[0]) * u64::from(size[1]);
+            let missed_pixels = graph.buffer("reflections missed", pixels * 4);
+            let dispatch_args = graph.buffer("reflections dispatch", 16);
+            (inputs, missed_pixels, dispatch_args)
+        });
         let mut levels = [None; MOST_LEVELS];
         for (i, level) in levels.iter_mut().take(count).enumerate() {
             let pass = graph.compute(label!("reflections depth"));
             let pass = match i {
-                0 => (distinct.iter().chain([&back])).fold(pass, |pass, &depth| pass.sample(depth)),
+                0 => {
+                    let pass = (distinct.iter().chain([&back]))
+                        .fold(pass, |pass, &depth| pass.sample(depth));
+                    match rt_buffers {
+                        Some((_, _, dispatch_args)) => pass.write_buffer(dispatch_args),
+                        None => pass,
+                    }
+                }
                 _ => pass,
             };
             *level = Some(pass.write_buffer(pyramid).add());
@@ -472,17 +688,66 @@ impl ReflectionPass {
         let kept = graph.target(first);
         let reflected = graph.target(first + 1);
         let surfaces = graph.target(first + 2);
+        let planes = graph.target(first + 3);
         let trace = (graph.compute(label!("reflections")))
             .read_buffer(pyramid)
             .sample(kept)
             .sample(back);
-        let sampled = distinct.iter().chain(normals.iter().flatten());
+        let sampled = distinct
+            .iter()
+            .chain(normals.iter().flatten())
+            .chain(distinct_motions.iter().flatten());
         let trace = sampled.fold(trace, |trace, &image| trace.sample(image));
-        let trace = trace.overwrite(reflected).overwrite(surfaces).add();
+        let trace = match rt_buffers {
+            Some((_, missed_pixels, dispatch_args)) => trace
+                .write_buffer(missed_pixels)
+                .write_buffer(dispatch_args),
+            None => trace,
+        };
+        let trace = trace
+            .overwrite(reflected)
+            .overwrite(surfaces)
+            .overwrite(planes)
+            .add();
+        let rt = rt_buffers.map(|(inputs, missed_pixels, dispatch_args)| {
+            let prepare_dispatch = graph
+                .compute(label!("reflections dispatch"))
+                .write_buffer(dispatch_args)
+                .add();
+            let mut rt_pass = graph
+                .compute(label!("reflections rt"))
+                .indirect(dispatch_args)
+                .read_buffer(missed_pixels);
+            if let Some(skin) = inputs.skin {
+                rt_pass = rt_pass.read_buffer(skin);
+            }
+            if let Some(clusters) = inputs.clusters {
+                rt_pass = rt_pass.read_buffer(clusters);
+            }
+            let sampled = distinct
+                .iter()
+                .copied()
+                .chain(inputs.shadows.into_iter().flatten())
+                .chain(inputs.passing.into_iter().flatten())
+                .chain(inputs.bounce.into_iter().flatten())
+                .chain(inputs.sky.into_iter().flatten());
+            let rt_pass = sampled
+                .fold(rt_pass, ComputePass::sample)
+                .write(reflected)
+                .write(surfaces)
+                .add();
+            RtPlan {
+                missed_pixels,
+                dispatch_args,
+                prepare_dispatch,
+                rt_pass,
+            }
+        });
         let blurs = std::array::from_fn(|_| {
             (graph.compute(label!("reflections blur")))
                 .write(reflected)
                 .write(surfaces)
+                .write(planes)
                 .add()
         });
         Plan {
@@ -490,12 +755,15 @@ impl ReflectionPass {
             depths,
             back,
             normals,
+            motions,
             pyramid,
             levels,
             kept,
             reflected,
             surfaces,
+            planes,
             trace,
+            rt,
             blurs,
         }
     }
@@ -526,7 +794,13 @@ impl ReflectionPass {
     }
 
     /// Records `plan`'s passes as the frame's next, for the view as `seen` says the frame draws it.
-    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, seen: &Seen) -> Result<()> {
+    pub(crate) fn record(
+        &self,
+        frame: &mut Frame<'_>,
+        plan: &Plan,
+        seen: &Seen,
+        rt: Option<&RtRecordInputs<'_>>,
+    ) -> Result<()> {
         let (count, starts, _) = pyramid(plan.size);
         let dispatch = |size: [u32; 2]| [size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1];
         let Unprojection {
@@ -543,10 +817,15 @@ impl ReflectionPass {
                     pyramid: pass.address(plan.pyramid),
                     depths: plan.depths.map(|depth| pass.sampled(depth)),
                     size,
+                    source: u32::from(plan.rt.is_some()),
                     back: pass.sampled(plan.back),
                     depth_mul,
                     depth_add,
                     thickness: seen.settings.thickness,
+                    dispatch_args: plan
+                        .rt
+                        .as_ref()
+                        .map_or(0, |rt| pass.address(rt.dispatch_args)),
                     ..Push::default()
                 },
                 _ => Push {
@@ -571,6 +850,12 @@ impl ReflectionPass {
         let mut pass = frame.compute(plan.trace);
         let normals =
             (plan.normals).map(|normals| normals.map_or(0, |normals| pass.sampled(normals)));
+        let motions = (plan.motions).map(|motion| motion.map_or(0, |motion| pass.sampled(motion)));
+        let (rt_flags, rt_max_roughness) = if plan.rt.is_some() {
+            (1, seen.settings.max_roughness)
+        } else {
+            (0, 0.0)
+        };
         let trace = Trace {
             previous_clip_from_view: seen.kept_clip_from_world * seen.world_from_view * ahead,
             view_from_world: ahead * seen.world_from_view.inverse(),
@@ -589,7 +874,11 @@ impl ReflectionPass {
             scale: seen.kept_scale,
             normals,
             rays: seen.rays.into(),
-            unused: [0; 2],
+            planes: pass.storage(plan.planes, 0),
+            motions,
+            rt_flags,
+            rt_max_roughness,
+            unused0: 0,
         };
         let push = Push {
             pyramid: pass.address(plan.pyramid),
@@ -597,6 +886,14 @@ impl ReflectionPass {
             depths: plan.depths.map(|depth| pass.sampled(depth)),
             size: plan.size,
             back: pass.sampled(plan.back),
+            missed_pixels: plan
+                .rt
+                .as_ref()
+                .map_or(0, |rt| pass.address(rt.missed_pixels)),
+            dispatch_args: plan
+                .rt
+                .as_ref()
+                .map_or(0, |rt| pass.address(rt.dispatch_args)),
             ..Push::default()
         };
         pass.set_pipeline(&self.trace);
@@ -605,6 +902,64 @@ impl ReflectionPass {
         let [width, height] = padded(plan.size);
         pass.dispatch(dispatch([width, height]));
         drop(pass);
+        if let Some(rt_plan) = &plan.rt {
+            let rt_inputs =
+                rt.expect("ray-traced reflection record inputs match a planned RT fallback");
+            {
+                let mut pass = frame.compute(rt_plan.prepare_dispatch);
+                let push = Push {
+                    dispatch_args: pass.address(rt_plan.dispatch_args),
+                    ..Push::default()
+                };
+                pass.set_pipeline(&self.prepare_dispatch);
+                pass.push_constants(bytemuck::bytes_of(&push));
+                pass.dispatch([1, 1, 1]);
+            }
+            {
+                let mut pass = frame.compute(rt_plan.rt_pass);
+                let traced = rt_inputs.traced;
+                if traced.traced_address() != 0
+                    && (!traced.uses_queries() || traced.tree_address() != 0)
+                {
+                    let rt_frame = (rt_inputs.frame_data)(&|image| pass.sampled(image));
+                    let trace_data = TraceData::scene(traced.data());
+                    let rt_data = RtReflectionData {
+                        world_from_ahead: seen.world_from_view * ahead,
+                        view_mul: view_mul.to_array(),
+                        view_add: view_add.to_array(),
+                        depth_mul,
+                        depth_add,
+                        distance: seen.settings.distance,
+                        _pad0: 0,
+                        size: plan.size,
+                        depths: plan.depths.map(|depth| pass.sampled(depth)),
+                        reflected: pass.storage(plan.reflected, 0),
+                        surfaces: pass.storage(plan.surfaces, 0),
+                        _pad1: [0; 2],
+                    };
+                    let push = TracePush {
+                        trace: pass.upload(bytemuck::bytes_of(&trace_data))?.address(),
+                        frame: pass.upload(bytemuck::bytes_of(&rt_frame))?.address(),
+                        traced: traced.traced_address(),
+                        sums: pass.address(rt_plan.missed_pixels),
+                        emitters: 0,
+                        tree: 0,
+                        sky: pass.address(rt_plan.dispatch_args),
+                        coat: rt_inputs.coat,
+                        emitter_count: 0,
+                        pass_param: 0,
+                        probes: pass.upload(bytemuck::bytes_of(&rt_data))?.address(),
+                    };
+                    let pipeline = self
+                        .rt
+                        .as_ref()
+                        .expect("ray-traced reflection pipeline built by ensure_rt");
+                    pass.set_pipeline(pipeline);
+                    pass.push_constants(bytemuck::bytes_of(&push));
+                    pass.dispatch_indirect(rt_plan.dispatch_args, 0);
+                }
+            }
+        }
         let mut finer = [width, height];
         for (level, (&blur, size)) in
             (1..).zip(plan.blurs.iter().zip(mip_sizes(width, height).skip(1)))
@@ -616,6 +971,7 @@ impl ReflectionPass {
                 source: pass.storage(plan.reflected, level - 1),
                 target: pass.storage(plan.reflected, level),
                 surfaces: [level - 1, level].map(|level| pass.storage(plan.surfaces, level)),
+                planes: [level - 1, level].map(|level| pass.storage(plan.planes, level)),
                 ..Push::default()
             };
             pass.set_pipeline(&self.blur);
@@ -664,7 +1020,7 @@ mod tests {
         images.kept(7, [64, 32], clip_from_world, 0.5);
         let by = Vec3::new(1024.0, 0.0, -2048.0);
         images.moved(by);
-        let (moved, exposure) = images.traced_against(8, [64, 32]).expect("kept");
+        let (moved, exposure) = images.traced_against(8, [64, 32], false).expect("kept");
         assert_eq!(exposure, 0.5);
         let p = Vec3::new(0.3, 1.2, -3.0);
         let (was, is) = (
@@ -701,22 +1057,27 @@ mod tests {
         assert_eq!(padded([4, 16]), [64, 64]);
     }
 
-    /// Kept colors are traced against only at the same size, with the exposure they were kept at.
+    /// Kept colors are traced against only at the same size, with the exposure they were kept at,
+    /// and never across a cut.
     ///
-    /// They aren't once the images go, like for a frame without reflections or a resize, even if
-    /// the next frame number comes. Images made again hold nothing.
+    /// They aren't once a cut forgets them or the images go, like for a frame without reflections
+    /// or a resize, even if the next frame number comes. Images made again hold nothing.
     #[test]
     fn colors_are_traced_against_by_the_next_frame_alone_until_their_images_go() {
         let mut images = Images::default();
         let drawn = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
-        assert_eq!(images.traced_against(1, [8, 4]), None);
+        assert_eq!(images.traced_against(1, [8, 4], false), None);
         images.kept(5, [8, 4], drawn, 0.25);
-        assert_eq!(images.traced_against(6, [8, 4]), Some((drawn, 0.25)));
-        assert_eq!(images.traced_against(7, [8, 4]), None);
-        assert_eq!(images.traced_against(5, [8, 4]), None);
-        assert_eq!(images.traced_against(6, [8, 5]), None);
+        assert_eq!(images.traced_against(6, [8, 4], false), Some((drawn, 0.25)));
+        assert_eq!(images.traced_against(6, [8, 4], true), None);
+        assert_eq!(images.traced_against(7, [8, 4], false), None);
+        assert_eq!(images.traced_against(5, [8, 4], false), None);
+        assert_eq!(images.traced_against(6, [8, 5], false), None);
+        images.cut();
+        assert_eq!(images.traced_against(6, [8, 4], false), None);
+        images.kept(5, [8, 4], drawn, 0.25);
         images.forget();
-        assert_eq!(images.traced_against(6, [8, 4]), None);
+        assert_eq!(images.traced_against(6, [8, 4], false), None);
     }
 
     #[test]

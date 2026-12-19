@@ -20,9 +20,9 @@ use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, Antialiasing, AutoExposure, Births, Blend, Bursts, Circle, DrawCounts, Draws,
     EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line, Lod, Lods, Material, MeshDraw,
-    Mipmaps, ModelMesh, ModelVertex, Outline, Particles, PixelPick, Pixels, Projection, RenderData,
-    Renderer, Sampled, Sampler, Settings, Shaders, SkinVertex, Sprite, Texture, ViewCallback,
-    ViewMode, Viewpoint, Viewport, Wrap, codes,
+    Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Particles, PixelPick, Pixels, Projection,
+    RenderData, Renderer, Sampled, Sampler, Settings, Shaders, SkinVertex, Sprite, Texture,
+    ViewCallback, ViewMode, Viewpoint, Viewport, Wrap, codes,
 };
 
 use crate::support::*;
@@ -870,6 +870,192 @@ pub(crate) fn skinned_meshes_move_with_their_joints() {
         stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws),
     );
     check(renderer, "skinned", WIDTH, HEIGHT);
+}
+
+/// A stationary skinned mesh writes per-vertex limb motion from its previous frame's pose.
+///
+/// - Frame 1 (no previous pose): zero limb motion blur.
+/// - Frame 2 (joint 1 translates while instance transform stays identity): strong motion blur on
+///   the moving upper limb's edges, zero blur on the stationary foot, and zero smear across the
+///   limb's interior seam under TAA.
+/// - Frame 3 (joint holds still at the new pose): zero limb motion blur.
+/// - Frame 4 (`cut = true` with joint moving): zero limb motion blur.
+pub(crate) fn skinned_limbs_write_per_vertex_motion() {
+    const WIDTH: u32 = 256;
+    const HEIGHT: u32 = 128;
+    let size = [WIDTH, HEIGHT];
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // Orthographic at 32 pixels per world unit (x in [-4, 4], y in [-2, 2]).
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 5.0),
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 0.1,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    // Joint 0 holds the lowest two rows still; joint 1 translates the upper two rows along +X.
+    let rows = [-1.0, -0.5, 0.0, 0.5, 1.0];
+    let mut vertices = Vec::new();
+    let mut skin = Vec::new();
+    for (row, y) in rows.into_iter().enumerate() {
+        let weights = match row {
+            0 | 1 => [1.0, 0.0, 0.0, 0.0],
+            2 => [0.5, 0.5, 0.0, 0.0],
+            _ => [0.0, 1.0, 0.0, 0.0],
+        };
+        for (x, u) in [(-0.25, 0.0), (0.25, 1.0)] {
+            vertices.push(ModelVertex {
+                position: Vec3::new(x, y, 0.0),
+                uv: Vec2::new(u, 0.5),
+                color: Vec4::ONE,
+                normal: Vec3::Z,
+                tangent: Vec4::X,
+            });
+            skin.push(SkinVertex::new([0, 1, 0, 0], weights));
+        }
+    }
+    let indices: Vec<u32> = (0..4)
+        .flat_map(|row| {
+            let at = 2 * row;
+            [at, at + 1, at + 3, at + 3, at + 2, at]
+        })
+        .collect();
+    let reach = [Vec3::new(-1.5, -1.5, -0.5), Vec3::new(1.5, 1.5, 0.5)];
+    let strip = ModelMesh::pack_skinned("limb", &vertices, indices, Vec::new(), skin, reach)
+        .expect("a mesh");
+    let mesh = stores.meshes.add_model("limb", &strip).expect("a mesh");
+    // Two crisp vertical halves (orange left, cyan right) so TAA smear across the seam shows.
+    let halves = [[255u8, 180, 60, 255], [60, 220, 255, 255]];
+    let texture = (stores.textures)
+        .add("limb halves", [2, 1], halves.as_flattened(), Mipmaps::None)
+        .expect("a texture");
+    let material = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        base_color_texture: Sampled {
+            texture,
+            nearest: true,
+            wrap: Wrap::Clamp,
+        },
+        unlit: true,
+        double_sided: true,
+        ..Material::default()
+    });
+    let draw = MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders);
+    let viewport = filling(size);
+    // Stream mesh and texture without running skinning, so Frame 1 truly has no previous pose.
+    let empty = Draws::default();
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &empty);
+
+    let draws_at = |shift_x: f32| {
+        let mut draws = Draws::default();
+        draws.push_draw(Mat4::IDENTITY, &draw, 0);
+        let moved = Mat4::from_translation(Vec3::new(shift_x, 0.0, 0.0));
+        draws.skin(mesh, [Mat4::IDENTITY, moved]);
+        draws
+    };
+    let pose_05 = draws_at(0.5);
+    let pose_075 = draws_at(0.75);
+    let pose_10 = draws_at(1.0);
+    let blur = Some(MotionBlur { shutter: 0.5 });
+
+    let mut render =
+        |draws: &Draws, motion_blur: Option<MotionBlur>, antialiasing: Antialiasing, cut: bool| {
+            let data = RenderData {
+                motion_blur,
+                antialiasing,
+                cut,
+                ..stores.data(viewport, viewpoint, draws)
+            };
+            render_without_ui(&mut renderer, data);
+            frame_pixels(&mut renderer)
+        };
+
+    // Frame 1: first skinned frame (no previous pose), already off bind pose -> zero blur.
+    let first_frame = render(&pose_05, blur, Antialiasing::None, false);
+    // Frame 2: joint 1 translates +0.5 world (+16 px) while instance stays identity -> blurs.
+    let moving_frame = render(&pose_10, blur, Antialiasing::None, false);
+    // Frame 3: joint 1 holds still at 1.0 -> zero blur.
+    let still_frame = render(&pose_10, blur, Antialiasing::None, false);
+    // Frame 4: cut frame while joint 1 moves back to 0.5 -> cut resets skinning history.
+    let cut_frame = render(&pose_05, blur, Antialiasing::None, true);
+
+    // Unblurred references for both poses.
+    let sharp_05 = render(&pose_05, None, Antialiasing::None, false);
+    let sharp_10 = render(&pose_10, None, Antialiasing::None, false);
+
+    // Sanity check: upper limb at shift_x = 1.0 spans x in [152, 168), y in [32, 48).
+    assert!(
+        pixel_at(&sharp_10, WIDTH, [153, 40])[0] > 230
+            && pixel_at(&sharp_10, WIDTH, [166, 40])[2] > 230,
+        "skinned upper limb did not render at its expected pose"
+    );
+
+    assert!(
+        first_frame == sharp_05,
+        "first skinned frame blurs without a previous pose"
+    );
+    assert!(
+        still_frame == sharp_10,
+        "holding a skinned pose still blurs"
+    );
+    assert!(
+        cut_frame == sharp_05,
+        "cut frame blurs a skinned limb across the cut"
+    );
+
+    // Upper limb's outer side edges (x = 151 and x = 168, rows 34..46) blur strongly in Frame 2.
+    let edge_blur = |x: u32| {
+        let rows = 34..46;
+        let sum: f32 = (rows.clone())
+            .map(|y| {
+                let a = pixel_at(&moving_frame, WIDTH, [x, y]);
+                let b = pixel_at(&sharp_10, WIDTH, [x, y]);
+                (0..3)
+                    .map(|c| (decoded(a[c]) - decoded(b[c])).abs())
+                    .sum::<f32>()
+                    / 3.0
+            })
+            .sum();
+        sum / rows.len() as f32
+    };
+    for x in [151, 168] {
+        let blurs = edge_blur(x);
+        assert!(
+            blurs > 0.1,
+            "moving skinned limb's edge blurs only {blurs} at x = {x}"
+        );
+    }
+
+    // Stationary lower foot (rows 84..96, past the moving middle's 4-pixel tiles) stays sharp.
+    assert!(
+        region(&moving_frame, WIDTH, [0, 84], [WIDTH, 12])
+            == region(&sharp_10, WIDTH, [0, 84], [WIDTH, 12]),
+        "stationary foot of skinned mesh blurs while only upper limb moves"
+    );
+
+    // Under TAA, hopping joint 1 by +0.25 world (+8 exact pixels, from [136, 152) to [144, 160))
+    // keeps the orange/cyan seam at x = 151|152 sharp with zero smear against a settled frame at
+    // the same Halton jitter phase.
+    for frame in 0..16 {
+        render(&pose_05, None, Antialiasing::Taa, frame == 0);
+    }
+    let taa_hop = render(&pose_075, None, Antialiasing::Taa, false);
+    let mut taa_settled = Vec::new();
+    for _ in 0..16 {
+        taa_settled = render(&pose_075, None, Antialiasing::Taa, false);
+    }
+    let hop_limb = region(&taa_hop, WIDTH, [145, 34], [14, 12]);
+    let settled_limb = region(&taa_settled, WIDTH, [145, 34], [14, 12]);
+    let smear = apart(&hop_limb, &settled_limb);
+    assert!(
+        smear <= 12,
+        "moving skinned limb smears by {smear} levels under TAA across its interior seam"
+    );
+
+    shut_down(renderer);
 }
 
 /// Particles between squares against their reference.

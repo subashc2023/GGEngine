@@ -102,6 +102,7 @@
                     distance: 100.0,
                     thickness: 0.25,
                     max_roughness: 0.6,
+                    ray_traced: false,
                 )),
                 depth_of_field: Some((
                     focus_distance: 27.0,

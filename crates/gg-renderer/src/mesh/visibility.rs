@@ -19,6 +19,10 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/visib
 /// Pixels across and down per workgroup: `GROUP` in `shaders/visibility.slang`.
 const GROUP: u32 = 8;
 
+/// Sentinel for `ShadePush::motion` when the pass writes no motion: `NO_MOTION` in
+/// `shaders/visibility.slang`. Storage slots start at 0, so 0 cannot mean none.
+const NO_MOTION: u32 = u32::MAX;
+
 /// What the shading reads of the view and its culling: `Shading` in `shaders/visibility.slang`,
 /// field for field.
 #[repr(C)]
@@ -91,11 +95,11 @@ pub(crate) struct Shaded {
     pub(crate) size: [u32; 2],
     /// What its textures' derivatives are scaled by ([`mip_scale`](crate::upscale::mip_scale)).
     pub(crate) mip_scale: f32,
-    /// Its visibility buffer, which the pass samples. The next fields are its HDR colors and
-    /// motion, which the pass overwrites.
+    /// Its visibility buffer, which the pass samples. The next fields are its HDR colors, which
+    /// the pass overwrites, and its motion, overwritten unless an earlier pass already wrote it.
     pub(crate) visibility: ImageId,
     pub(crate) colors: ImageId,
-    pub(crate) motion: ImageId,
+    pub(crate) motion: Option<ImageId>,
     /// The address of the frame's [`FrameData`](super::FrameData), as the view's draws read it.
     pub(crate) frame: u64,
 }
@@ -110,8 +114,8 @@ struct Seen {
     frame: u64,
 }
 
-/// The game's view, for finding its normals from its visibility buffer before reflections are
-/// traced.
+/// The game's view, for finding its normals and world motion from its visibility buffer before
+/// reflections and ambient occlusion run.
 pub(crate) struct Normals {
     /// From the world to its clip space, as its passes drew.
     pub(crate) clip_from_world: Mat4,
@@ -119,12 +123,28 @@ pub(crate) struct Normals {
     pub(crate) size: [u32; 2],
     /// What its textures' derivatives are scaled by ([`mip_scale`](crate::upscale::mip_scale)).
     pub(crate) mip_scale: f32,
-    /// Its visibility buffer, which the pass samples. The next field is its normals, which the pass
-    /// overwrites.
+    /// Its visibility buffer, which the pass samples. The next fields are its normals and motion,
+    /// which the pass overwrites.
     pub(crate) visibility: ImageId,
     pub(crate) normals: ImageId,
+    pub(crate) motion: ImageId,
     /// The address of the frame's data, materials among it. What's drawn into the visibility buffer
     /// reads it too.
+    pub(crate) frame: u64,
+}
+
+/// The game's view, for finding its world motion from its visibility buffer before ambient
+/// occlusion runs without reflections.
+pub(crate) struct Motion {
+    /// From the world to its clip space, as its passes drew.
+    pub(crate) clip_from_world: Mat4,
+    /// In pixels.
+    pub(crate) size: [u32; 2],
+    /// Its visibility buffer, which the pass samples. The next field is its motion, which the pass
+    /// overwrites.
+    pub(crate) visibility: ImageId,
+    pub(crate) motion: ImageId,
+    /// The address of the frame's data, matching [`Normals`]'s push layout.
     pub(crate) frame: u64,
 }
 
@@ -132,8 +152,9 @@ impl MeshPass {
     /// Records into `pass` the shading of `view` from its visibility buffer, reading what `plan`
     /// kept ([`CullPlan::shaded`]).
     ///
-    /// Where a run's meshlets drew, each pixel's color and motion are what the model shader's
-    /// fragment would write. Elsewhere, each pixel gets the clear color and no motion.
+    /// Where a run's meshlets drew, each pixel's color (and motion when `view.motion` is `Some`)
+    /// is what the model shader's fragment would write. Elsewhere, each pixel gets the clear color
+    /// and no motion.
     pub(crate) fn shade(
         &self,
         pass: &mut Compute<'_, '_>,
@@ -148,15 +169,19 @@ impl MeshPass {
             visibility: view.visibility,
             frame: view.frame,
         };
-        let targets = [pass.storage(view.colors, 0), pass.storage(view.motion, 0)];
+        let motion = view
+            .motion
+            .map_or(NO_MOTION, |motion| pass.storage(motion, 0));
+        let targets = [pass.storage(view.colors, 0), motion];
         self.over_visibility(pass, plan, &self.shading, &seen, targets)
     }
 
-    /// Records into `pass` the finding of `view`'s normals from its visibility buffer, reading what
-    /// `plan` kept ([`CullPlan::shaded`]).
+    /// Records into `pass` the finding of `view`'s normals and motion from its visibility buffer,
+    /// reading what `plan` kept ([`CullPlan::shaded`]).
     ///
-    /// Where a run's meshlets drew, each pixel gets its world normal as shading turns it. Its alpha
-    /// is 1, or a half where the surface shows no reflection. Elsewhere it gets 0.
+    /// Where a run's meshlets drew, each pixel gets its world normal as shading turns it, and its
+    /// world motion since the frame before. Its normal alpha is `1 + roughness`, or a half where
+    /// the surface shows no reflection. Elsewhere both get 0.
     pub(crate) fn find_normals(
         &self,
         pass: &mut Compute<'_, '_>,
@@ -171,8 +196,31 @@ impl MeshPass {
             visibility: view.visibility,
             frame: view.frame,
         };
-        let targets = [pass.storage(view.normals, 0), 0];
+        let targets = [pass.storage(view.normals, 0), pass.storage(view.motion, 0)];
         self.over_visibility(pass, plan, &self.normals, &seen, targets)
+    }
+
+    /// Records into `pass` the finding of `view`'s world motion from its visibility buffer,
+    /// reading what `plan` kept ([`CullPlan::shaded`]).
+    ///
+    /// Where a run's meshlets drew, each pixel gets its motion in the world since the frame before.
+    /// Elsewhere it gets 0.
+    pub(crate) fn find_motion(
+        &self,
+        pass: &mut Compute<'_, '_>,
+        plan: &CullPlan,
+        view: &Motion,
+    ) -> Result<()> {
+        let seen = Seen {
+            clip_from_world: view.clip_from_world,
+            clear: [0.0; 4],
+            size: view.size,
+            mip_scale: 1.0,
+            visibility: view.visibility,
+            frame: view.frame,
+        };
+        let targets = [0, pass.storage(view.motion, 0)];
+        self.over_visibility(pass, plan, &self.motion, &seen, targets)
     }
 
     /// Records `pipeline` over `seen`, a pixel per thread, into `pass`.

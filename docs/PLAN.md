@@ -195,6 +195,11 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Image skies as Cycles renders them**: paths take an image sky's light from the image, its sun
   included, and draw ways toward it by exact chances over its texels; held pixel by pixel to
   Cycles on open ground under a sky made in code (2026-12-17)
+- **Hybrid ray-traced reflections, grazing normals, TAAU and temporal DoF**: physically-based
+  grazing normal adaptation in raster and paths, tangent-plane SSR with early mover motion and
+  indirect ray-traced miss fallback over the shared traced scene (ray queries and walked BVH),
+  TAAU disocclusion and mip-bias polish, skinned previous-frame limb motion, and temporal CoC
+  resolve under TAA (2026-12-18)
 
 ## Open
 
@@ -357,7 +362,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
-| Ray-traced reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
 | The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures, smooth meshes, glass and image skies, a scene each: spots' cones and lights' ranges | Traced views must stand for Blender's light past those |
 
 ### Text, a game's UI and audio

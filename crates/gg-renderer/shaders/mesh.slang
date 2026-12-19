@@ -9,7 +9,8 @@
 // - `Clusters`: `ClusterData` in src/cluster.rs.
 // - `Fog`: `FogData` in src/fog.rs.
 // - `Aerial`: `AerialData` in src/atmosphere.rs.
-// - `Reflected`: `ReflectionData` in src/reflections.rs.
+// - `Reflected` and `ReflectionPlanes`: `ReflectionData` and `ReflectionPlanesData` in
+//   src/reflections.rs.
 // - `Behind` and `Split`: `BehindData` and `SplitData` in src/behind.rs.
 // - `Probes`: `ProbesData` in src/bounce_light.rs.
 // - `Push` and `Frame`: `Push` and `FrameData` in src/mesh/draw.rs.
@@ -220,6 +221,19 @@ struct Reflected {
     float max_roughness;
 };
 
+// The reflections' plane-distance pyramid and per-pixel unprojection, as reflections.slang writes
+// it and shading.slang's `reflection` reads it. All 0 without reflections, and in every pass
+// except those shading the view.
+struct ReflectionPlanes {
+    // Per-pixel view-space scale and offset: `((pixel + 0.5) * view_mul + view_add) * depth`.
+    float2 view_mul;
+    float2 view_add;
+    // Bindless `rg32f` texture matching `Reflected::colors`'s size and levels: each texel holds
+    // the binomial mean of `(coverage, coverage / depth)`. 0 without reflections.
+    uint planes;
+    uint _pad;
+};
+
 // The most levels of the view's colors behind glass: `LEVELS` in src/behind.rs.
 static const uint BEHIND_LEVELS = 7;
 
@@ -353,6 +367,7 @@ struct Frame {
     Behind behind;
     Split split;
     Probes probes;
+    ReflectionPlanes reflection_planes;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

@@ -410,12 +410,18 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                         if (cand_len > MAX_OFFSET) {
                             cand *= MAX_OFFSET / cand_len;
                         }
-                        new_offset = cand;
+                        // Ignore sub-fp16 clamping drift when already pinned at `MAX_OFFSET`.
+                        if (dot(cand - offset, cand - offset) > 1.0e-6) {
+                            new_offset = cand;
+                        }
                     }
                 } else if (off_len > 0.05 && min_front > 0.35 * spacing
                            && pull_clearance > (off_len + 0.20) * spacing) {
                     float pull = min(off_len, 0.05);
                     new_offset = offset + pull_dir * pull;
+                }
+                if (any(new_offset != offset)) {
+                    reset_age = true;
                 }
 
                 // Wide open-air hysteresis (1.8 / 3.0 * spacing) on cascades c < 2 exceeds the

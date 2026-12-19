@@ -65,6 +65,7 @@ const COMPUTE: [(&str, &[&str]); 30] = [
     (
         "depth_of_field",
         &[
+            "coc_resolve_main",
             "downsample_main",
             "tiles_main",
             "dilate_main",
@@ -112,6 +113,7 @@ const COMPUTE: [(&str, &[&str]); 30] = [
             "depth_main",
             "reduce_main",
             "trace_main",
+            "prepare_dispatch_main",
             "blur_main",
             "keep_main",
         ],
@@ -127,6 +129,7 @@ const COMPUTE: [(&str, &[&str]); 30] = [
         &[
             "trace_main",
             "probes_main",
+            "rt_reflections_main",
             "emitters_centroids_main",
             "emitters_morton_main",
             "emitters_radix_hist_main",
@@ -141,7 +144,7 @@ const COMPUTE: [(&str, &[&str]); 30] = [
             "sky_main",
         ],
     ),
-    ("visibility", &["shade_main", "normal_main"]),
+    ("visibility", &["shade_main", "normal_main", "motion_main"]),
     (
         "prefilter",
         &[
@@ -231,12 +234,20 @@ fn main() {
         let fragment = &[("visibility_primitive_main", "fragment")];
         let spirv = format!("{name}_visibility_primitive");
         jobs.add(name, &spirv, fragment);
-        // Their normals, for the view's reflections, compile apart like the masked one's shadows.
-        // There are two: by index, and by meshlets through vertex shaders. Mesh shader pipelines
-        // take the first's fragment shader.
-        let normals = &[("vertex_main", "vertex"), ("normal_main", "fragment")];
+        // Their normals and motion, for reflections and ambient occlusion, compile apart like the
+        // masked one's shadows. There are two: by index, and by meshlets through vertex shaders.
+        // Mesh shader pipelines take the first's fragment shaders.
+        let normals = &[
+            ("vertex_main", "vertex"),
+            ("normal_main", "fragment"),
+            ("motion_main", "fragment"),
+        ];
         jobs.add(name, &format!("{name}_normals"), normals);
-        let normals = &[meshlets, ("normal_main", "fragment")];
+        let normals = &[
+            meshlets,
+            ("normal_main", "fragment"),
+            ("motion_main", "fragment"),
+        ];
         jobs.add(name, &format!("{name}_meshlets_normals"), normals);
     }
     let shadow = &[meshlets, ("shadow_main", "fragment")];
@@ -251,6 +262,7 @@ fn main() {
     let walked = &[
         ("walk_main", "compute"),
         ("probes_main", "compute"),
+        ("rt_reflections_main", "compute"),
         ("emitters_centroids_main", "compute"),
         ("emitters_morton_main", "compute"),
         ("emitters_radix_hist_main", "compute"),

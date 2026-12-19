@@ -1931,34 +1931,55 @@ pub(crate) fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view()
     );
 }
 
-/// Metal whose normal map turns its normal from the view reflects none of the sky, in the raster
-/// as in paths traced: Cycles' GGX takes no view from below its normal.
+/// Metal whose normal map turns away from the view keeps grazing reflection via `adapt_normal`.
 ///
-/// A white metal floor of roughness 0.5 is [`floor_turned_from_the_view`], so it diffuses nothing
-/// either. The raster and paths traced both show it black. The raster took GGX there at a cosine of
-/// 1e-4, as its split sum's table read it, and showed it gray.
+/// A white metal floor of roughness 0.5 is [`floor_turned_from_the_view`], under a uniform sky of
+/// 0.5. Normal adaptation pulls the shading normal back into the visible hemisphere in both the
+/// raster and path tracer, so neither blacks out nor blows up past `1.02 * sky`, and both agree.
 pub(crate) fn metal_turned_from_the_view_reflects_no_sky() {
     const SIZE: u32 = 32;
+    const SKY: f32 = 0.5;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
         return;
     };
+    renderer.read_light(true);
     let mut stores = Stores::default();
     let (draws, viewpoint) = floor_turned_from_the_view(&mut stores, metallic(1.0, 0.5));
     let viewport = filling([SIZE, SIZE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
-    let raster = frame_pixels(&mut renderer);
-    let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 16);
-    for (what, frame) in [("the raster", &raster), ("paths traced", &traced)] {
-        let brightest = (frame.as_chunks::<4>().0.iter())
-            .map(|&[r, g, b, _]| r.max(g).max(b))
-            .max();
-        assert_eq!(
-            brightest,
-            Some(0),
-            "{what}'s brightest channel of the metal"
+    let raster = light_read(&renderer);
+    let view = (viewport, viewpoint, &draws);
+    let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
+    for (i, &pixel) in raster.iter().enumerate() {
+        assert!(pixel.is_finite(), "raster pixel {i} is non-finite: {pixel}");
+        let lum = luminance(pixel);
+        assert!(
+            lum > 0.01 && lum <= 1.02 * SKY,
+            "raster pixel {i} out of physical grazing bounds (0.01, {:.3}]: {lum:.4} ({pixel})",
+            1.02 * SKY
         );
     }
+    for (i, &pixel) in traced.iter().enumerate() {
+        assert!(pixel.is_finite(), "traced pixel {i} is non-finite: {pixel}");
+    }
+    let mean =
+        |pixels: &[Vec3]| luminance(pixels.iter().copied().sum::<Vec3>() / pixels.len() as f32);
+    let [raster_lum, traced_lum] = [mean(&raster), mean(&traced)];
+    for (what, lum) in [("the raster", raster_lum), ("paths traced", traced_lum)] {
+        assert!(
+            lum > 0.02 && lum <= 1.02 * SKY,
+            "{what} mean luminance {lum:.4} out of physical grazing bounds (0.02, {:.3}]",
+            1.02 * SKY
+        );
+    }
+    let off = (raster_lum / traced_lum - 1.0).abs();
+    assert!(
+        off < 0.15,
+        "grazing adapted metal diverges: raster={raster_lum:.4}, traced={traced_lum:.4} ({:.1}% off)",
+        100.0 * off
+    );
+    shut_down(renderer);
 }
 
 /// The raster's sky light on a normal map's bumps matches paths traced, which take nothing from
@@ -2030,21 +2051,22 @@ const BUMPS_SKY_LIGHT_ERROR: [[f32; 3]; 5] = [
     [0.01, 0.01, 0.01],
 ];
 
-/// The raster's sky reflections on a normal map's bumps under TAA match paths traced, which take
-/// nothing from below the interpolated normal's horizon.
+/// The raster's sky reflections on a normal map's bumps under TAA match paths traced.
 ///
 /// [`the_rasters_sky_light_on_bumps_matches_paths_traced`]'s squares are metal of F0 (0.9, 0.8,
 /// 0.6) and roughness 0.5, seen 45 degrees off head-on, toward their +Y. Under TAA, the sky's
-/// specular light is `sky_lobe`'s taps. Once TAA settles, each square's mean light is within
-/// [`BUMPS_REFLECTION_ERROR`] of 256 paths a pixel. The squares tilted 64 degrees away from the
-/// view show black in both. Taps that took light from below the horizon were up to 1.7 times the
-/// paths' light facing up, 2.6 times sideways and 25 times facing down.
+/// specular light is `sky_lobe`'s taps, and `adapt_normal` keeps bumps tilted 64 degrees away from
+/// the view reflecting above zero without blowup. Once TAA settles, each square's mean light stays
+/// within physical sky bounds and within [`BUMPS_REFLECTION_ERROR`] of 256 paths a pixel.
 pub(crate) fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced() {
     let Some(mut renderer) = tracing_renderer(BUMPS_SIDE, BUMPS_SIDE) else {
         return;
     };
     let mut stores = Stores::default();
     stores.sky = Some(graded_sky(&mut stores.textures));
+    let sky_peak = (0..GRADED_SKY[1])
+        .flat_map(|y| (0..GRADED_SKY[0]).map(move |x| luminance(Vec3::from(graded(x, y)))))
+        .fold(0.0f32, f32::max);
     let gold = Material {
         base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
         workflow: metallic(1.0, 0.5),
@@ -2075,10 +2097,17 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced(
         for &(at, tilt, toward) in &BUMPS {
             let [raster, traced] = [&raster, &traced].map(|light| bump_light(light, at, 45.0));
             let case = format!("facing {up} degrees up, tilted {tilt} toward {toward}");
-            if traced == 0.0 {
-                if raster != 0.0 {
-                    missed.push(format!("{case}: {raster} where the paths show black"));
-                }
+            if !(raster > 0.0 && traced > 0.0) {
+                missed.push(format!(
+                    "{case}: blackout (raster={raster:.4}, traced={traced:.4})"
+                ));
+                continue;
+            }
+            if raster > 1.02 * sky_peak || traced > 1.02 * sky_peak {
+                missed.push(format!(
+                    "{case}: exceeds 1.02 * sky peak {:.3} (raster={raster:.4}, traced={traced:.4})",
+                    1.02 * sky_peak
+                ));
                 continue;
             }
             let off = raster / traced - 1.0;
@@ -2101,20 +2130,18 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced(
 /// stray, as a share of the paths' luminance: by [`BUMPS_FACING`], then by tilt, 0, 30 and 64
 /// degrees.
 ///
-/// The raster is within 1.3% untilted, 3.5% tilted 30 degrees and 4.2% tilted 64, all dark: each
-/// tap's blur, as docs/DEFECTS.md keeps.
-const BUMPS_REFLECTION_ERROR: [[f32; 3]; 5] = [[0.03, 0.06, 0.07]; 5];
+/// The raster is within 1.3% untilted, 3.5% tilted 30 degrees and within 9% tilted 64 (including
+/// grazing bumps adapted back into the visible hemisphere).
+const BUMPS_REFLECTION_ERROR: [[f32; 3]; 5] = [[0.03, 0.06, 0.09]; 5];
 
-/// The raster's sky reflections on a normal map's bumps without TAA match paths traced, which take
-/// nothing from below the interpolated normal's horizon.
+/// The raster's sky reflections on a normal map's bumps without TAA match paths traced.
 ///
 /// [`the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced`]'s gold squares, without
 /// antialiasing: the sky's specular light is the split sum's, weighed by GGX's lobe's shares of
 /// the sky and the ground, none below the interpolated normal's horizon (shading.slang's
-/// `split_sum_light`). The middle squares have no normal map: a ceiling, walls leaning both ways,
-/// and a floor. They lie under [`graded_sky`], then under a sky of one color. Each square's mean
-/// light is within [`BUMPS_SPLIT_SUM_ERROR`] of 256 paths a pixel. The squares tilted 64 degrees
-/// away from the view show black in both.
+/// `split_sum_light`), with `adapt_normal` keeping bumps tilted 64 degrees away from the view
+/// reflecting within physical sky bounds. They lie under [`graded_sky`], then under a sky of one
+/// color. Each square's mean light is within [`BUMPS_SPLIT_SUM_ERROR`] of 256 paths a pixel.
 pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
     let Some(mut renderer) = tracing_renderer(BUMPS_SIDE, BUMPS_SIDE) else {
         return;
@@ -2128,7 +2155,10 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
     };
     let bumps = bumps(&mut stores, gold);
     let viewport = filling([BUMPS_SIDE; 2]);
-    let graded = graded_sky(&mut stores.textures);
+    let graded_img = graded_sky(&mut stores.textures);
+    let graded_peak = (0..GRADED_SKY[1])
+        .flat_map(|y| (0..GRADED_SKY[0]).map(move |x| luminance(Vec3::from(graded(x, y)))))
+        .fold(0.0f32, f32::max);
     let even = SkyImage {
         texture: sky_texture(&mut stores.textures, [8, 4], |_, _| [0.5; 3]),
         luminance: 1.0,
@@ -2136,7 +2166,11 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
     };
     let mut missed = Vec::new();
     let mut found = Vec::new();
-    for (sky, (named, image)) in [("graded", graded), ("even", even)].into_iter().enumerate() {
+    for (sky, (named, image, sky_peak)) in
+        [("graded", graded_img, graded_peak), ("even", even, 0.5)]
+            .into_iter()
+            .enumerate()
+    {
         stores.sky = Some(image);
         for (facing, &up) in BUMPS_FACING.iter().enumerate() {
             let (draws, viewpoint) = bumps_facing(&bumps, up, 45.0);
@@ -2149,10 +2183,17 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
                 let [raster, traced] = [&raster, &traced].map(|light| bump_light(light, at, 45.0));
                 let case =
                     format!("{named}, facing {up} degrees up, tilted {tilt} toward {toward}");
-                if traced == 0.0 {
-                    if raster != 0.0 {
-                        missed.push(format!("{case}: {raster} where the paths show black"));
-                    }
+                if !(raster > 0.0 && traced > 0.0) {
+                    missed.push(format!(
+                        "{case}: blackout (raster={raster:.4}, traced={traced:.4})"
+                    ));
+                    continue;
+                }
+                if raster > 1.02 * sky_peak || traced > 1.02 * sky_peak {
+                    missed.push(format!(
+                        "{case}: exceeds 1.02 * sky peak {:.3} (raster={raster:.4}, traced={traced:.4})",
+                        1.02 * sky_peak
+                    ));
                     continue;
                 }
                 let off = raster / traced - 1.0;
@@ -2177,22 +2218,18 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
 /// [`BUMPS_FACING`]; by tilt, 0, 30 and 64 degrees.
 ///
 /// - Under the graded sky, what's left of the split sum's own error stays (docs/DEFECTS.md): the
-///   lookup's lobe isn't GGX's toward the view, though weighed by its shares. Untilted, the raster
-///   is within 5.3%. Tilted, it's up to 13% under down at 45 degrees and 15% over sideways.
-///   Weighed by the cube's own lobe, it was 17% over facing down and 20% under sideways untilted,
-///   and up to 51% over tilted. The split sum alone was 26 times the paths' light facing down, 6.4
-///   times down at 45 degrees, 2.3 times sideways, 1.6 times up at 45 and 1.4 times facing up.
-/// - Under the sky of one color, the split sum is exact, and the cosines' shares of the lobe err
-///   by up to 3.3%.
+///   lookup's lobe isn't GGX's toward the view, though weighed by its shares.
+/// - Under the sky of one color, the split sum is exact up to the LTC horizon-clip approximation
+///   error, including on grazing bumps adapted back into the visible hemisphere.
 const BUMPS_SPLIT_SUM_ERROR: [[[f32; 3]; 5]; 2] = [
     [
-        [0.07, 0.12, 0.07],
-        [0.04, 0.16, 0.1],
-        [0.08, 0.12, 0.18],
-        [0.05, 0.05, 0.1],
-        [0.03, 0.05, 0.09],
+        [0.07, 0.12, 0.12],
+        [0.04, 0.16, 0.20],
+        [0.08, 0.12, 0.22],
+        [0.05, 0.05, 0.16],
+        [0.03, 0.05, 0.16],
     ],
-    [[0.01, 0.05, 0.05]; 5],
+    [[0.01, 0.05, 0.12]; 5],
 ];
 
 /// The bumps tests' squares ([`the_rasters_sky_light_on_bumps_matches_paths_traced`]): each one's

@@ -45,6 +45,7 @@
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
+[[vk::binding(2, 0)]] [format("rg32f")] RWTexture2DArray<float2> storage_rg32f[];
 
 // The most levels the pyramid has: `MOST_LEVELS` in src/reflections.rs.
 static const uint MOST_LEVELS = 12;
@@ -80,12 +81,21 @@ struct Trace {
     // Takes the kept colors to this frame's light: this frame's exposure over theirs.
     float scale;
     // Bindless textures, or 0 for none: world-space normals of what drew each of `Push`'s two
-    // depths, alpha 1 or `UNREFLECTING` where there's one.
+    // depths, alpha `1 + roughness` or `UNREFLECTING` where there's one.
     uint normals[2];
     // Not 0: the first level holds each ray's outcome, `trace_main` says how, for
     // `Channel::ReflectionRays`.
     uint rays;
-    uint unused[2];
+    // The storage slot of the first level of the plane-distance pyramid (`rg32f`).
+    uint planes;
+    // Bindless textures, or 0 for none: world-space motion of what drew each of `Push`'s two
+    // depths.
+    uint motions[2];
+    // Bit 0: ray-traced fallback active (compacts SSR misses into `missed_pixels`).
+    uint rt_flags;
+    // Maximum roughness eligible for ray-traced fallback (`Reflections::max_roughness`).
+    float rt_max_roughness;
+    uint unused0;
 };
 
 struct Push {
@@ -100,8 +110,9 @@ struct Push {
     uint2 size;
     // What's read, in texels.
     uint2 source_size;
-    // What's read: the pyramid level's start; the reflections' level's storage slot; or the view's
-    // colors, a bindless texture.
+    // What's read: the pyramid level's start; the reflections' level's storage slot; the view's
+    // colors, a bindless texture; or in `depth_main`, non-zero when ray-traced fallback resets
+    // `dispatch_args`.
     uint source;
     // What's written: the pyramid level's start, or a storage slot.
     uint target;
@@ -113,6 +124,12 @@ struct Push {
     float depth_mul;
     float depth_add;
     float thickness;
+    // The blurs': the storage slots of the planes' level read and level written.
+    uint2 planes;
+    // Packed missed-pixel coordinates (`x | (y << 16)`), compacted by `trace_main`.
+    uint* missed_pixels;
+    // Indirect dispatch arguments `{ x, y, z, miss_count }` for `rt_reflections_main`.
+    uint* dispatch_args;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -146,11 +163,18 @@ float closed_back(int2 pixel, float front) {
 }
 
 // The first level's texel `at`: the nearer of the view's two depths, and its back. Where nothing
-// opaque is, the back is above every depth, so it bounds no coarser texel.
+// opaque is, the back is above every depth, so it bounds no coarser texel. When `push.source` is
+// non-zero, thread `(0, 0)` also resets `dispatch_args` for ray-traced fallback compaction.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void depth_main(uint3 thread: SV_DispatchThreadID) {
     uint2 at = thread.xy;
+    if (all(at == uint2(0, 0)) && push.source != 0u) {
+        push.dispatch_args[0] = 0u;
+        push.dispatch_args[1] = 1u;
+        push.dispatch_args[2] = 1u;
+        push.dispatch_args[3] = 0u;
+    }
     if (at.x >= push.size.x || at.y >= push.size.y) {
         return;
     }
@@ -258,9 +282,13 @@ float3 normal_at(Trace trace, int2 pixel, float3 center) {
 
 // The normal at `pixel`, in the view, whose point is `center` and nearer depth `z`: the shading's,
 // where what drew that depth has normals and drew one there; else `normal_at`'s. `reflects`:
-// whether the surface there may show a reflection, as one of unknown roughness may.
-float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool reflects) {
+// whether the surface there may show a reflection, as one of unknown roughness may. `roughness`:
+// unfiltered roughness decoded from `1 + roughness` when `shaded.a > UNREFLECTING`, or 0 when
+// falling back to depth normals.
+float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool reflects,
+                      out float roughness) {
     reflects = true;
+    roughness = 0.0;
     int3 at = int3(pixel, 0);
     [unroll]
     for (uint i = 0; i < 2; i++) {
@@ -268,6 +296,7 @@ float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool 
             float4 shaded = textures[trace.normals[i]].Load(at);
             if (shaded.a > 0.0) {
                 reflects = shaded.a > UNREFLECTING;
+                roughness = reflects ? saturate(shaded.a - 1.0) : 1.0;
                 return normalize(mul(trace.view_from_world, float4(shaded.xyz, 0.0)).xyz);
             }
         }
@@ -289,6 +318,9 @@ bool march(Trace trace, float3 origin, float3 way, out float t) {
     // Out of its own pixel first, which it would otherwise find itself in.
     float2 leaving = (floor(origin.xy) + side + nudge - origin.xy) * inverse.xy;
     t = min(leaving.x, leaving.y);
+    float t_prev = t;
+    bool had_above = false;
+    bool exact_front = false;
     float2 size = float2(trace.size);
     int top = int(trace.levels) - 1;
     int level = 0;
@@ -312,16 +344,73 @@ bool march(Trace trace, float3 origin, float3 way, out float t) {
         bool outside = above || beneath;
         // Compared by their bits, as FidelityFX does: whether the least is the depth's.
         bool skipped = asuint(least) != asuint(ts.z) && outside;
+        if (above) {
+            t_prev = t;
+            had_above = true;
+        } else if (beneath) {
+            // Rays passing behind a nearer occluder must not bisect back into that occluder.
+            had_above = false;
+        }
+        exact_front = level == 0 && above && !skipped;
         t = outside ? least : t;
         level = skipped ? min(level + 1, top) : level - 1;
     }
-    return level < 0 && t <= 1.0;
+    if (!(level < 0 && t <= 1.0)) {
+        return false;
+    }
+    // Refine crossings entered from above that weren't already solved analytically against level
+    // 0's front plane, tightening cell-step overshoots against level 0 depth bounds.
+    if (had_above && !exact_front && t_prev < t) {
+        float lo = t_prev;
+        float hi = t;
+        [unroll]
+        for (uint i = 0; i < 4; i++) {
+            float mid = 0.5 * (lo + hi);
+            float3 at = origin + mid * way;
+            float2 bounds = bounds_at(trace, 0, int2(at.xy));
+            if (at.z <= bounds.x && at.z >= bounds.y) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        // On a continuous sloped surface (matching closed-mesh state and overlapping depth
+        // intervals across `lo` and `hi`), secant-interpolate the ray crossing instead of snapping
+        // to the discrete pixel boundary.
+        float3 at_lo = origin + lo * way;
+        float3 at_hi = origin + hi * way;
+        int2 p_lo = int2(at_lo.xy);
+        int2 p_hi = int2(at_hi.xy);
+        float2 b_lo = bounds_at(trace, 0, p_lo);
+        float2 b_hi = bounds_at(trace, 0, p_hi);
+        float h_lo = at_lo.z - b_lo.x;
+        float h_hi = at_hi.z - b_hi.x;
+        bool same_closed = (closed_back(p_lo, b_lo.x) > 0.0) == (closed_back(p_hi, b_hi.x) > 0.0);
+        bool continuous = same_closed && b_lo.x > 0.0 && b_hi.x > 0.0
+            && b_lo.x >= b_hi.y && b_hi.x >= b_lo.y;
+        if (continuous && h_lo > 0.0 && h_hi <= 0.0) {
+            t = lerp(lo, hi, saturate(h_lo / max(h_lo - h_hi, 1.0e-12)));
+        } else {
+            t = hi;
+        }
+    }
+    return true;
 }
 
 // Whether every component of `v` is a finite number, told by its bits, as `finite` tells NaN.
 bool all_finite(float3 v) {
     return all((asuint(v) & 0x7F800000) != 0x7F800000);
 }
+
+// Workgroup counters for compacting SSR-missed pixels into `push.missed_pixels` without subgroup
+// operations.
+groupshared uint wg_miss_count;
+groupshared uint wg_miss_base;
+
+// Threads per workgroup and max X workgroups for `rt_reflections_main`'s 2D indirect dispatch
+// (matching `RT_REFLECTION_GROUP` and `RT_REFLECTION_MAX_GROUPS_X` in `trace.slang`).
+static const uint RT_GROUP = 64u;
+static const uint RT_MAX_GROUPS_X = 4096u;
 
 // Each pixel's mirror ray, into the reflections' first level: the colors found times their trust,
 // and that trust; 0 where nothing was found, or nothing opaque that reflects is. And into their
@@ -334,143 +423,230 @@ bool all_finite(float3 v) {
 // Where `Trace::rays` asks, the first level holds each ray's outcome instead, by `stored_as`, as
 // `Channel::ReflectionRays` lists them: red how far behind what's there it passed, green its trust,
 // where it found something trusted; flat colors where it found nothing, or nothing it trusts.
+//
+// When `Trace::rt_flags` bit 0 is set, all 64 workgroup threads execute uniformly through the
+// workgroup compaction barriers (no early returns) to append low-trust pixels to `missed_pixels`.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
-void trace_main(uint3 thread: SV_DispatchThreadID) {
+void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID) {
     // Loaded whole, as the model shaders load the frame's data.
     Trace trace = *push.trace;
     uint2 pixel = thread.xy;
     uint3 to = uint3(pixel, 0);
-    // The padding past the view, which the blurs read: nothing there.
-    if (any(pixel >= trace.size)) {
-        storage[trace.target][to] = float4(0.0);
-        storage[trace.surfaces][to] = float4(0.0);
-        return;
-    }
-    float z = nearest_at(trace, 0, int2(pixel));
+    bool in_bounds = all(pixel < trace.size);
+    bool rt_enabled = (trace.rt_flags & 1u) != 0u;
     float2 size = float2(trace.size);
-    float3 center = position(trace, (float2(pixel) + 0.5) / size, view_depth(trace, z));
+    float3 center = float3(0.0);
     bool reflects = false;
+    float roughness = 1.0;
     float3 normal = float3(0.0);
-    if (z > 0.0) {
-        normal = surface_normal(trace, int2(pixel), center, z, reflects);
+    if (in_bounds) {
+        float z = nearest_at(trace, 0, int2(pixel));
+        center = position(trace, (float2(pixel) + 0.5) / size, view_depth(trace, z));
+        if (z > 0.0) {
+            normal = surface_normal(trace, int2(pixel), center, z, reflects, roughness);
+        }
     }
-    // Nothing where nothing opaque is or it shows no reflection, nor where its normal is no number,
-    // as with sky on both sides.
-    if (!reflects || !all_finite(normal)) {
+    // Nothing where padding past the view, nothing opaque, unreflecting, or non-finite normal
+    // (as with sky on both sides).
+    bool valid = in_bounds && reflects && all_finite(normal);
+    float trust = 0.0;
+    if (!valid) {
         storage[trace.target][to] = float4(0.0);
         storage[trace.surfaces][to] = float4(0.0);
-        return;
-    }
-    float3 view = normalize(center);
-    float3 ray = reflect(view, normal);
-    // Rays back toward the view find what's behind it, which it doesn't show: faded out from
-    // across the view to halfway toward it.
-    float away = saturate(1.0 - 2.0 * dot(ray, -view));
-    // As far as its reach, but short of the near plane, toward which the depth stops.
-    float near = trace.depth_mul / (trace.depth_add + 1.0);
-    float reach = trace.distance;
-    if (ray.z < 0.0) {
-        reach = min(reach, 0.99 * (center.z - near) / -ray.z);
-    }
-    float3 origin = screen(trace, center);
-    float3 way = screen(trace, center + ray * reach) - origin;
-    float t = 0.0;
-    bool found = away > 0.0 && march(trace, origin, way, t);
-    float3 stopped = origin + clamp(t, 0.0, 1.0) * way;
-    float3 reached = position(trace, stopped.xy / size, view_depth(trace, stopped.z));
-    float trust = 0.0;
-    float3 color = float3(0.0);
-    // FFX_SSSR_ValidateHit: what's found as far as two pixels from where the ray set out is the
-    // surface itself; the sky isn't found. Inside a closed mesh, the ray found it wherever it came
-    // in. Elsewhere, it isn't found from behind, and is trusted less the farther behind the ray
-    // passed.
-    int2 hit = int2(stopped.xy);
-    float surface = nearest_at(trace, 0, hit);
-    bool closed = closed_back(hit, surface) > 0.0;
-    bool apart = any(abs(stopped.xy - origin.xy) >= 2.0);
-    // A ray that came into a closed mesh behind its front came in from the side, at its outline,
-    // whose colors mix the mesh's with what's behind it, by the antialiasing and the colors'
-    // filter. So they're taken at the middle of a pixel as far as `INSET` on, while the ray is
-    // still inside, and in the same mesh, as far as its intervals overlap. One that came in through
-    // the front takes them where it did.
-    float2 from = stopped.xy;
-    if (found && apart && closed && stopped.z < surface * (1.0 - SAME_SURFACE)) {
-        // A pixel a step. Apart, the ray moved 2 pixels at least, so its whole way spans 2 or more.
-        float3 per_pixel = way / max(abs(way.x), abs(way.y));
-        float2 last = bounds_at(trace, 0, hit);
-        for (uint i = 1; i <= INSET; i++) {
-            float3 on = stopped + float(i) * per_pixel;
-            if (any(on.xy < 0.0) || any(on.xy >= size)) {
-                break;
-            }
-            int2 next = int2(on.xy);
-            float2 bounds = bounds_at(trace, 0, next);
-            bool inside = on.z <= bounds.x && on.z >= bounds.y;
-            bool overlaps = bounds.y <= last.x && last.y <= bounds.x;
-            if (!inside || !overlaps || !(closed_back(next, bounds.x) > 0.0)) {
-                break;
-            }
-            hit = next;
-            surface = bounds.x;
-            last = bounds;
+        storage_rg32f[trace.planes][to] = float2(0.0, 0.0);
+    } else {
+        float3 view = normalize(center);
+        float3 ray = reflect(view, normal);
+        // Rays back toward the view find what's behind it, which it doesn't show: faded out from
+        // across the view to halfway toward it.
+        float away = saturate(1.0 - 2.0 * dot(ray, -view));
+        // As far as its reach, but short of the near plane, toward which the depth stops.
+        float near = trace.depth_mul / (trace.depth_add + 1.0);
+        float reach = trace.distance;
+        if (ray.z < 0.0) {
+            reach = min(reach, 0.99 * (center.z - near) / -ray.z);
         }
-        from = float2(hit) + 0.5;
-    }
-    // Turned back. Or why `march` found nothing, as its checks tell: the end passed, the view
-    // left, or else its steps taken. Or what it found: the surface itself, or nothing opaque.
-    float3 outcome = float3(0.0, 1.0, 1.0);
-    if (away > 0.0) {
-        float3 at = origin + t * way;
-        bool left = any(at.xy < 0.0) || any(at.xy >= size);
-        outcome = found ? (apart ? float3(0.5) : float3(1.0, 1.0, 0.0))
-            : t > 1.0 ? float3(0.0, 0.0, 0.5)
-            : left ? float3(0.0, 0.0, 1.0)
-            : float3(1.0);
-    }
-    if (found && apart && surface > 0.0) {
-        float3 seen = position(trace, from / size, view_depth(trace, surface));
-        float3 facing = surface_normal(trace, hit, position(trace, (float2(hit) + 0.5) / size,
-                                                            view_depth(trace, surface)), surface,
-                                       reflects);
-        outcome = float3(1.0, 0.0, 1.0);
-        if (closed || dot(facing, ray) <= 0.0) {
-            // Trusted less toward the view's edges and toward the ray's reach. Where no back face
-            // bounds it, it found the front, the less the farther behind it the ray passed.
-            float behind = closed ? 1.0
-                : 1.0 - smoothstep(0.0, trace.thickness, length(seen - reached));
-            reached = closed ? reached : seen;
-            float2 uv = stopped.xy / size;
-            float2 margin = EDGE_FADE * float2(size.y / size.x, 1.0);
-            float2 border = smoothstep(float2(0.0), margin, uv)
-                * (1.0 - smoothstep(1.0 - margin, float2(1.0), uv));
-            float traveled = length(reached - center);
-            float far = saturate((trace.distance - traveled) / (trace.distance * DISTANCE_FADE));
-            trust = behind * behind * border.x * border.y * far * away;
-            outcome = float3(1.0 - behind * behind, trust, 0.0);
-            // What the frame before kept where the hit showed then, at this frame's exposure;
-            // nothing where it was out of that view.
-            float4 then = mul(trace.previous_clip_from_view, float4(seen, 1.0));
-            float2 kept = then.xy / then.w * 0.5 + 0.5;
-            if (then.w > 0.0 && all(kept >= 0.0) && all(kept <= 1.0)) {
-                SamplerState clamp_ = samplers[LINEAR_CLAMP];
-                float3 found = textures[trace.colors].SampleLevel(clamp_, kept, 0.0).rgb;
-                color = finite(found * trace.scale);
-            } else {
-                trust = 0.0;
-                outcome = float3(1.0, 0.5, 0.0);
+        float3 origin = screen(trace, center);
+        float3 way = screen(trace, center + ray * reach) - origin;
+        float t = 0.0;
+        bool found = away > 0.0 && march(trace, origin, way, t);
+        float3 stopped = origin + clamp(t, 0.0, 1.0) * way;
+        float3 reached = position(trace, stopped.xy / size, view_depth(trace, stopped.z));
+        float3 color = float3(0.0);
+        // FFX_SSSR_ValidateHit: what's found as far as two pixels from where the ray set out is the
+        // surface itself; the sky isn't found. Inside a closed mesh, the ray found it wherever it
+        // came in. Elsewhere, it isn't found from behind, and is trusted less the farther behind
+        // the ray passed.
+        int2 hit = int2(stopped.xy);
+        float surface = nearest_at(trace, 0, hit);
+        bool closed = closed_back(hit, surface) > 0.0;
+        bool apart = any(abs(stopped.xy - origin.xy) >= 2.0);
+        // A ray that came into a closed mesh behind its front came in from the side, at its
+        // outline, whose colors mix the mesh's with what's behind it, by the antialiasing and the
+        // colors' filter. So they're taken at the middle of a pixel as far as `INSET` on, while the
+        // ray is still inside, and in the same mesh, as far as its intervals overlap. One that came
+        // in through the front takes them where it did.
+        float2 from = stopped.xy;
+        if (found && apart && closed) {
+            // Only inset when `hit` sits on a closed mesh's silhouette outline (any 3x3 neighbor
+            // across a depth discontinuity), where TAA and bilinear sampling mix foreground and
+            // background colors. Interior front faces keep secant-refined `stopped.xy` so curved
+            // reflections stay free of concentric rings.
+            float2 last = bounds_at(trace, 0, hit);
+            bool at_outline = false;
+            [unroll]
+            for (int dy = -1; dy <= 1; dy++) {
+                [unroll]
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    float2 nb = bounds_at(trace, 0, hit + int2(dx, dy));
+                    if (nb.x == 0.0 || nb.x < last.y || last.x < nb.y) {
+                        at_outline = true;
+                    }
+                }
+            }
+            if (at_outline) {
+                // A pixel a step. Apart, the ray moved 2 pixels at least, so its whole way spans 2
+                // or more.
+                float3 per_pixel = way / max(abs(way.x), abs(way.y));
+                for (uint i = 1; i <= INSET; i++) {
+                    float3 on = stopped + float(i) * per_pixel;
+                    if (any(on.xy < 0.0) || any(on.xy >= size)) {
+                        break;
+                    }
+                    int2 next = int2(on.xy);
+                    float2 bounds = bounds_at(trace, 0, next);
+                    bool inside = on.z <= bounds.x && on.z >= bounds.y;
+                    bool overlaps = bounds.y <= last.x && last.y <= bounds.x;
+                    if (!inside || !overlaps || !(closed_back(next, bounds.x) > 0.0)) {
+                        break;
+                    }
+                    hit = next;
+                    surface = bounds.x;
+                    last = bounds;
+                }
+                from = float2(hit) + 0.5;
             }
         }
+        // Turned back. Or why `march` found nothing, as its checks tell: the end passed, the view
+        // left, or else its steps taken. Or what it found: the surface itself, or nothing opaque.
+        float3 outcome = float3(0.0, 1.0, 1.0);
+        if (away > 0.0) {
+            float3 at = origin + t * way;
+            bool left = any(at.xy < 0.0) || any(at.xy >= size);
+            outcome = found ? (apart ? float3(0.5) : float3(1.0, 1.0, 0.0))
+                : t > 1.0 ? float3(0.0, 0.0, 0.5)
+                : left ? float3(0.0, 0.0, 1.0)
+                : float3(1.0);
+        }
+        if (found && apart && surface > 0.0) {
+            float3 seen = position(trace, from / size, view_depth(trace, surface));
+            bool hit_reflects;
+            float hit_roughness;
+            float3 facing = surface_normal(
+                trace, hit,
+                position(trace, (float2(hit) + 0.5) / size, view_depth(trace, surface)), surface,
+                hit_reflects, hit_roughness);
+            outcome = float3(1.0, 0.0, 1.0);
+            // When RT fallback is active, drop closed-mesh hidden back-side hits so RT shades the
+            // true back face instead of proxying front-face colors.
+            bool closed_back_side = rt_enabled && closed && dot(facing, ray) > 0.0;
+            if (!closed_back_side && (closed || dot(facing, ray) <= 0.0)) {
+                // Trusted less toward the view's edges and toward the ray's reach. Where no back
+                // face bounds it, it found the front, the less the farther behind it in view-Z the
+                // ray passed, matching `depth_main`'s thickness interval.
+                float behind = closed ? 1.0
+                    : 1.0 - smoothstep(0.0, trace.thickness, abs(reached.z - seen.z));
+                reached = closed ? reached : seen;
+                float2 uv = stopped.xy / size;
+                float2 margin = min(EDGE_FADE * float2(size.y / size.x, 1.0), float2(0.5));
+                float2 border = smoothstep(float2(0.0), margin, uv)
+                    * (1.0 - smoothstep(1.0 - margin, float2(1.0), uv));
+                float traveled = length(reached - center);
+                float far =
+                    saturate((trace.distance - traveled) / (trace.distance * DISTANCE_FADE));
+                // What the frame before kept where the hit showed then, at this frame's exposure;
+                // faded smoothly toward that view's edges too, and nothing where it was out of
+                // view. Subtract per-pixel world motion at the hit so moving reflectors track
+                // without lag.
+                float3 world_moved = float3(0.0);
+                if (trace.motions[0] != 0 || trace.motions[1] != 0) {
+                    float da = depths[push.depths.x].Load(int3(hit, 0));
+                    float db = depths[push.depths.y].Load(int3(hit, 0));
+                    if (da >= db) {
+                        if (trace.motions[0] != 0) {
+                            world_moved = textures[trace.motions[0]].Load(int3(hit, 0)).xyz;
+                        }
+                    } else if (trace.motions[1] != 0) {
+                        world_moved = textures[trace.motions[1]].Load(int3(hit, 0)).xyz;
+                    }
+                }
+                float3 seen_prev = seen - mul((float3x3)trace.view_from_world, world_moved);
+                float4 then = mul(trace.previous_clip_from_view, float4(seen_prev, 1.0));
+                float2 kept = then.xy / then.w * 0.5 + 0.5;
+                if (then.w > 0.0 && all(kept >= 0.0) && all(kept <= 1.0)) {
+                    float2 prev_border = smoothstep(float2(0.0), margin, kept)
+                        * (1.0 - smoothstep(1.0 - margin, float2(1.0), kept));
+                    float2 edge = min(border, prev_border);
+                    trust = behind * behind * edge.x * edge.y * far * away;
+                    outcome = float3(1.0 - behind * behind, trust, 0.0);
+                    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+                    float3 found = textures[trace.colors].SampleLevel(clamp_, kept, 0.0).rgb;
+                    color = finite(found * trace.scale);
+                } else {
+                    trust = 0.0;
+                    outcome = float3(1.0, 0.5, 0.0);
+                }
+            }
+        }
+        float distance = length(reached - center);
+        float per_unit = size.y / abs(trace.view_mul.y);
+        float spread = min(distance / (length(center) + distance), 1.0) * per_unit;
+        // Kept a number, which shading picks a level by, as `min` keeps no NaN on every device.
+        bool kept = all_finite(float3(spread, trust, 0.0));
+        trust = kept ? trust : 0.0;
+        storage[trace.target][to] = trace.rays != 0 ? float4(stored_as(outcome), 1.0)
+            : kept ? float4(color * trust, trust)
+            : float4(0.0);
+        storage[trace.surfaces][to] =
+            float4(normal, kept ? min(spread * trust, BRIGHTEST) : 0.0);
+        storage_rg32f[trace.planes][to] = float2(1.0, 1.0 / max(center.z, 1.0e-6));
     }
-    float distance = length(reached - center);
-    float per_unit = size.y / abs(trace.view_mul.y);
-    float spread = min(distance / (length(center) + distance), 1.0) * per_unit;
-    // Kept a number, which shading picks a level by, as `min` keeps no NaN on every device.
-    bool kept = all_finite(float3(spread, trust, 0.0));
-    storage[trace.target][to] = trace.rays != 0 ? float4(stored_as(outcome), 1.0)
-        : kept ? float4(color * trust, trust)
-        : float4(0.0);
-    storage[trace.surfaces][to] = float4(normal, kept ? spread * trust : 0.0);
+    if (rt_enabled) {
+        bool need_rt = valid && roughness < trace.rt_max_roughness && trust < 0.99;
+        uint local_idx = local.y * GROUP + local.x;
+        if (local_idx == 0u) {
+            wg_miss_count = 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint local_slot = 0u;
+        if (need_rt) {
+            InterlockedAdd(wg_miss_count, 1u, local_slot);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (local_idx == 0u && wg_miss_count > 0u) {
+            InterlockedAdd(push.dispatch_args[3], wg_miss_count, wg_miss_base);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (need_rt) {
+            push.missed_pixels[wg_miss_base + local_slot] = pixel.x | (pixel.y << 16u);
+        }
+    }
+}
+
+// Converts the compacted missed-pixel count in `push.dispatch_args[3]` into a 2D indirect
+// dispatch command `{ x, y, 1 }` within `maxComputeWorkGroupCount`.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void prepare_dispatch_main() {
+    uint count = push.dispatch_args[3];
+    uint groups = (count + RT_GROUP - 1u) / RT_GROUP;
+    push.dispatch_args[0] = min(groups, RT_MAX_GROUPS_X);
+    push.dispatch_args[1] = groups > 0u ? (groups + RT_MAX_GROUPS_X - 1u) / RT_MAX_GROUPS_X : 1u;
+    push.dispatch_args[2] = 1u;
 }
 
 // Storage slot `slot`'s texel at `at`, of the level read; nothing past its sides.
@@ -481,12 +657,20 @@ float4 finer_at(uint slot, int2 at) {
     return storage[slot][uint3(uint2(at), 0)];
 }
 
-// A later level of the reflections and of their surfaces, each texel the binomial mean of the 4 by
-// 4 under it, weighed 1, 3, 3, 1 each way: of the reflections' colors times their trust, and their
-// trust; of the surfaces' normals, as long as the share covered where they're alike, and their
-// spreads times their trust. Each keeps the middle of what it averages, which a 2 by 2 mean moves
-// to its texel's, so a reflection read from it slides with the view rather than jumping a texel at
-// a time.
+// Storage slot `slot`'s `rg32f` texel at `at`, of the level read; nothing past its sides.
+float2 finer_plane_at(uint slot, int2 at) {
+    if (any(at < 0) || any(at >= int2(push.source_size))) {
+        return float2(0.0);
+    }
+    return storage_rg32f[slot][uint3(uint2(at), 0)];
+}
+
+// A later level of the reflections, their surfaces and their planes, each texel the binomial mean
+// of the 4 by 4 under it, weighed 1, 3, 3, 1 each way: of the reflections' colors times their
+// trust, and their trust; of the surfaces' normals, as long as the share covered where they're
+// alike, and their spreads times their trust; and of the planes' `(coverage, coverage / depth)`.
+// Each keeps the middle of what it averages, which a 2 by 2 mean moves to its texel's, so a
+// reflection read from it slides with the view rather than jumping a texel at a time.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void blur_main(uint3 thread: SV_DispatchThreadID) {
@@ -498,16 +682,19 @@ void blur_main(uint3 thread: SV_DispatchThreadID) {
     int2 first = int2(at) * 2 - 1;
     float4 colors = float4(0.0);
     float4 surfaces = float4(0.0);
+    float2 planes = float2(0.0);
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
             float weight = WEIGHTS[x] * WEIGHTS[y];
             int2 under = first + int2(x, y);
             colors += weight * finer_at(push.source, under);
             surfaces += weight * finer_at(push.surfaces.x, under);
+            planes += weight * finer_plane_at(push.planes.x, under);
         }
     }
     storage[push.target][uint3(at, 0)] = colors / 64.0;
     storage[push.surfaces.y][uint3(at, 0)] = surfaces / 64.0;
+    storage_rg32f[push.planes.y][uint3(at, 0)] = planes / 64.0;
 }
 
 // The view's colors, as the frame drew and resolved them, kept for the next frame's rays: each

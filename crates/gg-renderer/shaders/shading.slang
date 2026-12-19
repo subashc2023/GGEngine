@@ -16,9 +16,10 @@
 //   color, 1 less that color's strongest channel, less Fresnel at v.h. Roughness is 1 less
 //   glossiness.
 // - Smith's height-correlated visibility, and light falloff by KHR_lights_punctual's reference.
-// - A normal map's normal as paths traced and Cycles take it: GGX reflects nothing where it turns
-//   from the view (`Surface::specular_weight`), and a model's lights and sky light it from nowhere
-//   below its interpolated normal (`reflected`, `hidden_sky`, `sky_tap`, `split_sum_light`).
+// - Grazing shading normals are pulled toward the geometric normal (`adapt_normal`) by
+//   unfiltered roughness so smooth reflections stay above the face without black rims, and a
+//   model's lights and sky light normal-mapped bumps from nowhere below its interpolated normal
+//   (`reflected`, `hidden_sky`, `sky_tap`, `split_sum_light`).
 // - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`), so a
 //   highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up along GGX's lobe and weighed by its
@@ -53,7 +54,9 @@ struct PackedVertex {
 };
 
 // `Header` in src/packed.rs, in `HEADER` vertices' room at a mesh buffer's start: how vertices
-// unpack, and where meshlets' parts and the skin (skin.slang) start, in words.
+// unpack, and where meshlets' parts and the skin (skin.slang) start, in words. When `meshlets` is
+// 0 (skinned output), `triangles` holds the word offset to packed 8-byte previous-frame local
+// positions, or 0 when no previous pose exists.
 struct Header {
     float3 offset;
     float step;
@@ -110,6 +113,19 @@ Vertex unpack(Header header, PackedVertex packed) {
     float sign = int(packed.position_z_sign) < 0 ? -1.0 : 1.0;
     vertex.tangent = float4(unfolded(packed.tangent), sign);
     return vertex;
+}
+
+// Previous-frame local position for skinned meshes (`meshlets == 0 && triangles != 0`), else
+// `fallback`.
+float3 previous_position(Header header, PackedVertex* vertices, uint index, float3 fallback) {
+    if (header.meshlets != 0 || header.triangles == 0) {
+        return fallback;
+    }
+    uint at = header.triangles + index * 2;
+    uint xy = ((uint*)vertices)[at];
+    uint z = ((uint*)vertices)[at + 1];
+    float3 steps = float3(float(xy & 0xFFFF), float(xy >> 16), float(z & 0xFFFF));
+    return header.offset + steps * header.step;
 }
 
 // A vertex's normal and tangent in the world; `side` -1 where its transform mirrors it, else 1.
@@ -344,9 +360,7 @@ struct Surface {
     float alpha2;
     float roughness;
     // What specular light is scaled by: 1, or 0 where the view shows diffuse light alone (a
-    // diffuse color of 0 shows specular alone). Also 0 where a normal map turns the normal from
-    // the view: Cycles' GGX then reflects nothing toward it, as it takes no view from below its
-    // normal, while its Lambertian is as lit as ever.
+    // diffuse color of 0 shows specular alone).
     float3 specular_weight;
     // Schlick's head-on color of the metal, or of a specular-glossiness material's specular, and
     // what its GGX takes of that Fresnel: how metallic the point is, times 1 more than
@@ -891,16 +905,34 @@ float3 diffuse_kept(Surface surface) {
     return float3(1.0 - surface.coat);
 }
 
+// How much of incoming specular light `surface` reflects toward its view: the metal's GGX (from
+// `Frame::brdf`, or the always-present `ggx_albedo` table without a sky), the dielectric coat's
+// albedo, and the glass's lobe of Fresnel 1, scaled by `Surface::specular_weight`.
+float3 specular_reflectance(Frame* frame, float* tables, Surface surface, float dielectric) {
+    float n_dot_v = surface.n_dot_v;
+    float roughness = surface.roughness;
+    if (frame.brdf != 0) {
+        float2 table = textures[frame.brdf]
+            .SampleLevel(samplers[LINEAR_CLAMP], float2(n_dot_v, roughness), 0.0).rg;
+        return ((surface.metal * table.x + table.y) * surface.metal_weight
+            + dielectric * surface.coat + surface.glass * (table.x + table.y))
+            * surface.specular_weight;
+    }
+    float e = ggx_albedo(n_dot_v, roughness, tables);
+    return (schlick(surface.metal, 1.0, n_dot_v) * e * surface.metal_weight
+        + dielectric * surface.coat + surface.glass * e)
+        * surface.specular_weight;
+}
+
 // The indirect light (sky and bounce probes) that `surface` diffuses, as luminance before the
 // exposure, and reflects, in `specular_light`, plus the geometry-only bounce component in
 // `bounce_only`: `dielectric` of it its dielectric's coat and base, 1 less how metallic it is,
 // less its glass's share, as `brdf` mixes them. Specular takes `specular_occlusion` and 1 less
 // `taken`, the reflection's share. `reflectance`: how much of a reflection's light it reflects, by
-// `Surface::specular_weight`, so none where a normal map turns the normal from the view. Under
-// TAA, with `taps`, the specular's light is `sky_lobe`'s, turned by `pixel`, in place of the split
-// sum's (`split_sum_light`, from GGX's tables `tables`). Where `solid`, as `lit` says, neither
-// takes light from below the interpolated normal's horizon: the diffuse by `hidden_sky`, the
-// specular by `sky_tap` and `split_sum_light`.
+// `Surface::specular_weight`. Under TAA, with `taps`, the specular's light is `sky_lobe`'s, turned
+// by `pixel`, in place of the split sum's (`split_sum_light`, from GGX's tables `tables`). Where
+// `solid`, as `lit` says, neither takes light from below the interpolated normal's horizon: the
+// diffuse by `hidden_sky`, the specular by `sky_tap` and `split_sum_light`.
 // - A metallic-roughness material's dielectric reflects its coat's albedo toward the view, A(v),
 //   which Multiscatter GGX's scattering more than once already scales. Its base takes the sky's
 //   irradiance times 1 less A(v), as the coat's base takes a uniform sky. Under any other sky it
@@ -914,7 +946,9 @@ float3 diffuse_kept(Surface surface) {
 // - When `frame.probes.irradiance != 0`, probes supply geometry-only bounce and linear sky
 //   visibility (`bounce_diffuse_specular`): diffuse multiplies sky irradiance by `sky_vis_N` and
 //   adds `geom_diff`; specular scales prefiltered sky by lune-normalized roughness-scaled
-//   `sky_vis_R` and adds `geom_spec`. When inactive, the pre-existing sky path runs unchanged.
+//   `spec_sky_vis` (combined with `specular_occlusion` by `min` so one occluder doesn't darken
+//   twice) and scales `geom_spec` to fill the complementary share without floor bleed. When
+//   inactive, the pre-existing sky path runs unchanged.
 float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric, float occlusion,
                  float taken, uint2 pixel, bool taps, bool solid, out float3 reflectance,
                  out float3 specular_light, out float3 bounce_only) {
@@ -923,35 +957,25 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     float n_dot_v = surface.n_dot_v;
     float roughness = surface.roughness;
     float3 kept = diffuse_kept(surface);
-    float shown = specular_occlusion(n_dot_v, occlusion, roughness) * (1.0 - taken);
-    // The metal's GGX's reflectance scattering once, its head-on color's scale and bias by the
-    // split sum's table, by its weight; the coat's albedo, by the dielectric's share; and the
-    // glass's lobe of Fresnel 1, by its weight. Without a sky (`frame.brdf == 0`), fall back to
-    // the always-present GGX albedo table.
-    if (frame.brdf != 0) {
-        float2 table = textures[frame.brdf].SampleLevel(clamp_, float2(n_dot_v, roughness), 0.0).rg;
-        reflectance = ((surface.metal * table.x + table.y) * surface.metal_weight
-            + dielectric * surface.coat + surface.glass * (table.x + table.y))
-            * surface.specular_weight;
-    } else {
-        float e = ggx_albedo(n_dot_v, roughness, tables);
-        reflectance = (schlick(surface.metal, 1.0, n_dot_v) * e * surface.metal_weight
-            + dielectric * surface.coat + surface.glass * e)
-            * surface.specular_weight;
-    }
+    float spec_occ = specular_occlusion(n_dot_v, occlusion, roughness);
+    float ssr_left = saturate(1.0 - taken);
+    reflectance = specular_reflectance(frame, tables, surface, dielectric);
     if (frame.probes.irradiance == 0) {
         bounce_only = float3(0.0);
+        float shown = spec_occ * ssr_left;
         float3 irradiance = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
         if (solid) {
             irradiance = max(irradiance - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
         }
         float3 diffuse = irradiance * surface.diffuse_color * occlusion;
-        float3 prefiltered;
-        if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
-            || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
-                         solid, prefiltered)) {
-            float level = roughness * float(frame.specular_levels - 1);
-            prefiltered = split_sum_light(frame, tables, surface, solid, level);
+        float3 prefiltered = float3(0.0);
+        if (shown > 0.0) {
+            if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
+                || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
+                             solid, prefiltered)) {
+                float level = roughness * float(frame.specular_levels - 1);
+                prefiltered = split_sum_light(frame, tables, surface, solid, level);
+            }
         }
         specular_light = prefiltered * shown * reflectance * frame.sky_luminance;
         return diffuse * kept * frame.sky_luminance;
@@ -980,24 +1004,34 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
         }
         sky_diff = cube_irr * sky_vis_N * frame.sky_luminance;
 
-        float3 prefiltered;
-        if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
-            || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
-                         solid, prefiltered)) {
-            float level = roughness * float(frame.specular_levels - 1);
-            prefiltered = split_sum_light(frame, tables, surface, solid, level);
-        }
-        // Lune-normalized roughness-scaled specular sky occlusion.
+        // Lune-normalized roughness-scaled specular sky occlusion, hoisted before `sky_lobe` so
+        // sky-occluded pixels skip specular sky sampling and `geom_spec` never double-counts sky.
         float above = max(0.5 * (1.0 + max(dot(surface.vertex_normal, R), 0.0)), 0.25);
         float norm_vis_R = saturate(sky_vis_R / above);
         float spec_sky_vis = lerp(smoothstep(0.0, 0.35, norm_vis_R), norm_vis_R, roughness);
-        sky_spec = prefiltered * frame.sky_luminance * spec_sky_vis;
+        geom_spec *= saturate((1.0 - spec_sky_vis) / max(1.0 - sky_vis_R, 1e-4));
+        float sky_vis_occ = min(spec_sky_vis, spec_occ);
+        float sky_shown = sky_vis_occ * ssr_left;
+        if (sky_shown > 0.0) {
+            float3 prefiltered;
+            float sky_weight = luminance(reflectance) * sky_shown;
+            if (!taps || frame.sky_noise == 0 || sky_weight <= 0.0
+                || !sky_lobe(frame, surface, pixel, sky_weight >= SKY_TAPS_ALL, solid,
+                             prefiltered)) {
+                float level = roughness * float(frame.specular_levels - 1);
+                prefiltered = split_sum_light(frame, tables, surface, solid, level);
+            }
+            sky_spec = prefiltered * frame.sky_luminance * sky_vis_occ;
+        }
     }
 
+    // Local geometry bounce already reflects nearby occluders; floor its AO at diffuse `occlusion`
+    // so grazing smooth surfaces do not develop a black mirror halo.
+    float geom_spec_occ = max(occlusion, spec_occ);
     float3 diffuse_indirect = (sky_diff + geom_diff) * surface.diffuse_color * occlusion * kept;
-    specular_light = (sky_spec + geom_spec) * shown * reflectance;
+    specular_light = (sky_spec + geom_spec * geom_spec_occ) * ssr_left * reflectance;
     bounce_only = geom_diff * surface.diffuse_color * occlusion * kept
-        + geom_spec * shown * reflectance;
+        + geom_spec * (geom_spec_occ * ssr_left) * reflectance;
     return diffuse_indirect;
 }
 
@@ -1053,12 +1087,14 @@ float through_alpha(float alpha, float ior) {
 }
 
 // The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
-// the reflections' trace: `UNREFLECTING`, or 1 where it may show one. `most` is
+// the reflections' trace: `UNREFLECTING`, or `1 + roughness` where it may show one (strictly above
+// `UNREFLECTING`, and encoding the unfiltered roughness for ray-traced reflections). `most` is
 // `Reflected::max_roughness`. `filtered_roughness` only widens the roughness tested here, so
 // `reflection` shows nothing of what's marked.
 float normal_alpha(Material material, float4 surface, float most) {
-    bool reflects = roughness_of(material, surface) < most && (material.flags & UNLIT) == 0;
-    return reflects ? 1.0 : UNREFLECTING;
+    float roughness = roughness_of(material, surface);
+    bool reflects = roughness < most && (material.flags & UNLIT) == 0;
+    return reflects ? 1.0 + roughness : UNREFLECTING;
 }
 
 // Geometric specular antialiasing's screen-space variance of the pixel's filter, and the most it
@@ -1099,20 +1135,25 @@ struct Around {
 
 // Level `level` of the reflections (`colors`) and their surfaces round `pixel`, read smoothly: a
 // quadratic B-spline over the 3 by 3 texels nearest it, each weighed by how alike the normal it
-// holds is to `normal`, by the eighth power of their cosine: low enough that a ball's own
-// reflection blurs over its curve. Weighed texel by texel, it stays continuous as the texels it
-// reads change, however the weights differ.
-Around around(Texture2D colors, Texture2D surfaces, uint2 pixel, uint level, float3 normal) {
+// holds is to `normal` (eighth power of cosine, low enough that a ball's own reflection blurs over
+// its curve) and by how close its plane-pyramid position lies to `pixel`'s tangent plane (so
+// parallel surfaces at different heights don't bleed across each other). Weighed texel by texel,
+// it stays continuous as the texels it reads change, however the weights differ.
+Around around(Texture2D colors, Texture2D surfaces, Texture2D planes, uint2 pixel, uint level,
+              float3 normal, float3 own_pos, float own_z, float pixel_world, float2 view_mul,
+              float2 view_add) {
     uint width;
     uint height;
     colors.GetDimensions(width, height);
     int2 size = int2(uint2(width, height) >> level);
+    float step = exp2(float(level));
     // The pixel's middle in the level's texels, from the first texel's middle, and how far it is
     // from the nearest texel's.
-    float2 at = (float2(pixel) + 0.5) / exp2(float(level)) - 0.5;
+    float2 at = (float2(pixel) + 0.5) / step - 0.5;
     float2 nearest = floor(at + 0.5);
     float2 t = at - nearest;
     float2 weights[3] = { 0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t) };
+    float plane_sigma = max(0.02 * own_z, 0.5 * step * pixel_world);
     Around sum = { float3(0.0), 0.0, 0.0, 0.0 };
     for (int y = 0; y < 3; y++) {
         for (int x = 0; x < 3; x++) {
@@ -1120,14 +1161,26 @@ Around around(Texture2D colors, Texture2D surfaces, uint2 pixel, uint level, flo
             if (any(texel < 0) || any(texel >= size)) {
                 continue;
             }
+            float2 plane = planes.Load(int3(texel, int(level))).xy;
+            if (!(plane.x > 1.0e-5) || !(plane.y > 0.0)) {
+                continue;
+            }
             float4 color = colors.Load(int3(texel, int(level)));
             float4 surface = surfaces.Load(int3(texel, int(level)));
-            // The normals' mean is as long as the share covered, where they're alike.
-            float covered = length(surface.xyz);
-            float alike = covered > 0.0 ? saturate(dot(surface.xyz, normal) / covered) : 0.0;
+            float norm_len = length(surface.xyz);
+            float alike = norm_len > 0.0 ? saturate(dot(surface.xyz, normal) / norm_len) : 0.0;
+            float nb_z = plane.x / plane.y;
+            float3 nb_pos =
+                float3((((float2(texel) + 0.5) * step) * view_mul + view_add) * nb_z, nb_z);
+            float plane_dist = abs(dot(normal, nb_pos - own_pos));
+            float r = min(plane_dist / plane_sigma, 20.0);
+            float plane_weight = exp(-0.5 * r * r);
+            // Explicit coverage from the plane pyramid, floored by `color.a` so `trust / covered`
+            // stays within 1.
+            float covered = max(plane.x, color.a);
             alike *= alike;
             alike *= alike;
-            float weight = weights[x].x * weights[y].y * alike * alike;
+            float weight = weights[x].x * weights[y].y * alike * alike * plane_weight;
             sum.light += weight * color.rgb;
             sum.trust += weight * color.a;
             sum.covered += weight * covered;
@@ -1173,7 +1226,8 @@ float2 curve(Texture2D surfaces, uint2 pixel, float3 normal) {
     for (uint i = 0; i < 4; i++) {
         float2 side = uv + WAYS[i] * span * texel;
         float3 mean = surfaces.SampleLevel(clamp_, side, float(CURVE_LEVEL)).xyz;
-        sides[i] = dot(mean, mean) > 1.0e-8 ? normalize(mean) : normal;
+        float3 side_n = dot(mean, mean) > 1.0e-8 ? normalize(mean) : normal;
+        sides[i] = dot(side_n, normal) >= 0.7 ? side_n : normal;
     }
     // Chords, as near the angles as a pixel's turn needs.
     return float2(length(sides[1] - sides[0]), length(sides[3] - sides[2])) / (2.0 * span);
@@ -1206,6 +1260,11 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
     }
     Texture2D colors = textures[reflected.colors];
     Texture2D surfaces = textures[reflected.surfaces];
+    ReflectionPlanes rp = frame.reflection_planes;
+    if (rp.planes == 0) {
+        return float4(0.0);
+    }
+    Texture2D planes = textures[rp.planes];
     int3 at = int3(int2(pixel), 0);
     float4 own = colors.Load(at);
     float4 surface = surfaces.Load(at);
@@ -1213,7 +1272,14 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
     if (!(dot(surface.xyz, surface.xyz) > 0.0)) {
         return float4(0.0);
     }
+    float2 own_plane = planes.Load(at).xy;
+    if (!(own_plane.x > 0.0) || !(own_plane.y > 0.0)) {
+        return float4(0.0);
+    }
     float3 normal = normalize(surface.xyz);
+    float own_z = own_plane.x / own_plane.y;
+    float3 own_pos = float3(((float2(pixel) + 0.5) * rp.view_mul + rp.view_add) * own_z, own_z);
+    float pixel_world = own_z * max(abs(rp.view_mul.x), abs(rp.view_mul.y));
     float spread;
     if (own.a > 0.0) {
         spread = surface.w / own.a;
@@ -1235,7 +1301,7 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
     // tangent: twice the normal's turn more, as a mirror's rays turn twice as fast. The blur,
     // round, takes the geometric mean of the spreads across and down, as wide as the lobe's
     // footprint's area.
-    float2 spreads = 1.0 / (1.0 / spread + 2.0 * curve(surfaces, pixel, normal));
+    float2 spreads = spread / (1.0 + 2.0 * spread * curve(surfaces, pixel, normal));
     spread = sqrt(spreads.x * spreads.y);
     float blur = BLUR_PER_ALPHA * roughness * roughness * spread;
     float variance = blur * blur;
@@ -1255,14 +1321,16 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
         if (share > 1.0 / 1024.0) {
             float4 blurred = level == 0
                 ? own
-                : mean_of(around(colors, surfaces, pixel, level, normal), own);
+                : mean_of(around(colors, surfaces, planes, pixel, level, normal, own_pos, own_z,
+                                 pixel_world, rp.view_mul, rp.view_add),
+                          own);
             mean += share * blurred;
         }
     }
     if (!(mean.a > 0.0)) {
         return float4(0.0);
     }
-    return float4(mean.rgb / mean.a, mean.a * fade);
+    return float4(mean.rgb / mean.a, saturate(mean.a) * fade);
 }
 
 // A point in no cluster.
@@ -1315,6 +1383,106 @@ float3 shading_normal(Material material, float3 interpolated, float4 tangent, bo
         normal = normalize(along * local.x + bitangent * local.y + normal * local.z);
     }
     return normal;
+}
+
+// The unit geometric normal of a face from its unnormalized cross product `raw`, oriented toward
+// unit `view`; falls back to `fallback` (or `view`) when `raw` is degenerate.
+float3 geometric_normal(float3 raw, float3 view, float3 fallback) {
+    float len2 = dot(raw, raw);
+    float3 g;
+    if (len2 > 1e-30) {
+        g = raw * rsqrt(len2);
+    } else {
+        float fb2 = dot(fallback, fallback);
+        g = fb2 > 1e-30 ? fallback * rsqrt(fb2) : view;
+    }
+    return dot(g, view) < 0.0 ? -g : g;
+}
+
+// How strongly `adapt_normal` pulls grazing normals toward the geometric normal so smooth
+// reflections stay above the face: 0 on sprites and pure Lambertian diffuse materials, 1 on smooth
+// mirrors and glass. Uses unfiltered roughness so visibility, forward, glass, SSR normals, path
+// tracing, and bounce probes compute identical adapted normals.
+float adaptation_strength(Material material, float4 surface, bool solid) {
+    if (!solid) {
+        return 0.0;
+    }
+    bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
+    float metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
+    bool has_glass = (1.0 - metallic) * material.transmission > 0.0;
+    float kept = 1.0 - material.transmission;
+    bool has_specular = glossy
+        ? (kept > 0.0 && any(material.specular * surface.rgb > 0.0))
+        : (metallic > 0.0 || (kept > 0.0 && material.specular_factor > 0.0));
+    if (!has_glass && !has_specular) {
+        return 0.0;
+    }
+    float r;
+    if (has_glass && has_specular) {
+        r = min(roughness_of(material, surface), glass_roughness(material, surface));
+    } else if (has_glass) {
+        r = glass_roughness(material, surface);
+    } else {
+        r = roughness_of(material, surface);
+    }
+    float alpha = r * r;
+    return (1.0 - alpha) * (sqrt(saturate(1.0 - alpha)) + alpha);
+}
+
+// Pulls unit `normal` in the `(normal, geometric)` plane toward `geometric` (oriented toward unit
+// `view`) so the normal stays in the visible hemisphere and, weighted by `s` in [0, 1], its mirror
+// reflection stays above `geometric`.
+float3 adapt_normal(float3 geometric, float3 view, float3 normal, float s) {
+    float z = dot(view, geometric);
+    if (z < 0.0) {
+        geometric = -geometric;
+        z = -z;
+    }
+    if (z <= 1e-6) {
+        return geometric;
+    }
+    float t = min(0.5 * z, 0.01);
+    float n_dot_v = dot(normal, view);
+    float n_dot_g = dot(normal, geometric);
+    if (n_dot_v >= t && n_dot_g >= t && (s == 0.0 || 2.0 * n_dot_v * n_dot_g - z >= t)) {
+        return normal;
+    }
+    float3 tangent = normal - n_dot_g * geometric;
+    float len2 = dot(tangent, tangent);
+    if (len2 <= 1e-12) {
+        return geometric;
+    }
+    float sin_theta = sqrt(len2);
+    float3 x_axis = tangent / sin_theta;
+    float theta = atan2(sin_theta, n_dot_g);
+    float x = dot(view, x_axis);
+    float r = sqrt(x * x + z * z);
+    float theta_vis = atan2(x, z) + acos(clamp(t / r, -1.0, 1.0));
+    float theta_max = min((1.0 - 0.5 * s) * theta_vis, acos(t));
+    if (theta <= theta_max) {
+        return normal;
+    }
+    return sin(theta_max) * x_axis + cos(theta_max) * geometric;
+}
+
+// `shading_normal` adapted against `geometric` toward `view` by `adaptation_strength`. Without a
+// normal map, `vertex_normal` follows the adapted normal so coarse smooth silhouettes keep full
+// sky energy; with a normal map, `vertex_normal` stays at the interpolated normal clamped into the
+// visible hemisphere (`s = 0`).
+float3 adapted_shading_normal(Material material, float3 geometric, float3 view,
+                              float3 interpolated, float4 tangent, bool front, float4 surface,
+                              float2 mapped, bool solid, out float3 vertex_normal) {
+    float3 raw_vertex;
+    float3 raw_normal =
+        shading_normal(material, interpolated, tangent, front, mapped, raw_vertex);
+    float s = adaptation_strength(material, surface, solid);
+    float3 adapted = adapt_normal(geometric, view, raw_normal, s);
+    if ((material.flags & NORMAL_MAPPED) == 0) {
+        vertex_normal = adapted;
+    } else {
+        vertex_normal = adapt_normal(geometric, view, raw_vertex, 0.0);
+    }
+    return adapted;
 }
 
 // What `material` reflects head-on, of base color `base` where its metallic-roughness map holds
@@ -1382,15 +1550,15 @@ float3 diffuse_of(Material material, float3 base, float4 surface, float3 f0) {
 // Principled BSDF weighs its glass beside them: a specular-glossiness material's specular and
 // diffuse alike. Its glass's own light is `Surface::glass` on the raster, and on paths traced
 // trace.slang's `Glass`.
-Surface surface_of(Material material, float3 world, float3 view, float3 interpolated,
-                   float4 tangent, bool front, float3 base, float4 surface, float roughness,
-                   float2 mapped, float* coat, out float metallic) {
+Surface surface_of(Material material, float3 world, float3 view, float3 geometric,
+                   float3 interpolated, float4 tangent, bool front, float3 base, float4 surface,
+                   float roughness, float2 mapped, float* coat, bool solid, out float metallic) {
     Surface out;
     out.world = world;
-    out.normal = shading_normal(material, interpolated, tangent, front, mapped, out.vertex_normal);
+    out.normal = adapted_shading_normal(material, geometric, view, interpolated, tangent, front,
+                                        surface, mapped, solid, out.vertex_normal);
     out.view = view;
-    float facing = dot(out.normal, view);
-    out.n_dot_v = max(facing, 1e-4);
+    out.n_dot_v = max(dot(out.normal, view), 1e-4);
     float3 f0 = specular_color(material, base, surface);
     float kept = 1.0 - material.transmission;
     out.diffuse_color = diffuse_of(material, base, surface, f0) * kept;
@@ -1399,7 +1567,7 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     float alpha = roughness * roughness;
     out.alpha2 = alpha * alpha;
     out.roughness = roughness;
-    out.specular_weight = float3(facing > 0.0 ? 1.0 : 0.0);
+    out.specular_weight = float3(1.0);
     out.glass = float3(0.0);
     if (out.glossy) {
         out.metal = f0;
@@ -1449,11 +1617,13 @@ void glass_faces(Material material, float3 base, float c, out float3 reflected,
 // its transmission, of what its faces pass (`glass_faces`). 0 for all but glass. Paths traced pass
 // a smooth thin wall's light the same way (trace.slang's `Glass`).
 // `frame` is read through, as `lit` says why.
-float3 passing(Frame* frame, Material material, float3 world, float3 interpolated, float4 tangent,
-               bool front, float3 base, float4 surface, float2 mapped) {
+float3 passing(Frame* frame, Material material, float3 world, float3 geometric,
+               float3 interpolated, float4 tangent, bool front, float3 base, float4 surface,
+               float2 mapped) {
     float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
     float3 vertex_normal;
-    float3 normal = shading_normal(material, interpolated, tangent, front, mapped, vertex_normal);
+    float3 normal = adapted_shading_normal(material, geometric, view, interpolated, tangent, front,
+                                           surface, mapped, true, vertex_normal);
     bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
     float metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
     float3 reflected;
@@ -1480,9 +1650,9 @@ float3 passing(Frame* frame, Material material, float3 world, float3 interpolate
 // an address read through an address, which AMD's driver miscompiles (`compile` in
 // src/shader/mod.rs says how).
 float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 world,
-           float3 interpolated, float4 tangent, bool front, float4 color, float4 surface,
-           float roughness, float2 mapped, float occlusion, float3 emission, float4 reflection,
-           uint2 pixel, bool taps, bool solid) {
+           float3 geometric, float3 interpolated, float4 tangent, bool front, float4 color,
+           float4 surface, float roughness, float2 mapped, float occlusion, float3 emission,
+           float4 reflection, uint2 pixel, bool taps, bool solid) {
     if (frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT) {
         return surface_in_mode(frame.view_mode, material, interpolated, tangent, front, color,
                                surface, roughness, mapped, occlusion, emission);
@@ -1498,8 +1668,8 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     }
     float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
     float metallic;
-    Surface lit = surface_of(material, world, view, interpolated, tangent, front, color.rgb,
-                             surface, roughness, mapped, coat, metallic);
+    Surface lit = surface_of(material, world, view, geometric, interpolated, tangent, front,
+                             color.rgb, surface, roughness, mapped, coat, solid, metallic);
     // Glass reflects its share of what its faces reflect by GGX of Fresnel 1, and passes what they
     // pass straight through (`passing`).
     if (material.transmission > 0.0) {
@@ -1521,11 +1691,14 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     float3 sky_diffused = float3(0.0);
     float3 sky_reflected = float3(0.0);
     float3 bounce_indirect = float3(0.0);
+    float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
     if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
         float3 reflectance;
-        float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
         sky_diffused = sky_light(frame, coat, lit, dielectric, occlusion, reflection.a, pixel,
                                  taps, solid, reflectance, sky_reflected, bounce_indirect);
+        mirrored = reflection.rgb * reflection.a * reflectance;
+    } else if (reflection.a > 0.0) {
+        float3 reflectance = specular_reflectance(frame, coat, lit, dielectric);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
     float exposure = frame.exposure;

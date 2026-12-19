@@ -8,10 +8,13 @@ use std::sync::Arc;
 
 use bytemuck::NoUninit;
 use gg_core::math::libm::tanf;
+use gg_core::math::{Mat4, Vec3};
 use gg_core::{Result, label};
-use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId};
+use gg_gpu::{
+    ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageFormat, StorageImage, Target,
+};
 
-use crate::{Projection, Viewpoint};
+use crate::{Projection, Viewpoint, taa};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/depth_of_field.spv"));
 
@@ -157,11 +160,110 @@ impl Circle {
         })
     }
 
+    /// Whether this circle varies with scene depth (thin lens), rather than screen row alone
+    /// (tilt-shift).
+    pub(crate) fn uses_depth(&self) -> bool {
+        self.add != 0.0 || self.mul != 0.0
+    }
+
     /// Tiles a dilation reaches each way: the largest circle's span at half size.
     fn reach(&self) -> u32 {
         (self.largest * 0.5 / TILE as f32).ceil() as u32
     }
 }
+
+/// Frame targets a [`History`] takes, from [`DepthOfFieldPass::plan_coc`]'s `first`.
+pub(crate) const COC_TARGETS: usize = 2;
+
+/// Ping-pong `R32f` circle-of-confusion history at the view's size, carried across frames.
+///
+/// Kept apart from [`DepthOfFieldPass`] because a frame takes its images as targets while
+/// recording. Dropped when a frame renders without temporal CoC resolution.
+#[derive(Default)]
+pub(crate) struct History {
+    images: Option<[StorageImage; COC_TARGETS]>,
+}
+
+impl History {
+    /// Ensures ping-pong CoC images match `size`.
+    ///
+    /// Returns whether the images were created or replaced. When `true`, the caller calls
+    /// [`DepthOfFieldPass::forget`] so the next frame resolves with no history (`held = 0`).
+    pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<bool> {
+        if self
+            .images
+            .as_ref()
+            .is_some_and(|images| images[0].size() == size)
+        {
+            return Ok(false);
+        }
+        // Existing images retire until the GPU is done with them.
+        self.images = None;
+        let image = |name| StorageImage::with_format(device, size, 1, StorageFormat::R32f, name);
+        self.images = Some([image("dof coc 0")?, image("dof coc 1")?]);
+        Ok(true)
+    }
+
+    /// Drops the CoC history images so a view without temporal CoC resolution releases GPU memory.
+    pub(crate) fn release(&mut self) {
+        self.images = None;
+    }
+
+    /// Its images as a frame's targets, in [`DepthOfFieldPass::plan_coc`]'s order.
+    ///
+    /// # Panics
+    ///
+    /// - [`prepare`](Self::prepare) hasn't made them.
+    pub(crate) fn targets(&mut self) -> [Target<'_>; COC_TARGETS] {
+        self.images
+            .as_mut()
+            .expect("a frame binds DoF CoC history once it's prepared")
+            .each_mut()
+            .map(Target::Storage)
+    }
+}
+
+/// `CocResolve` in `shaders/depth_of_field.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct CocResolve {
+    world_from_clip: Mat4,
+    previous_clip_from_world: Mat4,
+    size: [u32; 2],
+    drawn_size: [u32; 2],
+    jitter: [f32; 2],
+    prev_jitter: [f32; 2],
+    depth: u32,
+    motion: u32,
+    prev_depth: u32,
+    history: u32,
+    target: u32,
+    held: u32,
+    offsets: u32,
+    add: f32,
+    mul: f32,
+    largest: f32,
+}
+
+const _: () = {
+    assert!(offset_of!(CocResolve, world_from_clip) == 0);
+    assert!(offset_of!(CocResolve, previous_clip_from_world) == 64);
+    assert!(offset_of!(CocResolve, size) == 128);
+    assert!(offset_of!(CocResolve, drawn_size) == 136);
+    assert!(offset_of!(CocResolve, jitter) == 144);
+    assert!(offset_of!(CocResolve, prev_jitter) == 152);
+    assert!(offset_of!(CocResolve, depth) == 160);
+    assert!(offset_of!(CocResolve, motion) == 164);
+    assert!(offset_of!(CocResolve, prev_depth) == 168);
+    assert!(offset_of!(CocResolve, history) == 172);
+    assert!(offset_of!(CocResolve, target) == 176);
+    assert!(offset_of!(CocResolve, held) == 180);
+    assert!(offset_of!(CocResolve, offsets) == 184);
+    assert!(offset_of!(CocResolve, add) == 188);
+    assert!(offset_of!(CocResolve, mul) == 192);
+    assert!(offset_of!(CocResolve, largest) == 196);
+    assert!(size_of::<CocResolve>() == 200);
+};
 
 /// `Push` in `shaders/depth_of_field.slang`, field for field.
 #[repr(C)]
@@ -185,6 +287,9 @@ struct DepthOfFieldPush {
     row: f32,
     rows: f32,
     per_row: f32,
+    coc: u32,
+    unused_coc: u32,
+    resolve: u64,
 }
 
 const _: () = {
@@ -195,20 +300,62 @@ const _: () = {
     assert!(offset_of!(DepthOfFieldPush, colors) == 32);
     assert!(offset_of!(DepthOfFieldPush, add) == 60);
     assert!(offset_of!(DepthOfFieldPush, per_row) == 84);
-    assert!(size_of::<DepthOfFieldPush>() == 88);
+    assert!(offset_of!(DepthOfFieldPush, coc) == 88);
+    assert!(offset_of!(DepthOfFieldPush, unused_coc) == 92);
+    assert!(offset_of!(DepthOfFieldPush, resolve) == 96);
+    assert!(size_of::<DepthOfFieldPush>() == 104);
     assert!(size_of::<DepthOfFieldPush>() <= 128);
 };
 
+/// The last frame that temporally resolved circles of confusion.
+#[derive(Clone, Copy)]
+struct CocLast {
+    frame: u64,
+    sizes: [[u32; 2]; 2],
+    /// Thin-lens circle parameters `(add, mul, largest)` as bit patterns: changing focus distance,
+    /// aperture, or focal length invalidates stale still-view CoC history immediately.
+    circle_bits: [u32; 3],
+    clip_from_world: Mat4,
+    jitter: [f32; 2],
+    held: u32,
+}
+
 pub(crate) struct DepthOfFieldPass {
+    coc_resolve: ComputePipeline,
     downsample: ComputePipeline,
     tiles: ComputePipeline,
     dilate: ComputePipeline,
     gather: ComputePipeline,
     composite: ComputePipeline,
+    last: Option<CocLast>,
 }
 
-/// A frame's depth of field in its graph. It reads `depth`, reads then writes `colors`, and owns
-/// the other images (`shaders/depth_of_field.slang`). The passes are in order.
+/// A frame's temporal circle-of-confusion resolve in its graph.
+///
+/// `history` and `prev_depth` are the frame before's, present when the previous frame resolved at
+/// matching drawn and view sizes.
+pub(crate) struct CocPlan {
+    pass: PassId,
+    frame: u64,
+    circle: Circle,
+    drawn_size: [u32; 2],
+    size: [u32; 2],
+    depth: ImageId,
+    motion: ImageId,
+    prev_depth: Option<ImageId>,
+    history: Option<ImageId>,
+    target: ImageId,
+}
+
+impl CocPlan {
+    /// The resolved full-resolution signed circle-of-confusion image (`R32f`).
+    pub(crate) fn image(&self) -> ImageId {
+        self.target
+    }
+}
+
+/// A frame's depth of field in its graph. It reads `coc` (or `depth`), reads then writes `colors`,
+/// and owns the other images (`shaders/depth_of_field.slang`). The passes are in order.
 pub(crate) struct Plan {
     circle: Circle,
     size: [u32; 2],
@@ -218,6 +365,7 @@ pub(crate) struct Plan {
     tiles: [u32; 2],
     colors: ImageId,
     depth: ImageId,
+    coc: Option<ImageId>,
     halved: ImageId,
     tiled: ImageId,
     dilated: ImageId,
@@ -230,29 +378,193 @@ impl DepthOfFieldPass {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
         Ok(Self {
+            coc_resolve: pipeline("depth of field coc resolve", c"coc_resolve_main")?,
             downsample: pipeline("depth of field downsample", c"downsample_main")?,
             tiles: pipeline("depth of field tiles", c"tiles_main")?,
             dilate: pipeline("depth of field dilate", c"dilate_main")?,
             gather: pipeline("depth of field gather", c"gather_main")?,
             composite: pipeline("depth of field composite", c"composite_main")?,
+            last: None,
         })
     }
 
+    /// Moves what it keeps of the frame before into the space of a frame whose origin is `by`
+    /// further on.
+    ///
+    /// What was at `p` is at `p - by`, as
+    /// [`RenderData::origin`](crate::RenderData::origin) says.
+    pub(crate) fn moved(&mut self, by: Vec3) {
+        if let Some(last) = &mut self.last {
+            let along = Mat4::from_translation(by);
+            last.clip_from_world *= along;
+        }
+    }
+
+    /// Forgets the frame before's resolved CoC history, so the next resolving frame uses only its
+    /// own depth.
+    pub(crate) fn forget(&mut self) {
+        self.last = None;
+    }
+
+    /// Upper-bounds frame-arena bytes uploaded by [`record_coc`](Self::record_coc).
+    pub(crate) fn coc_upload_bytes() -> usize {
+        size_of::<CocResolve>().next_multiple_of(16)
+    }
+
+    /// Declares in `graph` the temporal circle-of-confusion resolve for frame `frame`, reading
+    /// `depth` and `motion` (`drawn_size` pixels) and optionally `prev_depth`, and writing one of
+    /// [`History`]'s ping-pong targets starting at `first` (`size` pixels).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the frame's images, sizes and lens circle, each apart"
+    )]
+    pub(crate) fn plan_coc(
+        &self,
+        graph: &mut Graph,
+        first: usize,
+        frame: u64,
+        circle: Circle,
+        drawn_size: [u32; 2],
+        size: [u32; 2],
+        depth: ImageId,
+        motion: ImageId,
+        prev_depth: Option<ImageId>,
+    ) -> CocPlan {
+        debug_assert!(
+            circle.uses_depth(),
+            "temporal CoC resolve requires a lens circle"
+        );
+        let images = [graph.target(first), graph.target(first + 1)];
+        let (into, against) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
+        let target = images[into];
+        let sizes = [drawn_size, size];
+        let circle_bits = [
+            circle.add.to_bits(),
+            circle.mul.to_bits(),
+            circle.largest.to_bits(),
+        ];
+        let taken = self.last.filter(|last| {
+            last.frame + 1 == frame && last.sizes == sizes && last.circle_bits == circle_bits
+        });
+        let history = taken.map(|_| images[against]);
+        let prev_depth = taken.and(prev_depth);
+        let pass = graph.compute(label!("depth of field coc resolve"));
+        let pass = [depth, motion]
+            .into_iter()
+            .chain(history)
+            .chain(prev_depth)
+            .fold(pass, |pass, image| pass.sample(image))
+            .overwrite(target)
+            .add();
+        CocPlan {
+            pass,
+            frame,
+            circle,
+            drawn_size,
+            size,
+            depth,
+            motion,
+            prev_depth,
+            history,
+            target,
+        }
+    }
+
+    /// Records `plan`'s temporal circle-of-confusion resolve and keeps this frame's view for the
+    /// next.
+    pub(crate) fn record_coc(
+        &mut self,
+        frame: &mut Frame<'_>,
+        plan: &CocPlan,
+        drawn: taa::Drawn,
+    ) -> Result<()> {
+        let mut pass = frame.compute(plan.pass);
+        let last = self.last.filter(|_| plan.history.is_some());
+        let previous = last.map_or(drawn.unjittered, |last| last.clip_from_world);
+        let held = last.map_or(0, |last| last.held);
+        let offsets = taa::offsets_for(plan.drawn_size, plan.size) as u32;
+        let resolve = CocResolve {
+            world_from_clip: drawn.clip_from_world.inverse(),
+            previous_clip_from_world: previous,
+            size: plan.size,
+            drawn_size: plan.drawn_size,
+            jitter: drawn.jitter.to_array(),
+            prev_jitter: last.map_or([0.0; 2], |last| last.jitter),
+            depth: pass.sampled(plan.depth),
+            motion: pass.sampled(plan.motion),
+            prev_depth: plan.prev_depth.map_or(0, |prev| pass.sampled(prev)),
+            history: plan.history.map_or(0, |history| pass.sampled(history)),
+            target: pass.storage(plan.target, 0),
+            held,
+            offsets,
+            add: plan.circle.add,
+            mul: plan.circle.mul,
+            largest: plan.circle.largest,
+        };
+        let push = DepthOfFieldPush {
+            size: [0; 2],
+            depth_size: [0; 2],
+            halved_size: [0; 2],
+            tiles: [0; 2],
+            colors: 0,
+            depth: 0,
+            halved: 0,
+            tiled: 0,
+            far: 0,
+            near: 0,
+            target: 0,
+            add: 0.0,
+            mul: 0.0,
+            largest: 0.0,
+            reach: 0,
+            row: 0.0,
+            rows: 0.0,
+            per_row: 0.0,
+            coc: 0,
+            unused_coc: 0,
+            resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
+        };
+        pass.set_pipeline(&self.coc_resolve);
+        pass.push_constants(bytemuck::bytes_of(&push));
+        pass.dispatch([
+            plan.size[0].div_ceil(GROUP),
+            plan.size[1].div_ceil(GROUP),
+            1,
+        ]);
+        drop(pass);
+        self.last = Some(CocLast {
+            frame: plan.frame,
+            sizes: [plan.drawn_size, plan.size],
+            circle_bits: [
+                plan.circle.add.to_bits(),
+                plan.circle.mul.to_bits(),
+                plan.circle.largest.to_bits(),
+            ],
+            clip_from_world: drawn.unjittered,
+            jitter: drawn.jitter.to_array(),
+            held: held.saturating_add(1),
+        });
+        Ok(())
+    }
+
     /// Declares in `graph` the depth of field of the view's HDR `colors`, `size` pixels, from its
-    /// `depth`, `depth_size` pixels, in place. `circle` is in `size`'s pixels.
+    /// `depth`, `depth_size` pixels (or pre-resolved `coc`, `size` pixels), in place. `circle` is
+    /// in `size`'s pixels.
     pub(crate) fn plan(
         graph: &mut Graph,
         circle: Circle,
         colors: ImageId,
         depth: ImageId,
+        coc: Option<ImageId>,
         size: [u32; 2],
         depth_size: [u32; 2],
     ) -> Plan {
         let halved_size = size.map(|side| side.div_ceil(2));
         let tiles = halved_size.map(|side| side.div_ceil(TILE));
         let halved = graph.hdr("depth of field halved", halved_size);
+        let source = coc.unwrap_or(depth);
         let downsample = graph.compute(label!("depth of field downsample"));
-        let downsample = (downsample.sample(colors).sample(depth).overwrite(halved)).add();
+        let downsample = (downsample.sample(colors).sample(source).overwrite(halved)).add();
         let tiled = graph.hdr("depth of field tiles", tiles);
         let tile = graph.compute(label!("depth of field tiles"));
         let tile = tile.sample(halved).overwrite(tiled).add();
@@ -265,7 +577,7 @@ impl DepthOfFieldPass {
         let gather = gather.sample(halved).sample(dilated);
         let gather = gather.overwrite(far).overwrite(near).add();
         let composite = graph.compute(label!("depth of field"));
-        let composite = composite.sample(depth).sample(far).sample(near);
+        let composite = composite.sample(source).sample(far).sample(near);
         let composite = composite.write(colors).add();
         Plan {
             circle,
@@ -275,6 +587,7 @@ impl DepthOfFieldPass {
             tiles,
             colors,
             depth,
+            coc,
             halved,
             tiled,
             dilated,
@@ -312,14 +625,22 @@ impl DepthOfFieldPass {
             row,
             rows,
             per_row,
+            coc: 0,
+            unused_coc: 0,
+            resolve: 0,
         };
         let [downsample, tiles, dilate, gather, composite] = plan.passes;
         let groups =
             |size: [u32; 2], group: u32| [size[0].div_ceil(group), size[1].div_ceil(group), 1];
         let mut pass = frame.compute(downsample);
+        let (depth, coc) = match plan.coc {
+            Some(coc) => (0, pass.sampled(coc)),
+            None => (pass.sampled(plan.depth), 0),
+        };
         let push = DepthOfFieldPush {
             colors: pass.sampled(plan.colors),
-            depth: pass.sampled(plan.depth),
+            depth,
+            coc,
             target: pass.storage(plan.halved, 0),
             ..base
         };
@@ -361,9 +682,14 @@ impl DepthOfFieldPass {
         pass.dispatch(groups(plan.halved_size, GROUP));
         drop(pass);
         let mut pass = frame.compute(composite);
+        let (depth, coc) = match plan.coc {
+            Some(coc) => (0, pass.sampled(coc)),
+            None => (pass.sampled(plan.depth), 0),
+        };
         let push = DepthOfFieldPush {
             colors: pass.storage(plan.colors, 0),
-            depth: pass.sampled(plan.depth),
+            depth,
+            coc,
             far: pass.sampled(plan.far),
             near: pass.sampled(plan.near),
             ..base
@@ -403,6 +729,7 @@ mod tests {
         let fov = 2.0 * gg_core::math::libm::atanf(12.0 / 50.0);
         let size = [1280, 720];
         let circle = Circle::new(focus, &seen(fov, 0.1), size).expect("blurs");
+        assert!(circle.uses_depth());
         // At distance d, reversed depth is near / d.
         let at =
             |d: f32| (circle.add + circle.mul * 0.1 / d).clamp(-circle.largest, circle.largest);
@@ -456,6 +783,7 @@ mod tests {
         let size = [1000, 1000];
         for viewpoint in [seen(1.0, 0.1), Viewpoint::default()] {
             let circle = Circle::new(focus, &viewpoint, size).expect("blurs");
+            assert!(!circle.uses_depth());
             assert_eq!((circle.add, circle.mul), (0.0, 0.0));
             let at = |y: f32| {
                 let past = ((y - circle.row).abs() - circle.rows).max(0.0);

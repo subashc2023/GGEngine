@@ -6,7 +6,10 @@
 // tilt-shift's adds `per_row` for each row past its band instead, so its rows blur as though past
 // the focus: what's blurrier never spreads over what's sharper.
 //
-// Five passes:
+// Six passes (five without temporal CoC resolution):
+// - `coc_resolve_main`: under TAA for a lens blur, resolves signed circles of confusion over
+//   frames at the view's size into an `r32f` history, reprojected by depth and motion and rejected
+//   on disocclusion, so in-focus edges over blur don't shimmer across Halton offsets.
 // - `downsample_main`: 2 by 2 pixels to a half-size texel, their mean and the nearest's circle, so
 //   what's thin and near isn't lost.
 // - `tiles_main`: each tile's largest circle before the focus.
@@ -19,12 +22,14 @@
 // - `composite_main`: each pixel lerped toward the far field by its circle, from 1 pixel to 2, the
 //   near field laid over it by its coverage.
 //
-// `Push` matches `DepthOfFieldPush` in src/depth_of_field.rs field for field.
+// `CocResolve` and `Push` match `CocResolve` and `DepthOfFieldPush` in src/depth_of_field.rs field
+// for field.
 
 #include "common.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
+[[vk::binding(2, 0)]] [format("r32f")] RWTexture2DArray<float> scalars[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
 
 // Texels across and down a workgroup: `GROUP` in src/depth_of_field.rs.
@@ -36,6 +41,37 @@ static const uint TILE = 8;
 // The most texels apart a gather's rings are, with as many rings as that takes, up to the most.
 static const float SPACING = 1.25;
 static const uint MOST_RINGS = 5;
+
+// Gaussian weight falloff for scaled CoC samples in shown pixels, matching `taa.slang`'s `FALLOFF`.
+static const float COC_FALLOFF = 4.0;
+
+struct CocResolve {
+    // From this frame's clip space, offset, to the world, homogeneous.
+    float4x4 world_from_clip;
+    // From the world to the frame before's clip space, without its offset.
+    float4x4 previous_clip_from_world;
+    // The view's size, in pixels, and what the frame drew at.
+    uint2 size;
+    uint2 drawn_size;
+    // This frame's and the previous frame's offsets, in drawn normalized coordinates.
+    float2 jitter;
+    float2 prev_jitter;
+    // Bindless textures: drawn depth, world motion, previous drawn depth (0 if none), and previous
+    // resolved CoC history (0 if none).
+    uint depth;
+    uint motion;
+    uint prev_depth;
+    uint history;
+    // Bindless `r32f` storage image written by this frame.
+    uint target;
+    // Frames in a row the CoC history holds (0 for none), and Halton cycle length (8, 16, or 32).
+    uint held;
+    uint offsets;
+    // Thin-lens circle parameters: `clamp(add + mul * depth, -largest, largest)`.
+    float add;
+    float mul;
+    float largest;
+};
 
 struct Push {
     // The view's size; its depth's, which may be less; half the view's rounded up, and its tiles
@@ -65,6 +101,11 @@ struct Push {
     float row;
     float rows;
     float per_row;
+    // Bindless `r32f` texture of temporally resolved circles at `size` (0 if computed from depth).
+    uint coc;
+    uint unused_coc;
+    // Parameters for `coc_resolve_main` (0 in other passes).
+    CocResolve* resolve;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -81,6 +122,149 @@ float circle(float depth, float y) {
     return clamp(push.add + push.mul * depth + push.per_row * past, -push.largest, push.largest);
 }
 
+// The signed circle of confusion at view pixel `at`: pre-resolved when TAA temporal CoC ran, else
+// from drawn depth (or tilt-shift row).
+float coc_at(int2 at) {
+    if (push.coc != 0) {
+        return textures[push.coc].Load(int3(at, 0)).r;
+    }
+    return circle(depth_at(at), float(at.y) + 0.5);
+}
+
+// Resolves thin-lens circles of confusion temporally at the view's size, a pixel a thread.
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void coc_resolve_main(uint3 thread: SV_DispatchThreadID) {
+    CocResolve u = loadAligned<8>(push.resolve);
+    if (any(thread.xy >= u.size)) {
+        return;
+    }
+    int2 at = int2(thread.xy);
+    bool scaled = any(u.drawn_size != u.size);
+    int2 last = int2(u.drawn_size) - 1;
+    float2 size = float2(u.size);
+    float2 drawn_size = float2(u.drawn_size);
+    float2 per_drawn = size / drawn_size;
+    float2 q = (float2(at) + 0.5) * drawn_size / size;
+    int2 under = min(int2(q), last);
+    float2 drawn_off = -u.jitter * drawn_size * 0.5;
+
+    Texture2D depths = textures[u.depth];
+    float c_min = u.largest;
+    float c_max = -u.largest;
+    float c_center = 0.0;
+    float c_sum = 0.0;
+    float w_sum = 0.0;
+    float d_c = 0.0;
+    float d_l = 0.0;
+    float d_r = 0.0;
+    float d_u = 0.0;
+    float d_d = 0.0;
+    float nearest = -1.0;
+    int2 near = under;
+    [ForceUnroll]
+    for (int y = -1; y <= 1; y++) {
+        [ForceUnroll]
+        for (int x = -1; x <= 1; x++) {
+            int2 i = under + int2(x, y);
+            int2 p = clamp(i, int2(0, 0), last);
+            float d = depths.Load(int3(p, 0)).r;
+            float c = clamp(u.add + u.mul * d, -u.largest, u.largest);
+            c_min = min(c_min, c);
+            c_max = max(c_max, c);
+            if (x == 0 && y == 0) {
+                c_center = c;
+                d_c = d;
+            }
+            if (x == -1 && y == 0) {
+                d_l = d;
+            }
+            if (x == 1 && y == 0) {
+                d_r = d;
+            }
+            if (x == 0 && y == -1) {
+                d_u = d;
+            }
+            if (x == 0 && y == 1) {
+                d_d = d;
+            }
+            if (d > nearest) {
+                nearest = d;
+                near = p;
+            }
+            if (scaled) {
+                float2 off = (float2(i) + 0.5 + drawn_off - q) * per_drawn;
+                float w = exp(-COC_FALLOFF * dot(off, off));
+                c_sum += c * w;
+                w_sum += w;
+            }
+        }
+    }
+
+    // Native scale point-samples so sharp interior pixels never take neighbor blur; upscaling
+    // weighs drawn samples by distance from the shown pixel's center.
+    float c_current = scaled ? (w_sum > 0.0 ? c_sum / w_sum : c_center) : c_center;
+    float confidence = scaled ? min(w_sum, 1.0) : 1.0;
+    float resolved = c_current;
+
+    if (u.held != 0u && u.history != 0u) {
+        float2 seen = (float2(near) + 0.5) / drawn_size * 2.0 - 1.0;
+        float4 world = mul(u.world_from_clip, float4(seen, nearest, 1.0));
+        float3 moved = textures[u.motion].Load(int3(near, 0)).xyz;
+        float4 before = mul(u.previous_clip_from_world,
+                            float4(world.xyz - moved * world.w, world.w));
+        if (before.w > 0.0) {
+            float2 motion = (seen - u.jitter) - before.xy / before.w;
+            float2 uv = (float2(at) + 0.5) / size - motion * 0.5;
+            if (all(uv >= 0.0) && all(uv <= 1.0)) {
+                bool disoccluded = false;
+                if (u.prev_depth != 0u) {
+                    Texture2D prev_depths = textures[u.prev_depth];
+                    float expected_z = before.z / before.w;
+                    float2 prev_q = uv * drawn_size + u.prev_jitter * drawn_size * 0.5;
+                    int2 p0 = int2(floor(prev_q - 0.5));
+                    float d00 = prev_depths.Load(int3(clamp(p0, int2(0, 0), last), 0)).r;
+                    float d10 = prev_depths.Load(int3(clamp(p0 + int2(1, 0), int2(0, 0), last), 0)).r;
+                    float d01 = prev_depths.Load(int3(clamp(p0 + int2(0, 1), int2(0, 0), last), 0)).r;
+                    float d11 = prev_depths.Load(int3(clamp(p0 + int2(1, 1), int2(0, 0), last), 0)).r;
+                    float d_min = min(min(d00, d10), min(d01, d11));
+                    float dz_x = min(abs(d_r - d_c), abs(d_c - d_l));
+                    float dz_y = min(abs(d_d - d_c), abs(d_c - d_u));
+                    float tol = max(0.05 * expected_z, 1.0e-3) + 2.0 * (dz_x + dz_y);
+                    disoccluded = d_min > expected_z + tol;
+                }
+                if (!disoccluded) {
+                    // Manual 4-tap bilinear load because Vulkan 1.4 core doesn't require linear
+                    // filtering on R32_SFLOAT.
+                    Texture2D history = textures[u.history];
+                    int2 hist_last = int2(u.size) - 1;
+                    float2 pos = uv * size - 0.5;
+                    int2 h0 = int2(floor(pos));
+                    float2 f = pos - float2(h0);
+                    float h00 = history.Load(int3(clamp(h0, int2(0, 0), hist_last), 0)).r;
+                    float h10 = history.Load(int3(clamp(h0 + int2(1, 0), int2(0, 0), hist_last), 0)).r;
+                    float h01 = history.Load(int3(clamp(h0 + int2(0, 1), int2(0, 0), hist_last), 0)).r;
+                    float h11 = history.Load(int3(clamp(h0 + int2(1, 1), int2(0, 0), hist_last), 0)).r;
+                    float c_hist = lerp(lerp(h00, h10, f.x), lerp(h01, h11, f.x), f.y);
+                    if (!isnan(c_hist)) {
+                        c_hist = clamp(c_hist, c_min, c_max);
+                        float pixels = length(motion * size * 0.5);
+                        bool still = pixels <= 0.01;
+                        float base = u.held < u.offsets
+                            ? 1.0 / float(u.held + 1u)
+                            : (still ? 0.02 : lerp(0.10, 0.25, saturate(pixels / 8.0)));
+                        float share = scaled
+                            ? (base * confidence) / max(1.0 - base + base * confidence, 1.0e-6)
+                            : base;
+                        resolved = lerp(c_hist, c_current, share);
+                    }
+                }
+            }
+        }
+    }
+    scalars[u.target][uint3(thread.xy, 0)] = resolved;
+}
+
 // Past the edge where the view is odd; circles in half-size texels.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
@@ -95,7 +279,7 @@ void downsample_main(uint3 thread: SV_DispatchThreadID) {
         for (int x = 0; x < 2; x++) {
             int3 at = int3(min(int2(thread.xy) * 2 + int2(x, y), last), 0);
             sum += finite(textures[push.colors].Load(at).rgb);
-            nearest = min(nearest, circle(depth_at(at.xy), float(at.y) + 0.5));
+            nearest = min(nearest, coc_at(at.xy));
         }
     }
     storage[push.target][uint3(thread.xy, 0)] = float4(sum * 0.25, nearest * 0.5);
@@ -243,7 +427,7 @@ void composite_main(uint3 thread: SV_DispatchThreadID) {
     }
     uint3 to = uint3(thread.xy, 0);
     float4 sharp = storage[push.colors][to];
-    float c = circle(depth_at(int2(thread.xy)), float(thread.y) + 0.5);
+    float c = coc_at(int2(thread.xy));
     // The pixel's center at half size, each texel 2 pixels from the top left, past the edge where
     // the view is odd.
     float2 uv = (float2(thread.xy) + 0.5) * 0.5 / float2(push.halved_size);

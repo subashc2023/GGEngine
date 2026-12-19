@@ -129,21 +129,26 @@ impl<'a> Compute<'_, 'a> {
         self.frame.graph.uses[self.uses.clone()].contains(&(image, use_))
     }
 
-    /// The address shaders read or write `buffer` through, only during the pass. The pass must
-    /// read or write `buffer`, as its graph declared.
+    /// The address shaders read or write `buffer` through, only during the pass.
+    ///
+    /// The pass must read, write, or take indirect commands from `buffer`, as its graph declared.
     ///
     /// # Panics
     ///
-    /// If the pass neither reads nor writes `buffer`.
+    /// If the pass doesn't use `buffer`.
     pub fn address(&self, buffer: BufferId) -> u64 {
-        let uses = &self.frame.graph.buffer_uses[self.buffer_uses.clone()];
         assert!(
-            uses.contains(&(buffer, BufferUse::ComputeRead))
-                || uses.contains(&(buffer, BufferUse::ComputeWrite)),
+            self.declared_buffer(buffer, BufferUse::ComputeRead)
+                || self.declared_buffer(buffer, BufferUse::ComputeWrite)
+                || self.declared_buffer(buffer, BufferUse::ComputeIndirect),
             "a pass reads and writes only the buffers it was added using, and not buffer {}",
             buffer.0
         );
         self.frame.buffer_parts(buffer).0
+    }
+
+    fn declared_buffer(&self, buffer: BufferId, use_: BufferUse) -> bool {
+        self.frame.graph.buffer_uses[self.buffer_uses.clone()].contains(&(buffer, use_))
     }
 
     /// Same as [`Frame::upload`].
@@ -220,6 +225,50 @@ impl<'a> Compute<'_, 'a> {
         // SAFETY: the commands are recording inside a pass with a pipeline set, and the counts are
         // within the device's limits.
         unsafe { device.raw().cmd_dispatch(self.commands(), x, y, z) };
+    }
+
+    /// Dispatches workgroups with the pipeline set last, from the command at `offset` in
+    /// `commands`.
+    ///
+    /// `commands` is a buffer the pass takes commands from
+    /// ([`ComputePass::indirect`](crate::ComputePass::indirect)), written by an earlier pass. The
+    /// command is a `VkDispatchIndirectCommand`, three 32-bit words: workgroups across, down and
+    /// deep. What wrote the command is trusted to keep the workgroups within the device's limits,
+    /// the way shaders are trusted with addresses.
+    ///
+    /// # Panics
+    ///
+    /// - No pipeline is set.
+    /// - The pass doesn't take indirect commands from `commands`.
+    /// - `offset` isn't 4-byte aligned, or the 12-byte command runs past the buffer's end.
+    pub fn dispatch_indirect(&mut self, commands: BufferId, offset: u64) {
+        /// A `VkDispatchIndirectCommand`'s bytes.
+        const COMMAND: u64 = 12;
+        assert!(self.pipeline_set, "a dispatch needs a pipeline set first");
+        assert!(
+            self.declared_buffer(commands, BufferUse::ComputeIndirect),
+            "a pass takes commands only from the buffers it was added taking them from, and not \
+             buffer {}",
+            commands.0
+        );
+        let size = self.frame.buffer_parts(commands).1;
+        assert!(
+            offset.is_multiple_of(4) && offset.checked_add(COMMAND).is_some_and(|end| end <= size),
+            "{COMMAND} bytes of commands at byte {offset} of a buffer of {size}: commands are \
+             4-byte aligned, within their buffer"
+        );
+        let raw = self.frame.frames.transients.buffer(commands).raw();
+        let device = &self.frame.frames.device;
+        // SAFETY: the commands are recording inside a compute pass with a compute pipeline bound,
+        // after the barrier for `BufferUse::ComputeIndirect`. `raw` is a graph transient buffer
+        // created with `INDIRECT_BUFFER` usage, and transient buffers retire only after the frame
+        // finishes, so `raw` stays alive for the command buffer's lifetime. `offset` is 4-byte
+        // aligned and the 12-byte `VkDispatchIndirectCommand` lies within the buffer's size.
+        unsafe {
+            device
+                .raw()
+                .cmd_dispatch_indirect(self.commands(), raw, offset);
+        }
     }
 
     fn commands(&self) -> vk::CommandBuffer {

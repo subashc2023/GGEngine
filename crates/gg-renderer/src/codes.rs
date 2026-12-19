@@ -13,6 +13,8 @@ gg_diag::codes! {
     RENDERER_NO_TRACING = "renderer.no_tracing";
     /// A frame asks for bounce light, but the renderer doesn't keep what its rays trace.
     RENDERER_NO_BOUNCE_LIGHT = "renderer.no_bounce_light";
+    /// A frame asks for ray-traced reflections, but the renderer doesn't keep what its rays trace.
+    RENDERER_NO_RT_REFLECTIONS = "renderer.no_rt_reflections";
     /// A frame asked for more of a kind, such as draws or skin joints, than the renderer keeps.
     RENDERER_TOO_MANY_DRAWS = "renderer.too_many_draws";
     /// A draw's mesh, shader, parameters or material don't fit together, so it draws nothing.

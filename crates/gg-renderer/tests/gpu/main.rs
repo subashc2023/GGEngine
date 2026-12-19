@@ -120,6 +120,7 @@ fn main() -> ExitCode {
         lighting_sky::a_uniform_sky_lights_white_as_itself,
         lighting_sky::the_sky_shows_each_way_behind_the_world,
         lighting_sky::sky_lit_spheres_match_their_reference,
+        lighting_sky::coarse_smooth_spheres_pass_the_white_furnace,
     );
     cycles::run_cornell_boxes(&mut tests, "");
     run!(
@@ -211,6 +212,14 @@ fn main() -> ExitCode {
         occlusion_reflections::a_ray_into_a_balls_outline_takes_its_colors,
         occlusion_reflections::the_traced_reflection_is_unblurred,
         occlusion_reflections::reflection_rays_tell_why_a_ray_misses,
+        occlusion_reflections::reflections_forget_kept_colors_at_a_cut,
+        occlusion_reflections::reflections_trace_in_a_skyless_bounce_lit_room,
+        occlusion_reflections::rough_normal_mapped_curved_reflections_stay_finite_and_bounded,
+        occlusion_reflections::rough_reflections_do_not_bleed_across_parallel_heights,
+        occlusion_reflections::reflections_and_ao_follow_moving_scene_objects,
+        occlusion_reflections::rt_reflections_show_geometry_behind_the_camera,
+        occlusion_reflections::rt_reflections_fill_disocclusion_behind_foreground_occluder,
+        occlusion_reflections::rt_reflections_zero_misses_clean_sync_validation,
         lighting_sky::views_show_parts_of_shading_and_images_in_place_of_light,
         lighting_sky::a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials,
         lighting_sky::the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect,
@@ -230,6 +239,7 @@ fn main() -> ExitCode {
         shadows::shadows_fall_where_their_casters_put_them,
         fog_glass::the_rasters_solid_glass_absorbs_the_sunlight_it_passes,
         fog_glass::the_rasters_glass_reflects_what_the_view_shows,
+        fog_glass::smooth_glass_reflection_stays_sharp_and_respects_indoor_probes,
         fog_glass::what_blends_splits_at_the_rasters_nearest_glass,
         streaming::culling_keeps_what_each_view_sees,
         streaming::the_scene_draws_as_draws_do,
@@ -267,6 +277,7 @@ fn main() -> ExitCode {
         views_misc::models_match_their_reference,
         views_misc::tinted_models_match_their_reference,
         views_misc::skinned_meshes_move_with_their_joints,
+        views_misc::skinned_limbs_write_per_vertex_motion,
         views_misc::particles_match_their_reference,
         views_misc::particles_stretch_along_their_motion,
         views_misc::particles_fade_where_they_meet_what_is_opaque,
@@ -303,6 +314,13 @@ fn main() -> ExitCode {
         antialiasing::reflections_mirror_the_whole_view_under_antialiasing_upscaling,
         antialiasing::depth_of_field_blurs_alike_under_antialiasing_upscaling,
         antialiasing::motion_blur_smears_alike_under_antialiasing_upscaling,
+        antialiasing::antialiasing_keeps_hdr_blue_and_thin_bars_steady_under_exposure_ramp,
+        antialiasing::antialiasing_steadies_glossy_thin_edges_under_a_non_uniform_sky,
+        antialiasing::antialiasing_steadies_bounce_lit_thin_bars,
+        antialiasing::antialiasing_leaves_no_trail_behind_blended_models_and_lines,
+        antialiasing::antialiasing_upscaling_cut_frame_is_smooth,
+        antialiasing::antialiasing_upscaling_rejects_disoccluded_history_over_stripes,
+        antialiasing::antialiasing_biases_texture_mips_under_taa,
         antialiasing::smaa_smooths_edges_in_a_frame,
         antialiasing::smaa_blends_by_how_much_of_each_pixel_the_edge_covers,
         antialiasing::smaa_blends_along_diagonals_by_how_much_they_cover,
@@ -362,12 +380,16 @@ fn main() -> ExitCode {
         bounce_light::bounce_light_normal_mapped_wall_no_dark_bias_artifacts,
         bounce_light::bounce_light_covered_glossy_floor_and_open_mirror_specular,
         bounce_light::bounce_light_skyless_rough_metal_receives_specular_bounce,
+        occlusion_reflections::rt_reflections_show_geometry_behind_the_camera,
+        occlusion_reflections::rt_reflections_fill_disocclusion_behind_foreground_occluder,
+        occlusion_reflections::rt_reflections_zero_misses_clean_sync_validation,
     );
     support::WALKED.store(false, Ordering::Relaxed);
     run!(
         tests,
         path_tracing::walked_paths_find_what_ray_queries_find,
         bounce_light::walked_bounce_light_matches_queried,
+        occlusion_reflections::rt_reflections_match_between_queried_and_walked,
     );
     tests.run("a_renderer_tracing_nothing_shows_black", || {
         path_tracing::a_renderer_tracing_nothing_shows_black(&log);
@@ -413,6 +435,7 @@ fn main() -> ExitCode {
         lighting_sky::many_lights_match_their_reference,
         lighting_sky::a_uniform_sky_lights_white_as_itself,
         lighting_sky::sky_lit_spheres_match_their_reference,
+        lighting_sky::coarse_smooth_spheres_pass_the_white_furnace,
         lighting_sky::specular_glossiness_shades_as_its_metallic_roughness_equal,
         lighting_sky::a_skys_sun_lights_once,
         lighting_sky::atmospheres_match_their_references,
@@ -427,6 +450,11 @@ fn main() -> ExitCode {
         occlusion_reflections::a_reflection_keeps_its_light_beside_what_is_too_rough,
         occlusion_reflections::normals_images_show_as_normals,
         occlusion_reflections::the_back_depth_holds_closed_meshes_far_sides,
+        occlusion_reflections::rough_reflections_do_not_bleed_across_parallel_heights,
+        occlusion_reflections::reflections_and_ao_follow_moving_scene_objects,
+        occlusion_reflections::rt_reflections_show_geometry_behind_the_camera,
+        occlusion_reflections::rt_reflections_fill_disocclusion_behind_foreground_occluder,
+        occlusion_reflections::rt_reflections_zero_misses_clean_sync_validation,
         lighting_sky::views_show_parts_of_shading_and_images_in_place_of_light,
         lighting_sky::the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect,
         lighting_sky::a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel,
@@ -449,6 +477,7 @@ fn main() -> ExitCode {
         views_misc::picks_answer_what_their_frame_drew,
         streaming::the_scene_draws_as_draws_do,
         views_misc::a_scaled_view_samples_textures_as_at_its_own_size,
+        antialiasing::antialiasing_biases_texture_mips_under_taa,
     );
     support::CUT_MESHLETS.store(false, Ordering::Relaxed);
     // The rest take their names from what the GPU answers, and runners that skip have no driver.

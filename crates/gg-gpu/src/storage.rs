@@ -16,9 +16,34 @@ use crate::image::image_view;
 use crate::texture::mip_sizes;
 use crate::vma::{Allocation, Memory};
 
+/// Storage image pixel formats supported in Vulkan 1.4 core without extended storage formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageFormat {
+    /// `VK_FORMAT_R16G16B16A16_SFLOAT` (8 B/texel; storage and linear sampled).
+    Rgba16f,
+    /// `VK_FORMAT_R32_SFLOAT` (4 B/texel; mandatory core storage, unfiltered `.Load`).
+    R32f,
+    /// `VK_FORMAT_R32G32_SFLOAT` (8 B/texel; mandatory core storage, unfiltered `.Load`).
+    Rg32f,
+    /// `VK_FORMAT_R32G32B32A32_UINT` (16 B/texel; mandatory core storage, unfiltered).
+    Rgba32ui,
+}
+
+impl StorageFormat {
+    pub(crate) fn vk(self) -> vk::Format {
+        match self {
+            Self::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
+            Self::R32f => vk::Format::R32_SFLOAT,
+            Self::Rg32f => vk::Format::R32G32_SFLOAT,
+            Self::Rgba32ui => vk::Format::R32G32B32A32_UINT,
+        }
+    }
+}
+
 /// An image that compute passes write and shaders sample, in GPU memory.
 ///
-/// It has [`StorageImage::FORMAT`]: one layer for a 2D image or six for a cube, with mip levels, or
+/// It has [`StorageFormat::Rgba16f`] ([`StorageImage::FORMAT`]) unless made with
+/// [`StorageImage::with_format`]: one layer for a 2D image or six for a cube, with mip levels, or
 /// a volume of one level. Its contents are undefined until a pass writes them. Dropping it retires
 /// it and its slots until the GPU is done with it.
 pub struct StorageImage {
@@ -35,6 +60,7 @@ pub struct StorageImage {
     /// Texels deep: 1 except for a volume.
     depth: u32,
     shape: Shape,
+    format: StorageFormat,
     /// The layout the work submitted so far leaves the image in.
     layout: vk::ImageLayout,
     /// What that work's last uses left for a later frame's first use to wait for, on the
@@ -46,7 +72,7 @@ pub struct StorageImage {
 }
 
 impl StorageImage {
-    /// The format of every storage image: 16-bit floats in linear RGBA.
+    /// The default format of a storage image: 16-bit floats in linear RGBA.
     ///
     /// Vulkan requires every device to store to this format from shaders, and to sample and filter
     /// it.
@@ -54,9 +80,9 @@ impl StorageImage {
 
     /// An image of `size` pixels with the first `levels` of the chain [`mip_sizes`] gives.
     ///
-    /// It is a cube of six faces that size if `cube`, else a 2D image. It takes a free texture
-    /// slot in the bindless sets past the placed ones, and a storage slot per level. `name` is its
-    /// debug name.
+    /// It is a cube of six faces that size if `cube`, else a 2D image, in
+    /// [`StorageFormat::Rgba16f`]. It takes a free texture slot in the bindless sets past the
+    /// placed ones, and a storage slot per level. `name` is its debug name.
     ///
     /// # Panics
     ///
@@ -71,6 +97,38 @@ impl StorageImage {
         name: &str,
     ) -> Result<Self> {
         let _zone = gg_core::zone!();
+        Self::make_2d(device, size, levels, cube, StorageFormat::Rgba16f, name)
+    }
+
+    /// A 2D image of `size` pixels in `format` with the first `levels` of [`mip_sizes`].
+    ///
+    /// It takes a free texture slot in the bindless sets past the placed ones, and a storage slot
+    /// per level. `name` is its debug name.
+    ///
+    /// # Panics
+    ///
+    /// - A side is 0 or more than [`MAX_TEXTURE_SIZE`](crate::MAX_TEXTURE_SIZE).
+    /// - `levels` is 0 or more than its chain has.
+    pub fn with_format(
+        device: &Arc<Device>,
+        size: [u32; 2],
+        levels: u32,
+        format: StorageFormat,
+        name: &str,
+    ) -> Result<Self> {
+        let _zone = gg_core::zone!();
+        Self::make_2d(device, size, levels, false, format, name)
+    }
+
+    /// A 2D image or cube of `size` pixels in `format` with `levels` levels.
+    fn make_2d(
+        device: &Arc<Device>,
+        size: [u32; 2],
+        levels: u32,
+        cube: bool,
+        format: StorageFormat,
+        name: &str,
+    ) -> Result<Self> {
         let [width, height] = size;
         let sides = 1..=crate::MAX_TEXTURE_SIZE;
         assert!(
@@ -88,7 +146,7 @@ impl StorageImage {
             "storage image {name:?} is a cube, whose faces are square, but it's {width}x{height}"
         );
         let shape = if cube { Shape::Cube } else { Shape::Flat };
-        Self::make(device, [width, height, 1], levels, shape, name)
+        Self::make(device, [width, height, 1], levels, shape, format, name)
     }
 
     /// A volume of `size` texels across, down and deep, with one level.
@@ -110,18 +168,21 @@ impl StorageImage {
              1 to {most} texels a side",
             device.name()
         );
-        Self::make(device, size, 1, Shape::Volume, name)
+        Self::make(device, size, 1, Shape::Volume, StorageFormat::Rgba16f, name)
     }
 
-    /// An image of `shape` and `size` texels with `levels` levels, checked as its maker says.
+    /// An image of `shape` and `size` texels in `format` with `levels` levels, checked as its
+    /// maker says.
     fn make(
         device: &Arc<Device>,
         size: [u32; 3],
         levels: u32,
         shape: Shape,
+        format: StorageFormat,
         name: &str,
     ) -> Result<Self> {
         let [width, height, depth] = size;
+        let vk_format = format.vk();
         let (image_type, flags, sampled, layers) = match shape {
             Shape::Flat => (
                 vk::ImageType::TYPE_2D,
@@ -145,7 +206,7 @@ impl StorageImage {
         let info = vk::ImageCreateInfo::default()
             .flags(flags)
             .image_type(image_type)
-            .format(Self::FORMAT)
+            .format(vk_format)
             .extent(vk::Extent3D {
                 width,
                 height,
@@ -160,7 +221,7 @@ impl StorageImage {
         // SAFETY: the image is live.
         unsafe { device.set_name(raw, name) };
         let all = range(layers);
-        let view = match image_view(device, raw, sampled, Self::FORMAT, all, name) {
+        let view = match image_view(device, raw, sampled, vk_format, all, name) {
             Ok(view) => view,
             Err(error) => {
                 device.retire(Retired::Image(raw, vk::ImageView::null(), allocation));
@@ -186,6 +247,7 @@ impl StorageImage {
             size: [width, height],
             depth,
             shape,
+            format,
             layout: vk::ImageLayout::UNDEFINED,
             hazard: Hazard::ANYTHING,
             index,
@@ -203,7 +265,7 @@ impl StorageImage {
             } else {
                 vk::ImageViewType::TYPE_2D_ARRAY
             };
-            let level_view = image_view(device, raw, written, Self::FORMAT, range, &name)?;
+            let level_view = image_view(device, raw, written, vk_format, range, &name)?;
             // SAFETY: the view is of one level of a live storage image of the device. Shaders write
             // the image only in a pass that declares it, and that pass puts it in the general
             // layout.
@@ -222,6 +284,11 @@ impl StorageImage {
             }
         }
         Ok(image)
+    }
+
+    /// Its pixel format.
+    pub fn format(&self) -> StorageFormat {
+        self.format
     }
 
     /// Its first level's width and height in pixels; a face's for a cube.

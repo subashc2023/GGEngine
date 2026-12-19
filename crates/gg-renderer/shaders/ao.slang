@@ -33,13 +33,19 @@
 struct Accumulation {
     // From view space to the frame before's clip space, offset as it was.
     float4x4 previous_clip_from_view;
+    // From world space to the frame before's clip space, offset as it was, for per-pixel world
+    // motion reprojection.
+    float4x4 previous_clip_from_world;
     // What the frame before accumulated, a bindless texture, if `taken` isn't 0; what this frame
     // accumulates, a storage image. Per pixel: the occlusion; its point's depth, up to a half
     // float's largest; and how many frames it holds.
     uint history;
     uint accumulated;
     uint taken;
-    uint unused;
+    // Bindless textures, or 0 for none: world-space motion of what drew each of `Push`'s two
+    // depths.
+    uint motions[2];
+    uint unused[3];
 };
 
 struct Push {
@@ -490,7 +496,21 @@ void denoise_last_main(uint3 thread: SV_DispatchThreadID) {
     float held = 0.0;
     if (accumulation.taken != 0 && z < FARTHEST) {
         float3 seen = position(uv_of(pixel), z);
-        float4 clip = mul(accumulation.previous_clip_from_view, float4(seen, 1.0));
+        float3 world_moved = float3(0.0);
+        if (accumulation.motions[0] != 0 || accumulation.motions[1] != 0) {
+            int2 view_pixel = min(int2(pixel) * int(push.step), int2(push.view) - 1);
+            float da = depths[push.depths.x].Load(int3(view_pixel, 0));
+            float db = depths[push.depths.y].Load(int3(view_pixel, 0));
+            if (da >= db) {
+                if (accumulation.motions[0] != 0) {
+                    world_moved = textures[accumulation.motions[0]].Load(int3(view_pixel, 0)).xyz;
+                }
+            } else if (accumulation.motions[1] != 0) {
+                world_moved = textures[accumulation.motions[1]].Load(int3(view_pixel, 0)).xyz;
+            }
+        }
+        float4 clip = mul(accumulation.previous_clip_from_view, float4(seen, 1.0))
+            - mul(accumulation.previous_clip_from_world, float4(world_moved, 0.0));
         if (clip.w > 0.0) {
             // The frame before's depth of the point, and the slack for each of the 4 pixels round
             // where it showed: `DEPTH_SLACK`, plus the depth's change to the next pixel each way

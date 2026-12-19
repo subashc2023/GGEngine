@@ -22,20 +22,20 @@ use crate::particles::{ParticlePass, ParticlePlan};
 use crate::passes::Passes;
 use crate::pick::Picks;
 use crate::shadow::{self, CASCADES, Cascades, Piece, Step, Tiles};
-use crate::skin::SkinPlan;
+use crate::skin::{SkinPlan, Skinning};
 use crate::sky::{SkyLit, SkyPass, Source};
 use crate::smaa::SmaaPass;
 use crate::tonemap::{self, Look};
 use crate::trace::{self, TracePass};
-use crate::traced::TracedScene;
+use crate::traced::{TracedPlan, TracedScene};
 use crate::upscale;
 use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
 use crate::{
-    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Output,
-    Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Viewpoint,
-    Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure, fog, lens, mesh,
-    motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
+    AmbientOcclusion, Antialiasing, Channel, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN,
+    Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
+    ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure,
+    fog, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -75,6 +75,7 @@ fn arena_bytes(
     meshes: &MeshPass,
     lighting: &Lighting,
     particles: &ParticlePass,
+    skinning: &Skinning,
     traced: Option<&TracedScene>,
 ) -> u64 {
     let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
@@ -98,9 +99,10 @@ fn arena_bytes(
         ViewPlan::View(view) => {
             bytes += aligned(size_of_val(lighting.lights()));
             if view.skin.is_some() {
-                bytes += aligned(size_of_val(data.draws.joints.as_slice()));
+                bytes += aligned(size_of_val(data.draws.joints.as_slice()))
+                    + aligned(skinning.prev_joints_bytes());
             }
-            let mut bounces = false;
+            let mut has_traced = false;
             match &view.raster {
                 ViewRaster::None => {}
                 ViewRaster::IdsOnly(ids) => {
@@ -110,13 +112,25 @@ fn arena_bytes(
                 ViewRaster::Full(full) => {
                     bytes += draws_bytes() + particles.upload_bytes();
                     bytes += full.before.cull.as_ref().map_or(0, CullPlan::upload_bytes);
+                    has_traced = full.before.traced.is_some();
                     if full.before.bounce.is_some() {
-                        bounces = true;
                         bytes += BounceLightPass::upload_bytes();
+                    }
+                    if full
+                        .drawn
+                        .opaque
+                        .early()
+                        .and_then(|early| early.reflections.as_ref())
+                        .is_some_and(reflections::Plan::has_rt)
+                    {
+                        bytes += reflections::ReflectionPass::rt_upload_bytes();
+                    }
+                    if full.post.coc.is_some() {
+                        bytes += aligned(depth_of_field::DepthOfFieldPass::coc_upload_bytes());
                     }
                 }
             }
-            if (view.finish.trace.is_some() || bounces)
+            if (view.finish.trace.is_some() || has_traced)
                 && let Some(traced) = traced
             {
                 bytes += traced.upload_bytes(meshes, data.draws);
@@ -252,6 +266,9 @@ struct Before {
     particles: Option<ParticlePlan>,
     /// Culls the view's batched runs, the shadows' casters and what covers the fog.
     cull: Option<CullPlan>,
+    /// Builds or refits the traced scene's acceleration structures and emitter tree before
+    /// before-view ray-tracing passes run.
+    traced: Option<TracedPlan>,
     /// Updates bounce light's probes, if the frame takes bounce light.
     bounce: Option<bounce_light::Plan>,
     clusters: Option<ClusterPlan>,
@@ -338,6 +355,10 @@ impl Opaque {
 /// The passes after the view's draws, in [`RenderData`]'s order, and the canvas.
 struct Post {
     taa: Option<taa::Plan>,
+    /// Temporally resolves thin-lens circles of confusion at the view's size under TAA.
+    coc: Option<depth_of_field::CocPlan>,
+    /// Copies this frame's drawn depth into TAA's previous-depth target after `taa` and `coc`.
+    taa_keep_depth: Option<PassId>,
     smaa: Option<smaa::Plan>,
     /// Keeps the view's colors, drawn and antialiased, for the next frame's reflections.
     keep: Option<reflections::Keep>,
@@ -439,21 +460,27 @@ struct Upscale {
     sampled: (Option<ImageId>, Option<ImageId>),
 }
 
-/// The game's view's ambient occlusion and reflections, in a frame's graph. They need the depth of
-/// what's opaque before any of it shades.
+/// The game's view's ambient occlusion and reflections, in a frame's graph. They need the depth and
+/// world motion of what's opaque before any of it shades.
 ///
 /// - With a visibility buffer, which has its draws' depth, the culled runs drawn otherwise draw
 ///   only their depth into an image of their own, if any such runs may be drawn.
-/// - When reflecting, a compute pass finds the visibility buffer's normals, as its shading turns
-///   them. The depth-only runs draw their normals where they're nearest. The rays are traced about
+/// - When reflecting, a compute pass finds the visibility buffer's normals and world motion, and
+///   depth-only runs draw normals and motion where they're nearest. The rays are traced about
 ///   these normals.
+/// - When occluding without reflections, `motion` and `drawn_motion` write world motion alone for
+///   ambient occlusion's temporal reprojection.
 /// - When reflecting, the culled runs draw the depth of their far sides
 ///   ([`Way::BackFaces`](crate::mesh::Way::BackFaces)).
 /// - Without a visibility buffer, the view draws depth first ([`Opaque::DepthFirst`]).
 struct EarlyPasses {
     depth: Option<PassId>,
     normals: Option<(PassId, ImageId)>,
+    motion: Option<PassId>,
     drawn_normals: Option<(PassId, ImageId)>,
+    drawn_motion: Option<PassId>,
+    /// Whether `Drawn::motion` was already written before `view shading` on the visibility path.
+    early_motion: bool,
     back: Option<(PassId, ImageId)>,
     ao: Option<ao::Plan>,
     reflections: Option<reflections::Plan>,
@@ -461,10 +488,15 @@ struct EarlyPasses {
 
 impl EarlyPasses {
     /// What the view's shading passes sample: the ambient occlusion and reflections the view has.
-    fn sampled(&self) -> [Option<ImageId>; 3] {
+    fn sampled(&self) -> [Option<ImageId>; 4] {
         let reflected = (self.reflections.as_ref()).map(reflections::Plan::sampled);
-        let [colors, surfaces] = [0, 1].map(|i| reflected.map(|images| images[i]));
-        [self.ao.as_ref().map(ao::Plan::image), colors, surfaces]
+        let [colors, surfaces, planes] = [0, 1, 2].map(|i| reflected.map(|images| images[i]));
+        [
+            self.ao.as_ref().map(ao::Plan::image),
+            colors,
+            surfaces,
+            planes,
+        ]
     }
 }
 
@@ -631,8 +663,14 @@ struct Viewing<'a> {
     occlusion_size: [u32; 2],
     reflected: Option<Reflections>,
     traced: Option<(Reflections, (Mat4, f32))>,
+    /// Whether SSR misses fall back to ray-traced reflections through `Before::traced`.
+    rt_reflections: bool,
     /// TAA's first target ([`carried::Firsts::taa`]).
     resolved: usize,
+    /// Whether thin-lens depth of field temporally resolves circles of confusion this frame.
+    dof_coc: bool,
+    /// [`carried::Firsts::dof_coc`].
+    dof_coc_first: usize,
     /// [`carried::Firsts::reflections`].
     reflections_first: usize,
     /// [`carried::Firsts::ao`].
@@ -695,6 +733,8 @@ struct Effects {
     occluded_against: Option<Mat4>,
     reflected: Option<Reflections>,
     traced: Option<(Reflections, (Mat4, f32))>,
+    /// Whether SSR misses fall back to ray-traced reflections this frame.
+    rt_reflections: bool,
     /// Whether the view fogs through a volume ([`fog::volumed`]).
     volumed: bool,
     /// Whether the view retains bounce light probe atlases and AO capping (including on non-bounce
@@ -754,6 +794,8 @@ struct Ready {
     /// The frame's offset for TAA, and its world-to-clip matrix off by it.
     jitter: Vec2,
     view_projection: Mat4,
+    /// Whether thin-lens depth of field temporally resolves circles of confusion this frame.
+    dof_coc: bool,
     /// The atmosphere shown in place of an image sky, if any.
     atmosphere: Option<atmosphere::Seen>,
     /// What the sky's light is prefiltered from, and what a texel of 1 stands for.
@@ -932,6 +974,7 @@ impl Renderer {
         let Ready {
             jitter,
             view_projection,
+            dof_coc,
             atmosphere,
             sky,
             effects,
@@ -1024,7 +1067,12 @@ impl Renderer {
         // The images frames carry, as the targets after the windows'.
         let bound = Bound {
             windows: windows_drawn,
-            taa: !path_traced && antialiased,
+            taa: if !path_traced && antialiased {
+                self.carried.taa.target_count()
+            } else {
+                0
+            },
+            dof_coc: !path_traced && dof_coc,
             reflections: !path_traced && effects.reflected.is_some(),
             ao: !path_traced && effects.occluded.is_some(),
             tables: atmosphere.is_some(),
@@ -1140,7 +1188,10 @@ impl Renderer {
             occlusion_size: effects.occlusion_size,
             reflected: effects.reflected,
             traced: effects.traced,
+            rt_reflections: effects.rt_reflections,
             resolved: firsts.taa,
+            dof_coc,
+            dof_coc_first: firsts.dof_coc,
             reflections_first: firsts.reflections,
             occlusion_first: firsts.ao,
             light,
@@ -1223,13 +1274,16 @@ impl Renderer {
             let (skips, most) = (&mut self.skips, self.most_skipped);
             return skipped(&mut self.frames, skips, most, particles, number, error);
         }
-        let (meshes, lighting, particles, traced) = (
+        let (meshes, lighting, particles, skinning, traced) = (
             &self.passes.meshes,
             &self.passes.lighting,
             &self.passes.particles,
+            &self.passes.skinning,
             self.passes.traced.as_ref(),
         );
-        let bytes = arena_bytes(&data, &planned, meshes, lighting, particles, traced);
+        let bytes = arena_bytes(
+            &data, &planned, meshes, lighting, particles, skinning, traced,
+        );
         self.frames.reserve(bytes);
         let target = match &mut self.output {
             Output::Window(swapchain) => Target::Swapchain(swapchain),
@@ -1278,28 +1332,24 @@ impl Renderer {
         debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
         self.passes.meshes.upload(&mut frame, data.uploads)?;
         let traces_paths = decided.path_traced == Some(true) && decided.samples.is_some();
-        let planned_bounce_state = match &planned {
+        let (has_before_traced, planned_bounce_state) = match &planned {
             ViewPlan::View(ViewPasses {
-                raster:
-                    ViewRaster::Full(FullRaster {
-                        before:
-                            Before {
-                                bounce: Some(plan), ..
-                            },
-                        ..
-                    }),
+                raster: ViewRaster::Full(FullRaster { before, .. }),
                 ..
-            }) => Some(*plan.state()),
-            _ => None,
+            }) => (
+                before.traced.is_some(),
+                before.bounce.as_ref().map(|plan| *plan.state()),
+            ),
+            _ => (false, None),
         };
         let has_bounce_plan = planned_bounce_state.is_some();
         let skin_buffer = match &planned {
             ViewPlan::View(view) => view.skin.as_ref().map(SkinPlan::buffer),
             ViewPlan::Kept(_) | ViewPlan::Pixels(_) | ViewPlan::Nothing => None,
         };
-        // What rays trace, gathered once for paths and bounce light alike.
+        // What rays trace, gathered once for paths and before-view tracing passes alike.
         let gathered = match &mut self.passes.traced {
-            Some(traced) if traces_paths || has_bounce_plan => {
+            Some(traced) if traces_paths || has_before_traced => {
                 let uploaded = self.passes.meshes.uploaded();
                 Some(traced.gather(
                     &mut frame,
@@ -1437,6 +1487,7 @@ impl Renderer {
         frame.submit()?;
         if renders_view {
             self.kept_view.drew();
+            self.passes.skinning.commit(drawing, data.draws);
         } else if shows_kept {
             self.kept_view.showed();
         }
@@ -1539,10 +1590,15 @@ impl Renderer {
         // reflections' below. History made again, or let go, holds none of the frame before. A
         // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
         let (jitter, view_projection) = if decided.antialiasing == Antialiasing::Taa {
-            if self.carried.taa.prepare(&self.device, data.viewport.size)? {
+            if self
+                .carried
+                .taa
+                .prepare(&self.device, rendered, data.viewport.size)?
+            {
                 self.passes.taa.forget();
             }
-            let jitter = taa::normalized(self.passes.taa.offset(), rendered);
+            let offsets = taa::offsets_for(rendered, data.viewport.size);
+            let jitter = taa::normalized(self.passes.taa.offset(offsets), rendered);
             (jitter, taa::jitter(jitter) * unjittered)
         } else {
             if renders_view {
@@ -1551,6 +1607,23 @@ impl Renderer {
             }
             (Vec2::ZERO, unjittered)
         };
+        let dof_coc = decided.antialiasing == Antialiasing::Taa
+            && data.depth_of_field.is_some_and(|focus| {
+                depth_of_field::Circle::new(focus, &data.viewpoint, data.viewport.size)
+                    .is_some_and(|circle| circle.uses_depth())
+            });
+        if dof_coc {
+            if self
+                .carried
+                .dof_coc
+                .prepare(&self.device, data.viewport.size)?
+            {
+                self.passes.depth_of_field.forget();
+            }
+        } else if renders_view {
+            self.carried.dof_coc.release();
+            self.passes.depth_of_field.forget();
+        }
         let format = self.output.format();
         self.passes.tonemap.prepare(format)?;
         self.passes.view.prepare(format)?;
@@ -1577,6 +1650,7 @@ impl Renderer {
         Ok(Ready {
             jitter,
             view_projection,
+            dof_coc,
             atmosphere,
             sky,
             effects,
@@ -1603,16 +1677,22 @@ impl Renderer {
             }
             self.passes.particles.moved(moved);
             self.passes.taa.moved(moved);
+            self.passes.depth_of_field.moved(moved);
             self.carried.ao.moved(moved);
             self.carried.reflections.moved(moved);
             self.carried.fog.moved(moved);
             self.carried.bounce.moved(moved);
             self.passes.motion_blur.moved(moved);
         }
-        // TAA's history and bounce light's probe history are of the view before the cut. They're
-        // forgotten even if this frame doesn't render, so the next frame doesn't reuse them either.
+        // TAA's history, depth of field's CoC history, skinning's previous-frame poses,
+        // reflections' kept colors and bounce light's probe history are of the view before the
+        // cut. They're forgotten even if this frame doesn't render, so the next frame doesn't
+        // reuse them either.
         if data.forgets_history() {
             self.passes.taa.forget();
+            self.passes.depth_of_field.forget();
+            self.passes.skinning.forget();
+            self.carried.reflections.cut();
             self.carried.bounce.cut();
         }
         RenderData {
@@ -1697,7 +1777,7 @@ impl Renderer {
 
     /// The view's bounce light, ambient occlusion and reflections, with the images they keep
     /// across frames made, or let go of by a frame rendering the view without them. Reflections
-    /// need a sky (`skied`), and ambient occlusion a sky or bounce light.
+    /// and ambient occlusion each need a sky (`skied`) or bounce light.
     fn effects(
         &mut self,
         data: &RenderData<'_>,
@@ -1728,12 +1808,14 @@ impl Renderer {
             }
             self.bounce_settling = false;
             self.passes.taa.forget();
+            self.passes.depth_of_field.forget();
             return Ok(Effects {
                 occluded: None,
                 occlusion_size: [0, 0],
                 occluded_against: None,
                 reflected: None,
                 traced: None,
+                rt_reflections: false,
                 volumed: false,
                 bounce_retained: false,
                 bounce_ao_spacing: None,
@@ -1797,18 +1879,47 @@ impl Renderer {
         }
         let occluded_against = (self.carried.ao).against(number, rendered, data.forgets_history());
         // Under a perspective, reflections trace through its depth against the colors the frame
-        // before kept. Each reflecting frame keeps its colors for the next, in images of the view's
-        // size. A frame rendering the view without reflections lets the images go.
-        let reflected =
-            (data.reflections).filter(|reflections| reflections.reflects() && skied && perspective);
+        // before kept, whenever a sky or bounce light supplies indirect specular. Each reflecting
+        // frame keeps its colors for the next, in images of the view's size. A frame rendering the
+        // view without reflections lets the images go.
+        let reflected = (data.reflections).filter(|reflections| {
+            reflections.reflects() && (skied || bounce_retained) && perspective
+        });
         if reflected.is_some() {
             self.carried.reflections.prepare(&self.device, rendered)?;
         } else if renders_view {
             self.carried.reflections.forget();
         }
         // Reflections trace against the colors the frame before kept, if it kept them at this
-        // size. They also take how that frame drew the colors.
-        let traced = reflected.zip(self.carried.reflections.traced_against(number, rendered));
+        // size and this frame keeps its history. They also take how that frame drew the colors.
+        let traced = reflected.zip(self.carried.reflections.traced_against(
+            number,
+            rendered,
+            data.forgets_history(),
+        ));
+        let rays_shown = matches!(
+            data.view_mode,
+            Some(ViewMode::Shading(Channel::ReflectionRays))
+        );
+        if traced.is_some_and(|(s, _)| s.ray_traced)
+            && self.passes.traced.is_none()
+            && !self.passes.reflections.warned_no_rt
+        {
+            warn!(
+                code = codes::RENDERER_NO_RT_REFLECTIONS.as_str(),
+                "the frame asks for ray-traced reflections, but the renderer doesn't keep what \
+                 its rays trace: falling back to screen-space reflections"
+            );
+            self.passes.reflections.warned_no_rt = true;
+        }
+        let rt_reflections = traced.is_some_and(|(s, _)| s.ray_traced)
+            && self.passes.traced.is_some()
+            && !rays_shown;
+        if rt_reflections && let Some(traced_scene) = &self.passes.traced {
+            self.passes
+                .reflections
+                .ensure_rt(&self.device, traced_scene.uses_queries())?;
+        }
         // Within its reach, fog under a perspective is lit in a volume of froxels, in images kept
         // at the froxels' size. A frame rendering the view without it lets them go.
         let volumed = renders_view && fog::volumed(data.fog, perspective);
@@ -1823,6 +1934,7 @@ impl Renderer {
             occluded_against,
             reflected,
             traced,
+            rt_reflections,
             volumed,
             bounce_retained,
             bounce_ao_spacing,

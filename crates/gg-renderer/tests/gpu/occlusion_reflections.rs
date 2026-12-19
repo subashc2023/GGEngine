@@ -11,11 +11,12 @@ use gg_core::math::Quat;
 use gg_core::math::Vec2;
 use gg_core::math::Vec3;
 use gg_core::math::Vec4;
+use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, Channel, Draws, Map, Material,
-    Materials, MeshDraw, Mipmaps, ModelMesh, ModelVertex, PixelPick, Projection, Reflections,
-    RenderData, RenderLight, Renderer, Sampled, SkinVertex, SkyImage, Texels, ViewMode, Viewpoint,
-    Viewport,
+    AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, BounceLight, Channel, Draws, Map,
+    Material, Materials, Mesh, MeshDraw, Meshes, Mipmaps, ModelMesh, ModelVertex, PackedVertex,
+    PixelPick, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled, Settings,
+    SkinVertex, SkyImage, Texels, Tracing, ViewMode, Viewpoint, Viewport,
 };
 
 use crate::support::*;
@@ -2188,5 +2189,1195 @@ pub(crate) fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye(
             "square {i} shows {got:?}, not 0.5 times {share} encoded, {value}"
         );
     }
+    shut_down(renderer);
+}
+
+/// Reflections forget their kept colors at a camera cut.
+///
+/// A smooth metal floor mirrors a red sphere under a blue sky, then the scene cuts (`cut = true`)
+/// to an identical view with a green sphere. The cut frame reflects no stale red color from before
+/// the cut and renders identically to without reflections; the next frame traces fresh reflections
+/// of the green sphere.
+pub(crate) fn reflections_forget_kept_colors_at_a_cut() {
+    const WIDTH: u32 = 192;
+    const HEIGHT: u32 = 128;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [64, 32], |_, y| {
+        let up = 1.0 - 2.0 * (y as f32 + 0.5) / 32.0;
+        if up > 0.0 {
+            [0.25, 0.45, 0.9]
+        } else {
+            [0.12, 0.09, 0.06]
+        }
+    });
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let ball = sphere(&mut stores.meshes, 0.5, 24, 48);
+    let floor = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
+        workflow: metallic(1.0, 0.05),
+        ..Material::default()
+    });
+    let unlit_ball = |stores: &mut Stores, color: Vec4| {
+        let material = stores.materials.add(&Material {
+            base_color: color,
+            unlit: true,
+            ..Material::default()
+        });
+        MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders)
+    };
+    let floor_draw = MeshDraw::with_material(square, floor, &stores.materials, &mut stores.shaders);
+    let red_ball = unlit_ball(&mut stores, Vec4::new(0.9, 0.1, 0.1, 1.0));
+    let green_ball = unlit_ball(&mut stores, Vec4::new(0.1, 0.9, 0.1, 1.0));
+    let floor_at = Mat4::from_scale_rotation_translation(
+        Vec3::new(4.0, 8.0, 1.0),
+        Quat::from_rotation_x(-FRAC_PI_2),
+        Vec3::new(0.0, 0.0, -1.0),
+    );
+    let ball_at = Mat4::from_translation(Vec3::new(0.0, 0.5, -1.0));
+    let scene_with = |sphere_draw: &MeshDraw| {
+        let mut draws = Draws::default();
+        draws.push_draw(floor_at, &floor_draw, 0);
+        draws.push_draw(ball_at, sphere_draw, 0);
+        draws
+    };
+    let red_draws = scene_with(&red_ball);
+    let green_draws = scene_with(&green_ball);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.2, 4.0),
+        rotation: Quat::from_rotation_x(-0.2),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &red_draws);
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &green_draws,
+    );
+    let mut render = |draws: &Draws, reflections, cut| {
+        let data = RenderData {
+            reflections,
+            cut,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer)
+    };
+    let without_green = render(&green_draws, None, false);
+    let on = Some(Reflections::default());
+    // First frame keeps the red scene's colors; second reflects the red sphere.
+    render(&red_draws, on, false);
+    let with_red = render(&red_draws, on, false);
+    let mirrored = pixel_of(viewpoint, [WIDTH, HEIGHT], Vec3::new(0.0, -0.5, -1.0));
+    let [r, g, b, _] = pixel_at(&with_red, WIDTH, mirrored).map(i32::from);
+    assert!(
+        r > g + 40 && r > b + 40,
+        "before the cut, the mirrored sphere shows [{r}, {g}, {b}], not red"
+    );
+    let at_cut = render(&green_draws, on, true);
+    assert!(
+        at_cut == without_green,
+        "a cut frame must forget kept colors and render like without reflections"
+    );
+    let after_cut = render(&green_draws, on, false);
+    let [r, g, b, _] = pixel_at(&after_cut, WIDTH, mirrored).map(i32::from);
+    assert!(
+        g > r + 40 && g > b + 40,
+        "after the cut, the mirrored sphere shows [{r}, {g}, {b}], not green"
+    );
+    shut_down(renderer);
+}
+
+/// Reflections trace in a sky-less room lit by bounce light.
+///
+/// With no sky and `bounce_light` enabled, a smooth metallic floor traces screen-space reflections
+/// of a lit red sphere standing on it, instead of leaving reflections off without a sky.
+pub(crate) fn reflections_trace_in_a_skyless_bounce_lit_room() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 96;
+    let bounce_settings = Settings {
+        bounce_light: true,
+        ..settings(None)
+    };
+    let mut renderer = Renderer::headless_on(&harness::instance(), &bounce_settings, WIDTH, HEIGHT)
+        .expect("a renderer");
+    let mut stores = Stores {
+        lights: vec![RenderLight {
+            color: Vec3::splat(8.0),
+            ..sun(Vec3::new(0.2, -1.0, -0.8), None)
+        }],
+        ..Stores::default()
+    };
+    assert!(stores.sky.is_none() && stores.atmosphere.is_none());
+    let square = model_square(&mut stores.meshes);
+    let ball = sphere(&mut stores.meshes, 0.5, 24, 48);
+    let floor = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
+        workflow: metallic(1.0, 0.05),
+        ..Material::default()
+    });
+    let red = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.05, 0.05, 1.0),
+        workflow: metallic(0.0, 0.5),
+        ..Material::default()
+    });
+    let floor = MeshDraw::with_material(square, floor, &stores.materials, &mut stores.shaders);
+    let red = MeshDraw::with_material(ball, red, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    let floor_at = Mat4::from_scale_rotation_translation(
+        Vec3::new(6.0, 8.0, 1.0),
+        Quat::from_rotation_x(-FRAC_PI_2),
+        Vec3::new(0.0, 0.0, -1.0),
+    );
+    draws.push_draw(floor_at, &floor, 0);
+    draws.push_draw(Mat4::from_translation(Vec3::new(0.0, 0.5, -1.0)), &red, 0);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.2, 3.0),
+        rotation: Quat::from_rotation_x(-0.25),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let bounce = Some(BounceLight::default());
+    for _ in 0..2 {
+        let data = RenderData {
+            bounce_light: bounce,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let without = frame_pixels(&mut renderer);
+    for _ in 0..3 {
+        let data = RenderData {
+            bounce_light: bounce,
+            reflections: Some(Reflections::default()),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let with = frame_pixels(&mut renderer);
+    let mirrored = pixel_of(viewpoint, [WIDTH, HEIGHT], Vec3::new(0.0, -0.5, -1.0));
+    let [r, g, b, _] = pixel_at(&with, WIDTH, mirrored).map(i32::from);
+    let [wr, _, _, _] = pixel_at(&without, WIDTH, mirrored).map(i32::from);
+    assert!(
+        r > g + 40 && r > b + 40 && r > wr + 40,
+        "in a sky-less bounce-lit room, the mirror shows [{r}, {g}, {b}] with reflections against \
+         red {wr} without"
+    );
+    shut_down(renderer);
+}
+
+/// Rough normal-mapped curved reflections stay finite, non-negative, and energy-bounded.
+///
+/// A rough normal-mapped metal sphere stands beside a black wall under a bright uniform sky, then
+/// renders at an extreme narrow zoom FOV where un-clamped reflection spread would overflow FP16.
+/// Every pixel stays finite, non-negative (guarding reflection trust `<= 1`), and within the sky's
+/// radiance.
+pub(crate) fn rough_normal_mapped_curved_reflections_stay_finite_and_bounded() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer(SIZE, SIZE);
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [32, 16], |_, _| [10.0; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    // High-frequency opposing normal tilts stress SSR blur curvature and neighbor weights.
+    let normals: Vec<[u8; 4]> = (0u32..64)
+        .map(|i| {
+            let flip = (i % 8 + i / 8).is_multiple_of(2);
+            if flip {
+                [40, 215, 255, 255]
+            } else {
+                [215, 40, 255, 255]
+            }
+        })
+        .collect();
+    let map = stores
+        .textures
+        .add(
+            "bumpy",
+            [8, 8],
+            normals.as_flattened(),
+            Texels::Map(Map::Normal),
+        )
+        .expect("a normal map");
+    let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
+    let square = model_square(&mut stores.meshes);
+    let metal = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(1.0, 0.4),
+        normal_texture: Some(Sampled::of(map)),
+        ..Material::default()
+    });
+    let black = stores.materials.add(&Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        double_sided: true,
+        ..Material::default()
+    });
+    let metal = MeshDraw::with_material(ball, metal, &stores.materials, &mut stores.shaders);
+    let black = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(Mat4::IDENTITY, &metal, 0);
+    let wall = Mat4::from_scale_rotation_translation(
+        Vec3::new(2.5, 2.5, 1.0),
+        Quat::from_rotation_y(0.6),
+        Vec3::new(-1.6, 0.0, 0.4),
+    );
+    draws.push_draw(wall, &black, 0);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.2, 3.2),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let on = Some(Reflections::default());
+    for _ in 0..3 {
+        let data = RenderData {
+            reflections: on,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let light = light_read(&renderer);
+    let check_bounded = |light: &[Vec3], label: &str| {
+        for (i, pixel) in light.iter().enumerate() {
+            assert!(
+                pixel.is_finite(),
+                "{label}: non-finite pixel at {i}: {pixel:?}"
+            );
+            assert!(
+                pixel.min_element() >= 0.0,
+                "{label}: negative pixel at {i}: {pixel:?}"
+            );
+            assert!(
+                pixel.max_element() <= 11.5,
+                "{label}: pixel exceeds sky radiance at {i}: {pixel:?}"
+            );
+        }
+    };
+    check_bounded(&light, "normal FOV");
+    let center = pixel_of(viewpoint, [SIZE, SIZE], Vec3::new(0.0, 0.0, 1.0));
+    let sphere_pixel = light[(center[1] * SIZE + center[0]) as usize];
+    assert!(
+        luminance(sphere_pixel) > 0.5,
+        "sphere center should be lit by sky/reflections, got {sphere_pixel:?}"
+    );
+    // Extreme narrow zoom FOV where `size.y / abs(view_mul.y)` exceeds FP16 max (65504).
+    let zoomed = Viewpoint {
+        projection: Projection::Perspective {
+            fov: math::to_radians(0.05),
+            near: 0.1,
+        },
+        ..viewpoint
+    };
+    for _ in 0..2 {
+        let data = RenderData {
+            reflections: on,
+            ..stores.data(viewport, zoomed, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    check_bounded(&light_read(&renderer), "narrow zoom FOV");
+    shut_down(renderer);
+}
+
+/// A rough floor's reflection doesn't bleed from a parallel rough shelf above it.
+///
+/// The floor (`y = 0`) and an elevated shelf (`y = 1.2`) share the `+Y` normal and roughness 0.38.
+/// A bright red panel sits above the shelf and a wide blue wall sits behind both. With the
+/// plane-distance pyramid, the floor 4 pixels beside the shelf's silhouette keeps its blue
+/// reflection without taking in the shelf's red blur.
+pub(crate) fn rough_reflections_do_not_bleed_across_parallel_heights() {
+    const WIDTH: u32 = 192;
+    const HEIGHT: u32 = 128;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [4, 2], |_, _| [0.02, 0.06, 0.25]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let glossy = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(1.0, 0.38),
+        ..Material::default()
+    });
+    let red = stores.materials.add(&Material {
+        base_color: Vec4::new(1.5, 0.02, 0.02, 1.0),
+        unlit: true,
+        ..Material::default()
+    });
+    let blue = stores.materials.add(&Material {
+        base_color: Vec4::new(0.03, 0.12, 0.8, 1.0),
+        unlit: true,
+        ..Material::default()
+    });
+    let glossy = MeshDraw::with_material(square, glossy, &stores.materials, &mut stores.shaders);
+    let red = MeshDraw::with_material(square, red, &stores.materials, &mut stores.shaders);
+    let blue = MeshDraw::with_material(square, blue, &stores.materials, &mut stores.shaders);
+    let horizontal = Quat::from_rotation_x(-FRAC_PI_2);
+    let mut draws = Draws::default();
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(Vec3::new(16.0, 12.0, 1.0), horizontal, Vec3::ZERO),
+        &glossy,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(1.5, 1.0, 1.0),
+            horizontal,
+            Vec3::new(0.0, 1.2, 1.4),
+        ),
+        &glossy,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(1.5, 1.8, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 2.2, -0.4),
+        ),
+        &red,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(18.0, 6.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 3.0, -2.5),
+        ),
+        &blue,
+        0,
+    );
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 2.6, 4.2),
+        rotation: Quat::from_rotation_x(-0.38),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let shown = reflection_alone(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &draws,
+        Channel::Reflection,
+    );
+    shut_down(renderer);
+    let at = |[x, y]: [u32; 2]| shown[(y * WIDTH + x) as usize];
+    let shelf = at(pixel_of(viewpoint, SIZE, Vec3::new(0.0, 1.2, 1.4)));
+    let edge = pixel_of(viewpoint, SIZE, Vec3::new(0.75, 1.2, 1.4));
+    let near = at([edge[0] + 4, edge[1]]);
+    let far = at([edge[0] + 36, edge[1]]);
+    assert!(
+        shelf[0] > 0.35 && shelf[0] > shelf[2] + 0.25,
+        "expected shelf to reflect bright red, got {shelf:?}"
+    );
+    assert!(
+        far[2] > 0.15 && far[0] < 0.08,
+        "expected open floor to reflect blue, got {far:?}"
+    );
+    assert!(
+        near[2] > 0.15 && near[0] < far[0] + 0.05,
+        "rough floor beside elevated shelf bled red reflection: near={near:?}, far={far:?}, \
+         shelf={shelf:?}"
+    );
+}
+
+/// Reflections and ambient occlusion track moving [`Scene`](gg_renderer::Scene) instances per pixel.
+///
+/// - Reflections: a bright red sphere moves across a mirror floor by more than its own diameter
+///   each frame. Reprojecting hits by per-pixel world motion reflects the sphere at its current
+///   mirrored position without a trailing ghost at its previous one.
+/// - Ambient occlusion (without reflections, exercising the early motion-only path): a diffuse
+///   panel and protruding sphere move together across the view. Per-pixel motion reprojection keeps
+///   the moving crease symmetric and aligned with the static settled frame.
+pub(crate) fn reflections_and_ao_follow_moving_scene_objects() {
+    const WIDTH: u32 = 192;
+    const HEIGHT: u32 = 128;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    let viewport = filling(SIZE);
+
+    // Part 1: SSR tracks a moving Scene sphere over a smooth mirror floor.
+    {
+        let mut renderer = renderer(WIDTH, HEIGHT);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [4, 2], |_, _| [0.02, 0.02, 0.04]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let ball = sphere(&mut stores.meshes, 0.45, 16, 32);
+        let mirror = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        });
+        let red = stores.materials.add(&Material {
+            base_color: Vec4::new(1.0, 0.05, 0.05, 1.0),
+            unlit: true,
+            ..Material::default()
+        });
+        let mirror =
+            MeshDraw::with_material(square, mirror, &stores.materials, &mut stores.shaders);
+        let red = MeshDraw::with_material(ball, red, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(12.0, 12.0, 1.0),
+                Quat::from_rotation_x(-FRAC_PI_2),
+                Vec3::ZERO,
+            ),
+            &mirror,
+            0,
+        );
+        draws.draw_scene();
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 1.4, 3.6),
+            rotation: Quat::from_rotation_x(-0.28),
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+        };
+        let sphere_y = 0.55;
+        let x_at = |frame: usize| -1.20 + 0.75 * frame as f32;
+        stores.scene.set(
+            0,
+            Mat4::from_translation(Vec3::new(x_at(0), sphere_y, 0.0)),
+            &red,
+            1,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for frame in 0..=3 {
+            stores.scene.set(
+                0,
+                Mat4::from_translation(Vec3::new(x_at(frame), sphere_y, 0.0)),
+                &red,
+                1,
+            );
+            let data = RenderData {
+                reflections: Some(Reflections::default()),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let shown = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        // Point on the y = 0 floor mirroring `(x, sphere_y, 0)` to the camera at `(0, 1.4, 3.6)`.
+        let mirror_point = |x: f32| {
+            let t = 1.4 / (1.4 + sphere_y);
+            Vec3::new(t * x, 0.0, 3.6 * (1.0 - t))
+        };
+        let current = pixel_at(
+            &shown,
+            WIDTH,
+            pixel_of(viewpoint, SIZE, mirror_point(x_at(3))),
+        );
+        let previous = pixel_at(
+            &shown,
+            WIDTH,
+            pixel_of(viewpoint, SIZE, mirror_point(x_at(2))),
+        );
+        assert!(
+            current[0] > current[1].saturating_add(80)
+                && current[0] > current[2].saturating_add(80),
+            "SSR missed moving sphere at current mirrored position: current={current:?}, \
+             previous={previous:?}"
+        );
+        assert!(
+            previous[0] < previous[1].saturating_add(25),
+            "SSR left a trailing ghost at previous mirrored position: previous={previous:?}, \
+             current={current:?}"
+        );
+    }
+
+    // Part 2: AO (without reflections) tracks a moving diffuse panel + protruding sphere.
+    {
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 0.0, 3.5),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+        };
+        let render_ao = |moving: bool| {
+            let mut renderer = renderer(WIDTH, HEIGHT);
+            let mut stores = Stores {
+                ambient_occlusion: Some(AmbientOcclusion {
+                    radius: 1.5,
+                    strength: 1.5,
+                }),
+                ..Stores::default()
+            };
+            let sky = sky_texture(&mut stores.textures, [4, 2], |_, _| [1.0, 1.0, 1.0]);
+            stores.sky = Some(SkyImage {
+                texture: sky,
+                luminance: 1.0,
+                rotation: 0.0,
+            });
+            let square = model_square(&mut stores.meshes);
+            let ball = sphere(&mut stores.meshes, 0.45, 16, 32);
+            let matte = stores.materials.add(&Material {
+                base_color: Vec4::new(0.85, 0.85, 0.85, 1.0),
+                workflow: metallic(0.0, 1.0),
+                ..Material::default()
+            });
+            let panel =
+                MeshDraw::with_material(square, matte, &stores.materials, &mut stores.shaders);
+            let boss = MeshDraw::with_material(ball, matte, &stores.materials, &mut stores.shaders);
+            let mut draws = Draws::default();
+            draws.draw_scene();
+            let place = |stores: &mut Stores, x: f32| {
+                stores.scene.set(
+                    0,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(8.0, 4.0, 1.0),
+                        Quat::IDENTITY,
+                        Vec3::new(x, 0.0, 0.0),
+                    ),
+                    &panel,
+                    1,
+                );
+                stores
+                    .scene
+                    .set(1, Mat4::from_translation(Vec3::new(x, 0.0, 0.35)), &boss, 2);
+            };
+            let frames = if moving { 9 } else { 12 };
+            let x_at = |frame: usize| {
+                if moving {
+                    -0.96 + 0.12 * frame as f32
+                } else {
+                    0.0
+                }
+            };
+            place(&mut stores, x_at(0));
+            settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+            for frame in 0..frames {
+                place(&mut stores, x_at(frame));
+                render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+            }
+            let shown = frame_pixels(&mut renderer);
+            shut_down(renderer);
+            shown
+        };
+        let moved = render_ao(true);
+        let settled = render_ao(false);
+        let center = pixel_of(viewpoint, SIZE, Vec3::ZERO);
+        let crease = pixel_at(
+            &settled,
+            WIDTH,
+            pixel_of(viewpoint, SIZE, Vec3::new(0.50, 0.0, 0.0)),
+        );
+        let open = pixel_at(
+            &settled,
+            WIDTH,
+            pixel_of(viewpoint, SIZE, Vec3::new(1.4, 0.0, 0.0)),
+        );
+        assert!(
+            decoded(open[1]) - decoded(crease[1]) > 0.06,
+            "expected AO darkening near crease: open={open:?}, crease={crease:?}"
+        );
+        let around =
+            |frame: &[u8]| region(frame, WIDTH, [center[0] - 36, center[1] - 24], [72, 48]);
+        let drift = linear_distance(&around(&moved), &around(&settled));
+        assert!(
+            drift < 0.03,
+            "moving AO drifted {drift} in linear light from settled static reference"
+        );
+        let mean_luma = |frame: &[u8], x0: u32, x1: u32| {
+            let mut sum = 0.0f32;
+            let mut count = 0u32;
+            for y in center[1] - 8..=center[1] + 8 {
+                for x in x0..=x1 {
+                    sum += decoded(pixel_at(frame, WIDTH, [x, y])[1]);
+                    count += 1;
+                }
+            }
+            sum / count as f32
+        };
+        let trail_px = pixel_of(viewpoint, SIZE, Vec3::new(-0.68, 0.0, 0.0))[0];
+        let lead_px = pixel_of(viewpoint, SIZE, Vec3::new(0.68, 0.0, 0.0))[0];
+        let trailing = mean_luma(&moved, trail_px - 4, trail_px + 4);
+        let leading = mean_luma(&moved, lead_px - 4, lead_px + 4);
+        assert!(
+            (trailing - leading).abs() < 0.03,
+            "moving AO left an asymmetric wake: trailing={trailing:.4}, leading={leading:.4}"
+        );
+    }
+}
+
+/// A unit closed box `[-0.5, 0.5]^3` with outward-facing CCW quads.
+fn unit_box(meshes: &mut Meshes) -> Mesh<PackedVertex> {
+    let faces = [
+        (
+            [
+                Vec3::new(-0.5, -0.5, 0.5),
+                Vec3::new(0.5, -0.5, 0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+                Vec3::new(-0.5, 0.5, 0.5),
+            ],
+            Vec3::Z,
+            Vec4::new(1.0, 0.0, 0.0, 1.0),
+        ),
+        (
+            [
+                Vec3::new(0.5, -0.5, -0.5),
+                Vec3::new(-0.5, -0.5, -0.5),
+                Vec3::new(-0.5, 0.5, -0.5),
+                Vec3::new(0.5, 0.5, -0.5),
+            ],
+            Vec3::NEG_Z,
+            Vec4::new(-1.0, 0.0, 0.0, 1.0),
+        ),
+        (
+            [
+                Vec3::new(0.5, -0.5, 0.5),
+                Vec3::new(0.5, -0.5, -0.5),
+                Vec3::new(0.5, 0.5, -0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+            ],
+            Vec3::X,
+            Vec4::new(0.0, 0.0, -1.0, 1.0),
+        ),
+        (
+            [
+                Vec3::new(-0.5, -0.5, -0.5),
+                Vec3::new(-0.5, -0.5, 0.5),
+                Vec3::new(-0.5, 0.5, 0.5),
+                Vec3::new(-0.5, 0.5, -0.5),
+            ],
+            Vec3::NEG_X,
+            Vec4::new(0.0, 0.0, 1.0, 1.0),
+        ),
+        (
+            [
+                Vec3::new(-0.5, 0.5, 0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+                Vec3::new(0.5, 0.5, -0.5),
+                Vec3::new(-0.5, 0.5, -0.5),
+            ],
+            Vec3::Y,
+            Vec4::new(1.0, 0.0, 0.0, 1.0),
+        ),
+        (
+            [
+                Vec3::new(-0.5, -0.5, -0.5),
+                Vec3::new(0.5, -0.5, -0.5),
+                Vec3::new(0.5, -0.5, 0.5),
+                Vec3::new(-0.5, -0.5, 0.5),
+            ],
+            Vec3::NEG_Y,
+            Vec4::new(1.0, 0.0, 0.0, 1.0),
+        ),
+    ];
+    let uvs = [
+        Vec2::new(0.0, 1.0),
+        Vec2::new(1.0, 1.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(0.0, 0.0),
+    ];
+    let mut vertices = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for (corners, normal, tangent) in faces {
+        let base = vertices.len() as u32;
+        for (position, uv) in corners.into_iter().zip(uvs) {
+            vertices.push(ModelVertex {
+                position,
+                uv,
+                color: Vec4::ONE,
+                normal,
+                tangent,
+            });
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
+    }
+    add_model(meshes, "unit box", &vertices, &indices)
+}
+
+/// Ray-traced reflections show geometry completely behind the camera without double-counting sky.
+///
+/// The camera looks straight down onto a mirror floor (`roughness = 0.05, metallic = 1.0`) with a
+/// bright red wall positioned overhead (`y = 4`, behind the camera at `y = 2`) covering only the
+/// left half (`x <= -0.5`). Under `ray_traced: false`, SSR rejects backward rays and shows sky on
+/// both sides. Under `ray_traced: true`, the left side mirrors the red wall while sky-facing
+/// pixels on the right stay identical to SSR-only.
+pub(crate) fn rt_reflections_show_geometry_behind_the_camera() {
+    const WIDTH: u32 = 192;
+    const HEIGHT: u32 = 128;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.08, 0.16, 0.55]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let mirror = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(1.0, 0.05),
+        ..Material::default()
+    });
+    let red = stores.materials.add(&Material {
+        base_color: Vec4::new(1.2, 0.04, 0.04, 1.0),
+        unlit: true,
+        ..Material::default()
+    });
+    let mirror = MeshDraw::with_material(square, mirror, &stores.materials, &mut stores.shaders);
+    let red = MeshDraw::with_material(square, red, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(12.0, Vec3::ZERO), &mirror, 0);
+    // Overhead behind the camera (`y = 4.0 > camera.y = 2.0`), facing -Y, spanning x in [-6, -0.5].
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(5.5, 10.0, 1.0),
+            Quat::from_rotation_x(FRAC_PI_2),
+            Vec3::new(-3.25, 4.0, 0.0),
+        ),
+        &red,
+        0,
+    );
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 2.0, 0.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_2),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let ssr_settings = Some(Reflections {
+        ray_traced: false,
+        ..Reflections::default()
+    });
+    for _ in 0..2 {
+        let data = RenderData {
+            reflections: ssr_settings,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let ssr_only = frame_pixels(&mut renderer);
+    let rt_settings = Some(Reflections {
+        ray_traced: true,
+        ..Reflections::default()
+    });
+    // Several frames ensure walked BVHs finish uploading across transfer queues.
+    for _ in 0..8 {
+        let data = RenderData {
+            reflections: rt_settings,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let rt = frame_pixels(&mut renderer);
+    shut_down(renderer);
+
+    let left_px = pixel_of(viewpoint, SIZE, Vec3::new(-0.8, 0.0, 0.0));
+    let right_px = pixel_of(viewpoint, SIZE, Vec3::new(0.8, 0.0, 0.0));
+    let ssr_left = pixel_at(&ssr_only, WIDTH, left_px).map(i32::from);
+    let rt_left = pixel_at(&rt, WIDTH, left_px).map(i32::from);
+    let ssr_right = pixel_at(&ssr_only, WIDTH, right_px);
+    let rt_right = pixel_at(&rt, WIDTH, right_px);
+
+    assert!(
+        ssr_left[2] > ssr_left[0] + 40,
+        "SSR-only should fall back to blue sky on behind-camera reflection, got {ssr_left:?}"
+    );
+    assert!(
+        rt_left[0] > rt_left[1] + 80 && rt_left[0] > rt_left[2] + 80,
+        "RT reflections should mirror the bright red behind-camera wall, got {rt_left:?}"
+    );
+    assert!(
+        ssr_right
+            .iter()
+            .zip(rt_right)
+            .all(|(&a, b)| a.abs_diff(b) <= 2),
+        "sky-facing mirror pixels changed under RT reflections (sky double-counting?): \
+         ssr={ssr_right:?}, rt={rt_right:?}"
+    );
+}
+
+/// Ray-traced reflections fill disoccluded wall regions hidden behind a foreground occluder.
+///
+/// A foreground dark occluder (`y in [0.85, 3.0], z in [-0.15, 0.15]`) hides a bright green wall
+/// (`z = -2.0`) from the camera's view. A mirror floor point at `(0, 0, 1)` reflects underneath
+/// the occluder directly onto the hidden wall: SSR misses it in screen space, while RT fills the
+/// reflection with the hidden wall's true green color.
+pub(crate) fn rt_reflections_fill_disocclusion_behind_foreground_occluder() {
+    const WIDTH: u32 = 192;
+    const HEIGHT: u32 = 128;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.04, 0.10, 0.45]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let occluder_mesh = unit_box(&mut stores.meshes);
+    let mirror = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(1.0, 0.05),
+        ..Material::default()
+    });
+    let green = stores.materials.add(&Material {
+        base_color: Vec4::new(0.05, 1.2, 0.05, 1.0),
+        unlit: true,
+        ..Material::default()
+    });
+    let dark = stores.materials.add(&Material {
+        base_color: Vec4::new(0.03, 0.03, 0.03, 1.0),
+        unlit: true,
+        ..Material::default()
+    });
+    let mirror = MeshDraw::with_material(square, mirror, &stores.materials, &mut stores.shaders);
+    let green = MeshDraw::with_material(square, green, &stores.materials, &mut stores.shaders);
+    let dark = MeshDraw::with_material(occluder_mesh, dark, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(16.0, Vec3::ZERO), &mirror, 0);
+    // Bright green wall behind the foreground occluder, facing +Z.
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(12.0, 4.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 2.0, -2.0),
+        ),
+        &green,
+        0,
+    );
+    // Foreground dark occluder hiding the reflected region of the green wall from the camera.
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(2.4, 2.15, 0.3),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 1.925, 0.0),
+        ),
+        &dark,
+        0,
+    );
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.5, 4.5),
+        rotation: Quat::from_rotation_x(-0.22),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let ssr_settings = Some(Reflections {
+        ray_traced: false,
+        ..Reflections::default()
+    });
+    for _ in 0..2 {
+        let data = RenderData {
+            reflections: ssr_settings,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let ssr_only = frame_pixels(&mut renderer);
+    let rt_settings = Some(Reflections {
+        ray_traced: true,
+        ..Reflections::default()
+    });
+    for _ in 0..8 {
+        let data = RenderData {
+            reflections: rt_settings,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let rt = frame_pixels(&mut renderer);
+    shut_down(renderer);
+
+    let disoccluded_px = pixel_of(viewpoint, SIZE, Vec3::new(0.0, 0.0, 1.0));
+    let open_px = pixel_of(viewpoint, SIZE, Vec3::new(2.0, 0.0, 1.0));
+    let ssr_dis = pixel_at(&ssr_only, WIDTH, disoccluded_px).map(i32::from);
+    let rt_dis = pixel_at(&rt, WIDTH, disoccluded_px).map(i32::from);
+    let rt_open = pixel_at(&rt, WIDTH, open_px).map(i32::from);
+
+    assert!(
+        ssr_dis[1] < ssr_dis[2] + 30 && ssr_dis[1] < 140,
+        "SSR-only should miss the occluded green wall behind the foreground occluder, \
+         got {ssr_dis:?}"
+    );
+    assert!(
+        rt_dis[1] > rt_dis[0] + 80 && rt_dis[1] > rt_dis[2] + 80,
+        "RT reflections should fill the disoccluded floor region with the green wall, \
+         got {rt_dis:?}"
+    );
+    assert!(
+        rt_open[1] > rt_open[0] + 80 && rt_open[1] > rt_open[2] + 80,
+        "unobstructed floor reflection should remain bright green, got {rt_open:?}"
+    );
+}
+
+/// Ray-traced reflections match between hardware ray queries and walked BVHs alongside bounce light.
+///
+/// Renders a mixed scene (mirror floor, glossy sphere, behind-camera emissive+lit wall, sun light,
+/// and active `BounceLight` sharing `Before::traced`) under `Tracing::Walked` and (when supported)
+/// `Tracing::Queried`, asserting pixel parity.
+pub(crate) fn rt_reflections_match_between_queried_and_walked() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 96;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    const MAX_SETTLE_FRAMES: u32 = 120;
+
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 2.2, 0.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_2),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let render_mode = |tracing: Tracing| -> Option<Vec<u8>> {
+        let settings = Settings {
+            tracing,
+            bounce_light: true,
+            ..settings(None)
+        };
+        let mut renderer =
+            match Renderer::headless_on(&harness::instance(), &settings, WIDTH, HEIGHT) {
+                Ok(renderer) => renderer,
+                Err(error) => {
+                    assert_eq!(error.code(), gg_gpu::codes::GPU_NO_RAY_QUERY, "{error:#}");
+                    harness::skip(format!("no ray queries: {error}"));
+                    return None;
+                }
+            };
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.06, 0.14, 0.40]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(3.0),
+            ..sun(Vec3::new(0.4, -0.8, -0.4), Some(12.0))
+        }];
+        let square = model_square(&mut stores.meshes);
+        let ball = sphere(&mut stores.meshes, 0.45, 16, 32);
+        let mirror = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        });
+        let glossy = stores.materials.add(&Material {
+            base_color: Vec4::new(0.85, 0.85, 0.85, 1.0),
+            workflow: metallic(0.2, 0.15),
+            ..Material::default()
+        });
+        let red_wall = stores.materials.add(&Material {
+            base_color: Vec4::new(0.95, 0.10, 0.08, 1.0),
+            workflow: metallic(0.0, 0.9),
+            emissive: Vec3::new(0.8, 0.05, 0.04),
+            ..Material::default()
+        });
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let mirror = MeshDraw::with_material(square, mirror, materials, shaders);
+        let glossy = MeshDraw::with_material(ball, glossy, materials, shaders);
+        let red_wall = MeshDraw::with_material(square, red_wall, materials, shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(10.0, Vec3::ZERO), &mirror, 0);
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.75, 0.55, 0.0)),
+            &glossy,
+            0,
+        );
+        // Overhead behind the camera (`y = 4.5 > 2.2`), facing -Y, spanning x in [-5.0, -0.3].
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(4.7, 10.0, 1.0),
+                Quat::from_rotation_x(FRAC_PI_2),
+                Vec3::new(-2.65, 4.5, 0.0),
+            ),
+            &red_wall,
+            0,
+        );
+        let viewport = filling(SIZE);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let rt_reflections = Some(Reflections {
+            ray_traced: true,
+            ..Reflections::default()
+        });
+        let bounce = Some(BounceLight { spacing: 0.75 });
+        for frame in 1..=MAX_SETTLE_FRAMES {
+            let data = RenderData {
+                reflections: rt_reflections,
+                bounce_light: bounce,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame >= 8 && !renderer.bounce_light_settling() {
+                break;
+            }
+        }
+        let hdr = light_read(&renderer);
+        for (i, pixel) in hdr.iter().enumerate() {
+            assert!(
+                pixel.is_finite() && pixel.min_element() >= 0.0,
+                "{tracing:?}: non-finite or negative pixel {i}: {pixel:?}"
+            );
+        }
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        Some(pixels)
+    };
+
+    let walked = render_mode(Tracing::Walked).expect("any GPU walks hierarchies");
+    let mirror_px = pixel_of(viewpoint, SIZE, Vec3::new(-0.75, 0.0, 0.0));
+    let walked_mirror = pixel_at(&walked, WIDTH, mirror_px).map(i32::from);
+    assert!(
+        walked_mirror[0] > walked_mirror[1] + 40 && walked_mirror[0] > walked_mirror[2] + 40,
+        "walked RT reflections should reflect the red behind-camera wall, got {walked_mirror:?}"
+    );
+    let Some(queried) = render_mode(Tracing::Queried) else {
+        return;
+    };
+    let queried_mirror = pixel_at(&queried, WIDTH, mirror_px).map(i32::from);
+    let dist = linear_distance(&walked, &queried);
+    assert!(
+        dist < 0.03,
+        "walked and queried RT reflections diverged: linear_dist={dist:.4}, \
+         walked_mirror={walked_mirror:?}, queried_mirror={queried_mirror:?}"
+    );
+    assert!(
+        walked_mirror
+            .iter()
+            .zip(queried_mirror)
+            .all(|(&a, b)| (a - b).abs() <= 12),
+        "behind-camera mirror pixel diverged between walked ({walked_mirror:?}) and queried \
+         ({queried_mirror:?})"
+    );
+}
+
+/// Zero SSR misses under `ray_traced: true` dispatch `{0, 1, 1}` cleanly under sync validation.
+///
+/// Every surface is matte (`roughness = 1.0 > max_roughness = 0.6`), so `trace_main` compacts zero
+/// missed pixels, `prepare_dispatch_main` writes `{0, 1, 1}`, and `rt_reflections_main` executes
+/// a zero-workgroup indirect dispatch across 3 frames with finite output and zero Vulkan sync
+/// validation messages.
+pub(crate) fn rt_reflections_zero_misses_clean_sync_validation() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 96;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+    let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.2, 0.3, 0.5]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let ball = sphere(&mut stores.meshes, 0.5, 16, 32);
+    let matte = stores.materials.add(&Material {
+        base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    });
+    let floor = MeshDraw::with_material(square, matte, &stores.materials, &mut stores.shaders);
+    let sphere_draw = MeshDraw::with_material(ball, matte, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(10.0, Vec3::ZERO), &floor, 0);
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(10.0, 4.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 2.0, -2.5),
+        ),
+        &floor,
+        0,
+    );
+    draws.push_draw(
+        Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)),
+        &sphere_draw,
+        0,
+    );
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.6, 3.6),
+        rotation: Quat::from_rotation_x(-0.35),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let rt_settings = Some(Reflections {
+        ray_traced: true,
+        ..Reflections::default()
+    });
+    // Frame 1 keeps colors; frames 2..=4 execute 3 full RT-reflection frames with 0 misses.
+    for _ in 0..4 {
+        let data = RenderData {
+            reflections: rt_settings,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let hdr = light_read(&renderer);
+    let mut sum_luma = 0.0f32;
+    for (i, pixel) in hdr.iter().enumerate() {
+        assert!(
+            pixel.is_finite() && pixel.min_element() >= 0.0,
+            "non-finite or negative pixel {i}: {pixel:?}"
+        );
+        sum_luma += luminance(*pixel);
+    }
+    let mean_luma = sum_luma / hdr.len() as f32;
+    assert!(
+        mean_luma > 0.05,
+        "expected lit matte scene output, got mean_luma={mean_luma:.4}"
+    );
     shut_down(renderer);
 }

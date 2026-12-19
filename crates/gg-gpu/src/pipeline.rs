@@ -57,6 +57,13 @@ impl Format {
     /// A pipeline into one writes them at location 0, and blends only as [`Blend::Opaque`].
     pub const IDS: Self = Self::new(ImageKind::Ids.format());
 
+    /// The format of a pass whose only color target is an image of motion ([`Graph::motion`]).
+    ///
+    /// A pipeline into one writes motion at location 0, as 16-bit floats in RGBA.
+    ///
+    /// [`Graph::motion`]: crate::Graph::motion
+    pub const MOTION: Self = Self::new(ImageKind::Motion.format());
+
     /// The format of a pass drawing only depth, as into a shadow map ([`Graph::depth`]).
     ///
     /// [`Graph::depth`]: crate::Graph::depth
@@ -80,11 +87,11 @@ impl Format {
         }
     }
 
-    /// This format with motion's ([`RenderPass::motion`](crate::RenderPass::motion)), a third
+    /// This format with motion's ([`RenderPass::motion`](crate::RenderPass::motion)), as an extra
     /// color target.
     ///
-    /// A pipeline that writes depth writes motion at location 2, as 16-bit floats in RGBA. One
-    /// that doesn't raises only its W, as [`GraphicsDesc::format`] says.
+    /// Motion binds at location 2 beside IDs, or at location 1 without IDs, as 16-bit floats in
+    /// RGBA. Pipelines write full RGBA or raise only W, as [`GraphicsDesc::format`] says.
     pub const fn with_motion(self) -> Self {
         Self {
             motion: ImageKind::Motion.format(),
@@ -257,11 +264,12 @@ pub struct GraphicsDesc<'a> {
     /// - Where they have IDs, and if [`ids_write`](Self::ids_write), its fragment shader writes
     ///   them at location 1, as two 32-bit unsigned integers. They replace what's there wherever
     ///   it draws, at any color blend.
-    /// - Where they have motion, a pipeline that writes depth writes motion at location 2, a
-    ///   float4 replacing what's there, because the motion belongs to what owns the depth. A
-    ///   pipeline that doesn't write depth leaves the motion's XYZ as it was, and raises its W to
-    ///   the most its fragments return there. So W marks what blended over a pixel: TAA trusts
-    ///   that pixel's history less. A fragment returning 0 there changes nothing.
+    /// - Where they have motion, it binds at location 2 beside IDs, or at location 1 without IDs.
+    ///   A pipeline that writes depth, or has no IDs, writes motion as a float4 replacing what's
+    ///   there, because the motion belongs to what owns the depth. A pipeline beside IDs that
+    ///   doesn't write depth leaves the motion's XYZ as it was, and raises its W to the most its
+    ///   fragments return there. So W marks what blended over a pixel: TAA trusts that pixel's
+    ///   history less. A fragment returning 0 there changes nothing.
     ///
     /// lavapipe has a quirk once a command buffer has bound a pipeline without color targets.
     /// Every pipeline it binds after writes every target as it writes the color target, by its
@@ -352,7 +360,7 @@ impl Pipeline {
     /// - It writes IDs for targets without them.
     /// - It has no fragment shader but its targets have colors.
     /// - It blends into a visibility buffer.
-    /// - Its targets have IDs but no color, or motion but no IDs.
+    /// - Its targets have IDs or motion without a color target.
     /// - Its geometry is a mesh shader and the device draws through none.
     pub fn graphics(device: &Arc<Device>, desc: &GraphicsDesc<'_>) -> Result<Self> {
         let _zone = gg_core::zone!();
@@ -364,8 +372,8 @@ impl Pipeline {
             "a pipeline draws IDs only beside a color target, its first"
         );
         assert!(
-            desc.format.has_ids() || !desc.format.has_motion(),
-            "a pipeline draws motion only beside IDs, its third color target"
+            desc.format.has_color() || !desc.format.has_motion(),
+            "a pipeline draws motion only beside a color target"
         );
         // Integers don't blend (VUID-VkGraphicsPipelineCreateInfo-renderPass-06062).
         assert!(
@@ -460,9 +468,10 @@ impl Pipeline {
             } else {
                 vk::ColorComponentFlags::empty()
             });
-        // Motion is written where depth is, unblended. A pipeline that writes no depth leaves its
-        // XYZ, and raises its W to the most returned there: what blended over the pixel.
-        let motion = if desc.depth_write {
+        // Motion is written unblended where depth is written, or when no IDs are attached (such as
+        // early normals+motion passes testing prepass depth). Beside IDs without depth writes,
+        // motion keeps its XYZ and raises W to the max returned: what blended over the pixel.
+        let motion = if desc.depth_write || !desc.format.has_ids() {
             vk::PipelineColorBlendAttachmentState::default()
                 .color_write_mask(vk::ColorComponentFlags::RGBA)
         } else {
@@ -476,13 +485,27 @@ impl Pipeline {
                 .alpha_blend_op(vk::BlendOp::MAX)
                 .color_write_mask(vk::ColorComponentFlags::A)
         };
-        let attachments = [attachment, ids, motion];
-        // The color target's state, then the IDs', then the motion's, of the targets it has.
-        let first = usize::from(!desc.format.has_color());
-        let targets =
-            1 + usize::from(desc.format.has_ids()) + usize::from(desc.format.has_motion());
-        let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
-            .attachments(&attachments[first..targets]);
+        // Pack present color targets contiguously in order: color, IDs, motion.
+        let mut attachments = [vk::PipelineColorBlendAttachmentState::default(); 3];
+        let mut formats = [vk::Format::UNDEFINED; 3];
+        let mut count = 0;
+        if desc.format.has_color() {
+            attachments[count] = attachment;
+            formats[count] = desc.format.color;
+            count += 1;
+        }
+        if desc.format.has_ids() {
+            attachments[count] = ids;
+            formats[count] = desc.format.ids;
+            count += 1;
+        }
+        if desc.format.has_motion() {
+            attachments[count] = motion;
+            formats[count] = desc.format.motion;
+            count += 1;
+        }
+        let color_blend =
+            vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments[..count]);
         // Equal depth passes too, so later draws at one depth go over earlier ones: 2D games stack
         // at one z.
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
@@ -496,9 +519,8 @@ impl Pipeline {
             vk::DynamicState::FRONT_FACE,
         ];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let formats = [desc.format.color, desc.format.ids, desc.format.motion];
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(&formats[first..targets])
+            .color_attachment_formats(&formats[..count])
             .depth_attachment_format(desc.format.depth);
         let mut feedback = vk::PipelineCreationFeedback::default();
         let mut feedback_info = vk::PipelineCreationFeedbackCreateInfo::default()

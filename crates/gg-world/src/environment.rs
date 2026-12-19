@@ -360,20 +360,38 @@ mod tests {
         assert_eq!(plain.expect("made").bounce_light, None);
     }
 
-    /// Reflections reflect whole.
+    /// Reflections reflect whole and keep the digest unchanged while `ray_traced` is default.
     ///
     /// Their description's default is the default reflections, which switching them on takes. A
-    /// reflecting environment round-trips through its value, every field included.
+    /// reflecting environment round-trips through its value, every field included. Leaving
+    /// `ray_traced` false hashes identically to the prior three-field layout, while setting it
+    /// true changes the digest.
     #[test]
     fn reflections_reflect_whole() {
         use crate::reflect::Reflect;
 
+        #[derive(Clone, Copy, Component)]
+        #[reflect(name = "Reflected")]
+        struct Before {
+            distance: f32,
+            thickness: f32,
+            max_roughness: f32,
+        }
+
+        #[derive(Clone, Copy, Component)]
+        #[reflect(name = "Reflected")]
+        struct After {
+            reflections: Reflections,
+        }
+
         assert_eq!(described_default::<Reflections>(), Reflections::default());
+        assert!(!Reflections::default().ray_traced);
         let glossy = Environment {
             reflections: Some(Reflections {
                 distance: 30.0,
                 thickness: 0.5,
                 max_roughness: 0.4,
+                ray_traced: true,
             }),
             ..Environment::default()
         };
@@ -381,6 +399,41 @@ mod tests {
         assert_eq!(made.expect("made"), glossy);
         let plain = Environment::from_value(&Environment::default().to_value());
         assert_eq!(plain.expect("made").reflections, None);
+
+        let hash_of = |spawn: &dyn Fn(&mut World)| {
+            let mut world = World::seeded(5);
+            spawn(&mut world);
+            world.hash().content
+        };
+        let before = hash_of(&|world| {
+            world.spawn(Before {
+                distance: 30.0,
+                thickness: 0.5,
+                max_roughness: 0.4,
+            });
+        });
+        let screen_space = hash_of(&|world| {
+            world.spawn(After {
+                reflections: Reflections {
+                    distance: 30.0,
+                    thickness: 0.5,
+                    max_roughness: 0.4,
+                    ray_traced: false,
+                },
+            });
+        });
+        let ray_traced = hash_of(&|world| {
+            world.spawn(After {
+                reflections: Reflections {
+                    distance: 30.0,
+                    thickness: 0.5,
+                    max_roughness: 0.4,
+                    ray_traced: true,
+                },
+            });
+        });
+        assert_eq!(screen_space, before, "ray_traced: false preserves digest");
+        assert_ne!(ray_traced, before, "ray_traced: true changes digest");
     }
 
     /// An auto exposure reflects whole.

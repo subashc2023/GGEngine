@@ -41,7 +41,7 @@ pub use scene::Scene;
 use streaming::{Item, MaterialTable, MeshletTable, PlacedMeshlets, StandIns, TextureSlot};
 #[cfg(test)]
 pub(crate) use visibility::SPIRV as VISIBILITY_SPIRV;
-pub(crate) use visibility::{Normals, Shaded};
+pub(crate) use visibility::{Motion, Normals, Shaded};
 
 /// Draws meshes with their shaders into the game's view ([`Format::HDR`]), writing IDs and testing
 /// depth.
@@ -81,10 +81,12 @@ pub(crate) struct MeshPass {
     kept_sprites: crate::kept_sprites::Table,
     /// Culls the meshlets of the meshes that have them.
     meshlet_table: MeshletTable,
-    /// Shades the view from its visibility buffer. `normals` finds the view's normals there for
+    /// Shades the view from its visibility buffer. `normals` finds the view's normals and motion
+    /// there for reflections, and `motion` finds motion alone for ambient occlusion without
     /// reflections.
     shading: ComputePipeline,
     normals: ComputePipeline,
+    motion: ComputePipeline,
     /// By mesh handle, where this frame's skin pass moved the mesh's vertices, or 0 if it didn't.
     /// The mesh's draws read the moved vertices instead. Kept across frames, so it allocates
     /// nothing once grown.
@@ -252,11 +254,13 @@ struct Drawing {
 ///
 /// It draws into a shadow map, clamped to the map's near side and set back by slope. It also draws
 /// into the depth the view's ambient occlusion takes. For a model shader (with `normal_main`), it
-/// also draws the shader's normals for reflections, where it's nearest in that depth.
+/// also draws the shader's normals and motion for reflections, or motion alone (`motion_main`) for
+/// ambient occlusion without reflections, where it's nearest in that depth.
 struct DepthOnly {
     shadow: Pipeline,
     view: Pipeline,
     normals: Option<Pipeline>,
+    motion: Option<Pipeline>,
 }
 
 /// A model shader's pipelines for a view rendered below its size, on a device whose anisotropic
@@ -271,6 +275,7 @@ struct Scaled {
     /// For a shader whose depth samples its textures: the masked one's, by `shadow_main`.
     depth: Option<Pipeline>,
     normals: Option<Pipeline>,
+    motion: Option<Pipeline>,
     through: Option<Pipeline>,
 }
 
@@ -326,13 +331,15 @@ impl MeshPass {
         let from_visibility = shader::non_uniform(visibility::SPIRV);
         let pipeline = |name, entry| ComputePipeline::new(device, name, &from_visibility, entry);
         // Each pipeline is made on a thread of its own, like `Renderer`'s passes.
-        let (early, culling, shading, normals) = thread::scope(|scope| {
+        let (early, culling, shading, normals, motion) = thread::scope(|scope| {
             let early = parallel::make(scope, || Early::new(device, shaders));
             let culling = parallel::make(scope, || cull::Culling::new(device));
             let shading = parallel::make(scope, || pipeline("view shading", c"shade_main"));
             let normals = parallel::make(scope, || pipeline("view normals", c"normal_main"));
+            let motion = parallel::make(scope, || pipeline("view motion", c"motion_main"));
             let (culling, shading) = (culling.made()?, shading.made()?);
-            Ok::<_, Error>((early.made()?, culling, shading, normals.made()?))
+            let (normals, motion) = (normals.made()?, motion.made()?);
+            Ok::<_, Error>((early.made()?, culling, shading, normals, motion))
         })?;
         Ok(Self {
             device: device.clone(),
@@ -351,6 +358,7 @@ impl MeshPass {
             culling,
             shading,
             normals,
+            motion,
             scene: scene::Kept::default(),
             casters: casters::Casters::default(),
             kept_sprites: crate::kept_sprites::Table::default(),

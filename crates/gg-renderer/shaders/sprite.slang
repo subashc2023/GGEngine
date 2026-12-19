@@ -247,12 +247,12 @@ float3 cornered(Sprite sprite, float2 quad) {
 // inside texel centers, which a sampler truncating within a texel could cross.
 static const float ROUNDING = 1.0 / 256.0;
 
-// How far `transform`'s origin moves to whole texels of `sprite` along its X and Y, its texture
-// `size` texels: a texel is the axis's length over the texels the rectangle spans along it. None
-// along an axis of no length or no texels.
-float3 snapped(float4x4 transform, Sprite sprite, float2 size) {
+// How far `transform`'s origin moves to whole texels of the rectangle from `top_left` to
+// `bottom_right` along its X and Y, its texture `size` texels: a texel is the axis's length over
+// the texels the rectangle spans along it. None along an axis of no length or no texels.
+float3 snapped(float4x4 transform, float2 top_left, float2 bottom_right, float2 size) {
     float3 origin = mul(transform, float4(0.0, 0.0, 0.0, 1.0)).xyz;
-    float2 texels = abs(sprite.bottom_right - sprite.top_left) * size;
+    float2 texels = abs(bottom_right - top_left) * size;
     float3 axes[2] = { mul((float3x3)transform, float3(1.0, 0.0, 0.0)),
                        mul((float3x3)transform, float3(0.0, 1.0, 0.0)) };
     float3 shift = float3(0.0);
@@ -291,26 +291,26 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     float4x4 transform = transform_at(instance);
     float3 shift = float3(0.0);
     if ((sprite.flags & SNAP) != 0) {
-        shift = snapped(transform, sprite, size);
+        shift = snapped(transform, sprite.top_left, sprite.bottom_right, size);
     }
     float4 world = mul(transform, float4(corner.position, 1.0)) + float4(shift, 0.0);
     Varyings out;
     out.position = mul(push.clip_from_world, world);
 #if defined(CUT)
+    uint shown_width, shown_height;
+    textures[NonUniformResourceIndex(sprite.before_texture)].GetDimensions(shown_width,
+                                                                           shown_height);
+    float2 before_size = float2(shown_width, shown_height);
     // Its own transform for an untracked sprite, so it moves only with the view. Each draw of the
     // frame's has no other: `push.previous` reads its own.
     float4x4 before = (sprite.flags & UNTRACKED) != 0 ? transform : sprite.before;
     float3 was = mul(before, float4(corner.position, 1.0)).xyz;
     if ((sprite.flags & SNAP) != 0) {
-        was += snapped(before, sprite, size);
+        was += snapped(before, sprite.before_top_left, sprite.before_bottom_right, before_size);
     }
     out.moved = world.xyz - was;
-    uint shown_width, shown_height;
-    textures[NonUniformResourceIndex(sprite.before_texture)].GetDimensions(shown_width,
-                                                                           shown_height);
     out.before_uv = lerp(sprite.before_top_left, sprite.before_bottom_right, corner.uv);
-    out.before_inside = inside_of(sprite.before_top_left, sprite.before_bottom_right,
-                                  float2(shown_width, shown_height));
+    out.before_inside = inside_of(sprite.before_top_left, sprite.before_bottom_right, before_size);
 #endif
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world.xyz);
@@ -439,9 +439,12 @@ MarkedTargets shown(Varyings input) {
     occlusion = ambient(push.frame, pixel, occlusion);
     taps = true;
 #endif
-    float4 shaded = lit(push.frame, whole.lights, whole.coat, material, input.world, input.normal,
-                        input.tangent, true, color, surface, roughness_of(material, surface),
-                        mapped, occlusion, float3(0.0), float4(0.0), pixel, taps, false);
+    float3 view = normalize(push.frame.eye.xyz - input.world * push.frame.eye.w);
+    float3 geometric = geometric_normal(input.normal, view, input.normal);
+    float4 shaded = lit(push.frame, whole.lights, whole.coat, material, input.world, geometric,
+                        input.normal, input.tangent, true, color, surface,
+                        roughness_of(material, surface), mapped, occlusion, float3(0.0),
+                        float4(0.0), pixel, taps, false);
 #if defined(CUT)
     out.color = shaded;
     return out;

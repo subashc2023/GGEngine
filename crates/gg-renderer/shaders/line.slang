@@ -105,7 +105,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
 }
 
 [shader("fragment")]
-Targets fragment_main(Varyings input) {
+MarkedTargets fragment_main(Varyings input) {
     Line line = push.params[input.instance];
     // Coverage along and across: all within the reach less half a pixel, none past it plus half.
     float2 covered = saturate(input.reach + 0.5 - abs(input.at));
@@ -115,8 +115,6 @@ Targets fragment_main(Varyings input) {
     if (color.a == 0.0 || split_away(push.frame.split, input.position)) {
         discard;
     }
-    Targets out;
-    out.color = color;
-    out.id = input.id;
-    return out;
+    // Marked by its alpha, so TAA follows the line as it moves or animates.
+    return marked(color, input.id);
 }

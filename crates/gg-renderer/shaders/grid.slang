@@ -204,13 +204,24 @@ float4 smooth_lines(float2 at, float2 axes, float2 pixel, Grid grid) {
     return float4(color.rgb / max(color.a, 1e-6), alpha);
 }
 
-struct Targets {
+// The color, an unused ID, and how much the grid covers the pixel in motion's W, as mesh.slang's
+// `MarkedTargets` has them. So TAA trusts the history less where the grid draws over a pixel.
+struct MarkedTargets {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
+    float4 motion : SV_Target2;
 };
 
+MarkedTargets marked(float4 color, uint2 id) {
+    MarkedTargets out;
+    out.color = color;
+    out.id = id;
+    out.motion = float4(0.0, 0.0, 0.0, saturate(color.a));
+    return out;
+}
+
 [shader("fragment")]
-Targets fragment_main(Varyings input) {
+MarkedTargets fragment_main(Varyings input) {
     Grid grid = push.grids[input.instance];
     // Each family's footprint in plane units per pixel: the derivatives' length, as Ben Golus
     // takes it, not fwidth's sum, so lines keep their width whichever way they run.
@@ -227,8 +238,5 @@ Targets fragment_main(Varyings input) {
     if (color.a == 0.0) {
         discard;
     }
-    Targets out;
-    out.color = color;
-    out.id = uint2(0, 0);
-    return out;
+    return marked(color, uint2(0, 0));
 }

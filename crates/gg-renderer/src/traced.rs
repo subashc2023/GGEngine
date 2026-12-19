@@ -2095,33 +2095,34 @@ impl Scene {
 }
 
 /// The traced scene's passes in a frame's graph: optional opacity bake, optional acceleration
-/// structure build pass, and the 18-pass emitter light tree chain.
+/// structure build pass, and optional 18-pass emitter light tree chain.
 #[derive(Clone, Copy)]
 pub(crate) struct TracedPlan {
     opacity: Option<(PassId, BufferId)>,
     accel_build: Option<PassId>,
-    emitters: EmitterPlan,
+    emitters: Option<EmitterPlan>,
 }
 
 impl TracedPlan {
-    /// Returns the emitter light tree buffer read by path-tracing and probe passes.
-    pub(crate) fn emitter_tree(&self) -> BufferId {
-        self.emitters.tree
+    /// Returns the emitter light tree buffer read by path-tracing and probe passes, when planned.
+    pub(crate) fn emitter_tree(&self) -> Option<BufferId> {
+        self.emitters.map(|emitters| emitters.tree)
     }
 }
 
-/// Declares the traced scene's graph passes: optional opacity bake, unified accel build, and the
-/// 18-pass emitter light tree chain.
+/// Declares the traced scene's graph passes: optional opacity bake, unified accel build, and
+/// optional 18-pass emitter light tree chain.
 ///
 /// Adds the opacity bake pass when `baking > 0`, `"build accel"` (`PassKind::Build`) when
-/// `uses_queries`, and all 18 emitter passes over a tree buffer sized for `room` emitters. Reads
-/// `skin` where shaders or dynamic BLAS builds consume skinned vertices.
+/// `uses_queries`, and all 18 emitter passes over a tree buffer sized for `room` emitters when
+/// `needs_emitters`. Reads `skin` where shaders or dynamic BLAS builds consume skinned vertices.
 pub(crate) fn plan_traced(
     graph: &mut Graph,
     skin: Option<BufferId>,
     room: u32,
     baking: u64,
     uses_queries: bool,
+    needs_emitters: bool,
 ) -> TracedPlan {
     let opacity = (baking > 0).then(|| {
         let buffer = graph.buffer("path traced opacity", baking);
@@ -2141,10 +2142,12 @@ pub(crate) fn plan_traced(
         }
         build.add()
     });
-    // Added every frame that traces so frames keep the named tree buffer across frames; passes
-    // dispatch only when emitters or geometry change.
-    let tree = graph.buffer("path traced emitters", tree_bytes(room));
-    let emitters = EmitterPlan::new(graph, tree, skin);
+    // Added whenever a consumer needs emitters so frames keep the named tree buffer across frames;
+    // passes dispatch only when emitters or geometry change.
+    let emitters = needs_emitters.then(|| {
+        let tree = graph.buffer("path traced emitters", tree_bytes(room));
+        EmitterPlan::new(graph, tree, skin)
+    });
     TracedPlan {
         opacity,
         accel_build,
@@ -2724,7 +2727,8 @@ impl TracedScene {
         picked_changed
     }
 
-    /// Records `plan`'s opacity bake, acceleration-structure build, and 18 emitter-tree passes.
+    /// Records `plan`'s opacity bake, acceleration-structure build, and optional 18 emitter-tree
+    /// passes.
     ///
     /// Opens every planned pass in exact graph order, skipping dispatches or builds when inactive.
     ///
@@ -2744,7 +2748,7 @@ impl TracedScene {
         let _zone = gg_core::zone!("traced record");
         let build = self.emitter_building;
         let reduce = self.emitter_building || self.emitter_refitting;
-        if reduce {
+        if plan.emitters.is_some() && reduce {
             self.ensure_emitter_pipelines()?;
         }
         if let Some((baking, opacity)) = plan.opacity {
@@ -2767,6 +2771,9 @@ impl TracedScene {
                 self.since.pending = true;
             }
         }
+        let Some(emitters) = plan.emitters else {
+            return Ok(());
+        };
         let mut push = TracePush {
             trace: 0,
             frame: partial,
@@ -2782,7 +2789,7 @@ impl TracedScene {
         };
         let g = sort_groups(self.emitter_picked);
         let elem = self.emitter_picked.div_ceil(BUILDING).clamp(1, MOST_GROUPS);
-        let tree_buf = plan.emitters.tree;
+        let tree_buf = emitters.tree;
         let pipelines = self.emitter_pipelines.as_ref();
         let mut run_emitter = |pass_id: PassId,
                                active: bool,
@@ -2799,24 +2806,18 @@ impl TracedScene {
             }
         };
         run_emitter(
-            plan.emitters.centroids,
+            emitters.centroids,
             build,
             pipelines.map(|p| &p.centroids),
             g,
             0,
         );
-        run_emitter(
-            plan.emitters.morton,
-            build,
-            pipelines.map(|p| &p.morton),
-            g,
-            0,
-        );
+        run_emitter(emitters.morton, build, pipelines.map(|p| &p.morton), g, 0);
         for p in 0..4 {
             let shift = (p as u32) * 8;
             if p > 0 {
                 run_emitter(
-                    plan.emitters.radix_hist[p - 1],
+                    emitters.radix_hist[p - 1],
                     build,
                     pipelines.map(|p| &p.radix_hist),
                     g,
@@ -2824,14 +2825,14 @@ impl TracedScene {
                 );
             }
             run_emitter(
-                plan.emitters.radix_scan[p],
+                emitters.radix_scan[p],
                 build,
                 pipelines.map(|p| &p.radix_scan),
                 1,
                 0,
             );
             run_emitter(
-                plan.emitters.radix_scatter[p],
+                emitters.radix_scatter[p],
                 build,
                 pipelines.map(|p| &p.radix_scatter),
                 g,
@@ -2839,40 +2840,34 @@ impl TracedScene {
             );
         }
         run_emitter(
-            plan.emitters.topology,
+            emitters.topology,
             build,
             pipelines.map(|p| &p.topology),
             elem,
             elem,
         );
         run_emitter(
-            plan.emitters.partition,
+            emitters.partition,
             build,
             pipelines.map(|p| &p.partition),
             elem,
             elem,
         );
         run_emitter(
-            plan.emitters.leaves,
+            emitters.leaves,
             reduce,
             pipelines.map(|p| &p.leaves),
             elem,
             elem,
         );
         run_emitter(
-            plan.emitters.subtrees,
+            emitters.subtrees,
             reduce,
             pipelines.map(|p| &p.subtrees),
             g,
             g,
         );
-        run_emitter(
-            plan.emitters.trunk,
-            reduce,
-            pipelines.map(|p| &p.trunk),
-            1,
-            0,
-        );
+        run_emitter(emitters.trunk, reduce, pipelines.map(|p| &p.trunk), 1, 0);
         Ok(())
     }
 

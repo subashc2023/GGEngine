@@ -37,9 +37,12 @@ use gg_gpu::{
     StorageImage, Target,
 };
 
+use crate::light::GpuLight;
 use crate::mesh::{FrameData, MeshPass};
+use crate::sky::Source;
 use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
-use crate::traced::{TracedPlan, TracedScene, plan_traced};
+use crate::traced::TracedScene;
+use crate::{Atmosphere, Draws};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/probes.spv"));
 static FOCUS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/focus.spv"));
@@ -104,6 +107,10 @@ const WALKED_PAIRS: u32 = 256;
 /// Burst budget multiplier and duration on cuts, initial load completion, or octave steps.
 const BURST_MULTIPLIER: u32 = 2;
 const BURST_FRAMES: u32 = 6;
+
+/// Settled static frames run after `settling()` clears before freezing probe updates so
+/// steady-state Monte Carlo refinement finishes before locking static scenes for TAA.
+const QUIET_FRAMES: u32 = 8;
 
 /// Atlas dimensions in texels: irradiance (`768x1728`), distances (`768x3456`), states (`96x216`).
 const SIZES: [[u32; 2]; TARGETS] = [
@@ -912,7 +919,7 @@ pub(crate) struct FocusPlan {
 
 /// Probe update passes planned before the view's draws ([`BounceLightPass::plan_before`]).
 pub(crate) struct Plan {
-    traced: TracedPlan,
+    emitter_tree: BufferId,
     clear: Option<PassId>,
     entering: Option<PassId>,
     schedule: PassId,
@@ -956,6 +963,180 @@ impl Plan {
     }
 }
 
+/// Deterministic FNV-1a 64-bit hash over `bytes`, seeded with `offset`.
+fn fnv1a_bytes(offset: u64, bytes: &[u8]) -> u64 {
+    let mut hash = offset;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash
+}
+
+/// Deterministic 128-bit fingerprint of `bytes` (length plus two independent FNV-1a lanes).
+fn fingerprint_bytes(bytes: &[u8]) -> [u64; 2] {
+    const OFFSET_A: u64 = 0xCBF2_9CE4_8422_2325;
+    const OFFSET_B: u64 = 0x8422_2325_CBF2_9CE4;
+    let len = (bytes.len() as u64).to_le_bytes();
+    let a = fnv1a_bytes(fnv1a_bytes(OFFSET_A, &len), bytes);
+    let b = fnv1a_bytes(fnv1a_bytes(OFFSET_B, bytes), &len);
+    [a, b]
+}
+
+/// World and lighting inputs read by [`BounceLightPass::record_before`] to detect static scenes.
+#[derive(Clone, Copy)]
+pub(crate) struct StaticInputs<'a> {
+    pub(crate) draws: &'a Draws,
+    pub(crate) lights: &'a [GpuLight],
+    pub(crate) sky: Option<(Source, f32)>,
+    pub(crate) sky_prefiltered: bool,
+    pub(crate) atmosphere: Option<Atmosphere>,
+}
+
+/// Deterministic fingerprint of sky and atmosphere light feeding bounce-light probes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SkySignature {
+    kind: u8,
+    texture: u32,
+    shown: u64,
+    size: [u32; 2],
+    rotation_bits: u32,
+    luminance_bits: u32,
+    atmosphere_hash: [u64; 2],
+}
+
+impl SkySignature {
+    fn new(sky: Option<(Source, f32)>, atmosphere: Option<Atmosphere>) -> Self {
+        let (kind, texture, shown, size, rotation_bits, luminance_bits) = match sky {
+            None => (0, 0, 0, [0, 0], 0, 0),
+            Some((Source::Image { sky, size, shown }, luminance)) => (
+                1,
+                sky.texture.index,
+                shown,
+                size,
+                sky.rotation.to_bits(),
+                luminance.to_bits(),
+            ),
+            Some((Source::Atmosphere(_), luminance)) => (2, 0, 0, [0, 0], 0, luminance.to_bits()),
+        };
+        let atmosphere_hash = match atmosphere {
+            None => [0, 0],
+            Some(a) => {
+                let words = [
+                    a.rayleigh.x.to_bits(),
+                    a.rayleigh.y.to_bits(),
+                    a.rayleigh.z.to_bits(),
+                    a.mie.to_bits(),
+                    a.mie_absorption.to_bits(),
+                    a.mie_anisotropy.to_bits(),
+                    a.ozone.x.to_bits(),
+                    a.ozone.y.to_bits(),
+                    a.ozone.z.to_bits(),
+                    a.ground_albedo.x.to_bits(),
+                    a.ground_albedo.y.to_bits(),
+                    a.ground_albedo.z.to_bits(),
+                    a.altitude.to_bits(),
+                    a.sun_size.to_bits(),
+                ];
+                fingerprint_bytes(bytemuck::cast_slice(&words))
+            }
+        };
+        Self {
+            kind,
+            texture,
+            shown,
+            size,
+            rotation_bits,
+            luminance_bits,
+            atmosphere_hash,
+        }
+    }
+}
+
+/// Deterministic fingerprint of all world state that affects bounce-light probe radiance.
+///
+/// Any change to geometry, materials, textures, shaders, retained or frame-pushed draws, emitters,
+/// lights, sky/atmosphere, floating origin, or base exposure alters this signature and wakes probe
+/// updates immediately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SceneSignature {
+    mesh_changes: u64,
+    scene_changes: u64,
+    draws_hash: [u64; 2],
+    lights_hash: [u64; 2],
+    emitter_count: u32,
+    origin_bits: [u64; 3],
+    base_exposure_bits: u32,
+    sky: SkySignature,
+}
+
+fn scene_signature(
+    meshes: &MeshPass,
+    inputs: StaticInputs<'_>,
+    emitter_count: u32,
+    origin: DVec3,
+    base_exposure: f32,
+    draw_scratch: &mut Vec<u8>,
+) -> SceneSignature {
+    meshes.traced_draws(inputs.draws, draw_scratch);
+    SceneSignature {
+        mesh_changes: meshes.changes(),
+        scene_changes: meshes.scene_changes(),
+        draws_hash: fingerprint_bytes(draw_scratch),
+        lights_hash: fingerprint_bytes(bytemuck::cast_slice(inputs.lights)),
+        emitter_count,
+        origin_bits: [origin.x.to_bits(), origin.y.to_bits(), origin.z.to_bits()],
+        base_exposure_bits: base_exposure.to_bits(),
+        sky: SkySignature::new(inputs.sky, inputs.atmosphere),
+    }
+}
+
+/// Tracks consecutive settled static frames so probes freeze once static scenes settle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StaticTracker {
+    last_signature: Option<SceneSignature>,
+    quiet_frames: u32,
+}
+
+/// Evaluated static-scene freeze state stashed during recording and committed after submit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingStatic {
+    signature: SceneSignature,
+    quiet_frames: u32,
+    frozen: bool,
+}
+
+impl StaticTracker {
+    /// Evaluates whether the frame freezes probe updates without mutating `self`.
+    fn evaluate(&self, eligible: bool, signature: SceneSignature) -> PendingStatic {
+        if eligible && self.last_signature == Some(signature) {
+            let quiet_frames = self.quiet_frames.saturating_add(1);
+            let frozen = quiet_frames > QUIET_FRAMES;
+            PendingStatic {
+                signature,
+                quiet_frames,
+                frozen,
+            }
+        } else {
+            PendingStatic {
+                signature,
+                quiet_frames: 0,
+                frozen: false,
+            }
+        }
+    }
+
+    fn commit(&mut self, pending: PendingStatic) {
+        self.last_signature = Some(pending.signature);
+        self.quiet_frames = pending.quiet_frames;
+    }
+
+    fn reset(&mut self) {
+        self.last_signature = None;
+        self.quiet_frames = 0;
+    }
+}
+
 /// Updates bounce light's irradiance and distance probe atlases each frame.
 pub(crate) struct BounceLightPass {
     clear: ComputePipeline,
@@ -969,6 +1150,9 @@ pub(crate) struct BounceLightPass {
     focus_find: ComputePipeline,
     focus_band: ComputePipeline,
     state: SchedulerState,
+    static_tracker: StaticTracker,
+    pending_static: Option<PendingStatic>,
+    draw_scratch: Vec<u8>,
 }
 
 impl BounceLightPass {
@@ -1026,6 +1210,9 @@ impl BounceLightPass {
                 c"band_main",
             )?,
             state: SchedulerState::new(base_pairs),
+            static_tracker: StaticTracker::default(),
+            pending_static: None,
+            draw_scratch: Vec::new(),
         })
     }
 
@@ -1062,6 +1249,14 @@ impl BounceLightPass {
         streaming_empty_after: bool,
         readbacks: Readbacks,
     ) {
+        let frozen = if let Some(pending) = self.pending_static.take() {
+            self.static_tracker.commit(pending);
+            pending.frozen
+        } else {
+            false
+        };
+        let (prev_cursor, prev_seed, prev_recheck) =
+            (self.state.cursor, self.state.seed, self.state.recheck_phase);
         self.state.updated(
             images,
             state,
@@ -1069,11 +1264,18 @@ impl BounceLightPass {
             streaming_empty_after,
             readbacks,
         );
+        if frozen {
+            self.state.cursor = prev_cursor;
+            self.state.seed = prev_seed;
+            self.state.recheck_phase = prev_recheck;
+        }
     }
 
     /// Marks bounce light inactive when a frame renders without it.
     pub(crate) fn inactive(&mut self) {
         self.state.inactive();
+        self.static_tracker.reset();
+        self.pending_static = None;
     }
 
     /// Whether bounce light's probes are still settling.
@@ -1083,19 +1285,16 @@ impl BounceLightPass {
 
     /// Declares the probe update passes and transient buffers in `graph` before the view's draws.
     ///
-    /// Pass order: traced-scene passes ([`plan_traced`]), optional `clear_main`, optional
-    /// `entering_main`, `schedule_main`, `probes_main`, `states_main`, `irradiance_main`,
-    /// `distances_main`, and `control` readback.
+    /// Expects the frame's traced-scene passes to have already run, supplying `emitter_tree`. Pass
+    /// order: optional `clear_main`, optional `entering_main`, `schedule_main`, `probes_main`,
+    /// `states_main`, `irradiance_main`, `distances_main`, and `control` readback.
     pub(crate) fn plan_before(
         graph: &mut Graph,
         state: FrameState,
         sky: impl Iterator<Item = ImageId>,
         skin: Option<BufferId>,
-        emitter_room: u32,
-        baking: u64,
-        uses_queries: bool,
+        emitter_tree: BufferId,
     ) -> Plan {
-        let traced = plan_traced(graph, skin, emitter_room, baking, uses_queries);
         let images = std::array::from_fn(|i| graph.target(state.first + i));
         let [irradiance, distances, states] = images;
 
@@ -1141,7 +1340,7 @@ impl BounceLightPass {
             .sample(irradiance)
             .sample(distances)
             .sample(states)
-            .read_buffer(traced.emitter_tree())
+            .read_buffer(emitter_tree)
             .read_buffer(selected)
             .read_buffer(control)
             .write_buffer(rays_buf)
@@ -1172,7 +1371,7 @@ impl BounceLightPass {
         let read_control = graph.read_back(label!("read bounce light control"), control);
 
         Plan {
-            traced,
+            emitter_tree,
             clear,
             entering,
             schedule,
@@ -1194,38 +1393,53 @@ impl BounceLightPass {
     ///
     /// `lights_addr` is the frame's single shared GPU light-array address, forwarded into
     /// `frame_data` so probe rays never re-upload the light array. `base_exposure` is the
-    /// unadapted scene exposure written to `ProbesUpdate::spacings.w`.
+    /// unadapted scene exposure written to `ProbesUpdate::spacings.w`. Once settled and static for
+    /// [`QUIET_FRAMES`], probe ray-tracing and atlas-integration dispatches freeze (`pair_budget =
+    /// 0`) until any scene, lighting, sky, origin, exposure, or cascade change wakes them.
     #[expect(
         clippy::too_many_arguments,
         reason = "each recording input is borrowed separately from the frame"
     )]
     pub(crate) fn record_before(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         plan: &Plan,
-        traced: &mut TracedScene,
+        traced: &TracedScene,
         meshes: &MeshPass,
-        skin_buffer: Option<BufferId>,
-        partial: u64,
         lights_addr: u64,
         base_exposure: f32,
+        static_inputs: StaticInputs<'_>,
         frame_data: impl Fn(u64, &dyn Fn(ImageId) -> u32) -> FrameData,
     ) -> Result<()> {
         let _zone = gg_core::zone!("bounce light record");
-        traced.record(
-            frame,
-            &plan.traced,
-            meshes,
-            skin_buffer,
-            meshes.coat_address(),
-            partial,
-        )?;
         let state = &plan.state;
         let [irradiance, distances, states] = plan.images;
         let emitter_count = traced.picked_emitters();
         let mut base_update = state.update;
         base_update.spacings.w = base_exposure;
         base_update.emitter_count = emitter_count;
+        let static_eligible = !state.needs_clear
+            && !state.resets_all
+            && state.cascade_mask == 0
+            && !self.state.settling()
+            && state.update.bouncing != 0
+            && !traced.is_partial()
+            && meshes.streaming().is_empty()
+            && static_inputs.draws.skins.is_empty()
+            && !static_inputs.sky_prefiltered;
+        let signature = scene_signature(
+            meshes,
+            static_inputs,
+            emitter_count,
+            state.seen.origin,
+            base_exposure,
+            &mut self.draw_scratch,
+        );
+        let pending = self.static_tracker.evaluate(static_eligible, signature);
+        self.pending_static = Some(pending);
+        if pending.frozen {
+            base_update.pair_budget = 0;
+        }
         let pair_budget = base_update.pair_budget;
 
         // 1. Optional clear of newly allocated probe atlases.
@@ -1279,97 +1493,105 @@ impl BounceLightPass {
             pass.dispatch([1, 1, 1]);
         }
 
-        // 4. Primary + NEE ray tracing for selected pairs.
+        // 4. Primary + NEE ray tracing for selected pairs (skipped while frozen on static scenes).
         {
             let mut pass = frame.compute(plan.rays);
-            let mut update = base_update;
-            update.irradiance_sampled = pass.sampled(irradiance);
-            update.distances_sampled = pass.sampled(distances);
-            update.states_sampled = pass.sampled(states);
-            let shared = frame_data(lights_addr, &|image| pass.sampled(image));
-            let trace = TraceData::scene(traced.data());
-            let probes_push = ProbesPush {
-                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
-                rays: pass.address(plan.rays_buf),
-                nee: pass.address(plan.nee_buf),
-                selected: pass.address(plan.selected),
-                control: pass.address(plan.control),
-                cascade_mask: state.cascade_mask,
-                _pad: 0,
-            };
-            let push = TracePush {
-                trace: pass.upload(bytemuck::bytes_of(&trace))?.address(),
-                frame: pass.upload(bytemuck::bytes_of(&shared))?.address(),
-                traced: traced.traced_address(),
-                sums: 0,
-                emitters: traced.emitters_address(),
-                tree: pass.address(plan.traced.emitter_tree()),
-                sky: 0,
-                coat: meshes.coat_address(),
-                emitter_count,
-                pass_param: 0,
-                probes: pass.upload(bytemuck::bytes_of(&probes_push))?.address(),
-            };
-            pass.set_pipeline(&self.rays);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([pair_budget * 2, 1, 1]);
+            if pair_budget > 0 {
+                let mut update = base_update;
+                update.irradiance_sampled = pass.sampled(irradiance);
+                update.distances_sampled = pass.sampled(distances);
+                update.states_sampled = pass.sampled(states);
+                let shared = frame_data(lights_addr, &|image| pass.sampled(image));
+                let trace = TraceData::scene(traced.data());
+                let probes_push = ProbesPush {
+                    update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                    rays: pass.address(plan.rays_buf),
+                    nee: pass.address(plan.nee_buf),
+                    selected: pass.address(plan.selected),
+                    control: pass.address(plan.control),
+                    cascade_mask: state.cascade_mask,
+                    _pad: 0,
+                };
+                let push = TracePush {
+                    trace: pass.upload(bytemuck::bytes_of(&trace))?.address(),
+                    frame: pass.upload(bytemuck::bytes_of(&shared))?.address(),
+                    traced: traced.traced_address(),
+                    sums: 0,
+                    emitters: traced.emitters_address(),
+                    tree: pass.address(plan.emitter_tree),
+                    sky: 0,
+                    coat: meshes.coat_address(),
+                    emitter_count,
+                    pass_param: 0,
+                    probes: pass.upload(bytemuck::bytes_of(&probes_push))?.address(),
+                };
+                pass.set_pipeline(&self.rays);
+                pass.push_constants(bytemuck::bytes_of(&push));
+                pass.dispatch([pair_budget * 2, 1, 1]);
+            }
         }
 
         // 5. Probe offset and active/OFF state update (runs BEFORE irradiance & distances).
         {
             let mut pass = frame.compute(plan.states);
-            let mut update = base_update;
-            update.states_storage = pass.storage(states, 0);
-            let push = ProbesPush {
-                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
-                rays: pass.address(plan.rays_buf),
-                nee: 0,
-                selected: pass.address(plan.selected),
-                control: pass.address(plan.control),
-                cascade_mask: state.cascade_mask,
-                _pad: 0,
-            };
-            pass.set_pipeline(&self.states);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([pair_budget, 1, 1]);
+            if pair_budget > 0 {
+                let mut update = base_update;
+                update.states_storage = pass.storage(states, 0);
+                let push = ProbesPush {
+                    update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                    rays: pass.address(plan.rays_buf),
+                    nee: 0,
+                    selected: pass.address(plan.selected),
+                    control: pass.address(plan.control),
+                    cascade_mask: state.cascade_mask,
+                    _pad: 0,
+                };
+                pass.set_pipeline(&self.states);
+                pass.push_constants(bytemuck::bytes_of(&push));
+                pass.dispatch([pair_budget, 1, 1]);
+            }
         }
 
         // 6. Irradiance integration (one workgroup per selected probe).
         {
             let mut pass = frame.compute(plan.irradiance);
-            let mut update = base_update;
-            update.irradiance_storage = pass.storage(irradiance, 0);
-            let push = ProbesPush {
-                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
-                rays: pass.address(plan.rays_buf),
-                nee: pass.address(plan.nee_buf),
-                selected: pass.address(plan.selected),
-                control: pass.address(plan.control),
-                cascade_mask: state.cascade_mask,
-                _pad: 0,
-            };
-            pass.set_pipeline(&self.irradiance);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([pair_budget * 2, 1, 1]);
+            if pair_budget > 0 {
+                let mut update = base_update;
+                update.irradiance_storage = pass.storage(irradiance, 0);
+                let push = ProbesPush {
+                    update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                    rays: pass.address(plan.rays_buf),
+                    nee: pass.address(plan.nee_buf),
+                    selected: pass.address(plan.selected),
+                    control: pass.address(plan.control),
+                    cascade_mask: state.cascade_mask,
+                    _pad: 0,
+                };
+                pass.set_pipeline(&self.irradiance);
+                pass.push_constants(bytemuck::bytes_of(&push));
+                pass.dispatch([pair_budget * 2, 1, 1]);
+            }
         }
 
         // 7. Radial distance moment integration (one workgroup per selected pair).
         {
             let mut pass = frame.compute(plan.distances);
-            let mut update = base_update;
-            update.distances_storage = pass.storage(distances, 0);
-            let push = ProbesPush {
-                update: pass.upload(bytemuck::bytes_of(&update))?.address(),
-                rays: pass.address(plan.rays_buf),
-                nee: 0,
-                selected: pass.address(plan.selected),
-                control: pass.address(plan.control),
-                cascade_mask: state.cascade_mask,
-                _pad: 0,
-            };
-            pass.set_pipeline(&self.distances);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([pair_budget, 1, 1]);
+            if pair_budget > 0 {
+                let mut update = base_update;
+                update.distances_storage = pass.storage(distances, 0);
+                let push = ProbesPush {
+                    update: pass.upload(bytemuck::bytes_of(&update))?.address(),
+                    rays: pass.address(plan.rays_buf),
+                    nee: 0,
+                    selected: pass.address(plan.selected),
+                    control: pass.address(plan.control),
+                    cascade_mask: state.cascade_mask,
+                    _pad: 0,
+                };
+                pass.set_pipeline(&self.distances);
+                pass.push_constants(bytemuck::bytes_of(&push));
+                pass.dispatch([pair_budget, 1, 1]);
+            }
         }
 
         frame.read_back(plan.read_control)
@@ -1805,5 +2027,64 @@ mod tests {
             assert_eq!(rot, super::turn(update));
             assert_ne!(rot, super::turn(update + 1));
         }
+    }
+
+    /// Static tracker freezes after `QUIET_FRAMES` settled frames and wakes immediately on any
+    /// signature or eligibility change.
+    #[test]
+    fn static_scene_freezes_after_quiet_window_and_wakes_on_change() {
+        let sig = |lights_hash: u64, exposure: f32| SceneSignature {
+            mesh_changes: 1,
+            scene_changes: 1,
+            draws_hash: [0, 0],
+            lights_hash: [lights_hash, lights_hash],
+            emitter_count: 0,
+            origin_bits: [0, 0, 0],
+            base_exposure_bits: exposure.to_bits(),
+            sky: SkySignature::new(None, None),
+        };
+        let mut tracker = StaticTracker::default();
+        let base = sig(42, 1.0);
+        // Settling frames establish the baseline signature without advancing `quiet_frames`.
+        let settling = tracker.evaluate(false, base);
+        assert!(!settling.frozen);
+        assert_eq!(settling.quiet_frames, 0);
+        tracker.commit(settling);
+
+        // First `QUIET_FRAMES` static settled frames keep updating probes.
+        for expected in 1..=QUIET_FRAMES {
+            let pending = tracker.evaluate(true, base);
+            assert!(
+                !pending.frozen,
+                "must stay live during quiet frame {expected}"
+            );
+            assert_eq!(pending.quiet_frames, expected);
+            tracker.commit(pending);
+        }
+
+        // Next identical static frame freezes probe updates without mutating until committed.
+        let frozen = tracker.evaluate(true, base);
+        assert!(frozen.frozen);
+        assert_eq!(frozen.quiet_frames, QUIET_FRAMES + 1);
+        assert_eq!(tracker.quiet_frames, QUIET_FRAMES);
+        tracker.commit(frozen);
+        assert!(tracker.evaluate(true, base).frozen);
+
+        // Any light, exposure, or eligibility change wakes updates immediately on that frame.
+        let light_changed = tracker.evaluate(true, sig(99, 1.0));
+        assert!(!light_changed.frozen);
+        assert_eq!(light_changed.quiet_frames, 0);
+
+        let exposure_changed = tracker.evaluate(true, sig(42, 2.0));
+        assert!(!exposure_changed.frozen);
+        assert_eq!(exposure_changed.quiet_frames, 0);
+
+        let cascade_shifted = tracker.evaluate(false, base);
+        assert!(!cascade_shifted.frozen);
+        assert_eq!(cascade_shifted.quiet_frames, 0);
+
+        tracker.reset();
+        assert_eq!(tracker.last_signature, None);
+        assert_eq!(tracker.quiet_frames, 0);
     }
 }

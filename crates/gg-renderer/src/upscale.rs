@@ -42,6 +42,11 @@ pub(crate) fn rendered(size: [u32; 2], scale: f32) -> [u32; 2] {
     size.map(|side| ((side as f32 * scale).round() as u32).clamp(side.min(1), side))
 }
 
+/// Extra mip-level bias under TAA, sharpening texture sampling by half a mip level.
+pub(crate) const TAA_MIP_BIAS: f32 = -0.5;
+
+const _: () = assert!(TAA_MIP_BIAS.to_bits() == (-0.5_f32).to_bits());
+
 /// What textures' derivatives are scaled by in a view of `size` pixels rendered at `rendered`: its
 /// share of them, so each texture shows at the level that the view's own size would take.
 ///
@@ -49,6 +54,16 @@ pub(crate) fn rendered(size: [u32; 2], scale: f32) -> [u32; 2] {
 /// 0.65 comes 1 dB nearer to itself at 1 under TAA, and 0.3 dB under SMAA, aliasing and all.
 pub(crate) fn mip_scale(rendered: [u32; 2], size: [u32; 2]) -> f32 {
     (rendered[1].max(1) as f32 / size[1].max(1) as f32).min(1.0)
+}
+
+/// Texture-derivative scale for mip selection: `mip_scale`, sharpened by `2^-0.5` under TAA.
+pub(crate) fn texture_scale(rendered: [u32; 2], size: [u32; 2], antialiased: bool) -> f32 {
+    let scale = mip_scale(rendered, size);
+    if antialiased {
+        scale * std::f32::consts::FRAC_1_SQRT_2
+    } else {
+        scale
+    }
 }
 
 /// `Push` in `shaders/upscale.slang`.
@@ -162,5 +177,27 @@ mod tests {
         assert_eq!(rendered([1280, 720], f32::NAN), [1280, 720]);
         assert_eq!(rendered([1, 3], 0.25), [1, 1]);
         assert_eq!(rendered([0, 720], 0.5), [0, 360]);
+    }
+
+    /// `texture_scale` matches `mip_scale` without TAA and shifts mip selection by `TAA_MIP_BIAS`
+    /// (`-0.5` levels) under TAA.
+    #[test]
+    fn texture_scale_biases_mips_under_taa() {
+        for (rendered, size) in [
+            ([1920, 1080], [1920, 1080]),
+            ([1280, 720], [1920, 1080]),
+            ([960, 540], [1920, 1080]),
+        ] {
+            let base = mip_scale(rendered, size);
+            assert_eq!(texture_scale(rendered, size, false), base);
+            let biased = texture_scale(rendered, size, true);
+            assert!(
+                (gg_core::math::libm::log2f(biased)
+                    - (gg_core::math::libm::log2f(base) + TAA_MIP_BIAS))
+                    .abs()
+                    < 1.0e-6,
+                "{rendered:?}/{size:?}: biased={biased} base={base}"
+            );
+        }
     }
 }

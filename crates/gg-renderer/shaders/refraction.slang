@@ -32,6 +32,11 @@
 // The steps a ray takes on screen, closer together near its start, before halving the last.
 static const uint BENT_STEPS = 32;
 static const uint BENT_HALVINGS = 6;
+// Share of the view's height over which glass reflections fade toward its edges, matching
+// reflections.slang's `EDGE_FADE`, and how many pixels past `from` a reflection ray starts so
+// grazing glass doesn't false-hit frames or floors immediately behind it.
+static const float REFLECT_EDGE_FADE = 0.05;
+static const float REFLECT_OFFSET = 1.5;
 
 // The world point at `screen`, a point on screen.
 float3 world_at(Frame* frame, float2 view, float3 screen) {
@@ -107,12 +112,13 @@ bool behind_shown(uint depths, float2 view, float3 screen) {
 // shows, as a share `t` of the way: false where it never does. A step that passes behind what
 // another depth texture, `stops`, shows ends the way there too (0 for none), and says so in
 // `stopped`. Past what's shown by more than `thickness` in the world, the way goes on behind it.
+// `start_ahead` tells whether `from` begins in front of `depths`.
 bool march(Frame* frame, float2 view, uint depths, uint stops, float3 from, float3 to,
-           float thickness, out float t, out bool stopped) {
+           float thickness, bool start_ahead, out float t, out bool stopped) {
     t = 1.0;
     stopped = false;
     float before = 0.0;
-    bool ahead = true;
+    bool ahead = start_ahead;
     for (uint i = 1; i <= BENT_STEPS; i++) {
         float share = float(i) / float(BENT_STEPS);
         share *= share;
@@ -152,19 +158,24 @@ bool march(Frame* frame, float2 view, uint depths, uint stops, float3 from, floa
 // the levels, between levels linearly.
 float3 behind_colors(Frame* frame, float2 view, float2 pixel, float level) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float2 uv = pixel / view;
+    if (!(level > 0.0)) {
+        return textures[frame.behind.colors[0]].SampleLevel(clamp_, uv, 0.0).rgb;
+    }
     float most = float(frame.behind.levels - 1);
     float at = clamp(level, 0.0, most);
     uint finer = uint(at);
     uint coarser = min(finer + 1, frame.behind.levels - 1);
-    float2 uv = pixel / view;
     float3 a = textures[frame.behind.colors[finer]].SampleLevel(clamp_, uv, 0.0).rgb;
     float3 b = textures[frame.behind.colors[coarser]].SampleLevel(clamp_, uv, 0.0).rgb;
     return lerp(a, b, at - float(finer));
 }
 
 // The sky's light along `way`, exposed, as the view shows it, blurred as a reflection's of GGX of
-// `roughness` is: none without a sky.
-float3 sky_toward(Frame* frame, float3 way, float roughness) {
+// `roughness` is: none without a sky. When bounce light's probes are active, modulates the sky by
+// the probes' sky visibility along `way` at `point` (biased along `normal`) and adds their
+// geometry bounce so indoor refractions and internal reflections don't leak outdoor sky.
+float3 sky_toward(Frame* frame, float3 point, float3 normal, float3 way, float roughness) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 light = float3(0.0);
     if (frame.specular_levels > 0 && roughness > 0.0) {
@@ -175,7 +186,19 @@ float3 sky_toward(Frame* frame, float3 way, float roughness) {
     } else if (frame.specular_levels > 0) {
         light = cubes[frame.specular].SampleLevel(clamp_, way, 0.0).rgb;
     }
-    return light * frame.sky_luminance * frame.exposure;
+    light *= frame.sky_luminance;
+    if (frame.probes.irradiance != 0u) {
+        float3 to_eye = frame.eye.xyz - point * frame.eye.w;
+        float len2 = dot(to_eye, to_eye);
+        Ways ways;
+        ways.world = point;
+        ways.vertex_normal = normal;
+        ways.normal = way;
+        ways.view = len2 > 1e-12 ? to_eye * rsqrt(len2) : normal;
+        float4 probed = bounce_at(frame, ways);
+        light = light * probed.a + probed.rgb;
+    }
+    return light * frame.exposure;
 }
 
 // Level `level` of the view's colors before glass that bends light round `pixel`, read smoothly:
@@ -259,19 +282,54 @@ float spread_roughness(float variance) {
 }
 
 // The light a ray from world point `origin` along unit `way` finds, as the view's colors hold it,
-// exposed, where it first passes behind what the view showed before glass, and 1 in alpha. 0 where
-// it finds nothing. Blurred by a lobe of GGX (`lobe_colors`) whose variance in the world, each way,
-// is `spread`'s quadratic in the distance from `origin`, x + y d + z d².
-float4 found_shown(Frame* frame, float4x4 clip_from_world, float2 view, float3 origin, float3 way,
-                   float3 spread) {
+// exposed, where it first passes behind what the view showed before glass, and its trust in alpha.
+// 0 where it finds nothing. Blurred by a lobe of GGX (`lobe_colors`) whose variance in the world,
+// each way, is `spread`'s quadratic in the distance from `origin`, x + y d + z d².
+//
+// When `reflecting`, guards against grazing self-hits by starting `REFLECT_OFFSET` pixels past
+// `from`, fades rays turning back toward the view (matching reflections.slang), and fades hits
+// smoothly toward the view's edges instead of clipping at 0/1.
+float4 found_shown_ray(Frame* frame, float4x4 clip_from_world, float2 view, float3 origin,
+                       float3 way, float3 spread, bool reflecting) {
+    float away = 1.0;
+    if (reflecting) {
+        float3 to_eye = frame.eye.xyz - origin * frame.eye.w;
+        float len2 = dot(to_eye, to_eye);
+        float3 eye_dir = len2 > 1e-12 ? to_eye * rsqrt(len2) : float3(0.0, 0.0, 1.0);
+        away = saturate(1.0 - 2.0 * dot(way, eye_dir));
+        if (!(away > 0.0)) {
+            return float4(0.0);
+        }
+    }
     float3 from;
     float3 to;
     if (ray_on_screen(clip_from_world, view, origin, way, from, to)) {
+        float3 start = from;
+        bool start_ahead = true;
+        if (reflecting) {
+            float span = length(to.xy - from.xy);
+            if (!(span > REFLECT_OFFSET)) {
+                return float4(0.0);
+            }
+            start = lerp(from, to, REFLECT_OFFSET / span);
+            start_ahead = !behind_shown(frame.behind.depth, view, start);
+        }
         float t;
         bool stopped;
-        if (march(frame, view, frame.behind.depth, 0, from, to, frame.behind.thickness, t,
-                  stopped)) {
-            float3 landed = lerp(from, to, t);
+        if (march(frame, view, frame.behind.depth, 0, start, to, frame.behind.thickness,
+                  start_ahead, t, stopped)) {
+            float3 landed = lerp(start, to, t);
+            float trust = 1.0;
+            if (reflecting) {
+                float2 uv = landed.xy / view;
+                float2 margin = min(REFLECT_EDGE_FADE * float2(view.y / view.x, 1.0), float2(0.5));
+                float2 border = smoothstep(float2(0.0), margin, uv)
+                    * (1.0 - smoothstep(1.0 - margin, float2(1.0), uv));
+                trust = border.x * border.y * away;
+                if (!(trust > 0.0)) {
+                    return float4(0.0);
+                }
+            }
             float variance = 0.0;
             if (any(spread > 0.0)) {
                 float3 hit = world_at(frame, view, landed);
@@ -280,22 +338,29 @@ float4 found_shown(Frame* frame, float4x4 clip_from_world, float2 view, float3 o
                 float per_unit = pixels_per_unit(clip_from_world, view, w);
                 variance = (spread.x + d * (spread.y + d * spread.z)) * per_unit * per_unit;
             }
-            return float4(lobe_colors(frame, view, landed.xy, variance), 1.0);
+            return float4(lobe_colors(frame, view, landed.xy, variance), trust);
         }
     }
     return float4(0.0);
 }
 
+// What glass reflects of the view as drawn before it (`model.slang`'s `glass_reflection`).
+float4 found_shown(Frame* frame, float4x4 clip_from_world, float2 view, float3 origin, float3 way,
+                   float3 spread) {
+    return found_shown_ray(frame, clip_from_world, view, origin, way, spread, true);
+}
+
 // The light a ray from world point `origin` along unit `way` finds past the glass, as the view's
-// colors hold it, exposed: what the view showed before glass (`found_shown`), else the sky's.
+// colors hold it, exposed: what the view showed before glass (`found_shown_ray`), else the sky's
+// (and bounce probes' when active, biased along `normal`).
 float3 found_behind(Frame* frame, float4x4 clip_from_world, float2 view, float3 origin,
-                    float3 way, float3 spread) {
-    float4 shown = found_shown(frame, clip_from_world, view, origin, way, spread);
+                    float3 normal, float3 way, float3 spread) {
+    float4 shown = found_shown_ray(frame, clip_from_world, view, origin, way, spread, false);
     if (shown.a > 0.0) {
         return shown.rgb;
     }
     // At infinity, the ways' spread alone, as the sky's light prefiltered for GGX's reflection.
-    return sky_toward(frame, way, spread_roughness(spread.z));
+    return sky_toward(frame, origin, normal, way, spread_roughness(spread.z));
 }
 
 // What glass that bends light lets through toward the view, per channel, and the light it lets
@@ -354,7 +419,7 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
     bool stopped = false;
     bool leaves = frame.behind.backs != 0
         && ray_on_screen(clip_from_world, view, world, inside, from, to)
-        && march(frame, view, frame.behind.backs, frame.behind.depth, from, to, FARTHEST, t,
+        && march(frame, view, frame.behind.backs, frame.behind.depth, from, to, FARTHEST, true, t,
                  stopped);
     if (leaves) {
         float3 at = lerp(from, to, t);
@@ -369,14 +434,16 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
             out.light = lobe_colors(frame, view, at.xy, variance);
             return out;
         }
+        float3 exit_normal = normal;
         int2 texel = int2(clamp(at.xy, 0.0, view - 1.0));
         float3 outward = textures[frame.behind.back_normals].Load(int3(texel, 0)).xyz;
         if (dot(outward, outward) > 0.0) {
             outward = normalize(outward);
+            exit_normal = outward;
             float reflected = fresnel_dielectric(max(dot(inside, outward), 1e-4), 1.0 / ior);
             float3 back = reflect(inside, outward);
             out.inner = out.passed * reflected * absorbed * tint
-                * sky_toward(frame, back, roughness);
+                * sky_toward(frame, world, normal, back, roughness);
             out.passed *= (1.0 - reflected) * tint;
             if (reflected >= 1.0) {
                 return out;
@@ -388,11 +455,11 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
         float3 quadratic = float3(into_spread * crossed * crossed,
                                   2.0 * into_spread * ior * crossed,
                                   into_spread * ior * ior + out_spread);
-        out.light = found_behind(frame, clip_from_world, view, left, way, quadratic);
+        out.light = found_behind(frame, clip_from_world, view, left, exit_normal, way, quadratic);
         return out;
     }
     float3 quadratic = float3(0.0, 0.0, into_spread);
-    out.light = found_behind(frame, clip_from_world, view, left, way, quadratic);
+    out.light = found_behind(frame, clip_from_world, view, left, normal, way, quadratic);
     return out;
 }
 
@@ -411,7 +478,8 @@ Through solid_from_inside(Frame* frame, float4x4 clip_from_world, float2 view, M
     float crossed = length(frame.camera - world);
     out.passed = weight * (1.0 - fresnel_dielectric(c, 1.0 / ior)) * sqrt(saturate(base))
         * exp(-material.absorption * crossed);
-    out.light = found_behind(frame, clip_from_world, view, world, normalize(way), float3(0.0));
+    out.light =
+        found_behind(frame, clip_from_world, view, world, -normal, normalize(way), float3(0.0));
     return out;
 }
 
@@ -433,7 +501,7 @@ Through wall_through(Frame* frame, float4x4 clip_from_world, float2 view, Materi
     if (alpha > 0.0) {
         float depth = depth_shown(frame.behind.depth, view, float3(pixel, 0.0));
         if (!(depth > 0.0)) {
-            out.light = sky_toward(frame, -to_eye, sqrt(alpha));
+            out.light = sky_toward(frame, world, -normal, -to_eye, sqrt(alpha));
             return out;
         }
         float3 hit = world_at(frame, view, float3(pixel, depth));

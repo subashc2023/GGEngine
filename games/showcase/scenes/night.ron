@@ -34,7 +34,12 @@
                     spacing: 0.5,
                 )),
                 fog: None,
-                reflections: None,
+                reflections: Some((
+                    distance: 24.0,
+                    thickness: 0.25,
+                    max_roughness: 0.65,
+                    ray_traced: true,
+                )),
                 depth_of_field: None,
                 motion_blur: None,
                 lens: (
@@ -144,7 +149,12 @@
                     spacing: 0.5,
                 )),
                 fog: None,
-                reflections: None,
+                reflections: Some((
+                    distance: 24.0,
+                    thickness: 0.25,
+                    max_roughness: 0.65,
+                    ray_traced: true,
+                )),
                 depth_of_field: None,
                 motion_blur: None,
                 lens: (
@@ -588,7 +598,12 @@
                     spacing: 0.5,
                 )),
                 fog: None,
-                reflections: None,
+                reflections: Some((
+                    distance: 24.0,
+                    thickness: 0.25,
+                    max_roughness: 0.65,
+                    ray_traced: true,
+                )),
                 depth_of_field: None,
                 motion_blur: None,
                 lens: (
