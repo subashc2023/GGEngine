@@ -879,11 +879,11 @@ pub(crate) fn what_blends_splits_at_the_rasters_nearest_glass() {
             &mut stores,
             viewport,
             viewpoint,
-            &scene(true),
+            &scene(false),
         );
         render_without_ui(
             &mut renderer,
-            stores.data(viewport, viewpoint, &scene(false)),
+            stores.data(viewport, viewpoint, &scene(true)),
         );
         light_read(&renderer)
     };
