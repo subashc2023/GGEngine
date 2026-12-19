@@ -109,6 +109,7 @@ checking what it did: it answers rustc's errors and the game's warnings.
 ///
 /// Fails with `gg.io` if stdin or stdout breaks.
 pub(crate) fn serve(mut pick: Pick) -> Result<(), Failure> {
+    crate::run::move_aside();
     let io =
         |error: io::Error| Failure::new(codes::GG_IO, format!("stdin or stdout broke: {error}"));
     let written = |answer: &Value| {

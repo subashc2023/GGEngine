@@ -94,7 +94,7 @@ pub(crate) fn targets(project: Option<&Path>) -> Result<Vec<PathBuf>, Failure> {
 
 /// The target directory of the cargo build `exe` is in, canonical: `<target>` for
 /// `<target>/debug/gg`. `None` for an executable outside a cargo profile, as an installed one.
-fn own_target(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn own_target(exe: &Path) -> Option<PathBuf> {
     let profile = exe.parent()?;
     // A cargo profile holds the dependencies' builds. A test's executable is in `deps` itself.
     if !profile.join("deps").is_dir() {

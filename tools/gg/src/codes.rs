@@ -111,7 +111,7 @@ gg_diag::codes! {
     GG_LOGS_MISSED = "gg.logs_missed";
     /// `gg gates` can't run a gate.
     GG_GATES = "gg.gates";
-    /// `gg gates` can't move gg's executable back after cargo, so gg is missing: a warning.
+    /// gg can't move its executable aside for cargo, or `gg gates` can't move it back: a warning.
     GG_ASIDE = "gg.aside";
     /// `gg art bake` finds no cooker to bake with.
     ART_NO_COOKER = "art.no_cooker";

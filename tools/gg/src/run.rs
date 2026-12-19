@@ -218,6 +218,7 @@ pub(crate) fn with_queued(mut event: Value, queued: Duration) -> Value {
 /// - `gg.run` if the game can't be copied, started or waited for, or no port is free for the
 ///   peers
 pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
+    move_aside();
     check_game(&run.package, run.project.as_ref())?;
     let (_lock, target) = lock(&run.package, run.dir())?;
     let pid = std::process::id();
@@ -1588,6 +1589,72 @@ fn remove_leftovers(exe: &Path, pid: u32) {
     }
 }
 
+/// On Windows, moves the executable this process runs from to `gg-running-<pid>.exe` beside it,
+/// and puts a copy at its path, so cargo can rebuild gg meanwhile. Call it once per process.
+///
+/// Windows refuses to replace a running executable, but lets it be renamed. Does nothing on other
+/// systems, or outside a cargo profile, as for an installed gg. First removes what other processes
+/// moved aside and no longer run. If the move fails, warns `gg.aside` and runs on from the path.
+///
+/// `current_exe` still names the old path afterwards. Nothing needs the moved one: on Windows, dx
+/// links patches, not gg ([`crate::dx::own_patches`]).
+pub(crate) fn move_aside() {
+    if !cfg!(windows) {
+        return;
+    }
+    let (exe, moved) = match std::env::current_exe() {
+        Ok(exe) => {
+            let moved = move_aside_in(&exe, std::process::id());
+            (exe, moved)
+        }
+        Err(error) => (PathBuf::new(), Err(error)),
+    };
+    if let Err(error) = moved {
+        let message = format!(
+            "can't move gg's executable aside, so cargo can't build gg while this gg runs: {error}"
+        );
+        crate::warn(codes::GG_ASIDE, &message, &exe);
+    }
+}
+
+/// [`move_aside`]'s work for `exe` and `pid`. Moves nothing outside a cargo profile.
+fn move_aside_in(exe: &Path, pid: u32) -> io::Result<()> {
+    if game::own_target(exe).is_none() {
+        return Ok(());
+    }
+    remove_leftovers(exe, pid);
+    let (copying, moved) = (
+        exe.with_file_name(format!("gg-copying-{pid}.exe")),
+        running_copy(exe, pid, 0),
+    );
+    if let Err(error) = fs::copy(exe, &copying) {
+        ops::remove_if_present(&copying);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(exe, &moved) {
+        ops::remove_if_present(&copying);
+        return Err(error);
+    }
+    // Linked, not renamed: a rename replaces, so it could put this gg back over one cargo has just
+    // built. gg's path is empty only until the link.
+    let linked = match fs::hard_link(&copying, exe) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        linked => linked,
+    };
+    ops::remove_if_present(&copying);
+    let Err(error) = linked else {
+        return Ok(());
+    };
+    // Moved back, so gg isn't missing.
+    match fs::rename(&moved, exe) {
+        Ok(()) => Err(error),
+        Err(back) => Err(io::Error::other(format!(
+            "{error}, and gg is missing because it can't move back from {}: {back}",
+            moved.display()
+        ))),
+    }
+}
+
 /// Removes the snapshots in `dir` that other processes' `gg run`s of `package` left, such as a
 /// killed run or a game that crashed for good. None is another run's to start from, because no
 /// other run holds the lock.
@@ -2376,6 +2443,36 @@ mod tests {
         let left: Vec<bool> = names.iter().map(|name| dir.join(name).exists()).collect();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(left, [false, false, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn moving_aside_frees_a_profile_executable_only() {
+        let dir = std::env::temp_dir().join(format!("gg-aside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (debug, installed) = (dir.join("target").join("debug"), dir.join("bin"));
+        for folder in [&debug.join("deps"), &installed] {
+            fs::create_dir_all(folder).expect("a directory");
+        }
+        let outside = installed.join("gg.exe");
+        fs::write(&outside, b"installed").expect("written");
+        move_aside_in(&outside, 42).expect("nothing moved");
+        assert_eq!(fs::read_dir(&installed).expect("listed").count(), 1);
+
+        let exe = debug.join("gg.exe");
+        fs::write(&exe, b"old").expect("written");
+        fs::write(debug.join("gg-running-7.exe"), b"older").expect("written");
+        move_aside_in(&exe, 42).expect("moved");
+        let copied = fs::read(&exe).expect("copied");
+        // Written in place, so a hard link to the moved file would change it too.
+        fs::write(&exe, b"rebuilt").expect("written");
+        let kept = fs::read(debug.join("gg-running-42.exe")).expect("moved");
+        let mut left: Vec<String> = (fs::read_dir(&debug).expect("listed").flatten())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!((copied, kept), (b"old".to_vec(), b"old".to_vec()));
+        assert_eq!(left, ["deps", "gg-running-42.exe", "gg.exe"]);
     }
 
     #[test]

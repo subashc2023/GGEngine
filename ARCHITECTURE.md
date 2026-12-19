@@ -613,6 +613,9 @@ port the OS picks. Clients can:
     does and when to call it. The reference, each answer's fields and failures, is `gg help`'s,
     which the `help` tool answers. Its instructions stay under 2 KB: Claude Code cuts them at about
     4 KB.
+  - On Windows, `gg mcp` and `gg run` move their executable aside to `gg-running-<pid>.exe` and
+    leave a copy at its path, so cargo can rebuild gg while they run. Windows won't replace a
+    running executable, but lets it be renamed.
 - **`gg run`** ([run.rs](tools/gg/src/run.rs)) supervises one game.
   - It runs a copy of the executable, so the game can build meanwhile.
   - It patches or rebuilds the game as its code changes ([Game code](#game-code)).
