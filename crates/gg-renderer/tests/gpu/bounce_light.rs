@@ -241,6 +241,52 @@ fn mean_over(light: &[Vec3], inside: &[i32], parts: &[i32]) -> (Vec3, usize) {
     (sum / count.max(1) as f32, count)
 }
 
+/// Measures relative directional curvature (high-pass banding amplitude) on interior pixels of
+/// `parts` at half-period `stride` pixels.
+///
+/// For a smooth gradient, `L(p) - 0.5 * (L(p - s) + L(p + s))` is near zero; probe-grid plateaus
+/// and cliffs oscillate strongly at half a probe cell's screen span. Returns `(rel_rms, samples)`.
+fn wall_banding_rms(
+    light: &[Vec3],
+    inside: &[i32],
+    size: [u32; 2],
+    parts: &[i32],
+    stride: i32,
+) -> (f32, usize) {
+    let [width, height] = size.map(|side| side as i32);
+    let mut mean_sum = 0.0f64;
+    let mut sq_sum = 0.0f64;
+    let mut samples = 0usize;
+    for y in stride..height - stride {
+        for x in stride..width - stride {
+            let idx = (y * width + x) as usize;
+            if !parts.contains(&inside[idx]) {
+                continue;
+            }
+            let c = luminance(light[idx]);
+            for (dx, dy) in [(stride, 0), (0, stride)] {
+                let a_idx = ((y - dy) * width + (x - dx)) as usize;
+                let b_idx = ((y + dy) * width + (x + dx)) as usize;
+                if !parts.contains(&inside[a_idx]) || !parts.contains(&inside[b_idx]) {
+                    continue;
+                }
+                let diff = f64::from(c)
+                    - 0.5
+                        * (f64::from(luminance(light[a_idx])) + f64::from(luminance(light[b_idx])));
+                sq_sum += diff * diff;
+                mean_sum += f64::from(c);
+                samples += 1;
+            }
+        }
+    }
+    if samples == 0 {
+        return (0.0, 0);
+    }
+    let mean = mean_sum / samples as f64;
+    let rms = (sq_sum / samples as f64).sqrt();
+    ((rms / mean.max(1e-6)) as f32, samples)
+}
+
 /// Returns the 6 outward-facing CCW quads of an axis-aligned solid box from `min` to `max`.
 fn box_quads(min: Vec3, max: Vec3) -> [[Vec3; 4]; 6] {
     let p000 = Vec3::new(min.x, min.y, min.z);
@@ -844,6 +890,59 @@ pub(crate) fn bounce_light_emissive_only_cornell_box_lights_without_direct_light
     assert!(
         green_wall.y > green_wall.x * 1.5 && green_wall.y > green_wall.z * 1.5,
         "green wall should be vividly green under emissive ceiling light: {green_wall}"
+    );
+
+    // Flat walls under DDGI bounce light must interpolate smoothly without probe-grid Mach bands.
+    // Measure directional second-difference RMS at 2 px stride (~1/4 probe cell at 128x128), where
+    // smooth ceiling-light falloff curvature is tiny while probe-grid cliffs spike by ~2x.
+    let mut banding_failures = Vec::new();
+    for (name, quads, limit) in [
+        ("back wall", &[9][..], 0.015f32),
+        ("green wall", &[10][..], 0.014f32),
+        ("red wall", &[11][..], 0.020f32),
+    ] {
+        let (rms2, samples) = wall_banding_rms(&lit, &inside, scene.size, quads, 2);
+        println!("emissive_only_cornell banding {name} ({samples} samples): rms2={rms2:.4}");
+        assert!(
+            samples >= 100,
+            "expected >= 100 interior curvature samples on {name}, got {samples}"
+        );
+        if rms2 > limit {
+            banding_failures.push(format!("{name}: rms2={rms2:.4} > {limit:.4}"));
+        }
+    }
+
+    // With bounce light disabled on a lightless emissive scene, emissive panels must still show
+    // their emission on top of base color instead of rendering solid black.
+    renderer.read_light(true);
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: None,
+            ..stores.data(viewport, viewpoint, &draws)
+        },
+    );
+    let no_bounce = light_read(&renderer);
+    let (emitter_unlit, emitter_px) = mean_over(&no_bounce, &inside, &[22]);
+    let (back_unlit, _) = mean_over(&no_bounce, &inside, &[9]);
+    println!(
+        "emissive_only_cornell no_bounce: emitter={emitter_unlit} ({emitter_px} px), \
+         back={back_unlit}"
+    );
+    assert!(
+        banding_failures.is_empty(),
+        "probe-grid banding on Cornell box walls: {}",
+        banding_failures.join("; ")
+    );
+    assert!(
+        emitter_px >= 10 && luminance(emitter_unlit) > 1.0,
+        "emissive ceiling quad should remain bright when bounce light is off: \
+         {emitter_unlit} ({emitter_px} px)"
+    );
+    assert!(
+        luminance(back_unlit) > 0.65,
+        "non-emissive walls should keep unlit base color when scene has no lights: {back_unlit}"
     );
 
     shut_down(renderer);

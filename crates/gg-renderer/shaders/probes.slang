@@ -22,10 +22,13 @@
 
 [[vk::push_constant]] ConstantBuffer<ProbesPush> push;
 
-// Maximum offset from cell center in cell units, and distance cosine exponent.
+// Maximum offset from cell center in cell units, distance cosine exponent, and relocation cutoff.
 static const float MAX_OFFSET = 0.45;
 static const float DISTANCE_POWER = 16.0;
 static const uint MAX_AGE = 64u;
+// Freeze near-wall push/pull nudging after initial placement so settled probes never jitter offsets
+// on rotated rays (backface inside-geometry culling remains active at all ages).
+static const float RELOCATE_MAX_AGE = 4.0;
 
 // Scheduler workgroup width and contiguous pairs scanned per thread.
 static const uint SCHED_THREADS = 256u;
@@ -402,27 +405,27 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                     next_state = -1.0;
                 }
             } else {
-                if (min_front < 0.15 * spacing) {
-                    float push_cells = 0.15 - (min_front / spacing);
-                    if (push_cells > 0.05) {
-                        float3 cand = offset - min_front_dir * push_cells;
-                        float cand_len = length(cand);
-                        if (cand_len > MAX_OFFSET) {
-                            cand *= MAX_OFFSET / cand_len;
+                if (prev_state < RELOCATE_MAX_AGE) {
+                    if (min_front < 0.15 * spacing) {
+                        float push_cells = 0.15 - (min_front / spacing);
+                        if (push_cells > 0.05) {
+                            float3 cand = offset - min_front_dir * push_cells;
+                            float cand_len = length(cand);
+                            if (cand_len > MAX_OFFSET) {
+                                cand *= MAX_OFFSET / cand_len;
+                            }
+                            // Ignore sub-fp16 clamping drift when already pinned at `MAX_OFFSET`.
+                            if (dot(cand - offset, cand - offset) > 1.0e-6) {
+                                new_offset = cand;
+                            }
                         }
-                        // Ignore sub-fp16 clamping drift when already pinned at `MAX_OFFSET`.
-                        if (dot(cand - offset, cand - offset) > 1.0e-6) {
-                            new_offset = cand;
-                        }
+                    } else if (off_len > 0.05 && min_front > 0.35 * spacing
+                               && pull_clearance > (off_len + 0.20) * spacing) {
+                        float pull = min(off_len, 0.05);
+                        new_offset = offset + pull_dir * pull;
                     }
-                } else if (off_len > 0.05 && min_front > 0.35 * spacing
-                           && pull_clearance > (off_len + 0.20) * spacing) {
-                    float pull = min(off_len, 0.05);
-                    new_offset = offset + pull_dir * pull;
                 }
-                if (any(new_offset != offset)) {
-                    reset_age = true;
-                }
+                bool relocated = any(new_offset != offset);
 
                 // Wide open-air hysteresis (1.8 / 3.0 * spacing) on cascades c < 2 exceeds the
                 // 64-ray Fibonacci angular gap so static boundary probes never flap; cascade 2
@@ -432,6 +435,12 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                         active = false;
                         reset_age = false;
                         next_state = -2.0;
+                    } else if (relocated && off_len == 0.0) {
+                        // First push-out from grid center: defer texel writes so next frame traces
+                        // cleanly from `new_offset` instead of baking `prev_offset` rays.
+                        active = false;
+                        reset_age = false;
+                        next_state = 0.0;
                     } else {
                         active = true;
                         reset_age = true;
@@ -445,6 +454,10 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                         active = false;
                         reset_age = false;
                         next_state = -2.0;
+                    } else if (relocated && off_len == 0.0) {
+                        active = false;
+                        reset_age = false;
+                        next_state = 0.0;
                     } else {
                         active = true;
                         reset_age = true;
@@ -455,9 +468,15 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                         active = false;
                         reset_age = false;
                         next_state = -2.0;
-                    } else {
-                        active = true;
-                        if (prev_state == 0.0) {
+                    } else if (prev_state == 0.0) {
+                        if (relocated && off_len == 0.0) {
+                            // First push-out from grid center: re-enter once from `new_offset`
+                            // (`length(new_offset) >= 0.05 > 0.0` guarantees termination).
+                            active = false;
+                            reset_age = false;
+                            next_state = 0.0;
+                        } else {
+                            active = true;
                             reset_age = true;
                             // Open-air cascade 2 probes (> 3 cells from any geometry) stay active
                             // for sky visibility but mark settled on update 1 so warming budget
@@ -465,11 +484,14 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                             next_state = (cascade == 2u && min_front > 3.0 * spacing)
                                 ? WARM_AGE
                                 : 1.0;
-                        } else {
-                            // Even when relocated (`reset_age` refreshes texels), advance age
-                            // monotonically so nudging never restarts warming or stalls settling.
-                            next_state = min(prev_state + 1.0, float(MAX_AGE));
                         }
+                    } else {
+                        // Advance age monotonically so relocation never restarts warming or stalls
+                        // settling; when relocated, skip this frame's texel write so `prev_offset`
+                        // rays do not overwrite valid texels before next frame traces `new_offset`.
+                        active = !relocated;
+                        reset_age = false;
+                        next_state = min(prev_state + 1.0, float(MAX_AGE));
                     }
                 }
             }

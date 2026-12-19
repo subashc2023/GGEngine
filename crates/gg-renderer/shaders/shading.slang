@@ -1692,7 +1692,13 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     bool unlit = frame.light_count == 0 && frame.specular_levels == 0
         && frame.probes.irradiance == 0;
     if (unlit || (material.flags & UNLIT) != 0) {
-        return frame.view_mode == VIEW_MODE_LIGHT ? color : float4(0.0, 0.0, 0.0, color.a);
+        if (frame.view_mode != VIEW_MODE_LIGHT) {
+            return float4(0.0, 0.0, 0.0, color.a);
+        }
+        float3 shown = (material.flags & UNLIT) != 0
+            ? color.rgb
+            : min(color.rgb + emission, BRIGHTEST);
+        return float4(shown, color.a);
     }
     float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
     float metallic;

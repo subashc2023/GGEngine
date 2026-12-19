@@ -47,10 +47,21 @@ static const float MOST_NORM = 2.5980762;
 static const float SKY_MISS = 1.0e30;
 static const float SKY_MISS_THRESHOLD = 1.0e29;
 
-// Sampling bias and placement push-out in cell units.
+// Sampling bias, placement push-out, and cascade edge-fade span in cell units.
 static const float NORMAL_BIAS = 0.12;
 static const float VIEW_BIAS = 0.08;
 static const float NEAREST_FACE = 0.05;
+static const float EDGE_FADE_CELLS = 1.0;
+
+// Cosine knee for the flat-top front-hemisphere weight: probes strictly behind the geometric
+// surface plane (`dot <= 0`) stay at the 0.0001 floor to prevent thin/double-sided wall bleed,
+// while coplanar interior probes (`dot >= WRAP_KNEE`) receive full 1.0 weight so trilinear
+// interpolation does not collapse into probe-grid Mach bands.
+static const float WRAP_KNEE = 0.20;
+
+float front_hemisphere_weight(float3 dir_world, float3 vertex_normal) {
+    return smoothstep(0.0, WRAP_KNEE, dot(dir_world, vertex_normal)) + 0.0001;
+}
 
 // Square-root storage encoding for irradiance atlas RGB (`sqrt` on store, `x * x` on sample);
 // temporal EMA blends in linear space to avoid Jensen energy loss and avoids transcendental `pow`.
@@ -237,7 +248,8 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, out float4 val
         return false;
     }
     float3 from_edges = min(local, float3(PROBES) - 1.0 - local);
-    float edge_fade = smoothstep(0.0, 1.5, min(min(from_edges.x, from_edges.y), from_edges.z));
+    float edge_fade =
+        smoothstep(0.0, EDGE_FADE_CELLS, min(min(from_edges.x, from_edges.y), from_edges.z));
     if (!(edge_fade > 0.0)) {
         return false;
     }
@@ -266,11 +278,7 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, out float4 val
         float3 from_world = probe - ways.world;
         float len2 = dot(from_world, from_world);
         float3 dir_world = len2 > 1e-12 ? from_world * rsqrt(len2) : ways.vertex_normal;
-        // Smooth C1 front-hemisphere weight: probes strictly behind the geometric surface plane
-        // cannot have direct visibility to the lit side, preventing dark/light bleed across thin
-        // or double-sided walls while keeping a small floor for curved-surface fallback.
-        float wrap = saturate(dot(dir_world, ways.vertex_normal));
-        float weight = wrap * wrap + 0.0001;
+        float weight = front_hemisphere_weight(dir_world, ways.vertex_normal);
         float d_norm = dist / spacing;
         float4 both = distances.SampleLevel(
             clamp_, tile_uv(pair_tile(slot, index), DISTANCES_SIDE, -toward, DISTANCES_SIZE), 0.0);
@@ -332,7 +340,8 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
         return false;
     }
     float3 from_edges = min(local, float3(PROBES) - 1.0 - local);
-    float edge_fade = smoothstep(0.0, 1.5, min(min(from_edges.x, from_edges.y), from_edges.z));
+    float edge_fade =
+        smoothstep(0.0, EDGE_FADE_CELLS, min(min(from_edges.x, from_edges.y), from_edges.z));
     if (!(edge_fade > 0.0)) {
         return false;
     }
@@ -363,11 +372,7 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
         float3 from_world = probe - ways.world;
         float len2 = dot(from_world, from_world);
         float3 dir_world = len2 > 1e-12 ? from_world * rsqrt(len2) : ways.vertex_normal;
-        // Smooth C1 front-hemisphere weight: probes strictly behind the geometric surface plane
-        // cannot have direct visibility to the lit side, preventing dark/light bleed across thin
-        // or double-sided walls while keeping a small floor for curved-surface fallback.
-        float wrap = saturate(dot(dir_world, ways.vertex_normal));
-        float weight = wrap * wrap + 0.0001;
+        float weight = front_hemisphere_weight(dir_world, ways.vertex_normal);
         float d_norm = dist / spacing;
         float4 both = distances.SampleLevel(
             clamp_, tile_uv(pair_tile(slot, index), DISTANCES_SIDE, -toward, DISTANCES_SIZE), 0.0);
