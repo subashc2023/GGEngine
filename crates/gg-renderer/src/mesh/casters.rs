@@ -21,6 +21,9 @@
 //!   that comes to hold still, where it is.
 //! - A draw that differs from the draw in its place in the frame the maps hold, where it was and
 //!   where it is. The draws' own instances never move: each frame makes them anew.
+//! - A multi-level caster whose main-view LOD level differs from the frame the maps hold, where it
+//!   is: its shadow tiles hold the earlier level and must redraw so a finer cached caster never
+//!   self-shadows a coarser receiver.
 //!
 //! The scene's spheres stay until a frame draws its shadows, so a frame that isn't submitted loses
 //! none. Past [`MOST`] spheres of a kind, or with a caster of no bounds among them, anything may
@@ -32,6 +35,7 @@ use gg_core::math::{Mat4, Vec2, Vec4};
 use gg_gpu::Faces;
 
 use super::cull::casting_shader;
+use super::draw::LodView;
 use super::{GpuMesh, GpuShader, Held, MeshPass, scene};
 use crate::Draws;
 use crate::draws::Run;
@@ -97,6 +101,8 @@ struct Last {
     /// Whether it holds a frame's: not before any, nor of a frame with more than
     /// [`MOST_COMPARED`] instances, nor of one that left a skin unposed.
     known: bool,
+    /// The unjittered main-view LOD basis of the frame the maps hold.
+    lod: LodView,
     runs: Vec<LastRun>,
     transforms: Vec<Mat4>,
     params: Vec<u8>,
@@ -265,13 +271,14 @@ impl Casters {
 
 impl MeshPass {
     /// What casts and changed since the frame whose shadows the maps keep, and what moves, for a
-    /// frame that draws `draws`. `None` if anything may have changed.
+    /// frame that draws `draws` under main-view LOD basis `lod`. `None` if anything may have
+    /// changed.
     ///
     /// It also finds how much of each run moves, for the frame's culling and its draws
     /// ([`Casters::moves`]).
-    pub(crate) fn casters_moved(&mut self, draws: &Draws) -> Option<Moved<'_>> {
+    pub(crate) fn casters_moved(&mut self, draws: &Draws, lod: LodView) -> Option<Moved<'_>> {
         let _zone = gg_core::zone!();
-        let found = self.find_moved(draws);
+        let found = self.find_moved(draws, lod);
         let casters = &mut self.casters;
         if found.is_none() {
             casters.scene_runs.clear();
@@ -287,7 +294,7 @@ impl MeshPass {
 
     /// Fills the casters' spheres and runs for a frame that draws `draws`. `None` if anything may
     /// have changed, which leaves them part filled.
-    fn find_moved(&mut self, draws: &Draws) -> Option<()> {
+    fn find_moved(&mut self, draws: &Draws, lod: LodView) -> Option<()> {
         let registered = (self.meshes.as_slice(), self.shaders.as_slice());
         let (meshes, shaders) = registered;
         let (casters, scene) = (&mut self.casters, &self.scene);
@@ -361,6 +368,39 @@ impl MeshPass {
                 return None;
             }
         }
+        // Multi-level scene casters whose main-view LOD level changed since the frame the maps
+        // hold: redraw only their tiles so a finer cached caster never self-shadows a coarser
+        // receiver. Single-level runs skip in O(1), and an unchanged view skips all of them.
+        let lod_changed = casters.last.lod != lod;
+        if lod_changed {
+            for (index, run) in scene.runs().iter().enumerate() {
+                if casting_shader(shaders, run.shader).is_none() {
+                    continue;
+                }
+                let Some(lods) = meshes
+                    .get(run.mesh as usize)
+                    .and_then(Held::ready)
+                    .map(|mesh| &mesh.lods)
+                    .filter(|lods| lods.levels.len() > 1)
+                else {
+                    continue;
+                };
+                let whole = casters.scene_runs[index] == Moves::All;
+                if whole && anew(casters, run.mesh, run.shader) {
+                    continue;
+                }
+                for (transform, moving) in scene.transforms_moving(run) {
+                    if lod.level(lods, &transform) == casters.last.lod.level(lods, &transform) {
+                        continue;
+                    }
+                    let center = transform.transform_point3(lods.center);
+                    let sphere = center.extend(lods.radius * stretch(&transform));
+                    if !casters.changed(whole || moving, sphere) {
+                        return None;
+                    }
+                }
+            }
+        }
         // The draws that cast, run by run beside the last frame's. Where a run is of the mesh and
         // shader of the run in its place, only the draws that differ changed: those between the
         // draws that open both runs alike and the draws that close both alike. So a draw that
@@ -399,8 +439,17 @@ impl MeshPass {
                         == (last.mesh, last.shader, last.faces, last.clip)
             });
             if let Some(((_, run, _), last)) = alike {
+                let lods = meshes
+                    .get(run.mesh as usize)
+                    .and_then(Held::ready)
+                    .map(|mesh| &mesh.lods)
+                    .filter(|lods| lod_changed && lods.levels.len() > 1);
                 let same = |casters: &Casters, i: usize, j: usize| {
                     same_draw((draws, run, i), (&casters.last, last, j))
+                        && lods.is_none_or(|lods| {
+                            lod.level(lods, &draws.transforms[i])
+                                == casters.last.lod.level(lods, &draws.transforms[i])
+                        })
                 };
                 while !new.is_empty() && !old.is_empty() && same(casters, new.start, old.start) {
                     (new.start, old.start) = (new.start + 1, old.start + 1);
@@ -415,8 +464,15 @@ impl MeshPass {
                         if same(casters, i, j) {
                             continue;
                         }
-                        for transform in [draws.transforms[i], casters.last.transforms[j]] {
-                            let sphere = sphere_of(meshes, run.mesh, &transform);
+                        let (now_at, was_at) = (draws.transforms[i], casters.last.transforms[j]);
+                        let sphere = sphere_of(meshes, run.mesh, &now_at);
+                        if sphere.is_some_and(|sphere| !casters.changed(moves, sphere)) {
+                            return None;
+                        }
+                        if now_at.to_cols_array().map(f32::to_bits)
+                            != was_at.to_cols_array().map(f32::to_bits)
+                        {
+                            let sphere = sphere_of(meshes, run.mesh, &was_at);
                             if sphere.is_some_and(|sphere| !casters.changed(moves, sphere)) {
                                 return None;
                             }
@@ -451,7 +507,7 @@ impl MeshPass {
     /// A frame draws a skinned mesh as bound if the mesh arrived in it, or past the skins'
     /// budget. Such a mesh moves without its joints moving once a later frame poses it, so until
     /// a frame poses every skin, anything may have changed.
-    pub(crate) fn casters_drawn(&mut self, draws: &Draws) {
+    pub(crate) fn casters_drawn(&mut self, draws: &Draws, lod: LodView) {
         let skins = (draws.skins.iter()).filter(|(mesh, _)| self.skinned_mesh(*mesh).is_some());
         let posed = skins.count() == self.skinned_set.len();
         let shaders = self.shaders.as_slice();
@@ -465,6 +521,7 @@ impl MeshPass {
         last.params.clear();
         last.skins.clear();
         last.joints.clear();
+        last.lod = lod;
         last.known = posed;
         if !posed {
             return;

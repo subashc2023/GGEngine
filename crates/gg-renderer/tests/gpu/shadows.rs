@@ -1205,6 +1205,170 @@ pub(crate) fn surfaces_cast_no_shadows_on_themselves() {
     shut_down(renderer);
 }
 
+/// A multi-level sphere whose shadow map's texels are finer than the view's pixels casts no
+/// shadows on itself: neither after a lower render scale drops the view to a coarser level while a
+/// kept map holds the finer one, nor after the view backs away across the level's boundary under a
+/// still sun.
+pub(crate) fn multi_lod_spheres_cast_no_shadows_on_themselves() {
+    const SIZE: u32 = 320;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    // Level 0 is 32 by 36; level 1 takes every second ring and segment, whose chords dip ~6 mm
+    // inside level 0's sphere (radius 0.5). At 320 px and z = 5.5 (near 6 m), allowed is ~17 mm
+    // (level 0); at z = 8.0 (near 8.5 m), ~25 mm (level 1); at half render scale (160 px, z = 5.5),
+    // ~35 mm (level 1). Cascade 1's texels at VeryHigh (4096) are ~3 mm.
+    let (vertices, mut indices) = sphere_of(0.5, 32, 36);
+    let finest = indices.len() as u32;
+    let across = 37;
+    for ring in (0..32).step_by(2) {
+        for segment in (0..36).step_by(2) {
+            let at = ring * across + segment;
+            let (below, next) = (at + 2 * across, at + 2);
+            indices.extend_from_slice(&[at, below, next, next, below, below + 2]);
+        }
+    }
+    let coarse = indices.len() as u32 - finest;
+    let levels = vec![
+        Lod {
+            start: 0,
+            count: finest,
+            error: 0.0,
+        },
+        Lod {
+            start: finest,
+            count: coarse,
+            error: 0.022,
+        },
+    ];
+    let mut ball = ModelMesh::pack("ball", &vertices, indices, levels).expect("a mesh");
+    cut_meshlets(&mut ball);
+    let ball = stores.meshes.add_model("ball", &ball).expect("a mesh");
+    let blue = Material {
+        base_color: Vec4::new(0.08, 0.35, 0.75, 1.0),
+        workflow: metallic(0.0, 0.8),
+        ..Material::default()
+    };
+    let material = stores.materials.add(&blue);
+    let draw = MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders);
+    // One sphere in the kept scene, one in the frame's draws, side by side at z = -1.
+    stores.scene.set(
+        0,
+        Mat4::from_translation(Vec3::new(-0.9, 0.5, -1.0)),
+        &draw,
+        1,
+    );
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    draws.push_draw(Mat4::from_translation(Vec3::new(0.9, 0.5, -1.0)), &draw, 2);
+    let looking_from = |z: f64| Viewpoint {
+        position: DVec3::new(0.0, 1.7, z),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: 0.872_664_63,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let direction = Vec3::new(0.4, -0.6, -0.7);
+    let check_clean = |renderer: &mut Renderer,
+                       stores: &mut Stores,
+                       viewpoint: Viewpoint,
+                       render_scale: f32,
+                       what: &str| {
+        let shadowed = frame_pixels(renderer);
+        stores.lights = vec![sun(direction, None)];
+        for _ in 0..2 {
+            let data = RenderData {
+                render_scale,
+                shadow_quality: ShadowQuality::VeryHigh,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(renderer, data);
+        }
+        let lit = frame_pixels(renderer);
+        let differ = (lit.as_chunks::<4>().0.iter())
+            .zip(shadowed.as_chunks::<4>().0)
+            .filter(|(a, b)| a.iter().zip(*b).any(|(&a, &b)| a.abs_diff(b) > 2))
+            .count();
+        assert_eq!(
+            differ, 0,
+            "{what}: {differ} pixels on the spheres shadowed themselves"
+        );
+    };
+    // Settle the scene's sphere so both sit in the kept still shadow maps at z = 5.5 (level 0).
+    let near = looking_from(5.5);
+    stores.lights = vec![sun(direction, Some(60.0))];
+    settle(&mut renderer, &mut stores, viewport, near, &draws);
+    for _ in 0..STILL_AFTER + 3 {
+        let data = RenderData {
+            shadow_quality: ShadowQuality::VeryHigh,
+            ..stores.data(viewport, near, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 4]);
+    // Back away smoothly under a still sun across the level 0 -> 1 boundary (z ~ 7.05) inside
+    // Cascade 1, keeping the maps without drawing any afresh.
+    for step in 1..=10 {
+        let viewpoint = looking_from(5.5 + f64::from(step) * 0.25);
+        let data = RenderData {
+            shadow_quality: ShadowQuality::VeryHigh,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let drawn = shadows_drawn(&renderer);
+        assert!(
+            drawn.iter().all(|d| *d != ShadowDrawn::Afresh),
+            "retreat step {step} drew a map afresh: {drawn:?}"
+        );
+    }
+    check_clean(
+        &mut renderer,
+        &mut stores,
+        looking_from(8.0),
+        1.0,
+        "after backing away",
+    );
+    // Warm the kept maps at full scale (level 0), then drop to half scale (level 1).
+    stores.lights = vec![sun(direction, Some(60.0))];
+    for _ in 0..3 {
+        let data = RenderData {
+            shadow_quality: ShadowQuality::VeryHigh,
+            ..stores.data(viewport, near, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    assert_eq!(shadows_drawn(&renderer), [ShadowDrawn::Held; 4]);
+    for frame in 0..2 {
+        let data = RenderData {
+            render_scale: 0.5,
+            shadow_quality: ShadowQuality::VeryHigh,
+            ..stores.data(viewport, near, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let drawn = shadows_drawn(&renderer);
+        if frame == 0 {
+            assert!(
+                drawn.iter().any(|d| matches!(d, ShadowDrawn::Part(1..)))
+                    && drawn
+                        .iter()
+                        .all(|d| matches!(d, ShadowDrawn::Held | ShadowDrawn::Part(_))),
+                "halving render scale should redraw only the spheres' tiles: {drawn:?}"
+            );
+        } else {
+            assert_eq!(drawn, [ShadowDrawn::Held; 4]);
+        }
+    }
+    check_clean(
+        &mut renderer,
+        &mut stores,
+        near,
+        0.5,
+        "after halving render scale",
+    );
+    shut_down(renderer);
+}
+
 /// [`model_square`] with vertex alpha from opaque at its left edge to transparent at its right.
 ///
 /// Masked, it draws its left half.

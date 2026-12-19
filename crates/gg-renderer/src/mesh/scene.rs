@@ -539,6 +539,21 @@ impl Kept {
         (slots.iter()).map(|&slot| Mat4::from_cols_array(&self.records[slot as usize].transform))
     }
 
+    /// The transforms of `run`'s instances, in draw order, and whether each currently moves.
+    pub(crate) fn transforms_moving(
+        &self,
+        run: &SceneRun,
+    ) -> impl Iterator<Item = (Mat4, bool)> + '_ {
+        let slots = &self.order[run.first as usize..(run.first + run.count) as usize];
+        (slots.iter()).map(|&slot| {
+            let moving = self.listed.get(slot as usize).copied().unwrap_or(false);
+            (
+                Mat4::from_cols_array(&self.records[slot as usize].transform),
+                moving,
+            )
+        })
+    }
+
     /// Each instance in draw order: its run, its transform and its parameters' bytes, as many as
     /// any draw's.
     pub(crate) fn instances(&self) -> impl Iterator<Item = (&SceneRun, Mat4, &[u8])> + '_ {

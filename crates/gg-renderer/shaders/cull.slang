@@ -121,6 +121,21 @@ uint choose(Run run, View view, float4x4 transform, uint gathered) {
         return 0;
     }
     float allowed = LOD_ERROR_PIXELS * near / (scale * view.pixels_per_unit);
+    // A cascade or cover never picks a finer level than the game's view does: a finer caster's
+    // surface bulges past a coarser receiver's chords and self-shadows it. `push.views[FIRST]` is
+    // the game's view whenever `!counted(view)` runs (the second pass offsets `push.views` to
+    // itself, and is counted).
+    if (!counted(view)) {
+        View main = push.views[FIRST];
+        float main_w = dot(main.w.xyz, center) + main.w.w;
+        float main_near = main_w - run.sphere.w * scale * main.w_slope;
+        if (main_near > 0.0 && main.pixels_per_unit > 0.0) {
+            float main_allowed = LOD_ERROR_PIXELS * main_near / (scale * main.pixels_per_unit);
+            if (main_allowed > allowed) {
+                allowed = main_allowed;
+            }
+        }
+    }
     uint level = 0;
     for (uint i = 0; i < run.level_count; i++) {
         if (push.levels[run.levels + i].error <= allowed) {

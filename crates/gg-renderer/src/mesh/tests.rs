@@ -585,3 +585,48 @@ fn a_mesh_of_one_level_draws_its_indices_however_far() {
     let broken = Mat4::from_scale(Vec3::NAN);
     assert_eq!(view.level(&lods(&[0.0, 1.0], 1.0), &broken), 0);
 }
+
+#[test]
+fn a_floored_view_is_never_finer_than_its_floor_ahead_of_the_floor() {
+    let main = lod_view(
+        looking(Projection::Perspective {
+            fov: FRAC_PI_2,
+            near: 0.1,
+        }),
+        [320, 200],
+    );
+    // Orthographic shadow view with 200 texels/unit (5 mm texels), finer than `main` past 1 m.
+    let shadow = lod_view(
+        looking(Projection::Orthographic {
+            height: 2.0,
+            near: -20.0,
+            far: 20.0,
+        }),
+        [400, 400],
+    );
+    let lods = lods(&[0.0, 0.02, 0.08], 1.0);
+    let at = |depth: f32| Mat4::from_translation(Vec3::new(0.0, 0.0, -depth));
+    // At depth 10, `main` allows 9 / 100 = 0.09 (level 2), while `shadow` alone allows 1 / 200 =
+    // 0.005 (level 0). Floored by `main`, `shadow` drops to level 2.
+    assert_eq!(main.level(&lods, &at(10.0)), 2);
+    assert_eq!(shadow.level(&lods, &at(10.0)), 0);
+    assert_eq!(shadow.level_at_least(&lods, &at(10.0), Some(&main)), 2);
+    // At depth 4, `main` picks level 1 (allowed 0.03); `shadow` floored by `main` picks level 1.
+    assert_eq!(main.level(&lods, &at(4.0)), 1);
+    assert_eq!(shadow.level_at_least(&lods, &at(4.0), Some(&main)), 1);
+    // A coarse shadow view (10 texels/unit, allowed 0.1) stays coarser than `main` when `main`
+    // picks level 1.
+    let coarse = lod_view(
+        looking(Projection::Orthographic {
+            height: 20.0,
+            near: -20.0,
+            far: 20.0,
+        }),
+        [200, 200],
+    );
+    assert_eq!(coarse.level_at_least(&lods, &at(4.0), Some(&main)), 2);
+    // Behind or reaching `main`'s plane, `main` doesn't cap `shadow`: `shadow` keeps its own level.
+    assert_eq!(shadow.level_at_least(&lods, &at(-5.0), Some(&main)), 0);
+    assert_eq!(coarse.level_at_least(&lods, &at(-5.0), Some(&main)), 2);
+    assert_eq!(shadow.level_at_least(&lods, &at(0.5), Some(&main)), 0);
+}

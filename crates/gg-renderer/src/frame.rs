@@ -17,7 +17,7 @@ use crate::cluster::{ClusterPlan, Lighting};
 use crate::display::OutputLight;
 use crate::egui_frame::EguiFrame;
 use crate::exposure::Adapting;
-use crate::mesh::{CullPlan, MeshPass};
+use crate::mesh::{CullPlan, LodView, MeshPass};
 use crate::particles::{ParticlePass, ParticlePlan};
 use crate::passes::Passes;
 use crate::pick::Picks;
@@ -1042,13 +1042,14 @@ impl Renderer {
             let aspect = data.viewport.aspect();
             Cascades::fit(caster, &data.viewpoint, aspect, data.shadow_quality)
         });
+        let shadow_lod = LodView::new(&unjittered, rendered);
         let shadowed = match cascades {
             Some(mut cascades) => {
                 if (self.carried.shadows).prepare(&self.device, cascades.map_size())? {
                     self.passes.meshes.casters_forgotten();
                 }
-                let moved =
-                    (self.passes.meshes.casters_moved(data.draws)).filter(|_| !casters_unsteady);
+                let moved = (self.passes.meshes.casters_moved(data.draws, shadow_lod))
+                    .filter(|_| !casters_unsteady);
                 let steps = self.carried.shadows.cache.plan(&mut cascades, moved);
                 // The moving maps are made once something moves over a still map.
                 if steps.iter().any(|step| step.moving.is_some()) {
@@ -1520,7 +1521,7 @@ impl Renderer {
         // The maps hold the shadows this frame drew or kept.
         if let Some(shadowed) = &shadowed {
             self.carried.shadows.commit(shadowed.steps);
-            self.passes.meshes.casters_drawn(data.draws);
+            self.passes.meshes.casters_drawn(data.draws, shadow_lod);
         }
         if let Some(tables) = &tables {
             self.carried.tables.made(tables);

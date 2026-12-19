@@ -16,8 +16,8 @@ use crate::display::OutputLight;
 use crate::fog::FogData;
 use crate::light::GpuLight;
 use crate::mesh::{
-    Casting, CullPlan, CullView, FIRST, FrameData, MeshPass, Motion, Normals, Part, Runs, Shaded,
-    Uploaded, Way,
+    Casting, CullPlan, CullView, FIRST, FrameData, LodView, MeshPass, Motion, Normals, Part, Runs,
+    Shaded, Uploaded, Way,
 };
 use crate::particles::{Emitted, ParticleDraws};
 use crate::reflections::{ReflectionData, ReflectionPlanesData};
@@ -86,6 +86,7 @@ fn draw_canvas(
         on_canvas,
         Runs::All,
         Way::Canvas,
+        None,
         None,
     );
     pass.end_label();
@@ -227,7 +228,7 @@ impl Recorder<'_> {
         let mut pass = (frame.render(ids.first)).expect("the graph's own images are always there");
         let first = runs(ids.cull.as_ref(), FIRST);
         let mut counts = meshes.draw(
-            &mut pass, at, ids_data, false, size, draws, uploaded, first, way, None,
+            &mut pass, at, ids_data, false, size, draws, uploaded, first, way, None, None,
         )?;
         drop(pass);
         if let (Some(plan), Some(second)) = (&ids.cull, ids.second) {
@@ -235,7 +236,7 @@ impl Recorder<'_> {
             let mut pass = (frame.render(second)).expect("the graph's own images are always there");
             let rest = Runs::CulledThenRest(plan, plan.second());
             counts += meshes.draw(
-                &mut pass, at, ids_data, false, size, draws, uploaded, rest, way, None,
+                &mut pass, at, ids_data, false, size, draws, uploaded, rest, way, None, None,
             )?;
         }
         if let Some(canvas) = &ids.canvas {
@@ -525,7 +526,9 @@ impl Recorder<'_> {
                 traced_data,
             )?;
         }
-        // The casters, each cascade's from the light.
+        // The casters, each cascade's from the light. Direct draws floor their LOD against the
+        // game's view to match `choose` in `shaders/cull.slang`.
+        let main_lod = LodView::new(&viewing.view_projection, viewing.size);
         if let Some(shadows) = &before.shadows {
             let map = shadows.cascades.map_size();
             let draws = data.draws;
@@ -547,7 +550,17 @@ impl Recorder<'_> {
                 let cascade = runs(before.cull.as_ref(), slot);
                 let way = Way::Shadows(cast);
                 (self.passes.meshes).draw(
-                    &mut pass, clip, casting, false, map, draws, uploaded, cascade, way, None,
+                    &mut pass,
+                    clip,
+                    casting,
+                    false,
+                    map,
+                    draws,
+                    uploaded,
+                    cascade,
+                    way,
+                    None,
+                    Some(&main_lod),
                 )?;
                 drop(pass);
                 if let Some((copy, tiles)) = copied {
@@ -589,7 +602,17 @@ impl Recorder<'_> {
                     let cascade = runs(before.cull.as_ref(), slot);
                     let way = Way::Shadows(Casting::Moving);
                     (self.passes.meshes).draw(
-                        &mut pass, clip, casting, false, map, draws, uploaded, cascade, way, None,
+                        &mut pass,
+                        clip,
+                        casting,
+                        false,
+                        map,
+                        draws,
+                        uploaded,
+                        cascade,
+                        way,
+                        None,
+                        Some(&main_lod),
                     )?;
                 }
             }
@@ -612,7 +635,17 @@ impl Recorder<'_> {
                     let clip = shadows.cascades.passing_clip(i);
                     let way = Way::Passing(i as u32);
                     (self.passes.meshes).draw(
-                        &mut pass, clip, address, false, size, draws, uploaded, glass, way, None,
+                        &mut pass,
+                        clip,
+                        address,
+                        false,
+                        size,
+                        draws,
+                        uploaded,
+                        glass,
+                        way,
+                        None,
+                        Some(&main_lod),
                     )?;
                 }
             }
@@ -625,7 +658,17 @@ impl Recorder<'_> {
             let (clip, size) = (cover.clip_from_world(), cover.size());
             let way = Way::Shadows(Casting::All);
             (self.passes.meshes).draw(
-                &mut pass, clip, casting, false, size, data.draws, uploaded, kept, way, None,
+                &mut pass,
+                clip,
+                casting,
+                false,
+                size,
+                data.draws,
+                uploaded,
+                kept,
+                way,
+                None,
+                Some(&main_lod),
             )?;
         }
         let aspect = data.viewport.aspect();
@@ -868,7 +911,7 @@ impl Recorder<'_> {
         let draw_alone = |pass: &mut Pass<'_, '_>, runs: Runs<'_>, way| {
             let (draws, at) = (data.draws, view_projection);
             meshes.draw(
-                pass, at, partial, biased, size, draws, uploaded, runs, way, None,
+                pass, at, partial, biased, size, draws, uploaded, runs, way, None, None,
             )
         };
         let draw_depth = |pass: &mut Pass<'_, '_>, runs: Runs<'_>, beside_visibility| {
@@ -923,6 +966,7 @@ impl Recorder<'_> {
                 let at = view_projection;
                 meshes.draw(
                     &mut pass, at, partial, biased, size, draws, uploaded, first, visible, None,
+                    None,
                 )?;
                 drop(pass);
                 meshes.cull_second(frame, plan)?;
@@ -931,6 +975,7 @@ impl Recorder<'_> {
                 let second = Runs::Culled(plan, plan.second());
                 meshes.draw(
                     &mut pass, at, partial, biased, size, draws, uploaded, second, visible, None,
+                    None,
                 )?;
                 drop(pass);
                 if let Some(early) = early {
@@ -1064,7 +1109,7 @@ impl Recorder<'_> {
             let (at, draws) = (view_projection, data.draws);
             let first = runs(FIRST);
             meshes.draw(
-                &mut pass, at, shared, biased, size, draws, uploaded, first, way, born,
+                &mut pass, at, shared, biased, size, draws, uploaded, first, way, born, None,
             )?
         };
         // Draws what the first pass didn't draw, over the first pass. It draws in its own pass,
@@ -1089,7 +1134,7 @@ impl Recorder<'_> {
             };
             let (at, draws) = (view_projection, data.draws);
             counts += meshes.draw(
-                &mut pass, at, shared, biased, size, draws, uploaded, rest, way, born,
+                &mut pass, at, shared, biased, size, draws, uploaded, rest, way, born, None,
             )?;
         }
         drop(pass);
@@ -1130,7 +1175,7 @@ impl Recorder<'_> {
                     (frame.render(glass_depth)).expect("the graph's own images are always there");
                 let way = Way::GlassDepth;
                 meshes.draw(
-                    &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None,
+                    &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None, None,
                 )?;
             }
             let mut pass =
@@ -1139,7 +1184,7 @@ impl Recorder<'_> {
                 .map(|(born, (_, distances))| born.fading(pass.sampled(distances)));
             let born = fading.as_ref().or(born);
             counts += meshes.draw(
-                &mut pass, at, fogged, biased, size, draws, uploaded, rest, way, born,
+                &mut pass, at, fogged, biased, size, draws, uploaded, rest, way, born, None,
             )?;
             if let Some((_, glass_depth)) = blended.glass_depth {
                 let fog = match drawn.fog.as_ref().and_then(fog::Plan::sums) {
@@ -1157,7 +1202,7 @@ impl Recorder<'_> {
                     part: Part::BehindGlass,
                 };
                 counts += meshes.draw(
-                    &mut pass, at, behind, biased, size, draws, uploaded, rest, way, born,
+                    &mut pass, at, behind, biased, size, draws, uploaded, rest, way, born, None,
                 )?;
             }
         }
@@ -1175,7 +1220,7 @@ impl Recorder<'_> {
                     (frame.render(backs.pass)).expect("the graph's own images are always there");
                 let way = Way::GlassBacks;
                 meshes.draw(
-                    &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None,
+                    &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None, None,
                 )?;
             }
             self.passes.behind.record(frame, &glass.behind);
@@ -1213,7 +1258,7 @@ impl Recorder<'_> {
                 part: Part::FromGlass,
             };
             counts += meshes.draw(
-                &mut pass, at, glassed, biased, size, draws, uploaded, rest, way, born,
+                &mut pass, at, glassed, biased, size, draws, uploaded, rest, way, born, None,
             )?;
         }
         // The canvas's data. It has no ambient occlusion, bounce probes, or reflections, because

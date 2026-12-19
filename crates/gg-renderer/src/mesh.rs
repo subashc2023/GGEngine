@@ -32,7 +32,7 @@ pub(crate) use cull::SPIRV as CULL_SPIRV;
 pub(crate) use cull::{COUNTS, CullPlan, CullView, FIRST, counts};
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
-pub(crate) use draw::{Casting, FrameData, Part, Push, Runs, Uploaded, Way};
+pub(crate) use draw::{Casting, FrameData, LodView, Part, Push, Runs, Uploaded, Way};
 use pipelines::Early;
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};

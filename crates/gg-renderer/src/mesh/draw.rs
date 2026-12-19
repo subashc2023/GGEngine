@@ -92,6 +92,7 @@ impl MeshPass {
         runs: Runs<'_>,
         way: Way,
         particles: Option<&ParticleDraws<'_>>,
+        lod_floor: Option<&LodView>,
     ) -> Result<DrawCounts> {
         let _zone = gg_core::zone!();
         let mut drawn = DrawCounts::default();
@@ -405,7 +406,9 @@ impl MeshPass {
                         uploaded,
                         params_size: shader.params_size,
                     };
-                    draw_run(pass, mesh, push, instances, &lod_view, transforms)
+                    draw_run(
+                        pass, mesh, push, instances, &lod_view, lod_floor, transforms,
+                    )
                 }
                 _ => unreachable!("the scene's runs draw only as they're culled"),
             };
@@ -670,7 +673,8 @@ const LOD_ERROR_PIXELS: f32 = 1.0;
 /// (0, 0, -1, 0), and orthographic's is (0, 0, 0, 1). Clip X's and Y's rows are the projection's
 /// scale times a rotation row. So their XYZ's length is the scale: clip units (half the view) per
 /// world unit where W is 1.
-pub(super) struct LodView {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct LodView {
     /// `C`'s fourth row. A point's clip W is the row's dot product with the point, with W 1.
     pub(super) w: Vec4,
     /// The length of `w`'s XYZ: W's change per world unit of distance, 1 under perspective and 0
@@ -681,7 +685,7 @@ pub(super) struct LodView {
 }
 
 impl LodView {
-    pub(super) fn new(view_projection: &Mat4, view: [u32; 2]) -> Self {
+    pub(crate) fn new(view_projection: &Mat4, view: [u32; 2]) -> Self {
         let w = view_projection.row(3);
         let pixels = |axis: usize| {
             let clip_units = view_projection.row(axis).truncate().length();
@@ -694,13 +698,10 @@ impl LodView {
         }
     }
 
-    /// The coarsest of `lods`' levels whose error spans at most [`LOD_ERROR_PIXELS`] where the mesh
-    /// is nearest.
-    ///
-    /// Else level 0, such as when the mesh reaches the camera's plane. The error spans
-    /// `error * scale * pixels_per_unit / near` pixels. `scale` is `transform`'s longest axis, and
-    /// `near` is the W of the sphere's nearest point (W less the radius).
-    pub(super) fn level(&self, lods: &Lods, transform: &Mat4) -> usize {
+    /// The world error that spans [`LOD_ERROR_PIXELS`] at `lods`' sphere's nearest point, in the
+    /// mesh's own units, or `None` if the sphere reaches the camera's plane or the view is
+    /// degenerate.
+    fn allowed(&self, lods: &Lods, transform: &Mat4) -> Option<f32> {
         let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
         let scale_squared = axes.map(|axis| axis.truncate().length_squared());
         let scale = scale_squared[0]
@@ -710,11 +711,44 @@ impl LodView {
         let center = transform.transform_point3(lods.center);
         let w = self.w.truncate().dot(center) + self.w.w;
         let near = w - lods.radius * scale * self.w_slope;
-        if near <= 0.0 {
+        if near > 0.0 && self.pixels_per_unit > 0.0 {
+            Some(LOD_ERROR_PIXELS * near / (scale * self.pixels_per_unit))
+        } else {
+            None
+        }
+    }
+
+    /// The coarsest of `lods`' levels whose error spans at most [`LOD_ERROR_PIXELS`] where the mesh
+    /// is nearest.
+    ///
+    /// Else level 0, such as when the mesh reaches the camera's plane. The error spans
+    /// `error * scale * pixels_per_unit / near` pixels. `scale` is `transform`'s longest axis, and
+    /// `near` is the W of the sphere's nearest point (W less the radius).
+    pub(super) fn level(&self, lods: &Lods, transform: &Mat4) -> usize {
+        self.level_at_least(lods, transform, None)
+    }
+
+    /// The coarsest of `lods`' levels whose error spans at most [`LOD_ERROR_PIXELS`] where the mesh
+    /// is nearest, never finer than `floor`'s level where the sphere lies ahead of `floor`'s plane.
+    ///
+    /// Else level 0, such as when the mesh reaches this view's plane. Shadow passes floor with the
+    /// game's view so a finer caster never self-shadows a coarser receiver (`choose` in
+    /// `shaders/cull.slang`).
+    pub(super) fn level_at_least(
+        &self,
+        lods: &Lods,
+        transform: &Mat4,
+        floor: Option<&Self>,
+    ) -> usize {
+        let Some(mut allowed) = self.allowed(lods, transform) else {
             return 0;
+        };
+        if let Some(floor_allowed) = floor.and_then(|floor| floor.allowed(lods, transform))
+            && floor_allowed > allowed
+        {
+            allowed = floor_allowed;
         }
         // Errors never decrease by level, so the last to pass is the coarsest. A NaN passes none.
-        let allowed = LOD_ERROR_PIXELS * near / (scale * self.pixels_per_unit);
         (lods.levels.iter())
             .rposition(|lod| lod.error <= allowed)
             .unwrap_or(0)
@@ -740,6 +774,7 @@ fn draw_run(
     push: Push,
     instances: Instances<'_>,
     view: &LodView,
+    floor: Option<&LodView>,
     transforms: &[Mat4],
 ) -> DrawCounts {
     let Instances {
@@ -750,7 +785,7 @@ fn draw_run(
     let lods = &mesh.lods;
     let level_at = |i: usize| match lods.levels.as_slice() {
         [_] => 0,
-        _ => view.level(lods, &transforms[i]),
+        _ => view.level_at_least(lods, &transforms[i], floor),
     };
     let mut drawn = DrawCounts::default();
     let (mut start, end) = (run.instances.start, run.instances.end);
