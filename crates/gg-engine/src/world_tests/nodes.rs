@@ -200,7 +200,13 @@ fn tools_change_a_models_root_and_never_its_nodes() {
         assert_eq!(world.entity(create.entity().expect("its ID")), None);
         world.assets_mut().set_nodes(model, was);
         world.undo(&mut inverse).expect("made again");
+        let before_fit = world.version();
         world.fit_model(model, &world.assets().nodes(model).expect("added").clone());
+        assert_ne!(
+            world.version(),
+            before_fit,
+            "reloading a model bumps world.version() so entity-list caches see node renames"
+        );
     }
 
     // A copy has its own nodes. `copies` names only the root, like a scene does.

@@ -124,6 +124,8 @@ pub(super) enum Call {
         from: Among,
         /// Text the names hold, lowercase.
         name: Option<String>,
+        /// An earlier list revision: short-circuits with `unchanged: true` when it matches.
+        since: Option<u64>,
     },
     Entity(Subject),
     Get {
@@ -779,6 +781,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 roots,
                 parent,
                 name,
+                since,
             } = self::take(method, params)?;
             let from = match (roots, parent) {
                 (false, None) => Among::All,
@@ -788,6 +791,17 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                     return Err(bad_params(method, "takes `roots` or a `parent`, not both"));
                 }
             };
+            if since.is_some()
+                && (with.is_some()
+                    || !matches!(from, Among::All)
+                    || name.is_some()
+                    || !fields.is_empty())
+            {
+                return Err(bad_params(
+                    method,
+                    "takes `since` without filters or `fields`",
+                ));
+            }
             if take > MOST_LISTED {
                 let what = format!("lists at most {MOST_LISTED} entities a page, not {take}");
                 return Err(bad_params(method, what));
@@ -811,6 +825,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 fields,
                 from,
                 name: name.map(|name| name.to_lowercase()),
+                since,
             }
         }
         "entity" => {

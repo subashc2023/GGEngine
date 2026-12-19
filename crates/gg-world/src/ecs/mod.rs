@@ -1634,6 +1634,15 @@ impl crate::WorldInternal for World {
             .any(|table| table.has(id) && table.changed_since(tick))
     }
 
+    fn component_changed_since<T: Component>(&self, tick: u64) -> bool {
+        let Some(id) = self.component::<T>() else {
+            return false;
+        };
+        self.tables
+            .iter()
+            .any(|table| table.changed(id).is_some_and(|changed| changed.since(tick)))
+    }
+
     fn entity_changed_since(&self, entity: Entity, tick: u64) -> bool {
         self.location(entity).is_some_and(|at| {
             self.tables[at.table as usize].row_changed_since(at.row as usize, tick)

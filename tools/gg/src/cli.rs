@@ -1043,6 +1043,7 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 roots,
                 parent,
                 name: parsed.value("--name"),
+                since: None,
             };
             let children = parsed.number("--children", game::MOST_CHILDREN)?;
             let params = serde_json::to_value(entities).expect("JSON");

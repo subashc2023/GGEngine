@@ -74,7 +74,9 @@ use edits::{Offer, answer_done, assets_named, operations, save_prefab, words};
 use files::{Fitting, Hearing, Refining, Taken, Writing, write_pngs, write_snapshots};
 use parse::{Call, Hold, WorldToScreenTarget, bad_params};
 use view::{Capturing, Filming, Picking, input_event};
-use world::{Listing, Subject, Which, assets, entity, field, list};
+#[cfg(test)]
+use world::list;
+use world::{EntitiesCache, Listing, Subject, Which, assets, entity, field};
 
 /// An `input` with waits or a hold, or a `press` given ticks, waiting for the simulation to reach
 /// `until`.
@@ -219,6 +221,8 @@ pub(crate) struct Api {
     down: Vec<InputEvent>,
     /// `assets` waiting for the asset root's watcher thread to have looked since each came.
     listing: Vec<Listing>,
+    /// Dirty-tracked revision and cached JSON for unfiltered `entities` requests.
+    entities: EntitiesCache,
     /// `capture`s waiting for a frame handed off of their kind, bare or not, in order of arrival.
     asked: Vec<Capturing>,
     /// `capture`s riding with the frame handed off last, until a frame that rendered brings its
@@ -450,6 +454,7 @@ impl Api {
             holds: Vec::new(),
             down: Vec::new(),
             listing: Vec::new(),
+            entities: EntitiesCache::default(),
             asked: Vec::new(),
             riding: Vec::new(),
             riding_ticks: 0,
@@ -1141,13 +1146,17 @@ impl Api {
                 fields,
                 from,
                 name,
+                since,
             } => {
                 let which = Which {
                     with: with.as_deref(),
                     from: &from,
                     name: name.as_deref(),
                 };
-                reply.send(list(world, &which, skip, take, &fields));
+                reply.send(
+                    self.entities
+                        .list(world, &which, skip, take, &fields, since),
+                );
             }
             Call::Entity(id) => reply.send(match id.resolve(world) {
                 Ok(id) => entity(world, cx.meshes(), id),

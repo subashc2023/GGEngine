@@ -84,6 +84,10 @@ mod imp {
         /// The entities of the last list read, and the pages of the one being read.
         list: List,
         reading: Option<Vec<gg_api::Listed>>,
+        /// The entity-list revision of `list` (0 before read or from an engine older than it),
+        /// and the revision of the first page while reading a multi-page list.
+        list_revision: u64,
+        reading_revision: Option<u64>,
         /// The picked entity as the last `entity` answer gave it while picked.
         ///
         /// - `wanted`: the panels' pick as of the last pass. Its answer may not have come.
@@ -306,6 +310,8 @@ mod imp {
                 typed: false,
                 list: List::default(),
                 reading: None,
+                list_revision: 0,
+                reading_revision: None,
                 picked: None,
                 wanted: None,
                 linking: Vec::new(),
@@ -636,12 +642,25 @@ mod imp {
                 Ok(page) => page,
                 Err(failure) => {
                     self.reading = None;
+                    self.reading_revision = None;
                     let message = format!("Can't list the game's entities: {failure}");
                     self.trouble(Of::List, &failure.code, message);
                     return;
                 }
             };
             self.types_due |= page.types != self.revision;
+            if page.unchanged {
+                self.reading = None;
+                self.reading_revision = None;
+                self.troubles[Of::List as usize] = None;
+                return;
+            }
+            if skip == 0 {
+                self.reading_revision = Some(page.revision);
+            } else if self.reading_revision != Some(page.revision) {
+                // Pages spanned a world change: force a fresh read next poll.
+                self.reading_revision = Some(0);
+            }
             let read = self.reading.get_or_insert_with(Vec::new);
             let more = !page.entities.is_empty() && skip + page.entities.len() < page.total;
             read.extend(page.entities);
@@ -649,6 +668,7 @@ mod imp {
                 return;
             }
             let read = self.reading.take().expect("being read");
+            let list_revision = self.reading_revision.take().unwrap_or(0);
             let mut list = List {
                 read: true,
                 ..List::default()
@@ -685,6 +705,7 @@ mod imp {
             let mut named = list.entities.iter().flat_map(|entity| &entity.components);
             self.types_due |= !named.all(described);
             self.list = list;
+            self.list_revision = list_revision;
             self.troubles[Of::List as usize] = None;
             self.edits_due = true;
         }
@@ -1192,7 +1213,12 @@ mod imp {
             match ask {
                 Ask::Types => Some(("types".to_owned(), JsonValue::Null)),
                 Ask::List { skip } => {
-                    let params = json!({"skip": skip, "take": PAGE});
+                    let params = match (skip, self.list_revision) {
+                        (0, revision) if revision != 0 => {
+                            json!({"skip": 0, "take": PAGE, "since": revision})
+                        }
+                        _ => json!({"skip": skip, "take": PAGE}),
+                    };
                     Some(("entities".to_owned(), params))
                 }
                 Ask::Entity(of) => Some(("entity".to_owned(), json!({"id": id(of)}))),
@@ -1600,6 +1626,8 @@ mod imp {
                 total,
                 entities: listed.collect(),
                 types: 0,
+                revision: 0,
+                unchanged: false,
             };
             Ok(serde_json::to_string(&list).expect("a list serializes"))
         }
@@ -1675,6 +1703,63 @@ mod imp {
             assert!(!remote.types_due);
             remote.listed(0, listed(8));
             assert!(remote.types_due);
+        }
+
+        /// After reading a list with a non-zero revision, the next poll sends `since`, keeps its
+        /// list untouched on an `unchanged` answer, and falls back to omitting `since` for older
+        /// engines or multi-page reads spanning two revisions.
+        #[test]
+        fn list_polls_send_since_and_keep_unchanged_lists() {
+            let mut remote = Remote::new("editor");
+            // Older engine (revision 0): `since` is omitted.
+            remote.listed(0, page(1, &[(1, None, &[])]));
+            assert_eq!(remote.list_revision, 0);
+            assert_eq!(
+                remote.request(&Ask::List { skip: 0 }),
+                Some(("entities".to_owned(), json!({"skip": 0, "take": PAGE})))
+            );
+
+            // Engine with revision 5: `since: 5` is sent on the next poll.
+            let mut list: gg_api::EntityList =
+                serde_json::from_str(&page(1, &[(1, None, &[])]).expect("page")).expect("list");
+            list.revision = 5;
+            remote.listed(0, Ok(serde_json::to_string(&list).expect("json")));
+            assert_eq!(remote.list_revision, 5);
+            remote.edits_due = false;
+            assert_eq!(
+                remote.request(&Ask::List { skip: 0 }),
+                Some((
+                    "entities".to_owned(),
+                    json!({"skip": 0, "take": PAGE, "since": 5})
+                ))
+            );
+
+            // Unchanged answer keeps the existing list and does not re-queue `edits`.
+            let unchanged = gg_api::EntityList {
+                total: 1,
+                entities: Vec::new(),
+                types: 0,
+                revision: 5,
+                unchanged: true,
+            };
+            remote.listed(0, Ok(serde_json::to_string(&unchanged).expect("json")));
+            assert_eq!(remote.count(None), Ok(1));
+            assert_eq!(remote.roots_page(0..1), [id(1)]);
+            assert_eq!(remote.list_revision, 5);
+            assert!(!remote.edits_due);
+
+            // Multi-page read spanning two revisions resets `list_revision` to 0 so the next poll
+            // refreshes cleanly.
+            let mut p0: gg_api::EntityList =
+                serde_json::from_str(&page(2, &[(1, None, &[])]).expect("page")).expect("list");
+            p0.revision = 6;
+            let mut p1: gg_api::EntityList =
+                serde_json::from_str(&page(2, &[(2, None, &[])]).expect("page")).expect("list");
+            p1.revision = 7;
+            remote.listed(0, Ok(serde_json::to_string(&p0).expect("json")));
+            remote.listed(1, Ok(serde_json::to_string(&p1).expect("json")));
+            assert_eq!(remote.list_revision, 0);
+            assert_eq!(remote.count(None), Ok(2));
         }
 
         /// A cycle in a hierarchy built from reads at two moments leaves the tree and ancestor

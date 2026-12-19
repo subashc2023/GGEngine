@@ -121,6 +121,8 @@ pub trait WorldInternal: sealed::Sealed {
     fn any_changed_since(&self, tick: u64) -> bool;
     /// Whether any table holding `T` has a row that joined or changed after `tick`.
     fn component_tables_changed<T: Component>(&self, tick: u64) -> bool;
+    /// Whether any table's `T` column changed after `tick`.
+    fn component_changed_since<T: Component>(&self, tick: u64) -> bool;
     /// Whether living `entity` joined its table or changed any component after `tick`.
     fn entity_changed_since(&self, entity: Entity, tick: u64) -> bool;
     /// Fills `out` with every living entity that joined a table or changed a component after `tick`.

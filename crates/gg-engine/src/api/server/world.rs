@@ -1,19 +1,25 @@
 //! What the reads answer about the world and the asset root.
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+#[cfg(test)]
+use gg_api::Listed;
 use gg_api::asset::AssetKind;
-use gg_api::{AssetList, EntityList, Failure, Listed, ListedAsset, ListedOrphan, Touching};
+use gg_api::{AssetList, Failure, ListedAsset, ListedOrphan, Touching};
 use gg_core::Error;
 use gg_core::math::DMat4;
 use gg_diag::About;
 use gg_renderer::Meshes;
+use gg_world::WorldInternal as _;
 
 use super::connection::Reply;
 use super::failure;
 use super::parse::Among;
 use crate::api::json;
 use crate::codes;
-use crate::ecs::GlobalTransform;
-use crate::{Context, Entity, EntityId, Name, PrefabRoot, World};
+use crate::ecs::{GlobalTransform, Parent};
+use crate::{Context, Entity, EntityId, ModelNode, ModelRoot, Name, PrefabRoot, World};
 use crate::{bounds, physics};
 
 /// An `assets` request and its page, waiting for a look at the asset root.
@@ -81,6 +87,87 @@ pub(super) struct Which<'a> {
     pub(super) name: Option<&'a str>,
 }
 
+/// Tracks when the world's unfiltered entity list changes and caches its serialized JSON.
+///
+/// Invalidation rule: the list changes if and only if:
+/// - `world.version()` changes (any spawn, despawn, component add/remove, table move, clear,
+///   replace, restore, copy, or model reload via `World::fit_model`);
+/// - `world.types_revision()` changes (registered or script-declared component types); or
+/// - any table's `Name`, `Parent`, `ModelNode`, or `ModelRoot` column changed in place since the
+///   stamped `change_tick`.
+#[derive(Default)]
+pub(super) struct EntitiesCache {
+    /// Monotonic revision, advancing from 1 whenever the entity list becomes dirty.
+    revision: u64,
+    /// `(serial, version, types_revision, change_tick)` when `revision` was last stamped.
+    stamp: Option<(u64, u64, u64, u64)>,
+    /// Cached serialized JSON for an unfiltered full-world list (`skip == 0 && take >= total`)
+    /// at `revision`.
+    full_json: Option<String>,
+}
+
+impl EntitiesCache {
+    /// Returns the world's current entity-list revision, advancing it and clearing the cached JSON
+    /// only when something the entity list observes has changed.
+    pub(super) fn refresh(&mut self, world: &World) -> u64 {
+        let (serial, version) = world.version();
+        let types = world.types_revision();
+        let clean = self.stamp.is_some_and(|(s, v, t, tick)| {
+            s == serial
+                && v == version
+                && t == types
+                && !world.component_changed_since::<Name>(tick)
+                && !world.component_changed_since::<Parent>(tick)
+                && !world.component_changed_since::<ModelNode>(tick)
+                && !world.component_changed_since::<ModelRoot>(tick)
+        });
+        if !clean {
+            self.revision += 1;
+            self.stamp = Some((serial, version, types, world.take_change_tick()));
+            self.full_json = None;
+        }
+        self.revision
+    }
+
+    /// Serves `entities`, short-circuiting with `unchanged: true` when `since` matches the current
+    /// revision, or reusing the cached JSON for an unfiltered full-world list.
+    pub(super) fn list(
+        &mut self,
+        world: &World,
+        which: &Which,
+        skip: usize,
+        take: usize,
+        fields: &[(String, String)],
+        since: Option<u64>,
+    ) -> Result<String, Failure> {
+        let revision = self.refresh(world);
+        let unfiltered = which.with.is_none()
+            && matches!(which.from, Among::All)
+            && which.name.is_none()
+            && fields.is_empty();
+        if unfiltered && since == Some(revision) {
+            let total = world.entities(None).map_err(|error| failure(&error))?.len();
+            let types = world.types_revision();
+            return Ok(format!(
+                "{{\"total\":{total},\"entities\":[],\"types\":{types},\
+                 \"revision\":{revision},\"unchanged\":true}}"
+            ));
+        }
+        if unfiltered && skip == 0 {
+            let total = world.entities(None).map_err(|error| failure(&error))?.len();
+            if take >= total {
+                if let Some(cached) = &self.full_json {
+                    return Ok(cached.clone());
+                }
+                let built = list_with_revision(world, which, skip, take, fields, revision)?;
+                self.full_json = Some(built.clone());
+                return Ok(built);
+            }
+        }
+        list_with_revision(world, which, skip, take, fields, revision)
+    }
+}
+
 /// Lists the page of `world`'s entities that `entities` asks for.
 ///
 /// Each entity carries its values of `fields`. Each field is a component type and a path.
@@ -90,12 +177,24 @@ pub(super) struct Which<'a> {
 /// alive. Fails like [`World::get_field`] for a field's path, except for a component an entity
 /// lacks: that leaves the field out. Each error on a type or a path lists every name there is, as
 /// an agent picks from them ([`World::field_type`]).
+#[cfg(test)]
 pub(super) fn list(
     world: &World,
     which: &Which,
     skip: usize,
     take: usize,
     fields: &[(String, String)],
+) -> Result<String, Failure> {
+    list_with_revision(world, which, skip, take, fields, 0)
+}
+
+fn list_with_revision(
+    world: &World,
+    which: &Which,
+    skip: usize,
+    take: usize,
+    fields: &[(String, String)],
+    revision: u64,
 ) -> Result<String, Failure> {
     let about = |error: Error| failure(&error);
     // Checked before the page, because the page may hold no entity with the type.
@@ -133,8 +232,86 @@ pub(super) fn list(
             (total, among.into_iter().skip(skip).take(take).collect())
         }
     };
-    let entities = page.into_iter().map(|entity| {
-        let mut listed = listed(world, entity);
+    // Write JSON directly into one pre-sized buffer rather than allocating intermediate `Listed`
+    // strings and vectors per entity.
+    let mut out = String::with_capacity(64 + page.len().saturating_mul(192));
+    write!(out, "{{\"total\":{total},\"entities\":[").expect("writing to String");
+    let mut field_buf = String::new();
+    let mut field_map: BTreeMap<String, String> = BTreeMap::new();
+    for (index, entity) in page.into_iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        write_listed(
+            &mut out,
+            world,
+            entity,
+            fields,
+            &mut field_buf,
+            &mut field_map,
+        )?;
+    }
+    write!(
+        out,
+        "],\"types\":{},\"revision\":{revision}}}",
+        world.types_revision()
+    )
+    .expect("writing to String");
+    Ok(out)
+}
+
+/// Writes `entity` as a [`gg_api::Listed`] JSON object into `out`.
+fn write_listed(
+    out: &mut String,
+    world: &World,
+    entity: Entity,
+    fields: &[(String, String)],
+    field_buf: &mut String,
+    field_map: &mut BTreeMap<String, String>,
+) -> Result<(), Failure> {
+    let about = |error: Error| failure(&error);
+    let entity_id = world.id(entity).expect("a listed entity is alive");
+    write!(out, "{{\"id\":\"{entity_id}\",\"name\":").expect("writing to String");
+    match world.name(entity) {
+        Some(name) => json::string(out, name),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"parent\":");
+    match world
+        .parent(entity)
+        .ok()
+        .flatten()
+        .and_then(|parent| world.id(parent))
+    {
+        Some(parent_id) => write!(out, "\"{parent_id}\"").expect("writing to String"),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"children\":[");
+    for (i, child) in world
+        .children(entity)
+        .expect("a listed entity is alive")
+        .enumerate()
+    {
+        if i > 0 {
+            out.push(',');
+        }
+        let child_id = world.id(child).expect("a child is alive");
+        write!(out, "\"{child_id}\"").expect("writing to String");
+    }
+    out.push_str("],\"components\":[");
+    for (i, name) in world
+        .components_of(entity)
+        .expect("a listed entity is alive")
+        .enumerate()
+    {
+        if i > 0 {
+            out.push(',');
+        }
+        json::string(out, name);
+    }
+    out.push(']');
+    if !fields.is_empty() {
+        field_map.clear();
         for (component, path) in fields {
             let value = match world.get_field_listing_every(entity, component, path) {
                 Ok(value) => value,
@@ -143,23 +320,29 @@ pub(super) fn list(
                 }
                 Err(error) => return Err(about(error)),
             };
-            let mut out = String::new();
-            json::write(&mut out, &value, world);
-            let value = serde_json::from_str(&out).expect("a value writes as JSON");
-            let field = match path.as_str() {
+            field_buf.clear();
+            json::write(field_buf, &value, world);
+            let key = match path.as_str() {
                 "" => component.clone(),
                 path => format!("{component}.{path}"),
             };
-            listed.fields.insert(field, value);
+            field_map.insert(key, field_buf.clone());
         }
-        Ok(listed)
-    });
-    let list = EntityList {
-        total,
-        entities: entities.collect::<Result<_, _>>()?,
-        types: world.types_revision(),
-    };
-    Ok(serde_json::to_string(&list).expect("a list serializes"))
+        if !field_map.is_empty() {
+            out.push_str(",\"fields\":{");
+            for (i, (key, value)) in field_map.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json::string(out, key);
+                out.push(':');
+                out.push_str(value);
+            }
+            out.push('}');
+        }
+    }
+    out.push('}');
+    Ok(())
 }
 
 /// Lists the page of the assets under `cx`'s root that `assets` asks for, and the orphaned ID
@@ -218,6 +401,7 @@ pub(super) fn assets(
 }
 
 /// The living `entity`, as `entities` lists it.
+#[cfg(test)]
 pub(super) fn listed(world: &World, entity: Entity) -> Listed {
     let id = |entity| world.id(entity).map(|id| id.to_string());
     let parent = world.parent(entity).ok().flatten();

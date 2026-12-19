@@ -758,6 +758,13 @@ const TOOLS: &[Tool] = &[
                     "description": "Fields to read of each entity: a component's type, or its \
                                     type, `.` and a path, as `Transform.translation`",
                 },
+                "since": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "An earlier `revision`: answers `unchanged: true` with no \
+                                    entities when the world's list still has it; without filters \
+                                    or `fields`",
+                },
             })
         },
         required: &[],

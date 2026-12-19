@@ -439,6 +439,102 @@ fn entities_are_listed_among_roots_children_and_names() {
     );
 }
 
+/// `EntitiesCache` advances its revision only on structural, hierarchy, name, model-node, or type
+/// changes; ignores `Transform` edits; short-circuits matching `since` polls with `unchanged: true`;
+/// and caches unfiltered full-world JSON.
+#[test]
+fn entities_cache_only_reserializes_when_list_state_changes() {
+    let mut world = crate::World::default();
+    let parent_a = world.spawn((Transform::IDENTITY, Name("Parent A".to_owned())));
+    let parent_b = world.spawn((Transform::IDENTITY, Name("Parent B".to_owned())));
+    let child = world.spawn((Transform::IDENTITY, Name("Child \"1\"".to_owned())));
+    world.set_parent(child, Some(parent_a)).expect("alive");
+
+    let all = Which {
+        with: None,
+        from: &Among::All,
+        name: None,
+    };
+    let mut cache = EntitiesCache::default();
+    let fetch =
+        |cache: &mut EntitiesCache, world: &crate::World, since: Option<u64>| -> EntityList {
+            let json = cache
+                .list(world, &all, 0, 100, &[], since)
+                .expect("entities listed");
+            serde_json::from_str(&json).expect("valid EntityList JSON")
+        };
+
+    let first = fetch(&mut cache, &world, None);
+    assert!(first.revision > 0);
+    assert!(!first.unchanged);
+    assert_eq!(first.total, 3);
+    assert_eq!(first.entities.len(), 3);
+    assert!(
+        first
+            .entities
+            .iter()
+            .any(|e| e.name.as_deref() == Some("Child \"1\""))
+    );
+
+    // Unchanged poll with matching `since` returns empty `entities` with `unchanged: true`.
+    let clean = fetch(&mut cache, &world, Some(first.revision));
+    assert_eq!(clean.revision, first.revision);
+    assert!(clean.unchanged);
+    assert_eq!(clean.total, 3);
+    assert!(clean.entities.is_empty());
+
+    // Mutating `Transform` (not in `Listed`) does not dirty the list or bump `revision`.
+    world
+        .get_mut::<Transform>(child)
+        .expect("has transform")
+        .translation
+        .x += 5.0;
+    let moved = fetch(&mut cache, &world, Some(first.revision));
+    assert_eq!(moved.revision, first.revision);
+    assert!(moved.unchanged);
+    assert!(moved.entities.is_empty());
+
+    // In-place `Name` edit dirties the list and returns the updated name.
+    world.get_mut::<Name>(child).expect("has name").0 = "Renamed".to_owned();
+    let renamed = fetch(&mut cache, &world, Some(first.revision));
+    assert!(renamed.revision > first.revision);
+    assert!(!renamed.unchanged);
+    assert!(
+        renamed
+            .entities
+            .iter()
+            .any(|e| e.name.as_deref() == Some("Renamed"))
+    );
+
+    // In-place reparenting (`Parent` changes without a table move) dirties the list.
+    world.set_parent(child, Some(parent_b)).expect("alive");
+    let reparented = fetch(&mut cache, &world, Some(renamed.revision));
+    assert!(reparented.revision > renamed.revision);
+    assert!(!reparented.unchanged);
+    let child_id = world.id(child).expect("alive").to_string();
+    let parent_b_id = world.id(parent_b).expect("alive").to_string();
+    let listed_child = reparented
+        .entities
+        .iter()
+        .find(|e| e.id == child_id)
+        .expect("child listed");
+    assert_eq!(listed_child.parent.as_deref(), Some(parent_b_id.as_str()));
+
+    // Spawning a new entity dirties the list.
+    let extra = world.spawn((Transform::IDENTITY,));
+    let spawned = fetch(&mut cache, &world, Some(reparented.revision));
+    assert!(spawned.revision > reparented.revision);
+    assert!(!spawned.unchanged);
+    assert_eq!(spawned.total, 4);
+
+    // Despawning dirties the list.
+    world.despawn(extra).expect("alive");
+    let despawned = fetch(&mut cache, &world, Some(spawned.revision));
+    assert!(despawned.revision > spawned.revision);
+    assert!(!despawned.unchanged);
+    assert_eq!(despawned.total, 3);
+}
+
 /// `types` with names describes only those components, and the named types they hold through
 /// their fields; without docs, it leaves every doc out.
 #[test]
@@ -6042,9 +6138,35 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         fields: Vec::new(),
         from: Among::All,
         name: None,
+        since: None,
     };
     let given = json!({"with": "Sprite"});
     assert_eq!(parse(&request("entities", given)), Ok(entities));
+    assert_eq!(
+        parse(&request("entities", json!({"since": 4}))),
+        Ok(Call::Entities {
+            with: None,
+            skip: 0,
+            take: 100,
+            fields: Vec::new(),
+            from: Among::All,
+            name: None,
+            since: Some(4),
+        })
+    );
+    for invalid in [
+        json!({"since": 4, "with": "Sprite"}),
+        json!({"since": 4, "roots": true}),
+        json!({"since": 4, "parent": "Level"}),
+        json!({"since": 4, "name": "Wall"}),
+        json!({"since": 4, "fields": ["Transform"]}),
+    ] {
+        let refused = parse(&request("entities", invalid.clone()));
+        assert!(
+            refused.is_err_and(|failure| failure.code == "api.bad_params"),
+            "{invalid}"
+        );
+    }
     // Roots or a parent's children, never both; a name's text matched in any case.
     let given = json!({"roots": true, "name": "Wall"});
     let Ok(Call::Entities { from, name, .. }) = parse(&request("entities", given)) else {

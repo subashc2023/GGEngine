@@ -43,10 +43,15 @@ pub struct Entities {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// An earlier [`EntityList::revision`]; when it matches the world's current revision, answers
+    /// [`EntityList::unchanged`] `true` with an empty `entities` page. Refused with `api.bad_params`
+    /// alongside any filter or `fields`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
 }
 
-/// What `entities` answers: how many in all, the page, and the types' revision, as `types` answers
-/// it.
+/// What `entities` answers: how many in all, the page, the types' revision, and the list's
+/// revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityList {
     pub total: usize,
@@ -54,6 +59,13 @@ pub struct EntityList {
     /// 0 from an engine older than revisions of the types.
     #[serde(default)]
     pub types: u64,
+    /// Advances whenever living entities, their names, hierarchy, component sets, or component
+    /// types change. 0 from an engine older than it.
+    #[serde(default)]
+    pub revision: u64,
+    /// True when [`Entities::since`] matched `revision`, leaving `entities` empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
 }
 
 /// An entity as `entities` lists it.

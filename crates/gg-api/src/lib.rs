@@ -307,7 +307,9 @@
 //! - `entities`: with `fields`, answers each entity's values of them, as `get` reads one. Fails
 //!   with `reflect.unknown_type` for a field's type that no component has. Fails as `get` does for
 //!   a path that a listed entity's component lacks, and as `entity` does for a `parent` it can't
-//!   find.
+//!   find. With `since` equal to the world's current `revision` (and no filters or `fields`),
+//!   answers `unchanged: true` with an empty `entities` page; refused with `api.bad_params` beside
+//!   any filter or `fields`.
 //! - `entity` answers an object with `id`, `name`, `parent`, `children`, `components`
 //!   (`{"Transform":{...},...}`), `space` (`{"matrix":[...],"rotation":[...]}`) and `touching`.
 //!   It also has `bounds`, `box` and `instance` where they apply:

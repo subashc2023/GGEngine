@@ -105,6 +105,11 @@ impl World {
         let roots = self.query::<(Entity, &ModelRoot)>();
         let roots = roots.filter(|&(_, &ModelRoot(of))| of == model);
         let roots: Vec<Entity> = roots.map(|(root, _)| root).collect();
+        if !roots.is_empty() {
+            // A reread may rename a node in the model's file without moving any row; bump
+            // `version` so entity-list caches see it.
+            self.version += 1;
+        }
         for root in roots {
             self.fit_nodes(root, Some(was));
         }

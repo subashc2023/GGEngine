@@ -755,7 +755,10 @@ pub(crate) fn fewer_children(answer: &str, one: bool, most: usize) -> String {
         "entities".to_owned(),
         raw(format!("[{}]", entities.join(","))),
     );
-    written(&list, &["total", "entities", "types"])
+    written(
+        &list,
+        &["total", "entities", "types", "revision", "unchanged"],
+    )
 }
 
 /// `object` as JSON, the keys `order` names first, in that order.
