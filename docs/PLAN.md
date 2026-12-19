@@ -209,6 +209,11 @@ Each phase's milestones, and what each deferred, are in git history.
   mirror-floor AO contact halos under `ray_traced: true`; single-fog and single-haze radiative
   transfer across SSR, RT reflections and glass; and TAA swing-driven blend floor, same-surface
   neighbor wake priming and gamut-clamped symmetric chroma stabilization (2026-12-19)
+- **Showcase art pass (`plans/showcase-aaa.md` item 6)**: `looks/ortho.ron`, 14 `gg art` recipes
+  (baked 2D sheets and 5 sculpted 3D desert-canyon GLBs), 2D PBR lighting rigs and physical
+  `Sky::Atmosphere` horizon haze upgrading all seven D-grade scenes (`climb`, `caves`, `colony`,
+  `factory`, `village`, `talk`, `world`) to B+/A- with freshly recorded `crossing.recording`
+  (2026-12-19)
 
 ## Open
 

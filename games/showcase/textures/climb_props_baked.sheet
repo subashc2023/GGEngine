@@ -1,0 +1,24 @@
+(
+    look: Some("ortho"),
+    models: [
+        "climber",
+        "goal",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (140, 88),
+    cell: (66, 84),
+    gutter: 2,
+    columns: 2,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.0,
+    span: 1.03125,
+    pivot: (0.0, 0.0),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+)

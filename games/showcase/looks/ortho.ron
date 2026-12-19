@@ -1,0 +1,8 @@
+(
+    pitch: 90.0,
+    yaw: 0.0,
+    square: false,
+    pixels_per_metre: 64.0,
+    directions: 1,
+    light: (-0.481919, 0.700973, 0.52573),
+)

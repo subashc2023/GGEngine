@@ -467,13 +467,16 @@ const WORLD_FOLDER: &str = "scenes/world";
 /// The world is 977 cells along x and z, reaching 1,000 km from the origin, at y 0.
 const WORLD_CELLS: [[i32; 3]; 2] = [[0, 0, 0], [976, 0, 976]];
 
+/// The ground tile's model in `world_cell`: a 1 m desert terrain slab whose top is at y 0.5.
+const WORLD_GROUND: &str = "a4c4000000000001";
+
 /// The props a cell of the world holds, by kind.
-/// Each has its name, its model, and its middle's height over the ground as a multiple of its size.
+/// Each has its name, its model, and its base's height over the ground as a multiple of its size.
 const PROPS: [(&str, &str, f64); 4] = [
-    ("Crate", "11d32c53785146e8", 0.5),
-    ("Torus", "25ea9ac40f5d8623", 1.0),
-    ("Ball", "fbca002a5a685a47", 0.5),
-    ("Crystal", "48899f3b379ae447", 0.5),
+    ("Mesa", "a4c4000000000002", 0.0),
+    ("Arch", "a4c4000000000003", 0.0),
+    ("Tower", "a4c4000000000004", 0.0),
+    ("Monolith", "a4c4000000000005", 0.0),
 ];
 
 /// Cell `cell` of the world, as a canonical scene file would hold it.
@@ -502,7 +505,7 @@ fn world_cell(cell: Cell) -> String {
                 membership: 4294967295,
                 filter: 4294967295,
             ),
-            ModelRoot: ("f1335e6995be98d7"),
+            ModelRoot: ("{WORLD_GROUND}"),
             Name: ("Ground"),
             RigidBody3D: (
                 body_type: Static,
@@ -527,7 +530,7 @@ fn world_cell(cell: Cell) -> String {
         let hash = mix(place | n);
         let (name, model, up) = PROPS[(hash % 4) as usize];
         let [east, south] = [8, 24].map(|at| ((hash >> at) % 896 + 64) as f64);
-        let size = ((hash >> 40) % 17 + 8) as f64;
+        let size = ((hash >> 40) % 33 + 36) as f64;
         write!(
             text,
             r#"        "{id}": (

@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "art/climb_ledge.art": "1cd2a8e74bbaa49a1ddca56e7b46a3a25af84c49b7ca584f8087f6c569096245",
+    "art/climb_ledge.py": "400b5d251a20174bc9f8b8c3d9d77a4568f9ac43e41e1a60a9cda64c2254e9b2",
+    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+  },
+  "outputs": {
+    "art/.climb_ledge/ledge.glb": "fb935d85192a30fbf4a9cfdafb9138e0447abd91b9a92d85d5d5e7d5151058ee",
+    "textures/climb_ledge_baked.normal.png": "4d7747e04b93be6baf571fcbc435e555e02203e0d50e5c2db6867336a2ea7f9c",
+    "textures/climb_ledge_baked.png": "bfa15ccdc5b3bd332bc21f2eaa6f1a2f7786873473b23da00b4fe8afe0c0a988",
+    "textures/climb_ledge_baked.sheet": "025e7b68abeeebd923ef7b4144cbe19ffee8ced45926bc1fddf7dccaaea1cea3",
+    "textures/climb_ledge_baked.surface.png": "ea0657d34e68b96f798b23ee3c2ce99c946ab05298bacd92af5808fc05ce2959"
+  }
+}

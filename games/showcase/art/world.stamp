@@ -1,0 +1,13 @@
+{
+  "inputs": {
+    "art/world.art": "a5d5fc9f5f1520d0dbfd11a561b1446b5536f6b193da704fa68387ce00c44913",
+    "art/world.py": "e734d87b989cbcf1264a496ccd44b9c77e8c314fed3068338630a8000b61e1df"
+  },
+  "outputs": {
+    "models/world_arch.glb": "22b86b0beb93da73e4d91255d4b1f60d56f12ac9bfd64bbe1489d44ad12c8dde",
+    "models/world_mesa.glb": "10174cd9f94e27bf7e4b8e41ff4706426d776b63c8ba45f0531816b642c81c2f",
+    "models/world_monolith.glb": "0e31a8de6a8c5738a316ecfed2faac4fb8c8d9955e9b590411181d996ebb015f",
+    "models/world_terrain.glb": "5266b41181cb368d00e33ab135f26743cc9d6c580308300a95b26a86a866fe7c",
+    "models/world_tower.glb": "b3d3f620a0aaf32ef2537a266ba35d2f03bc036005409d94b500c6f45a145a92"
+  }
+}

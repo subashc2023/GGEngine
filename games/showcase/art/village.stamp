@@ -1,0 +1,28 @@
+{
+  "inputs": {
+    "art/village.art": "f46dfd961860cfe384ba646939291faa6a63d81618d1296c5c8ce73e317b00b4",
+    "art/village.py": "cddbe1ea2da1e9b7445d0430c558a7c26b3ab94be7858fb5f94af4c7b520e11d"
+  },
+  "outputs": {
+    "art/.village/ada.glb": "b08205182d4bbc0acaec0783fcc5e6ccf6898ddcbf2adeed5a23f01ed8757160",
+    "art/.village/bram.glb": "f2cae00f25c4f540bb8654a3e9c05941fe22c1ba053ab483e7dbd3aef8b65898",
+    "art/.village/clear.glb": "e108894c8afd0329536b772e5f8e2d4051f5192cdbbce21fb13adae8003201c7",
+    "art/.village/cleo.glb": "18bd34eff88bc6abdf50e407171f4c0b4c5ff0acab27be90d9251fcf32bc093c",
+    "art/.village/crop_cabbage.glb": "4bf551046cd74ed042816b536bb80c19af034de8973713f1896edc3ab829672f",
+    "art/.village/crop_lavender.glb": "5ba3ec7a51046b6cf9607d08261a203449298bdf0c6f8baf1a475b459d938ead",
+    "art/.village/crop_tomato.glb": "8c0e4c883f61b2ade444811cdd42e974f9505755e81621dd16c60c2f3db3b207",
+    "art/.village/crop_wheat.glb": "42b53ce87025a92684b796750ad139a6a79dba27ffca3b56369a1fab95fbe066",
+    "art/.village/dov.glb": "1935539c6b15ded175f48b4a8f37936ca24e9cdf8b3fc91c6a8c37314f94ae0e",
+    "art/.village/eli.glb": "8a303312e93b2b5b9cdb6a9032951e0d929ed47ad4498f54b560966c1d78884e",
+    "art/.village/house_bed.glb": "8ae8885b8759ac23ebb279da64dd3b233eb336f942f530cf2400148c738a1cbf",
+    "art/.village/house_table.glb": "6aff8068deb5381be120fb4a964c734c041800dfccf18117e5eb7548fe998f52",
+    "art/.village/lantern_post.glb": "712729852facc2b6f1758aa4aa7c11d1231e05ee629b5f45e18d54a489e7ca49",
+    "art/.village/market_stall.glb": "2c45655fe373db588c6a102bd051210d9721ef49164e3bfc38339eee2116f23f",
+    "art/.village/shop_counter.glb": "c081b2d89ea764a75af69cad8ba4a21ab9dbd7a0fa9cb144e46165af347f18e6",
+    "art/.village/well.glb": "ae1b1cedcf3f57f547f3c9142c758949528f92b5eedb94d96bfde1988a96341a",
+    "textures/village_baked.normal.png": "f803792cce1249f359c8e9d952956879447fdb60acd7b38cb926101a13d6d5c6",
+    "textures/village_baked.png": "8be58c7998ab775caf3d426c77b6c6ab8e202193eabcb7952620f913ed8eaf0f",
+    "textures/village_baked.sheet": "f5e7caf1e8b0eaf7d94f0e49db9aa75feb3e0c727260004447ecc01d340ccd89",
+    "textures/village_baked.surface.png": "ca663fe11451b2268e4953aaa82aecf214aa4e367a64d2394a4c5c77687cf735"
+  }
+}

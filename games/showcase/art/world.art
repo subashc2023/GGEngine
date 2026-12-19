@@ -1,0 +1,15 @@
+// The open-world streaming scene's 3D terrain tile and desert monument landmarks, exported
+// directly as GLBs for `scenes/world.ron` and `world_cell()`.
+(
+    blender: Some((
+        script: "world.py",
+        writes: [
+            "models/world_terrain.glb",
+            "models/world_mesa.glb",
+            "models/world_arch.glb",
+            "models/world_tower.glb",
+            "models/world_monolith.glb",
+        ],
+    )),
+    bake: None,
+)

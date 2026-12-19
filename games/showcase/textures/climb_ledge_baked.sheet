@@ -1,0 +1,23 @@
+(
+    look: Some("ortho"),
+    models: [
+        "ledge",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (266, 30),
+    cell: (262, 26),
+    gutter: 2,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.0,
+    span: 4.09375,
+    pivot: (0.0, 0.0),
+    camera: (0.0, 0.0, 0.0, 1.0),
+    glow: 0.0,
+)

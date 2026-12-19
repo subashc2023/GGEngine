@@ -1,0 +1,25 @@
+{
+  "inputs": {
+    "art/factory_tiles.art": "5bec7f1affc0a09b4bbcad102180c148784de2f3f7047d9a61d9f9a21854b57a",
+    "art/factory_tiles.py": "7223b5fa18b1d639e4dbdbc223793d2b0b1905e2a712eb6e95e7f34224ffe8a6",
+    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+  },
+  "outputs": {
+    "art/.factory_tiles/belt_corner.glb": "89d226c333c1ad8579686c261c3c82590216ff2fd4fba2dc94e19b687b534a4e",
+    "art/.factory_tiles/belt_tmerge.glb": "9d19172b0849086e382c3eb8145a2a223c807567d0e3c0439fcce09b46a2ab44",
+    "art/.factory_tiles/concrete_0.glb": "5d953f899521558f9f9342c9880f013cb1129f91ce78523c0bdcf57677d260f7",
+    "art/.factory_tiles/concrete_1.glb": "c617cd20ea67090766b36e107cf89af165b146428225680e4f4432ef6a30cc4b",
+    "art/.factory_tiles/concrete_2.glb": "dea3a9035795accd7f841fd3d05d7af1dae8abe8367795c7b371eb5df8dd550a",
+    "art/.factory_tiles/concrete_3.glb": "23c18430c24325850a365a025917ac0543c9b1b0d9748e1d345bd137b1cba3ad",
+    "art/.factory_tiles/grating.glb": "57f2d097e90abd8e5a755a44b6d50602d0e3429330aa9c01c1b07d5ccddccbe9",
+    "art/.factory_tiles/hazard_concrete.glb": "3c4b124ed4c9b206aa0fa4e7f8f8bb5991ec56d8e696e1f3009d22d458faeaa9",
+    "art/.factory_tiles/item_ore.glb": "00df84d67fd2c8532bbbd6c42c61110c4fb074906622dd770d686f50ec3eee89",
+    "art/.factory_tiles/item_plate.glb": "2886584d8df93ce900e7da13afd8b568bae3b23b3375ea8804b09ea68e4a3304",
+    "art/.factory_tiles/pipe.glb": "b9ad800e4349e6e30cdcc4a87bbbed6f6ab6cfc58de12b99c9088ad30d35f8b7",
+    "art/.factory_tiles/pole.glb": "b3870dfa91da3eb99bf4460b07657718200f3c8382c7afcd3fe77747f34e8d26",
+    "textures/factory_tiles_baked.normal.png": "5c72107468046607ec4bed2122325cb2d62b63ad89b4bba40117da1410189367",
+    "textures/factory_tiles_baked.png": "76468e42ecb23c30cdd8fbc7c65d8e16138c85e27d4d87f4a95e3c51c2967452",
+    "textures/factory_tiles_baked.sheet": "bd37c6199839105eb29cb801ce4ee11af3017536af7652a1581c488c4bf3fb3c",
+    "textures/factory_tiles_baked.surface.png": "4faa54e41d89c5893a36c3b3362cb2570731f9257de8c055cc03caff3eb74194"
+  }
+}

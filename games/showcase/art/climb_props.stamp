@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "art/climb_props.art": "1822f302486010813acc1a18fc8dad8a9a2b5cee6a26591ce3496b24093ed72a",
+    "art/climb_props.py": "f7e3242da55c5d4ccc7aeab99dfe50866378f49f3a65e1d5a501b76796aaad33",
+    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+  },
+  "outputs": {
+    "art/.climb_props/climber.glb": "a6b337ad22cc574ecbe383376f2e71308ddfab9662578d96a287abe868b060c3",
+    "art/.climb_props/goal.glb": "0c8205253601efa27aa70286da54b9b1d702070e415d016451c7f03e06ed6f04",
+    "textures/climb_bg.png": "399d68c43ca1de1e8ed738c29834be42c1dc5fb1e337b929a99b8f51b0e84e90",
+    "textures/climb_props_baked.normal.png": "a02f391a39f530dcf2452160f54504a54862ed98b5289fd73c1173fedf4d0be4",
+    "textures/climb_props_baked.png": "63fc19ac1e17b6ec704da3d13c86b644de981a5eb24f6938265dda96d4206fdb",
+    "textures/climb_props_baked.sheet": "bca583a9b5a423dedfe39a44f10262dd059a3e428975667dd038603e9163abfc",
+    "textures/climb_props_baked.surface.png": "fb40deb4ca992ad46f53531a42ee15729b1289f654c39eef8de8c2623b73dfd3"
+  }
+}

@@ -1,0 +1,22 @@
+// The talk scene's central courtyard fountain, baked in the oblique look round its pivot:
+// an octagonal carved limestone basin, tiered central urn spout and sparkling turquoise water.
+(
+    blender: Some((
+        script: "talk_fountain.py",
+        writes: [
+            "art/.talk_fountain/fountain.glb",
+        ],
+    )),
+    bake: Some((
+        models: [
+            "art/.talk_fountain/fountain.glb",
+        ],
+        sheet: "textures/talk_fountain_baked",
+        look: "oblique",
+        frame: Pivot,
+        directions: Some(1),
+        gutter: 2,
+        columns: 1,
+        shadow: false,
+    )),
+)

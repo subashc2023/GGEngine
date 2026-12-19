@@ -1,0 +1,21 @@
+// The climb scene's one-way iron-bound oak bridge ledge (4.0 x 0.3 m), baked under ortho.
+(
+    blender: Some((
+        script: "climb_ledge.py",
+        writes: [
+            "art/.climb_ledge/ledge.glb",
+        ],
+    )),
+    bake: Some((
+        models: [
+            "art/.climb_ledge/ledge.glb",
+        ],
+        sheet: "textures/climb_ledge_baked",
+        look: "ortho",
+        frame: Pivot,
+        directions: Some(1),
+        gutter: 2,
+        columns: 1,
+        shadow: false,
+    )),
+)

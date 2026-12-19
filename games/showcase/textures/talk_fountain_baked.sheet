@@ -1,0 +1,23 @@
+(
+    look: Some("oblique"),
+    models: [
+        "fountain",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+    ],
+    size: (158, 206),
+    cell: (154, 202),
+    gutter: 2,
+    columns: 1,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.4142135,
+    span: 2.40625,
+    pivot: (0.0, -0.11881188),
+    camera: (0.38268346, 0.0, 0.0, 0.9238795),
+    glow: 0.0,
+)

@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "art/caves_actor.art": "0a12abd6810ae7275a55e0a75aed8c101aaf5c88f604904b2338d0b62c3a87d5",
+    "art/caves_actor.py": "cf2375d3023202131bceb420696e36974a1223c53669afe4d2f8b38b1a470dd0",
+    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+  },
+  "outputs": {
+    "art/.caves_actor/miner.glb": "3bd0e5db44fad5338edcf4252d595f81a0a9dc8d5be997dfdb359d2a6c5719a8",
+    "textures/caves_actor_baked.normal.png": "d7f1c32b37e97357530fbe7b3af231ffc5a6adb62f7059684a1dc61e9cbe6004",
+    "textures/caves_actor_baked.png": "d9d0083bd5379e71cb35a24e4b34004a7b0668650a93e1ba6fefb63d544a8200",
+    "textures/caves_actor_baked.sheet": "b7c0058567d2d91f244a51be8a565883ed2623c79760bb2ee76fb498821592fd",
+    "textures/caves_actor_baked.surface.png": "3fde5b7a88f6f34ec28c829da8d5a6db5f976c6875837d378d1e9b708d9924e5",
+    "textures/caves_sky.png": "73ddc08fa5cbb6ea09807d7df6091cbc7085357c71ec80184c8122d57e1f281d"
+  }
+}

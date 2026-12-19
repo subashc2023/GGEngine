@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "art/factory_machines.art": "e258847c4be17f89eef927a42d469bf9defdb2290d7f741e8603e5d13b84f834",
+    "art/factory_machines.py": "64012bd03819c8e4b1fed4b2526e681eb19894f85247e98652daaf31ca69476a",
+    "looks/ortho.ron": "77d6301556059fe5c1bf004f8a5d3ecc7714085406778d79686703d8c35aaff3"
+  },
+  "outputs": {
+    "art/.factory_machines/generator.glb": "cbf66f773e7348c29b0dfeeb8217ecf07e5fe9aa0a60a084d176418eb1034aea",
+    "art/.factory_machines/miner.glb": "1bcd2d42bb461cc4efe69fdb8b434dcbb499f2cf9497cf50cc2fe8083cec88e4",
+    "art/.factory_machines/sink_hopper.glb": "adb5017e656363b6e4351baa68148200914717aadd3b66f1b75293b0a0353a8b",
+    "art/.factory_machines/smelter.glb": "16d241029f17669d41af4c365c70cd6431897dc92acd68d4e06cf164f8fb69f2",
+    "textures/factory_machines_baked.normal.png": "16267860b1265209d663d620bea727bc8ff381041a0c25775f9c86338442f477",
+    "textures/factory_machines_baked.png": "10852d5e697385bbcdfbe0cbc7f2d08377cfae4d5af5b02a5ce94a3998eb235d",
+    "textures/factory_machines_baked.sheet": "6d1a6c39d0b16f81627ce2357a7da86e1495110da7d66df45ca72cf03689c1c5",
+    "textures/factory_machines_baked.surface.png": "3ec3fa688494f1c00014eeeaeee2619419284797ce98fb6ba1ca415e78e71721"
+  }
+}

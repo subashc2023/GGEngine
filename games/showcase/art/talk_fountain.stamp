@@ -1,0 +1,13 @@
+{
+  "inputs": {
+    "art/talk_fountain.art": "e84752d6bb1e40a9240f0223e909b1d5027b09c2a209fd99ee086a957db33940",
+    "art/talk_fountain.py": "9e8ac24de9410a23fc026e7f07e36dcfb6977f611f3b1b0aaa0ab175f702bbed"
+  },
+  "outputs": {
+    "art/.talk_fountain/fountain.glb": "22c6dbcefe644f979dae12ace8b2a7b7228cb34c0d4dd4c067edf533dab7cba4",
+    "textures/talk_fountain_baked.normal.png": "cfc5570498bacca5b0c66d53d43dc5d6cac3707aa6ec7c87883515431a62c4a7",
+    "textures/talk_fountain_baked.png": "0be0784e54a9e24a99e0a7c71ed2ed69baae98984c767f046051b4ab8e9e788e",
+    "textures/talk_fountain_baked.sheet": "5f5e293c8c4a3e0b4778cf8d3ffe0ad24e39269d9d977b61f5194d32034c9732",
+    "textures/talk_fountain_baked.surface.png": "5427422f178be62aec21c519a25b7fee8ae1a70befade9be04f4988851f92b0b"
+  }
+}

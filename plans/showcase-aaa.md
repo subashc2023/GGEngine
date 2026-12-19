@@ -1,7 +1,7 @@
 # The showcase at an AAA console bar
 
 Status: audit done and first fixes made (2026-12-14). Items 1 (as option A), 2, 3 and 4 done
-(2026-12-15); item 5 done (2026-12-18); item 6 open.
+(2026-12-15); item 5 done (2026-12-18); item 6 done (2026-12-19).
 
 ## Goal
 
@@ -140,8 +140,12 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
    - Glowing 2D tiles and Fields' flames ([tile-glow.md](tile-glow.md)): done (2026-12-18) —
      `Tile::glow` adopted in Caves and Fortress (with dusk `TileLight`), and rising flames + point
      lights in Fields.
-6. **Art**: characters, props and tile sets for the D-grade scenes, made with `gg art`. This is the
-   largest item.
+6. **Art**: done (2026-12-19). All seven D-grade scenes (`climb`, `caves`, `colony`, `factory`,
+   `village`, `talk`, `world`) upgraded to B+/A- console craft with 14 new `gg art` recipes,
+   `looks/ortho.ron` for side-view and top-down orthographic bakes, reused `terrain_baked` sheets,
+   2D PBR lighting rigs (moonlit sconces, warm hearths, smelter/generator glow, street lanterns),
+   five sculpted 3D PBR desert-canyon models in `world_cell()` under physical `Sky::Atmosphere`
+   with seamless horizon haze, and freshly recorded `crossing.recording`.
 
 The development build's tick cost (Fox, 3D physics) is left alone: optimizing gg-sim in development
 builds is a build-time trade, listed in PLAN's Deferred ("Faster development builds").

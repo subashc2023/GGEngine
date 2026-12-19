@@ -1,0 +1,13 @@
+{
+  "inputs": {
+    "art/colony_table.art": "dd199310a9d888591898b2abae61e375ee899cb454133ad8d1bb986baddf9473",
+    "art/colony_table.py": "352b08553ea9911c13fd596ab32256e6b8348d00fe60961954f32ceb247f241c"
+  },
+  "outputs": {
+    "art/.colony_table/table.glb": "9f4205ee4f7a6de63b0b962e79b6f4ed0980798d07125a99689f20fa93d9ee67",
+    "textures/colony_table_baked.normal.png": "7d42db786fee59258eef1adb7614feec3af504850cb4f25141eb5f348a548c7b",
+    "textures/colony_table_baked.png": "c8fac3ad18484147afa4a88ad54a747b3ef98d34fbb27b2b327d5dd5dfa025db",
+    "textures/colony_table_baked.sheet": "7a4c8d1b18b55bf74079bf03b795388d8459b7535f04e68cb221e04f7bfb67d4",
+    "textures/colony_table_baked.surface.png": "bd2cad4c8c84b36a0aea9d4bdaa0374b3a2eb38e849f6cc971f0cbb4902035d1"
+  }
+}

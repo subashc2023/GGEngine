@@ -1,0 +1,25 @@
+// The climb scene's character and summit beacon props, baked at 64 px/m under ortho.
+// Cell 0: Climber (0.75 x 1.0 m). Cell 1: Goal Shrine / Beacon (1.0 x 1.2 m).
+(
+    blender: Some((
+        script: "climb_props.py",
+        writes: [
+            "art/.climb_props/climber.glb",
+            "art/.climb_props/goal.glb",
+            "textures/climb_bg.png",
+        ],
+    )),
+    bake: Some((
+        models: [
+            "art/.climb_props/climber.glb",
+            "art/.climb_props/goal.glb",
+        ],
+        sheet: "textures/climb_props_baked",
+        look: "ortho",
+        frame: Pivot,
+        directions: Some(1),
+        gutter: 2,
+        columns: 2,
+        shadow: false,
+    )),
+)

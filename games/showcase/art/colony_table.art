@@ -1,0 +1,22 @@
+// The colony scene's dining table, baked in the oblique look round its pivot: a heavy oak plank
+// trestle table set with plates, stew pot, bread, cheese and mugs.
+(
+    blender: Some((
+        script: "colony_table.py",
+        writes: [
+            "art/.colony_table/table.glb",
+        ],
+    )),
+    bake: Some((
+        models: [
+            "art/.colony_table/table.glb",
+        ],
+        sheet: "textures/colony_table_baked",
+        look: "oblique",
+        frame: Pivot,
+        directions: Some(1),
+        gutter: 2,
+        columns: 1,
+        shadow: false,
+    )),
+)
