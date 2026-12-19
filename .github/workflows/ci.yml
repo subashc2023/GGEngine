@@ -94,8 +94,8 @@ jobs:
           if [ -z "${GG_SKIP_GPU_TESTS:-}" ]; then
             pkgs="$pkgs libvulkan1 mesa-vulkan-drivers vulkan-validationlayers"
           fi
-          apt-get update
-          apt-get install -y --no-install-recommends $pkgs
+          apt-get -o Acquire::Retries=3 update
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends $pkgs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # gg-renderer's build compiles its shaders with slangc, which the Vulkan SDK ships, and games'
       # shaders compile with it as they run: in the tests on every runner, and in the sandbox. CI
