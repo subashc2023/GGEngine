@@ -26,7 +26,16 @@
 //
 // What's let through is `least` or more, the opacity's cap, over the whole way.
 
+#pragma once
+
 #include "common.slang"
+
+#if !defined(GG_MEDIUM_T_EPS)
+#define GG_MEDIUM_T_EPS
+// Transmittance floor when inverting medium attenuation (`unhazed`, `unfogged`), preventing
+// division blow-up and fp16 quantization noise in opaque fog or distant haze.
+static const float MEDIUM_T_EPS = 0.05;
+#endif
 
 // 1 over a sphere's 4π steradians: an isotropic phase function's value.
 static const float PER_STERADIAN = 0.0795774715;
@@ -74,17 +83,24 @@ float fog_phase(float g, float3 way, float3 to_light) {
     return PER_STERADIAN * (1.0 - g * g) / (spread * sqrt(spread));
 }
 
+// The light `fog` scatters toward the eye, exposed, per unit of light it takes out, seen along
+// `way`: the ambient light times `sky` (modulated by sky `irradiance` when `specular_levels > 0`),
+// and the sun's times its phase and `sunlit`, a channel each.
+float3 fog_light_of(Fog fog, uint irradiance, uint specular_levels, float3 way, float3 sunlit,
+                    float sky) {
+    float3 light = fog.ambient * sky;
+    if (specular_levels > 0) {
+        SamplerState clamp_ = samplers[LINEAR_CLAMP];
+        light *= cubes[irradiance].SampleLevel(clamp_, way, 0.0).rgb;
+    }
+    return light + fog.sun * (sunlit * fog_phase(fog.anisotropy, way, fog.to_sun));
+}
+
 // The light the fog scatters toward the eye, exposed, per unit of light it takes out, seen along
 // `way`: the ambient light times `sky`, the share of the sky's light reaching the point, and the
 // sun's times its phase and `sunlit`, a channel each.
 float3 fog_light(Frame frame, float3 way, float3 sunlit, float sky) {
-    Fog fog = frame.fog;
-    float3 light = fog.ambient * sky;
-    if (frame.specular_levels > 0) {
-        SamplerState clamp_ = samplers[LINEAR_CLAMP];
-        light *= cubes[frame.irradiance].SampleLevel(clamp_, way, 0.0).rgb;
-    }
-    return light + fog.sun * (sunlit * fog_phase(fog.anisotropy, way, fog.to_sun));
+    return fog_light_of(frame.fog, frame.irradiance, frame.specular_levels, way, sunlit, sky);
 }
 
 // How deep among the volume's slices `distance` from the eye is: 0 at the eye, 1 at its reach. The
@@ -111,15 +127,22 @@ float4 volume_sums(Fog fog, float3 origin, float3 way, float distance) {
     return float4(sums.rgb * near, lerp(1.0, sums.a, near));
 }
 
-// What the frame's fog does to light from `distance` along `way`, a unit vector, from `origin`, or
-// from infinitely far if `endless`: rgb, the light it scatters toward the eye, exposed; a, the
-// share it lets through.
-float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool endless) {
-    Fog fog = frame.fog;
+// Adjusts `fog.start` for a secondary ray starting at `origin` so total optical path length from
+// `camera` respects `fog.start` without skipping fog on reflections or refractions past it.
+Fog fog_from(Fog fog, float3 camera, float3 origin) {
+    fog.start = max(fog.start - length(origin - camera), 0.0);
+    return fog;
+}
+
+// What `fog` does to light from `distance` along unit `way` from `origin`, or from infinitely far
+// if `endless`: rgb, the light it scatters toward the eye, exposed; a, the share it lets through.
+// Uses the volume's sums when `fog.sums != 0`, and closed-form height fog beyond or without it.
+float4 fog_along_with(Fog fog, uint irradiance, uint specular_levels, float3 origin, float3 way,
+                      float distance, bool endless) {
     if (!(fog.density > 0.0)) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    float3 light = fog_light(frame, way, float3(fog.sun_share), 1.0);
+    float3 light = fog_light_of(fog, irradiance, specular_levels, way, float3(fog.sun_share), 1.0);
     if (fog.sums == 0) {
         float through = max(transmittance(fog, origin, way, 0.0, distance, endless), fog.least);
         return float4(light * (1.0 - through), through);
@@ -135,6 +158,22 @@ float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool en
     float through = max(sums.a, fog.least);
     float lost = 1.0 - sums.a;
     return float4(lost > 1e-6 ? sums.rgb * ((1.0 - through) / lost) : sums.rgb, through);
+}
+
+// Closed-form analytic height fog (`sums == 0`) along a secondary ray from `origin` along unit
+// `way` for `distance` (or to infinity if `endless`).
+float4 fog_along_analytic(Fog fog, uint irradiance, uint specular_levels, float3 origin, float3 way,
+                          float distance, bool endless) {
+    fog.sums = 0;
+    return fog_along_with(fog, irradiance, specular_levels, origin, way, distance, endless);
+}
+
+// What the frame's fog does to light from `distance` along `way`, a unit vector, from `origin`, or
+// from infinitely far if `endless`: rgb, the light it scatters toward the eye, exposed; a, the
+// share it lets through.
+float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool endless) {
+    return fog_along_with(frame.fog, frame.irradiance, frame.specular_levels, origin, way, distance,
+                          endless);
 }
 
 // The ray the view sees a point along, and the point's distance on it.
@@ -172,6 +211,15 @@ float4 fog_at(Frame frame, float3 world) {
 // `BRIGHTEST`: a sharp lobe toward a bright sun scatters more.
 float4 fogged(float4 fog, float4 color) {
     return float4(min(color.rgb * fog.a + fog.rgb, BRIGHTEST), color.a);
+}
+
+// Removes height fog `fog` (from `fog_at` or `fog_along_with`) from `color`, clamping
+// transmittance at `MEDIUM_T_EPS`.
+float3 unfogged(float4 fog, float3 color) {
+    if (fog.a >= 1.0 && all(fog.rgb == float3(0.0))) {
+        return color;
+    }
+    return max((color - fog.rgb) / max(fog.a, MEDIUM_T_EPS), 0.0);
 }
 
 // `fogged` for alpha multiplied in: of an additive color, alpha 0, the fog lets its share through

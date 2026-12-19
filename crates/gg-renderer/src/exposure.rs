@@ -228,7 +228,8 @@ impl ExposurePass {
         size: [u32; 2],
         from_viewport: bool,
     ) -> Plan {
-        let bins = graph.buffer("exposure histogram", BINS * 4);
+        // Three uint32 words per bin: pixel count, then 64-bit fractional sum (low, high).
+        let bins = graph.buffer("exposure histogram", BINS * 12);
         let metered = graph.buffer(METERED[usize::from(from_viewport)], 8);
         let clear = (graph.compute(label!("exposure clear")).write_buffer(bins)).add();
         let histogram = (graph.compute(label!("exposure histogram")))
@@ -416,7 +417,7 @@ impl Adapting {
 mod tests {
     use super::*;
 
-    /// The meter's log2 luminance in the middle of bin `bin`, as the shader averages a bin's.
+    /// The log2 luminance in the middle of bin `bin`.
     fn middle(bin: u32) -> f32 {
         LOWEST + (bin as f32 + 0.5) / PER_STOP
     }

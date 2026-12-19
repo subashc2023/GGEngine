@@ -950,19 +950,23 @@ float3 specular_reflectance(Frame* frame, float* tables, Surface surface, float 
 //   twice) and scales `geom_spec` to fill the complementary share without floor bleed. When
 //   inactive, the pre-existing sky path runs unchanged.
 float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric, float occlusion,
-                 float taken, uint2 pixel, bool taps, bool solid, out float3 reflectance,
-                 out float3 specular_light, out float3 bounce_only) {
+                 float mat_occlusion, float taken, float verified_sky, uint2 pixel, bool taps,
+                 bool solid, out float3 reflectance, out float3 specular_light,
+                 out float3 bounce_only) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 normal = surface.normal;
     float n_dot_v = surface.n_dot_v;
     float roughness = surface.roughness;
     float3 kept = diffuse_kept(surface);
     float spec_occ = specular_occlusion(n_dot_v, occlusion, roughness);
+    float sky_unoccluded = verified_sky * (1.0 - smoothstep(0.10, 0.45, roughness));
+    float mat_spec_occ = specular_occlusion(n_dot_v, mat_occlusion, roughness);
+    float sky_spec_occ = lerp(spec_occ, mat_spec_occ, sky_unoccluded);
     float ssr_left = saturate(1.0 - taken);
     reflectance = specular_reflectance(frame, tables, surface, dielectric);
     if (frame.probes.irradiance == 0) {
         bounce_only = float3(0.0);
-        float shown = spec_occ * ssr_left;
+        float shown = sky_spec_occ * ssr_left;
         float3 irradiance = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
         if (solid) {
             irradiance = max(irradiance - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
@@ -1009,8 +1013,9 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
         float above = max(0.5 * (1.0 + max(dot(surface.vertex_normal, R), 0.0)), 0.25);
         float norm_vis_R = saturate(sky_vis_R / above);
         float spec_sky_vis = lerp(smoothstep(0.0, 0.35, norm_vis_R), norm_vis_R, roughness);
-        geom_spec *= saturate((1.0 - spec_sky_vis) / max(1.0 - sky_vis_R, 1e-4));
-        float sky_vis_occ = min(spec_sky_vis, spec_occ);
+        float eff_sky_vis = lerp(spec_sky_vis, 1.0, sky_unoccluded);
+        geom_spec *= saturate((1.0 - eff_sky_vis) / max(1.0 - sky_vis_R, 1e-4));
+        float sky_vis_occ = min(eff_sky_vis, sky_spec_occ);
         float sky_shown = sky_vis_occ * ssr_left;
         if (sky_shown > 0.0) {
             float3 prefiltered;
@@ -1125,12 +1130,13 @@ static const uint REFLECTED_LEVELS = 7;
 static const float BLUR_PER_ALPHA = 1.093;
 
 // What a level of the reflections holds round a pixel: sums of light times its trust, of trust, of
-// the share covered, and of spread times trust.
+// the share covered, of spread times trust, and of RT-verified sky escape weighted by coverage.
 struct Around {
     float3 light;
     float trust;
     float covered;
     float spread;
+    float verified;
 };
 
 // Level `level` of the reflections (`colors`) and their surfaces round `pixel`, read smoothly: a
@@ -1154,7 +1160,7 @@ Around around(Texture2D colors, Texture2D surfaces, Texture2D planes, uint2 pixe
     float2 t = at - nearest;
     float2 weights[3] = { 0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t) };
     float plane_sigma = max(0.02 * own_z, 0.5 * step * pixel_world);
-    Around sum = { float3(0.0), 0.0, 0.0, 0.0 };
+    Around sum = { float3(0.0), 0.0, 0.0, 0.0, 0.0 };
     for (int y = 0; y < 3; y++) {
         for (int x = 0; x < 3; x++) {
             int2 texel = int2(nearest) + int2(x - 1, y - 1);
@@ -1185,6 +1191,9 @@ Around around(Texture2D colors, Texture2D surfaces, Texture2D planes, uint2 pixe
             sum.trust += weight * color.a;
             sum.covered += weight * covered;
             sum.spread += weight * surface.w;
+            // Subtract `1.002 * plane.x` (above half-float unit-normal rounding error) so non-RT
+            // pixels decode to exact 0 while RT-verified sky (`norm_len == 2 * plane.x`) stays 1.
+            sum.verified += weight * max(norm_len - plane.x * 1.002, 0.0) / 0.998;
         }
     }
     return sum;
@@ -1194,6 +1203,13 @@ Around around(Texture2D colors, Texture2D surfaces, Texture2D planes, uint2 pixe
 // is round it.
 float4 mean_of(Around around, float4 own) {
     return around.covered > 1.0e-4 ? float4(around.light, around.trust) / around.covered : own;
+}
+
+// `around`'s RT-verified sky fraction per pixel covered; `own_verified` where too little alike is
+// round it.
+float mean_verified_of(Around around, float own_verified) {
+    return around.covered > 1.0e-4 ? saturate(around.verified / max(around.covered, 1.0e-6))
+                                   : own_verified;
 }
 
 // The variance, in pixels squared, of a point's blur at level `level` past the first: of the
@@ -1243,7 +1259,8 @@ float2 curve(Texture2D surfaces, uint2 pixel, float3 normal) {
 // variance. On a curve the lobe spans fewer pixels: a ball's reflection stays on its side facing
 // what it shows, read from levels fine enough not to swim as the view turns. It takes in only
 // surfaces facing as the pixel's does, and its share is their mean trust.
-float4 reflection(Frame* frame, uint2 pixel, float roughness) {
+float4 reflection(Frame* frame, uint2 pixel, float roughness, out float verified_sky) {
+    verified_sky = 0.0;
     Reflected reflected = frame.reflections;
     if (reflected.colors == 0) {
         return float4(0.0);
@@ -1269,14 +1286,19 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
     float4 own = colors.Load(at);
     float4 surface = surfaces.Load(at);
     // None where the trace found nothing opaque.
-    if (!(dot(surface.xyz, surface.xyz) > 0.0)) {
+    float own_len2 = dot(surface.xyz, surface.xyz);
+    if (!(own_len2 > 0.0)) {
         return float4(0.0);
     }
     float2 own_plane = planes.Load(at).xy;
     if (!(own_plane.x > 0.0) || !(own_plane.y > 0.0)) {
         return float4(0.0);
     }
-    float3 normal = normalize(surface.xyz);
+    float own_len = sqrt(own_len2);
+    float own_verified = saturate((own_len - 1.002) / 0.998);
+    // Assign before early returns so open mirror floors seeing only sky still lift GTAO/probe AO.
+    verified_sky = own_verified * fade;
+    float3 normal = surface.xyz / own_len;
     float own_z = own_plane.x / own_plane.y;
     float3 own_pos = float3(((float2(pixel) + 0.5) * rp.view_mul + rp.view_add) * own_z, own_z);
     float pixel_world = own_z * max(abs(rp.view_mul.x), abs(rp.view_mul.y));
@@ -1314,19 +1336,24 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
     float below = upper == 1 ? 0.0 : level_variance(upper - 1);
     float f = saturate((variance - below) / (level_variance(upper) - below));
     float4 mean = float4(0.0);
+    float mean_verified = 0.0;
     for (uint i = 0; i < 2; i++) {
         uint level = upper - 1 + i;
         float share = i == 0 ? 1.0 - f : f;
         // Each read only where it adds a visible share.
         if (share > 1.0 / 1024.0) {
-            float4 blurred = level == 0
-                ? own
-                : mean_of(around(colors, surfaces, planes, pixel, level, normal, own_pos, own_z,
-                                 pixel_world, rp.view_mul, rp.view_add),
-                          own);
-            mean += share * blurred;
+            if (level == 0) {
+                mean += share * own;
+                mean_verified += share * own_verified;
+            } else {
+                Around nb = around(colors, surfaces, planes, pixel, level, normal, own_pos, own_z,
+                                   pixel_world, rp.view_mul, rp.view_add);
+                mean += share * mean_of(nb, own);
+                mean_verified += share * mean_verified_of(nb, own_verified);
+            }
         }
     }
+    verified_sky = saturate(mean_verified) * fade;
     if (!(mean.a > 0.0)) {
         return float4(0.0);
     }
@@ -1652,7 +1679,8 @@ float3 passing(Frame* frame, Material material, float3 world, float3 geometric,
 float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 world,
            float3 geometric, float3 interpolated, float4 tangent, bool front, float4 color,
            float4 surface, float roughness, float2 mapped, float occlusion, float3 emission,
-           float4 reflection, uint2 pixel, bool taps, bool solid) {
+           float4 reflection, uint2 pixel, bool taps, bool solid, float mat_occlusion,
+           float verified_sky) {
     if (frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT) {
         return surface_in_mode(frame.view_mode, material, interpolated, tangent, front, color,
                                surface, roughness, mapped, occlusion, emission);
@@ -1694,8 +1722,9 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
     if (frame.specular_levels > 0 || frame.probes.irradiance != 0) {
         float3 reflectance;
-        sky_diffused = sky_light(frame, coat, lit, dielectric, occlusion, reflection.a, pixel,
-                                 taps, solid, reflectance, sky_reflected, bounce_indirect);
+        sky_diffused = sky_light(frame, coat, lit, dielectric, occlusion, mat_occlusion,
+                                 reflection.a, verified_sky, pixel, taps, solid, reflectance,
+                                 sky_reflected, bounce_indirect);
         mirrored = reflection.rgb * reflection.a * reflectance;
     } else if (reflection.a > 0.0) {
         float3 reflectance = specular_reflectance(frame, coat, lit, dielectric);
@@ -1766,4 +1795,14 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
         return float4(min(shown, BRIGHTEST), color.a);
     }
     return float4(min(hazed(frame, world, shown), BRIGHTEST), color.a);
+}
+
+// Convenience overload for callers without separate material AO or RT-verified sky (e.g. sprites).
+float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 world,
+           float3 geometric, float3 interpolated, float4 tangent, bool front, float4 color,
+           float4 surface, float roughness, float2 mapped, float occlusion, float3 emission,
+           float4 reflection, uint2 pixel, bool taps, bool solid) {
+    return lit(frame, lights, coat, material, world, geometric, interpolated, tangent, front, color,
+               surface, roughness, mapped, occlusion, emission, reflection, pixel, taps, solid,
+               occlusion, 0.0);
 }

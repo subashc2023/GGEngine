@@ -2139,8 +2139,10 @@ pub(crate) fn exposure_meters_between_its_percentiles() {
             ..instant
         };
         let (ev100, _) = metered(&mut stores, auto_exposure, &none, Antialiasing::None);
+        // Exact log2 metering preserves both the RGBA16F sky texture's and the RGBA16F HDR
+        // target's ~0.0007-stop quantization steps (especially under truncate-toward-zero stores).
         assert!(
-            (ev100 - (mean + 3.0)).abs() < 1e-3,
+            (ev100 - (mean + 3.0)).abs() < 2e-3,
             "between {low_percentile} and {high_percentile}, {ev100}, not {}",
             mean + 3.0
         );
@@ -2156,7 +2158,7 @@ pub(crate) fn exposure_meters_between_its_percentiles() {
     let (ev100, pixel) = metered(&mut stores, instant, &canvas, Antialiasing::None);
     let mean = (BRIGHT + DARK) / 2.0;
     assert!(
-        (ev100 - (mean + 3.0)).abs() < 1e-3,
+        (ev100 - (mean + 3.0)).abs() < 2e-3,
         "under a canvas of white, {ev100}, not {}",
         mean + 3.0
     );
@@ -2164,7 +2166,7 @@ pub(crate) fn exposure_meters_between_its_percentiles() {
     let mut antialiased = [Antialiasing::Taa, Antialiasing::Smaa].map(|antialiasing| {
         let (ev100, _) = metered(&mut stores, instant, &none, antialiasing);
         assert!(
-            (ev100 - (mean + 3.0)).abs() < 1e-3,
+            (ev100 - (mean + 3.0)).abs() < 2e-3,
             "antialiased as {antialiasing:?}, {ev100}, not {}",
             mean + 3.0
         );
@@ -2178,7 +2180,7 @@ pub(crate) fn exposure_meters_between_its_percentiles() {
     shown(&mut stores, black);
     let (ev100, _) = metered(&mut stores, instant, &none, Antialiasing::None);
     assert!(
-        (ev100 - (DARK + 3.0)).abs() < 1e-3,
+        (ev100 - (DARK + 3.0)).abs() < 2e-3,
         "under a black sky, {ev100}, not {}",
         DARK + 3.0
     );
@@ -2820,6 +2822,96 @@ pub(crate) fn auto_exposed_frames_match_their_reference() {
     let frames = side_by_side_of(&[&bright, &first, &second, &dark], SIZE, SIZE);
     shut_down(renderer);
     compare("auto_exposure", SIZE * 4, SIZE, &frames);
+}
+
+/// A still view on a histogram bin boundary settles without cycling between adjacent bins.
+///
+/// The uniform sky sits at 2^12 cd/m², placing every pixel squarely on the boundary between bins
+/// 191 and 192 (`stops * PER_STOP == 192.0`) for a target EV100 of 15.0. With 80×80 = 6,400
+/// pixels, sub-bin fractional sums also carry past 2^32 whenever fp16 rounding lands in bin 191.
+/// After settling, the final 10 frames stay within 0.002 stops of 15.0, move less than 0.002 stops
+/// between consecutive frames (against the 0.125-stop jump of midpoint binning), and produce
+/// identical 8-bit pixels.
+pub fn auto_exposure_does_not_cycle_on_a_histogram_bin_boundary() {
+    const SIZE: u32 = 80;
+    const DT: f32 = 0.1;
+    const SETTLING: usize = 30;
+    const CHECKED: usize = 10;
+    // 2^12 cd/m²: (12 - (-12)) * 8 = 192.0, the exact edge between bins 191 and 192.
+    const LOG2_LUMINANCE: f32 = 12.0;
+    const EXPECTED_EV: f32 = LOG2_LUMINANCE + 3.0;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [1.0; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: math::libm::exp2f(LOG2_LUMINANCE),
+        rotation: 0.0,
+    });
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = Viewpoint::default();
+    let draws = Draws::default();
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let auto_exposure = Some(AutoExposure::default());
+    let given = gg_renderer::light_scale(10.0);
+    let mut time = 0.0;
+    let mut render_frame = |stores: &mut Stores, read: bool| {
+        time += DT;
+        let data = RenderData {
+            exposure: given,
+            auto_exposure,
+            time,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let exposure = renderer.exposure();
+        let ev100 = -math::libm::log2f(1.2 * exposure);
+        let pixels = read.then(|| frame_pixels(&mut renderer));
+        (ev100, exposure, pixels)
+    };
+    for _ in 0..SETTLING {
+        render_frame(&mut stores, false);
+    }
+    let mut min_ev = f32::INFINITY;
+    let mut max_ev = f32::NEG_INFINITY;
+    let mut prev: Option<(f32, Vec<u8>)> = None;
+    for i in 0..CHECKED {
+        let (ev100, exposure, pixels) = render_frame(&mut stores, true);
+        let pixels = pixels.expect("checked frame pixels");
+        assert!(
+            (ev100 - EXPECTED_EV).abs() < 2e-3,
+            "settled frame {i}: EV100 is {ev100}, not {EXPECTED_EV}"
+        );
+        let expected_pixel = encoded((math::libm::exp2f(LOG2_LUMINANCE) * exposure).min(1.0));
+        let middle = pixel_at(&pixels, SIZE, [SIZE / 2, SIZE / 2]);
+        assert!(
+            middle[..3]
+                .iter()
+                .all(|&channel| channel.abs_diff(expected_pixel) <= 1),
+            "settled frame {i}: sky shows {middle:?}, not {expected_pixel}"
+        );
+        if let Some((prev_ev, prev_pixels)) = &prev {
+            let delta = (ev100 - prev_ev).abs();
+            assert!(
+                delta < 2e-3,
+                "settled frame {i} jumped {delta} stops from {prev_ev} to {ev100}"
+            );
+            let diff = apart(prev_pixels, &pixels);
+            assert_eq!(
+                diff, 0,
+                "settled frame {i} changed pixels by {diff} levels ({prev_ev} -> {ev100})"
+            );
+        }
+        min_ev = min_ev.min(ev100);
+        max_ev = max_ev.max(ev100);
+        prev = Some((ev100, pixels));
+    }
+    let spread = max_ev - min_ev;
+    assert!(
+        spread < 2e-3,
+        "settled EV100 spread {spread} stops across {CHECKED} frames ({min_ev}..={max_ev})"
+    );
+    shut_down(renderer);
 }
 
 /// The depth of field tests' scene, and each square's middle.

@@ -56,11 +56,12 @@
 // - A still pixel an offset draws otherwise than a cycle before changed, whatever the clamp does.
 //
 // A flickering pixel keeps its history's luminance past the 3 by 3 pixels, on the side the clamp
-// pushed from and as far as the frames drew, and takes less of each frame, so it shows their mean
-// (as Unreal's TSR, `r.TSR.ShadingRejection.Flickering`). Chroma is clipped as usual. Costs:
-// behind what crosses such pixels, they show untested for tens of frames; what's drawn and gone
-// faster than every 20 frames, while it or the view moves, shows its mean. Nothing a pixel wide or
-// more is taken to flicker.
+// pushed from and as far as the frames drew, widens chroma symmetrically within the non-negative
+// RGB cone, and lowers this frame's share by its swing magnitude so thin color and luma settle on
+// their mean (as Unreal's TSR, `r.TSR.ShadingRejection.Flickering`). Axial same-surface flickering
+// neighbors prime cold or disoccluded pixels up to `FLICKERS_FROM` and boost confirmed reversals.
+// Costs: what's drawn and gone faster than every 20 frames, while it or the view moves, shows its
+// mean. Nothing a pixel wide or more is taken to flicker.
 //
 // `Resolve` and `Push` match `Resolve` and `ResolvePush` in src/taa.rs, field for field.
 
@@ -177,13 +178,21 @@ static const float CHANGE = 1.5;
 static const float SWING_FADES = 0.97;
 static const float UNSETTLED_FADES = 0.98;
 
-// This frame's share of a flickering pixel once the evidence reaches `SETTLED_BY`: about the last
-// 33 frames', a third of a moving pixel's ripple. Before, its usual share brings the history to
-// what the frames draw in a few frames. `EVIDENCE_MOST` is well past `SETTLED_BY`, so a lasting
-// flicker keeps one share; one following the evidence, which rises on misses, would weigh hits
-// more and darken it.
+// This frame's share of a flickering pixel once the evidence reaches `SETTLED_BY`: from about the
+// last 33 frames' (`CURRENT_FLICKERS`) down to 67 frames' (`CURRENT_FLICKERS_MIN`) as the evidence
+// matures past `MATURE_BY` and the relative swing reaches `SWING_STRONG`. Before `SETTLED_BY`, its
+// usual share brings the history to what the frames draw in a few frames. `EVIDENCE_MOST` sits
+// well past `MATURE_BY`, so a lasting flicker keeps one constant share across hit/miss cycles; one
+// following the evidence, which rises on misses, would weigh hits more and darken it.
 static const float CURRENT_FLICKERS = 0.03;
+static const float CURRENT_FLICKERS_MIN = 0.015;
+static const float SWING_STRONG = 0.15;
 static const float SETTLED_BY = 1.2;
+static const float MATURE_BY = 1.6;
+// Axial same-surface neighbor priming and consensus boost. Priming caps at `FLICKERS_FROM` so
+// neighbors alone never activate `flickers` without a local reversal.
+static const float NEIGHBOR_PRIME_CAP = FLICKERS_FROM; // 0.35: never activates flickers alone
+static const float NEIGHBOR_BOOST = 0.25;
 
 struct Resolve {
     // From this frame's clip space, offset, to the world, homogeneous.
@@ -267,6 +276,19 @@ float relit(float w, float scale) {
         return cw;
     }
     return (scale * cw) / max(1.0 + (scale - 1.0) * cw, 1.0e-30);
+}
+
+// Rescales a sampled flicker state into this frame's light (`s = history_scale`): `left.x` by
+// `relit` and the signed `unsettled`/`swing` deltas (`y`/`z`) by `relit`'s exact derivative at
+// `left.x` so negative deltas on dark thin features aren't truncated at 0.
+float4 rescale_flicker(float4 left, float s) {
+    if (s == 1.0) {
+        return left;
+    }
+    float x = clamp(left.x, 0.0, 1.0);
+    float denom = max(1.0 + (s - 1.0) * x, 1.0e-15);
+    float d = s / (denom * denom);
+    return float4(relit(x, s), clamp(left.y * d, -1.0, 1.0), clamp(left.z * d, -1.0, 1.0), left.w);
 }
 
 // `value` as IEEE-754 binary16 bits, rounded to nearest, ties to even. By 32-bit integers rather
@@ -543,6 +565,19 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     int2 near = n.near;
     // Without a history, the pixel's own, as drawn (scaled cuts refine via Catmull-Rom below).
     float3 resolved = weighed(finite(drawn.rgb));
+    // Axial neighbor depths from the shared tile: reused for disocclusion rejection and
+    // same-surface neighbor flicker consensus so depth discontinuities never share evidence.
+    int2 center_tile = clamp(under - corner, int2(1, 1),
+                             int2(int(side) - 2, int(side) - 2));
+    uint tc = uint(center_tile.y) * side + uint(center_tile.x);
+    float d_c = tile_depths[tc];
+    float d_l = tile_depths[tc - 1u];
+    float d_r = tile_depths[tc + 1u];
+    float d_u = tile_depths[tc - side];
+    float d_d = tile_depths[tc + side];
+    float dz_x = min(abs(d_r - d_c), abs(d_c - d_l));
+    float dz_y = min(abs(d_d - d_c), abs(d_c - d_u));
+    float nb_depth_tol = max(0.015 * d_c, 1.0e-4) + 2.0 * (dz_x + dz_y);
     // The history, where taken, this frame's share then, and whether the pixel stood still.
     bool taken = false;
     float3 history = float3(0.0);
@@ -550,6 +585,11 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     bool still = false;
     float4 flicker = float4(current.x, 0.0, 0.0, 0.0);
     float2 from = float2(0.0);
+    uint nb_count = 0u;
+    float ev1 = 0.0;
+    float ev2 = 0.0;
+    float nb_swing = 0.0;
+    float nb_tried = 0.0;
     if (resolve->held != 0) {
         // The nearest pixel's point, homogeneous, at infinity for depth 0 under perspective, and
         // where it was before it moved.
@@ -560,11 +600,12 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                             float4(world.xyz - moved * world.w, world.w));
         // Its motion on screen, from the frame before to this one without its offset: back to
         // where its history is, at the view's size.
-        float2 motion = (seen - resolve->jitter) - before.xy / before.w;
         float2 size = float2(resolve->size);
-        float2 uv = (float2(at) + 0.5) / size - motion * 0.5;
-        bool inside = all(uv >= 0.0) && all(uv <= 1.0);
-        if (before.w > 0.0 && inside) {
+        float2 pixel_uv = (float2(at) + 0.5) / size;
+        float2 motion = (seen - resolve->jitter) - before.xy / before.w;
+        float2 uv = pixel_uv - motion * 0.5;
+        bool in_bounds = before.w > 0.0 && all(uv >= 0.0) && all(uv <= 1.0);
+        if (in_bounds) {
             bool disoccluded = false;
             if (resolve->prev_depth != 0u) {
                 Texture2D prev_depths = textures[resolve->prev_depth];
@@ -577,16 +618,6 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 float d01 = prev_depths.Load(int3(clamp(p0 + int2(0, 1), int2(0, 0), last), 0)).r;
                 float d11 = prev_depths.Load(int3(clamp(p0 + int2(1, 1), int2(0, 0), last), 0)).r;
                 float d_min = min(min(d00, d10), min(d01, d11));
-                int2 center_tile = clamp(under - corner, int2(1, 1),
-                                         int2(int(side) - 2, int(side) - 2));
-                uint tc = uint(center_tile.y) * side + uint(center_tile.x);
-                float d_c = tile_depths[tc];
-                float d_l = tile_depths[tc - 1u];
-                float d_r = tile_depths[tc + 1u];
-                float d_u = tile_depths[tc - side];
-                float d_d = tile_depths[tc + side];
-                float dz_x = min(abs(d_r - d_c), abs(d_c - d_l));
-                float dz_y = min(abs(d_d - d_c), abs(d_c - d_u));
                 float tol = max(0.05 * expected_z, 1.0e-3) + 2.0 * (dz_x + dz_y);
                 disoccluded = d_min > expected_z + tol;
             }
@@ -602,22 +633,95 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                     from = uv;
                     float4 left =
                         textures[resolve->flicker].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
-                    if (!any(isnan(left))) {
-                        flicker = left;
-                        if (resolve->history_scale != 1.0) {
-                            // In this frame's light, as the history: what it tried, and the signed
-                            // deltas scaled by the exact derivative of `relit` at `left.x` so
-                            // negative deltas on dark thin features aren't truncated at 0.
-                            float s = resolve->history_scale;
-                            float x = clamp(left.x, 0.0, 1.0);
-                            float denom = max(1.0 + (s - 1.0) * x, 1.0e-15);
-                            flicker.x = relit(x, s);
-                            float d = s / (denom * denom);
-                            flicker.y = clamp(left.y * d, -1.0, 1.0);
-                            flicker.z = clamp(left.z * d, -1.0, 1.0);
+                    if (all(isfinite(left))) {
+                        flicker = rescale_flicker(left, resolve->history_scale);
+                    }
+                }
+            }
+        }
+        if (covered == 0.0) {
+            Texture2D flicker_tex = textures[resolve->flicker];
+            SamplerState clamp_ = samplers[LINEAR_CLAMP];
+            float2 nb_center = in_bounds ? uv : pixel_uv;
+            float2 inv_size = 1.0 / size;
+            float2 nb_offs[4] = {
+                float2(-inv_size.x, 0.0),
+                float2(inv_size.x, 0.0),
+                float2(0.0, -inv_size.y),
+                float2(0.0, inv_size.y),
+            };
+            float nb_depths[4] = { d_l, d_r, d_u, d_d };
+            float nb_swing_sum = 0.0;
+            float nb_tried_sum = 0.0;
+            float nb_weight_sum = 0.0;
+            [ForceUnroll]
+            for (uint k = 0u; k < 4u; k++) {
+                float2 nb_uv = nb_center + nb_offs[k];
+                if (all(nb_uv >= 0.0) && all(nb_uv <= 1.0)
+                    && abs(nb_depths[k] - d_c) <= nb_depth_tol) {
+                    float4 nb = flicker_tex.SampleLevel(clamp_, nb_uv, 0.0);
+                    if (all(isfinite(nb)) && nb.w >= FLICKERS_FROM) {
+                        nb = rescale_flicker(nb, resolve->history_scale);
+                        float ev = nb.w;
+                        if (ev >= ev1) {
+                            ev2 = ev1;
+                            ev1 = ev;
+                        } else if (ev > ev2) {
+                            ev2 = ev;
+                        }
+                        nb_swing_sum += nb.z * ev;
+                        nb_tried_sum += nb.x * ev;
+                        nb_weight_sum += ev;
+                        nb_count += 1u;
+                    }
+                }
+            }
+            // When immediate neighbors are still cold (e.g. across a multi-pixel disocclusion
+            // wake), reach 2-3 pixels along the same depth surface for strongly confirmed
+            // flickering neighbors (`ev >= FLICKERS_BY`).
+            if (nb_count < 2u && !scaled) {
+                int2 view_max = int2(resolve->size) - 1;
+                int2 ext_dirs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+                [ForceUnroll]
+                for (uint step = 2u; step <= 3u; step++) {
+                    if (nb_count >= 2u) {
+                        break;
+                    }
+                    [ForceUnroll]
+                    for (uint k = 0u; k < 4u; k++) {
+                        int2 at = int2(pixel.xy) + ext_dirs[k] * int(step);
+                        if (any(at < 0) || any(at > view_max)) {
+                            continue;
+                        }
+                        float d_ext = textures[resolve->depth].Load(int3(at, 0)).r;
+                        if (abs(d_ext - d_c) > nb_depth_tol) {
+                            continue;
+                        }
+                        float2 ext_uv = nb_center + nb_offs[k] * float(step);
+                        if (any(ext_uv < 0.0) || any(ext_uv > 1.0)) {
+                            continue;
+                        }
+                        float4 nb = flicker_tex.SampleLevel(clamp_, ext_uv, 0.0);
+                        if (all(isfinite(nb)) && nb.w >= FLICKERS_BY) {
+                            nb = rescale_flicker(nb, resolve->history_scale);
+                            float ev = nb.w;
+                            if (ev >= ev1) {
+                                ev2 = ev1;
+                                ev1 = ev;
+                            } else if (ev > ev2) {
+                                ev2 = ev;
+                            }
+                            nb_swing_sum += nb.z * ev;
+                            nb_tried_sum += nb.x * ev;
+                            nb_weight_sum += ev;
+                            nb_count += 1u;
                         }
                     }
                 }
+            }
+            if (nb_weight_sum > 0.0) {
+                nb_swing = nb_swing_sum / nb_weight_sum;
+                nb_tried = nb_tried_sum / nb_weight_sum;
             }
         }
     }
@@ -727,6 +831,12 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     }
     // The flicker test's luminance resolve: what it held, clamped to the 3 by 3 pixels, then
     // `TRIED` of the way to this frame's, as far as this frame's samples landed near.
+    if (!taken && covered == 0.0 && nb_count >= 2u) {
+        // Seed `tried` near the same-surface flickering neighbors' mean (clamped to the current
+        // 3x3 luminance range) so a newly uncovered pixel doesn't start on a 1-frame outlier and
+        // wait 10+ frames for `unsettled` to flip sign.
+        flicker.x = clamp(nb_tried, least.x, most.x);
+    }
     float tried = clamp(flicker.x, least.x, most.x);
     float push = tried - flicker.x;
     float pull = TRIED * (current.x - tried);
@@ -740,8 +850,11 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     float undone = push * flicker.y < 0.0 ? min(abs(push), abs(flicker.y)) : 0.0;
     float unexplained = abs(push) - undone;
     float evidence = flicker.w * EVIDENCE_FADES;
+    float cold_ref_swing =
+        (flicker.w <= NEIGHBOR_PRIME_CAP && nb_count >= 2u) ? abs(nb_swing) : 0.0;
+    float ref_swing = max(abs(flicker.z), cold_ref_swing);
     if (unexplained > told) {
-        evidence *= saturate(1.0 - unexplained / (CHANGE * abs(flicker.z) + told));
+        evidence *= saturate(1.0 - unexplained / (CHANGE * ref_swing + told));
     }
     if (undone > told) {
         evidence = min(evidence + EVIDENCE_GAIN * undone / abs(flicker.y), EVIDENCE_MOST);
@@ -752,6 +865,22 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     float swing = flicker.z * SWING_FADES;
     if (undone > abs(swing)) {
         swing = sign(push) * undone;
+    }
+    if (!changed && covered == 0.0 && nb_count >= 2u) {
+        // Cold / disoccluded priming: pre-charge up to `FLICKERS_FROM` without activating alone,
+        // letting the initial half-cycle push explained by flickering same-surface neighbors
+        // survive until a local reversal confirms flicker.
+        if (unexplained <= told || (flicker.w <= NEIGHBOR_PRIME_CAP && unexplained <= CHANGE * abs(nb_swing) + told)) {
+            evidence = max(evidence, min(ev2 * 0.5, NEIGHBOR_PRIME_CAP));
+        }
+        // Confirmed-flicker consensus boost once a local reversal confirms ongoing flicker.
+        if (taken && !still && unexplained <= told && undone > told) {
+            float consensus = saturate((ev2 - FLICKERS_FROM) / (FLICKERS_BY - FLICKERS_FROM));
+            evidence = min(evidence + NEIGHBOR_BOOST * consensus, EVIDENCE_MOST);
+            if (push != 0.0 && abs(swing) < abs(nb_swing) && sign(push) == sign(nb_swing)) {
+                swing = lerp(swing, nb_swing, 0.5);
+            }
+        }
     }
     float unsettled = (flicker.y + sign(push) * undone) * UNSETTLED_FADES + pull;
     storage[resolve->flickers][to] = float4(tried + pull, unsettled, swing, evidence);
@@ -770,24 +899,41 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         } else {
             float3 kept = clipped(history, least, most);
             if (flickers > 0.0) {
-                // Its luminance, past the 3 by 3 pixels on the side the clamp pushed from, no
-                // further than the frames drew. Half Catmull-Rom, half bilinear: unclipped, the
-                // sharp filter alone darkens a lone line frame by frame, and bilinear fades it.
+                // Luminance past the 3 by 3 pixels on the side the clamp pushed from, no further
+                // than the frames drew, with symmetric chroma widening clamped to the exact
+                // non-negative RGB cone (`-Y <= Cg <= Y`, `|Co| <= Y - Cg`). Half Catmull-Rom,
+                // half bilinear: unclipped, the sharp filter alone darkens a lone line frame by
+                // frame, and bilinear fades it.
                 float3 plain = textures[resolve->history]
                     .SampleLevel(samplers[LINEAR_CLAMP], from, 0.0).rgb;
-                float smooth = weighed(plain * resolve->history_scale).x;
+                float3 smooth = weighed(plain * resolve->history_scale);
+                float3 mixed = 0.5 * (history + smooth);
                 float past = abs(swing) / TRIED;
-                float wide = clamp(0.5 * (history.x + smooth), least.x - (swing > 0.0 ? past : 0.0),
-                                   most.x + (swing < 0.0 ? past : 0.0));
-                kept.x = lerp(kept.x, wide, flickers);
+                float wide_y = clamp(mixed.x, least.x - (swing > 0.0 ? past : 0.0),
+                                     most.x + (swing < 0.0 ? past : 0.0));
+                float wide_cg =
+                    clamp(clamp(mixed.z, least.z - past, most.z + past), -wide_y, wide_y);
+                float co_lim = max(wide_y - wide_cg, 0.0);
+                float wide_co = clamp(clamp(mixed.y, least.y - 2.0 * past, most.y + 2.0 * past),
+                                      -co_lim, co_lim);
+                kept = lerp(kept, float3(wide_y, wide_co, wide_cg), flickers);
             }
             float settled = saturate((evidence - FLICKERS_BY) / (SETTLED_BY - FLICKERS_BY));
-            float taking = lerp(share, min(share, CURRENT_FLICKERS), settled);
+            float mature = saturate((evidence - SETTLED_BY) / (MATURE_BY - SETTLED_BY));
+            float swing_rel =
+                saturate(abs(swing) / max(SWING_STRONG * (tried + KEPT_BLACK), 1.0e-4));
+            float flicker_floor = lerp(CURRENT_FLICKERS, CURRENT_FLICKERS_MIN, swing_rel * mature);
+            float taking = lerp(share, min(share, flicker_floor), settled);
             if (scaled) {
                 taking = confident(taking, confidence);
             }
             resolved = lerp(kept, current, taking);
         }
+    } else if (!scaled && covered == 0.0 && nb_count >= 2u && ev2 >= FLICKERS_BY) {
+        // Disoccluded pixel on a confirmed flickering surface: use this frame's 3x3 Gaussian
+        // filter (`current`, strictly inside `[least, most]`) rather than the raw aliased point
+        // sample so the new history starts near the surface's local mean.
+        resolved = current;
     } else if (scaled) {
         // Cut or disoccluded pixel under TAAU: filter the drawn colors in `weighed` space by the
         // 12-tap (4x4 less corners) Catmull-Rom kernel at the jittered sample position, clamped to

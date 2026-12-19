@@ -31,8 +31,11 @@ use gg_gpu::{
     StorageImage, Target, mip_sizes,
 };
 
+use crate::RenderLight;
 use crate::ao::Unprojection;
+use crate::atmosphere::AerialData;
 use crate::bounce_light;
+use crate::fog::{Fog, FogData};
 use crate::mesh::FrameData;
 use crate::shadow::CASCADES;
 use crate::trace::{QUERIED, TraceData, TracePush, WALKED};
@@ -249,7 +252,43 @@ const _: () = {
     assert!(offset_of!(Trace, unused0) == 268);
 };
 
-/// `Push` in `shaders/reflections.slang`, field for field, for every pass.
+/// `MediumTrace` in `shaders/reflections.slang`, field for field (512 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct MediumTrace {
+    world_from_ahead: Mat4,
+    prev_fog: FogData,
+    curr_fog: FogData,
+    curr_aerial: AerialData,
+    prev_aerial_luminance: f32,
+    prev_exposure: f32,
+    prev_camera: Vec3,
+    curr_exposure: f32,
+    curr_camera: Vec3,
+    irradiance: u32,
+    prev_specular_levels: u32,
+    curr_specular_levels: u32,
+    _pad: [u32; 2],
+}
+
+const _: () = {
+    assert!(size_of::<MediumTrace>() == 512);
+    assert!(offset_of!(MediumTrace, world_from_ahead) == 0);
+    assert!(offset_of!(MediumTrace, prev_fog) == 64);
+    assert!(offset_of!(MediumTrace, curr_fog) == 224);
+    assert!(offset_of!(MediumTrace, curr_aerial) == 384);
+    assert!(offset_of!(MediumTrace, prev_aerial_luminance) == 456);
+    assert!(offset_of!(MediumTrace, prev_exposure) == 460);
+    assert!(offset_of!(MediumTrace, prev_camera) == 464);
+    assert!(offset_of!(MediumTrace, curr_exposure) == 476);
+    assert!(offset_of!(MediumTrace, curr_camera) == 480);
+    assert!(offset_of!(MediumTrace, irradiance) == 492);
+    assert!(offset_of!(MediumTrace, prev_specular_levels) == 496);
+    assert!(offset_of!(MediumTrace, curr_specular_levels) == 500);
+    assert!(offset_of!(MediumTrace, _pad) == 504);
+};
+
+/// `ReflectionPush` in `shaders/reflections.slang`, field for field, for every pass.
 #[repr(C)]
 #[derive(Clone, Copy, Default, NoUninit)]
 struct Push {
@@ -268,11 +307,12 @@ struct Push {
     planes: [u32; 2],
     missed_pixels: u64,
     dispatch_args: u64,
+    medium: u64,
 }
 
 const _: () = {
     assert!(size_of::<Push>() <= 128);
-    assert!(size_of::<Push>() == 96);
+    assert!(size_of::<Push>() == 104);
     assert!(offset_of!(Push, pyramid) == 0);
     assert!(offset_of!(Push, trace) == 8);
     assert!(offset_of!(Push, depths) == 16);
@@ -283,6 +323,7 @@ const _: () = {
     assert!(offset_of!(Push, planes) == 72);
     assert!(offset_of!(Push, missed_pixels) == 80);
     assert!(offset_of!(Push, dispatch_args) == 88);
+    assert!(offset_of!(Push, medium) == 96);
 };
 
 /// The size of depth pyramid level `level`: the view's halved that many times, rounded up.
@@ -330,16 +371,36 @@ pub(crate) struct Images {
     last: Option<Kept>,
 }
 
+/// Medium state of a frame that kept the view's colors, passed to [`Images::kept`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct KeptMedium {
+    pub(crate) camera: Vec3,
+    pub(crate) fog: Option<Fog>,
+    pub(crate) fog_sky: Option<f32>,
+    pub(crate) fog_sun: Option<RenderLight>,
+    pub(crate) fog_volumed: bool,
+    pub(crate) aerial_luminance: f32,
+    pub(crate) irradiance: bool,
+}
+
 /// The last frame that kept the view's colors.
 ///
 /// It holds the frame's number, the view's size, its world-to-clip matrix without antialiasing's
-/// offset (as resolved), and its exposure scale.
-#[derive(Clone, Copy)]
-struct Kept {
+/// offset (as resolved), its exposure scale, and the medium state needed to invert frame `N-1`'s
+/// fog and aerial haze before re-applying frame `N`'s along each reflection ray.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Kept {
     frame: u64,
     size: [u32; 2],
-    clip_from_world: Mat4,
-    exposure: f32,
+    pub(crate) clip_from_world: Mat4,
+    pub(crate) camera: Vec3,
+    pub(crate) exposure: f32,
+    pub(crate) fog: Option<Fog>,
+    pub(crate) fog_sky: Option<f32>,
+    pub(crate) fog_sun: Option<RenderLight>,
+    pub(crate) fog_volumed: bool,
+    pub(crate) aerial_luminance: f32,
+    pub(crate) irradiance: bool,
 }
 
 impl Images {
@@ -350,6 +411,10 @@ impl Images {
         if let Some(last) = &mut self.last {
             let along = Mat4::from_translation(by);
             last.clip_from_world *= along;
+            last.camera -= by;
+            if let Some(fog) = &mut last.fog {
+                fog.height -= by.y;
+            }
         }
     }
 
@@ -395,45 +460,47 @@ impl Images {
 
     /// What frame `frame` traces against, if the frame before kept colors at `size` and the view
     /// isn't `cut`.
-    ///
-    /// It is the world-to-clip matrix (without antialiasing's offset) and exposure of those colors.
-    pub(crate) fn traced_against(
-        &self,
-        frame: u64,
-        size: [u32; 2],
-        cut: bool,
-    ) -> Option<(Mat4, f32)> {
-        (self.last)
-            .filter(|last| !cut && last.frame + 1 == frame && last.size == size)
-            .map(|last| (last.clip_from_world, last.exposure))
+    pub(crate) fn traced_against(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Kept> {
+        (self.last).filter(|last| !cut && last.frame + 1 == frame && last.size == size)
     }
 
     /// Notes that submitted frame `frame` kept the view's colors at `size`, for the next frame's
     /// reflections.
     ///
-    /// The colors were drawn by `clip_from_world` (without antialiasing's offset) at `exposure`.
+    /// The colors were drawn by `clip_from_world` (without antialiasing's offset) at `exposure`
+    /// under `medium`.
     pub(crate) fn kept(
         &mut self,
         frame: u64,
         size: [u32; 2],
         clip_from_world: Mat4,
         exposure: f32,
+        medium: KeptMedium,
     ) {
         self.last = Some(Kept {
             frame,
             size,
             clip_from_world,
+            camera: medium.camera,
             exposure,
+            fog: medium.fog,
+            fog_sky: medium.fog_sky,
+            fog_sun: medium.fog_sun,
+            fog_volumed: medium.fog_volumed,
+            aerial_luminance: medium.aerial_luminance,
+            irradiance: medium.irradiance,
         });
     }
 
     /// Notes that submitted frame `frame` reflected the kept colors but kept none.
     ///
     /// A frame that shows something in place of the view's light keeps none. The next frame then
-    /// takes the same colors, which nothing has overwritten.
+    /// takes the same colors, which nothing has overwritten. Because the volumetric fog sums may
+    /// no longer match those earlier colors, un-fogging falls back to analytic height fog.
     pub(crate) fn carry(&mut self, frame: u64) {
         if let Some(last) = &mut self.last {
             last.frame = frame;
+            last.fog_volumed = false;
         }
     }
 
@@ -465,6 +532,14 @@ pub(crate) struct ReflectionPass {
     pub(crate) warned_no_rt: bool,
 }
 
+/// Optional medium textures sampled by `trace_main` for SSR un-fogging/un-hazing and re-fogging.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MediumPlanInputs {
+    pub(crate) prev_fog_sums: Option<ImageId>,
+    pub(crate) sky_irradiance: Option<ImageId>,
+    pub(crate) aerial: Option<ImageId>,
+}
+
 /// Graph resources read by `rt_reflections_main` when ray-traced reflection fallback is planned.
 #[derive(Clone, Copy)]
 pub(crate) struct RtPlanInputs {
@@ -474,6 +549,7 @@ pub(crate) struct RtPlanInputs {
     pub(crate) passing: Option<[ImageId; CASCADES]>,
     pub(crate) bounce: Option<[ImageId; bounce_light::TARGETS]>,
     pub(crate) sky: Option<[ImageId; 4]>,
+    pub(crate) aerial: Option<ImageId>,
 }
 
 /// Callback building [`FrameData`] for ray-traced reflection shading from a bindless lookup.
@@ -501,6 +577,9 @@ pub(crate) struct Plan {
     back: ImageId,
     normals: [Option<ImageId>; 2],
     motions: [Option<ImageId>; 2],
+    prev_fog_sums: Option<ImageId>,
+    sky_irradiance: Option<ImageId>,
+    aerial: Option<ImageId>,
     pyramid: BufferId,
     levels: [Option<PassId>; MOST_LEVELS],
     kept: ImageId,
@@ -569,15 +648,26 @@ pub(crate) struct Keep {
 /// How a frame draws the view, for its reflections.
 ///
 /// - `clip_from_view` is a perspective, with antialiasing's offset.
-/// - `kept_clip_from_world` is the kept colors' clip space, from [`Images::traced_against`].
+/// - `unjittered` is this frame's world-to-clip matrix without antialiasing's offset.
+/// - `kept` holds the kept colors' clip space, exposure and medium state from
+///   [`Images::traced_against`].
 /// - `kept_scale` rescales the kept colors to this frame's exposure (its exposure over theirs).
+/// - `curr_fog` is this frame's analytic height fog (`sums == 0`).
 /// - `rays` says whether the trace writes each ray's outcome in place of what it found, for
 ///   [`crate::Channel::ReflectionRays`].
 pub(crate) struct Seen {
     pub(crate) clip_from_view: Mat4,
     pub(crate) world_from_view: Mat4,
-    pub(crate) kept_clip_from_world: Mat4,
+    pub(crate) unjittered: Mat4,
+    pub(crate) camera: Vec3,
+    pub(crate) exposure: f32,
+    pub(crate) kept: Kept,
     pub(crate) kept_scale: f32,
+    pub(crate) curr_fog: FogData,
+    pub(crate) curr_aerial_luminance: f32,
+    /// Held sky irradiance bindless slot when the sky wasn't prefiltered this frame (0 if none).
+    pub(crate) held_irradiance: u32,
+    pub(crate) curr_has_sky: bool,
     pub(crate) settings: Reflections,
     pub(crate) rays: bool,
 }
@@ -631,6 +721,8 @@ impl ReflectionPass {
     ///   ([`Way::BackFaces`](crate::mesh::Way::BackFaces));
     /// - the shading `normals` an earlier pass found;
     /// - the world-space `motions` pairing with `depths`, for reprojecting moving hits;
+    /// - `medium`: optional fog sums, sky irradiance, and aerial perspective inputs for stripping
+    ///   camera-to-hit medium attenuation and re-applying reflector-to-hit attenuation;
     /// - optional `rt` graph dependencies for the ray-traced reflection fallback passes.
     ///
     /// They trace against the colors the frame before kept in the [`Images`]' first, at target
@@ -652,6 +744,7 @@ impl ReflectionPass {
         back: ImageId,
         normals: [Option<ImageId>; 2],
         motions: [Option<ImageId>; 2],
+        medium: MediumPlanInputs,
         size: [u32; 2],
         rt: Option<RtPlanInputs>,
     ) -> Plan {
@@ -695,9 +788,13 @@ impl ReflectionPass {
             .sample(back);
         let sampled = distinct
             .iter()
-            .chain(normals.iter().flatten())
-            .chain(distinct_motions.iter().flatten());
-        let trace = sampled.fold(trace, |trace, &image| trace.sample(image));
+            .copied()
+            .chain(normals.into_iter().flatten())
+            .chain(distinct_motions.into_iter().flatten())
+            .chain(medium.prev_fog_sums)
+            .chain(medium.sky_irradiance)
+            .chain(medium.aerial);
+        let trace = sampled.fold(trace, ComputePass::sample);
         let trace = match rt_buffers {
             Some((_, missed_pixels, dispatch_args)) => trace
                 .write_buffer(missed_pixels)
@@ -730,7 +827,8 @@ impl ReflectionPass {
                 .chain(inputs.shadows.into_iter().flatten())
                 .chain(inputs.passing.into_iter().flatten())
                 .chain(inputs.bounce.into_iter().flatten())
-                .chain(inputs.sky.into_iter().flatten());
+                .chain(inputs.sky.into_iter().flatten())
+                .chain(inputs.aerial);
             let rt_pass = sampled
                 .fold(rt_pass, ComputePass::sample)
                 .write(reflected)
@@ -756,6 +854,9 @@ impl ReflectionPass {
             back,
             normals,
             motions,
+            prev_fog_sums: medium.prev_fog_sums,
+            sky_irradiance: medium.sky_irradiance,
+            aerial: medium.aerial,
             pyramid,
             levels,
             kept,
@@ -847,17 +948,76 @@ impl ReflectionPass {
         }
         // The shader's view space has Z ahead. The world's views look down -Z.
         let ahead = Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
+        let world_from_ahead = seen.world_from_view * ahead;
         let mut pass = frame.compute(plan.trace);
         let normals =
             (plan.normals).map(|normals| normals.map_or(0, |normals| pass.sampled(normals)));
         let motions = (plan.motions).map(|motion| motion.map_or(0, |motion| pass.sampled(motion)));
-        let (rt_flags, rt_max_roughness) = if plan.rt.is_some() {
-            (1, seen.settings.max_roughness)
+        let prev = seen.kept;
+        let prev_fog_sums = plan.prev_fog_sums.map_or(0, |sums| pass.sampled(sums));
+        let prev_fog_base = FogData::new(
+            prev.fog,
+            prev.fog_sky,
+            prev.fog_sun.as_slice(),
+            prev.exposure,
+            (prev_fog_sums != 0).then_some(prev.clip_from_world),
+        );
+        let prev_fog = if prev_fog_sums != 0 {
+            prev_fog_base.summed(prev_fog_sums)
         } else {
-            (0, 0.0)
+            prev_fog_base
+        };
+        let aerial_slot = plan.aerial.map_or(0, |aerial| pass.sampled(aerial));
+        let curr_aerial = if aerial_slot != 0 {
+            AerialData::new(seen.unjittered, aerial_slot, seen.curr_aerial_luminance)
+        } else {
+            AerialData::default()
+        };
+        let prev_aerial_luminance = if aerial_slot != 0 {
+            prev.aerial_luminance
+        } else {
+            0.0
+        };
+        let irradiance = match plan.sky_irradiance {
+            Some(irradiance) => pass.sampled(irradiance),
+            None => seen.held_irradiance,
+        };
+        let prev_specular_levels = u32::from(prev.irradiance && irradiance != 0);
+        let curr_specular_levels = u32::from(seen.curr_has_sky && irradiance != 0);
+        let has_medium = prev_fog != FogData::default()
+            || seen.curr_fog != FogData::default()
+            || prev_aerial_luminance > 0.0
+            || seen.curr_aerial_luminance > 0.0;
+        let medium_addr = if has_medium {
+            let medium = MediumTrace {
+                world_from_ahead,
+                prev_fog,
+                curr_fog: seen.curr_fog,
+                curr_aerial,
+                prev_aerial_luminance,
+                prev_exposure: prev.exposure,
+                prev_camera: prev.camera,
+                curr_exposure: seen.exposure,
+                curr_camera: seen.camera,
+                irradiance,
+                prev_specular_levels,
+                curr_specular_levels,
+                _pad: [0; 2],
+            };
+            pass.upload(bytemuck::bytes_of(&medium))?.address()
+        } else {
+            0
+        };
+        let (rt_flags, rt_max_roughness) = if plan.rt.is_some() {
+            (
+                1 | (u32::from(has_medium) << 1),
+                seen.settings.max_roughness,
+            )
+        } else {
+            (u32::from(has_medium) << 1, 0.0)
         };
         let trace = Trace {
-            previous_clip_from_view: seen.kept_clip_from_world * seen.world_from_view * ahead,
+            previous_clip_from_view: prev.clip_from_world * world_from_ahead,
             view_from_world: ahead * seen.world_from_view.inverse(),
             view_mul: view_mul.to_array(),
             view_add: view_add.to_array(),
@@ -894,6 +1054,7 @@ impl ReflectionPass {
                 .rt
                 .as_ref()
                 .map_or(0, |rt| pass.address(rt.dispatch_args)),
+            medium: medium_addr,
             ..Push::default()
         };
         pass.set_pipeline(&self.trace);
@@ -1017,15 +1178,26 @@ mod tests {
         };
         let clip_from_world = viewpoint.view_projection(1.5);
         let mut images = Images::default();
-        images.kept(7, [64, 32], clip_from_world, 0.5);
-        let by = Vec3::new(1024.0, 0.0, -2048.0);
+        let medium = KeptMedium {
+            camera: viewpoint.position.as_vec3(),
+            fog: Some(Fog {
+                height: 12.5,
+                ..Fog::default()
+            }),
+            fog_volumed: true,
+            ..KeptMedium::default()
+        };
+        images.kept(7, [64, 32], clip_from_world, 0.5, medium);
+        let by = Vec3::new(1024.0, 50.0, -2048.0);
         images.moved(by);
-        let (moved, exposure) = images.traced_against(8, [64, 32], false).expect("kept");
-        assert_eq!(exposure, 0.5);
+        let moved = images.traced_against(8, [64, 32], false).expect("kept");
+        assert_eq!(moved.exposure, 0.5);
+        assert_eq!(moved.camera, viewpoint.position.as_vec3() - by);
+        assert_eq!(moved.fog.expect("fog").height, 12.5 - by.y);
         let p = Vec3::new(0.3, 1.2, -3.0);
         let (was, is) = (
             clip_from_world.project_point3(p),
-            moved.project_point3(p - by),
+            moved.clip_from_world.project_point3(p - by),
         );
         assert!(is.abs_diff_eq(was, 1e-4), "{is}, not {was}");
     }
@@ -1066,16 +1238,25 @@ mod tests {
     fn colors_are_traced_against_by_the_next_frame_alone_until_their_images_go() {
         let mut images = Images::default();
         let drawn = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let medium = KeptMedium {
+            fog_volumed: true,
+            ..KeptMedium::default()
+        };
         assert_eq!(images.traced_against(1, [8, 4], false), None);
-        images.kept(5, [8, 4], drawn, 0.25);
-        assert_eq!(images.traced_against(6, [8, 4], false), Some((drawn, 0.25)));
+        images.kept(5, [8, 4], drawn, 0.25, medium);
+        let kept = images.traced_against(6, [8, 4], false).expect("kept");
+        assert_eq!((kept.clip_from_world, kept.exposure), (drawn, 0.25));
+        assert!(kept.fog_volumed);
         assert_eq!(images.traced_against(6, [8, 4], true), None);
         assert_eq!(images.traced_against(7, [8, 4], false), None);
         assert_eq!(images.traced_against(5, [8, 4], false), None);
         assert_eq!(images.traced_against(6, [8, 5], false), None);
+        images.carry(6);
+        let carried = images.traced_against(7, [8, 4], false).expect("carried");
+        assert!(!carried.fog_volumed);
         images.cut();
-        assert_eq!(images.traced_against(6, [8, 4], false), None);
-        images.kept(5, [8, 4], drawn, 0.25);
+        assert_eq!(images.traced_against(7, [8, 4], false), None);
+        images.kept(5, [8, 4], drawn, 0.25, medium);
         images.forget();
         assert_eq!(images.traced_against(6, [8, 4], false), None);
     }

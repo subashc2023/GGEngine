@@ -755,20 +755,37 @@ impl Recorder<'_> {
                 noise: occlusion_noise,
             }
         });
-        let reflections_seen =
-            traced.map(
-                |(settings, (kept_clip_from_world, kept))| reflections::Seen {
-                    clip_from_view,
-                    world_from_view,
-                    kept_clip_from_world,
-                    kept_scale: exposure::rescale(exposure, kept),
-                    settings,
-                    rays: matches!(
-                        data.view_mode,
-                        Some(ViewMode::Shading(Channel::ReflectionRays))
-                    ),
-                },
-            );
+        let (curr_sky_luminance, held_irradiance, curr_has_sky) = match (viewing.plan, viewing.sky)
+        {
+            (Some(_), Some((_, luminance))) => (Some(luminance), 0, true),
+            _ => match viewing.held {
+                Some(held) => (Some(held.data.luminance), held.data.irradiance, true),
+                None => (None, 0, false),
+            },
+        };
+        let curr_fog = FogData::new(data.fog, curr_sky_luminance, shining, exposure, None);
+        let curr_aerial_luminance = atmosphere
+            .as_ref()
+            .filter(|_| tables.is_some())
+            .map_or(0.0, atmosphere::Seen::illuminance);
+        let reflections_seen = traced.map(|(settings, kept)| reflections::Seen {
+            clip_from_view,
+            world_from_view,
+            unjittered,
+            camera: data.viewpoint.position.as_vec3(),
+            exposure,
+            kept,
+            kept_scale: exposure::rescale(exposure, kept.exposure),
+            curr_fog,
+            curr_aerial_luminance,
+            held_irradiance,
+            curr_has_sky,
+            settings,
+            rays: matches!(
+                data.view_mode,
+                Some(ViewMode::Shading(Channel::ReflectionRays))
+            ),
+        });
         let rt_frame_data = |sampled: &dyn Fn(ImageId) -> u32| {
             let lit = sky_data(viewing, sampled);
             let shadows = (before.shadows.as_ref()).map(|shadows| {
@@ -778,6 +795,14 @@ impl Recorder<'_> {
             let shadow_places = (before.shadows.as_ref())
                 .map_or([Vec4::ZERO; CASCADES], |shadows| shadows.cascades.places());
             let [radiance, radiance_size] = lit.map_or([0; 2], |sky| sky.radiance);
+            let sky_lum = lit.map(|sky| sky.data.luminance);
+            let aerial = atmosphere
+                .as_ref()
+                .zip(tables.as_ref())
+                .map(|(seen, tables)| {
+                    let froxels = sampled(tables.aerial());
+                    AerialData::new(unjittered, froxels, seen.illuminance())
+                });
             FrameData {
                 lights: view_lights,
                 sky: lit.map(|sky| sky.data).unwrap_or_default(),
@@ -786,6 +811,8 @@ impl Recorder<'_> {
                 shadows: shadows.unwrap_or_default(),
                 shadow_places,
                 clusters,
+                fog: FogData::new(data.fog, sky_lum, shining, exposure, None),
+                aerial: aerial.unwrap_or_default(),
                 probes: bounce_lit
                     .then_some(before.bounce.as_ref())
                     .flatten()

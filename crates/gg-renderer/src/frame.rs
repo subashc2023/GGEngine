@@ -643,6 +643,8 @@ struct Viewing<'a> {
     fogged: bool,
     /// What the frame takes of the fog's volume, if it fogs through one.
     fog_volume: Option<fog::Volumed>,
+    /// [`carried::Firsts::fog`].
+    fog_first: usize,
     /// Prepared bounce light state for this frame, if active.
     bounce: Option<bounce_light::FrameState>,
     /// Cascade 0 probe spacing retained for AO radius capping on non-bounce shading channels.
@@ -662,7 +664,7 @@ struct Viewing<'a> {
     occluded_against: Option<Mat4>,
     occlusion_size: [u32; 2],
     reflected: Option<Reflections>,
-    traced: Option<(Reflections, (Mat4, f32))>,
+    traced: Option<(Reflections, reflections::Kept)>,
     /// Whether SSR misses fall back to ray-traced reflections through `Before::traced`.
     rt_reflections: bool,
     /// TAA's first target ([`carried::Firsts::taa`]).
@@ -732,7 +734,7 @@ struct Effects {
     occlusion_size: [u32; 2],
     occluded_against: Option<Mat4>,
     reflected: Option<Reflections>,
-    traced: Option<(Reflections, (Mat4, f32))>,
+    traced: Option<(Reflections, reflections::Kept)>,
     /// Whether SSR misses fall back to ray-traced reflections this frame.
     rt_reflections: bool,
     /// Whether the view fogs through a volume ([`fog::volumed`]).
@@ -1175,6 +1177,7 @@ impl Renderer {
                 let forgets = data.forgets_history();
                 (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, forgets, cover)
             }),
+            fog_first: firsts.fog,
             bounce: bounce_input,
             bounce_ao_spacing: effects.bounce_ao_spacing,
             visibility_buffer: self.visibility_buffer,
@@ -1504,7 +1507,22 @@ impl Renderer {
             self.sky_sun.prefiltered(plan, number);
         }
         if keeps {
-            (self.carried.reflections).kept(drawing, rendered, unjittered, self.exposed);
+            let fog_sky = sky
+                .filter(|_| plan.is_some() || held.is_some())
+                .map(|(_, luminance)| luminance);
+            let medium = reflections::KeptMedium {
+                camera: data.viewpoint.position.as_vec3(),
+                fog: data.fog,
+                fog_sky,
+                fog_sun: fog::sun_light(shining),
+                fog_volumed: effects.volumed,
+                aerial_luminance: atmosphere
+                    .as_ref()
+                    .filter(|_| tables.is_some())
+                    .map_or(0.0, atmosphere::Seen::illuminance),
+                irradiance: fog_sky.is_some(),
+            };
+            (self.carried.reflections).kept(drawing, rendered, unjittered, self.exposed, medium);
         } else if data.view_mode.is_some() && effects.traced.is_some() {
             self.carried.reflections.carry(drawing);
         }

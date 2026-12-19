@@ -13,10 +13,10 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, BounceLight, Channel, Draws, Map,
-    Material, Materials, Mesh, MeshDraw, Meshes, Mipmaps, ModelMesh, ModelVertex, PackedVertex,
-    PixelPick, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled, Settings,
-    SkinVertex, SkyImage, Texels, Tracing, ViewMode, Viewpoint, Viewport,
+    AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, BounceLight, Channel,
+    Draws, Fog, Map, Material, Materials, Mesh, MeshDraw, Meshes, Mipmaps, ModelMesh, ModelVertex,
+    PackedVertex, PixelPick, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled,
+    Settings, SkinVertex, SkyImage, Texels, Tracing, ViewMode, Viewpoint, Viewport,
 };
 
 use crate::support::*;
@@ -3380,4 +3380,526 @@ pub(crate) fn rt_reflections_zero_misses_clean_sync_validation() {
         "expected lit matte scene output, got mean_luma={mean_luma:.4}"
     );
     shut_down(renderer);
+}
+
+/// Mirror floor pixels near a resting sphere show no AO contact halo when RT verifies open sky.
+///
+/// A dark sphere rests on a mirror (`roughness = 0.05`) floor under a uniform bright sky with
+/// GTAO enabled. Just beside the sphere's base, floor pixels whose mirror ray misses the sphere
+/// and escapes to the sky match the unoccluded reference under `ray_traced: true` (both with and
+/// without `BounceLight`), while `ray_traced: false` and a rough (`roughness = 0.5`) floor retain
+/// contact occlusion.
+pub fn rt_reflections_mirror_floor_has_no_ao_contact_halo() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 96;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+
+    let eye = Vec3::new(0.0, 1.4, 2.8);
+    let forward = (Vec3::new(0.0, 0.25, 0.0) - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling(SIZE);
+    // Floor point 0.153 m from the sphere surface: well inside GTAO radius, while its reflected
+    // ray clears the sphere by > 0.12 m and escapes straight to the sky.
+    let probe_px = pixel_of(viewpoint, SIZE, Vec3::new(0.42, 0.0, 0.0));
+
+    let make_scene = |roughness: f32| -> (Stores, Draws) {
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.6; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let ball = sphere(&mut stores.meshes, 0.5, 24, 48);
+        let floor_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, roughness),
+            ..Material::default()
+        });
+        let sphere_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.2, 0.2, 0.2, 1.0),
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        });
+        let floor =
+            MeshDraw::with_material(square, floor_mat, &stores.materials, &mut stores.shaders);
+        let ball =
+            MeshDraw::with_material(ball, sphere_mat, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(16.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)), &ball, 0);
+        (stores, draws)
+    };
+
+    let sample_probe = |renderer: &Renderer| -> f32 {
+        let hdr = light_read(renderer);
+        let px = hdr[(probe_px[1] * WIDTH + probe_px[0]) as usize];
+        assert!(
+            px.is_finite() && px.min_element() >= 0.0,
+            "invalid HDR pixel at {probe_px:?}: {px:?}"
+        );
+        luminance(px)
+    };
+
+    let ao = AmbientOcclusion {
+        radius: 0.8,
+        strength: 1.2,
+    };
+    let rt_on = Some(Reflections {
+        ray_traced: true,
+        ..Reflections::default()
+    });
+    let ssr_only = Some(Reflections {
+        ray_traced: false,
+        ..Reflections::default()
+    });
+
+    // Mirror floor (roughness = 0.05), both without and with DDGI bounce light.
+    {
+        let tracing = if WALKED.load(Ordering::Relaxed) {
+            Tracing::Walked
+        } else {
+            Tracing::Queried
+        };
+        let settings = Settings {
+            tracing,
+            bounce_light: true,
+            ..settings(None)
+        };
+        let mut renderer =
+            match Renderer::headless_on(&harness::instance(), &settings, WIDTH, HEIGHT) {
+                Ok(renderer) => renderer,
+                Err(error) => {
+                    assert_eq!(error.code(), gg_gpu::codes::GPU_NO_RAY_QUERY, "{error:#}");
+                    harness::skip(format!("no ray queries: {error}"));
+                    return;
+                }
+            };
+        renderer.read_light(true);
+        let (mut stores, draws) = make_scene(0.05);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let render_mode = |renderer: &mut Renderer,
+                           stores: &mut Stores,
+                           ao_opt: Option<AmbientOcclusion>,
+                           refl_opt: Option<Reflections>,
+                           bounce_opt: Option<BounceLight>,
+                           frames: u32,
+                           cut_first: bool|
+         -> f32 {
+            for i in 0..frames {
+                let data = RenderData {
+                    ambient_occlusion: ao_opt,
+                    reflections: refl_opt,
+                    bounce_light: bounce_opt,
+                    cut: cut_first && i == 0,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(renderer, data);
+            }
+            sample_probe(renderer)
+        };
+
+        let ref_no_ao = render_mode(&mut renderer, &mut stores, None, rt_on, None, 4, true);
+        let rt_with_ao = render_mode(&mut renderer, &mut stores, Some(ao), rt_on, None, 6, true);
+        let ssr_with_ao = render_mode(
+            &mut renderer,
+            &mut stores,
+            Some(ao),
+            ssr_only,
+            None,
+            6,
+            true,
+        );
+
+        assert!(
+            ref_no_ao > 0.3,
+            "expected bright sky reflection on mirror floor, got {ref_no_ao:.4}"
+        );
+        assert!(
+            rt_with_ao >= ref_no_ao * 0.94,
+            "RT mirror floor kept an AO contact halo without bounce light: rt_with_ao={rt_with_ao:.4}, \
+             ref_no_ao={ref_no_ao:.4}"
+        );
+        assert!(
+            ssr_with_ao < ref_no_ao * 0.88,
+            "SSR-only mirror floor should retain contact AO without verified sky: \
+             ssr_with_ao={ssr_with_ao:.4}, ref_no_ao={ref_no_ao:.4}"
+        );
+
+        // Settle DDGI bounce light probes, then check AO + RT + DDGI has no contact halo.
+        let bounce = Some(BounceLight { spacing: 1.5 });
+        for frame in 1..=64 {
+            let data = RenderData {
+                ambient_occlusion: None,
+                reflections: rt_on,
+                bounce_light: bounce,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame >= 8 && !renderer.bounce_light_settling() {
+                break;
+            }
+        }
+        let ref_ddgi_no_ao = sample_probe(&renderer);
+        let rt_ddgi_with_ao = render_mode(
+            &mut renderer,
+            &mut stores,
+            Some(ao),
+            rt_on,
+            bounce,
+            6,
+            false,
+        );
+        assert!(
+            rt_ddgi_with_ao >= ref_no_ao * 0.90
+                && (rt_ddgi_with_ao - ref_ddgi_no_ao).abs() <= ref_no_ao * 0.08,
+            "RT mirror floor kept a contact halo under DDGI + GTAO: \
+             rt_ddgi_with_ao={rt_ddgi_with_ao:.4}, ref_ddgi_no_ao={ref_ddgi_no_ao:.4}, \
+             ref_no_ao={ref_no_ao:.4}"
+        );
+        shut_down(renderer);
+    }
+
+    // Rough floor (roughness = 0.50) retains contact occlusion even with `ray_traced: true`.
+    {
+        let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+            return;
+        };
+        renderer.read_light(true);
+        let (mut stores, draws) = make_scene(0.50);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let mut render_mode = |ao_opt: Option<AmbientOcclusion>, frames: u32| -> f32 {
+            for i in 0..frames {
+                let data = RenderData {
+                    ambient_occlusion: ao_opt,
+                    reflections: rt_on,
+                    cut: i == 0,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(&mut renderer, data);
+            }
+            sample_probe(&renderer)
+        };
+
+        let rough_no_ao = render_mode(None, 4);
+        let rough_with_ao = render_mode(Some(ao), 6);
+        assert!(
+            rough_with_ao < rough_no_ao * 0.90,
+            "rough floor should retain contact AO under RT reflections: \
+             rough_with_ao={rough_with_ao:.4}, rough_no_ao={rough_no_ao:.4}"
+        );
+        shut_down(renderer);
+    }
+}
+
+/// Reflections in dense height fog and atmospheric aerial haze are single-fogged and match RT.
+///
+/// Part 1 renders a glossy metallic floor in dense uniform height fog reflecting a bright emissive
+/// wall, with a narrow foreground occluder blocking direct view at `x = 0` so SSR handles the open
+/// region while RT handles the occluded region. Asserts SSR (both analytic and volumetric fog) is
+/// single-fogged (not double-fogged) and matches RT. Part 2 repeats the SSR-vs-RT check over a
+/// 12 km distant wall under a hazy `Atmosphere`.
+pub fn reflections_in_fog_are_not_double_fogged_and_match_rt() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 96;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+
+    // Part 1: Dense uniform height fog (analytic + volumetric) — SSR vs RT vs single-fogged theory.
+    {
+        let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+            return;
+        };
+        renderer.read_light(true);
+
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.02; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let floor_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        });
+        let column_mat = stores.materials.add(&Material {
+            base_color: Vec4::ZERO,
+            workflow: metallic(0.0, 1.0),
+            emissive: Vec3::splat(4.0),
+            ..Material::default()
+        });
+        let occ_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.05, 0.05, 0.05, 1.0),
+            workflow: metallic(0.0, 1.0),
+            ..Material::default()
+        });
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let floor = MeshDraw::with_material(square, floor_mat, materials, shaders);
+        let column = MeshDraw::with_material(square, column_mat, materials, shaders);
+        let occ = MeshDraw::with_material(square, occ_mat, materials, shaders);
+
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        // Bright emissive wall at z = -6.
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(12.0, 6.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 3.0, -6.0),
+            ),
+            &column,
+            0,
+        );
+        // Small foreground occluder at z = 1 covering y in [1.3, 3.8]: hides the wall along
+        // x = 0 up past its top (which projects to y = 3.67 at z = 1) so SSR misses at (0, 0, 0),
+        // while eye -> (0, 0, 0) passes at y = 0.33 and (0, 0, 0) -> (0, 2, -6) never reaches z = 1.
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(1.2, 2.5, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 2.55, 1.0),
+            ),
+            &occ,
+            0,
+        );
+
+        let eye = Vec3::new(0.0, 2.0, 6.0);
+        let forward = (Vec3::new(0.0, 0.8, -6.0) - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let viewpoint = Viewpoint {
+            position: eye.as_dvec3(),
+            rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+        };
+        let viewport = filling(SIZE);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let p_open = Vec3::new(2.0, 0.0, 0.0);
+        let p_occ = Vec3::new(0.0, 0.0, 0.0);
+        let px_open = pixel_of(viewpoint, SIZE, p_open);
+        let px_occ = pixel_of(viewpoint, SIZE, p_occ);
+
+        let density = 0.12_f32;
+        let analytic_fog = Fog {
+            density,
+            falloff: 0.0,
+            height: 0.0,
+            start: 0.0,
+            opacity: 1.0,
+            color: Vec3::ONE,
+            luminance: 1.0,
+            sun: 0.0,
+            anisotropy: 0.0,
+            volume: 0.0,
+        };
+        let volumed_fog = Fog {
+            volume: 64.0,
+            ..analytic_fog
+        };
+        let ssr_cfg = Some(Reflections {
+            ray_traced: false,
+            ..Reflections::default()
+        });
+        let rt_cfg = Some(Reflections {
+            ray_traced: true,
+            ..Reflections::default()
+        });
+
+        let mut render_and_sample =
+            |fog: Fog, refl: Option<Reflections>, frames: u32| -> (f32, f32) {
+                for i in 0..frames {
+                    let data = RenderData {
+                        fog: Some(fog),
+                        reflections: refl,
+                        cut: i == 0,
+                        ..stores.data(viewport, viewpoint, &draws)
+                    };
+                    render_without_ui(&mut renderer, data);
+                }
+                let hdr = light_read(&renderer);
+                let l_open = luminance(light_mean(&hdr, WIDTH, px_open, 1));
+                let l_occ = luminance(light_mean(&hdr, WIDTH, px_occ, 1));
+                (l_open, l_occ)
+            };
+
+        let (ssr_analytic_open, ssr_analytic_occ) = render_and_sample(analytic_fog, ssr_cfg, 4);
+        let (ssr_volumed_open, _) = render_and_sample(volumed_fog, ssr_cfg, 4);
+        let (_, rt_occ) = render_and_sample(analytic_fog, rt_cfg, 6);
+
+        // Analytic single-fogged vs double-fogged reflection radiance at p_open and p_occ
+        // (including the 0.02 ambient fog in-scattering over the total path).
+        let d_eye_open = (p_open - eye).length();
+        let h_open = Vec3::new(4.0, 2.0, -6.0);
+        let d_refl_open = (h_open - p_open).length();
+        let d_direct_open = (h_open - eye).length();
+        let t_single_open = math::libm::expf(-density * (d_eye_open + d_refl_open));
+        let expected_single_open = 4.0 * t_single_open + 0.02 * (1.0 - t_single_open);
+        let t_double_open = math::libm::expf(-density * (d_eye_open + d_direct_open));
+        let double_fogged_open = 4.0 * t_double_open + 0.02 * (1.0 - t_double_open);
+
+        let d_eye_occ = (p_occ - eye).length();
+        let h_occ = Vec3::new(0.0, 2.0, -6.0);
+        let d_refl_occ = (h_occ - p_occ).length();
+        let t_single_occ = math::libm::expf(-density * (d_eye_occ + d_refl_occ));
+        let expected_single_occ = 4.0 * t_single_occ + 0.02 * (1.0 - t_single_occ);
+
+        assert!(
+            ssr_analytic_occ < 0.15,
+            "expected SSR-only to miss behind the foreground occluder, got {ssr_analytic_occ:.4}"
+        );
+        assert!(
+            ssr_analytic_open > double_fogged_open * 1.5
+                && (ssr_analytic_open - expected_single_open).abs() < 0.15,
+            "SSR reflection in height fog was double-fogged or mismatched: \
+             got={ssr_analytic_open:.4}, single={expected_single_open:.4}, \
+             double={double_fogged_open:.4}"
+        );
+        assert!(
+            (ssr_volumed_open - ssr_analytic_open).abs() < 0.10,
+            "SSR reflection under volumetric fog diverged from analytic fog: \
+             volumed={ssr_volumed_open:.4}, analytic={ssr_analytic_open:.4}"
+        );
+        assert!(
+            (rt_occ - expected_single_occ).abs() < 0.15,
+            "RT reflection in height fog mismatched single-fogged expectation: \
+             rt={rt_occ:.4}, single={expected_single_occ:.4}"
+        );
+        // Normalized by each ray's exact single-fog transmittance, SSR and RT agree closely.
+        let ssr_norm = ssr_analytic_open / expected_single_open;
+        let rt_norm = rt_occ / expected_single_occ;
+        assert!(
+            (ssr_norm - rt_norm).abs() < 0.12,
+            "SSR and RT reflections disagreed in fog: ssr_norm={ssr_norm:.4}, rt_norm={rt_norm:.4}"
+        );
+        shut_down(renderer);
+    }
+
+    // Part 2: Distant hazy Atmosphere — SSR un-haze/re-haze matches RT single-haze.
+    {
+        let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+            return;
+        };
+        renderer.read_light(true);
+
+        let mut stores = Stores {
+            atmosphere: Some(Atmosphere {
+                mie: 40.0,
+                ..Atmosphere::EARTH
+            }),
+            lights: vec![RenderLight {
+                color: Vec3::splat(100_000.0),
+                ..sun(Vec3::new(0.0, -0.5, -0.866), None)
+            }],
+            ..Stores::default()
+        };
+        let square = model_square(&mut stores.meshes);
+        let floor_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        });
+        let wall_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        });
+        let occ_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.05, 0.05, 0.05, 1.0),
+            workflow: metallic(0.0, 1.0),
+            ..Material::default()
+        });
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let floor = MeshDraw::with_material(square, floor_mat, materials, shaders);
+        let wall = MeshDraw::with_material(square, wall_mat, materials, shaders);
+        let occ = MeshDraw::with_material(square, occ_mat, materials, shaders);
+
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(12_000.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(12_000.0, 3_000.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 1_500.0, -6_000.0),
+            ),
+            &wall,
+            0,
+        );
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(1_200.0, 1_300.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 1_000.0, 1_000.0),
+            ),
+            &occ,
+            0,
+        );
+
+        let eye = Vec3::new(0.0, 500.0, 6_000.0);
+        let forward = (Vec3::new(0.0, 250.0, -6_000.0) - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let viewpoint = Viewpoint {
+            position: eye.as_dvec3(),
+            rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 10.0,
+            },
+        };
+        let viewport = filling(SIZE);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let px_open = pixel_of(viewpoint, SIZE, Vec3::new(2_000.0, 0.0, 0.0));
+        let px_occ = pixel_of(viewpoint, SIZE, Vec3::new(0.0, 0.0, 0.0));
+        let far_rt = Some(Reflections {
+            distance: 20_000.0,
+            thickness: 50.0,
+            max_roughness: 0.6,
+            ray_traced: true,
+        });
+        for _ in 0..6 {
+            let data = RenderData {
+                exposure: 1.0e-5,
+                reflections: far_rt,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let hdr = light_read(&renderer);
+        let ssr_open = light_mean(&hdr, WIDTH, px_open, 1);
+        let rt_occ = light_mean(&hdr, WIDTH, px_occ, 1);
+        assert!(
+            ssr_open.is_finite()
+                && rt_occ.is_finite()
+                && luminance(ssr_open) > 0.05
+                && luminance(rt_occ) > 0.05,
+            "expected bright finite atmospheric reflections: ssr_open={ssr_open:?}, rt_occ={rt_occ:?}"
+        );
+        let rel_diff =
+            (luminance(ssr_open) - luminance(rt_occ)).abs() / luminance(rt_occ).max(1.0e-4);
+        assert!(
+            rel_diff < 0.25,
+            "SSR and RT diverged under hazy Atmosphere: ssr_open={ssr_open:?}, \
+             rt_occ={rt_occ:?}, rel_diff={rel_diff:.4}"
+        );
+        shut_down(renderer);
+    }
 }

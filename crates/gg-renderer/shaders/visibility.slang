@@ -297,19 +297,20 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
         * shown.vertex_color * shown.tint;
     float4 surface = sampled_by(material, 1, uv, uv_across, uv_down);
     float2 mapped = sampled_by(material, 2, uv, uv_across, uv_down).xy * 2.0 - 1.0;
-    float occlusion = 1.0
+    float mat_occlusion = 1.0
         + material.occlusion_strength * (sampled_by(material, 3, uv, uv_across, uv_down).r - 1.0);
     float3 emission =
         sampled_by(material, 4, uv, uv_across, uv_down).rgb * material.emissive + shown.emissive;
     color.a = 1.0;
-    occlusion = ambient(frame, pixel.xy, occlusion);
+    float occlusion = ambient(frame, pixel.xy, mat_occlusion);
     float roughness = filtered_roughness(roughness_of(material, surface), shown.normal_across,
                                          shown.normal_down);
-    float4 reflected = reflection(frame, pixel.xy, roughness);
+    float verified_sky;
+    float4 reflected = reflection(frame, pixel.xy, roughness, verified_sky);
     storage[push.target][at] =
         lit(frame, whole.lights, whole.coat, material, shown.world, shown.geometric, shown.normal,
             shown.tangent, shown.front, color, surface, roughness, mapped, occlusion, emission,
-            reflected, pixel.xy, true, true);
+            reflected, pixel.xy, true, true, mat_occlusion, verified_sky);
 }
 
 // Each pixel's unit normal in the world, as shading turns it, with its normal map's bumps, in RGB,

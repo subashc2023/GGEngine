@@ -271,22 +271,35 @@ pub(crate) fn volumed(fog: Option<Fog>, perspective: bool) -> bool {
     perspective && fog.is_some_and(|fog| fog.shows() && fog.volume > 0.0)
 }
 
-/// Returns the way toward the sun, a unit vector, and the sun's light in lux.
+/// Returns the brightest shining directional light among `lights`.
 ///
-/// The sun is the brightest directional light that shines some way. Among equals it's the first,
-/// like for shadows.
-fn sun(lights: &[RenderLight]) -> Option<(Vec3, Vec3)> {
+/// Among equals it picks the first, matching shadows.
+pub(crate) fn sun_light(lights: &[RenderLight]) -> Option<RenderLight> {
     let luminance = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-    (lights.iter())
-        .filter(|light| light.kind == RenderLightKind::Directional && luminance(light.color) > 0.0)
-        .filter_map(|light| Some((-light.direction.try_normalize()?, light.color)))
+    lights
+        .iter()
+        .copied()
+        .filter(|light| {
+            light.kind == RenderLightKind::Directional
+                && luminance(light.color) > 0.0
+                && light.direction.try_normalize().is_some()
+        })
         .reduce(|best, next| {
-            if luminance(next.1) > luminance(best.1) {
+            if luminance(next.color) > luminance(best.color) {
                 next
             } else {
                 best
             }
         })
+}
+
+/// Returns the way toward the sun, a unit vector, and the sun's light in lux.
+///
+/// The sun is the brightest directional light that shines some way. Among equals it's the first,
+/// like for shadows.
+fn sun(lights: &[RenderLight]) -> Option<(Vec3, Vec3)> {
+    let light = sun_light(lights)?;
+    Some((-light.direction.try_normalize()?, light.color))
 }
 
 /// `FogPush` in `shaders/fogging.slang`, field for field.

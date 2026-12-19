@@ -1039,13 +1039,33 @@ impl Speck {
     }
 }
 
-/// Frames `frames` of a `size` view, antialiased, panning by `pan` past dark sub-pixel slats right
-/// before a bright plate, with `speck` crossing them.
-fn slats_seen(
+/// A dark foreground square crossing [`slats_seen_with`]'s slats.
+#[derive(Clone, Copy, Debug)]
+struct CrossingSpeck {
+    start_x: f32,
+    y: f32,
+    z: f32,
+    half: f32,
+    speed: f32,
+    returns_motion: bool,
+}
+
+impl CrossingSpeck {
+    /// Where its middle shows, in pixels, in the `kept`th kept frame.
+    fn seen(self, kept: usize) -> [f32; 2] {
+        [self.start_x + self.speed * kept as f32, self.y]
+    }
+}
+
+/// Frames `frames` of a `size` view, antialiased, panning by `pan` past sub-pixel slats of
+/// `slat_color` right before a plate of `plate_color`, with `speck` crossing them.
+fn slats_seen_with(
     size: u32,
     pan: Pan,
     frames: std::ops::Range<usize>,
-    speck: Option<Speck>,
+    speck: Option<CrossingSpeck>,
+    slat_color: Vec3,
+    plate_color: Vec3,
 ) -> Vec<Vec<u8>> {
     let mut renderer = renderer(size, size);
     let mut stores = Stores::default();
@@ -1066,7 +1086,7 @@ fn slats_seen(
         // Right behind the slats, so the two move alike.
         let behind = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.01))
             * Mat4::from_scale(Vec3::splat(800.0));
-        draws.push(square, flat, behind, Vec3::splat(SLATS_PLATE).extend(1.0));
+        draws.push(square, flat, behind, plate_color.extend(1.0));
         // The slats across the view, each fixed in the world.
         let middle = ((camera.y - camera.x * SLAT_RISE) / apart).round() as i32;
         let rows = ((half * (1.0 + SLAT_RISE) + 0.2) / apart).ceil() as i32;
@@ -1076,18 +1096,18 @@ fn slats_seen(
                 Quat::from_rotation_z(math::libm::atanf(SLAT_RISE)),
                 Vec3::new(0.0, row as f32 * apart, 0.0),
             );
-            draws.push(square, flat, slat, Vec3::splat(SLAT_LIGHT).extend(1.0));
+            draws.push(square, flat, slat, slat_color.extend(1.0));
         }
         if let Some(speck) = speck {
-            let nearer = size as f32 / (2.0 * 3.9 * math::libm::tanf(PI / 8.0));
-            let seen = speck.seen(frame.saturating_sub(start), size);
+            let nearer = size as f32 / (2.0 * (4.0 - speck.z) * math::libm::tanf(PI / 8.0));
+            let seen = speck.seen(frame.saturating_sub(start));
             let at = Vec3::new(
                 camera.x + (seen[0] - size as f32 / 2.0) / nearer,
                 camera.y - (seen[1] - size as f32 / 2.0) / nearer,
-                0.1,
+                speck.z,
             );
             let placed =
-                Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(2.0 * SPECK_HALF));
+                Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(2.0 * speck.half));
             if speck.returns_motion {
                 stores.scene.set(0, placed, &speck_draw, 1);
                 draws.draw_scene();
@@ -1120,6 +1140,32 @@ fn slats_seen(
     }
     shut_down(renderer);
     drawn
+}
+
+/// Frames `frames` of a `size` view, antialiased, panning by `pan` past dark sub-pixel slats right
+/// before a bright plate, with `speck` crossing them.
+fn slats_seen(
+    size: u32,
+    pan: Pan,
+    frames: std::ops::Range<usize>,
+    speck: Option<Speck>,
+) -> Vec<Vec<u8>> {
+    let speck = speck.map(|speck| CrossingSpeck {
+        start_x: 8.0,
+        y: size as f32 / 2.0 - 2.0,
+        z: 0.1,
+        half: SPECK_HALF,
+        speed: speck.speed,
+        returns_motion: speck.returns_motion,
+    });
+    slats_seen_with(
+        size,
+        pan,
+        frames,
+        speck,
+        Vec3::splat(SLAT_LIGHT),
+        Vec3::splat(SLATS_PLATE),
+    )
 }
 
 /// Frames a point must have shown for the panning tests to measure it, as one come into view since
@@ -1280,6 +1326,237 @@ pub(crate) fn antialiasing_leaves_no_trail_behind_what_crosses_flickering_pixels
             );
         }
     }
+}
+
+/// Panning thin saturated colored slats hold steady chroma under TAA without desaturating.
+///
+/// Symmetric gamut-clamped `Co`/`Cg` widening keeps both `R - B` and `G - (R + B) / 2` steady
+/// across miss frames while preserving the slats' mean chromaticity over a contrasting dark plate.
+pub fn antialiasing_steadies_colored_thin_slats_without_hue_flicker() {
+    const SIZE: u32 = 96;
+    const WARM: usize = 96;
+    const SAMPLES: usize = 8;
+    let pan = Pan {
+        across: 1,
+        down: 1,
+        over: 3,
+    };
+    let plate = Vec3::splat(0.04);
+    let cover = SLAT_TALL * math::libm::sqrtf(1.0 + SLAT_RISE * SLAT_RISE) / SLATS_APART;
+    let cases = [
+        ("red", Vec3::new(0.85, 0.02, 0.02), true),
+        ("green", Vec3::new(0.02, 0.85, 0.02), false),
+    ];
+    for (name, slat, is_red) in cases {
+        let frames = slats_seen_with(
+            SIZE,
+            pan,
+            WARM..WARM + SAMPLES * pan.over,
+            None,
+            slat,
+            plate,
+        );
+        let seen = |x: i32, y: i32, i: usize| [x + i as i32 * pan.across, y + i as i32 * pan.down];
+        let (mut points, mut over_chroma, mut sum_rb, mut sum_grb) =
+            (0usize, 0usize, 0.0f32, 0.0f32);
+        for y in 0..SIZE as i32 {
+            for x in 0..SIZE as i32 {
+                if !aged(pan, SIZE, [x, y]) || !aged(pan, SIZE, seen(x, y, SAMPLES - 1)) {
+                    continue;
+                }
+                let (mut rb_min, mut rb_max) = (f32::INFINITY, f32::NEG_INFINITY);
+                let (mut grb_min, mut grb_max) = (f32::INFINITY, f32::NEG_INFINITY);
+                for i in 0..SAMPLES {
+                    let at = seen(x, y, i).map(|v| v as u32);
+                    let p = pixel_at(&frames[i * pan.over], SIZE, at);
+                    let (r, g, b) = (f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
+                    let rb = r - b;
+                    let grb = g - 0.5 * (r + b);
+                    rb_min = rb_min.min(rb);
+                    rb_max = rb_max.max(rb);
+                    grb_min = grb_min.min(grb);
+                    grb_max = grb_max.max(grb);
+                }
+                let rb_range = rb_max - rb_min;
+                let grb_range = grb_max - grb_min;
+                points += 1;
+                over_chroma += usize::from(rb_range > 10.0 || grb_range > 10.0);
+                sum_rb += rb_range;
+                sum_grb += grb_range;
+            }
+        }
+        assert!(points > 3000, "{name} slats: only {points} aged points");
+        let mean_rb_range = sum_rb / points as f32;
+        let mean_grb_range = sum_grb / points as f32;
+        assert!(
+            mean_rb_range <= 6.0 && mean_grb_range <= 6.0 && over_chroma * 20 <= points,
+            "{name} slats: chroma wandered mean R-B={mean_rb_range:.2}, \
+             G-(R+B)/2={mean_grb_range:.2}, {over_chroma}/{points} points > 10 levels"
+        );
+
+        let last = frames.last().expect("frames");
+        let (mut lin_rb_sum, mut lin_grb_sum, mut aged_count) = (0.0f32, 0.0f32, 0usize);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if !aged(pan, SIZE, [x as i32, y as i32]) {
+                    continue;
+                }
+                let p = pixel_at(last, SIZE, [x, y]);
+                let (r, g, b) = (decoded(p[0]), decoded(p[1]), decoded(p[2]));
+                lin_rb_sum += r - b;
+                lin_grb_sum += g - 0.5 * (r + b);
+                aged_count += 1;
+            }
+        }
+        let mean_lin_rb = lin_rb_sum / aged_count as f32;
+        let mean_lin_grb = lin_grb_sum / aged_count as f32;
+        let expected_chroma = cover * (0.85 - 0.02);
+        if is_red {
+            assert!(
+                mean_lin_rb >= 0.55 * expected_chroma && mean_lin_grb <= -0.25 * expected_chroma,
+                "red slats desaturated: mean linear R-B={mean_lin_rb:.4}, \
+                 G-(R+B)/2={mean_lin_grb:.4} (expected chroma ~{expected_chroma:.4})"
+            );
+        } else {
+            assert!(
+                mean_lin_grb >= 0.55 * expected_chroma && mean_lin_rb.abs() <= 0.02,
+                "green slats desaturated or hue-shifted: mean linear G-(R+B)/2={mean_lin_grb:.4}, \
+                 R-B={mean_lin_rb:.4} (expected chroma ~{expected_chroma:.4})"
+            );
+        }
+    }
+}
+
+/// Newly uncovered panning thin slats settle quickly behind a crossing foreground speck.
+///
+/// Same-surface neighbor priming and consensus boost rebuild flicker evidence within a few
+/// frames after disocclusion while keeping the foreground speck dark and ghost-free.
+pub fn antialiasing_clears_flicker_wake_quickly_behind_crossing_speck() {
+    const SIZE: u32 = 96;
+    const WARM: usize = 80;
+    const CROSS: usize = 64;
+    const SPECK_Z: f32 = 0.6;
+    const HALF_PX: f32 = 2.5;
+    const START_X: f32 = 14.0;
+    const SPECK_Y: f32 = 38.0;
+    let pan = Pan {
+        across: 1,
+        down: 1,
+        over: 3,
+    };
+    let nearer = SIZE as f32 / (2.0 * (4.0 - SPECK_Z) * math::libm::tanf(PI / 8.0));
+    let speck = CrossingSpeck {
+        start_x: START_X,
+        y: SPECK_Y,
+        z: SPECK_Z,
+        half: HALF_PX / nearer,
+        speed: 1.0,
+        returns_motion: true,
+    };
+    let frames = WARM..WARM + CROSS;
+    let without = slats_seen_with(
+        SIZE,
+        pan,
+        frames.clone(),
+        None,
+        Vec3::splat(SLAT_LIGHT),
+        Vec3::splat(SLATS_PLATE),
+    );
+    let with = slats_seen_with(
+        SIZE,
+        pan,
+        frames,
+        Some(speck),
+        Vec3::splat(SLAT_LIGHT),
+        Vec3::splat(SLATS_PLATE),
+    );
+
+    let reach = HALF_PX + 3.0;
+    let (mut darker, mut faintest) = (0usize, 0u8);
+    for (kept, (with_frame, without_frame)) in with.iter().zip(&without).enumerate() {
+        let center = speck.seen(kept);
+        let away = |at: u32, middle: f32| (at as f32 + 0.5 - middle).abs() > reach;
+        darker += (0..SIZE * SIZE)
+            .map(|i| [i % SIZE, i / SIZE])
+            .filter(|&[x, y]| away(x, center[0]) || away(y, center[1]))
+            .filter(|&at| {
+                let shown = pixel_at(with_frame, SIZE, at)[1];
+                shown.saturating_add(4) < pixel_at(without_frame, SIZE, at)[1]
+            })
+            .count();
+        let middle = pixel_at(with_frame, SIZE, center.map(|v| v as u32));
+        faintest = faintest.max(middle[1]);
+    }
+    assert!(
+        faintest <= 75,
+        "foreground speck lost contrast: brightest center green was {faintest}"
+    );
+    assert!(
+        darker <= 10 * with.len(),
+        "foreground speck left a dark trail: {darker} pixels over {} frames",
+        with.len()
+    );
+
+    let (mut wake_points, mut wake_over, mut wake_range_sum) = (0usize, 0usize, 0.0f32);
+    let (mut base_range_sum, mut base_over) = (0.0f32, 0usize);
+    let (mut wake_diff_sum, mut wake_diff_count) = (0.0f32, 0usize);
+    for k in 10..=35 {
+        let x_u = 10 + k as i32;
+        for y_u in 37..=38i32 {
+            let covered_g = pixel_at(&with[k - 3], SIZE, [x_u as u32, y_u as u32])[1];
+            let baseline_g = pixel_at(&without[k - 3], SIZE, [x_u as u32, y_u as u32])[1];
+            assert!(
+                covered_g < 75 && baseline_g > 150,
+                "expected wake pixel ({x_u}, {y_u}) at frame {k} to be covered 3 frames earlier \
+                 (with={covered_g}, without={baseline_g})"
+            );
+            let (mut lo, mut hi) = (u8::MAX, 0u8);
+            let (mut b_lo, mut b_hi) = (u8::MAX, 0u8);
+            for step in 4..=8 {
+                let f = k + step * pan.over;
+                let at = [
+                    (x_u + step as i32 * pan.across) as u32,
+                    (y_u + step as i32 * pan.down) as u32,
+                ];
+                let g_with = pixel_at(&with[f], SIZE, at)[1];
+                let g_without = pixel_at(&without[f], SIZE, at)[1];
+                lo = lo.min(g_with);
+                hi = hi.max(g_with);
+                b_lo = b_lo.min(g_without);
+                b_hi = b_hi.max(g_without);
+                if step >= 6 {
+                    wake_diff_sum += f32::from(g_with.abs_diff(g_without));
+                    wake_diff_count += 1;
+                }
+            }
+            let range = hi - lo;
+            let b_range = b_hi - b_lo;
+            wake_points += 1;
+            wake_over += usize::from(range > 10);
+            base_over += usize::from(b_range > 10);
+            wake_range_sum += f32::from(range);
+            base_range_sum += f32::from(b_range);
+        }
+    }
+    let wake_mean_range = wake_range_sum / wake_points as f32;
+    let base_mean_range = base_range_sum / wake_points as f32;
+    let wake_mean_diff = wake_diff_sum / wake_diff_count as f32;
+    assert!(
+        base_mean_range <= 1.8 && base_over == 0,
+        "steady panning slats wandered too much: mean range {base_mean_range:.2}, \
+         {base_over}/{wake_points} points > 10 levels"
+    );
+    assert!(
+        wake_mean_range <= 7.5 && wake_over * 5 <= wake_points,
+        "flicker wake stayed unsteady 12..24 frames after uncover: mean range \
+         {wake_mean_range:.2} (baseline {base_mean_range:.2}), {wake_over}/{wake_points} \
+         (baseline {base_over}/{wake_points}) points > 10 levels"
+    );
+    assert!(
+        wake_mean_diff <= 15.0,
+        "flicker wake diverged from uncrossed slats 18..24 frames after uncover: mean green diff \
+         {wake_mean_diff:.2} levels"
+    );
 }
 
 /// A 4-pixel square blinking every 5 frames over a dark plate in a still view leaves no ghost.
@@ -2892,14 +3169,14 @@ pub(crate) fn antialiasing_upscaling_rejects_disoccluded_history_over_stripes() 
 /// TAA applies a `-0.5` texture mip bias at `render_scale = 1.0` while leaving the canvas unbiased.
 ///
 /// A 64x64 texture with solid colored mip levels (level 0 red, level 1 green, level 2 blue) is
-/// drawn onto a 32x32 view sprite (base LOD 1.0), 38x38 opaque and masked meshes (base LOD 0.75),
+/// drawn onto a 32x32 view sprite (base LOD 1.0), 43x43 opaque and masked meshes (base LOD 0.574),
 /// and a 32x32 canvas sprite. Without TAA, the sprites sample level 1 green and the meshes stay
-/// green-dominant (LOD 0.75); under TAA (`-0.5` bias), the view sprite samples ~LOD 0.5 (half red,
-/// half green), the meshes shift past 0.5 to red-dominant (LOD 0.25, avoiding NVIDIA's anisotropic
-/// trilinear snap at LOD 0.5) on both visibility-buffer and forward paths, and the canvas sprite
-/// stays unbiased level 1 green.
+/// green-dominant (LOD 0.574); under TAA (`-0.5` bias), the view sprite samples ~LOD 0.5 (half red,
+/// half green), the meshes shift to ~LOD 0.074 (strongly red-dominant even under NVIDIA's default
+/// anisotropic trilinear optimization, which remaps `frac(LOD)` as `min(2 * frac, 1)` to ~0.148)
+/// on both visibility-buffer and forward paths, and the canvas sprite stays unbiased level 1 green.
 pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
-    const WIDTH: u32 = 184;
+    const WIDTH: u32 = 200;
     const HEIGHT: u32 = 48;
     let viewport = filling([WIDTH, HEIGHT]);
     let viewpoint = Viewpoint {
@@ -2956,8 +3233,8 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
         let mut draws = Draws::default();
         draws.push_sprite(placed(24.0, 32.0), sprite);
         for (alpha, center_x) in [
-            (AlphaMode::Opaque, 64.0),
-            (AlphaMode::Mask { cutoff: 0.5 }, 108.0),
+            (AlphaMode::Opaque, 70.0),
+            (AlphaMode::Mask { cutoff: 0.5 }, 120.0),
         ] {
             let material = stores.materials.add(&Material {
                 base_color_texture: Sampled::of(texture),
@@ -2967,11 +3244,11 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
             });
             let model =
                 MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
-            draws.push_draw(placed(center_x, 38.0), &model, 0);
+            draws.push_draw(placed(center_x, 43.0), &model, 0);
         }
         let mut canvas = Draws::default();
         canvas.push_sprite(
-            Mat4::from_translation(Vec3::new(152.0, 24.0, 0.0))
+            Mat4::from_translation(Vec3::new(172.0, 24.0, 0.0))
                 * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0)),
             sprite,
         );
@@ -2993,8 +3270,8 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
         shut_down(renderer);
 
         let sprite_center = [24, 24];
-        let mesh_centers = [[64, 24], [108, 24]];
-        let canvas_center = [152, 24];
+        let mesh_centers = [[70, 24], [120, 24]];
+        let canvas_center = [172, 24];
         for pixel in [sprite_center, canvas_center] {
             let p = pixel_at(&without, WIDTH, pixel);
             assert!(
@@ -3007,9 +3284,9 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
             let p = pixel_at(&without, WIDTH, pixel);
             let (r, g, b) = (decoded(p[0]), decoded(p[1]), decoded(p[2]));
             assert!(
-                g >= 0.65 && r <= 0.35 && b < 0.02,
+                g >= 0.52 && r <= 0.48 && b < 0.02,
                 "without TAA (visibility_buffer={visibility_buffer}) {pixel:?} expected \
-                 green-dominant ~LOD 0.75, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
+                 green-dominant ~LOD 0.57, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
             );
         }
         let sp = pixel_at(&with_taa, WIDTH, sprite_center);
@@ -3023,9 +3300,9 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
             let p = pixel_at(&with_taa, WIDTH, pixel);
             let (r, g, b) = (decoded(p[0]), decoded(p[1]), decoded(p[2]));
             assert!(
-                r >= 0.65 && g <= 0.35 && b < 0.02,
+                r >= 0.78 && g <= 0.22 && b < 0.02,
                 "under TAA (visibility_buffer={visibility_buffer}) {pixel:?} expected \
-                 red-dominant ~LOD 0.25, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
+                 strongly red-dominant ~LOD 0.07, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
             );
         }
         let canvas_taa = pixel_at(&with_taa, WIDTH, canvas_center);

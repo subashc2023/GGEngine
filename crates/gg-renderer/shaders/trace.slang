@@ -74,6 +74,7 @@
 // `Instance` in src/trace.rs field for field.
 
 #include "shading.slang"
+#include "fog.slang"
 #include "ggx_albedo.slang"
 #include "dielectric.slang"
 #include "emitter_tree.slang"
@@ -2734,8 +2735,11 @@ struct RtReflectionData {
 };
 
 // Traces and shades one SSR-missed reflection pixel `idx` against `scene`, filling the remaining
-// trust `(1 - old_ref.a)` in mip 0 of `reflected` and `surfaces`. Sky misses leave both untouched
-// so `shading.slang`'s `sky_lobe` handles sky specular directly without double-counting.
+// trust `(1 - old_ref.a)` in mip 0 of `reflected` and `surfaces`. Encodes the fraction of the ray
+// that escaped to the sky (`sky_escape` in `[0, 1]`) in `surfaces.xyz` length (`1 + sky_escape`),
+// so `shading.slang` lifts GTAO and coarse probe specular occlusion on mirror pixels whose traced
+// ray verified an unobstructed sky path while `sky_lobe` still shades the sky without
+// double-counting.
 [ForceInline]
 void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     uint packed = ((uint*)push.sums)[idx];
@@ -2833,6 +2837,14 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
             if (!any_hit) {
                 first_hit_dist = hit_dist;
                 any_hit = true;
+            }
+            if (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0) {
+                float4 back_haze = aerial_between(frame.aerial, frame.exposure, world_pos, at.world);
+                Fog refl_fog_params = fog_from(frame.fog, frame.camera, world_pos);
+                float4 back_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
+                                                     frame.specular_levels, world_pos, R,
+                                                     length(at.world - world_pos), false);
+                accum += throughput * fogged(back_fog, float4(back_haze.rgb, 1.0)).rgb;
             }
             throughput = float3(0.0);
             break;
@@ -2955,6 +2967,15 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
                 min(finite(max((direct + indirect) * frame.exposure + emission, 0.0)), BRIGHTEST);
         }
 
+        if (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0) {
+            float4 hit_haze = aerial_between(frame.aerial, frame.exposure, world_pos, at.world);
+            hit_radiance = hit_radiance * hit_haze.a + hit_haze.rgb;
+            Fog refl_fog_params = fog_from(frame.fog, frame.camera, world_pos);
+            float4 hit_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
+                                                frame.specular_levels, world_pos, R,
+                                                length(at.world - world_pos), false);
+            hit_radiance = fogged(hit_fog, float4(hit_radiance, 1.0)).rgb;
+        }
         accum += throughput * (alpha * hit_radiance);
         if (!is_blended && !is_glass) {
             throughput = float3(0.0);
@@ -2967,15 +2988,21 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         origin = offset_ray(at.world, -geometric);
     }
 
-    float remaining = saturate(luminance(throughput));
-    float covered = 1.0 - remaining;
+    float sky_escape = saturate(luminance(throughput));
+    float covered = 1.0 - sky_escape;
     if (!any_hit || !(covered > 1.0e-4)) {
+        if (sky_escape > 1.0e-4) {
+            storage[rt.surfaces][to] = float4(view_normal * (1.0 + sky_escape), old_surface.w);
+        }
         return;
     }
 
     float rt_trust =
         saturate((rt.distance - first_hit_dist) / max(rt.distance * 0.25, 1.0e-4)) * covered;
     if (!(rt_trust > 0.0)) {
+        if (sky_escape > 1.0e-4) {
+            storage[rt.surfaces][to] = float4(view_normal * (1.0 + sky_escape), old_surface.w);
+        }
         return;
     }
     float per_unit = float(rt.size.y) / max(abs(rt.view_mul.y), 1.0e-4);
@@ -2987,7 +3014,8 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     storage[rt.reflected][to] =
         float4(min(finite(old_ref.rgb + fill * rt_color), BRIGHTEST), saturate(old_ref.a + fill));
     float spread_out = finite(float3(old_surface.w + fill * rt_spread, 0.0, 0.0)).x;
-    storage[rt.surfaces][to] = float4(old_surface.xyz, spread_out);
+    storage[rt.surfaces][to] =
+        float4(view_normal * (1.0 + sky_escape), min(spread_out, BRIGHTEST));
 }
 
 [shader("compute")]

@@ -209,7 +209,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     float4 surface = sampled(material, 1, input.uv, whole.mip_bias);
     float2 mapped = sampled(material, 2, input.uv, whole.mip_bias).xy * 2.0 - 1.0;
     float occluded = sampled(material, 3, input.uv, whole.mip_bias).r;
-    float occlusion = 1.0 + material.occlusion_strength * (occluded - 1.0);
+    float mat_occlusion = 1.0 + material.occlusion_strength * (occluded - 1.0);
+    float occlusion = mat_occlusion;
     float3 emission = sampled(material, 4, input.uv, whole.mip_bias).rgb * material.emissive
         + emissive_of(input.instance.x);
     // Widened by the normal's change a pixel across and down, and the face's geometric normal
@@ -251,14 +252,15 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     float3 view = normalize(frame.eye.xyz - input.world * frame.eye.w);
     float3 geometric = geometric_normal(face, view, input.normal);
     float4 reflected = float4(0.0);
+    float verified_sky = 0.0;
     uint2 pixel = uint2(input.position.xy);
     // What blends takes the sky's specular by the split sum: TAA holds less of the history under it.
     bool taps = false;
 #if defined(OPAQUE) || defined(MASKED)
     // The view's ambient occlusion and reflections are of the opaque depth; what blends over it
     // takes neither.
-    occlusion = ambient(frame, pixel, occlusion);
-    reflected = reflection(frame, pixel, roughness);
+    occlusion = ambient(frame, pixel, mat_occlusion);
+    reflected = reflection(frame, pixel, roughness, verified_sky);
     taps = true;
 #elif defined(GLASS)
     // Glass reflects the view as drawn before it, using unfloored glass roughness so smooth panes
@@ -268,23 +270,36 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
 #endif
     out.color = lit(frame, whole.lights, whole.coat, material, input.world, geometric, input.normal,
                     input.tangent, shows_front, color, surface, roughness, mapped, occlusion,
-                    emission, reflected, pixel, taps, true);
+                    emission, reflected, pixel, taps, true, mat_occlusion, verified_sky);
     out.motion = float4(input.moved, 0.0);
 #if defined(REFRACTING)
-    // Its light where it covers, `a`, over what it lets through of the view as drawn before it,
-    // which is hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T), as
-    // `GLASS` below takes it. What it doesn't cover shows past it, by premultiplied alpha.
+    // Its light where it covers, `a`, over what it lets through of the view as drawn before it.
+    // Thin walls keep eye-space behind colors (already hazed and fogged); solids return
+    // glass-exit-space colors and apply eye-to-glass haze and fog once (skipping air fog/haze
+    // when looking out from inside a solid).
     float a = color.a;
     Through through =
         refracting(frame, material, input, geometric, shows_front, color, surface, mapped);
     float3 passed = through.passed;
-    float3 inscattered = float3(0.0);
+    float4 eye_haze = float4(0.0, 0.0, 0.0, 1.0);
     if (frame.view_mode == VIEW_MODE_LIGHT) {
-        inscattered = hazed(frame, input.world, float3(0.0));
+        eye_haze = aerial_at(frame.aerial, frame.camera, frame.exposure, input.world);
     }
-    float3 own = a * (out.color.rgb + through.inner - passed * inscattered);
-    float4 fog = fog_at(*frame, input.world);
-    float3 shown = own * fog.a + a * (fog.rgb * (1.0 - passed) + passed * through.light);
+    bool inside_solid = (material.flags & SOLID) != 0 && !shows_front;
+    float3 shown;
+    if (through.eye_space) {
+        float3 own = a * (out.color.rgb + through.inner - passed * eye_haze.rgb);
+        float4 fog = fog_at(*frame, input.world);
+        shown = own * fog.a + a * (fog.rgb * (1.0 - passed) + passed * through.light);
+    } else if (!inside_solid) {
+        float3 hazed_at_glass =
+            out.color.rgb + (through.inner + passed * through.light) * eye_haze.a;
+        float4 fog = fog_at(*frame, input.world);
+        shown = a * (hazed_at_glass * fog.a + fog.rgb);
+    } else {
+        float3 own_color = unhazed(eye_haze, out.color.rgb);
+        shown = a * (own_color + through.inner + passed * through.light);
+    }
     out.color = float4(min(shown, BRIGHTEST), a);
     // Refracting glass writes depth and overwrites motion, so mark TAA reactive wherever refracted
     // or background pixels show through.

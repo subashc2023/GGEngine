@@ -3165,3 +3165,266 @@ pub(crate) fn smooth_glass_reflection_stays_sharp_and_respects_indoor_probes() {
         shut_down(renderer);
     }
 }
+
+/// Glass reflections aren't double-fogged and refracted sky through glass is properly fogged.
+///
+/// Part 1 renders a smooth thin glass pane reflecting a bright emissive column in dense uniform
+/// height fog, asserting the reflection matches single-fogged attenuation along
+/// `eye -> glass -> column` rather than double-fogged `eye -> glass` plus `eye -> column`.
+/// Part 2 renders a smooth solid glass sphere and a rough thin pane side by side against a bright
+/// sky in dense dark-albedo fog, asserting refracted and internally reflected sky pixels match the
+/// fogged sky instead of glowing unfogged.
+pub fn glass_reflections_and_refracted_sky_in_fog_match_single_fog() {
+    // Part 1: Thin smooth glass reflecting a bright column in dense fog (single-fogged).
+    {
+        const SIZE: u32 = 96;
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [0.02; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let black_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            unlit: true,
+            double_sided: true,
+            ..Material::default()
+        });
+        let column_mat = stores.materials.add(&Material {
+            base_color: Vec4::ZERO,
+            workflow: metallic(0.0, 1.0),
+            emissive: Vec3::splat(20.0),
+            ..Material::default()
+        });
+        let pane_mat = stores.materials.add(
+            &Finish::Pane {
+                color: Vec3::ONE,
+                roughness: 0.0,
+                ior: 1.5,
+            }
+            .material(),
+        );
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let floor = MeshDraw::with_material(square, black_mat, materials, shaders);
+        let column = MeshDraw::with_material(square, column_mat, materials, shaders);
+        let pane = MeshDraw::with_material(square, pane_mat, materials, shaders);
+
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::new(0.0, -2.0, 0.0)), &floor, 0);
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(6.0, 4.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 2.0, -5.0),
+            ),
+            &column,
+            0,
+        );
+        draws.push_draw(facing_up(4.0, Vec3::ZERO), &pane, 0);
+
+        let eye = Vec3::new(0.0, 2.0, 5.0);
+        let forward = (Vec3::new(0.0, 0.5, -2.0) - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let viewpoint = Viewpoint {
+            position: eye.as_dvec3(),
+            rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+        };
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let glass_pt = Vec3::ZERO;
+        let glass_px = pixel_of(viewpoint, [SIZE, SIZE], glass_pt);
+
+        // Reference without fog: captures exact Fresnel reflection of the bright column.
+        for _ in 0..2 {
+            render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        }
+        let clear_hdr = light_read(&renderer);
+        let l_clear = luminance(light_mean(&clear_hdr, SIZE, glass_px, 1));
+        assert!(
+            l_clear > 1.0,
+            "expected strong glass reflection of emissive column without fog, got {l_clear:.4}"
+        );
+
+        let density = 0.15_f32;
+        let fog = Fog {
+            density,
+            falloff: 0.0,
+            height: 0.0,
+            start: 0.0,
+            opacity: 1.0,
+            color: Vec3::ONE,
+            luminance: 1.0,
+            sun: 0.0,
+            anisotropy: 0.0,
+            volume: 0.0,
+        };
+        for _ in 0..2 {
+            let data = RenderData {
+                fog: Some(fog),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let fog_hdr = light_read(&renderer);
+        let l_fog = luminance(light_mean(&fog_hdr, SIZE, glass_px, 1));
+
+        let d_eye = (glass_pt - eye).length();
+        let hit_pt = Vec3::new(0.0, 2.0, -5.0);
+        let d_refl = (hit_pt - glass_pt).length();
+        let d_direct = (hit_pt - eye).length();
+        let t_single = math::libm::expf(-density * (d_eye + d_refl));
+        let expected_single = l_clear * t_single + 0.02 * (1.0 - t_single);
+        let t_double = math::libm::expf(-density * (d_eye + d_direct));
+        let double_fogged = l_clear * t_double + 0.02 * (1.0 - t_double);
+
+        assert!(
+            l_fog > double_fogged * 1.4 && (l_fog - expected_single).abs() < expected_single * 0.20,
+            "thin glass reflection in fog was double-fogged or mismatched: got={l_fog:.4}, \
+             single={expected_single:.4}, double={double_fogged:.4}, clear={l_clear:.4}"
+        );
+        shut_down(renderer);
+    }
+
+    // Part 2: Smooth solid glass sphere and rough thin pane over bright sky in dense fog.
+    {
+        const SIZE: u32 = 96;
+        let mut renderer = renderer(SIZE, SIZE);
+        renderer.read_light(true);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [16, 8], |_, _| [2.0; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let ball = sphere(&mut stores.meshes, 0.7, 32, 64);
+        let solid_mat = stores.materials.add(
+            &Finish::Glass {
+                color: Vec3::ONE,
+                roughness: 0.0,
+                ior: 1.5,
+                absorbs: None,
+            }
+            .material(),
+        );
+        let rough_pane_mat = stores.materials.add(
+            &Finish::Pane {
+                color: Vec3::ONE,
+                roughness: 0.4,
+                ior: 1.5,
+            }
+            .material(),
+        );
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let solid_ball = MeshDraw::with_material(ball, solid_mat, materials, shaders);
+        let rough_pane = MeshDraw::with_material(square, rough_pane_mat, materials, shaders);
+
+        let sphere_center = Vec3::new(-1.2, 2.0, 0.0);
+        let pane_center = Vec3::new(1.2, 2.0, 0.0);
+        let mut draws = Draws::default();
+        draws.push_draw(Mat4::from_translation(sphere_center), &solid_ball, 0);
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(1.4, 1.4, 1.0),
+                Quat::IDENTITY,
+                pane_center,
+            ),
+            &rough_pane,
+            0,
+        );
+
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 2.0, 5.0),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+        };
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let sky_px = pixel_of(viewpoint, [SIZE, SIZE], Vec3::new(0.0, 3.2, 0.0));
+        let sphere_px = pixel_of(viewpoint, [SIZE, SIZE], sphere_center);
+        let pane_px = pixel_of(viewpoint, [SIZE, SIZE], pane_center);
+
+        // Without fog, both glass objects refract the bright 2.0 sky.
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let clear_hdr = light_read(&renderer);
+        let clear_sphere = luminance(light_mean(&clear_hdr, SIZE, sphere_px, 1));
+        let clear_pane = luminance(light_mean(&clear_hdr, SIZE, pane_px, 1));
+        assert!(
+            clear_sphere > 1.3 && clear_pane > 1.3,
+            "expected bright refracted sky without fog: sphere={clear_sphere:.4}, \
+             pane={clear_pane:.4}"
+        );
+
+        // Dense uniform fog with dark albedo (0.1 * 2.0 = 0.2): refracted sky must fog down to
+        // ~0.2 instead of glowing unfogged (~1.8).
+        let dense_fog = Fog {
+            density: 0.5,
+            falloff: 0.0,
+            height: 0.0,
+            start: 0.0,
+            opacity: 1.0,
+            color: Vec3::splat(0.1),
+            luminance: 1.0,
+            sun: 0.0,
+            anisotropy: 0.0,
+            volume: 0.0,
+        };
+        let data = RenderData {
+            fog: Some(dense_fog),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let fog_hdr = light_read(&renderer);
+        let sky_luma = luminance(light_mean(&fog_hdr, SIZE, sky_px, 1));
+        let sphere_luma = luminance(light_mean(&fog_hdr, SIZE, sphere_px, 1));
+        let pane_luma = luminance(light_mean(&fog_hdr, SIZE, pane_px, 1));
+
+        // Also check the entire left half (covering the sphere's TIR/grazing rim) for unfogged sky.
+        let mut sphere_max = 0.0_f32;
+        for y in 0..SIZE {
+            for x in 0..SIZE / 2 {
+                let px = fog_hdr[(y * SIZE + x) as usize];
+                assert!(
+                    px.is_finite() && px.min_element() >= 0.0,
+                    "invalid fogged glass pixel at [{x}, {y}]: {px:?}"
+                );
+                sphere_max = sphere_max.max(luminance(px));
+            }
+        }
+
+        assert!(
+            (sky_luma - 0.2).abs() < 0.05,
+            "expected fogged sky near 0.2, got {sky_luma:.4}"
+        );
+        assert!(
+            sphere_luma < 0.35 && (sphere_luma - sky_luma).abs() < 0.15,
+            "solid glass sphere refracted unfogged sky: sphere={sphere_luma:.4}, \
+             sky={sky_luma:.4}"
+        );
+        assert!(
+            sphere_max < 0.65,
+            "solid glass sphere rim/internal reflection leaked unfogged sky: \
+             max={sphere_max:.4}, sky={sky_luma:.4}"
+        );
+        assert!(
+            pane_luma < 0.35 && (pane_luma - sky_luma).abs() < 0.15,
+            "rough thin glass pane refracted unfogged sky: pane={pane_luma:.4}, sky={sky_luma:.4}"
+        );
+        shut_down(renderer);
+    }
+}

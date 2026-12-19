@@ -21,7 +21,7 @@ use crate::mesh::CullPlan;
 use crate::motion_blur::MotionBlurPass;
 use crate::particles::{self, ParticlePass, ParticlePlan};
 use crate::passes::Passes;
-use crate::reflections::{ReflectionPass, RtPlanInputs};
+use crate::reflections::{MediumPlanInputs, ReflectionPass, RtPlanInputs};
 use crate::shadow::{self, CASCADES, Moving, Redraw, TILES};
 use crate::skin::SkinPlan;
 use crate::smaa::SmaaPass;
@@ -979,6 +979,16 @@ fn plan_draws(
         let found = [normals, drawn_normals].map(|pair| pair.map(|(_, normals)| normals));
         // The back faces are drawn whenever the view traces reflections.
         let reflections = back.map(|(_, back)| {
+            let prev_fog_sums = traced
+                .filter(|(_, prev)| prev.fog_volumed && viewing.fog_volume.is_some())
+                .map(|_| graph.target(viewing.fog_first + 2));
+            let sky_irradiance = viewing.plan.as_ref().map(|plan| plan.sampled()[1]);
+            let aerial = viewing.tables.as_ref().map(atmosphere::Plan::aerial);
+            let medium = MediumPlanInputs {
+                prev_fog_sums,
+                sky_irradiance,
+                aerial,
+            };
             let rt_inputs = rt_reflections.then(|| RtPlanInputs {
                 skin: reads.skin.map(SkinPlan::buffer),
                 clusters: reads.clusters.map(|clusters| clusters.buffer),
@@ -986,6 +996,7 @@ fn plan_draws(
                 passing: reads.passing,
                 bounce: reads.probes,
                 sky: reads.sky.map(sky::Plan::sampled),
+                aerial,
             });
             ReflectionPass::plan(
                 graph,
@@ -994,6 +1005,7 @@ fn plan_draws(
                 back,
                 found,
                 motions,
+                medium,
                 size,
                 rt_inputs,
             )

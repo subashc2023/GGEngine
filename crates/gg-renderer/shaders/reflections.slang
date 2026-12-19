@@ -39,11 +39,11 @@
 // functions of its own, as pyramid.slang says why. `Push` and `Trace` match `Push` and `Trace` in
 // src/reflections.rs field for field.
 
-#include "common.slang"
+#include "mesh.slang"
+#include "fog.slang"
+#include "aerial.slang"
 
 [[vk::binding(0, 0)]] Texture2D<float> depths[];
-[[vk::binding(0, 0)]] Texture2D textures[];
-[[vk::binding(1, 0)]] SamplerState samplers[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
 [[vk::binding(2, 0)]] [format("rg32f")] RWTexture2DArray<float2> storage_rg32f[];
 
@@ -92,13 +92,32 @@ struct Trace {
     // depths.
     uint motions[2];
     // Bit 0: ray-traced fallback active (compacts SSR misses into `missed_pixels`).
+    // Bit 1: medium transfer active (`push.medium` points to `MediumTrace`).
     uint rt_flags;
     // Maximum roughness eligible for ray-traced fallback (`Reflections::max_roughness`).
     float rt_max_roughness;
     uint unused0;
 };
 
-struct Push {
+// Medium parameters for un-fogging / un-hazing kept frame N-1 colors and re-applying frame N
+// aerial haze and analytic height fog along each SSR ray (`MediumTrace` in src/reflections.rs).
+struct MediumTrace {
+    float4x4 world_from_ahead;
+    Fog prev_fog;
+    Fog curr_fog;
+    Aerial curr_aerial;
+    float prev_aerial_luminance;
+    float prev_exposure;
+    float3 prev_camera;
+    float curr_exposure;
+    float3 curr_camera;
+    uint irradiance;
+    uint prev_specular_levels;
+    uint curr_specular_levels;
+    uint2 _pad;
+};
+
+struct ReflectionPush {
     // Every level of the pyramid, end to end, each row by row: the nearest front, then the farthest
     // back.
     float2* pyramid;
@@ -130,8 +149,10 @@ struct Push {
     uint* missed_pixels;
     // Indirect dispatch arguments `{ x, y, z, miss_count }` for `rt_reflections_main`.
     uint* dispatch_args;
+    // Medium transfer parameters when `Trace::rt_flags` bit 1 is set.
+    MediumTrace* medium;
 };
-[[vk::push_constant]] ConstantBuffer<Push> push;
+[[vk::push_constant]] ConstantBuffer<ReflectionPush> push;
 
 // Pixels across and down a workgroup: `GROUP` in src/reflections.rs.
 static const uint GROUP = 8;
@@ -435,6 +456,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
     uint3 to = uint3(pixel, 0);
     bool in_bounds = all(pixel < trace.size);
     bool rt_enabled = (trace.rt_flags & 1u) != 0u;
+    bool has_medium = (trace.rt_flags & 2u) != 0u;
     float2 size = float2(trace.size);
     float3 center = float3(0.0);
     bool reflects = false;
@@ -592,10 +614,46 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                         * (1.0 - smoothstep(1.0 - margin, float2(1.0), kept));
                     float2 edge = min(border, prev_border);
                     trust = behind * behind * edge.x * edge.y * far * away;
-                    outcome = float3(1.0 - behind * behind, trust, 0.0);
                     SamplerState clamp_ = samplers[LINEAR_CLAMP];
                     float3 found = textures[trace.colors].SampleLevel(clamp_, kept, 0.0).rgb;
-                    color = finite(found * trace.scale);
+                    if (has_medium) {
+                        MediumTrace medium = *push.medium;
+                        float3 refl_world = mul(medium.world_from_ahead, float4(center, 1.0)).xyz;
+                        float3 hit_world = mul(medium.world_from_ahead, float4(seen, 1.0)).xyz;
+                        float3 hit_prev = hit_world - world_moved;
+                        float3 prev_delta = hit_prev - medium.prev_camera;
+                        float prev_dist = length(prev_delta);
+                        float3 prev_way =
+                            prev_dist > 1.0e-5 ? prev_delta / prev_dist : float3(0.0, 1.0, 0.0);
+                        float4 prev_fog_val = fog_along_with(
+                            medium.prev_fog, medium.irradiance, medium.prev_specular_levels,
+                            medium.prev_camera, prev_way, prev_dist, false);
+                        Aerial prev_aerial = medium.curr_aerial;
+                        prev_aerial.luminance = medium.prev_aerial_luminance;
+                        float4 prev_haze = aerial_between(prev_aerial, medium.prev_exposure,
+                                                          medium.prev_camera, hit_prev);
+                        float3 raw_prev = unhazed(prev_haze, unfogged(prev_fog_val, found));
+                        float3 raw_curr = finite(raw_prev * trace.scale);
+                        float4 refl_haze = aerial_between(medium.curr_aerial, medium.curr_exposure,
+                                                          refl_world, hit_world);
+                        float3 hazed_refl = raw_curr * refl_haze.a + refl_haze.rgb;
+                        float3 refl_delta = hit_world - refl_world;
+                        float refl_dist = length(refl_delta);
+                        float3 refl_way =
+                            refl_dist > 1.0e-5 ? refl_delta / refl_dist : float3(0.0, 1.0, 0.0);
+                        Fog refl_fog_params =
+                            fog_from(medium.curr_fog, medium.curr_camera, refl_world);
+                        float4 refl_fog = fog_along_analytic(
+                            refl_fog_params, medium.irradiance, medium.curr_specular_levels,
+                            refl_world, refl_way, refl_dist, false);
+                        color = fogged(refl_fog, float4(hazed_refl, 1.0)).rgb;
+                        if (rt_enabled) {
+                            trust *= smoothstep(0.05, 0.20, prev_fog_val.a * prev_haze.a);
+                        }
+                    } else {
+                        color = finite(found * trace.scale);
+                    }
+                    outcome = float3(1.0 - behind * behind, trust, 0.0);
                 } else {
                     trust = 0.0;
                     outcome = float3(1.0, 0.5, 0.0);

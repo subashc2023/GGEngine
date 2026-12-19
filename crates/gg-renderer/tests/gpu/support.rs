@@ -433,8 +433,7 @@ pub(crate) fn apart(a: &[u8], b: &[u8]) -> u8 {
 /// Renders `frame` until its exposure settles, and returns that frame.
 ///
 /// Settled means the exposure moves under a thousandth of a stop over three frames, with its
-/// meterings two frames late. The meter can keep a view cycling by 0.0002 stops, as
-/// docs/DEFECTS.md keeps. Panics past 100 frames.
+/// meterings two frames late. Panics past 100 frames.
 pub(crate) fn settled(
     stores: &mut Stores,
     frame: &mut impl FnMut(&mut Stores) -> (Vec<u8>, f32),

@@ -204,6 +204,11 @@ Each phase's milestones, and what each deferred, are in git history.
   240), middle-froxel reprojection, antithetic pairs and an 8-frame cycle; height-scaled DoF gather
   with bilinear taps, conservative silhouette alpha and bilateral prefilter, plus Lab's bokeh bulbs
   and plaque; `Tile::glow` for blooming 2D tiles with Caves, Fortress and Fields' flames (2026-12-18)
+- **Rendering polish sweep**: exact per-bin log2 luminance auto-exposure histogram (64-bit carry in
+  32-bit atomics, no bin-boundary cycling); ray-traced `verified_sky` specular occlusion removing
+  mirror-floor AO contact halos under `ray_traced: true`; single-fog and single-haze radiative
+  transfer across SSR, RT reflections and glass; and TAA swing-driven blend floor, same-surface
+  neighbor wake priming and gamut-clamped symmetric chroma stabilization (2026-12-19)
 
 ## Open
 

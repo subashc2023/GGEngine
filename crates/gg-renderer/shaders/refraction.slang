@@ -330,15 +330,38 @@ float4 found_shown_ray(Frame* frame, float4x4 clip_from_world, float2 view, floa
                     return float4(0.0);
                 }
             }
+            bool has_medium = frame.view_mode == VIEW_MODE_LIGHT
+                && (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0);
             float variance = 0.0;
-            if (any(spread > 0.0)) {
-                float3 hit = world_at(frame, view, landed);
-                float d = length(hit - origin);
-                float w = mul(clip_from_world, float4(hit, 1.0)).w;
-                float per_unit = pixels_per_unit(clip_from_world, view, w);
-                variance = (spread.x + d * (spread.y + d * spread.z)) * per_unit * per_unit;
+            float3 hit = float3(0.0);
+            float d = 0.0;
+            if (any(spread > 0.0) || has_medium) {
+                float shown_z = depth_shown(frame.behind.depth, view, landed);
+                hit = world_at(frame, view, float3(landed.xy, shown_z > 0.0 ? shown_z : landed.z));
+                d = length(hit - origin);
+                if (any(spread > 0.0)) {
+                    float w = mul(clip_from_world, float4(hit, 1.0)).w;
+                    float per_unit = pixels_per_unit(clip_from_world, view, w);
+                    variance = (spread.x + d * (spread.y + d * spread.z)) * per_unit * per_unit;
+                }
             }
-            return float4(lobe_colors(frame, view, landed.xy, variance), trust);
+            float3 col = lobe_colors(frame, view, landed.xy, variance);
+            if (has_medium) {
+                // `frame.behind.colors` already carries eye -> hit fog and aerial haze; strip them
+                // and apply origin -> hit aerial haze and analytic height fog.
+                float4 hit_fog = fog_at(*frame, hit);
+                float4 hit_haze = aerial_at(frame.aerial, frame.camera, frame.exposure, hit);
+                float3 raw = unhazed(hit_haze, unfogged(hit_fog, col));
+                float4 seg_haze = aerial_between(frame.aerial, frame.exposure, origin, hit);
+                float3 seg_col = raw * seg_haze.a + seg_haze.rgb;
+                float3 seg_way = d > 1.0e-5 ? (hit - origin) / d : way;
+                Fog seg_fog_params = fog_from(frame.fog, frame.camera, origin);
+                float4 seg_fog = fog_along_analytic(seg_fog_params, frame.irradiance,
+                                                    frame.specular_levels, origin, seg_way, d,
+                                                    false);
+                col = fogged(seg_fog, float4(seg_col, 1.0)).rgb;
+            }
+            return float4(col, trust);
         }
     }
     return float4(0.0);
@@ -360,16 +383,26 @@ float3 found_behind(Frame* frame, float4x4 clip_from_world, float2 view, float3 
         return shown.rgb;
     }
     // At infinity, the ways' spread alone, as the sky's light prefiltered for GGX's reflection.
-    return sky_toward(frame, origin, normal, way, spread_roughness(spread.z));
+    float3 sky = sky_toward(frame, origin, normal, way, spread_roughness(spread.z));
+    if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
+        Fog sky_fog_params = fog_from(frame.fog, frame.camera, origin);
+        float4 sky_fog = fog_along_analytic(sky_fog_params, frame.irradiance,
+                                            frame.specular_levels, origin, way, 0.0, true);
+        sky = fogged(sky_fog, float4(sky, 1.0)).rgb;
+    }
+    return sky;
 }
 
 // What glass that bends light lets through toward the view, per channel, and the light it lets
 // through, as the view's colors hold it, exposed. `inner` is the light a solid gives the view of
-// what reflected inside it, exposed, which its own light adds.
+// what reflected inside it, exposed, which its own light adds. `eye_space` is true when `light`
+// already carries full eye-to-background fog and haze (thin walls), and false when `light` is in
+// glass-exit space and still needs eye-to-glass attenuation and in-scattering (solids).
 struct Through {
     float3 passed;
     float3 light;
     float3 inner;
+    bool eye_space;
 };
 
 // Nothing let through.
@@ -378,6 +411,7 @@ Through none_through() {
     out.passed = float3(0.0);
     out.light = float3(0.0);
     out.inner = float3(0.0);
+    out.eye_space = false;
     return out;
 }
 
@@ -431,7 +465,20 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
             float w = mul(clip_from_world, float4(left, 1.0)).w;
             float per_unit = pixels_per_unit(clip_from_world, view, w);
             float variance = into_spread * crossed * crossed * per_unit * per_unit;
-            out.light = lobe_colors(frame, view, at.xy, variance);
+            float3 col = lobe_colors(frame, view, at.xy, variance);
+            if (frame.view_mode == VIEW_MODE_LIGHT
+                && (frame.fog.density > 0.0 || frame.aerial.luminance > 0.0)) {
+                // Opaque surface inside the solid: strip eye -> hit air fog and aerial haze; only
+                // Beer-Lambert glass absorption applies inside the solid.
+                float stop_z = depth_shown(frame.behind.depth, view, at);
+                float3 stop_world =
+                    world_at(frame, view, float3(at.xy, stop_z > 0.0 ? stop_z : at.z));
+                float4 stop_fog = fog_at(*frame, stop_world);
+                float4 stop_haze =
+                    aerial_at(frame.aerial, frame.camera, frame.exposure, stop_world);
+                col = unhazed(stop_haze, unfogged(stop_fog, col));
+            }
+            out.light = col;
             return out;
         }
         float3 exit_normal = normal;
@@ -442,8 +489,14 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
             exit_normal = outward;
             float reflected = fresnel_dielectric(max(dot(inside, outward), 1e-4), 1.0 / ior);
             float3 back = reflect(inside, outward);
-            out.inner = out.passed * reflected * absorbed * tint
-                * sky_toward(frame, world, normal, back, roughness);
+            float3 inner_sky = sky_toward(frame, world, normal, back, roughness);
+            if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
+                Fog inner_fog_params = fog_from(frame.fog, frame.camera, left);
+                float4 inner_fog = fog_along_analytic(inner_fog_params, frame.irradiance,
+                                                      frame.specular_levels, left, back, 0.0, true);
+                inner_sky = fogged(inner_fog, float4(inner_sky, 1.0)).rgb;
+            }
+            out.inner = out.passed * reflected * absorbed * tint * inner_sky;
             out.passed *= (1.0 - reflected) * tint;
             if (reflected >= 1.0) {
                 return out;
@@ -496,12 +549,19 @@ Through wall_through(Frame* frame, float4x4 clip_from_world, float2 view, Materi
     slab(max(dot(normal, to_eye), 1e-4), material.ior, base, reflected, passed);
     Through out = none_through();
     out.passed = weight * passed;
+    out.eye_space = true;
     float alpha = through_alpha(roughness * roughness, material.ior);
     float variance = 0.0;
     if (alpha > 0.0) {
         float depth = depth_shown(frame.behind.depth, view, float3(pixel, 0.0));
         if (!(depth > 0.0)) {
-            out.light = sky_toward(frame, world, -normal, -to_eye, sqrt(alpha));
+            float3 sky = sky_toward(frame, world, -normal, -to_eye, sqrt(alpha));
+            if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
+                ViewRay ray = view_ray(*frame, world);
+                float4 sky_fog = fog_along(*frame, ray.origin, ray.way, 0.0, true);
+                sky = fogged(sky_fog, float4(sky, 1.0)).rgb;
+            }
+            out.light = sky;
             return out;
         }
         float3 hit = world_at(frame, view, float3(pixel, depth));
