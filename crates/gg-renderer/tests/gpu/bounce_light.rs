@@ -868,7 +868,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         inside: Vec<i32>,
     }
 
-    let run_once = |target_frames: Option<u32>| -> Option<StabilityRun> {
+    let run_once = || -> Option<StabilityRun> {
         let mut renderer = bounce_renderer(width, height)?;
         let mut stores = Stores {
             lights: scene.lights.clone(),
@@ -881,20 +881,17 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
 
         let view = (viewport, viewpoint, &draws);
-        let settle_frames = if let Some(exact) = target_frames {
-            let _ = render_bounce_frames(&mut renderer, &mut stores, view, light, None, 1.0, exact);
-            exact
-        } else {
-            let (frames, _) = settle_bounce(
-                &mut renderer,
-                &mut stores,
-                view,
-                light,
-                None,
-                MAX_SETTLE_FRAMES,
-            );
-            frames
-        };
+        // Both runs settle via `settle_bounce`: under `Tracing::Walked`, async BVH build frames
+        // before `initial_load_complete` can vary under CPU load, after which `resets_all` resets
+        // probe state and the post-load settle sequence is deterministic.
+        let (settle_frames, _) = settle_bounce(
+            &mut renderer,
+            &mut stores,
+            view,
+            light,
+            None,
+            MAX_SETTLE_FRAMES,
+        );
 
         let mut sequence = Vec::with_capacity(16);
         let mut final_pixels = Vec::new();
@@ -940,7 +937,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         final_pixels: pixels_a,
         bounce_only,
         inside,
-    }) = run_once(None)
+    }) = run_once()
     else {
         return;
     };
@@ -1021,7 +1018,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         sequence: seq_b,
         final_pixels: pixels_b,
         ..
-    } = run_once(Some(settle_frames)).expect("second renderer matches first");
+    } = run_once().expect("second renderer matches first");
     assert_eq!(
         pixels_a, pixels_b,
         "two fresh renderers running identical bounce-light frames diverged in sRGB pixels"

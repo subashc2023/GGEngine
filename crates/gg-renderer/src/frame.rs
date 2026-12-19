@@ -1577,7 +1577,9 @@ impl Renderer {
             {
                 pass.inactive();
             }
-            self.bounce_settling = false;
+            // An emissive-only scene has `emitter_count() == 0` until its traced hierarchy builds;
+            // keep reporting settling while building or streaming so callers don't read unlit frames.
+            self.bounce_settling = has_bounce_plan && (partial_after || !streaming_empty_after);
         }
         self.waited = self.frames.waited();
         Ok(true)

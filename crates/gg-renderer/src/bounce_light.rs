@@ -785,7 +785,12 @@ impl SchedulerState {
         let seed = if resets_all { 0 } else { self.seed };
         let next_seed = seed.wrapping_add(1);
         let cursor = if resets_all { 0 } else { self.cursor };
-        let active_pairs = self.active_probes.div_ceil(2).max(pair_budget);
+        let active_probes = if resets_all {
+            TOTAL_PAIRS * 2
+        } else {
+            self.active_probes
+        };
+        let active_pairs = active_probes.div_ceil(2).max(pair_budget);
         let mut stride = (u64::from(TOTAL_PAIRS) * u64::from(pair_budget) / u64::from(active_pairs))
             .clamp(u64::from(pair_budget), u64::from(TOTAL_PAIRS / 4))
             as u32;
@@ -869,6 +874,9 @@ impl SchedulerState {
             self.control_since = state.seen.number;
             if state.resets_all || state.octave_stepped {
                 self.unsettled_entering = TOTAL_PAIRS;
+            }
+            if state.resets_all {
+                self.active_probes = TOTAL_PAIRS * 2;
             }
             if state.resets_all || state.needs_clear {
                 self.initial_sweep_pending = true;
@@ -1940,12 +1948,19 @@ mod tests {
         sched.updated(&mut images, &state_2, true, false, Readbacks::default());
 
         // Frame 3a: pre-gather looks ready, but gather discovers an unbuilt mesh (`partial_after == true`)
-        // -> must NOT latch `initial_load_complete` yet.
+        // -> must NOT latch `initial_load_complete` yet. A partial-phase control readback shrinks
+        // `active_probes`; frame 3b's full reset must restore it so post-load cursor stride is
+        // independent of how many partial frames ran.
         let state_3a = sched.prepare_frame(&images, light, seen(3, false), 1, false, true);
         assert!(state_3a.resets_all);
         assert_eq!(state_3a.cascade_mask, 0b111);
-        sched.updated(&mut images, &state_3a, true, true, Readbacks::default());
+        let partial_control = Readbacks {
+            focus: None,
+            control: Some((3, [512, 100, 1234, 100])),
+        };
+        sched.updated(&mut images, &state_3a, true, true, partial_control);
         assert!(!images.initial_load_complete);
+        assert_eq!(sched.active_probes, 1234);
         assert!(sched.settling());
 
         // Frame 3b: initial load actually completes (`!partial_after && streaming_empty_after`) ->
@@ -1954,7 +1969,9 @@ mod tests {
         assert!(state_3.resets_all);
         assert_eq!(state_3.cascade_mask, 0b111);
         assert_eq!(state_3.update.pair_budget, QUERIED_PAIRS * BURST_MULTIPLIER);
+        assert_eq!(state_3.next_cursor, state_a.next_cursor);
         sched.updated(&mut images, &state_3, false, true, Readbacks::default());
+        assert_eq!(sched.active_probes, TOTAL_PAIRS * 2);
         assert!(images.initial_load_complete);
 
         // Mid-gameplay streaming later never triggers an initial-load reset.
