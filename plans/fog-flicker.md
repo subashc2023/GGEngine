@@ -1,6 +1,6 @@
 # Fog flicker: a still view's shafts hold still
 
-Status: awaiting approval (2026-12-15). Read in the source at 94861f08.
+Status: done (2026-12-18). Built on `1364080` with 8 px froxels (`MOST_FROXELS = 240`), middle-froxel reprojection, antithetic pairs, and 8-frame jitter cycle; both Sponza Height fog and Volumetrics hold within 1 level with and without TAA.
 
 ## Goal
 

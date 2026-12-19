@@ -18,7 +18,8 @@ use crate::{Component, Reflect};
 ///   `solid` unless `tiles` says otherwise; another tile's is 0. So light reaches `1 / falloff`
 ///   tiles through caves, and a little way into rock.
 /// - **Drawing.** Each tile's colors are times its light, blended between its corners, so light
-///   falls off smoothly. A sprite over the map takes the light at its origin, and so does a
+///   falls off smoothly. A glowing tile ([`Tile::glow`](crate::Tile::glow)) shows its own colors.
+///   A sprite over the map takes the light at its origin, and so does a
 ///   [lit](crate::Sprite::lit) sprite, before the frame's lights shade it.
 /// - **Cost.** Each frame computes it for the tiles in view and as many round them as light
 ///   reaches, so a light out of view still shows. A view that isn't straight down and

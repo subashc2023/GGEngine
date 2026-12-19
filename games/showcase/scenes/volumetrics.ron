@@ -34,8 +34,8 @@
                     spacing: 1.0,
                 )),
                 fog: Some((
-                    density: 0.14,
-                    falloff: 0.05,
+                    density: 0.09,
+                    falloff: 0.12,
                     height: 0.0,
                     start: 0.0,
                     opacity: 1.0,

@@ -2689,7 +2689,7 @@ nothing.
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
-| Depth of field | Near and far fields gathered at half size | `depth of field downsample`, `… tiles`, `… dilate`, `… gather`, `depth of field` | `depth_of_field.rs` |
+| Depth of field | Near and far fields gathered at height-scaled reduced size (2 px up to 1,200 rows, 3 up to 1,800, 4 up to 2,400), with optional temporal CoC resolve under TAA and a bilateral prefilter past the rings' reach | `depth of field coc resolve`, `depth of field downsample`, `… prefilter`, `… tiles`, `… dilate`, `… gather`, `depth of field` (`depth of field reduced`, `depth of field prefiltered`) | `depth_of_field.rs` |
 | Motion blur | McGuire et al.'s reconstruction filter | `motion blur velocity`, `… tiles`, `… neighbors`, `motion blur` (`view blurred`) | `motion_blur.rs` |
 | Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass. No last pass where the tonemapping blends the bloom in | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
 | Lens | Chromatic aberration, vignette, grain | `lens` (`view lensed`) | `lens.rs` |
@@ -2999,6 +2999,8 @@ nothing.
   - Each tile draws lit at its corners, each corner the mean of the four tiles round it, blended
     across the tile. So light falls off smoothly, without blocks. The sprite shader takes the
     corners in the texture slots an unlit sprite leaves unused, so the sprite stays 64 bytes.
+  - A glowing tile (`Tile::glow`) draws its colors times its glow, unlit, with white corners so it
+    blooms past every light; its `TileLight` shine lights surrounding tiles.
   - Sprites on the map take the light where they stand. A lit sprite takes the corners' mean as its
     color, beside the frame's lights.
   - The world's `Clock` colors each map's sky by its daylight, so night darkens the surface and a
@@ -3189,10 +3191,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - What blends fogs itself as it draws. A pass over the colors would fog it as far away as what's
     behind it.
   - A game's blending shader draws unfogged unless it fogs itself, like `shaders/fog.slang` does.
-  - Within its volume's reach under a perspective, the fog is lit in 3D images of froxels, 16 pixels
-    across and 64 slices deep: the sun's light shadowed, and lamps' unshadowed. Each frame's light
-    is blended a tenth into the last's, at jittered points, then summed front to back. The fog's
-    pass and what blends read the sums, and the closed form goes on past them.
+  - Within its volume's reach under a perspective, the fog is lit in 3D images of froxels, 8 pixels
+    across through 1080p (aspect-preserving up to 240 along the longer side, matching 240×135×64 at
+    4K) and 64 slices deep: the sun's light shadowed, and lamps' unshadowed. Each frame's light
+    samples antithetic pairs for density, sun shadows and sky cover across an 8-frame cycle
+    dividing TAA's offsets, blends a tenth into the previous frame reprojected at each froxel's
+    middle, and sums front to back. The fog's pass and what blends read the sums, and the closed
+    form goes on past them.
   - Froxels, not a march per pixel: what blends reads the same volume, and the cost is per froxel.
     So a shaft narrower than a froxel blurs.
   - Within the volume, the sky lights only air that sees the sky. A cover, the depth of what's
@@ -3463,6 +3468,13 @@ a mode games ship with.
     tonemapping blends the bloom in as it reads the view. Bloom's last pass would read and write
     the view whole, and have TAA's resolve write its colors twice, because it writes over them.
 - Depth of field is a thin lens, or a tilt-shift's band of rows.
+  - Reduced texels scale with view height (2 px up to 1,200 rows, 3 up to 1,800, 4 up to 2,400) so
+    the largest circle spans at most 12 texels and 4K gather work matches 1080p.
+  - Past the five rings' reach, a bilateral prefilter averages the center texel with 8 bilinear taps
+    of the same field; the gather samples bilinearly with conservative `GatherAlpha` silhouette
+    circles so bokeh discs fill evenly without halos.
+  - Under TAA, a full-size temporal CoC resolve steadies focused edges across Halton offsets while
+    refusing to average opposite-sign near-over-far silhouettes through zero.
   - A tilt-shift's circle grows with a row's distance past the band, whatever the depth. So a
     perspective or orthographic view looks a miniature, as HD-2D's dioramas do.
   - Its circles are all far-field. So what's blurrier never spreads over what's sharper.

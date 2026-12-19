@@ -549,9 +549,15 @@ impl Layer for Scene {
             ..at(-5.0, 4.0, -1.0)
         };
         world.spawn((grid, common::busy_sand()));
-        // A tile world under everything, made where drawn: only its ore draws.
+        // A tile world under everything, made where drawn: its ore and glowing grass draw.
         let tiles = TileWorld {
-            legend: vec![Tile::new('o', 0)],
+            legend: vec![
+                Tile::new('o', 0),
+                Tile {
+                    glow: 2.0,
+                    ..Tile::new('g', 0)
+                },
+            ],
             ..TileWorld::default()
         };
         let ground = Transform {

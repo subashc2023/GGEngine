@@ -1,7 +1,7 @@
 # The showcase at an AAA console bar
 
 Status: audit done and first fixes made (2026-12-14). Items 1 (as option A), 2, 3 and 4 done
-(2026-12-15); items 5 and 6 open.
+(2026-12-15); item 5 done (2026-12-18); item 6 open.
 
 ## Goal
 
@@ -131,9 +131,15 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
    - Soft particles: done (2026-12-15).
    - Bounce light (DDGI probes): done (2026-12-18), adopted and tuned across 8 showcase scenes
      (Sponza, Bistro, Sixteen Bistros, Night, Lab, Diorama, Cornell boxes, Volumetrics).
-   - Left: bokeh ([bokeh.md](bokeh.md)), fog flicker ([fog-flicker.md](fog-flicker.md)), and
-     Fortress's lava and Fields' fire ([tile-glow.md](tile-glow.md)). A tile map draws its sheet
-     under one color, so no tile can glow without a per-tile emission.
+   - Volumetric fog stability ([fog-flicker.md](fog-flicker.md)): done (2026-12-18) — 8 px froxels
+     (capped at 240), middle-froxel reprojection, antithetic pairs and 8-frame cycle; both Sponza
+     Height fog and Volumetrics hold within 1 level even without TAA.
+   - Bokeh depth of field ([bokeh.md](bokeh.md)): done (2026-12-18) — height-scaled gather,
+     bilinear taps with conservative `GatherAlpha` silhouettes, bilateral prefilter, near-over-far
+     CoC guard, and Lab's bokeh bulbs and focus plaque.
+   - Glowing 2D tiles and Fields' flames ([tile-glow.md](tile-glow.md)): done (2026-12-18) —
+     `Tile::glow` adopted in Caves and Fortress (with dusk `TileLight`), and rising flames + point
+     lights in Fields.
 6. **Art**: characters, props and tile sets for the D-grade scenes, made with `gg art`. This is the
    largest item.
 

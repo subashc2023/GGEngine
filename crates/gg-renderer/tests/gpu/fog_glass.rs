@@ -2193,16 +2193,13 @@ pub(crate) fn a_slot_lets_in_less_of_the_sky_than_the_open() {
     );
 }
 
-/// Fog's shafts settle in a still view: after 32 frames, each frame shows within 3 levels of the one
-/// before, though each moves the points its froxels are lit at. So does the sky's light it takes
-/// under a slotted roof, within 5, though each frame also turns the ways each point looks for the
-/// sky.
+/// Fog's shafts settle in a still view: after 32 frames, consecutive frames stay within 3 levels
+/// over a full 8-frame cycle for both the sun and the sky.
 ///
 /// The shafts' edges run along the view, so every slice of a pixel's way crosses them. Without
-/// blending into the frames before, frames differ there by up to 20 levels. The cover's edges do
-/// the same to the sky's light, and froxels this large reach above the roof. So the sky's light
-/// flickers by the froxels' points as the shafts do, by up to 5 levels over frames 20 to 33. The
-/// ways add nothing to that: 16 fixed ways each frame flickered by up to 4, as 6 turned ones do.
+/// blending into the frames before, frames differ there by up to 20 levels. Reading the history at
+/// the froxels' middles and averaging antithetic pairs holds both the sun and sky cases within 3
+/// levels across all 8 steps (frames 32 to 40).
 pub(crate) fn volumetric_fog_settles_in_a_still_view() {
     const SIZE: [u32; 2] = [96, 64];
     let fog = Fog {
@@ -2220,7 +2217,7 @@ pub(crate) fn volumetric_fog_settles_in_a_still_view() {
     };
     let cases = [
         ("the sun", vec![sun], fog, 3),
-        ("the sky", Vec::new(), sky_lit, 5),
+        ("the sky", Vec::new(), sky_lit, 3),
     ];
     for (name, lights, fog, bound) in cases {
         let mut renderer = renderer(SIZE[0], SIZE[1]);
@@ -2237,7 +2234,7 @@ pub(crate) fn volumetric_fog_settles_in_a_still_view() {
         };
         settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
         let none = Draws::default();
-        let frames: Vec<Vec<u8>> = (0..34)
+        let frames: Vec<Vec<u8>> = (0..=40)
             .map(|_| {
                 let (renderer, stores) = (&mut renderer, &mut stores);
                 fogged_frame(
@@ -2252,17 +2249,170 @@ pub(crate) fn volumetric_fog_settles_in_a_still_view() {
                 )
             })
             .collect();
-        for (number, pair) in (32..).zip(frames[32..].windows(2)) {
-            let most = (pair[0].iter().zip(&pair[1]))
-                .map(|(a, b)| a.abs_diff(*b))
-                .max()
-                .unwrap_or(0);
+        for (number, pair) in (33..).zip(frames[32..].windows(2)) {
+            let most = apart(&pair[0], &pair[1]);
             assert!(
                 most <= bound,
                 "lit by {name}, frame {number} differs from the one before by up to {most} levels"
             );
         }
         shut_down(renderer);
+    }
+}
+
+/// Volumetric fog holds a shadow's edge in a still view without blurring across froxels or
+/// flickering through their middles.
+///
+/// A half roof at `y = 100` over `x < 0` casts a shadow edge in the plane `x = 0`, which holds the
+/// eye at `(0, 4, 0)` looking toward a black wall at `z = -30`.
+///
+/// - **On the froxels' sides:** looking down `-Z`, `x = 0` falls between froxel columns 5 and 6
+///   (at 8 px froxels). Reprojecting history at froxel middles keeps frame 33 within 0.01 linear
+///   light of frame 0 across the whole view and within 2 sRGB levels outside column 5's 5-texel
+///   shadow-filter seam against pure black, instead of blurring ~30% of the lit column's light
+///   into the shaded side.
+/// - **Through the froxels' middles:** turned about Y so `x = 0` projects to pixel column 52 (the
+///   middle of froxel column 6), antithetic pairs cancel the step across each froxel so consecutive
+///   frames 32 to 40 differ by at most 1 level.
+pub(crate) fn volumetric_fog_holds_a_shadows_edge_in_a_still_view() {
+    const SIZE: [u32; 2] = [96, 64];
+    const FOV: f32 = 1.0;
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        start: 3.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let mut sun = sun(Vec3::new(0.0, -1.0, 0.02), Some(60.0));
+    sun.color = Vec3::splat(8.0);
+    let build = |stores: &mut Stores| {
+        let square = model_square(&mut stores.meshes);
+        let black = Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            unlit: true,
+            ..Material::default()
+        };
+        let black = stores.materials.add(&black);
+        let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        // Black wall at z = -30, wide and tall enough to cover the whole view in both cases.
+        let wall = Mat4::from_scale_rotation_translation(
+            Vec3::new(80.0, 44.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 4.0, -30.0),
+        );
+        draws.push_draw(wall, &model, 0);
+        // Half roof at y = 100 over x < 0, from behind the eye past the wall, above the volume.
+        let roof = Mat4::from_scale_rotation_translation(
+            Vec3::new(60.0, 90.0, 1.0),
+            Quat::from_rotation_x(-FRAC_PI_2),
+            Vec3::new(-30.0, 100.0, -30.0),
+        );
+        draws.push_draw(roof, &model, 0);
+        draws
+    };
+    let run = |rotation: Quat, count: usize| {
+        let mut renderer = renderer(SIZE[0], SIZE[1]);
+        let mut stores = Stores::default();
+        let draws = build(&mut stores);
+        stores.lights = vec![sun];
+        let looking = Viewpoint {
+            position: DVec3::new(0.0, 4.0, 0.0),
+            rotation,
+            projection: Projection::Perspective {
+                fov: FOV,
+                near: 0.1,
+            },
+        };
+        settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+        let none = Draws::default();
+        let frames: Vec<Vec<u8>> = (0..count)
+            .map(|_| {
+                let (renderer, stores) = (&mut renderer, &mut stores);
+                fogged_frame(
+                    renderer,
+                    stores,
+                    SIZE,
+                    looking,
+                    &draws,
+                    &none,
+                    fog,
+                    Antialiasing::None,
+                )
+            })
+            .collect();
+        shut_down(renderer);
+        frames
+    };
+
+    // Case 1: on the froxels' sides (between froxel columns 5 and 6 at 8 px froxels).
+    let frames = run(Quat::IDENTITY, 34);
+    let lit = pixel_at(&frames[0], SIZE[0], [72, 32]);
+    let dark = pixel_at(&frames[0], SIZE[0], [24, 32]);
+    assert!(
+        lit[0] >= 150 && dark[0] <= 2,
+        "case 1 frame 0: expected lit >= 150 and dark <= 2, got lit {lit:?}, dark {dark:?}"
+    );
+    let mut max_linear = 0.0f32;
+    let mut max_away = 0u8;
+    for y in 0..SIZE[1] {
+        for x in 0..SIZE[0] {
+            let a = pixel_at(&frames[0], SIZE[0], [x, y]);
+            let b = pixel_at(&frames[33], SIZE[0], [x, y]);
+            for (&ca, &cb) in a[..3].iter().zip(&b[..3]) {
+                let lin = (decoded(ca) - decoded(cb)).abs();
+                max_linear = max_linear.max(lin);
+                // Outside froxel column 5's 5-texel PCF penumbra against pure black (where sRGB's
+                // 12.92x toe turns ~0.002 linear bleed into several 8-bit levels).
+                if !(36..48).contains(&x) {
+                    max_away = max_away.max(ca.abs_diff(cb));
+                }
+            }
+        }
+    }
+    let max_all = apart(&frames[0], &frames[33]);
+    assert!(
+        max_linear <= 0.01 && max_away <= 2 && max_all <= 12,
+        "edge on froxels' sides: frame 33 drifted from frame 0 by {max_linear:.4} linear, \
+         {max_away} sRGB levels away from column 5, {max_all} levels overall"
+    );
+
+    // Case 2: through the froxels' middles (x = 0 at pixel column 52, middle of froxel column 6).
+    let aspect = SIZE[0] as f32 / SIZE[1] as f32;
+    let yaw = math::libm::atanf((aspect / 12.0) * math::libm::tanf(FOV / 2.0));
+    let rotation = Quat::from_rotation_y(yaw);
+    let turned = Viewpoint {
+        position: DVec3::new(0.0, 4.0, 0.0),
+        rotation,
+        projection: Projection::Perspective {
+            fov: FOV,
+            near: 0.1,
+        },
+    };
+    let clip = turned
+        .view_projection(aspect)
+        .project_point3(Vec3::new(0.0, 4.0, -30.0));
+    let edge_x = (clip.x * 0.5 + 0.5) * SIZE[0] as f32;
+    assert!(
+        (edge_x - 52.0).abs() < 1e-4,
+        "shadow edge x = 0 projected to column {edge_x}, not 52"
+    );
+    let frames = run(rotation, 41);
+    let lit = pixel_at(&frames[0], SIZE[0], [88, 32]);
+    let dark = pixel_at(&frames[0], SIZE[0], [8, 32]);
+    assert!(
+        lit[0] >= 150 && dark[0] <= 2,
+        "case 2 frame 0: expected lit >= 150 and dark <= 2, got lit {lit:?}, dark {dark:?}"
+    );
+    for (number, pair) in (33..).zip(frames[32..].windows(2)) {
+        let most = apart(&pair[0], &pair[1]);
+        assert!(
+            most <= 1,
+            "edge through froxels' middles: frame {number} differs from the one before by up to \
+             {most} levels"
+        );
     }
 }
 

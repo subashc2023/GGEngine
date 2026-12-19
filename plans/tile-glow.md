@@ -1,6 +1,6 @@
 # Glowing tiles: item 5's last part
 
-Status: plan, awaiting approval (2026-12-15), read at 94861f08.
+Status: done (2026-12-18). Built on `1364080` with `Tile::glow`, `Spot::Glows`, right-edge `TileLight` column clamp, Caves and Fortress dusk glow/lighting, and Fields' rising flames and point lights.
 
 ## Goal
 

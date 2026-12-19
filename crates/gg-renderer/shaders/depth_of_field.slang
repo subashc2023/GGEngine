@@ -1,26 +1,30 @@
 // Depth of field, as through a thin lens: each point spread over its circle of confusion, gathered
-// at half size into a near field and a far one, composited by their circles. Call of Duty:
+// at reduced size into a near field and a far one, composited by their circles. Call of Duty:
 // Advanced Warfare's (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare",
 // 2014). A circle's radius in pixels is `add + mul * depth` of reversed depth, signed: more than 0
 // past the focus, less before it, as src/depth_of_field.rs says, kept within the largest. A
 // tilt-shift's adds `per_row` for each row past its band instead, so its rows blur as though past
 // the focus: what's blurrier never spreads over what's sharper.
 //
-// Six passes (five without temporal CoC resolution):
+// Seven passes (six without temporal CoC resolution):
 // - `coc_resolve_main`: under TAA for a lens blur, resolves signed circles of confusion over
 //   frames at the view's size into an `r32f` history, reprojected by depth and motion and rejected
 //   on disocclusion, so in-focus edges over blur don't shimmer across Halton offsets.
-// - `downsample_main`: 2 by 2 pixels to a half-size texel, their mean and the nearest's circle, so
-//   what's thin and near isn't lost.
+// - `downsample_main`: `scale` by `scale` pixels to a reduced texel, their mean and the nearest's
+//   circle, so what's thin and near isn't lost and the largest circle stays within 12 texels.
+// - `prefilter_main`: past the gather rings' reach, prefilters each reduced texel with 8 bilinear
+//   taps at half its ring step, keeping fields and sharper silhouettes apart so large discs fill
+//   evenly without rings or halos.
 // - `tiles_main`: each tile's largest circle before the focus.
 // - `dilate_main`: each tile's largest of those reaching it, as what's near spreads over what's in
 //   focus.
-// - `gather_main`: each texel's fields from a disk of rings as wide as the largest circle that can
-//   reach it. Near: what's near scattered toward it, weighed by 1 over its circle's area and by how
-//   much of the texel it covers. Far: what's at or past the focus, each circle within the texel's
-//   own, so what's behind doesn't spread over what's nearer and sharper.
-// - `composite_main`: each pixel lerped toward the far field by its circle, from 1 pixel to 2, the
-//   near field laid over it by its coverage.
+// - `gather_main`: each texel's fields from bilinear taps on a disk of rings as wide as the largest
+//   circle that can reach it. Near: what's near scattered toward it, weighed by 1 over its circle's
+//   area and by how much of the texel it covers. Far: what's at or past the focus, using the least
+//   circle across each tap's bilinear footprint capped to the texel's own, so what's sharper or
+//   behind doesn't halo or spread over what's nearer.
+// - `composite_main`: each pixel lerped toward the far field by its circle, from `scale / 2` to
+//   `scale` pixels, the near field laid over it by its coverage.
 //
 // `CocResolve` and `Push` match `CocResolve` and `DepthOfFieldPush` in src/depth_of_field.rs field
 // for field.
@@ -34,7 +38,7 @@
 
 // Texels across and down a workgroup: `GROUP` in src/depth_of_field.rs.
 static const uint GROUP = 8;
-// Half-size texels a tile spans each way, a workgroup of the tiles' pass: `TILE` in
+// Reduced texels a tile spans each way, a workgroup of the tiles' pass: `TILE` in
 // src/depth_of_field.rs.
 static const uint TILE = 8;
 
@@ -74,29 +78,32 @@ struct CocResolve {
 };
 
 struct Push {
-    // The view's size; its depth's, which may be less; half the view's rounded up, and its tiles
-    // each way.
+    // The view's size; its depth's, which may be less; the reduced size (view / scale, rounded
+    // up), and its tiles each way.
     uint2 size;
     uint2 depth_size;
-    uint2 halved_size;
+    uint2 reduced_size;
     uint2 tiles;
     // The view's colors, which the downsample reads and the composite writes, and its depth.
     uint colors;
     uint depth;
-    // Bindless textures: the half-size view, its tiles' circles, and those dilated.
-    uint halved;
+    // Bindless textures: the reduced view, its prefiltered colors, its tiles' circles, and those
+    // dilated.
+    uint reduced;
+    uint prefiltered;
     uint tiled;
     // Written by the gather, sampled by the composite.
     uint far;
     uint near;
-    // What the downsample, tiles and dilation write: a bindless storage image.
+    // What the downsample, prefilter, tiles and dilation write: a bindless storage image.
     uint target;
     // A circle's radius in pixels is `add + mul * depth`, within `largest`.
     float add;
     float mul;
     float largest;
-    // Tiles a dilation reaches each way.
+    // Tiles a dilation reaches each way, and pixels a reduced texel spans each way.
     uint reach;
+    uint scale;
     // A tilt-shift's band: its middle row, half its rows, and the radius per row past it.
     float row;
     float rows;
@@ -202,8 +209,12 @@ void coc_resolve_main(uint3 thread: SV_DispatchThreadID) {
     }
 
     // Native scale point-samples so sharp interior pixels never take neighbor blur; upscaling
-    // weighs drawn samples by distance from the shown pixel's center.
-    float c_current = scaled ? (w_sum > 0.0 ? c_sum / w_sum : c_center) : c_center;
+    // weighs drawn samples by distance from the shown pixel's center unless the neighborhood
+    // straddles a near-over-far silhouette (where opposite-sign CoCs would cancel through zero).
+    bool crosses_focus = c_min < -0.5 && c_max > 0.5;
+    float c_current = (scaled && !crosses_focus)
+        ? (w_sum > 0.0 ? c_sum / w_sum : c_center)
+        : c_center;
     float confidence = scaled ? min(w_sum, 1.0) : 1.0;
     float resolved = c_current;
 
@@ -245,8 +256,16 @@ void coc_resolve_main(uint3 thread: SV_DispatchThreadID) {
                     float h10 = history.Load(int3(clamp(h0 + int2(1, 0), int2(0, 0), hist_last), 0)).r;
                     float h01 = history.Load(int3(clamp(h0 + int2(0, 1), int2(0, 0), hist_last), 0)).r;
                     float h11 = history.Load(int3(clamp(h0 + int2(1, 1), int2(0, 0), hist_last), 0)).r;
-                    float c_hist = lerp(lerp(h00, h10, f.x), lerp(h01, h11, f.x), f.y);
-                    if (!isnan(c_hist)) {
+                    float h_min = min(min(h00, h10), min(h01, h11));
+                    float h_max = max(max(h00, h10), max(h01, h11));
+                    // Never interpolate opposite-sign near/far circles across zero into a fake
+                    // in-focus band along a near-over-far silhouette.
+                    float c_hist = (h_min < -0.5 && h_max > 0.5)
+                        ? history.Load(int3(clamp(int2(round(pos)), int2(0, 0), hist_last), 0)).r
+                        : lerp(lerp(h00, h10, f.x), lerp(h01, h11, f.x), f.y);
+                    bool opposite_blur =
+                        c_hist * c_current < 0.0 && abs(c_hist) > 0.5 && abs(c_current) > 0.5;
+                    if (!isnan(c_hist) && !opposite_blur) {
                         c_hist = clamp(c_hist, c_min, c_max);
                         float pixels = length(motion * size * 0.5);
                         bool still = pixels <= 0.01;
@@ -265,31 +284,95 @@ void coc_resolve_main(uint3 thread: SV_DispatchThreadID) {
     scalars[u.target][uint3(thread.xy, 0)] = resolved;
 }
 
-// Past the edge where the view is odd; circles in half-size texels.
+// Rings of 8k taps needed to cover `radius` reduced texels at most `SPACING` apart, up to
+// `MOST_RINGS`.
+uint ring_count(float radius) {
+    return clamp(uint(ceil(radius / SPACING)), 1u, MOST_RINGS);
+}
+
+// Gather radius in reduced texels for a far circle `own`: includes the soft texel past small
+// circles, tapering to `own` by the rings' reach so large prefiltered discs keep their true radius.
+float gather_radius(float own) {
+    return own + saturate(1.0 - own / (float(MOST_RINGS) * SPACING));
+}
+
+// Averages `scale` by `scale` pixels into a reduced texel, past the edge where the view isn't a
+// multiple of `scale`; circles in reduced texels.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void downsample_main(uint3 thread: SV_DispatchThreadID) {
-    if (any(thread.xy >= push.halved_size)) {
+    if (any(thread.xy >= push.reduced_size)) {
         return;
     }
+    int s = int(push.scale);
+    float inv = 1.0 / float(s);
     int2 last = int2(push.size) - 1;
+    int2 origin = int2(thread.xy) * s;
     float3 sum = float3(0.0);
     float nearest = push.largest;
-    for (int y = 0; y < 2; y++) {
-        for (int x = 0; x < 2; x++) {
-            int3 at = int3(min(int2(thread.xy) * 2 + int2(x, y), last), 0);
+    for (int y = 0; y < s; y++) {
+        for (int x = 0; x < s; x++) {
+            int3 at = int3(min(origin + int2(x, y), last), 0);
             sum += finite(textures[push.colors].Load(at).rgb);
             nearest = min(nearest, coc_at(at.xy));
         }
     }
-    storage[push.target][uint3(thread.xy, 0)] = float4(sum * 0.25, nearest * 0.5);
+    storage[push.target][uint3(thread.xy, 0)] = float4(sum * inv * inv, nearest * inv);
+}
+
+// Past the gather rings' reach, prefilters each reduced texel with 8 bilinear taps at half its ring
+// step, keeping fields and sharper silhouettes apart so large discs fill without rings or halos.
+// The circle stays the texel's own.
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void prefilter_main(uint3 thread: SV_DispatchThreadID) {
+    if (any(thread.xy >= push.reduced_size)) {
+        return;
+    }
+    int2 at = int2(thread.xy);
+    uint3 to = uint3(thread.xy, 0);
+    Texture2D reduced = textures[push.reduced];
+    float4 center = reduced.Load(int3(at, 0));
+    float own = abs(center.a);
+    if (own <= float(MOST_RINGS) * SPACING) {
+        storage[push.target][to] = center;
+        return;
+    }
+    uint rings = ring_count(own);
+    float step = own / (float(rings) + 0.5);
+    float rho = step * 0.5;
+    bool center_near = center.a < 0.0;
+    float2 reduced_size = float2(push.reduced_size);
+    float2 center_texel = float2(at) + 0.5;
+    SamplerState filter = samplers[LINEAR_CLAMP];
+    float3 sum = center.rgb;
+    float weight = 1.0;
+    [ForceUnroll]
+    for (uint i = 0; i < 8; i++) {
+        float angle = float(i) * (TAU / 8.0);
+        float2 offset = float2(cos(angle), sin(angle)) * rho;
+        float2 uv = (center_texel + offset) / reduced_size;
+        float4 a4 = reduced.GatherAlpha(filter, uv);
+        bool same = center_near ? all(a4 < 0.0) : all(a4 >= 0.0);
+        if (same) {
+            float tap_own = center_near
+                ? -max(max(a4.x, a4.y), max(a4.z, a4.w))
+                : min(min(a4.x, a4.y), min(a4.z, a4.w));
+            float w = saturate(min(tap_own, own) - rho + 0.5);
+            if (w > 0.0) {
+                sum += reduced.SampleLevel(filter, uv, 0.0).rgb * w;
+                weight += w;
+            }
+        }
+    }
+    storage[push.target][to] = float4(sum / weight, center.a);
 }
 
 // A tile's largest circle before the focus, as a float's bits, which order as unsigned integers do
 // for floats of no sign.
 groupshared uint nearest_bits;
 
-// A half-size texel a thread.
+// A reduced texel a thread.
 [shader("compute")]
 [numthreads(TILE, TILE, 1)]
 void tiles_main(uint3 thread: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV_GroupIndex) {
@@ -297,8 +380,8 @@ void tiles_main(uint3 thread: SV_DispatchThreadID, uint3 group: SV_GroupID, uint
         nearest_bits = 0;
     }
     GroupMemoryBarrierWithGroupSync();
-    if (all(thread.xy < push.halved_size)) {
-        float c = textures[push.halved].Load(int3(thread.xy, 0)).a;
+    if (all(thread.xy < push.reduced_size)) {
+        float c = textures[push.reduced].Load(int3(thread.xy, 0)).a;
         // So -0 counts as 0, whose bits are the least.
         InterlockedMax(nearest_bits, asuint(c < 0.0 ? -c : 0.0));
     }
@@ -345,26 +428,32 @@ struct Gathered {
     float behind_weight;
 };
 
-// How much of the near field a circle `c` in half-size texels is: from 1 texel before the focus to
-// 2, so what's a hair before stays sharp at full size.
+// How much of the near field a circle `c` in reduced texels is: from half a texel before the focus
+// to one, matching the far-field composite ramp so moderate-CoC near silhouettes never leak full-res
+// edges through partial near coverage while in-focus surfaces stay sharp.
 float nearness(float c) {
-    return saturate(-c - 1.0);
+    return saturate(-c * 2.0 - 1.0);
 }
 
-// Adds `texel`, `r` half-size texels away; `own` is the gathering texel's circle past the focus.
-void gather(inout Gathered gathered, float4 texel, float r, float own) {
-    float c = texel.a;
-    float near = nearness(c);
+// Adds a ring sample `r` reduced texels away; `own` is the gathering texel's circle past the
+// focus. `min_c` is the least signed circle across the tap's bilinear footprint, so bilinear taps
+// across a silhouette never pull a sharper or nearer foreground into the far field; `near_tap`
+// point-samples when the footprint straddles a near silhouette so opposite-sign or mixed circles
+// cannot fabricate tiny negative `near_c` weights or leak foreground into `behind`.
+void gather(inout Gathered gathered, float4 far_tap, float4 near_tap, float min_c, float r,
+            float own) {
+    float far_near = nearness(min_c);
     // Past the focus, no larger than the texel's own, which hides what's behind it.
-    float far_c = min(max(c, 0.0), own);
-    float far = (1.0 - near) * saturate(far_c - r + 1.0) / max(far_c * far_c, 1.0);
-    float near_c = max(-c, 0.0);
+    float far_c = min(max(min_c, 0.0), own);
+    float far = (1.0 - far_near) * saturate(far_c - r + 1.0) / max(far_c * far_c, 1.0);
+    float near = nearness(near_tap.a);
+    float near_c = max(-near_tap.a, 0.0);
     float nearer = near * saturate(near_c - r + 1.0) / max(near_c * near_c, 1.0);
-    gathered.far += texel.rgb * far;
+    gathered.far += far_tap.rgb * far;
     gathered.far_weight += far;
-    gathered.near += texel.rgb * nearer;
+    gathered.near += near_tap.rgb * nearer;
     gathered.near_weight += nearer;
-    gathered.behind += texel.rgb * (1.0 - near);
+    gathered.behind += near_tap.rgb * (1.0 - near);
     gathered.behind_weight += 1.0 - near;
 }
 
@@ -375,13 +464,13 @@ void gather(inout Gathered gathered, float4 texel, float r, float own) {
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void gather_main(uint3 thread: SV_DispatchThreadID) {
-    if (any(thread.xy >= push.halved_size)) {
+    if (any(thread.xy >= push.reduced_size)) {
         return;
     }
     int2 at = int2(thread.xy);
-    int2 last = int2(push.halved_size) - 1;
-    Texture2D halved = textures[push.halved];
-    float4 center = halved.Load(int3(at, 0));
+    int2 last = int2(push.reduced_size) - 1;
+    Texture2D prefiltered = textures[push.prefiltered];
+    float4 center = prefiltered.Load(int3(at, 0));
     float own = max(center.a, 0.0);
     float reaching = textures[push.tiled].Load(int3(at / int(TILE), 0)).r;
     uint3 to = uint3(thread.xy, 0);
@@ -390,21 +479,31 @@ void gather_main(uint3 thread: SV_DispatchThreadID) {
         storage[push.near][to] = float4(0.0);
         return;
     }
-    // Its own circle plus the soft texel past it, so it blurs alike however far what's near
-    // reaches; and at least that reach.
-    float radius = max(own + 1.0, reaching);
-    uint rings = clamp(uint(ceil(radius / SPACING)), 1u, MOST_RINGS);
+    // Its own circle plus its tapered soft texel, so small blurs match however far what's near
+    // reaches and large prefiltered discs keep their radius; and at least the near reach.
+    float radius = max(gather_radius(own), reaching);
+    uint rings = ring_count(radius);
     float step = radius / (float(rings) + 0.5);
+    float2 reduced_size = float2(push.reduced_size);
+    float2 center_texel = float2(at) + 0.5;
+    SamplerState filter = samplers[LINEAR_CLAMP];
     Gathered gathered = { float3(0.0), 0.0, float3(0.0), 0.0, float3(0.0), 0.0 };
-    gather(gathered, center, 0.0, own);
+    gather(gathered, center, center, center.a, 0.0, own);
     for (uint ring = 1; ring <= rings; ring++) {
         uint count = 8 * ring;
         float turned = (ring & 1) != 0 ? 0.5 : 0.0;
         for (uint i = 0; i < count; i++) {
             float angle = (float(i) + turned) * TAU / float(count);
             float2 offset = float2(cos(angle), sin(angle)) * (step * float(ring));
-            int2 p = clamp(at + int2(round(offset)), int2(0, 0), last);
-            gather(gathered, halved.Load(int3(p, 0)), length(offset), own);
+            float2 uv = (center_texel + offset) / reduced_size;
+            float4 a4 = prefiltered.GatherAlpha(filter, uv);
+            float min_c = min(min(a4.x, a4.y), min(a4.z, a4.w));
+            float max_c = max(max(a4.x, a4.y), max(a4.z, a4.w));
+            float4 tap = prefiltered.SampleLevel(filter, uv, 0.0);
+            float4 near_tap = (min_c < -0.5 && max_c > -0.5)
+                ? prefiltered.Load(int3(clamp(int2(floor(center_texel + offset)), int2(0), last), 0))
+                : tap;
+            gather(gathered, tap, near_tap, min_c, length(offset), own);
         }
     }
     float3 far = gathered.far_weight > 0.0 ? gathered.far / gathered.far_weight : center.rgb;
@@ -428,13 +527,18 @@ void composite_main(uint3 thread: SV_DispatchThreadID) {
     uint3 to = uint3(thread.xy, 0);
     float4 sharp = storage[push.colors][to];
     float c = coc_at(int2(thread.xy));
-    // The pixel's center at half size, each texel 2 pixels from the top left, past the edge where
-    // the view is odd.
-    float2 uv = (float2(thread.xy) + 0.5) * 0.5 / float2(push.halved_size);
+    float inv = 1.0 / float(push.scale);
+    // The pixel's center in reduced texels, each texel `scale` pixels from the top left, past the
+    // edge where the view isn't a multiple of `scale`.
+    float2 uv = (float2(thread.xy) + 0.5) * inv / float2(push.reduced_size);
     SamplerState filter = samplers[LINEAR_CLAMP];
     float3 far = textures[push.far].SampleLevel(filter, uv, 0.0).rgb;
     float4 near = textures[push.near].SampleLevel(filter, uv, 0.0);
-    float3 light = lerp(finite(sharp.rgb), far, max(saturate(c - 1.0), nearness(c * 0.5)));
+    float3 light = lerp(
+        finite(sharp.rgb),
+        far,
+        max(saturate(c * inv * 2.0 - 1.0), nearness(c * inv))
+    );
     light = light * (1.0 - near.a) + near.rgb;
     storage[push.colors][to] = float4(light, sharp.a);
 }

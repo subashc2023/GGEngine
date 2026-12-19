@@ -2891,12 +2891,15 @@ pub(crate) fn antialiasing_upscaling_rejects_disoccluded_history_over_stripes() 
 
 /// TAA applies a `-0.5` texture mip bias at `render_scale = 1.0` while leaving the canvas unbiased.
 ///
-/// A 64x64 texture with explicit solid-color mip levels (level 0 red, level 1 green, level 2 blue)
-/// is drawn onto 32x32 quads (2 texels per pixel, base LOD 1.0). Without TAA every quad samples
-/// level 1 (green); under TAA view sprites and models sample ~LOD 0.5 (half red, half green) on
-/// both visibility-buffer and forward paths, while the canvas sprite stays pure level 1 green.
+/// A 64x64 texture with solid colored mip levels (level 0 red, level 1 green, level 2 blue) is
+/// drawn onto a 32x32 view sprite (base LOD 1.0), 38x38 opaque and masked meshes (base LOD 0.75),
+/// and a 32x32 canvas sprite. Without TAA, the sprites sample level 1 green and the meshes stay
+/// green-dominant (LOD 0.75); under TAA (`-0.5` bias), the view sprite samples ~LOD 0.5 (half red,
+/// half green), the meshes shift past 0.5 to red-dominant (LOD 0.25, avoiding NVIDIA's anisotropic
+/// trilinear snap at LOD 0.5) on both visibility-buffer and forward paths, and the canvas sprite
+/// stays unbiased level 1 green.
 pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
-    const WIDTH: u32 = 160;
+    const WIDTH: u32 = 184;
     const HEIGHT: u32 = 48;
     let viewport = filling([WIDTH, HEIGHT]);
     let viewpoint = Viewpoint {
@@ -2923,13 +2926,13 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
             mip_texels.extend_from_slice(&color);
         }
     }
-    let placed = |left: f32| {
+    let placed = |center_x: f32, side: f32| {
         let center = Vec3::new(
-            left + 16.0 - WIDTH as f32 / 2.0,
+            center_x - WIDTH as f32 / 2.0,
             HEIGHT as f32 / 2.0 - 24.0,
             0.0,
         );
-        Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0))
+        Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(side, side, 1.0))
     };
 
     for visibility_buffer in [true, false] {
@@ -2951,10 +2954,10 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
         };
         let square = model_square(&mut stores.meshes);
         let mut draws = Draws::default();
-        draws.push_sprite(placed(8.0), sprite);
-        for (alpha, left) in [
-            (AlphaMode::Opaque, 48.0),
-            (AlphaMode::Mask { cutoff: 0.5 }, 88.0),
+        draws.push_sprite(placed(24.0, 32.0), sprite);
+        for (alpha, center_x) in [
+            (AlphaMode::Opaque, 64.0),
+            (AlphaMode::Mask { cutoff: 0.5 }, 108.0),
         ] {
             let material = stores.materials.add(&Material {
                 base_color_texture: Sampled::of(texture),
@@ -2964,11 +2967,11 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
             });
             let model =
                 MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
-            draws.push_draw(placed(left), &model, 0);
+            draws.push_draw(placed(center_x, 38.0), &model, 0);
         }
         let mut canvas = Draws::default();
         canvas.push_sprite(
-            Mat4::from_translation(Vec3::new(140.0, 24.0, 0.0))
+            Mat4::from_translation(Vec3::new(152.0, 24.0, 0.0))
                 * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0)),
             sprite,
         );
@@ -2989,9 +2992,10 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
         let with_taa = render_mode(Antialiasing::Taa, 10);
         shut_down(renderer);
 
-        let view_centers = [[24, 24], [64, 24], [104, 24]];
-        let canvas_center = [140, 24];
-        for pixel in view_centers.into_iter().chain([canvas_center]) {
+        let sprite_center = [24, 24];
+        let mesh_centers = [[64, 24], [108, 24]];
+        let canvas_center = [152, 24];
+        for pixel in [sprite_center, canvas_center] {
             let p = pixel_at(&without, WIDTH, pixel);
             assert!(
                 p[0] <= 5 && p[1] >= 250 && p[2] <= 5,
@@ -2999,13 +3003,29 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
                  green, got {p:?}"
             );
         }
-        for pixel in view_centers {
+        for pixel in mesh_centers {
+            let p = pixel_at(&without, WIDTH, pixel);
+            let (r, g, b) = (decoded(p[0]), decoded(p[1]), decoded(p[2]));
+            assert!(
+                g >= 0.65 && r <= 0.35 && b < 0.02,
+                "without TAA (visibility_buffer={visibility_buffer}) {pixel:?} expected \
+                 green-dominant ~LOD 0.75, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
+            );
+        }
+        let sp = pixel_at(&with_taa, WIDTH, sprite_center);
+        let (r, g, b) = (decoded(sp[0]), decoded(sp[1]), decoded(sp[2]));
+        assert!(
+            (0.42..=0.58).contains(&r) && (0.42..=0.58).contains(&g) && b < 0.02,
+            "under TAA (visibility_buffer={visibility_buffer}) sprite {sprite_center:?} expected \
+             ~LOD 0.5 mix of red and green, got {sp:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
+        );
+        for pixel in mesh_centers {
             let p = pixel_at(&with_taa, WIDTH, pixel);
             let (r, g, b) = (decoded(p[0]), decoded(p[1]), decoded(p[2]));
             assert!(
-                (0.42..=0.58).contains(&r) && (0.42..=0.58).contains(&g) && b < 0.02,
-                "under TAA (visibility_buffer={visibility_buffer}) {pixel:?} expected ~LOD 0.5 \
-                 mix of red and green, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
+                r >= 0.65 && g <= 0.35 && b < 0.02,
+                "under TAA (visibility_buffer={visibility_buffer}) {pixel:?} expected \
+                 red-dominant ~LOD 0.25, got {p:?} (linear [{r:.3}, {g:.3}, {b:.3}])"
             );
         }
         let canvas_taa = pixel_at(&with_taa, WIDTH, canvas_center);

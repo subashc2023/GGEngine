@@ -40,12 +40,12 @@ static VOLUME_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fog_volum
 /// Pixels across and down per workgroup: `GROUP` in `shaders/fogging.slang`.
 const GROUP: u32 = 8;
 
-/// Pixels of the drawn view across and down per froxel.
-const FROXEL: u32 = 16;
+/// Pixels of the drawn view across and down per froxel through 1080p; wider past [`MOST_FROXELS`]
+/// along the longer side so 4K stays at the same 240×135×64 grid and froxels stay square.
+const FROXEL: u32 = 8;
 
-/// The most froxels across or down: Vulkan's least `maxImageDimension3D`. Past 4,096 pixels, froxels
-/// widen.
-const MOST_FROXELS: u32 = 256;
+/// The most froxels across or down, within Vulkan's least `maxImageDimension3D` (256).
+const MOST_FROXELS: u32 = 240;
 
 /// The volume's slices from the eye: `FOG_SLICES` in `shaders/fog.slang`.
 const SLICES: u32 = 64;
@@ -61,7 +61,11 @@ pub(crate) const TARGETS: usize = 3;
 
 /// How many places in a froxel the volume's light cycles through, by Halton's bases 2, 3 and 5,
 /// and turns of the ways it looks for the sky, by base 7.
-const JITTERS: u64 = 16;
+///
+/// Divides temporal antialiasing's 8-, 16- and 32-offset cycles cleanly, like `PHASES` in `ao.rs`,
+/// so each offset draws a settled still view's fogged pixel as it did a cycle before, which the
+/// resolve needs to keep it unclipped.
+const JITTERS: u64 = 8;
 
 /// The share of a frame's light the volume keeps when it blends into the last frame's: Unreal's
 /// (`r.VolumetricFog.HistoryWeight` 0.9). A moving shadow's shaft trails about 10 frames.
@@ -118,8 +122,9 @@ pub struct Fog {
     /// How far from the eye the fog takes the sun's shadows and the frame's point and spot
     /// lights, in world units. 64 by default.
     ///
-    /// Within it, the fog is lit in froxels, 16 pixels across and 64 slices deep, so a shadow
-    /// narrower than a froxel blurs. Point and spot lights cast no shadows into it. The sky's light
+    /// Within it, the fog is lit in froxels, 8 pixels across through 1080p (capped at 240 along
+    /// the longer side) and 64 slices deep, so a shadow narrower than a froxel blurs. Point and
+    /// spot lights cast no shadows into it. The sky's light
     /// reaches only air that sees the sky past what's opaque, in the share it sees: none under a
     /// roof. Past it, and in an orthographic view, every point is lit alike by the sky and the sun,
     /// as if nothing shadowed it. 0 for nowhere, which costs nothing.
@@ -356,7 +361,7 @@ const _: () = {
 /// froxels' light in two images that take turns, then their sums.
 ///
 /// Each frame lights one light image, blending into the other, which the frame before lit, where
-/// each froxel's point was then. It's apart from [`FogPass`] because a frame takes its images as
+/// each froxel's middle was then. It's apart from [`FogPass`] because a frame takes its images as
 /// targets while recording.
 #[derive(Default)]
 pub(crate) struct Volume {
@@ -508,7 +513,8 @@ impl Volume {
 
 /// The volume's froxels across, down and deep for a view drawn at `size`.
 fn froxels(size: [u32; 2]) -> [u32; 3] {
-    let [across, down] = size.map(|side| side.div_ceil(FROXEL).clamp(1, MOST_FROXELS));
+    let step = FROXEL.max(size[0].max(size[1]).div_ceil(MOST_FROXELS));
+    let [across, down] = size.map(|side| side.div_ceil(step).clamp(1, MOST_FROXELS));
     [across, down, SLICES]
 }
 
@@ -888,6 +894,41 @@ mod tests {
                 FogData::default(),
                 "{fog:?}"
             );
+        }
+    }
+
+    /// A volume's places and sky turns repeat every 8 lit frames, matching antialiasing's offsets.
+    ///
+    /// Within those 8 frames, every frame takes a distinct place and sky turn.
+    #[test]
+    fn a_volumes_places_repeat_with_antialiasings_offsets() {
+        const CYCLE: usize = 8;
+        let size = [96, 64];
+        let mut volume = Volume::default();
+        let places: Vec<(Vec3, f32)> = (0..2 * CYCLE)
+            .map(|frame| {
+                let volumed = volume.volumed(0, frame as u64, size, 64.0, false, None);
+                volume.lit(frame as u64, size, 64.0, Mat4::IDENTITY, Vec3::ZERO);
+                (volumed.jitter, volumed.around)
+            })
+            .collect();
+        for i in 0..CYCLE {
+            assert_eq!(
+                places[i],
+                places[i + CYCLE],
+                "frame {i} and frame {} don't match",
+                i + CYCLE
+            );
+            for j in i + 1..CYCLE {
+                assert_ne!(
+                    places[i].0, places[j].0,
+                    "frames {i} and {j} share a jitter"
+                );
+                assert_ne!(
+                    places[i].1, places[j].1,
+                    "frames {i} and {j} share a sky turn"
+                );
+            }
         }
     }
 }

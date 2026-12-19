@@ -243,6 +243,25 @@ impl<'s> Cells<'s> {
 pub(crate) enum Spot {
     Tile([i64; 2]),
     Corner([i64; 2], u8),
+    /// A glowing tile's ([`Tile::glow`]): it takes no light but its own.
+    Glows,
+}
+
+const _: () = assert!(size_of::<Spot>() == 24);
+
+/// `sprite`, at `spot`, as `tile` draws it: a glowing tile's colors times its glow, unlit, at
+/// [`Spot::Glows`]; another's as it is.
+pub(super) fn glowing(tile: &Tile, mut sprite: Sprite, spot: Spot) -> (Sprite, Spot) {
+    if tile.glow.is_finite() && tile.glow > 0.0 {
+        let color = sprite.color;
+        sprite.color = (color.truncate() * tile.glow).extend(color.w);
+        sprite.lit = false;
+        sprite.normal_map = None;
+        sprite.surface_map = None;
+        (sprite, Spot::Glows)
+    } else {
+        (sprite, spot)
+    }
 }
 
 /// The grounds of a corner's four tiles, up left, up right, down left and down right, as legend
@@ -429,6 +448,7 @@ pub(crate) fn sprites<'m>(
             let turned = Mat4::from_translation(corner) * quarter_turns(quarters);
             let (square, sprite) = floor(cell);
             let spot = Spot::Corner([column, row].map(i64::from), quarters);
+            let (sprite, spot) = glowing(tile, sprite, spot);
             Some((matrix * turned * square, sprite, spot))
         })
     });
@@ -445,12 +465,14 @@ pub(crate) fn sprites<'m>(
                 let tile = lookup.tile(symbol).filter(|tile| !is_ground(tile.joins));
                 let below = (tile.and_then(|tile| lookup.under(tile))).map(|below| {
                     let (square, sprite) = floor(look_under(below, [column, row], seconds));
+                    let (sprite, spot) = glowing(below, sprite, spot);
                     (on * square, sprite, spot)
                 });
                 let near = |dx: i32, dy: i32| map_near(map, [column, row], [dx, dy], width);
                 let shown = tile.map(|tile| {
                     let cell = tile_look(tile, [column, row], seconds, near);
-                    (at, sprite(cell), spot)
+                    let (sprite, spot) = glowing(tile, sprite(cell), spot);
+                    (at, sprite, spot)
                 });
                 below.into_iter().chain(shown)
             })
@@ -612,5 +634,57 @@ mod tests {
         assert_eq!(cell_at(3, 5, 1.1), shown);
         let picked: Vec<_> = (0..16).map(|column| cell_at(column, 0, 0.0)).collect();
         assert!((8..12).all(|cell| picked.contains(&cell)), "{picked:?}");
+    }
+
+    /// Glowing tiles draw their RGB times their glow with alpha kept, unlit at `Spot::Glows`,
+    /// objects and `under` tiles alike; non-glowing tiles draw as before.
+    #[test]
+    fn glowing_tiles_draw_their_colors_times_their_glow() {
+        let lava = Tile {
+            glow: 3.0,
+            ..Tile::new('!', 1)
+        };
+        let ember = Tile {
+            glow: 2.0,
+            ..Tile::new('e', 2)
+        };
+        let grate = Tile::new('g', 3).joined(Joins::Alone, "", "e");
+        let map = TileMap {
+            columns: 4,
+            rows: 1,
+            tiles: vec!["#!g".into()],
+            legend: vec![Tile::new('#', 0).solid(), lava, ember, grate],
+            color: Vec4::new(0.5, 0.5, 0.5, 0.8),
+            ..TileMap::default()
+        };
+        let tint = Vec4::new(0.8, 0.6, 0.4, 0.5);
+        let base = map.color * tint;
+        let drawn: Vec<_> = sprites(&map, Mat4::IDENTITY, (tint, None), 0.0, Window::ALL).collect();
+        assert_eq!(drawn.len(), 4, "#, !, e under g, and g");
+        assert_eq!(drawn[0].1.color, base);
+        assert_eq!(drawn[0].2, Spot::Tile([0, 0]));
+        assert_eq!(drawn[1].1.color, (base.truncate() * 3.0).extend(base.w));
+        assert!(!drawn[1].1.lit);
+        assert_eq!(drawn[1].2, Spot::Glows);
+        assert_eq!(drawn[2].1.color, (base.truncate() * 2.0).extend(base.w));
+        assert!(!drawn[2].1.lit);
+        assert_eq!(drawn[2].2, Spot::Glows);
+        assert_eq!(drawn[3].1.color, base);
+        assert_eq!(drawn[3].2, Spot::Tile([2, 0]));
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let tile = Tile {
+                glow: bad,
+                ..Tile::new('!', 1)
+            };
+            let sprite = Sprite {
+                color: base,
+                lit: true,
+                ..Sprite::default()
+            };
+            assert_eq!(
+                glowing(&tile, sprite, Spot::Tile([0, 0])),
+                (sprite, Spot::Tile([0, 0]))
+            );
+        }
     }
 }

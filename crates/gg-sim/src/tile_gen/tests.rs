@@ -171,7 +171,7 @@ fn a_scene_of_sand_and_generated_tiles_saves_its_bytes() {
     });
     assert_eq!(
         (text.len(), digest),
-        (10190, 0x54d6_d0dc_b841_37af),
+        (10295, 0x451b_68aa_941c_fdce),
         "{text}"
     );
 }

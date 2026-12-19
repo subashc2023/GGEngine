@@ -67,6 +67,7 @@ const COMPUTE: [(&str, &[&str]); 30] = [
         &[
             "coc_resolve_main",
             "downsample_main",
+            "prefilter_main",
             "tiles_main",
             "dilate_main",
             "gather_main",

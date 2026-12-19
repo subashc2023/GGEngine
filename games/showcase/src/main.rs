@@ -94,7 +94,8 @@
 //!   - Reflections: screen-space reflections in steel, stone and bronze (`models/gloss.gltf`),
 //!     blurring with roughness.
 //!   - Antialiasing: SMAA on thin slats, rails and a pole, without ghosts.
-//!   - Depth of field: a focus at 7 m, as through a lens of f/1.4.
+//!   - Depth of field: a focus at 7 m, as through a lens of f/1.4, with distant glowing bulbs
+//!     (`models/bulb.gltf`) spreading into round bokeh discs behind an opaque focus plaque.
 //!   - Motion blur: a carousel, a spinning crate and a tumbling torus, through a 180° shutter.
 //!   - Lens: vignette, chromatic aberration and grain.
 //!   - Color grading: a golden hour's: warmer, more contrast and saturation, teal shadows.
@@ -152,9 +153,10 @@
 //! - `artillery.ron`: two mortars lob shells over hills of tiles (`scripts/mortar.luau`). Each
 //!   shell carves a crater out of the tile maps where it lands (`scripts/shell.luau`,
 //!   `gg.carve`), and crates fall into the holes.
-//! - `fortress.ron`: a map of materials whose `TileRules` make a simulation of them. Lava lights
-//!   grass, fire takes wood and burns to ash that falls, and a dam breaks at 6 s
-//!   (`scripts/dam.luau`): water falls, boils on lava into rising steam and cools it to obsidian.
+//! - `fortress.ron`: a map of materials under dusk `TileLight` whose `TileRules` make a simulation
+//!   of them. Glowing lava lights grass, glowing fire takes wood and burns to ash that falls, and a
+//!   dam breaks at 6 s (`scripts/dam.luau`): water falls, boils on lava into rising steam and cools
+//!   it to obsidian.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character. The mouse or a pad's right stick turns the camera round it
 //!   (`scripts/orbit.luau`), and `Walk` walks it the way the camera looks (`scripts/walk.luau`).
@@ -242,8 +244,9 @@
 //!     takes it down to a quarter of a level as it crafts, as its prototype in `mods/factory`
 //!     says. Its gauge shows the water's least and most depth (`scripts/basin.luau`).
 //!   - A grove of trees, matter with fuel, catches fire as the lighter heats a tree
-//!     (`scripts/lighter.luau`). It burns tree by tree to dirt, smoking, and stops at a paved path
-//!     that doesn't burn; its gauge counts the trees burning and burnt (`scripts/grove.luau`).
+//!     (`scripts/lighter.luau`). It burns tree by tree to dirt, smoking, with rising flames and warm
+//!     point lights (`prefabs/flame.prefab`, `scripts/flames.luau`), and stops at a paved path that
+//!     doesn't burn; its gauge counts the trees burning and burnt (`scripts/grove.luau`).
 //!   - `Dig` takes down a wall where the pointer is (`Point`), which vents the room or lets the
 //!     basin out, or builds one back (`scripts/mason.luau`). `Place` lights a fire there.
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors

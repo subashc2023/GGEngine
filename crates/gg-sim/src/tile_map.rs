@@ -30,6 +30,8 @@ use crate::{Component, Entity, EntityId, Joins, Reflect, World};
 /// - **Variants and frames.** A [`Tile`] of several `variants` picks one by its column and row, so
 ///   a floor looks worn without a character per look. One of several `frames` plays them at
 ///   `rate` a second, as drawn, like a torch's flame. Neither reaches the world or its hash.
+/// - **Glow.** A [`Tile`] with a `glow` draws its colors times it, past every light, so lava and
+///   fire bloom.
 /// - **Joins.** A [`Tile`] that [`Joins`] its neighbors by their sides picks its cell by which
 ///   are alike, so walls connect. Ground tiles draw on the dual grid, between tiles, so coasts
 ///   round, and draw before every object. An object's `under` tile draws beneath it.
@@ -97,6 +99,14 @@ pub struct Tile {
     /// Frames a second. At 0 it shows its first frame.
     #[reflect(min = 0.0, default = 4.0)]
     pub rate: f32,
+    /// How bright it shows, as times its colors, whatever light reaches it: 0 (default) for a tile
+    /// that light shades.
+    ///
+    /// Past 1 it blooms, as lava and fire do. It takes no tile light, level shade or light of the
+    /// frame's. It lights nothing: a [`TileLight`](crate::TileLight)'s shine for its character
+    /// lights the tiles round it.
+    #[reflect(min = 0.0)]
+    pub glow: f32,
     /// Whether it collides, as a wall does.
     pub solid: bool,
     /// How it picks its cell by its neighbors, and whether it's ground: an object alone, by
@@ -118,6 +128,7 @@ impl Default for Tile {
             variants: 1,
             frames: 1,
             rate: 4.0,
+            glow: 0.0,
             solid: false,
             joins: Joins::Alone,
             joins_with: String::new(),

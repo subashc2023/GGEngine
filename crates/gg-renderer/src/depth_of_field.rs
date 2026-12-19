@@ -1,7 +1,7 @@
 //! Depth of field: a thin lens's blur, or a tilt-shift's band of focus across the view.
 //!
-//! The blur is gathered at half size into near and far fields, then composited by their circles of
-//! confusion (`shaders/depth_of_field.slang`).
+//! The blur is gathered at reduced size into near and far fields, then composited by their circles
+//! of confusion (`shaders/depth_of_field.slang`).
 
 use std::mem::offset_of;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/depth_of_field.s
 /// Texels across and down per workgroup: `GROUP` in `shaders/depth_of_field.slang`.
 const GROUP: u32 = 8;
 
-/// Texels at half size per tile, each way: `TILE` in `shaders/depth_of_field.slang`.
+/// Texels at reduced size per tile, each way: `TILE` in `shaders/depth_of_field.slang`.
 const TILE: u32 = 8;
 
 /// The sensor height in meters: full frame's 24 mm. Focal lengths and f-numbers are quoted for
@@ -31,6 +31,20 @@ const SENSOR: f32 = 0.024;
 /// The largest circle's radius, as a share of the view's height. Past it the gather's rings can't
 /// blend.
 const LARGEST: f32 = 0.02;
+
+/// The most texels the largest circle spans.
+///
+/// Five rings of bilinear taps, prefiltered past their reach, fill a disc this wide evenly.
+const MOST_TEXELS: f32 = 12.0;
+
+/// Pixels a texel of the gather spans each way, for a view `height` pixels high.
+///
+/// Returns 2 up to 1,200 rows, 3 up to 1,800, and 4 up to 2,400, so the largest circle
+/// ([`LARGEST`] of the height) spans at most [`MOST_TEXELS`] and the gather costs about what it
+/// costs at 1,200 rows at any size.
+fn scale(height: u32) -> u32 {
+    ((LARGEST * height as f32 / MOST_TEXELS).ceil() as u32).max(2)
+}
 
 /// Depth of field, given by [`RenderData::depth_of_field`](crate::RenderData::depth_of_field).
 ///
@@ -166,9 +180,9 @@ impl Circle {
         self.add != 0.0 || self.mul != 0.0
     }
 
-    /// Tiles a dilation reaches each way: the largest circle's span at half size.
-    fn reach(&self) -> u32 {
-        (self.largest * 0.5 / TILE as f32).ceil() as u32
+    /// Tiles a dilation reaches each way: the largest circle's span in texels of `scale` pixels.
+    fn reach(&self, scale: u32) -> u32 {
+        (self.largest / scale as f32 / TILE as f32).ceil() as u32
     }
 }
 
@@ -271,11 +285,12 @@ const _: () = {
 struct DepthOfFieldPush {
     size: [u32; 2],
     depth_size: [u32; 2],
-    halved_size: [u32; 2],
+    reduced_size: [u32; 2],
     tiles: [u32; 2],
     colors: u32,
     depth: u32,
-    halved: u32,
+    reduced: u32,
+    prefiltered: u32,
     tiled: u32,
     far: u32,
     near: u32,
@@ -284,6 +299,7 @@ struct DepthOfFieldPush {
     mul: f32,
     largest: f32,
     reach: u32,
+    scale: u32,
     row: f32,
     rows: f32,
     per_row: f32,
@@ -295,15 +311,17 @@ struct DepthOfFieldPush {
 const _: () = {
     assert!(offset_of!(DepthOfFieldPush, size) == 0);
     assert!(offset_of!(DepthOfFieldPush, depth_size) == 8);
-    assert!(offset_of!(DepthOfFieldPush, halved_size) == 16);
+    assert!(offset_of!(DepthOfFieldPush, reduced_size) == 16);
     assert!(offset_of!(DepthOfFieldPush, tiles) == 24);
     assert!(offset_of!(DepthOfFieldPush, colors) == 32);
-    assert!(offset_of!(DepthOfFieldPush, add) == 60);
-    assert!(offset_of!(DepthOfFieldPush, per_row) == 84);
-    assert!(offset_of!(DepthOfFieldPush, coc) == 88);
-    assert!(offset_of!(DepthOfFieldPush, unused_coc) == 92);
-    assert!(offset_of!(DepthOfFieldPush, resolve) == 96);
-    assert!(size_of::<DepthOfFieldPush>() == 104);
+    assert!(offset_of!(DepthOfFieldPush, prefiltered) == 44);
+    assert!(offset_of!(DepthOfFieldPush, add) == 64);
+    assert!(offset_of!(DepthOfFieldPush, scale) == 80);
+    assert!(offset_of!(DepthOfFieldPush, per_row) == 92);
+    assert!(offset_of!(DepthOfFieldPush, coc) == 96);
+    assert!(offset_of!(DepthOfFieldPush, unused_coc) == 100);
+    assert!(offset_of!(DepthOfFieldPush, resolve) == 104);
+    assert!(size_of::<DepthOfFieldPush>() == 112);
     assert!(size_of::<DepthOfFieldPush>() <= 128);
 };
 
@@ -323,6 +341,7 @@ struct CocLast {
 pub(crate) struct DepthOfFieldPass {
     coc_resolve: ComputePipeline,
     downsample: ComputePipeline,
+    prefilter: ComputePipeline,
     tiles: ComputePipeline,
     dilate: ComputePipeline,
     gather: ComputePipeline,
@@ -358,20 +377,22 @@ impl CocPlan {
 /// and owns the other images (`shaders/depth_of_field.slang`). The passes are in order.
 pub(crate) struct Plan {
     circle: Circle,
+    scale: u32,
     size: [u32; 2],
     /// The depth's size: the drawn size, which may be below `size`.
     depth_size: [u32; 2],
-    halved_size: [u32; 2],
+    reduced_size: [u32; 2],
     tiles: [u32; 2],
     colors: ImageId,
     depth: ImageId,
     coc: Option<ImageId>,
-    halved: ImageId,
+    reduced: ImageId,
+    prefiltered: ImageId,
     tiled: ImageId,
     dilated: ImageId,
     far: ImageId,
     near: ImageId,
-    passes: [PassId; 5],
+    passes: [PassId; 6],
 }
 
 impl DepthOfFieldPass {
@@ -380,6 +401,7 @@ impl DepthOfFieldPass {
         Ok(Self {
             coc_resolve: pipeline("depth of field coc resolve", c"coc_resolve_main")?,
             downsample: pipeline("depth of field downsample", c"downsample_main")?,
+            prefilter: pipeline("depth of field prefilter", c"prefilter_main")?,
             tiles: pipeline("depth of field tiles", c"tiles_main")?,
             dilate: pipeline("depth of field dilate", c"dilate_main")?,
             gather: pipeline("depth of field gather", c"gather_main")?,
@@ -504,11 +526,12 @@ impl DepthOfFieldPass {
         let push = DepthOfFieldPush {
             size: [0; 2],
             depth_size: [0; 2],
-            halved_size: [0; 2],
+            reduced_size: [0; 2],
             tiles: [0; 2],
             colors: 0,
             depth: 0,
-            halved: 0,
+            reduced: 0,
+            prefiltered: 0,
             tiled: 0,
             far: 0,
             near: 0,
@@ -517,6 +540,7 @@ impl DepthOfFieldPass {
             mul: 0.0,
             largest: 0.0,
             reach: 0,
+            scale: 0,
             row: 0.0,
             rows: 0.0,
             per_row: 0.0,
@@ -559,41 +583,47 @@ impl DepthOfFieldPass {
         size: [u32; 2],
         depth_size: [u32; 2],
     ) -> Plan {
-        let halved_size = size.map(|side| side.div_ceil(2));
-        let tiles = halved_size.map(|side| side.div_ceil(TILE));
-        let halved = graph.hdr("depth of field halved", halved_size);
+        let scale = scale(size[1]);
+        let reduced_size = size.map(|side| side.div_ceil(scale));
+        let tiles = reduced_size.map(|side| side.div_ceil(TILE));
+        let reduced = graph.hdr("depth of field reduced", reduced_size);
         let source = coc.unwrap_or(depth);
         let downsample = graph.compute(label!("depth of field downsample"));
-        let downsample = (downsample.sample(colors).sample(source).overwrite(halved)).add();
+        let downsample = (downsample.sample(colors).sample(source).overwrite(reduced)).add();
+        let prefiltered = graph.hdr("depth of field prefiltered", reduced_size);
+        let prefilter = graph.compute(label!("depth of field prefilter"));
+        let prefilter = prefilter.sample(reduced).overwrite(prefiltered).add();
         let tiled = graph.hdr("depth of field tiles", tiles);
         let tile = graph.compute(label!("depth of field tiles"));
-        let tile = tile.sample(halved).overwrite(tiled).add();
+        let tile = tile.sample(reduced).overwrite(tiled).add();
         let dilated = graph.hdr("depth of field dilated", tiles);
         let dilate = graph.compute(label!("depth of field dilate"));
         let dilate = dilate.sample(tiled).overwrite(dilated).add();
-        let far = graph.hdr("depth of field far", halved_size);
-        let near = graph.hdr("depth of field near", halved_size);
+        let far = graph.hdr("depth of field far", reduced_size);
+        let near = graph.hdr("depth of field near", reduced_size);
         let gather = graph.compute(label!("depth of field gather"));
-        let gather = gather.sample(halved).sample(dilated);
+        let gather = gather.sample(prefiltered).sample(dilated);
         let gather = gather.overwrite(far).overwrite(near).add();
         let composite = graph.compute(label!("depth of field"));
         let composite = composite.sample(source).sample(far).sample(near);
         let composite = composite.write(colors).add();
         Plan {
             circle,
+            scale,
             size,
             depth_size,
-            halved_size,
+            reduced_size,
             tiles,
             colors,
             depth,
             coc,
-            halved,
+            reduced,
+            prefiltered,
             tiled,
             dilated,
             far,
             near,
-            passes: [downsample, tile, dilate, gather, composite],
+            passes: [downsample, prefilter, tile, dilate, gather, composite],
         }
     }
 
@@ -609,11 +639,12 @@ impl DepthOfFieldPass {
         let base = DepthOfFieldPush {
             size: plan.size,
             depth_size: plan.depth_size,
-            halved_size: plan.halved_size,
+            reduced_size: plan.reduced_size,
             tiles: plan.tiles,
             colors: 0,
             depth: 0,
-            halved: 0,
+            reduced: 0,
+            prefiltered: 0,
             tiled: 0,
             far: 0,
             near: 0,
@@ -621,7 +652,8 @@ impl DepthOfFieldPass {
             add,
             mul,
             largest,
-            reach: plan.circle.reach(),
+            reach: plan.circle.reach(plan.scale),
+            scale: plan.scale,
             row,
             rows,
             per_row,
@@ -629,7 +661,7 @@ impl DepthOfFieldPass {
             unused_coc: 0,
             resolve: 0,
         };
-        let [downsample, tiles, dilate, gather, composite] = plan.passes;
+        let [downsample, prefilter, tiles, dilate, gather, composite] = plan.passes;
         let groups =
             |size: [u32; 2], group: u32| [size[0].div_ceil(group), size[1].div_ceil(group), 1];
         let mut pass = frame.compute(downsample);
@@ -641,16 +673,26 @@ impl DepthOfFieldPass {
             colors: pass.sampled(plan.colors),
             depth,
             coc,
-            target: pass.storage(plan.halved, 0),
+            target: pass.storage(plan.reduced, 0),
             ..base
         };
         pass.set_pipeline(&self.downsample);
         pass.push_constants(bytemuck::bytes_of(&push));
-        pass.dispatch(groups(plan.halved_size, GROUP));
+        pass.dispatch(groups(plan.reduced_size, GROUP));
+        drop(pass);
+        let mut pass = frame.compute(prefilter);
+        let push = DepthOfFieldPush {
+            reduced: pass.sampled(plan.reduced),
+            target: pass.storage(plan.prefiltered, 0),
+            ..base
+        };
+        pass.set_pipeline(&self.prefilter);
+        pass.push_constants(bytemuck::bytes_of(&push));
+        pass.dispatch(groups(plan.reduced_size, GROUP));
         drop(pass);
         let mut pass = frame.compute(tiles);
         let push = DepthOfFieldPush {
-            halved: pass.sampled(plan.halved),
+            reduced: pass.sampled(plan.reduced),
             target: pass.storage(plan.tiled, 0),
             ..base
         };
@@ -671,7 +713,7 @@ impl DepthOfFieldPass {
         drop(pass);
         let mut pass = frame.compute(gather);
         let push = DepthOfFieldPush {
-            halved: pass.sampled(plan.halved),
+            prefiltered: pass.sampled(plan.prefiltered),
             tiled: pass.sampled(plan.dilated),
             far: pass.storage(plan.far, 0),
             near: pass.storage(plan.near, 0),
@@ -679,7 +721,7 @@ impl DepthOfFieldPass {
         };
         pass.set_pipeline(&self.gather);
         pass.push_constants(bytemuck::bytes_of(&push));
-        pass.dispatch(groups(plan.halved_size, GROUP));
+        pass.dispatch(groups(plan.reduced_size, GROUP));
         drop(pass);
         let mut pass = frame.compute(composite);
         let (depth, coc) = match plan.coc {
@@ -809,5 +851,37 @@ mod tests {
             ..focus
         };
         assert_eq!(Circle::new(none, &Viewpoint::default(), size), None);
+    }
+
+    /// Tall views scale each gather texel up so the largest circle stays within 12 texels and
+    /// tile dilation stays bounded in reduced texels.
+    #[test]
+    fn a_texel_spans_more_pixels_in_taller_views() {
+        for (height, expected) in [
+            (900, 2),
+            (1200, 2),
+            (1201, 3),
+            (1440, 3),
+            (2160, 4),
+            (4320, 8),
+        ] {
+            assert_eq!(scale(height), expected, "height {height}");
+        }
+        let viewpoint = seen(1.0, 0.1);
+        let focus = DepthOfField::default();
+        for (height, expected_reach) in [(360, 1), (900, 2), (1200, 2), (2160, 2), (4320, 2)] {
+            let circle = Circle::new(focus, &viewpoint, [height, height]).expect("blurs");
+            let texel = scale(height);
+            assert!(
+                circle.largest / texel as f32 <= MOST_TEXELS,
+                "height {height} spans {} texels",
+                circle.largest / texel as f32
+            );
+            assert_eq!(
+                circle.reach(texel),
+                expected_reach,
+                "height {height} at scale {texel}"
+            );
+        }
     }
 }

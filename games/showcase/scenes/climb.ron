@@ -171,6 +171,7 @@
                         variants: 1,
                         frames: 1,
                         rate: 4.0,
+                        glow: 0.0,
                         solid: true,
                         joins: Alone,
                         joins_with: "",

@@ -11,8 +11,8 @@ use self::roofed::{COVERED, HIDES, Roofs};
 use super::chunks::ROWS;
 use super::tile_light::TileLights;
 use super::tile_map::{
-    Cells, CornerPieces, Spot, cell_in, cell_of, is_ground, join_piece, look_under, quarter_turns,
-    tile_look,
+    Cells, CornerPieces, Spot, cell_in, cell_of, glowing, is_ground, join_piece, look_under,
+    quarter_turns, tile_look,
 };
 use crate::jobs;
 use crate::sheet::Described;
@@ -978,15 +978,19 @@ impl<'w> Looks<'w> {
                     let raised = Vec3::new(x as f32, -(y as f32) - 1.0 + f32::from(surface), 0.0);
                     // A cliff's piece rises a level from the one below; a ground's is its
                     // square alone.
-                    let mut push = |cell: u32, quarters: u8, cliff: bool| {
+                    let mut push = |tile: &Tile, cell: u32, quarters: u8, cliff: bool| {
                         let (rise, (square, sprite)) = match cliff {
                             true => (1.0, (standing, sprite(cell))),
                             false => (0.0, floor(cell)),
                         };
                         let between = raised - Vec3::new(0.0, rise, 0.0);
                         let turned = Mat4::from_translation(between) * quarter_turns(quarters);
-                        let spot = Spot::Corner([column, row], quarters);
-                        let shade = corner_shade(x, y + 1, quarters);
+                        let (sprite, spot) =
+                            glowing(tile, sprite, Spot::Corner([column, row], quarters));
+                        let shade = match spot {
+                            Spot::Glows => [1.0; 4],
+                            _ => corner_shade(x, y + 1, quarters),
+                        };
                         let drawn = (at * turned * square, sprite, id.get(), spot, shade);
                         match (surface, after) {
                             (0, _) => under.push(drawn),
@@ -1001,7 +1005,7 @@ impl<'w> Looks<'w> {
                         });
                         if let Some((piece, quarters)) = join_piece(cliffs.joins, covered) {
                             let cell = cell_of(cliffs, place[0], place[1], self.seconds, piece);
-                            push(cell, quarters, true);
+                            push(cliffs, cell, quarters, true);
                         }
                     }
                     if self.ground {
@@ -1016,7 +1020,7 @@ impl<'w> Looks<'w> {
                                 continue;
                             };
                             let cell = cell_of(tile, place[0], place[1], self.seconds, piece);
-                            push(cell, quarters, false);
+                            push(tile, cell, quarters, false);
                         }
                     }
                 }
@@ -1042,8 +1046,12 @@ impl<'w> Looks<'w> {
                         * quarter_turns(quarters);
                     let (square, sprite) =
                         floor(cell_of(roof, place[0], place[1], self.seconds, piece));
-                    let spot = Spot::Corner([column, row], quarters);
-                    let shade = corner_shade(x, y + 1, quarters);
+                    let (sprite, spot) =
+                        glowing(roof, sprite, Spot::Corner([column, row], quarters));
+                    let shade = match spot {
+                        Spot::Glows => [1.0; 4],
+                        _ => corner_shade(x, y + 1, quarters),
+                    };
                     late.push((at * turned * square, sprite, id.get(), spot, shade));
                 }
             }
@@ -1058,6 +1066,10 @@ impl<'w> Looks<'w> {
                 let stand = at * standing;
                 let spot = Spot::Tile([column, row]);
                 let shades = [shade(here); 4];
+                let tile_shade = |spot| match spot {
+                    Spot::Glows => [1.0; 4],
+                    _ => shades,
+                };
                 // A ramp, by the side it climbs to, standing on its tile.
                 if let (Some(ramps), Some(maker)) = (&tiles.ramps, maker)
                     && maker.slope_of(bytes[here]) == Slope::Ramp
@@ -1067,7 +1079,8 @@ impl<'w> Looks<'w> {
                         .find(|&side| level(sides[side]) > level(here))
                         .unwrap_or(0);
                     let cell = cell_in(ramps, place, self.seconds, 4, up as u32);
-                    out.push((stand, sprite(cell), id.get(), spot, shades));
+                    let (sprite, spot) = glowing(ramps, sprite(cell), spot);
+                    out.push((stand, sprite, id.get(), spot, tile_shade(spot)));
                 }
                 let symbol = ring[here];
                 let Some(tile) = lookup.tile(symbol).filter(|tile| !is_ground(tile.joins)) else {
@@ -1075,14 +1088,16 @@ impl<'w> Looks<'w> {
                 };
                 if let Some(under) = lookup.under(tile) {
                     let (square, sprite) = floor(look_under(under, place, self.seconds));
-                    out.push((at * square, sprite, id.get(), spot, shades));
+                    let (sprite, spot) = glowing(under, sprite, spot);
+                    out.push((at * square, sprite, id.get(), spot, tile_shade(spot)));
                 }
                 let near = |dx: i32, dy: i32| {
                     let [x, y] = [x as i32 + 1 + dx, y as i32 + 1 + dy];
                     Some(ring[y as usize * RING + x as usize])
                 };
                 let cell = tile_look(tile, place, self.seconds, near);
-                out.push((stand, sprite(cell), id.get(), spot, shades));
+                let (sprite, spot) = glowing(tile, sprite(cell), spot);
+                out.push((stand, sprite, id.get(), spot, tile_shade(spot)));
             }
             rows[3 * y + 2] = out.len() as u32;
             out.append(late);
@@ -1327,7 +1342,7 @@ mod tests {
         );
         let unraised = |drawn: &Drawn| match drawn.3 {
             Spot::Corner([_, row], _) => middle(drawn.0).y == -(row as f32),
-            Spot::Tile(_) => false,
+            Spot::Tile(_) | Spot::Glows => false,
         };
         assert!(under.iter().all(unraised), "level 0's ground, unraised");
     }
@@ -1429,7 +1444,7 @@ mod tests {
             .filter(|drawn| rects.contains(&drawn.1.rect))
             .filter_map(|drawn| match drawn.3 {
                 Spot::Corner([_, row], _) => Some(row),
-                Spot::Tile(_) => None,
+                Spot::Tile(_) | Spot::Glows => None,
             })
             .collect();
         rows.sort_unstable();
@@ -1485,7 +1500,7 @@ mod tests {
         });
         let walls = walls.filter_map(|drawn| match drawn.3 {
             Spot::Tile(at) => Some(at),
-            Spot::Corner(..) => None,
+            Spot::Corner(..) | Spot::Glows => None,
         });
         assert!(
             walls.clone().all(|[x, _]| (1..=5).contains(&x)),
@@ -1723,5 +1738,105 @@ mod tests {
         );
         let door = over.iter().find(|drawn| drawn.3 == Spot::Tile([4, 6]));
         assert_eq!(door.map(|drawn| drawn.1.rect), Some(rect(62)), "shut");
+    }
+
+    /// A glowing tile in a chunk on a described sheet with levels and `level_shade` draws its
+    /// colors times its glow, unlit, without its maps, at `Spot::Glows`, with shade `[1.0; 4]`,
+    /// objects and ground pieces alike; non-glowing tiles draw lit and shaded by their level.
+    #[test]
+    fn a_glowing_tile_in_a_chunk_draws_unlit_and_unshaded() {
+        let mut described = described();
+        described.surface = described.normal;
+        let lava = Tile {
+            glow: 2.5,
+            ..Tile::new('L', 16).joined(Joins::Turned, "", "")
+        };
+        let tree = Tile::new('T', 24).joined(Joins::Alone, "", "g");
+        let brazier = Tile {
+            glow: 3.0,
+            ..Tile::new('!', 25).joined(Joins::Alone, "", "g")
+        };
+        let tiles = TileWorld {
+            sheet: Some(textures()[0]),
+            color: Vec4::new(0.8, 0.6, 0.4, 0.9),
+            legend: vec![
+                Tile::new('g', 0).joined(Joins::Dual, "", ""),
+                lava,
+                tree,
+                brazier,
+            ],
+            cliffs: Some(Tile::new(' ', 0).joined(Joins::Dual, "", "")),
+            level_shade: 0.2,
+            ..TileWorld::default()
+        };
+        let generator = TerrainGen::default();
+        let mut made = Made::default();
+        made.renew(Some(Generator::from(&generator)));
+        let edits: Vec<(u16, char)> = (0..AREA as u16)
+            .map(|place| {
+                let symbol = match (place % SIDE as u16, place / SIDE as u16) {
+                    (4, 4) => 'L',
+                    (8, 4) => '!',
+                    (12, 4) => 'T',
+                    _ => 'g',
+                };
+                (place, symbol)
+            })
+            .collect();
+        let tint = Vec4::new(0.5, 1.0, 0.5, 0.5);
+        let base = tiles.color * tint;
+        let looks = Looks::new(&tiles, Some(&described), tint, 0.0);
+        let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
+        let id = EntityId::new(1).expect("an ID");
+        looks.chunk(
+            (&made, &[0; AREA], [&edits, &[]]),
+            [0, 0],
+            Mat4::IDENTITY,
+            id,
+            [&mut under, &mut over, &mut late],
+        );
+        let plain = over
+            .iter()
+            .find(|drawn| drawn.1.rect == described.cells.rect(24))
+            .expect("the plain tree");
+        assert_eq!(plain.1.color, base);
+        assert!(plain.1.lit);
+        assert_eq!(plain.1.normal_map, described.normal);
+        assert_eq!(plain.1.surface_map, described.surface);
+        assert_eq!(plain.3, Spot::Tile([12, 4]));
+        assert!(plain.4[0] < 1.0, "shaded by level_shade: {:?}", plain.4);
+
+        let object = over
+            .iter()
+            .find(|drawn| drawn.1.rect == described.cells.rect(25))
+            .expect("the glowing brazier");
+        assert_eq!(object.1.color, (base.truncate() * 3.0).extend(base.w));
+        assert!(!object.1.lit);
+        assert_eq!(object.1.normal_map, None);
+        assert_eq!(object.1.surface_map, None);
+        assert_eq!(object.3, Spot::Glows);
+        assert_eq!(object.4, [1.0; 4]);
+
+        let ground_rect = described.cells.floor(16);
+        let glowing_ground: Vec<&Drawn> = under
+            .iter()
+            .filter(|drawn| drawn.1.rect == ground_rect)
+            .collect();
+        assert_eq!(glowing_ground.len(), 4, "four corners round the lava tile");
+        for piece in glowing_ground {
+            assert_eq!(piece.1.color, (base.truncate() * 2.5).extend(base.w));
+            assert!(!piece.1.lit);
+            assert_eq!(piece.1.normal_map, None);
+            assert_eq!(piece.1.surface_map, None);
+            assert_eq!(piece.3, Spot::Glows);
+            assert_eq!(piece.4, [1.0; 4]);
+        }
+
+        let plain_ground = under
+            .iter()
+            .find(|drawn| drawn.3 == Spot::Corner([12, 4], 0))
+            .expect("plain ground corner");
+        assert!(plain_ground.1.lit);
+        assert!(plain_ground.4[0] < 1.0, "{:?}", plain_ground.4);
     }
 }

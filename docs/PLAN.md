@@ -200,6 +200,10 @@ Each phase's milestones, and what each deferred, are in git history.
   indirect ray-traced miss fallback over the shared traced scene (ray queries and walked BVH),
   TAAU disocclusion and mip-bias polish, skinned previous-frame limb motion, and temporal CoC
   resolve under TAA (2026-12-18)
+- **Volumetric fog stability, bokeh depth of field and glowing 2D tiles**: 8 px froxels (capped at
+  240), middle-froxel reprojection, antithetic pairs and an 8-frame cycle; height-scaled DoF gather
+  with bilinear taps, conservative silhouette alpha and bilateral prefilter, plus Lab's bokeh bulbs
+  and plaque; `Tile::glow` for blooming 2D tiles with Caves, Fortress and Fields' flames (2026-12-18)
 
 ## Open
 
@@ -344,7 +348,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; exclusive fullscreen and its resolutions | A game needs them |
 | Exposure metered by center or spot, local, adapting while paused, on the GPU without lag | A game's light needs it |
 | Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, moving dither | A look needs them |
-| Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, faster gathers for 4K | A look or its cost needs it |
+| Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, a full-size pass for circles under a texel past 1,200 rows | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
 | Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, a setting for their count, soft and contact shadows | A game needs them |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
@@ -434,6 +438,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Palettes fitted per material or per model, or picked by hand, beside one fitted to a whole sheet | A sheet's small model loses its colors to a large one's, as a rock's greys did to a tree's greens |
 | Dithered palettes, and pixel art's clean-up of stray pixels, jaggies and banding | A game's pixel art needs them |
 | A tile map's or world's cells from several baked sheets, so flat ground needn't take the tallest piece's cell | A sheet's empty cells cost memory a game feels |
+| A baked sheet's glow map drawn over its sprites | Baked art has emissive materials |
 
 ### ECS, scenes and simulation
 

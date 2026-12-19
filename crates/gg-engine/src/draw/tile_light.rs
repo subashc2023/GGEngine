@@ -238,11 +238,11 @@ impl TileLights {
         let reach = self.reach(light);
         let inverse = matrix.inverse();
         let rows = u32::try_from(map.tiles.len()).unwrap_or(u32::MAX);
+        let across = map.tiles.iter().map(|row| row.chars().count()).max();
+        let across = u32::try_from(across.unwrap_or(0)).unwrap_or(u32::MAX);
         let window = match view.and_then(|view| seen(view, matrix, inverse)) {
             Some([least, most]) => Window::covering(least, most, reach.saturating_add(1)),
             None => {
-                let across = map.tiles.iter().map(|row| row.chars().count()).max();
-                let across = u32::try_from(across.unwrap_or(0)).unwrap_or(u32::MAX);
                 let small = u64::from(across) * u64::from(rows) <= MOST_UNSEEN;
                 small.then_some(Window {
                     columns: [0, across],
@@ -253,8 +253,9 @@ impl TileLights {
         let Some(mut window) = window else {
             return;
         };
+        window.columns[1] = window.columns[1].min(across);
         window.rows[1] = window.rows[1].min(rows);
-        if window.rows[0] >= window.rows[1] {
+        if window.columns[0] >= window.columns[1] || window.rows[0] >= window.rows[1] {
             return;
         }
         let Window { columns, rows } = window;
@@ -718,7 +719,7 @@ impl TileLights {
     }
 
     /// The lit map or tile world of the entity of ID `id`, if it's lit.
-    pub(super) fn map(&self, id: u64) -> Option<&LitMap> {
+    pub(crate) fn map(&self, id: u64) -> Option<&LitMap> {
         self.maps.iter().find(|lit| lit.id == id)
     }
 
@@ -753,9 +754,10 @@ impl TileLights {
     /// The light at the corners of a sprite at `spot` of `lit`'s map or world, in the sprite's own
     /// order before it turns: bottom left, bottom right, top right and top left.
     ///
-    /// A sprite over a tile takes `corners`. One on a tile's corner up and left
-    /// has its own corners at the middles of the four tiles round it, each that tile's light.
-    pub(super) fn shade(&self, lit: &LitMap, spot: Spot) -> [Vec3; 4] {
+    /// A sprite over a tile takes `corners`. One on a tile's corner up and left has its own
+    /// corners at the middles of the four tiles round it, each that tile's light. A glowing tile
+    /// takes full white, so its own colors show.
+    pub(crate) fn shade(&self, lit: &LitMap, spot: Spot) -> [Vec3; 4] {
         match spot {
             Spot::Tile(tile) => self.corners(lit, tile),
             Spot::Corner(tile, quarters) => {
@@ -770,6 +772,7 @@ impl TileLights {
                 let quarters = usize::from(quarters & 3);
                 std::array::from_fn(|at| world[(at + 4 - quarters) % 4])
             }
+            Spot::Glows => [Vec3::ONE; 4],
         }
     }
 

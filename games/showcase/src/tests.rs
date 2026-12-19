@@ -334,6 +334,7 @@ fn every_prefab_loads_and_saves_as_it_is() {
         "lamppost",
         "gem",
         "foe",
+        "flame",
         "stone_pile",
         "wood_pile",
         "cornell_box",
@@ -3225,11 +3226,14 @@ fn the_fields_scenes_stove_warms_its_room_and_an_opening_lets_it_out() {
 
 /// The fields scene's basin and grove: the water poured at one end levels out between the walls,
 /// and the pump takes it down to its prototype's floor as it crafts. The lighter lights the near
-/// grove, which burns tree by tree to dirt, smoking, but not across the paved path. The right
-/// button lights the far grove.
+/// grove, which burns tree by tree to dirt, smoking, with flames spawning on burning tiles and
+/// going out once their fire does, and not across the paved path. The right button lights the far
+/// grove.
 #[test]
 fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
-    use gg_engine::{FieldKind, Machine, Name, Text, TileGen, TileWorld, WorldFields};
+    use gg_engine::{
+        DespawnWhenDone, FieldKind, Light, Machine, Name, Text, TileGen, TileWorld, WorldFields,
+    };
 
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("fields.ron");
@@ -3259,6 +3263,24 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
     let texts = |cx: &Context| {
         gauges.map(|gauge| cx.world().get::<Text>(gauge).expect("a text").text.clone())
     };
+    let flames = |cx: &Context| -> Vec<([i64; 2], bool)> {
+        let mut found = Vec::new();
+        for (at, emitter, light, _) in
+            cx.world()
+                .query::<(&Transform, &ParticleEmitter, &Light, &DespawnWhenDone)>()
+        {
+            let tile = TileWorld::tile_at(at.translation.truncate()).expect("on a tile");
+            let active = emitter.rate > 0.0;
+            assert_eq!(
+                active,
+                light.intensity > 0.0,
+                "flame emitter and light stop together at {tile:?}"
+            );
+            found.push((tile, active));
+        }
+        found
+    };
+    assert!(flames(&cx).is_empty(), "no flames before fire");
     let basin: Vec<[i64; 2]> = (2..4)
         .flat_map(|row| (18..24).map(move |column| [column, row]))
         .collect();
@@ -3277,6 +3299,8 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
         .flat_map(|column| (9..13).map(move |row| [column, row]))
         .collect();
     let (mut burning, mut hottest, mut smoke, mut beyond) = (0, 0.0f64, 0.0f64, 0.0f64);
+    let (mut lit_ticks, mut stale_ticks) = ([0u32; 8], [0u32; 8]);
+    let mut max_flames = 0usize;
     for _ in 0..64 * 30 {
         run(&mut showcase, &mut cx, 1);
         let now = near
@@ -3286,6 +3310,44 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
         hottest = hottest.max(field(&cx, FieldKind::Temperature, [17, 10]));
         smoke = smoke.max(field(&cx, FieldKind::Gas, [18, 10]));
         beyond = beyond.max(field(&cx, FieldKind::Temperature, [22, 10]));
+        let now_flames = flames(&cx);
+        let active_tiles: Vec<[i64; 2]> = now_flames
+            .iter()
+            .filter(|&&(_, active)| active)
+            .map(|&(tile, _)| tile)
+            .collect();
+        max_flames = max_flames.max(active_tiles.len());
+        let unique: HashSet<[i64; 2]> = active_tiles.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            active_tiles.len(),
+            "at most one active flame a tile: {active_tiles:?}"
+        );
+        for (index, &at) in near.iter().enumerate() {
+            let on_fire = field(&cx, FieldKind::Fire, at) > 0.0;
+            let active = unique.contains(&at);
+            if on_fire {
+                lit_ticks[index] += 1;
+                stale_ticks[index] = 0;
+                assert!(
+                    lit_ticks[index] <= 8 || active,
+                    "burning tile {at:?} without an active flame after {} ticks",
+                    lit_ticks[index]
+                );
+            } else {
+                lit_ticks[index] = 0;
+                if active {
+                    stale_ticks[index] += 1;
+                    assert!(
+                        stale_ticks[index] <= 8,
+                        "active flame at {at:?} outlived its fire by {} ticks",
+                        stale_ticks[index]
+                    );
+                } else {
+                    stale_ticks[index] = 0;
+                }
+            }
+        }
     }
     // Levelled, and taken down to the pump's floor of a quarter as it crafts, never past it.
     let depths = depths(&cx);
@@ -3299,6 +3361,7 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
     }
     // The near grove burnt out, several trees at once, and the far one stands.
     assert!(burning >= 4, "{burning} at once");
+    assert!(max_flames >= 4, "{max_flames} flames at once");
     assert!(
         hottest > 250.0 && smoke > 0.05,
         "{hottest} degrees, {smoke} smoke"
@@ -3310,6 +3373,10 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
         near.iter()
             .all(|&at| field(&cx, FieldKind::Fire, at) == 0.0),
         "out"
+    );
+    assert!(
+        flames(&cx).is_empty(),
+        "no flames left once the near grove is out"
     );
     let [basin, grove] = texts(&cx);
     assert!(basin.starts_with("Basin 0.250 to 0.25"), "{basin}");
@@ -3334,13 +3401,21 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
     }
     assert!(field(&cx, FieldKind::Fire, [23, 10]) > 0.0, "lit");
     let burnt = "x".repeat(12);
+    let mut far_flames = 0usize;
     for _ in 0..64 * 30 {
         run(&mut showcase, &mut cx, 1);
+        far_flames = far_flames.max(flames(&cx).iter().filter(|&&(_, active)| active).count());
         if tiles(&cx, 22..=24) == burnt {
             break;
         }
     }
     assert_eq!(tiles(&cx, 22..=24), burnt);
+    assert!(far_flames > 0, "flames spawned in the far grove");
+    run(&mut showcase, &mut cx, 64);
+    assert!(
+        flames(&cx).is_empty(),
+        "no flames left once the far grove is out"
+    );
 }
 
 /// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,

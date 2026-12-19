@@ -1,12 +1,15 @@
 // The fog's volume, as src/fog.rs's `FogPass` records it: froxels across and down the view's ways,
 // and in slices from the eye that thicken with distance (fog.slang's `volume_depth`).
 //
-// - `light_main`, a thread a froxel: at a point in it, the fog's density and the light it scatters
-//   toward the eye, per unit of density: the sky's in the share the cover lets reach it
-//   (`sky_seen`), the sun's shadowed, and the point and spot lights' that light everywhere or in
-//   its cluster, unshadowed, by the same phase function. The point moves through the froxel frame
-//   by frame, and so do the ways it looks for the sky. Each frame's light is blended into the last
-//   frame's where the point was then, so slices don't band and shadows' edges don't step.
+// - `light_main`, a thread a froxel: the fog's density and the light it scatters toward the eye,
+//   per unit of density: the sky's in the share the cover lets reach it (`sky_seen`), the sun's
+//   shadowed, and the point and spot lights' that light everywhere or in its cluster, unshadowed,
+//   by the same phase function. A frame without history lights the froxel's middle; others light an
+//   antithetic pair mirrored through the middle, averaging the density, shadow and sky share across
+//   both points (half the sky's ways at each) while taking phase, irradiance and lamps at the
+//   first. Each frame's light is blended into the last frame's where the froxel's middle was then,
+//   so a still view holds still without blurring neighbors together, slices don't band and shadows'
+//   edges don't step.
 // - `sum_main`, a thread a column: from the eye out, the light scattered toward the eye and the
 //   share let through, to each slice's far side. A slice's step is Hillaire's energy-conserving one
 //   ("Physically Based and Unified Volumetric Rendering in Frostbite", 2015): over a thickness `d`
@@ -22,7 +25,8 @@
 [[vk::binding(0, 0)]] Texture2D<float> depths[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture3D<float4> written[];
 
-// Ways a frame that blends into the last looks round a point, and a frame without history.
+// Ways a frame that blends into the last looks across its pair (half at each point), and a frame
+// without history.
 static const uint WAYS = 6;
 static const uint FRESH_WAYS = 16;
 // Distances each way looks at, and how far: `MARCH` in src/fog/cover.rs.
@@ -165,6 +169,22 @@ float sky_seen(Cover cover, float3 point, uint ways, float turn, float along) {
     return seen / float(ways);
 }
 
+// The point at `place`, 0 to 1 each way, in `froxel`, and in `way` the unit way to it from the
+// eye.
+float3 froxel_point(VolumeFrame volume, Fog fog, float3 eye, uint3 froxel, float3 place,
+                    out float3 way) {
+    float3 at = (float3(froxel) + place) / float3(float2(push.size), FOG_SLICES);
+    // Through the point's way at the near plane, reversed depth 1.
+    float4 near = mul(volume.world_from_clip, float4(at.xy * 2.0 - 1.0, 1.0, 1.0));
+    way = normalize(near.xyz / near.w - eye);
+    return eye + way * volume_distance(fog, at.z);
+}
+
+// The fog's density at `point`, as fog.slang's height fog has it, before its start.
+float fog_density(Fog fog, float3 point) {
+    return fog.density * exp(min(fog.falloff * (fog.height - point.y), DENSEST));
+}
+
 [shader("compute")]
 [numthreads(4, 4, 4)]
 void light_main(uint3 froxel: SV_DispatchThreadID) {
@@ -174,42 +194,58 @@ void light_main(uint3 froxel: SV_DispatchThreadID) {
     Frame* frame = push.frame;
     VolumeFrame volume = *push.volume;
     Fog fog = frame.fog;
-    // A frame with nothing to blend into samples the froxels' middles, and looks for the sky fixed
-    // ways at the steps' middles. Others turn the frame's place, and its ways and steps, by each
-    // froxel's own hash (Cranley and Patterson's rotation), so neighbors, and the slices along a
-    // way, don't move alike and brighten and darken together.
-    float3 place = float3(0.5, 0.5, 0.5);
-    float2 looks = float2(0.5, 0.5);
-    uint ways = FRESH_WAYS;
-    if (push.history != 0) {
+    float3 eye = frame.eye.xyz;
+    float3 way;
+    float3 p;
+    float density;
+    float3 sunlit;
+    float sky;
+    if (push.history == 0) {
+        // A frame with nothing to blend into samples the froxels' middles, and looks for the sky
+        // fixed ways at the steps' middles.
+        p = froxel_point(volume, fog, eye, froxel, float3(0.5, 0.5, 0.5), way);
+        density = fog_density(fog, p);
+        // Toward the light, so the shadows' normal offset is none.
+        sunlit = frame.shadows.light == NO_LIGHT
+            ? float3(1.0)
+            : shadowed(frame, p, fog.to_sun, fog.to_sun);
+        sky = volume.cover.texture == 0
+            ? 1.0
+            : sky_seen(volume.cover, p, FRESH_WAYS, 0.5, 0.5);
+    } else {
+        // Turn the frame's place, and its ways and steps, by each froxel's own hash (Cranley and
+        // Patterson's rotation), so neighbors, and the slices along a way, don't move alike and
+        // brighten and darken together. Pair each point with its mirror through the middle so
+        // straight edges and linear density changes cancel across the froxel.
         uint2 turn = pcg2d(uint2(froxel.x | (froxel.y << 16), froxel.z));
         uint2 next = pcg2d(turn);
         float3 turned = float3(turn, next.x) * (1.0 / 4294967296.0);
-        place = frac(volume.jitter + turned);
+        float3 place = frac(volume.jitter + turned);
         float2 spun = float2(next.y, pcg2d(next).x) * (1.0 / 4294967296.0);
-        looks = frac(volume.turn + spun);
-        ways = WAYS;
+        float2 looks = frac(volume.turn + spun);
+        p = froxel_point(volume, fog, eye, froxel, place, way);
+        float3 q_way;
+        float3 q = froxel_point(volume, fog, eye, froxel, 1.0 - place, q_way);
+        density = 0.5 * (fog_density(fog, p) + fog_density(fog, q));
+        // Toward the light, so the shadows' normal offset is none.
+        sunlit = frame.shadows.light == NO_LIGHT
+            ? float3(1.0)
+            : 0.5 * (shadowed(frame, p, fog.to_sun, fog.to_sun)
+                     + shadowed(frame, q, fog.to_sun, fog.to_sun));
+        sky = volume.cover.texture == 0
+            ? 1.0
+            : 0.5 * (sky_seen(volume.cover, p, WAYS / 2, looks.x, looks.y)
+                     + sky_seen(volume.cover, q, WAYS / 2, frac(looks.x + 0.5), 1.0 - looks.y));
     }
-    float3 at = (float3(froxel) + place) / float3(float2(push.size), FOG_SLICES);
-    // Through the point's way at the near plane, reversed depth 1.
-    float4 near = mul(volume.world_from_clip, float4(at.xy * 2.0 - 1.0, 1.0, 1.0));
-    float3 eye = frame.eye.xyz;
-    float3 way = normalize(near.xyz / near.w - eye);
-    float3 point = eye + way * volume_distance(fog, at.z);
-    float density = fog.density * exp(min(fog.falloff * (fog.height - point.y), DENSEST));
-    // Toward the light, so the shadows' normal offset is none.
-    float3 sunlit = frame.shadows.light == NO_LIGHT
-        ? float3(1.0)
-        : shadowed(frame, point, fog.to_sun, fog.to_sun);
-    float sky = volume.cover.texture == 0
-        ? 1.0
-        : sky_seen(volume.cover, point, ways, looks.x, looks.y);
-    float4 lit = float4(fog_light(*frame, way, sunlit, sky) + lamps(frame, point, way), density);
+    float4 lit = float4(fog_light(*frame, way, sunlit, sky) + lamps(frame, p, way), density);
     if (push.history != 0) {
-        // Where the point was among the frame before's froxels, by their middles.
-        float4 clip = mul(volume.last_clip_from_world, float4(point, 1.0));
+        // Where the froxel's middle was among the frame before's froxels, so a still view reads
+        // its own texel without mixing neighbors in.
+        float3 mid_way;
+        float3 middle = froxel_point(volume, fog, eye, froxel, float3(0.5, 0.5, 0.5), mid_way);
+        float4 clip = mul(volume.last_clip_from_world, float4(middle, 1.0));
         float3 then = float3(clip.xy / clip.w * 0.5 + 0.5,
-                             volume_depth(fog, length(point - volume.last_eye)));
+                             volume_depth(fog, length(middle - volume.last_eye)));
         if (clip.w > 0.0 && all(then >= 0.0) && all(then <= 1.0)) {
             SamplerState clamp_ = samplers[LINEAR_CLAMP];
             float4 last = volumes[push.history].SampleLevel(clamp_, then, 0.0);

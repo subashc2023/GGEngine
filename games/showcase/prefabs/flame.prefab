@@ -1,0 +1,65 @@
+(
+    entities: {
+        "5d2e9b4a71c08f36": (
+            DespawnWhenDone: (
+                quiet: 0,
+                bursts: 0,
+            ),
+            Light: (
+                kind: Point,
+                color: (1.0, 0.36, 0.06),
+                intensity: 320000.0,
+                range: Some(3.0),
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Flame"),
+            ParticleEmitter: (
+                rate: 22.0,
+                burst_size: 0,
+                burst_count: 0,
+                lifetime: [
+                    0.45,
+                    0.75,
+                ],
+                speed: [
+                    0.6,
+                    1.4,
+                ],
+                shape: Cone(
+                    angle: 0.35,
+                    radius: 0.25,
+                ),
+                acceleration: (0.0, 2.2, 0.0),
+                drag: 1.0,
+                size: [
+                    0.28,
+                    0.06,
+                ],
+                color: [
+                    (1.8, 0.72, 0.16, 0.9),
+                    (0.9, 0.22, 0.03, 0.0),
+                ],
+                spin: [
+                    -1.5,
+                    1.5,
+                ],
+                stretch: 0.0,
+                softness: 0.0,
+                texture: None,
+                cells: [
+                    1,
+                    1,
+                ],
+                blend: Additive,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

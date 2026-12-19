@@ -1,6 +1,6 @@
 # Bokeh: item 5's fourth part
 
-Status: planned on 94861f08 (2026-12-15), awaiting approval.
+Status: done (2026-12-18). Built on `1364080` alongside Wave 4's temporal CoC resolve (`coc_resolve_main`, with near-over-far sign-cancellation guard), conservative `GatherAlpha` silhouette circles, tapered `gather_radius`, height-scaled gather, bilateral prefilter, and Lab's 9 bokeh bulbs and focus plaque.
 
 ## Goal
 

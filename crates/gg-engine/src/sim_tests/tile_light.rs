@@ -183,6 +183,83 @@ fn opacity_blocks_light() {
     assert_eq!(through, open, "a wall of no opacity takes nothing");
 }
 
+/// A glowing tile draws at its colors times its glow under white corners, unshaded by tile light,
+/// while the tiles round it draw shaded by the tile light it shines.
+#[test]
+fn glowing_tiles_take_no_tile_light() {
+    use gg_core::math::Mat4;
+
+    use crate::draw::tile_map::Spot;
+
+    let mut map = ground();
+    map.legend[1].glow = 2.0;
+    let mut light = lit();
+    light.sky = Vec3::splat(0.3);
+    let mut world = World::seeded(1);
+    let entity = world.spawn((Transform::IDENTITY, map.clone(), light));
+    let id = world.id(entity).expect("alive").get();
+
+    let past = Past::default();
+    let placed = Placements::of(&world, &past, 1.0);
+    let mut draws = Draws::default();
+    let mut scratch = Scratch::default();
+    draw_world(
+        &world,
+        &past,
+        &placed,
+        (1.0, DVec3::ZERO),
+        None,
+        Quat::IDENTITY,
+        0,
+        &mut draws,
+        &mut Shaders::default(),
+        &mut Fonts::new(&mut Textures::default()),
+        &mut scratch,
+    );
+
+    let lit_map = scratch.lights.map(id).expect("lit");
+    assert_ne!(
+        scratch.lights.shade(lit_map, Spot::Tile([19, 21])),
+        [Vec3::ONE; 4],
+        "without Spot::Glows, the lava tile would draw shaded by its own light"
+    );
+    let mut want = Draws::default();
+    want.draw_scene();
+    let mut expected = Vec::new();
+    for (row, text) in map.tiles.iter().enumerate() {
+        for (column, symbol) in text.chars().enumerate() {
+            if symbol == ' ' {
+                continue;
+            }
+            let middle = TileMap::middle(column as u32, row as u32).extend(0.0);
+            let at = Mat4::from_translation(middle);
+            let (sprite, corners) = match symbol {
+                '~' => (
+                    Sprite {
+                        color: Vec4::new(2.0, 2.0, 2.0, 1.0),
+                        sampler: map.sampler,
+                        ..Sprite::default()
+                    },
+                    [Vec3::ONE; 4],
+                ),
+                '#' => (
+                    Sprite {
+                        sampler: map.sampler,
+                        ..Sprite::default()
+                    },
+                    scratch
+                        .lights
+                        .shade(lit_map, Spot::Tile([column as i64, row as i64])),
+                ),
+                other => panic!("unexpected symbol {other}"),
+            };
+            expected.push((at, sprite, corners, id));
+        }
+    }
+    want.extend_shaded_sprites(expected.into_iter());
+    assert_eq!(draws, want);
+}
+
 /// The generator of [`large`] and [`large_world`].
 fn generator() -> crate::TileGen {
     crate::TileGen {
@@ -194,14 +271,19 @@ fn generator() -> crate::TileGen {
     }
 }
 
-/// The legend of [`large`] and [`large_world`]: rock, grass and dirt solid, ore and lava not.
+/// The legend of [`large`] and [`large_world`]: rock, grass and dirt solid, ore and lava not, ore
+/// and lava glowing.
 fn legend() -> Vec<Tile> {
     ['g', 'd', '#', 'o', '~']
         .into_iter()
         .enumerate()
         .map(|(cell, symbol)| {
             let tile = Tile::new(symbol, cell as u32);
-            if cell < 3 { tile.solid() } else { tile }
+            if cell < 3 {
+                tile.solid()
+            } else {
+                Tile { glow: 2.0, ..tile }
+            }
         })
         .collect()
 }
