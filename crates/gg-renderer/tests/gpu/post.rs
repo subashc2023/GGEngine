@@ -3014,6 +3014,115 @@ pub(crate) fn a_cut_sprites_new_cell_under_antialiasing_leaves_no_ghost() {
     );
 }
 
+/// A pixel-art cut sprite gliding smoothly at a sub-pixel speed under TAA holds its crisp dark eye
+/// steady in width and position instead of pulsing and wobbling on Halton jitter.
+///
+/// Reproduces the showcase diorama's walking traveler: 1 texel spans 5.33 screen pixels and moves
+/// 0.53 pixels a frame (240 Hz pace). Raw nearest sampling aliases against TAA's sub-pixel jitter
+/// and swings the 3x3 clip box every frame; band-limited sharp-bilinear filtering keeps texel
+/// interiors crisp while smoothing texel boundaries across one screen pixel.
+pub(crate) fn a_moving_pixel_art_cut_sprite_glides_without_flicker_under_taa() {
+    const SIZE: u32 = 64;
+    const PX_PER_UNIT: f32 = 32.0;
+    const TEXEL_PX: f32 = 16.0 / 3.0;
+    const STEP_PX: f32 = 0.53;
+    const FRAMES: usize = 36;
+    const WARMUP: usize = 16;
+
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint::default();
+    let viewport = filling([SIZE, SIZE]);
+    let texels: Vec<u8> = (0..25)
+        .flat_map(|i| {
+            if i == 12 {
+                [30, 24, 34, 255]
+            } else {
+                [240, 192, 150, 255]
+            }
+        })
+        .collect();
+    let face = stores
+        .textures
+        .add("face eye", [5, 5], &texels, Mipmaps::None)
+        .expect("a texture");
+    let sprite = Sprite {
+        texture: Some(face),
+        sampler: Sampler::NearestClamp,
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    let span = 5.0 * TEXEL_PX / PX_PER_UNIT;
+    let place = |x_px: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(span, span, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(x_px / PX_PER_UNIT, 0.0, 0.0),
+        )
+    };
+    let mut widths = Vec::new();
+    let mut centroids = Vec::new();
+    let mut prev_transform = place(-12.0);
+    let mut min_eye_r = u8::MAX;
+    let mut max_skin_r = 0u8;
+
+    for i in 0..FRAMES {
+        let x_px = -12.0 + i as f32 * STEP_PX;
+        let now = place(x_px);
+        let before = (i > 0).then_some(CutBefore {
+            transform: prev_transform,
+            shown: (sprite.texture, sprite.rect),
+        });
+        prev_transform = now;
+        let mut draws = Draws::default();
+        draws.extend_cut_sprites(&mut stores.shaders, [(now, sprite, 1, before)].into_iter());
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if i >= WARMUP {
+            let pixels = frame_pixels(&mut renderer);
+            let center_x = (SIZE as f32 * 0.5 + x_px).round() as i32;
+            let lo = (center_x - 10).max(0) as u32;
+            let hi = (center_x + 10).min(SIZE as i32 - 1) as u32;
+            let mut sum_w = 0.0f32;
+            let mut sum_xw = 0.0f32;
+            for x in lo..=hi {
+                let r = pixel_at(&pixels, SIZE, [x, SIZE / 2])[0];
+                min_eye_r = min_eye_r.min(r);
+                max_skin_r = max_skin_r.max(r);
+                let w = ((240.0 - f32::from(r)) / (240.0 - 30.0)).clamp(0.0, 1.0);
+                sum_w += w;
+                sum_xw += x as f32 * w;
+            }
+            widths.push(sum_w);
+            centroids.push(sum_xw / sum_w.max(1e-6));
+        }
+    }
+    shut_down(renderer);
+
+    let min_w = widths.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_w = widths.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let width_swing = max_w - min_w;
+    let max_step_err = centroids
+        .windows(2)
+        .map(|w| ((w[1] - w[0]) - STEP_PX).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        min_eye_r <= 45 && max_skin_r >= 230,
+        "eye interior blurred: min_eye_r={min_eye_r}, max_skin_r={max_skin_r}"
+    );
+    assert!(
+        width_swing <= 0.25,
+        "eye width pulsed by {width_swing:.3} px ({min_w:.3}..{max_w:.3}, widths={widths:.2?})"
+    );
+    assert!(
+        max_step_err <= 0.15,
+        "eye centroid wobbled by {max_step_err:.3} px from {STEP_PX} px/frame (centroids={centroids:.2?})"
+    );
+}
+
 /// A lit scene and an unlit square adapt as the lights drop 8 stops, against a reference.
 ///
 /// The reference holds four frames:

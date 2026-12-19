@@ -111,7 +111,7 @@
 //!   light than to dark.
 //! - `diorama.ron`: HD-2D, a village at sundown seen as a miniature through a tilt-shift. Its
 //!   folk and trees are pixel art (`textures/diorama`), cut lit billboards that cast long shadows
-//!   from the low sun and take the houses'. A traveler walks the road a texel at a time
+//!   from the low sun and take the houses'. A traveler walks the road
 //!   (`scripts/stroll.luau`), and torches and windows glow. A script outside the repository drew
 //!   the pixel art.
 //!

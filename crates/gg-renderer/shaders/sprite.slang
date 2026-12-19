@@ -5,8 +5,11 @@
 // `top_left` then `bottom_right`.
 //
 // Only the texels the rectangle covers are sampled, so a sheet's cells packed edge to edge don't
-// bleed: Godot's region filter clip, which Godot makes optional and insets by half a texel. Fogged
-// at its corners, as fog.slang says.
+// bleed: Godot's region filter clip, which Godot makes optional and insets by half a texel. Nearest
+// samplers filter pixel art with band-limited sharp bilinear (texel interiors flat, edges ramped
+// across one screen pixel with premultiplied silhouette protection), transitioning to standard
+// linear/mip filtering on minification so magnified sprites glide cleanly without aliasing or TAA
+// flicker. Fogged at its corners, as fog.slang says.
 //
 // A lit sprite shades by shading.slang's `lit`, as a blending model's surface: its color, facing
 // along its transform's +Z, bent by its normal map, with its surface map's occlusion, roughness and
@@ -208,6 +211,7 @@ struct Varyings {
     float2 quad;
     // Where the fragment stage may sample, in texture coordinates: least corner, then greatest.
     nointerpolation float4 inside;
+    nointerpolation float2 tex_size;
     nointerpolation uint instance;
     nointerpolation uint2 id;
     // For a lit sprite: where the fragment is, which way the sprite faces, and its +X with the
@@ -224,6 +228,7 @@ struct Varyings {
     // `uv` and `inside` are.
     float2 before_uv;
     nointerpolation float4 before_inside;
+    nointerpolation float2 before_tex_size;
 #endif
 };
 
@@ -311,12 +316,14 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     out.moved = world.xyz - was;
     out.before_uv = lerp(sprite.before_top_left, sprite.before_bottom_right, corner.uv);
     out.before_inside = inside_of(sprite.before_top_left, sprite.before_bottom_right, before_size);
+    out.before_tex_size = before_size;
 #endif
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world.xyz);
     out.uv = lerp(sprite.top_left, sprite.bottom_right, corner.uv);
     out.quad = corner.uv;
     out.inside = inside_of(sprite.top_left, sprite.bottom_right, size);
+    out.tex_size = size;
     out.instance = instance;
     out.id = id_at(instance);
     out.world = world.xyz;
@@ -331,13 +338,77 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     return out;
 }
 
+// Band-limited pixel-art coordinates for a nearest sampler (`(sampler_index & 1u) != 0`): keeps
+// texel interiors on texel centers while ramping smoothly across one screen pixel at each texel
+// boundary, transitioning to standard linear/mip filtering on minification (`fw >= 1`). Uses
+// unclamped `uv`'s gradients so the footprint holds at a rectangle's outermost half-texel.
+struct SharpCoord {
+    float2 uv;
+    float2 base;
+    float2 t;
+    // True when both axes are magnified (`fw < 1`, guaranteed mip 0) under a nearest sampler.
+    bool magnified;
+};
+
+SharpCoord sharp_coord(float2 uv, float4 inside, float2 size, uint sampler_index) {
+    SharpCoord c;
+    c.base = float2(0.0);
+    c.t = float2(0.0);
+    c.magnified = false;
+    if ((sampler_index & 1u) == 0u) {
+        c.uv = clamp(uv, inside.xy, inside.zw);
+        return c;
+    }
+    float2 p = uv * size;
+    float2 dx = ddx(p);
+    float2 dy = ddy(p);
+    float2 fw = clamp(sqrt(dx * dx + dy * dy), float2(1.0e-5), float2(1.0));
+    float2 box_p = p - 0.5;
+    float2 base = floor(box_p);
+    float2 f = box_p - base;
+    float2 t = saturate((f - 0.5) / fw + 0.5);
+    // Recover the exact outermost texel centers without `inside_of`'s `ROUNDING` nudge: a linear
+    // sampler nudged inward by 1/256 would blend 1/256 of the neighbor into the outermost texel.
+    float2 least_center = round(inside.xy * size - 0.5) + 0.5;
+    float2 most_center = round(inside.zw * size - 0.5) + 0.5;
+    c.uv = clamp(base + 0.5 + t, least_center, most_center) / size;
+    c.base = base;
+    c.t = t;
+    c.magnified = all(fw < 1.0);
+    return c;
+}
+
+// Samples `texture` at `c.uv` with the linear sampler matching `sampler_index`'s wrap mode
+// (`sampler_index & ~1u`: Linear/Nearest pairs in gg-gpu's bindless.rs). On magnified nearest
+// silhouette edges (`0 < alpha < 1`), re-blends the 4 bracketing mip-0 texels in premultiplied
+// alpha so transparent neighbors never bleed dark or garbage RGB into the rim.
+float4 sample_sprite(Texture2D texture, uint sampler_index, SharpCoord c, float4 inside,
+                     float2 size, float2 across, float2 down) {
+    SamplerState linear_sampler = samplers[NonUniformResourceIndex(sampler_index & ~1u)];
+    float4 color = texture.SampleGrad(linear_sampler, c.uv, across, down);
+    if (c.magnified && color.a > 0.0 && color.a < 1.0) {
+        SamplerState nearest_sampler = samplers[NonUniformResourceIndex(sampler_index)];
+        float2 uv00 = clamp((c.base + 0.5) / size, inside.xy, inside.zw);
+        float2 uv11 = clamp((c.base + 1.5) / size, inside.xy, inside.zw);
+        float4 c00 = texture.SampleLevel(nearest_sampler, uv00, 0.0);
+        float4 c10 = texture.SampleLevel(nearest_sampler, float2(uv11.x, uv00.y), 0.0);
+        float4 c01 = texture.SampleLevel(nearest_sampler, float2(uv00.x, uv11.y), 0.0);
+        float4 c11 = texture.SampleLevel(nearest_sampler, uv11, 0.0);
+        float4 pm0 = lerp(float4(c00.rgb * c00.a, c00.a), float4(c10.rgb * c10.a, c10.a), c.t.x);
+        float4 pm1 = lerp(float4(c01.rgb * c01.a, c01.a), float4(c11.rgb * c11.a, c11.a), c.t.x);
+        float4 pm = lerp(pm0, pm1, c.t.y);
+        color = pm.a > 0.0 ? float4(pm.rgb / pm.a, pm.a) : float4(0.0);
+    }
+    return color;
+}
+
 #if defined(CUT)
 // How much TAA takes of this frame at the pixel, from 0 to 1, as what blends marks it: 1 where the
 // texel `sprite` shows there differs from the one `before_texture` and `before_rect` show, or
 // everywhere if it's `UNTRACKED`; else 0. `shown` is the pixel's color, not cut out, and `across`
 // and `down` its texture coordinates' gradients. Colors within a 1,024th are the same, as a linear
 // sampler's at the same place in the same texels.
-float changed(Sprite sprite, Varyings input, SamplerState sampler, float4 shown, float2 across,
+float changed(Sprite sprite, Varyings input, SharpCoord before_c, float4 shown, float2 across,
               float2 down) {
     if ((sprite.flags & UNTRACKED) != 0) {
         return 1.0;
@@ -347,8 +418,9 @@ float changed(Sprite sprite, Varyings input, SamplerState sampler, float4 shown,
         return 0.0;
     }
     Texture2D texture = textures[NonUniformResourceIndex(sprite.before_texture)];
-    float2 uv = clamp(input.before_uv, input.before_inside.xy, input.before_inside.zw);
-    float4 was = texture.SampleGrad(sampler, uv, across, down) * sprite.color;
+    float4 was = sample_sprite(texture, sprite.sampler, before_c, input.before_inside,
+                               input.before_tex_size, across, down)
+        * sprite.color;
     bool same = was.a >= cutoff_of(sprite) && all(abs(was.rgb - shown.rgb) <= 1.0 / 1024.0);
     return same ? 0.0 : 1.0;
 }
@@ -359,13 +431,19 @@ MarkedTargets shown(Varyings input) {
     // A draw's sprites sample their own textures, so the index can differ across it. Sampling
     // decodes sRGB to linear.
     Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
-    SamplerState sampler = samplers[NonUniformResourceIndex(sprite.sampler)];
-    float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
-    // Before any branch, for a lit sprite's maps to sample at the texture's level.
+    // Before any branch, so derivatives hold across 2x2 quads and lit maps sample at the same mip.
     float bias = push.frame.mip_bias;
-    float2 across = ddx(uv) * exp2(bias);
-    float2 down = ddy(uv) * exp2(bias);
-    float4 color = texture.SampleBias(sampler, uv, bias) * sprite.color;
+    float2 across = ddx(input.uv) * exp2(bias);
+    float2 down = ddy(input.uv) * exp2(bias);
+    SharpCoord c = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
+#if defined(CUT)
+    SharpCoord before_c =
+        sharp_coord(input.before_uv, input.before_inside, input.before_tex_size, sprite.sampler);
+#endif
+    float4 texel = sample_sprite(texture, sprite.sampler, c, input.inside, input.tex_size, across,
+                                 down);
+    float raw_alpha = texel.a;
+    float4 color = texel * sprite.color;
 #if defined(CUT)
     // Writing depth, it loses early depth tests by discarding, as a masked model does.
     if (color.a < cutoff_of(sprite)) {
@@ -373,7 +451,7 @@ MarkedTargets shown(Varyings input) {
     }
     MarkedTargets out;
     out.id = input.id;
-    out.motion = float4(input.moved, changed(sprite, input, sampler, color, across, down));
+    out.motion = float4(input.moved, changed(sprite, input, before_c, color, across, down));
     color.a = 1.0;
 #else
     // Its ID would hide what's behind from picks. With no depth written, discarding keeps early
@@ -415,18 +493,27 @@ MarkedTargets shown(Varyings input) {
     material.glossiness = 0.0;
     material.transmission = 0.0;
     material.specular_factor = 1.0;
+    // Keep sharp-bilinear filtering on opaque interiors, but fall back to nearest on the 1-px
+    // silhouette rim so transparent (0, 0, 0, 0) neighbors never bend normals or roughness.
+    bool rim = c.magnified && raw_alpha < 1.0;
+    SamplerState map_sampler =
+        samplers[NonUniformResourceIndex(rim ? sprite.sampler : (sprite.sampler & ~1u))];
+    float2 map_uv = rim ? clamp(input.uv, input.inside.xy, input.inside.zw) : c.uv;
     float2 mapped = float2(0.0);
     if ((sprite.flags & NORMAL_MAP) != 0) {
         Texture2D normals = textures[NonUniformResourceIndex(sprite.normal_map)];
-        mapped = linear_to_srgb(saturate(normals.SampleGrad(sampler, uv, across, down).rgb)).xy
-            * 2.0 - 1.0;
+        mapped = linear_to_srgb(saturate(normals.SampleGrad(map_sampler, map_uv, across, down).rgb))
+                     .xy
+            * 2.0
+            - 1.0;
         material.flags = NORMAL_MAPPED;
     }
     // Rough, not metallic and unoccluded without a map.
     float4 surface = float4(1.0, 1.0, 0.0, 1.0);
     if ((sprite.flags & SURFACE_MAP) != 0) {
         Texture2D surfaces = textures[NonUniformResourceIndex(sprite.surface_map)];
-        surface.rgb = linear_to_srgb(saturate(surfaces.SampleGrad(sampler, uv, across, down).rgb));
+        surface.rgb =
+            linear_to_srgb(saturate(surfaces.SampleGrad(map_sampler, map_uv, across, down).rgb));
     }
     // Loaded whole for its addresses, as model.slang's fragments load it.
     Frame whole = loadAligned<8>(push.frame);
@@ -469,10 +556,13 @@ Targets canvas_main(Varyings input) {
 void shadow_main(Varyings input) {
     Sprite sprite = sprite_at(input.instance);
     Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
-    SamplerState sampler = samplers[NonUniformResourceIndex(sprite.sampler)];
-    float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
+    float bias = push.frame.mip_bias;
+    float2 across = ddx(input.uv) * exp2(bias);
+    float2 down = ddy(input.uv) * exp2(bias);
+    SharpCoord c = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
+    SamplerState linear_sampler = samplers[NonUniformResourceIndex(sprite.sampler & ~1u)];
     // Biased as `shown` is, for the depth drawn before it shades to have its holes.
-    float alpha = texture.SampleBias(sampler, uv, push.frame.mip_bias).a * sprite.color.a;
+    float alpha = texture.SampleGrad(linear_sampler, c.uv, across, down).a * sprite.color.a;
     if (alpha < cutoff_of(sprite)) {
         discard;
     }

@@ -107,6 +107,7 @@ fn main() -> ExitCode {
         post::a_still_cut_sprite_settles_under_antialiasing,
         post::a_hopping_cut_sprite_lands_without_a_ghost,
         post::a_cut_sprites_new_cell_under_antialiasing_leaves_no_ghost,
+        post::a_moving_pixel_art_cut_sprite_glides_without_flicker_under_taa,
         post::auto_exposed_frames_match_their_reference,
         post::auto_exposure_does_not_cycle_on_a_histogram_bin_boundary,
         post::depth_of_field_blurs_what_is_off_its_focus,

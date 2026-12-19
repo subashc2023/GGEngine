@@ -729,7 +729,7 @@
                 normal_map: None,
                 surface_map: None,
                 cutoff: Some(0.5),
-                snap: true,
+                snap: false,
             ),
             Stroll: (
                 along: 0.0,

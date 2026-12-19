@@ -2413,7 +2413,7 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
 }
 
 /// The diorama's characters and trees are cut, lit pixel art that casts shadows, under a low sun's
-/// shadows and a tilt-shift, and its traveler walks the road a texel at a time.
+/// shadows and a tilt-shift, and its traveler walks the road smoothly.
 #[test]
 fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
     use gg_engine::{Billboard, Environment, Flipbook, Light, LightKind, Name, Sampler, Sprite};
@@ -2449,7 +2449,7 @@ fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
             .expect("the traveler")
             .0
     };
-    assert!(cx.world().get::<Sprite>(traveler).expect("a sprite").snap);
+    assert!(!cx.world().get::<Sprite>(traveler).expect("a sprite").snap);
     let at = |cx: &Context| {
         let placed = cx.world().get::<Transform>(traveler).expect("placed");
         let cell = cx.world().get::<Sprite>(traveler).expect("a sprite").rect[0].x;
