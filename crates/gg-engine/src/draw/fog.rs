@@ -264,7 +264,7 @@ mod tests {
     ) -> Entity {
         let map = TileMap {
             tiles: vec![".".repeat(columns); rows],
-            legend: vec![Tile::new('.', 0)],
+            legend: vec![Tile::new('.', 0)].into(),
             ..TileMap::default()
         };
         world.spawn((transform, map, fog))

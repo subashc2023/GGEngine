@@ -28,7 +28,7 @@ fn ground() -> TileMap {
     }));
     TileMap {
         tiles,
-        legend: vec![Tile::new('#', 0).solid(), Tile::new('~', 0)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('~', 0)].into(),
         ..TileMap::default()
     }
 }
@@ -300,10 +300,10 @@ fn long_legend() -> Vec<Tile> {
 /// `world` with `legend` in place of its map's or tile world's.
 fn with_legend(mut world: World, legend: &[Tile]) -> World {
     for map in world.query_mut::<&mut TileMap>() {
-        map.legend = legend.to_vec();
+        map.legend = legend.to_vec().into();
     }
     for tiles in world.query_mut::<&mut TileWorld>() {
-        tiles.legend = legend.to_vec();
+        tiles.legend = legend.to_vec().into();
     }
     world
 }
@@ -313,7 +313,7 @@ fn with_legend(mut world: World, legend: &[Tile]) -> World {
 fn large() -> World {
     let map = TileMap {
         tiles: generator().generate(),
-        legend: legend(),
+        legend: legend().into(),
         ..TileMap::default()
     };
     let mut world = World::seeded(1);
@@ -326,7 +326,7 @@ fn large() -> World {
 /// [`large`] as a tile world, placed at `x`, its lamp as far from it as [`large`]'s.
 fn large_world(x: f64) -> World {
     let tiles = TileWorld {
-        legend: legend(),
+        legend: legend().into(),
         ..TileWorld::default()
     };
     let mut world = World::seeded(1);
@@ -405,7 +405,7 @@ fn extreme_sky_edits_and_deep_hollow_worlds_light_in_bounded_steps() {
         ..generator()
     };
     let mut tiles = TileWorld {
-        legend: legend(),
+        legend: legend().into(),
         ..TileWorld::default()
     };
     for row in 270..320 {

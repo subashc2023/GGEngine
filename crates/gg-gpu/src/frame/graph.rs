@@ -317,6 +317,8 @@ pub(crate) enum BufferUse {
     /// The commands its indirect draws take. Its draws' shaders may read them too, through the
     /// buffer's address, as a draw of meshlets reads those kept after its command.
     Indirect,
+    /// The 32-bit indices its indexed draws take.
+    Index,
     /// Copied from, as a read back is.
     CopySource,
     /// Read by its builds: dynamic vertices, or micromaps' states, triangles and indices.
@@ -364,6 +366,7 @@ impl BufferUse {
                 A::INDIRECT_COMMAND_READ | A::SHADER_STORAGE_READ,
                 A::NONE,
             ),
+            Self::Index => access(S::INDEX_INPUT, A::INDEX_READ, A::NONE),
             Self::CopySource => access(S::COPY, A::TRANSFER_READ, A::NONE),
             // As the spec has micromap and acceleration structure builds read their inputs.
             Self::BuildRead => {
@@ -991,6 +994,15 @@ impl RenderPass<'_> {
     /// gives.
     pub fn indirect(self, buffer: BufferId) -> Self {
         self.graph.buffer_uses.push((buffer, BufferUse::Indirect));
+        self
+    }
+
+    /// Takes the 32-bit indices of indirect draws from `buffer` as an earlier pass wrote them.
+    ///
+    /// [`Pass::draw_indexed_indirect_buffer`](crate::Pass::draw_indexed_indirect_buffer) draws
+    /// from it.
+    pub fn index_buffer(self, buffer: BufferId) -> Self {
+        self.graph.buffer_uses.push((buffer, BufferUse::Index));
         self
     }
 
@@ -1963,6 +1975,74 @@ mod tests {
             graph.compute(label()).indirect(unwritten).add();
         }));
         assert!(refused.is_err(), "indirect dispatch before any write");
+    }
+
+    #[test]
+    fn index_buffer_waits_for_compute_write_with_index_read_and_war_barrier() {
+        assert!(!BufferUse::Index.writes());
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let indices = graph.buffer("indices", 12);
+        let written = graph.compute(label()).write_buffer(indices).add();
+        let drawn = graph
+            .render(label())
+            .clear(target, [0.0; 4])
+            .index_buffer(indices)
+            .add();
+        assert_eq!(
+            graph.buffer_uses(written),
+            [(indices, BufferUse::ComputeWrite)]
+        );
+        assert_eq!(graph.buffer_uses(drawn), [(indices, BufferUse::Index)]);
+
+        let mut hazard = Hazard::default();
+        let mut layout = vk::ImageLayout::UNDEFINED;
+        let write = BufferUse::ComputeWrite.access(false);
+        let index = BufferUse::Index.access(false);
+        let _ = hazard.follow(&mut layout, write);
+        let read = hazard
+            .follow(&mut layout, index)
+            .expect("index input waits for the compute write");
+        assert_eq!(
+            (read.src_stages, read.src_access),
+            (S::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE)
+        );
+        assert_eq!(
+            (read.dst_stages, read.dst_access),
+            (S::INDEX_INPUT, A::INDEX_READ)
+        );
+        assert_eq!(read.old_layout, read.new_layout, "no transition");
+        assert_eq!(
+            hazard.follow(&mut layout, index),
+            None,
+            "second index read in the same stage needs no barrier"
+        );
+        let again = hazard
+            .follow(&mut layout, write)
+            .expect("write after index read emits WAR barrier");
+        assert_eq!(
+            (again.src_stages, again.src_access),
+            (S::COMPUTE_SHADER | S::INDEX_INPUT, A::SHADER_STORAGE_WRITE)
+        );
+        assert_eq!(
+            (again.dst_stages, again.dst_access),
+            (
+                S::COMPUTE_SHADER,
+                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE
+            )
+        );
+
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut graph = Graph::default();
+            let target = graph.target(0);
+            let unwritten = graph.buffer("unwritten", 12);
+            graph
+                .render(label())
+                .clear(target, [0.0; 4])
+                .index_buffer(unwritten)
+                .add();
+        }));
+        assert!(refused.is_err(), "index buffer read before any write");
     }
 
     #[test]

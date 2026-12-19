@@ -122,9 +122,15 @@ pub(crate) struct Scratch {
     pub(crate) chunks: Chunks,
     /// Root lines by the chunk they start in.
     lines: Chunks,
+    /// Prefix sums of each line's visible items when drawing many lines on the job system's
+    /// threads.
+    line_offsets: Vec<usize>,
     /// Whether lines draw every row, as tables not indexed do, for tests to compare with.
     #[cfg(test)]
     lines_unindexed: bool,
+    /// Whether lines' items draw sequentially on the main thread, for tests to compare with.
+    #[cfg(test)]
+    lines_sequential: bool,
     /// The records of the indexed sprites the GPU places, by entity slot, which the renderer keeps.
     pub(crate) kept_sprites: KeptSprites,
     /// Whether indexed sprites' quads are all drawn here, as without the GPU placing them, for
@@ -791,6 +797,8 @@ impl Scratch {
         let quads_drawn = self.quads_drawn;
         #[cfg(not(test))]
         let quads_drawn = false;
+        #[cfg(test)]
+        let lines_sequential = self.lines_sequential;
         // Whether the GPU places indexed sprites between ticks: it can't light them by tile, or
         // hide them in fog.
         let gpu_places =
@@ -814,6 +822,7 @@ impl Scratch {
             cut,
             sand,
             chunks,
+            line_offsets,
             map,
             tile_worlds,
             mapped,
@@ -842,6 +851,8 @@ impl Scratch {
             lights,
             gpu_places,
             seconds,
+            #[cfg(test)]
+            lines_sequential,
         };
         let mut at_hand = AtHand::default();
         // How items on lines look. Found once a frame, and only for a frame that draws lines.
@@ -857,7 +868,14 @@ impl Scratch {
                     ctx.draw_sprites(group_items, &mut at_hand.sprites, cut, draws, shaders);
                 }
                 Kind::Items => {
-                    ctx.draw_items(group_items, &mut at_hand.lines, &mut looks, cut, draws);
+                    ctx.draw_items(
+                        group_items,
+                        &mut at_hand.lines,
+                        &mut looks,
+                        cut,
+                        line_offsets,
+                        draws,
+                    );
                 }
                 Kind::Circle => {
                     ctx.draw_circles(group_items, &mut at_hand.circles, draws, shaders);
@@ -986,6 +1004,8 @@ struct DrawCtx<'a> {
     lights: &'a TileLights,
     gpu_places: bool,
     seconds: f64,
+    #[cfg(test)]
+    lines_sequential: bool,
 }
 
 impl<'a> DrawCtx<'a> {
@@ -1290,6 +1310,7 @@ impl<'a> DrawCtx<'a> {
         at_hand: &mut AtHandSlot<LineCols<'a>>,
         looks: &mut Option<Option<&'a ItemLooks>>,
         cut: &mut Vec<(Mat4, Sprite, u64)>,
+        line_offsets: &mut Vec<usize>,
         draws: &mut Draws,
     ) {
         let belt = self.columns.belt.expect("a table has lines");
@@ -1302,31 +1323,101 @@ impl<'a> DrawCtx<'a> {
             let belts = table.column::<Belt>(belt).expect("it has lines");
             (transforms, belts, drawn, tints)
         };
-        for item in items {
+        let any_cut = looks.sprites.iter().any(|sprite| sprite.cutoff.is_some());
+        #[cfg(test)]
+        let sequential = self.lines_sequential;
+        #[cfg(not(test))]
+        let sequential = false;
+        if any_cut || sequential || items.len() < 2 * LINES_CHUNK {
+            for item in items {
+                let (transforms, belts, drawn, tints) = found(at_hand, item.segment, columns);
+                let row = item.row as usize;
+                let line = &belts[row];
+                let at = self.matrix(transforms, drawn, item);
+                if line.is_empty() || at == Mat4::ZERO {
+                    continue;
+                }
+                let tint = self.tinted(tints, drawn, row);
+                let quads = line_items(line, looks, at, self.view, tint);
+                let id = item.id.get();
+                draws.extend_sprites(quads.filter_map(|(at, mut sprite)| {
+                    // Over a map lit by tile, the light where it is.
+                    if self.lights.any()
+                        && let Some(light) = self.lights.at(at.w_axis.truncate().truncate())
+                    {
+                        sprite.color *= light.extend(1.0);
+                    }
+                    if sprite.cutoff.is_some() {
+                        cut.push((at, sprite, id));
+                        return None;
+                    }
+                    Some((at, sprite, id))
+                }));
+            }
+            return;
+        }
+        // Pass 1: count each line's visible items on the job system's threads.
+        let count_belt = |at_hand: &mut AtHandSlot<LineCols<'a>>, item: &Item| -> usize {
+            let (transforms, belts, drawn, _) = found(at_hand, item.segment, columns);
+            let line = &belts[item.row as usize];
+            if line.is_empty() {
+                return 0;
+            }
+            let at = self.matrix(transforms, drawn, item);
+            if at == Mat4::ZERO {
+                return 0;
+            }
+            line_visible_places(line, looks, at, self.view).count()
+        };
+        line_offsets.resize(items.len() + 1, 0);
+        line_offsets[0] = 0;
+        count_items_par(items, &mut line_offsets[1..], &count_belt);
+
+        // Sequential in-place exclusive prefix sum over `line_offsets`.
+        let mut total = 0usize;
+        for slot in &mut line_offsets[1..] {
+            total += *slot;
+            *slot = total;
+        }
+        if total == 0 {
+            return;
+        }
+
+        // Reserve once; past `MAX_DRAWS`, there are slots for only the first items.
+        let slots = draws.sprite_slots(total);
+        if slots.is_empty() {
+            return;
+        }
+
+        // Pass 2: fill reserved sprite slots on the job system's threads.
+        let fill_belt = |at_hand: &mut AtHandSlot<LineCols<'a>>,
+                         item: &Item,
+                         slots: &mut SpriteSlots<'_>,
+                         written: &mut usize| {
             let (transforms, belts, drawn, tints) = found(at_hand, item.segment, columns);
             let row = item.row as usize;
             let line = &belts[row];
             let at = self.matrix(transforms, drawn, item);
             if line.is_empty() || at == Mat4::ZERO {
-                continue;
+                return;
             }
             let tint = self.tinted(tints, drawn, row);
-            let quads = line_items(line, looks, at, self.view, tint);
             let id = item.id.get();
-            draws.extend_sprites(quads.filter_map(|(at, mut sprite)| {
+            for (quad_at, mut sprite) in line_items(line, looks, at, self.view, tint) {
+                if *written == slots.len() {
+                    break;
+                }
                 // Over a map lit by tile, the light where it is.
                 if self.lights.any()
-                    && let Some(light) = self.lights.at(at.w_axis.truncate().truncate())
+                    && let Some(light) = self.lights.at(quad_at.w_axis.truncate().truncate())
                 {
                     sprite.color *= light.extend(1.0);
                 }
-                if sprite.cutoff.is_some() {
-                    cut.push((at, sprite, id));
-                    return None;
-                }
-                Some((at, sprite, id))
-            }));
-        }
+                slots.set(*written, quad_at, &sprite, id);
+                *written += 1;
+            }
+        };
+        fill_items_par(items, line_offsets, 0, slots, &fill_belt);
     }
 
     fn draw_circles(
@@ -1562,18 +1653,17 @@ impl Columns {
     }
 }
 
-/// The matrices and sprites of `line`'s items that `view` sees, or all of them without a view, for
-/// a line drawn at `at`, tinted by `tint`.
+/// Each visible item of `line` (its steps from start and sprite in `looks`) for a line drawn at
+/// `at` under `view`.
 ///
-/// Items draw where the latest tick left them, along their line's +X, `looks`' size square. A line
-/// none of whose items the view could see costs two points' tests, not its items'.
-fn line_items<'a>(
+/// Shared by counting and filling so both evaluate identical visibility tests. A line none of
+/// whose items the view could see costs two points' tests, not its items'.
+fn line_visible_places<'a>(
     line: &'a Belt,
     looks: &'a crate::ItemLooks,
     at: Mat4,
     view: Option<[Vec2; 2]>,
-    tint: Vec4,
-) -> impl Iterator<Item = (Mat4, Sprite)> + 'a {
+) -> impl Iterator<Item = (u32, &'a Sprite)> + 'a {
     let size = looks.size;
     let along = at.x_axis.truncate().truncate();
     let start = at.w_axis.truncate().truncate();
@@ -1586,18 +1676,37 @@ fn line_items<'a>(
         Some([low, high]) => least.cmple(high + reach).all() && most.cmpge(low - reach).all(),
     };
     let any = seen(start.min(end), start.max(end));
-    let scale = Mat4::from_scale(Vec3::new(size, size, 1.0));
     let places = any.then(|| line.places()).into_iter().flatten();
     places.filter_map(move |(steps, kind)| {
         let middle = start + along * (steps as f32 * unit);
         if !seen(middle, middle) {
             return None;
         }
-        let mut sprite = *looks.sprites.get(kind as usize)?;
+        let sprite = looks.sprites.get(kind as usize)?;
+        Some((steps, sprite))
+    })
+}
+
+/// The matrices and sprites of `line`'s items that `view` sees, or all of them without a view, for
+/// a line drawn at `at`, tinted by `tint`.
+///
+/// Items draw where the latest tick left them, along their line's +X, `looks`' size square.
+fn line_items<'a>(
+    line: &'a Belt,
+    looks: &'a crate::ItemLooks,
+    at: Mat4,
+    view: Option<[Vec2; 2]>,
+    tint: Vec4,
+) -> impl Iterator<Item = (Mat4, Sprite)> + 'a {
+    let unit = 1.0 / BELT_STEPS as f32;
+    let scale = Mat4::from_scale(Vec3::new(looks.size, looks.size, 1.0));
+    let scaled = at * scale;
+    line_visible_places(line, looks, at, view).map(move |(steps, sprite)| {
+        let mut sprite = *sprite;
         sprite.color *= tint;
-        let mut matrix = at * scale;
+        let mut matrix = scaled;
         matrix.w_axis = at * Vec4::new(steps as f32 * unit, 0.0, 0.0, 1.0);
-        Some((matrix, sprite))
+        (matrix, sprite)
     })
 }
 
@@ -1678,6 +1787,85 @@ fn cut(
     }
     if let Some((rows, z)) = run {
         push(rows, z);
+    }
+}
+
+/// How many lines a job counts or fills.
+const LINES_CHUNK: usize = 64;
+
+/// Counts each line's visible items into `counts`, splitting in two for two jobs until runs are
+/// [`LINES_CHUNK`] or fewer.
+fn count_items_par<T: Copy>(
+    items: &[Item],
+    counts: &mut [usize],
+    count: &(impl Fn(&mut [Option<(u32, T)>; AT_HAND], &Item) -> usize + Sync),
+) {
+    debug_assert_eq!(items.len(), counts.len());
+    if items.len() <= LINES_CHUNK {
+        let _zone = (items.len() == LINES_CHUNK).then(|| gg_core::zone!("count lines"));
+        let mut at_hand = [None; AT_HAND];
+        for (item, out) in items.iter().zip(counts.iter_mut()) {
+            *out = count(&mut at_hand, item);
+        }
+        return;
+    }
+    let mid = items.len() / 2;
+    let (items_a, items_b) = items.split_at(mid);
+    let (counts_a, counts_b) = counts.split_at_mut(mid);
+    jobs::join(
+        || count_items_par(items_a, counts_a, count),
+        || count_items_par(items_b, counts_b, count),
+    );
+}
+
+/// Fills `slots` with `items`' visible quads starting at global offset `base`, where `offsets`
+/// has `items.len() + 1` exclusive prefix sums (`offsets[0] == base`).
+///
+/// Splits in two for two jobs until runs are [`LINES_CHUNK`] or fewer. Stops cleanly when `slots`
+/// holds fewer than `offsets[items.len()] - base` (past `MAX_DRAWS`).
+fn fill_items_par<T: Copy>(
+    items: &[Item],
+    offsets: &[usize],
+    base: usize,
+    mut slots: SpriteSlots<'_>,
+    fill: &(impl Fn(&mut [Option<(u32, T)>; AT_HAND], &Item, &mut SpriteSlots<'_>, &mut usize) + Sync),
+) {
+    debug_assert_eq!(offsets.len(), items.len() + 1);
+    debug_assert_eq!(offsets[0], base);
+    if slots.is_empty() {
+        return;
+    }
+    if items.len() <= LINES_CHUNK {
+        let _zone = (items.len() == LINES_CHUNK).then(|| gg_core::zone!("line items"));
+        let mut at_hand = [None; AT_HAND];
+        let mut written = 0;
+        for (i, item) in items.iter().enumerate() {
+            if offsets[i + 1] == offsets[i] {
+                continue;
+            }
+            fill(&mut at_hand, item, &mut slots, &mut written);
+            if written == slots.len() {
+                break;
+            }
+        }
+        debug_assert_eq!(written, slots.len());
+        return;
+    }
+    let mid = items.len() / 2;
+    let left_fit = (offsets[mid] - base).min(slots.len());
+    let (slots_a, slots_b) = slots.split_at(left_fit);
+    let (items_a, items_b) = items.split_at(mid);
+    let offsets_a = &offsets[..=mid];
+    let offsets_b = &offsets[mid..];
+    if slots_a.is_empty() {
+        fill_items_par(items_b, offsets_b, offsets[mid], slots_b, fill);
+    } else if slots_b.is_empty() {
+        fill_items_par(items_a, offsets_a, base, slots_a, fill);
+    } else {
+        jobs::join(
+            || fill_items_par(items_a, offsets_a, base, slots_a, fill),
+            || fill_items_par(items_b, offsets_b, offsets[mid], slots_b, fill),
+        );
     }
 }
 
@@ -1839,7 +2027,7 @@ mod tests {
     }
 
     /// Where a scratch's buffers are and how big.
-    fn held(scratch: &Scratch) -> [(usize, usize); 13] {
+    fn held(scratch: &Scratch) -> [(usize, usize); 14] {
         let Scratch {
             segments,
             last,
@@ -1865,7 +2053,9 @@ mod tests {
             sand: _,
             chunks: _,
             lines: _,
+            line_offsets,
             lines_unindexed: _,
+            lines_sequential: _,
             kept_sprites: _,
             quads_drawn: _,
             map: _,
@@ -1889,6 +2079,7 @@ mod tests {
             history_last,
             history_now,
             befores,
+            (line_offsets.as_ptr().addr(), line_offsets.capacity()),
             (listed.as_ptr().addr(), listed.capacity()),
             (last_listed.as_ptr().addr(), last_listed.capacity()),
         ]
@@ -2762,7 +2953,8 @@ mod tests {
             let tiles = crate::TileWorld {
                 legend: ['#', ' ', 'g', 'd', 'o', '~']
                     .map(|it| crate::Tile::new(it, 0))
-                    .to_vec(),
+                    .into_iter()
+                    .collect(),
                 ..crate::TileWorld::default()
             };
             let generator = crate::TileGen::default();
@@ -2815,7 +3007,8 @@ mod tests {
             let tiles = crate::TileWorld {
                 legend: ['#', ' ', 'g', 'd', 'o', '~']
                     .map(|it| crate::Tile::new(it, 0))
-                    .to_vec(),
+                    .into_iter()
+                    .collect(),
                 ..crate::TileWorld::default()
             };
             world.register::<Sprite>().expect("registered");
@@ -2871,7 +3064,10 @@ mod tests {
             let mut world = World::seeded(1);
             // No generator: every tile is a space, roofed by `M`.
             let tiles = crate::TileWorld {
-                legend: [' ', 'M'].map(|it| crate::Tile::new(it, 0)).to_vec(),
+                legend: [' ', 'M']
+                    .map(|it| crate::Tile::new(it, 0))
+                    .into_iter()
+                    .collect(),
                 roofs: vec![crate::Roof::new(" ", 'M')],
                 ..crate::TileWorld::default()
             };
@@ -2924,7 +3120,8 @@ mod tests {
                     crate::Tile::new(' ', 0),
                     crate::Tile::new('#', 1).solid(),
                     crate::Tile::new('R', 2).joined(crate::Joins::Dual, "", ""),
-                ],
+                ]
+                .into(),
                 room_roof: Some(crate::RoomRoof::new('R')),
                 ..crate::TileWorld::default()
             };
@@ -3377,7 +3574,7 @@ mod tests {
         let mut world = World::default();
         let floor = TileMap {
             tiles: vec!["....".into(); 3],
-            legend: vec![crate::Tile::new('.', 0)],
+            legend: vec![crate::Tile::new('.', 0)].into(),
             ..TileMap::default()
         };
         // Turned half a turn, the floor's origin is its corner nearest the view, after every
@@ -3483,5 +3680,294 @@ mod tests {
             (full + room, 2 * ROWS + 5 - room)
         );
         assert!(draws == want, "the sprites that fit, in ID order");
+    }
+
+    /// A scene of `2 * LINES_CHUNK + 37` belts across three archetypes: mixed item counts, unknown
+    /// kinds, empty belts, rotations, tints, optional cut sprites, optional tile light, and
+    /// fog-hidden belts.
+    fn many_belts_scene(cutoff: Option<f32>, lit: bool) -> World {
+        let sprite = |n: f32| Sprite {
+            color: Vec4::splat(n),
+            ..Sprite::default()
+        };
+        let mut world = World::seeded(7);
+        // As every app's world has: a culled view finds indexed sprites by it.
+        world.register::<Sprite>().expect("registered");
+        world.spawn(ItemLooks {
+            size: 0.25,
+            sprites: vec![
+                sprite(1.0),
+                sprite(2.0),
+                Sprite {
+                    color: Vec4::splat(3.0),
+                    cutoff,
+                    ..Sprite::default()
+                },
+            ],
+        });
+        if lit {
+            let mut rows = vec![".".repeat(30); 20];
+            rows[5].replace_range(10..11, "~");
+            rows[10].replace_range(5..15, "##########");
+            let map = TileMap {
+                tiles: rows,
+                legend: vec![
+                    crate::Tile::new('#', 0).solid(),
+                    crate::Tile::new('.', 0),
+                    crate::Tile::new('~', 0),
+                ]
+                .into(),
+                ..TileMap::default()
+            };
+            let light = crate::TileLight {
+                tiles: vec![crate::TileShine::new('~', Vec3::new(1.0, 0.4, 0.1), 0.0)],
+                sky: Vec3::splat(0.3),
+                ..crate::TileLight::default()
+            };
+            world.spawn((
+                Transform::from_translation(DVec3::new(-4.0, 6.0, -1.0)),
+                map,
+                light,
+            ));
+        }
+        // Fog with no sight so `HideInFog` belts on it draw with `Mat4::ZERO`.
+        let fog_map = TileMap {
+            tiles: vec![".".repeat(10); 10],
+            legend: vec![crate::Tile::new('.', 0)].into(),
+            ..TileMap::default()
+        };
+        world.spawn((
+            Transform::from_translation(DVec3::new(-2.0, 4.0, -2.0)),
+            fog_map,
+            crate::FogOfWar::default(),
+        ));
+        let count = 2 * LINES_CHUNK + 37;
+        for i in 0..count {
+            let mut belt = Belt::default();
+            if !i.is_multiple_of(13) {
+                let items = 3 + (i % 5);
+                for k in 0..items {
+                    let at = ((k as u32) * 320 + ((i as u32 * 19) % 128)).min(belt.length);
+                    // Kind 99 has no look and must be skipped identically by count and fill.
+                    let kind = if (i + k).is_multiple_of(7) {
+                        99
+                    } else {
+                        ((i + k) % 3) as u32
+                    };
+                    let _ = belt.insert(at, kind);
+                }
+            }
+            let (x, y) = if i.is_multiple_of(11) {
+                // Outside the test view window.
+                (100.0 + i as f64, 100.0)
+            } else {
+                ((i % 16) as f64 * 1.5 - 3.0, -((i / 16) as f64) * 1.2 + 4.0)
+            };
+            let transform = Transform {
+                translation: DVec3::new(x, y, 0.0),
+                rotation: Quat::from_rotation_z((i % 8) as f32 * 0.25),
+                scale: Vec3::new(1.0 + (i % 3) as f32 * 0.25, 1.0, 1.0),
+            };
+            let tint = Tint(Vec4::new(
+                0.5 + (i % 5) as f32 * 0.1,
+                0.8,
+                0.6 + (i % 4) as f32 * 0.1,
+                1.0,
+            ));
+            match i % 4 {
+                0 => {
+                    world.spawn((transform, belt));
+                }
+                1 => {
+                    world.spawn((transform, belt, tint));
+                }
+                2 => {
+                    world.spawn((transform, belt, Marked));
+                }
+                _ => {
+                    if i < 12 {
+                        world.spawn((transform, belt, tint, crate::HideInFog));
+                    } else {
+                        world.spawn((transform, belt, tint, Marked));
+                    }
+                }
+            }
+        }
+        world
+    }
+
+    /// Parallel lines' items drawing matches the sequential loop bit for bit across view culling,
+    /// tile lighting, tints, fog-hidden belts, unknown kinds, and multi-table ID ordering.
+    #[test]
+    fn parallel_line_items_match_sequential_under_culling_and_lighting() {
+        let world = many_belts_scene(None, true);
+        let past = Past::default();
+        let placed = Placements::of(&world, &past, 1.0);
+        let run = |view: Option<[Vec2; 2]>, sequential: bool| {
+            let mut draws = Draws::default();
+            let mut scratch = Scratch {
+                view,
+                lines_sequential: sequential,
+                ..Scratch::default()
+            };
+            draw_world(
+                &world,
+                &past,
+                &placed,
+                (1.0, DVec3::ZERO),
+                None,
+                Quat::IDENTITY,
+                0,
+                &mut draws,
+                &mut Shaders::default(),
+                &mut Fonts::new(&mut Textures::default()),
+                &mut scratch,
+            );
+            (draws, scratch.line_offsets.capacity())
+        };
+        let bits = |draws: &Draws| format!("{draws:?}");
+        for view in [None, Some([Vec2::new(-1.0, -8.0), Vec2::new(18.0, 3.0)])] {
+            let (seq, seq_cap) = run(view, true);
+            assert_eq!(seq_cap, 0, "sequential does not use line_offsets");
+            assert!(seq.len() > 200, "drew {} quads", seq.len());
+            let (par_one, par_cap) = run(view, false);
+            assert!(par_cap > 2 * LINES_CHUNK, "parallel path ran");
+            assert_eq!(bits(&par_one), bits(&seq), "outside pool, view={view:?}");
+            let (par_four, _) = jobs::on_threads(4, || run(view, false));
+            assert_eq!(bits(&par_four), bits(&seq), "4 threads, view={view:?}");
+        }
+    }
+
+    /// Parallel lines' items past `MAX_DRAWS` draw the exact prefix that fits, including mid-belt
+    /// truncation and zero remaining room, matching the sequential loop bit for bit.
+    #[test]
+    fn parallel_line_items_past_the_draws_cap_match_sequential() {
+        let world = many_belts_scene(None, false);
+        let past = Past::default();
+        let placed = Placements::of(&world, &past, 1.0);
+        let bits = |draws: &Draws| format!("{draws:?}");
+        for room in [137usize, 0] {
+            let full = gg_renderer::MAX_DRAWS - room;
+            let run = |sequential: bool| {
+                let mut draws = Draws::default();
+                assert_eq!(draws.sprite_slots(full).len(), full);
+                let mut scratch = Scratch {
+                    lines_sequential: sequential,
+                    ..Scratch::default()
+                };
+                draw_world(
+                    &world,
+                    &past,
+                    &placed,
+                    (1.0, DVec3::ZERO),
+                    None,
+                    Quat::IDENTITY,
+                    0,
+                    &mut draws,
+                    &mut Shaders::default(),
+                    &mut Fonts::new(&mut Textures::default()),
+                    &mut scratch,
+                );
+                draws
+            };
+            let want = run(true);
+            let par = jobs::on_threads(4, || run(false));
+            assert_eq!(par.len(), full + room, "room={room}");
+            assert_eq!(par.dropped(), want.dropped(), "room={room} dropped count");
+            assert!(par.dropped() > 0, "room={room} truncated");
+            assert_eq!(bits(&par), bits(&want), "room={room} exact parity");
+        }
+    }
+
+    /// Lines whose [`ItemLooks`] contains any sprite with a cutoff fall back to the sequential
+    /// path and route cut items into the opaque cut pass identically.
+    #[test]
+    fn line_items_with_cutoff_fall_back_to_sequential_cut_pass() {
+        let world = many_belts_scene(Some(0.5), false);
+        let past = Past::default();
+        let placed = Placements::of(&world, &past, 1.0);
+        let run = |sequential: bool| {
+            let mut draws = Draws::default();
+            let mut scratch = Scratch {
+                lines_sequential: sequential,
+                ..Scratch::default()
+            };
+            draw_world(
+                &world,
+                &past,
+                &placed,
+                (1.0, DVec3::ZERO),
+                None,
+                Quat::IDENTITY,
+                0,
+                &mut draws,
+                &mut Shaders::default(),
+                &mut Fonts::new(&mut Textures::default()),
+                &mut scratch,
+            );
+            (draws, scratch.line_offsets.capacity())
+        };
+        let (want, _) = run(true);
+        let (got, cap) = jobs::on_threads(4, || run(false));
+        assert_eq!(cap, 0, "cutoff forces sequential fallback");
+        assert_eq!(format!("{got:?}"), format!("{want:?}"));
+    }
+
+    /// Steady-state frames on the parallel lines' items path (`>= 2 * LINES_CHUNK` belts) allocate
+    /// nothing and keep every scratch buffer's address and capacity unchanged.
+    #[test]
+    fn parallel_line_items_steady_state_allocates_nothing() {
+        let world = many_belts_scene(None, false);
+        let past = Past::default();
+        let placed = Placements::of(&world, &past, 1.0);
+        let mut shaders = Shaders::default();
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        let mut frame = |draws: &mut Draws, scratch: &mut Scratch| {
+            draws.clear();
+            draw_world(
+                &world,
+                &past,
+                &placed,
+                (1.0, DVec3::ZERO),
+                None,
+                Quat::IDENTITY,
+                0,
+                draws,
+                &mut shaders,
+                &mut fonts,
+                scratch,
+            );
+        };
+        for view in [None, Some([Vec2::new(-1.0, -8.0), Vec2::new(18.0, 3.0)])] {
+            let mut draws = Draws::default();
+            let mut scratch = Scratch {
+                view,
+                ..Scratch::default()
+            };
+            // Warm up scratch and draws buffers.
+            for _ in 0..2 {
+                frame(&mut draws, &mut scratch);
+            }
+            assert!(
+                scratch.line_offsets.capacity() > 2 * LINES_CHUNK,
+                "parallel path ran, view={view:?}"
+            );
+            let before = held(&scratch);
+            let (allocated, ()) = crate::allocations::counted(|| {
+                for _ in 0..10 {
+                    frame(&mut draws, &mut scratch);
+                }
+            });
+            assert_eq!(
+                allocated, 0,
+                "steady-state parallel draw_items allocates 0, view={view:?}"
+            );
+            assert_eq!(
+                held(&scratch),
+                before,
+                "scratch buffers unchanged, view={view:?}"
+            );
+        }
     }
 }

@@ -2969,7 +2969,7 @@ fn a_script_carves_terrain() {
     let world = cx.world_mut();
     let map = TileMap {
         tiles: vec!["###".into(); 3],
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileMap::default()
     };
     let map = world.spawn((Transform::IDENTITY, map));
@@ -3063,7 +3063,7 @@ fn a_script_reads_and_digs_tiles() {
     let world = cx.world_mut();
     let map = TileMap {
         tiles: vec!["###".into(); 2],
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileMap::default()
     };
     let map = world.spawn((Transform::IDENTITY, map));
@@ -3110,7 +3110,7 @@ fn a_script_lays_floors_and_fits_footprints() {
     let (mut cx, mut host) = loaded(&dir, &[("scripts/build.luau", BUILD)]);
     let world = cx.world_mut();
     let mut tiles = TileWorld {
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileWorld::default()
     };
     tiles.set(None::<&TileGen>, [2, 0], '#');
@@ -3156,7 +3156,7 @@ fn a_script_reads_rooms() {
     let (mut cx, mut host) = loaded(&dir, &[("scripts/rooms.luau", ROOMS)]);
     let world = cx.world_mut();
     let mut tiles = TileWorld {
-        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)].into(),
         ..TileWorld::default()
     };
     // A room of 2 by 2 at columns and rows 1 and 2, its door at (3, 1).
@@ -3217,7 +3217,7 @@ fn a_script_reads_and_adds_to_fields() {
     let (mut cx, mut host) = loaded(&dir, &[("scripts/warm.luau", WARM)]);
     let world = cx.world_mut();
     let mut tiles = TileWorld {
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileWorld::default()
     };
     // A room of 2 by 2 at columns and rows 1 and 2.
@@ -6795,7 +6795,7 @@ fn worldly_cases() -> Vec<(&'static str, Made, &'static str)> {
             |world| {
                 let map = TileMap {
                     tiles: vec!["#".repeat(4096); 64],
-                    legend: vec![Tile::new('#', 0).solid()],
+                    legend: vec![Tile::new('#', 0).solid()].into(),
                     ..TileMap::default()
                 };
                 world.spawn((Transform::IDENTITY, map))
@@ -7268,7 +7268,7 @@ fn a_carve_pays_for_the_tiles_in_reach() {
     let mut world = World::default();
     let map = TileMap {
         tiles: vec!["#".repeat(512); 512],
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileMap::default()
     };
     world.spawn((Transform::IDENTITY, map));
@@ -7493,7 +7493,7 @@ fn on_map_past(tiles: Vec<String>, legend: Vec<crate::Tile>, call: &str, times: 
     let mut world = World::default();
     let map = crate::TileMap {
         tiles,
-        legend,
+        legend: legend.into(),
         ..crate::TileMap::default()
     };
     world.spawn((crate::Transform::IDENTITY, map));
@@ -7593,7 +7593,7 @@ fn a_carve_reads_each_legend_once() {
     let mut world = World::default();
     let map = TileMap {
         tiles: vec!["###".to_owned(); 3],
-        legend: vec![Tile::new('#', 0).solid(), Tile::new('é', 0)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('é', 0)].into(),
         ..TileMap::default()
     };
     world.spawn((Transform::IDENTITY, map));
@@ -7631,7 +7631,7 @@ fn fitting_a_footprint_pays_for_the_legend_at_each_tile() {
     let on_world_past = |tiles: u32| {
         let mut world = World::default();
         let mut placed = TileWorld {
-            legend: legend(tiles),
+            legend: legend(tiles).into(),
             ..TileWorld::default()
         };
         for at in 0..64 * 64 {

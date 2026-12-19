@@ -19,7 +19,7 @@ pub use made::{around, local_tile};
 
 use crate::ecs::Writable;
 use crate::tile_gen::{Generator, Maker};
-use crate::tile_map::Lookup;
+use crate::tile_map::{Lookup, TileLegend};
 use crate::{Component, Entity, EntityId, Reflect, Slope, Tile, World};
 
 /// Tiles across and down a chunk: physics' chunk of a [`TileMap`](crate::TileMap) too, and at a
@@ -96,7 +96,7 @@ pub struct TileWorld {
     #[reflect(min = 1, default = 1)]
     pub rows: u32,
     /// What each character draws, and which are solid, as a tile map's legend says.
-    pub legend: Vec<Tile>,
+    pub legend: TileLegend,
     /// Linear RGBA multiplying every tile's colors. White by default.
     #[reflect(color, default = Vec4::ONE)]
     pub color: Vec4,
@@ -148,7 +148,7 @@ impl Default for TileWorld {
             sheet: None,
             columns: 1,
             rows: 1,
-            legend: Vec::new(),
+            legend: TileLegend::default(),
             color: Vec4::ONE,
             sampler: Sampler::NearestClamp,
             membership: u32::MAX,
@@ -465,9 +465,15 @@ impl TileWorld {
             .set(key, place, symbol.filter(|&symbol| symbol != ' '))
     }
 
+    /// A lookup of this world's legend.
+    #[doc(hidden)]
+    pub fn lookup(&self) -> Lookup<'_> {
+        self.legend.lookup()
+    }
+
     /// Whether `symbol` is solid, as the legend's first tile for it says.
     pub fn is_solid(&self, symbol: char) -> bool {
-        Lookup::new(&self.legend).solid(symbol)
+        self.lookup().solid(symbol)
     }
 
     /// Puts `with` in place of each solid tile whose middle is within `radius` of `at`, in the
@@ -505,7 +511,7 @@ impl TileWorld {
         ) else {
             return 0;
         };
-        let lookup = Lookup::new(&self.legend);
+        let lookup = self.legend.lookup();
         let reach = radius * radius;
         let mut carved = 0;
         for column in least[0]..=most[0] {

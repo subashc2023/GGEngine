@@ -44,12 +44,16 @@ pub(super) struct Roofs {
     free: Vec<u32>,
     /// The eaves the bits were made with.
     eaves: u32,
+    /// Generation bumped whenever masks are forgotten, starting from a monotonic epoch.
+    masks_gen: u64,
     /// The rooms viewers lift this frame, each with a tile of it, in order.
     lifting: Vec<(RoomId, [i64; 2])>,
     /// The rooms `lifted` was found for.
     lifted_for: Vec<(RoomId, [i64; 2])>,
     /// The tiles of the lifted rooms' roofs.
     lifted: HashSet<[i64; 2]>,
+    /// `lifted`'s tiles, sorted by `(row, column)`.
+    lifted_sorted: Vec<[i64; 2]>,
     /// Scratch: a window's tiles' kinds and its roof's core, a room's tiles, and their walls.
     kinds: Vec<u8>,
     core: Vec<bool>,
@@ -60,7 +64,7 @@ pub(super) struct Roofs {
 
 impl Roofs {
     /// The roofs of `entity`'s tile world, none made yet.
-    pub(super) fn new(entity: Entity) -> Self {
+    pub(super) fn new(entity: Entity, epoch: u64) -> Self {
         Self {
             entity,
             rooms: GridRooms::new(entity),
@@ -68,9 +72,11 @@ impl Roofs {
             masks: Vec::new(),
             free: Vec::new(),
             eaves: 0,
+            masks_gen: epoch << 32,
             lifting: Vec::new(),
             lifted_for: Vec::new(),
             lifted: HashSet::new(),
+            lifted_sorted: Vec::new(),
             kinds: Vec::new(),
             core: Vec::new(),
             tiles: Vec::new(),
@@ -82,6 +88,16 @@ impl Roofs {
     /// The entity whose tile world it roofs.
     pub(super) fn entity(&self) -> Entity {
         self.entity
+    }
+
+    /// Generation bumped whenever masks are forgotten.
+    pub(super) fn masks_gen(&self) -> u64 {
+        self.masks_gen
+    }
+
+    /// The tiles of the lifted rooms' roofs, sorted by `(row, column)`.
+    pub(super) fn lifted_sorted(&self) -> &[[i64; 2]] {
+        &self.lifted_sorted
     }
 
     /// Brings it up to date for a frame of `world` that draws `roof` over the chunks of `keys`,
@@ -101,6 +117,7 @@ impl Roofs {
             self.eaves = eaves;
             self.lifted_for.clear();
             self.lifted.clear();
+            self.lifted_sorted.clear();
         }
         let Self {
             rooms,
@@ -110,6 +127,7 @@ impl Roofs {
             lifting,
             lifted_for,
             lifted,
+            lifted_sorted,
             kinds,
             core,
             tiles,
@@ -164,12 +182,16 @@ impl Roofs {
                 lift(&mut asked, tile, eaves, [room, walls], lifted);
             }
             lifted_for.clone_from(lifting);
+            lifted_sorted.clear();
+            lifted_sorted.extend(lifted.iter().copied());
+            lifted_sorted.sort_unstable_by_key(|&[column, row]| (row, column));
         }
         rooms.trim(MOST_REGIONS);
     }
 
     /// Forgets every chunk's bits.
     fn forget(&mut self) {
+        self.masks_gen = self.masks_gen.wrapping_add(1);
         self.index.clear();
         self.free.clear();
         self.free.extend(0..self.masks.len() as u32);

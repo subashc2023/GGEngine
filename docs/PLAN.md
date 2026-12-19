@@ -214,6 +214,13 @@ Each phase's milestones, and what each deferred, are in git history.
   `Sky::Atmosphere` horizon haze upgrading all seven D-grade scenes (`climb`, `caves`, `colony`,
   `factory`, `village`, `talk`, `world`) to B+/A- with freshly recorded `crossing.recording`
   (2026-12-19)
+- **GPU and CPU performance sweep**: indexed meshlet culling on non-mesh-shader GPUs via transient
+  `BufferUse::Index` buffer and core `vkCmdDrawIndexedIndirect` with first-vertex provoking,
+  parallel workgroup `offsets_main` and packed multi-instance `meshlets_main`; color grading
+  folded into tonemapping via 8-byte BDA (dropping bloom's last pass and TAA's extra resolve write
+  on graded views); pooled chunk-local tile-world sprite cache; 2-pass parallel `draw_items` on
+  `jobs::join`; and `TileLegend` `OnceLock<Arc<LookupTable>>` caching across `TileMap` and
+  `TileWorld` (2026-12-19)
 
 ## Open
 

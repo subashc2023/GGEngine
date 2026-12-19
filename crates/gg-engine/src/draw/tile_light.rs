@@ -380,7 +380,7 @@ impl TileLights {
         let Window { columns, rows } = window;
         let falloff = level(light.falloff).max(1);
         let solid = level(light.solid);
-        let lookup = Lookup::new(&map.legend);
+        let lookup = map.legend.lookup();
         let shine = |symbol| shine_of((&lookup, &map.legend), shines, solid, symbol);
         // The sky lights each column down to its first tile that takes light, from the map's top.
         let sky = (light.sky * self.daylight).to_array().map(level);
@@ -420,7 +420,7 @@ impl TileLights {
         self.prepare(&tiles.legend, light, lit.across * lit.down);
         let Self { shines, open, .. } = self;
         let solid = level(light.solid);
-        let lookup = Lookup::new(&tiles.legend);
+        let lookup = tiles.lookup();
         let shine = |symbol| shine_of((&lookup, &tiles.legend), shines, solid, symbol);
         let maker = made.maker();
         let [first, top] = lit.corner;
@@ -496,7 +496,7 @@ impl TileLights {
         } = self;
         let falloff = level(light.falloff).max(1);
         let solid = level(light.solid);
-        let lookup = Lookup::new(&tiles.legend);
+        let lookup = tiles.lookup();
         let shine = |symbol| shine_of((&lookup, &tiles.legend), shines, solid, symbol);
         let maker = made.maker();
         let [first, top] = lit.corner;

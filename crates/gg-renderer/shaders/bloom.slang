@@ -14,14 +14,12 @@
 //   bilinear taps a texel of it apart, so it holds a weighted mean of itself and every level
 //   below, the weights summing to 1. tent.slang takes the nine taps as four.
 // - The view lerps toward the first level's tent by the bloom's intensity: bloom spreads light,
-//   adding none. That pass also grades the view after, as color_grading.slang says, and runs to
-//   grade alone where nothing blooms. Where only the tonemapping reads the view after a bloom that
-//   doesn't grade, tonemap.slang lerps the view as it reads it, and this pass doesn't run.
+//   adding none. Where only the tonemapping reads the view after, tonemap.slang lerps the view as
+//   it reads it, and this pass doesn't run.
 //
 // `Push` matches `BloomPush` in src/bloom.rs field for field.
 
 #include "common.slang"
-#include "color_grading.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
@@ -39,16 +37,8 @@ struct Push {
     uint target;
     // How far an upsample lerps toward the level below, and the view toward the first level.
     float share;
-    // Whether the last pass blooms the view, `BLOOMS`, and grades it, `GRADES`.
-    uint does;
-    // The last pass's color grading, if it grades.
-    ColorGrading color_grading;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
-
-// `BloomPush::BLOOMS` and `BloomPush::GRADES` in src/bloom.rs.
-static const uint BLOOMS = 1;
-static const uint GRADES = 2;
 
 // The view's color at `at`, clamped to its edges, as light.
 float3 drawn(int2 at) {
@@ -131,8 +121,7 @@ void up_main(uint3 thread: SV_DispatchThreadID) {
     storage[push.target][to] = float4(lerp(level, tent(thread.xy), push.share), 1.0);
 }
 
-// The view's colors, in place, alpha kept: lerped toward the first level by the bloom's intensity
-// if it blooms, then graded if it grades.
+// The view's colors, in place, alpha kept: lerped toward the first level by the bloom's intensity.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void composite_main(uint3 thread: SV_DispatchThreadID) {
@@ -141,12 +130,6 @@ void composite_main(uint3 thread: SV_DispatchThreadID) {
     }
     uint3 to = uint3(thread.xy, 0);
     float4 color = storage[push.target][to];
-    float3 light = finite(color.rgb);
-    if ((push.does & BLOOMS) != 0) {
-        light = lerp(light, tent(thread.xy), push.share);
-    }
-    if ((push.does & GRADES) != 0) {
-        light = graded(light, push.color_grading);
-    }
+    float3 light = lerp(finite(color.rgb), tent(thread.xy), push.share);
     storage[push.target][to] = float4(light, color.a);
 }

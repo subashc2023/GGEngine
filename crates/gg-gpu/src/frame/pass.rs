@@ -515,12 +515,60 @@ impl<'a> Pass<'_, 'a> {
         offset: u64,
         count: u32,
     ) {
+        let indices = indices.into();
+        self.frame
+            .frames
+            .device
+            .check_made("the indices' buffer", indices.device);
+        self.draw_indexed_indirect_raw(indices.buffer, indices.offset, commands, offset, count);
+    }
+
+    /// Draws 32-bit indices from graph buffer `indices` with the pipeline set last, using `count`
+    /// indirect commands starting at byte `offset` of `commands`.
+    ///
+    /// `indices` must be declared with [`RenderPass::index_buffer`](crate::RenderPass::index_buffer)
+    /// and `commands` with [`RenderPass::indirect`](crate::RenderPass::indirect), both written by
+    /// earlier passes. Each command is a `VkDrawIndexedIndirectCommand`, as in
+    /// [`Pass::draw_indexed_indirect`].
+    ///
+    /// # Panics
+    ///
+    /// - No pipeline is set, or the one set draws through a mesh shader.
+    /// - The pass doesn't take indices from `indices` or commands from `commands`.
+    /// - The commands aren't 4-byte aligned or run past `commands`'s end.
+    /// - `count` exceeds the device's `maxDrawIndirectCount`.
+    pub fn draw_indexed_indirect_buffer(
+        &mut self,
+        indices: BufferId,
+        commands: BufferId,
+        offset: u64,
+        count: u32,
+    ) {
+        self.check_vertices();
+        assert!(
+            self.declared(indices, BufferUse::Index),
+            "a pass takes indices only from the buffers it was added taking them from, and not \
+             buffer {}",
+            indices.0
+        );
+        let raw_indices = self.frame.frames.transients.buffer(indices).raw();
+        self.draw_indexed_indirect_raw(raw_indices, 0, commands, offset, count);
+    }
+
+    /// Binds `indices` at `indices_offset` as 32-bit indices and draws `count` indirect commands
+    /// from byte `offset` of `commands`.
+    fn draw_indexed_indirect_raw(
+        &mut self,
+        indices: vk::Buffer,
+        indices_offset: u64,
+        commands: BufferId,
+        offset: u64,
+        count: u32,
+    ) {
         /// A `VkDrawIndexedIndirectCommand`'s bytes.
         const COMMAND: u64 = 20;
-        let indices = indices.into();
-        let device = &self.frame.frames.device;
-        device.check_made("the indices' buffer", indices.device);
         self.check_vertices();
+        let device = &self.frame.frames.device;
         let most = device.limits().max_draw_indirect_count;
         assert!(
             count <= most,
@@ -528,17 +576,17 @@ impl<'a> Pass<'_, 'a> {
             device.name()
         );
         let buffer = self.command_buffer(commands, offset, COMMAND * u64::from(count));
-        // SAFETY: the commands are recording inside a pass with a pipeline set, after the barrier
-        // that lets draws read the commands, which lie within their buffer. The device takes that
-        // many in a call: it has `multiDrawIndirect`, or it would have been refused. The buffer
-        // and the indices live until the frame has finished, as the graph's own buffers retire
-        // until then.
+        // SAFETY: the commands are recording inside a pass with a pipeline set, after the barriers
+        // that let draws read both `indices` and `commands`, which lie within their buffers. The
+        // device takes that many in a call: it has `multiDrawIndirect`, or it would have been
+        // refused. Both buffers live until the frame has finished: an upload's arena resets and
+        // GPU or graph buffers retire only after that.
         unsafe {
             let raw = self.frame.frames.device.raw();
             raw.cmd_bind_index_buffer(
                 self.commands(),
-                indices.buffer,
-                indices.offset,
+                indices,
+                indices_offset,
                 vk::IndexType::UINT32,
             );
             raw.cmd_draw_indexed_indirect(self.commands(), buffer, offset, count, COMMAND as u32);

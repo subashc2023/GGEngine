@@ -53,6 +53,8 @@ struct Push {
     MeshletBounds* bounds;
     // The culling's commands, as words: each view's meshlets where its `meshlets` says.
     uint* commands;
+    // Each meshlet view's culled triangle indices, when drawing meshlets through vertex shaders.
+    uint* indices;
     uint run_count;
     uint block_count;
     uint instances;
@@ -60,10 +62,21 @@ struct Push {
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
-// A round's kept meshlets, their triangles, and where the first goes in the run's draw.
-groupshared uint round_kept;
-groupshared uint round_triangles;
-groupshared uint round_first;
+// Phase A: surviving instances in the block, and inclusive prefix sum of their meshlet counts.
+groupshared uint gs_place_cones[BLOCK];
+groupshared uint gs_mfirst[BLOCK];
+groupshared float gs_grown[BLOCK];
+groupshared uint gs_prefix[BLOCK];
+// Phase B: round scan of kept meshlets and triangles, plus surviving meshlets' index emission.
+groupshared uint2 gs_scan[BLOCK];
+groupshared uint gs_tri_scan[BLOCK];
+groupshared uint gs_round_first;
+groupshared uint gs_round_tri_first;
+groupshared uint gs_kept_id[BLOCK];
+groupshared uint gs_kept_meshlet[BLOCK];
+groupshared uint gs_kept_tri_off[BLOCK];
+groupshared uint gs_kept_tri_cnt[BLOCK];
+groupshared uint gs_owner[BLOCK];
 
 // Whether `view` sees only the backs of a meshlet's triangles, by its sphere in the world and its
 // `cone` in mesh space, of an instance whose `transform` keeps angles: meshoptimizer's sphere and
@@ -84,15 +97,17 @@ bool faces_away(View view, float4x4 transform, float3 center, float radius, uint
     return dot(view.eye.xyz, turned) >= cutoff;
 }
 
-// For each block of each view (the group's Y): the kept instances' meshlets culled, and those kept
-// written into the run's draw.
+// For each block of each view (the group's Y): the kept instances' meshlets culled across
+// multi-instance rounds, written into the run's draw and (without mesh shaders) packed indices.
 [shader("compute")]
 [numthreads(BLOCK, 1, 1)]
 void meshlets_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     View view = push.views[group.y];
     uint codes = codes_at(view.slot);
     uint block_levels = block_levels_at(view.slot);
-    bool counted = counted(view);
+    bool is_counted = counted(view);
+    bool indexed = view.meshlet_indices != NO_MESHLETS;
+    uint t = thread.x;
     // Uniform across the group, so every thread reaches each barrier.
     for (uint block = group.x; block < push.block_count; block += groups()) {
         uint2 at = push.blocks[block];
@@ -101,82 +116,205 @@ void meshlets_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
             continue;
         }
         uint record = view.meshlets + run.meshlet_draw;
-        uint end = min(at.y + BLOCK, run.count);
-        for (uint i = at.y; i < end; i++) {
+        // Phase A: load one instance per thread and prefix-sum its level's meshlet count.
+        uint i = at.y + t;
+        uint m_count = 0;
+        uint m_first = 0;
+        uint place_cones = 0;
+        float grown = 0.0;
+        if (i < run.count) {
             uint code = push.scratch[codes + run.output + i];
-            if (code == CULLED) {
-                continue;
+            if (code != CULLED) {
+                uint l = code & 0xFF;
+                uint place = push.scratch[block_levels + block * MAX_LEVELS + l] + (code >> 8);
+                // Within the run's room, as write_main keeps it.
+                if (place < run.count) {
+                    Level level = push.levels[run.levels + l];
+                    float4x4 transform = push.transforms[run.first + i];
+                    float3x3 columns = transpose((float3x3)transform);
+                    float3 x = columns[0];
+                    float3 y = columns[1];
+                    float3 z = columns[2];
+                    grown = stretch(x, y, z);
+                    float3 lengths = float3(dot(x, x), dot(y, y), dot(z, z));
+                    float longest = max(lengths.x, max(lengths.y, lengths.z));
+                    float shortest = min(lengths.x, min(lengths.y, lengths.z));
+                    float skew = max(abs(dot(x, y)), max(abs(dot(x, z)), abs(dot(y, z))));
+                    bool cones = run.cones != 0 && shortest >= longest * (1.0 - SIMILAR)
+                        && skew <= longest * SIMILAR;
+                    m_first = level.meshlet_first;
+                    m_count = level.meshlet_count;
+                    place_cones = (cones ? 0x80000000u : 0u) | place;
+                }
             }
-            uint l = code & 0xFF;
-            uint place = push.scratch[block_levels + block * MAX_LEVELS + l] + (code >> 8);
-            // Within the run's room, as write_main keeps it.
-            if (place >= run.count) {
-                continue;
+        }
+        gs_place_cones[t] = place_cones;
+        gs_mfirst[t] = m_first;
+        gs_grown[t] = grown;
+        gs_prefix[t] = m_count;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint offset = 1; offset < BLOCK; offset <<= 1) {
+            uint before = t >= offset ? gs_prefix[t - offset] : 0;
+            GroupMemoryBarrierWithGroupSync();
+            gs_prefix[t] += before;
+            GroupMemoryBarrierWithGroupSync();
+        }
+        uint total_meshlets = gs_prefix[BLOCK - 1];
+        if (total_meshlets == 0) {
+            // Wait for every thread to read `gs_prefix[BLOCK - 1]` before the next block writes it.
+            GroupMemoryBarrierWithGroupSync();
+            continue;
+        }
+        // Phase B: cull up to 64 meshlets per round across all surviving instances in the block.
+        for (uint round_start = 0; round_start < total_meshlets; round_start += BLOCK) {
+            uint g = round_start + t;
+            bool keep = false;
+            uint triangles = 0;
+            uint place = 0;
+            uint meshlet_idx = 0;
+            if (g < total_meshlets) {
+                // Exact 6-step branchless binary search for the instance `k` owning meshlet `g`.
+                uint k = 0;
+                if (gs_prefix[k + 31] <= g) k += 32;
+                if (gs_prefix[k + 15] <= g) k += 16;
+                if (gs_prefix[k + 7] <= g) k += 8;
+                if (gs_prefix[k + 3] <= g) k += 4;
+                if (gs_prefix[k + 1] <= g) k += 2;
+                if (gs_prefix[k] <= g) k += 1;
+                uint local_m = g - (k == 0 ? 0 : gs_prefix[k - 1]);
+                meshlet_idx = gs_mfirst[k] + local_m;
+                uint packed_pc = gs_place_cones[k];
+                place = packed_pc & 0x7FFFFFFFu;
+                bool cones = (packed_pc & 0x80000000u) != 0;
+                float inst_grown = gs_grown[k];
+                float4x4 transform = push.transforms[run.first + at.y + k];
+                MeshletBounds bounds = push.bounds[run.meshlets + meshlet_idx];
+                float3 center = mul(transform, float4(bounds.center, 1.0)).xyz;
+                float radius = bounds.radius * inst_grown;
+                keep = reaches(view, center, radius) && over_tiles(view, center, radius);
+                if (keep && cones) {
+                    keep = !faces_away(view, transform, center, radius, bounds.cone);
+                }
+                if (keep && view.keep == KEEP_UNHIDDEN) {
+                    keep = !hides(view, center, radius);
+                }
+                triangles = bounds.triangles;
             }
-            Level level = push.levels[run.levels + l];
-            float4x4 transform = push.transforms[run.first + i];
-            float3x3 columns = transpose((float3x3)transform);
-            float3 x = columns[0];
-            float3 y = columns[1];
-            float3 z = columns[2];
-            float grown = stretch(x, y, z);
-            float3 lengths = float3(dot(x, x), dot(y, y), dot(z, z));
-            float longest = max(lengths.x, max(lengths.y, lengths.z));
-            float shortest = min(lengths.x, min(lengths.y, lengths.z));
-            float skew = max(abs(dot(x, y)), max(abs(dot(x, z)), abs(dot(y, z))));
-            bool cones = run.cones != 0 && shortest >= longest * (1.0 - SIMILAR)
-                && skew <= longest * SIMILAR;
-            for (uint first = 0; first < level.meshlet_count; first += BLOCK) {
-                uint m = first + thread.x;
-                bool keep = false;
-                uint triangles = 0;
-                if (m < level.meshlet_count) {
-                    MeshletBounds bounds = push.bounds[run.meshlets + level.meshlet_first + m];
-                    float3 center = mul(transform, float4(bounds.center, 1.0)).xyz;
-                    float radius = bounds.radius * grown;
-                    keep = reaches(view, center, radius) && over_tiles(view, center, radius);
-                    if (keep && cones) {
-                        keep = !faces_away(view, transform, center, radius, bounds.cone);
-                    }
-                    if (keep && view.keep == KEEP_UNHIDDEN) {
-                        keep = !hides(view, center, radius);
-                    }
-                    triangles = bounds.triangles;
-                }
-                if (thread.x == 0) {
-                    round_kept = 0;
-                    round_triangles = 0;
-                }
+            uint2 val = keep ? uint2(1, triangles) : uint2(0, 0);
+            gs_scan[t] = val;
+            GroupMemoryBarrierWithGroupSync();
+            for (uint offset = 1; offset < BLOCK; offset <<= 1) {
+                uint2 before = t >= offset ? gs_scan[t - offset] : uint2(0, 0);
                 GroupMemoryBarrierWithGroupSync();
-                uint slot = 0;
-                if (keep) {
-                    InterlockedAdd(round_kept, 1, slot);
-                    InterlockedAdd(round_triangles, triangles);
-                }
+                gs_scan[t] += before;
                 GroupMemoryBarrierWithGroupSync();
-                if (thread.x == 0 && round_kept > 0) {
-                    // Those past the draw's room are dropped; the drawn count still takes them
-                    // in, as a diagnostic.
+            }
+            uint slot = gs_scan[t].x - val.x;
+            uint round_kept = gs_scan[BLOCK - 1].x;
+            uint round_triangles = gs_scan[BLOCK - 1].y;
+            if (round_kept > 0) {
+                if (t == 0) {
+                    // Those past the draw's room are dropped; the drawn count still takes them in,
+                    // as a diagnostic.
                     uint kept;
-                    InterlockedAdd(((uint*)push.commands)[record + 7], round_kept, kept);
-                    uint drawn = min(kept + round_kept, run.meshlet_room);
-                    InterlockedMax(((uint*)push.commands)[record + 1], drawn);
-                    InterlockedMax(((uint*)push.commands)[record + 4], min(drawn, ACROSS));
-                    InterlockedMax(((uint*)push.commands)[record + 5], (drawn + ACROSS - 1) / ACROSS);
-                    round_first = kept;
-                    if (counted) {
+                    InterlockedAdd(push.commands[record + 7], round_kept, kept);
+                    gs_round_first = kept;
+                    if (!indexed) {
+                        uint drawn = min(kept + round_kept, run.meshlet_room);
+                        InterlockedMax(push.commands[record + 1], drawn);
+                        InterlockedMax(push.commands[record + 4], min(drawn, ACROSS));
+                        InterlockedMax(push.commands[record + 5], (drawn + ACROSS - 1) / ACROSS);
+                    }
+                    if (is_counted) {
                         add_wide(2, round_triangles);
                     }
                 }
                 GroupMemoryBarrierWithGroupSync();
-                if (keep && round_first + slot < run.meshlet_room) {
+                uint round_first = gs_round_first;
+                bool survives = keep && round_first + slot < run.meshlet_room;
+                if (survives) {
                     uint entry = record + 8 + 2 * (round_first + slot);
-                    ((uint*)push.commands)[entry] = place;
-                    ((uint*)push.commands)[entry + 1] = level.meshlet_first + m;
+                    push.commands[entry] = place;
+                    push.commands[entry + 1] = meshlet_idx;
                 }
-                // Before the next round's count starts again.
-                GroupMemoryBarrierWithGroupSync();
+                if (indexed) {
+                    uint tri_val = survives ? triangles : 0;
+                    gs_tri_scan[t] = tri_val;
+                    GroupMemoryBarrierWithGroupSync();
+                    for (uint offset = 1; offset < BLOCK; offset <<= 1) {
+                        uint before = t >= offset ? gs_tri_scan[t - offset] : 0;
+                        GroupMemoryBarrierWithGroupSync();
+                        gs_tri_scan[t] += before;
+                        GroupMemoryBarrierWithGroupSync();
+                    }
+                    uint tri_slot = gs_tri_scan[t] - tri_val;
+                    uint surviving_tris = gs_tri_scan[BLOCK - 1];
+                    uint surviving_count = min(
+                        round_kept,
+                        run.meshlet_room > round_first ? run.meshlet_room - round_first : 0);
+                    if (surviving_tris > 0) {
+                        uint tri_room = run.index_room / 3;
+                        if (t == 0) {
+                            uint tri_first;
+                            InterlockedAdd(push.commands[record + 5], surviving_tris, tri_first);
+                            gs_round_tri_first = tri_first;
+                            InterlockedMax(
+                                push.commands[record + 0],
+                                min(tri_first + surviving_tris, tri_room) * 3);
+                        }
+                        if (survives) {
+                            gs_kept_id[slot] = round_first + slot;
+                            gs_kept_meshlet[slot] = meshlet_idx;
+                            gs_kept_tri_off[slot] = tri_slot;
+                            gs_kept_tri_cnt[slot] = triangles;
+                        }
+                        GroupMemoryBarrierWithGroupSync();
+                        uint round_tri_first = gs_round_tri_first;
+                        for (uint s = 0; s < surviving_count; s++) {
+                            uint tri_off = round_tri_first + gs_kept_tri_off[s];
+                            if (tri_off >= tri_room) {
+                                continue;
+                            }
+                            uint emit_tris = min(gs_kept_tri_cnt[s], tri_room - tri_off);
+                            uint m_id = gs_kept_meshlet[s];
+                            uint* mesh = bit_cast<uint*>(run.vertices);
+                            uint meshlets_at = mesh[8];
+                            uint triangles_at = mesh[10];
+                            uint first_triangle = mesh[meshlets_at + m_id * 4 + 2];
+                            gs_owner[t] = 0x7Fu;
+                            GroupMemoryBarrierWithGroupSync();
+                            for (uint tri = t; tri < emit_tris; tri += BLOCK) {
+                                uint byte = first_triangle + 3 * tri;
+                                uint c0 =
+                                    (mesh[triangles_at + byte / 4] >> ((byte & 3) * 8)) & 0xFF;
+                                InterlockedMin(gs_owner[c0], tri);
+                            }
+                            GroupMemoryBarrierWithGroupSync();
+                            uint out_base = view.meshlet_indices + run.index_first + tri_off * 3;
+                            uint kept_bits = gs_kept_id[s] << 13;
+                            for (uint tri = t; tri < emit_tris; tri += BLOCK) {
+                                uint byte = first_triangle + 3 * tri;
+                                uint c0 =
+                                    (mesh[triangles_at + byte / 4] >> ((byte & 3) * 8)) & 0xFF;
+                                uint c1 = (mesh[triangles_at + (byte + 1) / 4]
+                                           >> (((byte + 1) & 3) * 8))
+                                    & 0xFF;
+                                uint c2 = (mesh[triangles_at + (byte + 2) / 4]
+                                           >> (((byte + 2) & 3) * 8))
+                                    & 0xFF;
+                                push.indices[out_base + 3 * tri + 0] = kept_bits | (tri << 6) | c0;
+                                push.indices[out_base + 3 * tri + 1] =
+                                    kept_bits | (gs_owner[c1] << 6) | c1;
+                                push.indices[out_base + 3 * tri + 2] =
+                                    kept_bits | (gs_owner[c2] << 6) | c2;
+                            }
+                            GroupMemoryBarrierWithGroupSync();
+                        }
+                    }
+                }
             }
+            // Before the next round or block overwrites shared memory.
+            GroupMemoryBarrierWithGroupSync();
         }
     }
 }

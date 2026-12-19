@@ -21,7 +21,7 @@ const ROOMS: [&str; 6] = [
 fn map(world: &mut World, rows: &[&str]) -> Entity {
     let map = TileMap {
         tiles: rows.iter().map(|row| (*row).to_owned()).collect(),
-        legend: vec![Tile::new('#', 0).solid(), Tile::new(' ', 1)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new(' ', 1)].into(),
         ..TileMap::default()
     };
     let body = RigidBody2D {

@@ -1,5 +1,5 @@
-//! Color grading (`shaders/color_grading.slang`). The bloom pass applies it before the canvas and
-//! the tonemapper.
+//! Color grading (`shaders/color_grading.slang`). The tonemap pass applies it before tonemapping
+//! and the canvas.
 
 use std::mem::offset_of;
 
@@ -67,7 +67,7 @@ impl ColorGrading {
         self.finite() == Self::IDENTITY
     }
 
-    /// Grades finite, non-negative linear sRGB `light`, like the grading pass computes it in 32-bit
+    /// Grades finite, non-negative linear sRGB `light`, like the tonemap pass computes it in 32-bit
     /// floats.
     pub fn graded(&self, light: Vec3) -> Vec3 {
         if self.is_identity() {
@@ -84,7 +84,7 @@ impl ColorGrading {
         (luma + color_grading.saturation * (light - luma)).clamp(Vec3::ZERO, brightest)
     }
 
-    /// Color grading's slope, finite and in range, as the grading pass takes it.
+    /// Color grading's slope, finite and in range, as the tonemap pass takes it.
     pub(crate) fn slope(&self) -> Vec3 {
         self.finite().slope
     }
@@ -164,16 +164,6 @@ const _: () = {
     assert!(offset_of!(ColorGradingData, power) == 80);
     assert!(size_of::<ColorGradingData>() == 96);
 };
-
-impl ColorGradingData {
-    /// What a pass that doesn't grade pushes.
-    pub(crate) const NONE: Self = Self {
-        balance: [[0.0; 4]; 3],
-        slope: [0.0; 4],
-        offset: [0.0; 4],
-        power: [0.0; 4],
-    };
-}
 
 /// A half float's largest finite value, the view colors': `BRIGHTEST` in `shaders/common.slang`.
 const BRIGHTEST: f32 = 65504.0;

@@ -4,7 +4,7 @@ use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_renderer::{Sampler, Sprite, Texture};
 
 use crate::sheet::Described;
-use crate::tile_map::{Lookup, row_chars};
+use crate::tile_map::row_chars;
 use crate::{Joins, Tile, TileMap};
 
 /// Each of [`Joins::Turned`]'s pieces' corners, as [`Joins::Dual`]'s bits.
@@ -392,8 +392,8 @@ fn map_near(
 ///
 /// A `described` sheet's cells stand on their tiles, lit, as [`Cells`] says.
 ///
-/// It allocates nothing, except a `Lookup` of more characters than it holds in place. It looks
-/// each tile up twice: once to count them, because the renderer makes room for them all at once.
+/// It allocates nothing once the map's legend lookup is cached. It looks each tile up twice: once
+/// to count them, because the renderer makes room for them all at once.
 pub(crate) fn sprites<'m>(
     map: &'m TileMap,
     matrix: Mat4,
@@ -404,10 +404,10 @@ pub(crate) fn sprites<'m>(
     let cells = Cells::new(map.sheet, [map.columns, map.rows], described);
     let standing = cells.standing;
     let color = map.color * tint;
-    let lookup = Lookup::new(&map.legend);
+    let lookup = map.legend.lookup();
     let ground = lookup.has_ground();
     // Only joined tiles and ground read the map's width, for its edges.
-    let joined = ground || map.legend.iter().any(|tile| tile.joins == Joins::Sides);
+    let joined = ground || lookup.has_sides();
     let width = if joined { map_width(map) } else { 0 };
     let [from, to] = window.columns;
     // The corners up and left of the tiles of the window, and those of the map's edges.
@@ -519,7 +519,7 @@ mod tests {
                 "#...#".into(),
                 "#####".into(),
             ],
-            legend: vec![Tile::new('#', 4).solid(), Tile::new('.', 0)],
+            legend: vec![Tile::new('#', 4).solid(), Tile::new('.', 0)].into(),
             ..TileMap::default()
         }
     }
@@ -580,7 +580,8 @@ mod tests {
                 Tile::new('~', 0).joined(Joins::Turned, "", ""),
                 Tile::new('g', 8).joined(Joins::Dual, "", ""),
                 Tile::new('#', 32).joined(Joins::Sides, "", "g"),
-            ],
+            ]
+            .into(),
             ..TileMap::default()
         };
         let cell = |sprite: &Sprite| {
@@ -653,7 +654,7 @@ mod tests {
             columns: 4,
             rows: 1,
             tiles: vec!["#!g".into()],
-            legend: vec![Tile::new('#', 0).solid(), lava, ember, grate],
+            legend: vec![Tile::new('#', 0).solid(), lava, ember, grate].into(),
             color: Vec4::new(0.5, 0.5, 0.5, 0.8),
             ..TileMap::default()
         };

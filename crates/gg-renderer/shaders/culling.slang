@@ -101,6 +101,10 @@ struct View {
     // Of such a cascade: the map's texel holding its first pixel, X in the low 12 bits and Y in
     // the next 12; from bit 24, the power of two of pixels a tile is wide.
     uint placed;
+    // Start of this view's culled triangle indices in `culled indices`, or `NO_MESHLETS` on
+    // mesh-shader GPUs or views that cull no indexed meshlets.
+    uint meshlet_indices;
+    uint _pad[3];
 };
 
 // `View::previous` of a view keeping no last-frame transforms.

@@ -503,7 +503,9 @@ pub use tick::Tick;
 pub use tile_gen::{Generator, TileGen};
 pub use tile_joins::Joins;
 pub use tile_light::{TileLamp, TileLight, TileShine};
-pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_fits, world_tile};
+pub use tile_map::{
+    Tile, TileLegend, TileMap, carve_tiles, set_world_tile, world_fits, world_tile,
+};
 pub use tile_rules::{Neighbors, TileRule, TileRules};
 pub use tile_world::{
     ChunkEdits, ChunkKey, OpenDoor, Peeks, Roof, RoomRoof, Stands, TileChunks, TileEdits,

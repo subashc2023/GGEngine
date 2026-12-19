@@ -689,7 +689,7 @@ impl Fields {
                 continue;
             }
             let (table, maker) = made.get_or_insert_with(|| {
-                let table = Table::new(&fields.matter, Lookup::new(&tiles.legend), doors);
+                let table = Table::new(&fields.matter, tiles.lookup(), doors);
                 (table, maker(Generator::of(world, grid)))
             });
             make(ground, (table, tiles, maker.as_ref()), key, &mut bytes);

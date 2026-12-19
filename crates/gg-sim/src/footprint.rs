@@ -4,7 +4,6 @@
 use gg_core::math::DVec2;
 
 use crate::tile_gen::{Generator, mix};
-use crate::tile_map::Lookup;
 use crate::tile_world::{TileEdits, chunk_of};
 use crate::{Component, Entity, Reflect, Slope, TileMap, TileWorld, World};
 
@@ -190,7 +189,7 @@ pub fn fits(
     let [left, top, right, bottom] = rect;
     let tiles = (top..=bottom).flat_map(|row| (left..=right).map(move |column| [column, row]));
     if let Some(map) = world.get::<TileMap>(grid) {
-        let lookup = Lookup::new(&map.legend);
+        let lookup = map.legend.lookup();
         return tiles.into_iter().all(|[column, row]| {
             let (Ok(column), Ok(row)) = (u32::try_from(column), u32::try_from(row)) else {
                 return false;
@@ -204,7 +203,7 @@ pub fn fits(
     };
     // Its maker is made once, because making it digests the whole generator.
     let maker = crate::tile_world::maker(Generator::of(world, grid));
-    let lookup = Lookup::new(&world_tiles.legend);
+    let lookup = world_tiles.lookup();
     let mut level = None;
     tiles.into_iter().all(|tile| {
         if chunk_of(tile).is_none() {

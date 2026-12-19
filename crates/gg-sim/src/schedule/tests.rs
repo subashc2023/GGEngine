@@ -27,7 +27,7 @@ fn world_of(rows: &[String], hour: f64) -> World {
     let mut world = World::default();
     let map = TileMap {
         tiles: rows.to_vec(),
-        legend: vec![Tile::new('#', 0).solid(), Tile::new(' ', 1)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new(' ', 1)].into(),
         ..TileMap::default()
     };
     let body = RigidBody2D {

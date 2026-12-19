@@ -142,7 +142,7 @@ impl WorldColliders {
                 }
             };
             let made_by = (made.maker(), layers, footprints);
-            let lookup = lookup.get_or_insert_with(|| Lookup::new(&tiles.legend));
+            let lookup = lookup.get_or_insert_with(|| tiles.lookup());
             let collider = chunk_collider(rapier, (tiles, lookup), made_by, key, scale, rects);
             let (handle, built) = self.chunks.entry(key).or_insert((None, digest));
             replace(rapier, handle, collider, body);
@@ -159,7 +159,7 @@ impl WorldColliders {
         scale: Vec3,
     ) -> Vec<(ColliderHandle, SharedShape)> {
         let maker = maker(generator);
-        let lookup = Lookup::new(&tiles.legend);
+        let lookup = tiles.lookup();
         let mut layers = Box::new([0; AREA]);
         let mut rects = Vec::new();
         let mut shapes = Vec::new();

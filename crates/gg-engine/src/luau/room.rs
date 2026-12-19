@@ -1042,7 +1042,7 @@ mod tests {
             tiles.extend((1..64).map(|_| String::new()));
             let map = TileMap {
                 tiles,
-                legend: vec![crate::Tile::new('#', 0).solid()],
+                legend: vec![crate::Tile::new('#', 0).solid()].into(),
                 ..TileMap::default()
             };
             world.spawn((Transform::IDENTITY, map));

@@ -126,7 +126,8 @@ impl TileEdits {
     }
 
     /// The digest of chunk `key`'s changed tiles, 0 for an unchanged chunk. It changes as they do.
-    pub(crate) fn digest_of(&self, key: ChunkKey) -> u64 {
+    #[doc(hidden)]
+    pub fn digest_of(&self, key: ChunkKey) -> u64 {
         self.chunks
             .get(&Ordered::of(key))
             .map_or(0, |delta| delta.digest)

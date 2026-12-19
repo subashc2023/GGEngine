@@ -389,7 +389,7 @@ impl Colonists {
             .collect();
         let map = TileMap {
             tiles: rows,
-            legend: vec![Tile::new('#', 0).solid()],
+            legend: vec![Tile::new('#', 0).solid()].into(),
             ..TileMap::default()
         };
         let grid = PathGrid {
@@ -780,7 +780,7 @@ impl Layer for Movers {
         world.spawn((Transform::default(), TileMap::default(), generator));
         // A tile world made around a viewer standing still: the first tick makes its chunks.
         let tiles = TileWorld {
-            legend: vec![Tile::new('#', 0).solid()],
+            legend: vec![Tile::new('#', 0).solid()].into(),
             ..TileWorld::default()
         };
         world.spawn((Transform::default(), tiles, TileGen::default()));

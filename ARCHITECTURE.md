@@ -2694,7 +2694,7 @@ nothing.
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
 | Depth of field | Near and far fields gathered at height-scaled reduced size (2 px up to 1,200 rows, 3 up to 1,800, 4 up to 2,400), with optional temporal CoC resolve under TAA and a bilateral prefilter past the rings' reach | `depth of field coc resolve`, `depth of field downsample`, `… prefilter`, `… tiles`, `… dilate`, `… gather`, `depth of field` (`depth of field reduced`, `depth of field prefiltered`) | `depth_of_field.rs` |
 | Motion blur | McGuire et al.'s reconstruction filter | `motion blur velocity`, `… tiles`, `… neighbors`, `motion blur` (`view blurred`) | `motion_blur.rs` |
-| Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass. No last pass where the tonemapping blends the bloom in | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
+| Bloom | Downsample chain, upsample, blend. No last pass where the tonemapping blends the bloom in | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom` (`bloom 1`–`8`) | `bloom.rs` |
 | Lens | Chromatic aberration, vignette, grain | `lens` (`view lensed`) | `lens.rs` |
 | View blur | The view out of focus under its canvas, down and up bloom's chain | `view blur down 1`–`8`, `view blur up 1`–`7`, `view blur` (`view blur 1`–`8`, `view defocused`) | `view_blur.rs` |
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
@@ -2702,7 +2702,7 @@ nothing.
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
 | Path trace | Skips raster view, shadow, bounce light and effect passes (keeping skinning, sky prefiltering, and a minimal ID pass only when picks or outlines need IDs); runs opacity bakes, unified BLAS compaction, skinned refit and TLAS builds, parallel emitter light-tree build or refit, sky distribution, and paths in place of the view's light | `path traced opacity`, `build accel`, `path traced emitters *`, `path traced sky weights`, `path traced sky`, `path trace` (`path traced`) | `traced.rs`, `trace.rs`, `frame/plan.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
-| Tonemap | Into 8-bit sRGB, dithered, with the canvas over, after sharpening what the upscale drew; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
+| Tonemap | Sharpens what the upscale drew, blends late bloom, grades colors from an uploaded buffer, and tonemaps into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs`, `color_grading.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
 | Frame | Shows the view under the UI, tonemapping it there unless the tonemap pass ran; the other windows' UI | `frame`, `window` | `frame.rs` |
 
@@ -2918,11 +2918,12 @@ nothing.
   - Built-in shapes draw whole and forward. A frame of a few large triangles shades faster that
     way: the FPS demo's shapes took 0.6 ms more of a 3024×1890 frame through the visibility buffer
     on an M5 Max.
-  - They draw through mesh shaders where the device has them. Otherwise they draw as instances of a
-    124-triangle vertex draw, as on AMD's iGPU.
+  - They draw through mesh shaders where the device has them. Otherwise culling writes kept
+    meshlets' triangles into a transient index buffer drawn by `vkCmdDrawIndexedIndirect`, reusing
+    shaded vertices through first-vertex provoking for visibility IDs.
   - The shadow cascades cull and draw by meshlets only through mesh shaders. Through vertex shaders,
-    cascades draw by their levels' indices, which reuse shaded vertices. Depth alone needs no
-    meshlet IDs.
+    cascades draw by their levels' indices, which reuse shaded vertices without allocating extra
+    index buffers across cascade views. Depth alone needs no meshlet IDs.
   - A view's room for meshlets is capped. So runs of many instances, such as foliage, can't ask for
     more memory than the GPU gives and end the renderer.
   - A run without room draws by its indices that frame.
@@ -2937,7 +2938,8 @@ nothing.
   sprites draw from the chunks the view overlaps. Other views draw every tile and every sprite.
   - A tile world draws the chunks its view overlaps, at most 17 by 17 chunks, and in other views
     those within 96 tiles of the frame's origin. Drawing makes its own chunks, apart from the
-    world's, and keeps them 120 frames after the view leaves them. Each chunk's matrix is placed in
+    world's, caches each chunk's sprites in chunk-local space until its inputs change, and keeps
+    them 120 frames after the view leaves them. Each chunk's matrix is placed in
     `f64` from the frame's origin.
 - **Root sprites and root lines' items are indexed by chunks of 32 by 32 units.** A frame then
   visits only the chunks its view overlaps, grown by half a chunk
@@ -3464,12 +3466,12 @@ a mode games ship with.
 
 ### Antialiasing and post-processing
 
-- Order: antialiasing, the copy for reflections, the meter, depth of field, motion blur, bloom and
-  color grading, lens, upscaling, tonemap with the canvas over it.
+- Order: antialiasing, the copy for reflections, the meter, depth of field, motion blur, bloom,
+  lens, upscaling, color grading and tonemap with the canvas over it.
   - Depth of field and motion blur come before bloom, like Unreal orders them.
-  - Where the view isn't graded and no lens, blur or upscale reads it after the bloom, the
-    tonemapping blends the bloom in as it reads the view. Bloom's last pass would read and write
-    the view whole, and have TAA's resolve write its colors twice, because it writes over them.
+  - Color grading runs in the tonemapping from an uploaded buffer after sharpening and late bloom.
+    Where no lens, blur or upscale reads the view after the bloom, the tonemapping also blends the
+    bloom in as it reads the view, skipping bloom's last pass and TAA's second resolve write.
 - Depth of field is a thin lens, or a tilt-shift's band of rows.
   - Reduced texels scale with view height (2 px up to 1,200 rows, 3 up to 1,800, 4 up to 2,400) so
     the largest circle spans at most 12 texels and 4K gather work matches 1080p.

@@ -43,7 +43,7 @@ fn generator() -> TileGen {
 fn spawn_world(world: &mut World) -> Entity {
     let legend = ['g', 'd', '#', 'o'].map(|symbol| Tile::new(symbol, 0).solid());
     let tiles = TileWorld {
-        legend: legend.to_vec(),
+        legend: legend.into_iter().collect(),
         ..TileWorld::default()
     };
     world.spawn((Transform::IDENTITY, tiles, generator()))

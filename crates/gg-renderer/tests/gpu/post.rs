@@ -153,8 +153,8 @@ pub(crate) fn colors_past_a_half_float_show_as_its_brightest() {
 /// A bright square in the world blooms evenly and fades, and one on the canvas doesn't bloom.
 ///
 /// The canvas draws after the bloom. Both hold with or without TAA. Without bloom, nothing spreads.
-/// Where the view isn't graded, the tonemapping blends the bloom in, as bloom's own last pass does
-/// where it is.
+/// Where nothing reads the view after the bloom, the tonemapping blends the bloom in, as bloom's
+/// own last pass does where a lens reads it after, graded or not.
 /// No light passes the three levels' reach, 52.5 pixels in all:
 ///
 /// - each downsample into level k adds 2^(k + 1) pixels (13 taps, 2 texels out);
@@ -199,22 +199,24 @@ pub(crate) fn bloom_spreads_light_round_what_is_bright_and_no_further() {
     );
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let render = |renderer: &mut Renderer, stores: &mut Stores, bloom, antialiasing, grading| {
-        let mut pixels = Vec::new();
-        // Enough frames for TAA's history to settle.
-        for _ in 0..16 {
-            let data = RenderData {
-                bloom,
-                antialiasing,
-                color_grading: grading,
-                canvas: &canvas,
-                ..stores.data(viewport, viewpoint, &draws)
-            };
-            render_without_ui(renderer, data);
-            pixels = frame_pixels(renderer);
-        }
-        pixels
-    };
+    let render =
+        |renderer: &mut Renderer, stores: &mut Stores, bloom, antialiasing, grading, lens| {
+            let mut pixels = Vec::new();
+            // Enough frames for TAA's history to settle.
+            for _ in 0..16 {
+                let data = RenderData {
+                    bloom,
+                    antialiasing,
+                    color_grading: grading,
+                    lens,
+                    canvas: &canvas,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(renderer, data);
+                pixels = frame_pixels(renderer);
+            }
+            pixels
+        };
     let background = [CLEAR[0], CLEAR[1], CLEAR[2]].map(encoded);
     let background = [background[0], background[1], background[2], 255];
     let red = |pixels: &[u8], at: [u32; 2]| pixel_at(pixels, WIDTH, at)[0];
@@ -228,27 +230,75 @@ pub(crate) fn bloom_spreads_light_round_what_is_bright_and_no_further() {
         ]
     };
     let plain = ColorGrading::IDENTITY;
-    // A grading that changes no color by a level, which keeps bloom's last pass.
-    let barely = ColorGrading {
-        offset: Vec3::splat(1.0e-7),
+    let graded = ColorGrading {
+        temperature: 0.35,
+        contrast: 1.15,
+        saturation: 1.25,
         ..plain
+    };
+    // A lens that changes no color by a level, which keeps bloom's last pass.
+    let barely_lensed = Lens {
+        vignette: 1.0e-7,
+        ..Lens::NONE
     };
     // How many bytes of two frames differ by more than a level.
     let differing =
         |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count();
-    let unbloomed = render(&mut renderer, &mut stores, 0.0, Antialiasing::None, plain);
+    let unbloomed = render(
+        &mut renderer,
+        &mut stores,
+        0.0,
+        Antialiasing::None,
+        plain,
+        Lens::NONE,
+    );
     for d in [2, 8] {
         assert!(
             close(pixel_at(&unbloomed, WIDTH, [64 + d, 64]), background),
             "without bloom, the square's light spreads {d} pixels"
         );
     }
-    let bloomed = render(&mut renderer, &mut stores, 0.25, Antialiasing::None, plain);
-    let by_its_pass = render(&mut renderer, &mut stores, 0.25, Antialiasing::None, barely);
+    let bloomed = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::None,
+        plain,
+        Lens::NONE,
+    );
+    let by_its_pass = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::None,
+        plain,
+        barely_lensed,
+    );
     assert_eq!(
         differing(&bloomed, &by_its_pass),
         0,
         "the tonemapping blends the bloom in unlike bloom's last pass"
+    );
+    let graded_late = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::None,
+        graded,
+        Lens::NONE,
+    );
+    let graded_by_pass = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::None,
+        graded,
+        barely_lensed,
+    );
+    assert_eq!(
+        differing(&graded_late, &graded_by_pass),
+        0,
+        "graded, the tonemapping blends the bloom in unlike bloom's last pass"
     );
     let mut nearer = u8::MAX;
     for d in [2, 4, 8, 16, 24] {
@@ -288,15 +338,73 @@ pub(crate) fn bloom_spreads_light_round_what_is_bright_and_no_further() {
         assert_eq!(red(pixels, [192, 64]), 255, "the canvas's square shows");
     };
     canvas_light(&bloomed);
-    let antialiased = render(&mut renderer, &mut stores, 0.25, Antialiasing::Taa, plain);
+    let antialiased = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::Taa,
+        plain,
+        Lens::NONE,
+    );
     canvas_light(&antialiased);
     // Frames without TAA start the next TAA's history afresh, as they started this one's.
-    render(&mut renderer, &mut stores, 0.25, Antialiasing::None, plain);
-    let by_its_pass = render(&mut renderer, &mut stores, 0.25, Antialiasing::Taa, barely);
+    render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::None,
+        plain,
+        Lens::NONE,
+    );
+    let by_its_pass = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::Taa,
+        plain,
+        barely_lensed,
+    );
     assert_eq!(
         differing(&antialiased, &by_its_pass),
         0,
         "antialiased, the tonemapping blends the bloom in unlike bloom's last pass"
+    );
+    render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::None,
+        graded,
+        Lens::NONE,
+    );
+    let graded_taa_late = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::Taa,
+        graded,
+        Lens::NONE,
+    );
+    render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::None,
+        graded,
+        Lens::NONE,
+    );
+    let graded_taa_by_pass = render(
+        &mut renderer,
+        &mut stores,
+        0.25,
+        Antialiasing::Taa,
+        graded,
+        barely_lensed,
+    );
+    assert_eq!(
+        differing(&graded_taa_late, &graded_taa_by_pass),
+        0,
+        "antialiased and graded, the tonemapping blends the bloom in unlike bloom's last pass"
     );
     let light = around(&antialiased, 8);
     assert!(
@@ -572,6 +680,230 @@ pub(crate) fn color_grading_transforms_as_it_says() {
     );
     let [r, g, b, _] = middles(&gray_under_canvas)[0];
     assert!(r == g && g == b, "the world under the canvas isn't graded");
+
+    // A taller view (>= 32 px) so bloom has levels for routing, TAA, view-mode and kept-view
+    // checks.
+    const TALL: u32 = 64;
+    renderer.resize(WIDTH, TALL);
+    let tall_viewport = filling([WIDTH, TALL]);
+    let tall_viewpoint = pixel_viewpoint(TALL);
+    let mut tall_draws = Draws::default();
+    for (i, color) in COLORS.into_iter().enumerate() {
+        let at = Mat4::from_scale_rotation_translation(
+            Vec3::new(8.0, TALL as f32, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(i as f32 * 8.0 + 4.0 - WIDTH as f32 / 2.0, 0.0, 0.0),
+        );
+        tall_draws.push(square, flat, at, color.extend(1.0));
+    }
+    let golden = grades[6].1;
+    let differing =
+        |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+
+    // 1. Grading without bloom declares no bloom images.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            color_grading: golden,
+            list_images: true,
+            ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+        },
+    );
+    assert!(
+        !renderer
+            .images()
+            .iter()
+            .any(|image| image.name == "bloom 1"),
+        "grading without bloom declared bloom 1"
+    );
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            bloom: 0.25,
+            color_grading: golden,
+            list_images: true,
+            ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+        },
+    );
+    assert!(
+        renderer
+            .images()
+            .iter()
+            .any(|image| image.name == "bloom 1"),
+        "grading with bloom at {WIDTH}x{TALL} should declare bloom 1"
+    );
+
+    // 2. Graded view with TAA (bloom 0.0 and bloom 0.25) matches CPU reference and non-late path.
+    let mut taa_unbloomed = Vec::new();
+    for _ in 0..16 {
+        render_without_ui(
+            &mut renderer,
+            RenderData {
+                antialiasing: Antialiasing::Taa,
+                color_grading: golden,
+                ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+            },
+        );
+        taa_unbloomed = frame_pixels(&mut renderer);
+    }
+    for (i, color) in COLORS.into_iter().enumerate() {
+        let got = pixel_at(&taa_unbloomed, WIDTH, [i as u32 * 8 + 4, TALL / 2]);
+        let want = golden.graded(color).to_array().map(encoded);
+        let near = got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 1);
+        assert!(
+            near,
+            "TAA graded without bloom shows {color} as {got:?}, not {want:?}"
+        );
+    }
+    let barely_lensed = Lens {
+        vignette: 1.0e-7,
+        ..Lens::NONE
+    };
+    let mut render_taa_bloom = |lens: Lens| {
+        // Reset TAA history first so both runs see identical jitter history.
+        render_without_ui(
+            &mut renderer,
+            RenderData {
+                antialiasing: Antialiasing::None,
+                color_grading: golden,
+                ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+            },
+        );
+        let mut pixels = Vec::new();
+        for _ in 0..16 {
+            render_without_ui(
+                &mut renderer,
+                RenderData {
+                    antialiasing: Antialiasing::Taa,
+                    bloom: 0.25,
+                    color_grading: golden,
+                    lens,
+                    ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+                },
+            );
+            pixels = frame_pixels(&mut renderer);
+        }
+        pixels
+    };
+    let taa_bloom_late = render_taa_bloom(Lens::NONE);
+    let taa_bloom_composite = render_taa_bloom(barely_lensed);
+    assert_eq!(
+        differing(&taa_bloom_late, &taa_bloom_composite),
+        0,
+        "TAA graded with bloom late path differs from composite path"
+    );
+
+    // 3. ViewMode::Image("view colors") on a graded frame shows ungraded pixels.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            color_grading: golden,
+            view_mode: Some(ViewMode::Image("view colors")),
+            ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+        },
+    );
+    let view_colors = frame_pixels(&mut renderer);
+    for (i, color) in COLORS.into_iter().enumerate() {
+        let got = pixel_at(&view_colors, WIDTH, [i as u32 * 8 + 4, TALL / 2]);
+        let want = color.to_array().map(encoded);
+        let near = got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 1);
+        assert!(
+            near,
+            "ViewMode::Image(\"view colors\") on a graded frame showed {color} as {got:?}, not \
+             ungraded {want:?}"
+        );
+    }
+
+    // 4. Graded view under view_blur kept across frames renders graded on both direct and
+    // read-back tonemap paths.
+    let desaturated = ColorGrading {
+        saturation: 0.0,
+        ..ColorGrading::IDENTITY
+    };
+    let before_kept = renderer.frames_kept();
+    let mut drawn_blurred = Vec::new();
+    for frame in 0..=SETTLED {
+        render_without_ui(
+            &mut renderer,
+            RenderData {
+                color_grading: desaturated,
+                view_blur: 1.0,
+                ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+            },
+        );
+        assert_eq!(
+            renderer.frames_kept(),
+            before_kept,
+            "kept early at frame {frame}"
+        );
+        if frame == SETTLED {
+            drawn_blurred = frame_pixels(&mut renderer);
+        }
+    }
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            color_grading: desaturated,
+            view_blur: 1.0,
+            ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+        },
+    );
+    assert!(
+        renderer.frames_kept() > before_kept,
+        "blurred graded view wasn't kept after settling"
+    );
+    let kept_blurred = frame_pixels(&mut renderer);
+    assert_eq!(
+        differing(&drawn_blurred, &kept_blurred),
+        0,
+        "kept graded blurred view differs from its drawn frame"
+    );
+    for pixel in kept_blurred.as_chunks::<4>().0 {
+        assert!(
+            pixel[0] == pixel[1] && pixel[1] == pixel[2],
+            "kept blurred view wasn't graded to gray: {pixel:?}"
+        );
+    }
+    // Also exercise the kept view's kept-SDR tonemap pass (`read_view: true`).
+    let kept_before_read = renderer.frames_kept();
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            color_grading: desaturated,
+            view_blur: 1.0,
+            read_view: true,
+            ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+        },
+    );
+    assert!(
+        renderer.frames_kept() > kept_before_read,
+        "read_view unsettled kept graded blurred view"
+    );
+    let kept_read = frame_pixels(&mut renderer);
+    assert_eq!(
+        differing(&kept_blurred, &kept_read),
+        0,
+        "kept graded blurred view with read_view differs from direct tonemap"
+    );
+    // Confirm the same blurred scene ungraded has colored pixels.
+    render_without_ui(
+        &mut renderer,
+        RenderData {
+            color_grading: ColorGrading::IDENTITY,
+            view_blur: 1.0,
+            ..stores.data(tall_viewport, tall_viewpoint, &tall_draws)
+        },
+    );
+    let ungraded_blurred = frame_pixels(&mut renderer);
+    assert!(
+        ungraded_blurred
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0].abs_diff(p[2]) > 20),
+        "ungraded blurred view had no colored pixels to distinguish grading"
+    );
+
     shut_down(renderer);
     compare(
         "color_grading",

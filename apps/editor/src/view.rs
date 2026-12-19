@@ -1049,7 +1049,8 @@ mod tests {
             legend: vec![
                 gg_engine::Tile::new('#', 0).solid(),
                 gg_engine::Tile::new('.', 1),
-            ],
+            ]
+            .into(),
             ..gg_engine::TileMap::default()
         }
     }

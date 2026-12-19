@@ -2343,7 +2343,7 @@ mod tests {
                 |y: usize| (0..256).map(move |x| if (x + y).is_multiple_of(2) { '#' } else { '.' });
             let map = TileMap {
                 tiles: (0..256).map(|y| row(y).collect()).collect(),
-                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)].into(),
                 ..TileMap::default()
             };
             let body = RigidBody2D {
@@ -2390,7 +2390,7 @@ mod tests {
             tiles.extend(std::iter::repeat_n(String::new(), 32_000));
             let map = TileMap {
                 tiles,
-                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)].into(),
                 ..TileMap::default()
             };
             let body = RigidBody2D {
@@ -2403,7 +2403,7 @@ mod tests {
             // No solid tile: what's made is mostly the copy of the map the body keeps.
             let map = TileMap {
                 tiles: vec![".".repeat(200_000); 32],
-                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)].into(),
                 ..TileMap::default()
             };
             let body = RigidBody2D {
@@ -2471,7 +2471,7 @@ mod tests {
         tiles.extend(std::iter::repeat_n(String::new(), 640_000));
         let map = TileMap {
             tiles,
-            legend: vec![crate::Tile::new('#', 0).solid()],
+            legend: vec![crate::Tile::new('#', 0).solid()].into(),
             ..TileMap::default()
         };
         let body = RigidBody2D {
@@ -3243,7 +3243,7 @@ mod tests {
                 "#...#".into(),
                 "#####".into(),
             ],
-            legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+            legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)].into(),
             ..TileMap::default()
         };
         let body = RigidBody2D {
@@ -3318,7 +3318,7 @@ mod tests {
     fn rock(world: &mut World, width: usize, height: usize) -> Entity {
         let map = TileMap {
             tiles: vec!["#".repeat(width); height],
-            legend: vec![crate::Tile::new('#', 0).solid()],
+            legend: vec![crate::Tile::new('#', 0).solid()].into(),
             ..TileMap::default()
         };
         let body = RigidBody2D {

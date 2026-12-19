@@ -61,7 +61,7 @@ fn map() -> TileMap {
         .collect();
     TileMap {
         tiles,
-        legend: vec![Tile::new('#', 0).solid(), Tile::new('%', 1).solid()],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('%', 1).solid()].into(),
         ..TileMap::default()
     }
 }

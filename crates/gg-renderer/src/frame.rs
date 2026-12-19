@@ -32,10 +32,10 @@ use crate::upscale;
 use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
 use crate::{
-    AmbientOcclusion, Antialiasing, Channel, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN,
-    Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
-    ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure,
-    fog, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
+    AmbientOcclusion, Antialiasing, Channel, ColorGrading, DrawCounts, Fog, Hdr, ImagePlacement,
+    OFFSCREEN, Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind,
+    Renderer, ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field,
+    exposure, fog, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -366,7 +366,7 @@ struct Post {
     exposure: Option<exposure::Plan>,
     focus: Option<depth_of_field::Plan>,
     blur: Option<motion_blur::Plan>,
-    /// Blooms and grades the view, if it does either.
+    /// Blooms the view, if it blooms.
     bloom: Option<bloom::Plan>,
     lens: Option<lens::Plan>,
     /// Blurs the view under its canvas, if it's blurred.
@@ -406,6 +406,8 @@ struct Finish {
     /// The bloom the tonemapping blends into `shown`, where bloom's last pass doesn't run and the
     /// view shows its own colors.
     bloom: Option<bloom::Late>,
+    /// Whether the tonemapping applies the frame's color grading.
+    grades: bool,
     look: Look,
     /// What the view shows, tonemapped in 8-bit sRGB, and the pass tonemapping it, if the frame
     /// keeps it ([`Viewing::sdr_kept`]).
@@ -440,13 +442,16 @@ impl Finish {
             .chain(tonemapped.into_iter().flatten())
     }
 
-    /// How the frame's pass shows the view.
-    fn shown_as(&self) -> Shown {
+    /// How the frame's pass shows the view, with `grading` stamped into its [`Look`].
+    fn shown_as(&self, grading: u64) -> Shown {
         match self.kept {
             Some(image) => Shown::Image(image),
             None => Shown::Tonemapped(Tonemapped {
                 sources: self.sources(),
-                look: self.look,
+                look: Look {
+                    grading,
+                    ..self.look
+                },
             }),
         }
     }
@@ -789,6 +794,21 @@ fn show_pixels(
         *written = true;
     }
     Ok(Shown::Texture(texture.index(), pixels.placed()))
+}
+
+/// Uploads `color_grading` into `frame`'s arena when `grades`, returning its 16-byte-aligned
+/// device address, or 0 otherwise.
+fn upload_grading(
+    frame: &mut Frame<'_>,
+    grades: bool,
+    color_grading: &ColorGrading,
+) -> Result<u64> {
+    if !grades {
+        return Ok(0);
+    }
+    Ok(frame
+        .upload(bytemuck::bytes_of(&color_grading.data()))?
+        .address())
 }
 
 /// What a frame made ready before it plans its passes ([`Renderer::ready`]).
@@ -1444,7 +1464,8 @@ impl Renderer {
         // frame culled any.
         let (counts, shown, culled) = match planned {
             ViewPlan::View(view) => {
-                let shown = view.finish.shown_as();
+                let grading = upload_grading(&mut frame, view.finish.grades, &data.color_grading)?;
+                let shown = view.finish.shown_as(grading);
                 let inputs = record::ViewInputs {
                     data: &data,
                     viewing: &viewing,
@@ -1453,12 +1474,14 @@ impl Renderer {
                     occlusion_noise,
                     bounce_lit,
                 };
-                let (counts, culled) = recorder.record_view(&mut frame, view, &inputs)?;
+                let (counts, culled) = recorder.record_view(&mut frame, view, &inputs, grading)?;
                 (counts, Some((shown, size)), culled)
             }
             ViewPlan::Kept(kept) => {
-                let shown = kept.finish.shown_as();
-                let counts = recorder.record_kept(&mut frame, kept, &data, &viewing, exposure)?;
+                let grading = upload_grading(&mut frame, kept.finish.grades, &data.color_grading)?;
+                let shown = kept.finish.shown_as(grading);
+                let counts =
+                    recorder.record_kept(&mut frame, kept, &data, &viewing, exposure, grading)?;
                 (counts, Some((shown, size)), false)
             }
             ViewPlan::Pixels(pixels) => {

@@ -35,7 +35,7 @@ fn world_of(rows: &[&str], seed: u64) -> World {
     let mut world = World::seeded(seed);
     let map = TileMap {
         tiles: rows.iter().map(|row| (*row).to_owned()).collect(),
-        legend: vec![Tile::new('#', 0).solid(), Tile::new(' ', 1)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new(' ', 1)].into(),
         ..TileMap::default()
     };
     let body = RigidBody2D {

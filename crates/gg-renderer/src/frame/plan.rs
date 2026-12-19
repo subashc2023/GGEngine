@@ -516,8 +516,8 @@ impl Planner<'_> {
     ///   the drawn size.
     /// - Depth of field: those colors. Motion blur and the lens: their own, because they read the
     ///   pixels round each.
-    /// - Bloom and color grading: the colors the view shows. A bloom alone that only the
-    ///   tonemapping reads after writes none: the tonemapping blends it in ([`bloom::Late`]).
+    /// - Bloom: the colors the view shows. Where only the tonemapping reads them after, it writes
+    ///   none: the tonemapping blends the bloom in ([`bloom::Late`]).
     /// - The view's blur: its own.
     /// - The upscale, where the view is drawn below its size: colors of its own at the view's size,
     ///   unless TAA resolved at it, and IDs of their own where they're read.
@@ -560,28 +560,33 @@ impl Planner<'_> {
             depth,
             ..
         } = *drawn;
-        let blooms = bloom::blooms(data.bloom, post_size);
-        let grades = !data.color_grading.is_identity();
         let circle = (data.depth_of_field)
             .and_then(|focus| depth_of_field::Circle::new(focus, &data.viewpoint, post_size));
         let blur = data.motion_blur.filter(MotionBlur::blurs);
         let lensed = data.lens.shows();
-        // The tonemapping blends a bloom in where it reads the colors the bloom would write: no
-        // pass between them reads those colors, and bloom's last pass has no grading to do.
-        let late = blooms && !grades && !lensed && !upscaled && !view_blur::blurs(data.view_blur);
+        let routing = post_routing(
+            data,
+            post_size,
+            circle.is_some(),
+            blur.is_some(),
+            upscaled,
+            read_light,
+        );
         // Where the antialiasing's images start among the graph's own. A frame showing an image,
         // drawn without antialiasing, doesn't make them, so the image list leaves them out and
         // offers only what a show finds.
         let unlisted_from = data.list_images.then(|| graph.images().count());
         let taa = antialiased.then(|| {
-            // The resolve writes apart when what follows writes the resolved colors in place.
-            // That's depth of field, or bloom's last pass, unless motion blur wrote colors of its
-            // own before it. It does too where the light is read back, because nothing copies out
-            // of TAA's images, which are storage images.
-            let apart =
-                circle.is_some() || (blur.is_none() && (blooms || grades) && !late) || read_light;
             let drawn = [hdr, depth, motion];
-            taa_pass.plan(graph, resolved, number, size, view_size, drawn, apart)
+            taa_pass.plan(
+                graph,
+                resolved,
+                number,
+                size,
+                view_size,
+                drawn,
+                routing.taa_apart,
+            )
         });
         let coc = taa
             .as_ref()
@@ -637,8 +642,9 @@ impl Planner<'_> {
         let blur = blur
             .map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], post_size, size));
         let shown = blur.as_ref().map_or(shown, motion_blur::Plan::blurred);
-        let bloom = (blooms || grades)
-            .then(|| BloomPass::plan(graph, shown, post_size, data.bloom, grades, late));
+        let bloom = routing
+            .runs_bloom
+            .then(|| BloomPass::plan(graph, shown, post_size, data.bloom, routing.late));
         let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, post_size));
         let shown = lens.as_ref().map_or(shown, lens::Plan::lensed);
         let defocus = ViewBlurPass::plan(graph, data.view_blur, shown, post_size);
@@ -1224,13 +1230,14 @@ fn plan_finish(
         blurred: false,
         display: data.display,
         sharpness: 0.0,
+        grading: 0,
     };
-    let (shown, canvas, bloom, look) = match (&view_mode, &trace) {
+    let (shown, canvas, bloom, look, grades) = match (&view_mode, &trace) {
         (Some(plan), _) => {
             let tonemapper = plan.tonemapper(data.tonemapper);
-            (plan.shown(), None, None, Look { tonemapper, ..own })
+            (plan.shown(), None, None, Look { tonemapper, ..own }, false)
         }
-        (None, Some(plan)) => (plan.shown(), None, None, own),
+        (None, Some(plan)) => (plan.shown(), None, None, own, false),
         (None, None) => {
             // What the upscale pass drew is sharpened, unless it's blurred.
             let sharpened = viewing.upscaled && !showing.blurred;
@@ -1242,7 +1249,8 @@ fn plan_finish(
             let colors = showing
                 .colors
                 .expect("a view showing its own colors drew them");
-            (colors, showing.canvas, showing.bloom, look)
+            let grades = !data.color_grading.is_identity();
+            (colors, showing.canvas, showing.bloom, look, grades)
         }
     };
     let read_ids = (viewing.picks_read).then(|| {
@@ -1286,6 +1294,7 @@ fn plan_finish(
         shown,
         canvas,
         bloom,
+        grades,
         look,
         sdr,
         hdr,
@@ -1294,5 +1303,296 @@ fn plan_finish(
         outline,
         read_view,
         read_light,
+    }
+}
+
+/// Post-processing routing for bloom and TAA's separate output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PostRouting {
+    runs_bloom: bool,
+    late: bool,
+    taa_apart: bool,
+}
+
+/// Decides whether bloom runs, whether tonemapping blends it late, and whether TAA must write the
+/// view's colors apart from its history image.
+fn post_routing(
+    data: &RenderData<'_>,
+    post_size: [u32; 2],
+    has_dof: bool,
+    has_motion_blur: bool,
+    upscaled: bool,
+    read_light: bool,
+) -> PostRouting {
+    let runs_bloom = bloom::blooms(data.bloom, post_size);
+    let lensed = data.lens.shows();
+    // The tonemapping blends a bloom in where it reads the colors the bloom would write: no pass
+    // between them reads those colors.
+    let late = runs_bloom && !lensed && !upscaled && !view_blur::blurs(data.view_blur);
+    // The resolve writes apart when what follows writes the resolved colors in place. That's depth
+    // of field, or bloom's last pass, unless motion blur wrote colors of its own before it. It
+    // does too where the light is read back, because nothing copies out of TAA's images, which are
+    // storage images.
+    let taa_apart = has_dof || (!has_motion_blur && runs_bloom && !late) || read_light;
+    PostRouting {
+        runs_bloom,
+        late,
+        taa_apart,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_core::math::{DVec3, Mat4, Vec2};
+
+    use super::*;
+    use crate::display::OutputLight;
+    use crate::{
+        Antialiasing, ColorGrading, DisplayOutput, Draws, Lens, ShadowQuality, Tonemapper, Uploads,
+        Viewpoint, Viewport,
+    };
+
+    const SIZE: [u32; 2] = [64, 64];
+
+    fn graded() -> ColorGrading {
+        ColorGrading {
+            temperature: 0.35,
+            contrast: 1.15,
+            saturation: 1.25,
+            ..ColorGrading::IDENTITY
+        }
+    }
+
+    fn frame<'a>(uploads: &'a mut Uploads, draws: &'a Draws, canvas: &'a Draws) -> RenderData<'a> {
+        RenderData {
+            clear_color: [0.0; 4],
+            tonemapper: Tonemapper::PbrNeutral,
+            display: DisplayOutput::default(),
+            antialiasing: Antialiasing::Taa,
+            render_scale: 1.0,
+            exposure: 1.0,
+            auto_exposure: None,
+            from_viewport: false,
+            time: 0.0,
+            lights: &[],
+            sky: None,
+            atmosphere: None,
+            bloom: 0.0,
+            color_grading: graded(),
+            ambient_occlusion: None,
+            bounce_light: None,
+            fog: None,
+            reflections: None,
+            depth_of_field: None,
+            motion_blur: None,
+            shadow_quality: ShadowQuality::default(),
+            lens: Lens::NONE,
+            view_blur: 0.0,
+            viewport: Viewport {
+                origin: [0, 0],
+                size: SIZE,
+            },
+            viewpoint: Viewpoint::default(),
+            origin: DVec3::ZERO,
+            cut: false,
+            uploads,
+            draws,
+            canvas,
+            picks: &[],
+            read_picks: false,
+            outline: None,
+            read_view: false,
+            list_images: false,
+            pixels: None,
+            view_mode: None,
+        }
+    }
+
+    fn viewing<'a>(
+        tables: &'a Option<atmosphere::Plan>,
+        plan: &'a Option<sky::Plan>,
+    ) -> Viewing<'a> {
+        Viewing {
+            size: SIZE,
+            view_size: SIZE,
+            post_size: SIZE,
+            upscaled: false,
+            ids_read: false,
+            picks_read: false,
+            number: 1,
+            unjittered: Mat4::IDENTITY,
+            view_projection: Mat4::IDENTITY,
+            jitter: Vec2::ZERO,
+            antialiased: true,
+            smaa: false,
+            image_shown: None,
+            path_traced: None,
+            uses_queries: false,
+            raster_skipped: false,
+            ids_only: false,
+            emitter_room: 1,
+            baking: 0,
+            read_light: false,
+            atmosphere: None,
+            shining: &[],
+            image_sun: false,
+            sky: None,
+            tables,
+            plan,
+            held: None,
+            fogged: false,
+            fog_volume: None,
+            fog_first: 0,
+            bounce: None,
+            bounce_ao_spacing: None,
+            visibility_buffer: false,
+            glassy: false,
+            bends: false,
+            splits: false,
+            occluded: None,
+            occluded_against: None,
+            occlusion_size: SIZE,
+            reflected: None,
+            traced: None,
+            rt_reflections: false,
+            resolved: 0,
+            dof_coc: false,
+            dof_coc_first: 0,
+            reflections_first: 0,
+            occlusion_first: 0,
+            light: OutputLight::SDR,
+            sdr_kept: false,
+            hdr_kept: false,
+        }
+    }
+
+    /// Grading alone doesn't run bloom or split TAA; bloom blends late under TAA unless a pass
+    /// after bloom reads the view's colors.
+    #[test]
+    fn color_grading_does_not_force_bloom_or_separate_taa_output() {
+        let (mut uploads, draws, canvas) = (Uploads::default(), Draws::default(), Draws::default());
+        let data = frame(&mut uploads, &draws, &canvas);
+
+        // 1. Graded without bloom under TAA: no bloom pass, no separate TAA output.
+        let unbloomed = post_routing(&data, SIZE, false, false, false, false);
+        assert_eq!(
+            unbloomed,
+            PostRouting {
+                runs_bloom: false,
+                late: false,
+                taa_apart: false,
+            }
+        );
+
+        // 2. Graded with bloom under TAA (no lens/upscale/view_blur): bloom blends late in
+        // tonemapping and TAA writes in place.
+        let bloomed_data = RenderData {
+            bloom: 0.25,
+            ..data
+        };
+        let bloomed = post_routing(&bloomed_data, SIZE, false, false, false, false);
+        assert_eq!(
+            bloomed,
+            PostRouting {
+                runs_bloom: true,
+                late: true,
+                taa_apart: false,
+            }
+        );
+        let graph_with_colors = || {
+            let mut graph = Graph::default();
+            let colors = graph.hdr("view colors", SIZE);
+            graph.render(label!("view")).clear(colors, [0.0; 4]).add();
+            (graph, colors)
+        };
+        let (mut graph, colors) = graph_with_colors();
+        let late_plan = BloomPass::plan(&mut graph, colors, SIZE, bloomed_data.bloom, bloomed.late);
+        assert!(late_plan.late().is_some());
+
+        // 3. Graded with lens + bloom under TAA: composite pass runs and TAA writes apart.
+        let lensed_data = RenderData {
+            lens: Lens {
+                vignette: 0.5,
+                ..Lens::NONE
+            },
+            ..bloomed_data
+        };
+        let lensed = post_routing(&lensed_data, SIZE, false, false, false, false);
+        assert_eq!(
+            lensed,
+            PostRouting {
+                runs_bloom: true,
+                late: false,
+                taa_apart: true,
+            }
+        );
+        let (mut graph, colors) = graph_with_colors();
+        let early_plan = BloomPass::plan(&mut graph, colors, SIZE, lensed_data.bloom, lensed.late);
+        assert!(early_plan.late().is_none());
+    }
+
+    /// View modes showing an image or traced paths skip grading; the view's own colors and kept
+    /// blurred views grade iff color grading isn't the identity.
+    #[test]
+    fn plan_finish_and_plan_kept_gate_grading_by_view_source() {
+        let (mut uploads, draws, canvas) = (Uploads::default(), Draws::default(), Draws::default());
+        let (tables, plan) = (None, None);
+        let base_viewing = viewing(&tables, &plan);
+
+        let finish_for = |data: &RenderData<'_>, viewing: &Viewing<'_>| {
+            let mut graph = Graph::default();
+            let colors = graph.hdr("view colors", SIZE);
+            graph.render(label!("view")).clear(colors, [0.0; 4]).add();
+            let mut missing = None;
+            let showing = Showing {
+                colors: Some(colors),
+                blurred: false,
+                canvas: None,
+                bloom: None,
+                ids: None,
+                maps: None,
+                probes: None,
+            };
+            plan_finish(&mut graph, &mut missing, showing, None, data, viewing)
+        };
+
+        // Normal graded view grades; identity doesn't.
+        assert!(finish_for(&frame(&mut uploads, &draws, &canvas), &base_viewing).grades);
+        let ungraded = RenderData {
+            color_grading: ColorGrading::IDENTITY,
+            ..frame(&mut uploads, &draws, &canvas)
+        };
+        assert!(!finish_for(&ungraded, &base_viewing).grades);
+
+        // ViewMode::Image skips grading even when color_grading is non-identity.
+        let image_viewing = Viewing {
+            image_shown: Some("view colors"),
+            ..base_viewing
+        };
+        assert!(!finish_for(&frame(&mut uploads, &draws, &canvas), &image_viewing).grades);
+
+        // ViewMode::PathTraced skips grading whether tracing is on or off.
+        for traces in [true, false] {
+            let traced_viewing = Viewing {
+                path_traced: Some(traces),
+                ..base_viewing
+            };
+            assert!(!finish_for(&frame(&mut uploads, &draws, &canvas), &traced_viewing).grades);
+        }
+
+        // plan_kept grades iff color_grading isn't the identity.
+        let kept_grades = |data: &RenderData<'_>| {
+            let mut graph = Graph::default();
+            let mut missing = None;
+            plan_kept(&mut graph, &mut missing, data, &base_viewing, false)
+                .finish
+                .grades
+        };
+        assert!(kept_grades(&frame(&mut uploads, &draws, &canvas)));
+        let ungraded = RenderData {
+            color_grading: ColorGrading::IDENTITY,
+            ..frame(&mut uploads, &draws, &canvas)
+        };
+        assert!(!kept_grades(&ungraded));
     }
 }

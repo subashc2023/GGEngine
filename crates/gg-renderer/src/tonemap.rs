@@ -7,8 +7,9 @@
 //! ([`Hdr`](crate::Hdr)).
 //!
 //! Before all that, it sharpens the view's colors where the upscale pass drew them
-//! ([`upscale::SHARPNESS`](crate::upscale::SHARPNESS)), and blends the bloom into them where
-//! bloom's last pass doesn't ([`Late`]).
+//! ([`upscale::SHARPNESS`](crate::upscale::SHARPNESS)), blends the bloom into them where bloom's
+//! last pass doesn't ([`Late`]), and grades them where the view's color grading isn't the identity
+//! ([`ColorGrading`](crate::ColorGrading)).
 
 use std::mem::offset_of;
 use std::sync::Arc;
@@ -105,6 +106,9 @@ pub(crate) struct Look {
     /// How far the view's colors are sharpened before they're tonemapped, from 0 to 1
     /// ([`upscale::SHARPNESS`](crate::upscale::SHARPNESS)). 0 leaves them as drawn.
     pub(crate) sharpness: f32,
+    /// 16-byte-aligned device address of [`ColorGradingData`](crate::color_grading::ColorGradingData),
+    /// or 0 when ungraded.
+    pub(crate) grading: u64,
 }
 
 /// Maps the view's HDR colors into a target's light, pixel for pixel, and lays its canvas over
@@ -171,6 +175,7 @@ impl TonemapPass {
             bloom_size: bloom.map_or([0; 2], |bloom| bloom.size),
             bloom_share: bloom.map_or(0.0, |bloom| bloom.share),
             sharpness: look.sharpness,
+            grading: look.grading,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.draw(3, 1);
@@ -202,15 +207,19 @@ struct TonemapPush {
     bloom_size: [u32; 2],
     bloom_share: f32,
     sharpness: f32,
+    /// 16-byte-aligned device address of `ColorGradingData`, or 0 when ungraded.
+    grading: u64,
 }
 
 const _: () = {
+    assert!(cfg!(target_endian = "little"));
     assert!(size_of::<TonemapPush>() <= 128);
-    assert!(size_of::<TonemapPush>() == 64);
+    assert!(size_of::<TonemapPush>() == 72);
     assert!(offset_of!(TonemapPush, origin) == 0);
     assert!(offset_of!(TonemapPush, image) == 8);
     assert!(offset_of!(TonemapPush, bloom) == 44);
     assert!(offset_of!(TonemapPush, bloom_size) == 48);
     assert!(offset_of!(TonemapPush, bloom_share) == 56);
     assert!(offset_of!(TonemapPush, sharpness) == 60);
+    assert!(offset_of!(TonemapPush, grading) == 64);
 };

@@ -42,4 +42,7 @@ struct Run {
     uint2 vertices;
     // 1 if its shader casts what passes of the shadows' light, as glass's do, else 0.
     uint passes;
+    // First culled index in each view's culled index buffer, and how many indices it has room for.
+    uint index_first;
+    uint index_room;
 };

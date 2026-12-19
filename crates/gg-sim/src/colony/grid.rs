@@ -92,8 +92,7 @@ pub(crate) struct Classes<'w> {
 }
 
 impl<'w> Classes<'w> {
-    fn new(legend: &'w [crate::Tile], doors: &'w str) -> Self {
-        let lookup = Lookup::new(legend);
+    fn new(lookup: Lookup<'w>, doors: &'w str) -> Self {
         let mut classes = Self {
             lookup,
             doors,
@@ -181,14 +180,14 @@ impl<'w> Source<'w> {
             let width = width.unwrap_or_else(|| self::width(map));
             return Some(Self::Map {
                 map,
-                classes: Classes::new(&map.legend, doors),
+                classes: Classes::new(map.legend.lookup(), doors),
                 size: [width, map.tiles.len() as i64],
                 footprints,
             });
         }
         let tiles = world.get::<TileWorld>(grid)?;
         let maker = maker(Generator::of(world, grid));
-        let classes = Classes::new(&tiles.legend, doors);
+        let classes = Classes::new(tiles.lookup(), doors);
         let mut layers = [classes.of(' '); 256];
         if let Some(maker) = &maker {
             for (byte, class) in (0..=u8::MAX).zip(layers.iter_mut()) {
@@ -198,7 +197,7 @@ impl<'w> Source<'w> {
                 };
             }
         }
-        let decks = decks_of(world, grid).map(|decks| (decks, Classes::new(&decks.legend, doors)));
+        let decks = decks_of(world, grid).map(|decks| (decks, Classes::new(decks.lookup(), doors)));
         Some(Self::World {
             tiles,
             maker,
@@ -215,12 +214,12 @@ impl<'w> Source<'w> {
         let (legend, doors, kind, decks) = match self {
             Self::Map { map, size, .. } => {
                 let size = mix(size[0] as u64) ^ size[1] as u64;
-                (&map.legend, 0, size, None)
+                (map.legend.as_slice(), 0, size, None)
             }
             Self::World { tiles, decks, .. } => {
                 let made = Generator::of(world, grid).map_or(0, Generator::digest);
-                let decks = decks.as_ref().map(|(decks, _)| &decks.legend);
-                (&tiles.legend, 1, mix(made ^ 0x5a5a), decks)
+                let decks = decks.as_ref().map(|(decks, _)| decks.legend.as_slice());
+                (tiles.legend.as_slice(), 1, mix(made ^ 0x5a5a), decks)
             }
         };
         let mut state = mix(kind ^ doors);

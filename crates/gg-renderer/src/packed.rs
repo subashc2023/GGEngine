@@ -35,8 +35,7 @@ pub const MAX_MESHLET_VERTICES: u32 = 64;
 /// The most triangles a meshlet has: 124, not NVIDIA's 126, because meshoptimizer takes a multiple
 /// of 4.
 ///
-/// It is `MAX_TRIANGLES` in `shaders/model.slang`. That shader's vertex path draws each meshlet as
-/// this many triangles. The triangles past the meshlet's own draw nothing.
+/// It is `MAX_TRIANGLES` in `shaders/model.slang`.
 pub const MAX_MESHLET_TRIANGLES: u32 = 124;
 
 /// A model mesh's vertex as the GPU holds it.
@@ -200,7 +199,7 @@ pub(crate) struct MeshletBounds {
     radius: f32,
     /// [`Meshlet::cone`]'s bytes, the axis's X lowest.
     cone: u32,
-    triangles: u32,
+    pub(crate) triangles: u32,
 }
 
 const _: () = {

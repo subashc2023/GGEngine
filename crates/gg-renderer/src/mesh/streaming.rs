@@ -204,6 +204,8 @@ pub(crate) struct PlacedMeshlets {
     pub(crate) levels: Vec<[u32; 2]>,
     /// The most meshlets a level has.
     pub(crate) most: u32,
+    /// The most triangle indices a level has across its meshlets.
+    pub(crate) most_indices: u32,
 }
 
 /// An asset streaming to the GPU.
@@ -830,13 +832,25 @@ impl MeshPass {
                     indices,
                     lods: std::mem::replace(lods, Lods::whole(0)),
                     vertex_size: *vertex_size,
-                    meshlets: meshlets.take().map(|parts| PlacedMeshlets {
-                        first: meshlet_table.add(&parts.bounds),
-                        most: (parts.levels.iter())
-                            .map(|&[_, count]| count)
+                    meshlets: meshlets.take().map(|parts| {
+                        let most_indices = (parts.levels.iter())
+                            .map(|&[first, count]| {
+                                parts.bounds[first as usize..][..count as usize]
+                                    .iter()
+                                    .map(|b| 3 * b.triangles)
+                                    .sum()
+                            })
                             .max()
-                            .unwrap_or(0),
-                        levels: parts.levels,
+                            .unwrap_or(0);
+                        PlacedMeshlets {
+                            first: meshlet_table.add(&parts.bounds),
+                            most: (parts.levels.iter())
+                                .map(|&[_, count]| count)
+                                .max()
+                                .unwrap_or(0),
+                            most_indices,
+                            levels: parts.levels,
+                        }
                     }),
                     skinned: *skinned,
                     positions: positions.take().map(|positions| *positions),

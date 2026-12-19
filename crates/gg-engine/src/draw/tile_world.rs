@@ -2,10 +2,10 @@
 
 mod roofed;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gg_core::math::{DAffine3, DVec2, DVec3, Mat4, Vec2, Vec3, Vec4};
-use gg_renderer::{Draws, Sprite, SpriteSlots};
+use gg_renderer::{Draws, Sprite, SpriteSlots, Texture};
 
 use self::roofed::{COVERED, HIDES, Roofs};
 use super::chunks::ROWS;
@@ -16,13 +16,13 @@ use super::tile_map::{
 };
 use crate::jobs;
 use crate::sheet::Described;
-use crate::tile_gen::{Generator, Maker, levels};
+use crate::tile_gen::{Generator, Maker, levels, mix};
 use crate::tile_map::{Lookup, one};
 use crate::tile_world::{
     AREA, ChunkKey, Made, SIDE, TileWorld, around, chunk_corner, chunk_of, local_tile,
 };
 use crate::transform::from_origin;
-use crate::{Entity, EntityId, Joins, PathGrid, Slope, Tile, World, WorldColony};
+use crate::{Entity, EntityId, PathGrid, RoomRoof, Slope, Tile, World, WorldColony};
 
 /// The most chunks drawn each way from the chunk at the view's middle: 17 by 17 at most.
 const MOST_REACH: i32 = 8;
@@ -42,12 +42,44 @@ const MOST_LIFTED: usize = 4096;
 /// The most tiles up a room's roof draws.
 const MOST_RAISED: f32 = 16.0;
 
+/// The 8 chunk offsets around a chunk: edges first, then corners.
+const AROUND: [[i32; 2]; 8] = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+    [-1, -1],
+];
+
 /// How many tiles up a room's roof of `height` draws: none for a height that isn't a number.
 fn roof_height(height: f32) -> f32 {
     match height.is_nan() {
         true => 0.0,
         false => height.clamp(0.0, MOST_RAISED),
     }
+}
+
+/// One pooled slot in [`ChunkCache`].
+struct CacheSlot {
+    key: (EntityId, ChunkKey),
+    fingerprint: u64,
+    anim_digest: u64,
+    has_animated: bool,
+    built: bool,
+    last_frame: u64,
+    occupied: bool,
+    drawn: ChunkDrawn,
+}
+
+/// Pooled sprite cache across tile worlds and frames, keyed by `(EntityId, ChunkKey)`.
+#[derive(Default)]
+struct ChunkCache {
+    slots: Vec<CacheSlot>,
+    index: HashMap<(EntityId, ChunkKey), u32>,
+    free: Vec<u32>,
 }
 
 /// What drawing keeps of tile worlds between frames: each world's chunks lately seen, made.
@@ -63,9 +95,14 @@ pub(crate) struct WorldsDrawn {
     keys: Vec<ChunkKey>,
     /// `keys` and the chunks round them, as [`ringed`] puts them.
     ringed: Vec<ChunkKey>,
-    /// What each of `keys` draws, by its place in them. Those past the keys keep their room for
-    /// later frames.
-    chunks: Vec<ChunkDrawn>,
+    /// Cached chunk-local sprites, reused across frames while each chunk's fingerprint holds.
+    cache: ChunkCache,
+    /// Cache slot index for each key of `keys` this frame.
+    active_slots: Vec<u32>,
+    /// World-to-origin chunk transform for each key of `keys` this frame.
+    chunk_ats: Vec<Mat4>,
+    /// Chunks needing rebuild this frame: `(slot_idx_or_u32_max, index_in_keys, fingerprint)`.
+    dirty: Vec<(u32, usize, u64)>,
     /// What stands on the world for others ([`Stands`](crate::Stands)), with the chunk and slot
     /// it draws in: the chunk's row, the slot, the chunk's place in the keys, and how far down
     /// its tile it stands.
@@ -77,12 +114,19 @@ pub(crate) struct WorldsDrawn {
     stood: Vec<Standing>,
     /// The roofed tiles viewers stand under, which draw as themselves.
     lifted: HashSet<[i64; 2]>,
+    /// `lifted`'s tiles sorted by `(row, column)` for per-chunk range digests.
+    lifted_sorted: Vec<[i64; 2]>,
     /// The tiles a flood under a roof has yet to look round.
     flood: Vec<[i64; 2]>,
     /// Each world's rooms and their roof drawn lately, by ID, in ID order.
     roofs: Vec<(EntityId, Roofs, u64)>,
+    /// Monotonic counter passed to [`Roofs::new`] so recreated entities never collide `masks_gen`.
+    roof_epoch: u64,
     /// The doors walkers pass this frame, which draw open, in order of rows, then columns.
     passing: Vec<[i64; 2]>,
+    /// Count of chunk rebuilds, for unit tests.
+    #[cfg(test)]
+    rebuilds: u64,
 }
 
 /// What a chunk draws, as [`Looks::chunk`] builds it.
@@ -146,11 +190,30 @@ impl WorldsDrawn {
         self.frame += 1;
     }
 
-    /// Ends a frame: drops worlds this frame didn't draw.
+    /// Ends a frame: drops worlds this frame didn't draw and recycles stale cache slots.
     pub(super) fn finish(&mut self) {
         let frame = self.frame;
         self.worlds.retain(|&(_, _, drawn)| drawn == frame);
         self.roofs.retain(|&(_, _, drawn)| drawn == frame);
+        let cutoff = frame.saturating_sub(KEPT_FRAMES);
+        let Self { worlds, cache, .. } = self;
+        for (idx, slot) in cache.slots.iter_mut().enumerate() {
+            if !slot.occupied {
+                continue;
+            }
+            let alive = worlds
+                .binary_search_by_key(&slot.key.0, |(it, ..)| *it)
+                .is_ok();
+            if !alive || slot.last_frame < cutoff {
+                cache.index.remove(&slot.key);
+                slot.occupied = false;
+                slot.drawn.under.clear();
+                slot.drawn.over.clear();
+                slot.drawn.late.clear();
+                slot.drawn.rows = [0; SLOTS + 1];
+                cache.free.push(idx as u32);
+            }
+        }
     }
 
     /// How many chunks it keeps made, over every world.
@@ -260,12 +323,15 @@ impl WorldsDrawn {
             Some(roof) => {
                 let at = self.roofs.binary_search_by_key(&id, |(it, ..)| *it);
                 let at = at.unwrap_or_else(|at| {
-                    (self.roofs).insert(at, (id, Roofs::new(entity), self.frame));
+                    self.roof_epoch += 1;
+                    let roofs = Roofs::new(entity, self.roof_epoch);
+                    (self.roofs).insert(at, (id, roofs, self.frame));
                     at
                 });
                 let (_, roofs, drawn) = &mut self.roofs[at];
                 if roofs.entity() != entity {
-                    *roofs = Roofs::new(entity);
+                    self.roof_epoch += 1;
+                    *roofs = Roofs::new(entity, self.roof_epoch);
                 }
                 *drawn = self.frame;
                 let viewers = self.stood.iter().filter(|standing| standing.peeks);
@@ -286,35 +352,155 @@ impl WorldsDrawn {
                 }
             }
         }
+        self.lifted_sorted.clear();
+        if !self.lifted.is_empty() {
+            self.lifted_sorted.extend(self.lifted.iter().copied());
+            self.lifted_sorted
+                .sort_unstable_by_key(|&[column, row]| (row, column));
+        }
         let looks = Looks {
             lifted: Some(&self.lifted),
             passing: &self.passing,
             room_roof: roofs,
             ..looks
         };
-        if self.chunks.len() < keys.len() {
-            self.chunks.resize_with(keys.len(), ChunkDrawn::default);
-        }
-        let build = |key: ChunkKey, chunk: &mut ChunkDrawn| {
-            chunk.under.clear();
-            chunk.over.clear();
-            let Some(layers) = made.get(key) else {
-                chunk.rows = [0; SLOTS + 1];
-                return;
-            };
+        let world_digest = world_look_digest(
+            generator,
+            tiles,
+            looks.lookup.digest(),
+            looks.color,
+            room_roof,
+            described,
+        );
+        let anim_digest = world_anim_digest(tiles, looks.lookup.has_animated(), seconds);
+        self.active_slots.clear();
+        self.chunk_ats.clear();
+        self.dirty.clear();
+        let mut has_misses = false;
+        // Pass 1a: stamp all cache hits with this frame before any eviction runs.
+        for (key_idx, &key) in keys.iter().enumerate() {
             let [column, row] = chunk_corner(key);
             let corner = DVec3::new(column as f64, -(row as f64), 0.0);
             let at = from_origin(placed.matrix * DAffine3::from_translation(corner), origin);
-            let edits = [tiles.edits.chunk(key), tiles.floors.chunk(key)];
-            chunk.rows = looks.chunk(
-                (made, layers, edits),
+            self.chunk_ats.push(at);
+            let fp = chunk_fingerprint(
+                world_digest,
+                tiles,
+                &looks,
+                &self.lifted_sorted,
+                key,
                 [column, row],
-                at,
-                id,
-                [&mut chunk.under, &mut chunk.over, &mut chunk.late],
             );
-        };
-        build_chunks(&keys, &mut self.chunks[..keys.len()], &build);
+            if let Some(&slot) = self.cache.index.get(&(id, key)) {
+                let entry = &mut self.cache.slots[slot as usize];
+                entry.last_frame = self.frame;
+                self.active_slots.push(slot);
+                let valid = entry.built
+                    && entry.fingerprint == fp
+                    && (!entry.has_animated || entry.anim_digest == anim_digest);
+                if !valid {
+                    self.dirty.push((slot, key_idx, fp));
+                }
+            } else {
+                has_misses = true;
+                self.active_slots.push(u32::MAX);
+                self.dirty.push((u32::MAX, key_idx, fp));
+            }
+        }
+        // Pass 1b: claim free, evicted, or new slots for cache misses.
+        if has_misses {
+            for entry in &mut self.dirty {
+                if entry.0 != u32::MAX {
+                    continue;
+                }
+                let key_idx = entry.1;
+                let key = keys[key_idx];
+                let cache_key = (id, key);
+                let slot = if let Some(slot) = self.cache.free.pop() {
+                    let s = &mut self.cache.slots[slot as usize];
+                    s.key = cache_key;
+                    s.built = false;
+                    s.last_frame = self.frame;
+                    s.occupied = true;
+                    slot
+                } else if self.cache.index.len() >= MOST_KEPT
+                    && let Some(slot) = self
+                        .cache
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.occupied && s.last_frame + 1 < self.frame)
+                        .min_by_key(|(_, s)| s.last_frame)
+                        .map(|(i, _)| i as u32)
+                {
+                    let s = &mut self.cache.slots[slot as usize];
+                    self.cache.index.remove(&s.key);
+                    s.drawn.under.clear();
+                    s.drawn.over.clear();
+                    s.drawn.late.clear();
+                    s.drawn.rows = [0; SLOTS + 1];
+                    s.key = cache_key;
+                    s.built = false;
+                    s.last_frame = self.frame;
+                    s.occupied = true;
+                    slot
+                } else {
+                    let slot = self.cache.slots.len() as u32;
+                    self.cache.slots.push(CacheSlot {
+                        key: cache_key,
+                        fingerprint: 0,
+                        anim_digest: 0,
+                        has_animated: false,
+                        built: false,
+                        last_frame: self.frame,
+                        occupied: true,
+                        drawn: ChunkDrawn::default(),
+                    });
+                    // Keep `free` able to hold every slot so `finish()` never allocates.
+                    if self.cache.free.capacity() < self.cache.slots.len() {
+                        let need = self.cache.slots.len() - self.cache.free.len();
+                        self.cache.free.reserve(need);
+                    }
+                    slot
+                };
+                self.cache.index.insert(cache_key, slot);
+                self.active_slots[key_idx] = slot;
+                entry.0 = slot;
+            }
+        }
+        if !self.dirty.is_empty() {
+            #[cfg(test)]
+            {
+                self.rebuilds += self.dirty.len() as u64;
+            }
+            self.dirty.sort_unstable_by_key(|&(slot, ..)| slot);
+            let build = |key_idx: usize, fp: u64, slot: &mut CacheSlot| {
+                let key = keys[key_idx];
+                let chunk = &mut slot.drawn;
+                chunk.under.clear();
+                chunk.over.clear();
+                let Some(layers) = made.get(key) else {
+                    chunk.rows = [0; SLOTS + 1];
+                    slot.built = false;
+                    slot.has_animated = false;
+                    return;
+                };
+                let corner = chunk_corner(key);
+                let edits = [tiles.edits.chunk(key), tiles.floors.chunk(key)];
+                let (rows, has_animated) = looks.chunk(
+                    (made, layers, edits),
+                    corner,
+                    id,
+                    [&mut chunk.under, &mut chunk.over, &mut chunk.late],
+                );
+                chunk.rows = rows;
+                slot.fingerprint = fp;
+                slot.anim_digest = anim_digest;
+                slot.has_animated = has_animated;
+                slot.built = true;
+            };
+            build_dirty(&mut self.cache.slots, 0, &self.dirty, &build);
+        }
         // What stands on the world for others, raised to the ground under it.
         self.walkers.clear();
         let up = placed.matrix.matrix3.y_axis.as_vec3();
@@ -358,14 +544,29 @@ impl WorldsDrawn {
                 .then(a.3.total_cmp(&b.3))
                 .then(drawn_a.2.cmp(&drawn_b.2))
         });
-        let chunks = &self.chunks[..keys.len()];
         self.ordered.clear();
-        order(&keys, chunks, &self.walkers, &mut self.ordered);
+        order(
+            &keys,
+            &self.active_slots,
+            &self.cache.slots,
+            &self.chunk_ats,
+            &self.walkers,
+            &mut self.ordered,
+        );
         self.keys = keys;
         self.walkers.clear();
-        let unders: usize = chunks.iter().map(|chunk| chunk.under.len()).sum();
+        let unders: usize = self
+            .active_slots
+            .iter()
+            .map(|&slot| self.cache.slots[slot as usize].drawn.under.len())
+            .sum();
         let slots = draws.sprite_slots(unders + self.ordered.len());
-        let sprites = (chunks, &self.ordered[..]);
+        let sprites = (
+            &self.active_slots[..],
+            &self.cache.slots[..],
+            &self.chunk_ats[..],
+            &self.ordered[..],
+        );
         let shaded =
             |light: [Vec3; 4], shade: [f32; 4]| std::array::from_fn(|at| light[at] * shade[at]);
         match (lights.map(id.get()), looks.shades()) {
@@ -424,72 +625,348 @@ fn made_for<'w>(
     made
 }
 
-/// Runs `build` on each of `keys` with its chunk of `chunks`, the one in its place.
-///
-/// Splits the keys in two, for two jobs, until a job has a chunk.
-fn build_chunks(
-    keys: &[ChunkKey],
-    chunks: &mut [ChunkDrawn],
-    build: &(impl Fn(ChunkKey, &mut ChunkDrawn) + Sync),
-) {
-    if keys.len() < 2 {
-        for (&key, chunk) in keys.iter().zip(chunks) {
-            let _zone = gg_core::zone!("tile chunk");
-            build(key, chunk);
-        }
-        return;
+/// Splitmix64 incremental hasher for chunk cache fingerprints.
+struct Hasher(u64);
+
+impl Hasher {
+    fn new(seed: u64) -> Self {
+        Self(seed)
     }
-    let mid = keys.len() / 2;
-    let (keys_a, keys_b) = keys.split_at(mid);
-    let (chunks_a, chunks_b) = chunks.split_at_mut(mid);
-    jobs::join(
-        || build_chunks(keys_a, chunks_a, build),
-        || build_chunks(keys_b, chunks_b, build),
-    );
+
+    fn word(&mut self, word: u64) {
+        self.0 = mix(self.0 ^ word);
+    }
+
+    fn text(&mut self, text: &str) {
+        self.word(text.len() as u64);
+        for &byte in text.as_bytes() {
+            self.word(u64::from(byte));
+        }
+    }
+
+    fn tile(&mut self, tile: &Tile) {
+        self.text(&tile.symbol);
+        self.word(u64::from(tile.cell) << 32 | u64::from(tile.variants));
+        self.word(u64::from(tile.frames) << 32 | u64::from(tile.rate.to_bits()));
+        self.word(
+            u64::from(tile.glow.to_bits()) << 32
+                | u64::from(tile.solid) << 8
+                | u64::from(tile.joins as u8),
+        );
+        self.text(&tile.joins_with);
+        self.text(&tile.under);
+    }
+
+    fn option_texture(&mut self, texture: Option<Texture>) {
+        match texture {
+            None => self.word(0),
+            Some(texture) => {
+                self.word(1);
+                self.word(u64::from(texture.index()));
+            }
+        }
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+    }
 }
 
-/// Runs `fill` on each sprite of `chunks` and `ordered` with `slots` and its slot, in the order
-/// drawn: every chunk's `under`, then `ordered`. Past the draws' cap, `slots` has room for only
-/// the first sprites.
+/// Whether `tile` animates across frames over time.
+fn is_animated(tile: &Tile) -> bool {
+    tile.frames > 1 && tile.rate > 0.0 && tile.rate.is_finite()
+}
+
+/// Fingerprint of a world's look inputs shared by all its chunks this frame.
+fn world_look_digest(
+    generator: Option<Generator<'_>>,
+    tiles: &TileWorld,
+    legend_digest: u64,
+    color: Vec4,
+    room_roof: Option<&RoomRoof>,
+    described: Option<&Described>,
+) -> u64 {
+    let mut h = Hasher::new(0x6a09_e667_f3bc_c909);
+    match generator {
+        None => h.word(0),
+        Some(Generator::Side(side)) => {
+            h.word(1);
+            h.word(side.digest());
+        }
+        Some(Generator::Terrain(terrain)) => {
+            h.word(2);
+            h.word(terrain.digest());
+        }
+    }
+    h.option_texture(tiles.sheet);
+    h.word(u64::from(tiles.columns) << 32 | u64::from(tiles.rows));
+    h.word(u64::from(color.x.to_bits()) << 32 | u64::from(color.y.to_bits()));
+    h.word(u64::from(color.z.to_bits()) << 32 | u64::from(color.w.to_bits()));
+    h.word(u64::from(tiles.sampler.index()) << 32 | u64::from(tiles.level_shade.to_bits()));
+    h.word(legend_digest);
+    match &tiles.cliffs {
+        None => h.word(0),
+        Some(tile) => {
+            h.word(1);
+            h.tile(tile);
+        }
+    }
+    match &tiles.ramps {
+        None => h.word(0),
+        Some(tile) => {
+            h.word(1);
+            h.tile(tile);
+        }
+    }
+    h.word(tiles.roofs.len() as u64);
+    for roof in &tiles.roofs {
+        h.text(&roof.over);
+        h.text(&roof.symbol);
+    }
+    match room_roof {
+        None => h.word(0),
+        Some(roof) => {
+            h.word(1);
+            h.text(&roof.symbol);
+            h.word(u64::from(roof.eaves) << 32 | u64::from(roof_height(roof.height).to_bits()));
+        }
+    }
+    h.word(tiles.open_doors.len() as u64);
+    for door in &tiles.open_doors {
+        h.text(&door.over);
+        h.text(&door.symbol);
+    }
+    match described {
+        None => h.word(0),
+        Some(described) => {
+            h.word(1);
+            let cells = &described.cells;
+            h.word(u64::from(cells.size[0]) << 32 | u64::from(cells.size[1]));
+            h.word(u64::from(cells.cell[0]) << 32 | u64::from(cells.cell[1]));
+            h.word(u64::from(cells.gutter) << 32 | u64::from(cells.columns));
+            h.word(u64::from(cells.tiles[0].to_bits()) << 32 | u64::from(cells.tiles[1].to_bits()));
+            h.word(u64::from(cells.pivot[0].to_bits()) << 32 | u64::from(cells.pivot[1].to_bits()));
+            h.word(u64::from(cells.normal) | (u64::from(cells.surface) << 1));
+            h.option_texture(described.normal);
+            h.option_texture(described.surface);
+        }
+    }
+    h.finish()
+}
+
+/// Digest of the discrete animation frames of every animated tile in `tiles` at `seconds`.
+fn world_anim_digest(tiles: &TileWorld, legend_animated: bool, seconds: f64) -> u64 {
+    let mut h = Hasher::new(0x9b05_688c_2b3e_6c1f);
+    let legend_len = tiles.legend.len();
+    if legend_animated {
+        for (idx, tile) in tiles.legend.iter().enumerate() {
+            if is_animated(tile) {
+                let frame =
+                    ((seconds * f64::from(tile.rate)) as u64 % u64::from(tile.frames)) as u32;
+                h.word(idx as u64);
+                h.word(u64::from(frame));
+            }
+        }
+    }
+    for (offset, tile) in tiles.cliffs.iter().chain(&tiles.ramps).enumerate() {
+        if is_animated(tile) {
+            let frame = ((seconds * f64::from(tile.rate)) as u64 % u64::from(tile.frames)) as u32;
+            h.word((legend_len + offset) as u64);
+            h.word(u64::from(frame));
+        }
+    }
+    h.finish()
+}
+
+/// Digest of tiles from `sorted` (ordered by `(row, column)`) overlapping the 1-tile halo around
+/// the chunk at `corner`. Returns `0` when empty or disjoint.
+fn range_digest(sorted: &[[i64; 2]], corner: [i64; 2]) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let min_c = corner[0].saturating_sub(1);
+    let max_c = corner[0].saturating_add(i64::from(SIDE));
+    let min_r = corner[1].saturating_sub(1);
+    let max_r = corner[1].saturating_add(i64::from(SIDE));
+    let start = sorted.partition_point(|&[_, r]| r < min_r);
+    let mut state = 0u64;
+    for &[c, r] in &sorted[start..] {
+        if r > max_r {
+            break;
+        }
+        if c >= min_c && c <= max_c {
+            state = mix(state ^ c as u64);
+            state = mix(state ^ r as u64);
+        }
+    }
+    state
+}
+
+/// Per-chunk invalidation fingerprint seeded with `world_digest`.
+fn chunk_fingerprint(
+    world_digest: u64,
+    tiles: &TileWorld,
+    looks: &Looks<'_>,
+    lifted_sorted: &[[i64; 2]],
+    key: ChunkKey,
+    corner: [i64; 2],
+) -> u64 {
+    let mut h = Hasher::new(world_digest);
+    let has_edits = !tiles.edits.is_empty();
+    let has_floors = !tiles.floors.is_empty();
+    h.word(if has_edits {
+        tiles.edits.digest_of(key)
+    } else {
+        0
+    });
+    h.word(if has_floors {
+        tiles.floors.digest_of(key)
+    } else {
+        0
+    });
+    if looks.neighbors {
+        for [dx, dy] in AROUND {
+            let (ed, fl) = match (key[0].checked_add(dx), key[1].checked_add(dy)) {
+                (Some(nx), Some(ny)) => {
+                    let nkey = [nx, ny];
+                    let ed = if has_edits {
+                        tiles.edits.digest_of(nkey)
+                    } else {
+                        0
+                    };
+                    let fl = if has_floors {
+                        tiles.floors.digest_of(nkey)
+                    } else {
+                        0
+                    };
+                    (ed, fl)
+                }
+                _ => (0, 0),
+            };
+            h.word(ed);
+            h.word(fl);
+        }
+    }
+    h.word(range_digest(looks.passing, corner));
+    h.word(range_digest(lifted_sorted, corner));
+    if let Some((roofs, ..)) = looks.room_roof {
+        h.word(roofs.masks_gen());
+        h.word(range_digest(roofs.lifted_sorted(), corner));
+    }
+    h.finish()
+}
+
+/// Runs `build` on each dirty `(slot, key_idx, fp)` entry in `dirty` (sorted by strictly ascending
+/// `slot`), splitting `slots` (which begins at cache index `base`) in two for `jobs::join` without
+/// allocating.
+fn build_dirty(
+    slots: &mut [CacheSlot],
+    base: usize,
+    dirty: &[(u32, usize, u64)],
+    build: &(impl Fn(usize, u64, &mut CacheSlot) + Sync),
+) {
+    match dirty {
+        [] => {}
+        &[(slot, key_idx, fp)] => {
+            let _zone = gg_core::zone!("tile chunk");
+            build(key_idx, fp, &mut slots[slot as usize - base]);
+        }
+        _ => {
+            let mid = dirty.len() / 2;
+            let (dirty_a, dirty_b) = dirty.split_at(mid);
+            let split = dirty_b[0].0 as usize - base;
+            let (slots_a, slots_b) = slots.split_at_mut(split);
+            let base_b = base + split;
+            jobs::join(
+                || build_dirty(slots_a, base, dirty_a, build),
+                || build_dirty(slots_b, base_b, dirty_b, build),
+            );
+        }
+    }
+}
+
+/// Runs `fill` on each sprite of the active chunks' `under` and `ordered` with `slots` and its
+/// slot, in the order drawn: every chunk's `under` (composed with its chunk transform), then
+/// `ordered`. Past the draws' cap, `slots` has room for only the first sprites.
 fn fill_all(
-    (chunks, ordered): (&[ChunkDrawn], &[Drawn]),
+    (active, cache, ats, ordered): (&[u32], &[CacheSlot], &[Mat4], &[Drawn]),
     slots: SpriteSlots<'_>,
     fill: &(impl Fn(&mut SpriteSlots<'_>, usize, &Drawn) + Sync),
 ) {
-    let unders = chunks.iter().map(|chunk| chunk.under.len()).sum::<usize>();
+    let unders: usize = active
+        .iter()
+        .map(|&slot| cache[slot as usize].drawn.under.len())
+        .sum();
     let unders = unders.min(slots.len());
     let (under, rest) = slots.split_at(unders);
     let ordered = &ordered[..rest.len()];
     jobs::join(
-        || fill_unders(chunks, under, fill),
+        || fill_unders(active, cache, ats, under, fill),
         || fill_slots(ordered, rest, fill),
     );
 }
 
-/// Runs `fill` on each of `chunks`' `under` sprites with `slots` and its slot, in turn. `slots`
-/// may have room for only the first.
+/// Runs `fill` on each active chunk's `under` sprites composed with its chunk transform `at`, in
+/// turn. `slots` may have room for only the first.
 ///
 /// Splits the chunks in two, for two jobs, until a job has a chunk.
 fn fill_unders(
-    chunks: &[ChunkDrawn],
+    active: &[u32],
+    cache: &[CacheSlot],
+    ats: &[Mat4],
     slots: SpriteSlots<'_>,
     fill: &(impl Fn(&mut SpriteSlots<'_>, usize, &Drawn) + Sync),
 ) {
-    match chunks {
+    match active {
         [] => {}
-        [chunk] => fill_slots(&chunk.under[..slots.len()], slots, fill),
+        &[slot] => {
+            let under = &cache[slot as usize].drawn.under;
+            fill_local_slots(&under[..slots.len()], ats[0], slots, fill);
+        }
         _ => {
-            let mid = chunks.len() / 2;
-            let unders = chunks[..mid].iter().map(|chunk| chunk.under.len());
-            let unders = unders.sum::<usize>().min(slots.len());
+            let mid = active.len() / 2;
+            let unders: usize = active[..mid]
+                .iter()
+                .map(|&slot| cache[slot as usize].drawn.under.len())
+                .sum();
+            let unders = unders.min(slots.len());
             let (slots_a, slots_b) = slots.split_at(unders);
-            let (chunks_a, chunks_b) = chunks.split_at(mid);
+            let (active_a, active_b) = active.split_at(mid);
+            let (ats_a, ats_b) = ats.split_at(mid);
             jobs::join(
-                || fill_unders(chunks_a, slots_a, fill),
-                || fill_unders(chunks_b, slots_b, fill),
+                || fill_unders(active_a, cache, ats_a, slots_a, fill),
+                || fill_unders(active_b, cache, ats_b, slots_b, fill),
             );
         }
     }
+}
+
+/// Runs `fill` on each chunk-local sprite of `sprites`, composed with `at`, into `slots`.
+///
+/// Splits sprites in two at a multiple of [`ROWS`], for two jobs, until runs are that many or
+/// fewer.
+fn fill_local_slots(
+    sprites: &[Drawn],
+    at: Mat4,
+    mut slots: SpriteSlots<'_>,
+    fill: &(impl Fn(&mut SpriteSlots<'_>, usize, &Drawn) + Sync),
+) {
+    let len = sprites.len();
+    if len <= ROWS {
+        let _zone = (len == ROWS).then(|| gg_core::zone!("tile sprites"));
+        for (slot, &(local, sprite, id, spot, shade)) in sprites.iter().enumerate() {
+            let drawn = (at * local, sprite, id, spot, shade);
+            fill(&mut slots, slot, &drawn);
+        }
+        return;
+    }
+    let mid = len.div_ceil(ROWS) / 2 * ROWS;
+    let (slots_a, slots_b) = slots.split_at(mid);
+    let (sprites_a, sprites_b) = sprites.split_at(mid);
+    jobs::join(
+        || fill_local_slots(sprites_a, at, slots_a, fill),
+        || fill_local_slots(sprites_b, at, slots_b, fill),
+    );
 }
 
 /// Runs `fill` on each of `sprites` with `slots` and its slot, the one in its place.
@@ -522,10 +999,18 @@ fn fill_slots(
 /// place in the keys, how far down its tile it stands; then its sprite.
 type Walker = ((i32, u32, u32, f64), Drawn);
 
-/// Pushes `chunks`' `over` sprites onto `ordered` nearest last: slot by slot ([`Rows`]), each slot
-/// across the chunks of its row of chunks, a chunk each of `keys`, rows of chunks first. Each of
-/// `walkers`, in the order they draw, follows its chunk's slot.
-fn order(keys: &[ChunkKey], chunks: &[ChunkDrawn], walkers: &[Walker], ordered: &mut Vec<Drawn>) {
+/// Pushes active chunks' `over` sprites (composed with each chunk's transform) onto `ordered`
+/// nearest last: slot by slot ([`Rows`]), each slot across the chunks of its row of chunks, a
+/// chunk each of `keys`, rows of chunks first. Each of `walkers` (already world-space), in the
+/// order they draw, follows its chunk's slot.
+fn order(
+    keys: &[ChunkKey],
+    active: &[u32],
+    cache: &[CacheSlot],
+    ats: &[Mat4],
+    walkers: &[Walker],
+    ordered: &mut Vec<Drawn>,
+) {
     let mut walkers = walkers.iter().peekable();
     let mut first = 0;
     while first < keys.len() {
@@ -534,9 +1019,13 @@ fn order(keys: &[ChunkKey], chunks: &[ChunkDrawn], walkers: &[Walker], ordered: 
             .find(|&at| keys[at][1] != row)
             .unwrap_or(keys.len());
         for slot in 0..SLOTS {
-            for (index, chunk) in (first..last).zip(&chunks[first..last]) {
-                let [from, to] = [chunk.rows[slot], chunk.rows[slot + 1]].map(|at| at as usize);
-                ordered.extend_from_slice(&chunk.over[from..to]);
+            for index in first..last {
+                let chunk = &cache[active[index] as usize].drawn;
+                let at = ats[index];
+                let [from, to] = [chunk.rows[slot], chunk.rows[slot + 1]].map(|i| i as usize);
+                ordered.extend(chunk.over[from..to].iter().map(
+                    |&(local, sprite, id, spot, shade)| (at * local, sprite, id, spot, shade),
+                ));
                 let here = (row, slot as u32, index as u32);
                 while let Some((_, drawn)) =
                     walkers.next_if(|((row, slot, index, _), _)| (*row, *slot, *index) == here)
@@ -625,7 +1114,7 @@ struct Looks<'w> {
     /// The doors walkers pass this frame, in order of rows, then columns.
     passing: &'w [[i64; 2]],
     /// The roof over rooms: what it covers this frame, the tile it draws as, and how many tiles
-    /// up ([`RoomRoof`](crate::RoomRoof)).
+    /// up ([`RoomRoof`]).
     room_roof: Option<(&'w Roofs, &'w Tile, f32)>,
 }
 
@@ -641,10 +1130,10 @@ impl<'w> Looks<'w> {
         tint: Vec4,
         seconds: f64,
     ) -> Self {
-        let lookup = Lookup::new(&tiles.legend);
+        let lookup = tiles.lookup();
         let ground = lookup.has_ground();
         let levels = tiles.cliffs.is_some() || tiles.ramps.is_some();
-        let sides = (tiles.legend.iter()).any(|tile| tile.joins == Joins::Sides);
+        let sides = lookup.has_sides();
         // Last to first, so the first that names a character counts.
         let table = |pairs: &mut dyn DoubleEndedIterator<Item = (&str, &str)>| {
             let mut table = [0; 128];
@@ -831,21 +1320,50 @@ impl<'w> Looks<'w> {
         (1.0 - self.tiles.level_shade * below).max(0.0)
     }
 
-    /// Pushes what the chunk whose top left tile is at `corner`, a column and row, draws at `at`:
-    /// onto `out`'s first the lowest level's ground pieces, and onto its second, by slot
-    /// ([`Rows`]), what's ordered among what stands. Its tiles are its made `layers` but where
-    /// `edits`' first changes them, and its floors `edits`' second. `out`'s third holds a row's
-    /// late pieces until the row is drawn. Returns where each slot begins in `out`'s second.
+    /// Pushes what the chunk whose top left tile is at `corner`, a column and row, draws in
+    /// chunk-local coordinates: onto `out`'s first the lowest level's ground pieces, and onto its
+    /// second, by slot ([`Rows`]), what's ordered among what stands. Its tiles are its made
+    /// `layers` but where `edits`' first changes them, and its floors `edits`' second. `out`'s
+    /// third holds a row's late pieces until the row is drawn. Returns where each slot begins in
+    /// `out`'s second, and whether any emitted sprite came from an animated tile.
     fn chunk(
         &self,
         (made, layers, [edits, floored]): (&Made, &[u8; AREA], [Changed<'_>; 2]),
         corner: [i64; 2],
-        at: Mat4,
         id: EntityId,
         [under, out, late]: [&mut Vec<Drawn>; 3],
-    ) -> Rows {
+    ) -> (Rows, bool) {
+        // Fast skip for empty chunks without a generator before zeroing the ring buffers.
+        if edits.is_empty()
+            && floored.is_empty()
+            && !self.levels
+            && self.room_roof.is_none()
+            && self.roof_over(' ', NO_FLOOR).is_none()
+            && self.open(' ').is_none()
+            && self.lookup.tile(' ').is_none()
+            && self.lookup.ground(' ').is_none()
+            && made.maker().is_none()
+        {
+            let empty_neighbors = !self.neighbors
+                || (self.tiles.edits.is_empty() && self.tiles.floors.is_empty())
+                || chunk_of(corner).is_some_and(|(key, _)| {
+                    AROUND.into_iter().all(|[dx, dy]| {
+                        let (Some(nx), Some(ny)) = (key[0].checked_add(dx), key[1].checked_add(dy))
+                        else {
+                            return true;
+                        };
+                        (self.tiles.edits.is_empty() || self.tiles.edits.chunk([nx, ny]).is_empty())
+                            && (self.tiles.floors.is_empty()
+                                || self.tiles.floors.chunk([nx, ny]).is_empty())
+                    })
+                });
+            if empty_neighbors {
+                return ([out.len() as u32; SLOTS + 1], false);
+            }
+        }
         let tiles = self.tiles;
         let mut rows = [0; SLOTS + 1];
+        let mut has_animated = false;
         // The chunk's characters and made bytes and, where tiles join, those of a tile round it.
         let mut ring = [' '; RING * RING];
         let mut floors = [NO_FLOOR; RING * RING];
@@ -920,7 +1438,7 @@ impl<'w> Looks<'w> {
             && ring.iter().all(|&symbol| symbol == ' ')
             && floors.iter().all(|&floor| floor == NO_FLOOR)
         {
-            return [out.len() as u32; SLOTS + 1];
+            return ([out.len() as u32; SLOTS + 1], false);
         }
         // Each tile's ground: its floor's, else its character's.
         let ground_of = |at: usize| {
@@ -979,6 +1497,7 @@ impl<'w> Looks<'w> {
                     // A cliff's piece rises a level from the one below; a ground's is its
                     // square alone.
                     let mut push = |tile: &Tile, cell: u32, quarters: u8, cliff: bool| {
+                        has_animated |= is_animated(tile);
                         let (rise, (square, sprite)) = match cliff {
                             true => (1.0, (standing, sprite(cell))),
                             false => (0.0, floor(cell)),
@@ -991,7 +1510,7 @@ impl<'w> Looks<'w> {
                             Spot::Glows => [1.0; 4],
                             _ => corner_shade(x, y + 1, quarters),
                         };
-                        let drawn = (at * turned * square, sprite, id.get(), spot, shade);
+                        let drawn = (turned * square, sprite, id.get(), spot, shade);
                         match (surface, after) {
                             (0, _) => under.push(drawn),
                             (_, false) => out.push(drawn),
@@ -1052,7 +1571,8 @@ impl<'w> Looks<'w> {
                         Spot::Glows => [1.0; 4],
                         _ => corner_shade(x, y + 1, quarters),
                     };
-                    late.push((at * turned * square, sprite, id.get(), spot, shade));
+                    has_animated |= is_animated(roof);
+                    late.push((turned * square, sprite, id.get(), spot, shade));
                 }
             }
             rows[3 * y + 1] = out.len() as u32;
@@ -1062,8 +1582,8 @@ impl<'w> Looks<'w> {
                 let here = (y + 1) * RING + x + 1;
                 let raised = f32::from(level(here));
                 let middle = Vec3::new(x as f32 + 0.5, -(y as f32) - 0.5 + raised, 0.0);
-                let at = at * Mat4::from_translation(middle);
-                let stand = at * standing;
+                let local = Mat4::from_translation(middle);
+                let stand = local * standing;
                 let spot = Spot::Tile([column, row]);
                 let shades = [shade(here); 4];
                 let tile_shade = |spot| match spot {
@@ -1080,6 +1600,7 @@ impl<'w> Looks<'w> {
                         .unwrap_or(0);
                     let cell = cell_in(ramps, place, self.seconds, 4, up as u32);
                     let (sprite, spot) = glowing(ramps, sprite(cell), spot);
+                    has_animated |= is_animated(ramps);
                     out.push((stand, sprite, id.get(), spot, tile_shade(spot)));
                 }
                 let symbol = ring[here];
@@ -1089,7 +1610,8 @@ impl<'w> Looks<'w> {
                 if let Some(under) = lookup.under(tile) {
                     let (square, sprite) = floor(look_under(under, place, self.seconds));
                     let (sprite, spot) = glowing(under, sprite, spot);
-                    out.push((at * square, sprite, id.get(), spot, tile_shade(spot)));
+                    has_animated |= is_animated(under);
+                    out.push((local * square, sprite, id.get(), spot, tile_shade(spot)));
                 }
                 let near = |dx: i32, dy: i32| {
                     let [x, y] = [x as i32 + 1 + dx, y as i32 + 1 + dy];
@@ -1097,13 +1619,14 @@ impl<'w> Looks<'w> {
                 };
                 let cell = tile_look(tile, place, self.seconds, near);
                 let (sprite, spot) = glowing(tile, sprite(cell), spot);
+                has_animated |= is_animated(tile);
                 out.push((stand, sprite, id.get(), spot, tile_shade(spot)));
             }
             rows[3 * y + 2] = out.len() as u32;
             out.append(late);
         }
         rows[SLOTS] = out.len() as u32;
-        rows
+        (rows, has_animated)
     }
 }
 
@@ -1123,7 +1646,7 @@ mod tests {
     use super::*;
     use crate::sheet::SheetCells;
     use crate::tile_world::maker;
-    use crate::{OpenDoor, PathGrid, Roof, RoomRoof, TerrainGen, Tile, TileGen, Transform};
+    use crate::{Joins, OpenDoor, PathGrid, Roof, RoomRoof, TerrainGen, Tile, TileGen, Transform};
 
     /// Two textures: a sheet's colors, then its normal map.
     fn textures() -> [Texture; 2] {
@@ -1158,7 +1681,7 @@ mod tests {
         };
         TileWorld {
             sheet: Some(textures()[0]),
-            legend: vec![Tile::new('g', 0).joined(Joins::Dual, "", ""), tree],
+            legend: vec![Tile::new('g', 0).joined(Joins::Dual, "", ""), tree].into(),
             ..TileWorld::default()
         }
     }
@@ -1175,13 +1698,11 @@ mod tests {
             .map(|place| (place, if trees.contains(&place) { 'T' } else { 'g' }))
             .collect();
         let looks = Looks::new(tiles, Some(described), Vec4::ONE, 0.0);
-        let at = Mat4::from_translation(Vec3::new(corner[0] as f32, -(corner[1] as f32), 0.0));
         let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
         let id = EntityId::new(1).expect("an ID");
-        let rows = looks.chunk(
+        let (rows, _) = looks.chunk(
             (&Made::default(), &[0; AREA], [&edits, &[]]),
             corner,
-            at,
             id,
             [&mut under, &mut over, &mut late],
         );
@@ -1219,11 +1740,20 @@ mod tests {
         let (tiles, described) = (trees(), described());
         let left = chunk(&tiles, &described, [0, 0], &[10 * SIDE as u16 + 31]);
         let right = chunk(&tiles, &described, [SIDE as i64, 0], &[2 * SIDE as u16]);
-        let drawn = |(under, over, rows)| ChunkDrawn {
-            under,
-            over,
-            late: Vec::new(),
-            rows,
+        let slot = |key: ChunkKey, (under, over, rows)| CacheSlot {
+            key: (EntityId::new(1).expect("an ID"), key),
+            fingerprint: 0,
+            anim_digest: 0,
+            has_animated: false,
+            built: true,
+            last_frame: 1,
+            occupied: true,
+            drawn: ChunkDrawn {
+                under,
+                over,
+                late: Vec::new(),
+                rows,
+            },
         };
         let walker = |x: f32| {
             let at = Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
@@ -1234,8 +1764,19 @@ mod tests {
             ((0, 31, 1, 0.5), walker(40.5)),
         ];
         let mut ordered = Vec::new();
-        let chunks = [drawn(left), drawn(right)];
-        order(&[[0, 0], [1, 0]], &chunks, &walkers, &mut ordered);
+        let cache = [slot([0, 0], left), slot([1, 0], right)];
+        let ats = [
+            Mat4::IDENTITY,
+            Mat4::from_translation(Vec3::new(SIDE as f32, 0.0, 0.0)),
+        ];
+        order(
+            &[[0, 0], [1, 0]],
+            &[0, 1],
+            &cache,
+            &ats,
+            &walkers,
+            &mut ordered,
+        );
         let rows: Vec<f32> = (ordered.iter())
             .map(|(at, ..)| at.transform_point3(Vec3::ZERO).x)
             .collect();
@@ -1294,13 +1835,15 @@ mod tests {
         let at = Mat4::from_translation(Vec3::new(corner[0] as f32, -(corner[1] as f32), 0.0));
         let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
         let id = EntityId::new(1).expect("an ID");
-        let rows = looks.chunk(
+        let (rows, _) = looks.chunk(
             (&made, &layers, [&[], &[]]),
             corner,
-            at,
             id,
             [&mut under, &mut over, &mut late],
         );
+        for drawn in under.iter_mut().chain(&mut over) {
+            drawn.0 = at * drawn.0;
+        }
         (made, under, over, rows)
     }
 
@@ -1414,7 +1957,8 @@ mod tests {
                 dual('=', 32),
                 dual('R', 48),
                 Tile::new('#', 63).solid(),
-            ],
+            ]
+            .into(),
             roofs: vec![Roof::new("v", 'M'), Roof::new("=#", 'R')],
             ..TileWorld::default()
         };
@@ -1464,7 +2008,6 @@ mod tests {
             looks.chunk(
                 (&made, &[0; AREA], [tiles.edits.chunk([0, 0]), &[]]),
                 [0, 0],
-                Mat4::IDENTITY,
                 id,
                 [&mut under, &mut over, &mut late],
             );
@@ -1522,7 +2065,8 @@ mod tests {
                 dual('w', 16),
                 dual('R', 32),
                 Tile::new('#', 63).solid().joined(Joins::Alone, "", "g"),
-            ],
+            ]
+            .into(),
             ..TileWorld::default()
         };
         for place in 0..AREA as u16 {
@@ -1546,7 +2090,6 @@ mod tests {
             looks.chunk(
                 (&made, &[0; AREA], edits),
                 [0, 0],
-                Mat4::IDENTITY,
                 id,
                 [&mut under, &mut over, &mut late],
             );
@@ -1589,7 +2132,8 @@ mod tests {
                 Tile::new('#', 63).solid(),
                 Tile::new('+', 62),
                 Tile::new('-', 61),
-            ],
+            ]
+            .into(),
             room_roof: Some(RoomRoof::new('R')),
             open_doors: vec![OpenDoor::new("+", '-')],
             ..TileWorld::default()
@@ -1625,7 +2169,7 @@ mod tests {
     fn a_room_s_roof_covers_its_walls_and_eaves_until_lifted() {
         let (mut world, entity) = walled();
         let roof = RoomRoof::new('R');
-        let mut roofs = Roofs::new(entity);
+        let mut roofs = Roofs::new(entity, 1);
         let frame = |world: &World, roofs: &mut Roofs, viewers: &[[i64; 2]]| {
             roofs.frame(world, &roof, &[[0, 0]], viewers.iter().copied());
         };
@@ -1673,7 +2217,7 @@ mod tests {
     fn a_room_s_roof_draws_raised_and_a_passed_door_open() {
         let (world, entity) = walled();
         let tiles = world.get::<TileWorld>(entity).expect("a tile world");
-        let mut roofs = Roofs::new(entity);
+        let mut roofs = Roofs::new(entity, 1);
         let roof = tiles.room_roof.clone().expect("a roof");
         roofs.frame(&world, &roof, &[[0, 0]], std::iter::empty());
         let base = Looks::new(tiles, None, Vec4::ONE, 0.0);
@@ -1687,10 +2231,9 @@ mod tests {
         let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
         let id = EntityId::new(1).expect("an ID");
         let edits = [tiles.edits.chunk([0, 0]), tiles.floors.chunk([0, 0])];
-        let rows = looks.chunk(
+        let (rows, _) = looks.chunk(
             (&Made::default(), &[0; AREA], edits),
             [0, 0],
-            Mat4::IDENTITY,
             id,
             [&mut under, &mut over, &mut late],
         );
@@ -1732,7 +2275,6 @@ mod tests {
         shut.chunk(
             (&Made::default(), &[0; AREA], edits),
             [0, 0],
-            Mat4::IDENTITY,
             id,
             [&mut under, &mut over, &mut late],
         );
@@ -1764,7 +2306,8 @@ mod tests {
                 lava,
                 tree,
                 brazier,
-            ],
+            ]
+            .into(),
             cliffs: Some(Tile::new(' ', 0).joined(Joins::Dual, "", "")),
             level_shade: 0.2,
             ..TileWorld::default()
@@ -1791,7 +2334,6 @@ mod tests {
         looks.chunk(
             (&made, &[0; AREA], [&edits, &[]]),
             [0, 0],
-            Mat4::IDENTITY,
             id,
             [&mut under, &mut over, &mut late],
         );
@@ -1838,5 +2380,853 @@ mod tests {
             .expect("plain ground corner");
         assert!(plain_ground.1.lit);
         assert!(plain_ground.4[0] < 1.0, "{:?}", plain_ground.4);
+    }
+
+    /// Runs one frame of `WorldsDrawn` on `entity` and returns its `Draws`.
+    #[expect(clippy::too_many_arguments, reason = "test helper matching draw")]
+    fn draw_frame(
+        drawn: &mut WorldsDrawn,
+        world: &World,
+        entity: Entity,
+        tint: Vec4,
+        origin: DVec3,
+        view: [Vec2; 2],
+        seconds: f64,
+        standing: Vec<Standing>,
+    ) -> Draws {
+        let mut draws = Draws::default();
+        let lights = TileLights::default();
+        drawn.begin();
+        drawn.draw(
+            world,
+            entity,
+            tint,
+            (origin, Some(view)),
+            (seconds, &lights),
+            standing.into_iter(),
+            &mut draws,
+        );
+        drawn.finish();
+        draws
+    }
+
+    /// A world-space view rectangle covering chunks `[min_cx..=max_cx, min_cy..=max_cy]` (relative
+    /// to `origin`) for an untransformed tile world.
+    fn chunks_view(origin: DVec3, cx: [i32; 2], cy: [i32; 2]) -> [Vec2; 2] {
+        let side = SIDE as f64;
+        let min_x = cx[0] as f64 * side + 4.0 - origin.x;
+        let max_x = (cx[1] + 1) as f64 * side - 4.0 - origin.x;
+        let max_y = -(cy[0] as f64 * side + 4.0) - origin.y;
+        let min_y = -((cy[1] + 1) as f64 * side - 4.0) - origin.y;
+        [
+            Vec2::new(min_x as f32, min_y as f32),
+            Vec2::new(max_x as f32, max_y as f32),
+        ]
+    }
+
+    /// Camera pan (`origin` change), world `Transform` change, and time advance on static chunks
+    /// hit the chunk cache with zero rebuilds while producing identical draws; tint changes
+    /// invalidate.
+    #[test]
+    fn cache_hits_on_pan_transform_and_time_for_static_chunks() {
+        let mut world = World::seeded(1);
+        let tiles = TileWorld {
+            legend: vec![
+                Tile::new('g', 0).joined(Joins::Dual, "", ""),
+                Tile::new('#', 16),
+                Tile::new('d', 17),
+                Tile::new('o', 18),
+                Tile::new('~', 19),
+            ]
+            .into(),
+            ..TileWorld::default()
+        };
+        let entity = world.spawn((Transform::IDENTITY, tiles, TileGen::default()));
+        let mut drawn = WorldsDrawn::default();
+
+        let view0 = chunks_view(DVec3::ZERO, [0, 1], [0, 1]);
+        let first = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view0,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 4, "initial 2x2 build");
+        assert!(!first.is_empty());
+
+        // Steady frame: 0 rebuilds, identical draws.
+        let second = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view0,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 4, "steady frame hits cache");
+        assert!(second == first);
+
+        // Camera pan (`origin` changes, same 4 chunks remain visible): 0 rebuilds, exact match.
+        let panned_origin = DVec3::new(12.25, -7.5, 0.0);
+        let view_panned = chunks_view(panned_origin, [0, 1], [0, 1]);
+        let panned = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            panned_origin,
+            view_panned,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 4, "camera pan hits cache");
+        let fresh_panned = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            panned_origin,
+            view_panned,
+            0.0,
+            Vec::new(),
+        );
+        assert!(panned == fresh_panned);
+
+        // World transform changes (translate + scale): 0 rebuilds, exact match against fresh build.
+        *world.get_mut::<Transform>(entity).expect("transform") = Transform {
+            translation: DVec3::new(5.0, 3.0, 0.0),
+            scale: Vec3::new(2.0, 2.0, 1.0),
+            ..Transform::IDENTITY
+        };
+        let shifted_view = [Vec2::new(9.0, -121.0), Vec2::new(129.0, -1.0)];
+        let moved = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            shifted_view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 4, "world transform change hits cache");
+        let fresh_moved = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            shifted_view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(moved == fresh_moved);
+
+        // Time advances on static chunks: 0 rebuilds.
+        let later = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            shifted_view,
+            12.5,
+            Vec::new(),
+        );
+        assert_eq!(
+            drawn.rebuilds, 4,
+            "time advance on static chunks hits cache"
+        );
+        assert!(later == moved);
+
+        // Tint changes: all 4 chunks invalidate and match a fresh build.
+        let tint = Vec4::new(0.5, 0.75, 1.0, 1.0);
+        let tinted = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            tint,
+            DVec3::ZERO,
+            shifted_view,
+            12.5,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 8, "tint change invalidates visible chunks");
+        let fresh_tinted = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            tint,
+            DVec3::ZERO,
+            shifted_view,
+            12.5,
+            Vec::new(),
+        );
+        assert!(tinted == fresh_tinted);
+    }
+
+    /// An edit or floor change invalidates only the edited chunk and its 8 neighbors when
+    /// neighbors are read, or only the edited chunk alone when not; distant chunks stay cached.
+    #[test]
+    fn edit_invalidates_edited_chunk_and_eight_neighbors_only() {
+        let mut world = World::seeded(1);
+        let tiles = TileWorld {
+            legend: vec![
+                Tile::new('g', 0).joined(Joins::Dual, "", ""),
+                Tile::new('w', 16).joined(Joins::Dual, "", ""),
+                Tile::new('#', 32),
+            ]
+            .into(),
+            ..TileWorld::default()
+        };
+        let entity = world.spawn((Transform::IDENTITY, tiles));
+        let mut drawn = WorldsDrawn::default();
+        // 5x3 grid of chunks: x in 0..=4, y in 0..=2 (15 chunks).
+        let view = chunks_view(DVec3::ZERO, [0, 4], [0, 2]);
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 15);
+
+        // Edit in chunk (1, 1): invalidates (1, 1) and its 8 neighbors (0..=2, 0..=2) = 9 chunks.
+        // Distant chunks (3..=4, 0..=2) stay cached.
+        world
+            .get_mut::<TileWorld>(entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [40, 40], 'g');
+        let after_edit = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 15 + 9, "edited chunk + 8 neighbors");
+        let fresh_edit = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(after_edit == fresh_edit);
+
+        // Floor edit in chunk (1, 1): invalidates the same 9 chunks.
+        world
+            .get_mut::<TileWorld>(entity)
+            .expect("tiles")
+            .set_floor([40, 40], Some('w'));
+        let after_floor = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 15 + 9 + 9, "floor edit + 8 neighbors");
+        let fresh_floor = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(after_floor == fresh_floor);
+
+        // Without neighbor-reading joins, an edit invalidates only its own chunk (1 rebuild).
+        let mut solo_world = World::seeded(2);
+        let solo_tiles = TileWorld {
+            legend: vec![Tile::new('#', 0)].into(),
+            ..TileWorld::default()
+        };
+        let solo_entity = solo_world.spawn((Transform::IDENTITY, solo_tiles));
+        let mut solo_drawn = WorldsDrawn::default();
+        let _ = draw_frame(
+            &mut solo_drawn,
+            &solo_world,
+            solo_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(solo_drawn.rebuilds, 15);
+        solo_world
+            .get_mut::<TileWorld>(solo_entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [40, 40], '#');
+        let _ = draw_frame(
+            &mut solo_drawn,
+            &solo_world,
+            solo_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(
+            solo_drawn.rebuilds, 16,
+            "without neighbors, only edited chunk rebuilds"
+        );
+    }
+
+    /// An animated chunk rebuilds only when its discrete animation frame ticks, while static
+    /// sibling chunks stay cached.
+    #[test]
+    fn animated_chunk_rebuilds_only_on_frame_tick_while_static_sibling_stays_cached() {
+        let mut world = World::seeded(1);
+        let mut tiles = TileWorld {
+            columns: 8,
+            rows: 2,
+            legend: vec![
+                Tile::new('s', 0),
+                Tile {
+                    frames: 4,
+                    rate: 2.0,
+                    ..Tile::new('a', 4)
+                },
+            ]
+            .into(),
+            ..TileWorld::default()
+        };
+        // Static tile in chunk (0, 0); animated tile in chunk (2, 0).
+        tiles.set(None::<&TileGen>, [5, 5], 's');
+        tiles.set(None::<&TileGen>, [69, 5], 'a');
+        let entity = world.spawn((Transform::IDENTITY, tiles));
+        let mut drawn = WorldsDrawn::default();
+        let view = chunks_view(DVec3::ZERO, [0, 2], [0, 0]);
+
+        let t0 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 3);
+        let id = world.id(entity).expect("id");
+        let is_anim = |d: &WorldsDrawn, key: ChunkKey| {
+            d.cache.slots[*d.cache.index.get(&(id, key)).expect("cached") as usize].has_animated
+        };
+        assert!(!is_anim(&drawn, [0, 0]));
+        assert!(!is_anim(&drawn, [1, 0]));
+        assert!(is_anim(&drawn, [2, 0]));
+
+        // Same discrete frame (0.25 * 2.0 = 0.5 -> frame 0): 0 rebuilds.
+        let t1 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.25,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 3, "no rebuild within same animation frame");
+        assert!(t1 == t0);
+
+        // Next discrete frame (0.5 * 2.0 = 1.0 -> frame 1): only animated chunk (2, 0) rebuilds.
+        let t2 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.5,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 4, "only animated chunk rebuilds on tick");
+        assert!(t2 != t0);
+        let fresh_t2 = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.5,
+            Vec::new(),
+        );
+        assert!(t2 == fresh_t2);
+
+        // Still frame 1 at 0.99s: 0 rebuilds.
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.99,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 4);
+
+        // Frame 2 at 1.0s: again only animated chunk rebuilds.
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            1.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 5);
+    }
+
+    /// Changing a baked sheet's [`Described`] metadata (as on `.sheet` hot reload) invalidates
+    /// cached chunks immediately.
+    #[test]
+    fn described_sheet_change_invalidates_cache() {
+        use std::sync::Arc;
+
+        use gg_world::WorldInternal;
+
+        use crate::registry::Assets;
+
+        let mut world = World::seeded(1);
+        let [sheet, normals] = textures();
+        let mut tiles = trees();
+        tiles.sheet = Some(sheet);
+        tiles.set(None::<&TileGen>, [3, 5], 'T');
+        let entity = world.spawn((Transform::IDENTITY, tiles));
+
+        let with_sheet = |desc: Described| {
+            let mut assets = Assets::default();
+            assets.add_texture(sheet, Arc::from("colors.png"), Arc::from("colors"));
+            assets.set_sheet(sheet, Some(desc));
+            Arc::new(assets)
+        };
+
+        let mut desc = described();
+        world.share_assets(&with_sheet(desc.clone()));
+        assert!(world.assets().sheet(sheet).is_some());
+
+        let mut drawn = WorldsDrawn::default();
+        let view = chunks_view(DVec3::ZERO, [0, 0], [0, 0]);
+        let d1 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 1);
+
+        // Same Described: cache hit.
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 1);
+
+        // Hot-reload `.sheet` pivot change: invalidates cache and produces updated draws.
+        desc.cells.pivot = [0.0, 0.0];
+        world.share_assets(&with_sheet(desc.clone()));
+        let d2 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 2, "pivot change invalidates chunk");
+        assert!(d2 != d1);
+        let fresh_d2 = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(d2 == fresh_d2);
+
+        // Adding a surface map texture on the same sheet handle also invalidates.
+        desc.surface = Some(normals);
+        world.share_assets(&with_sheet(desc));
+        let d3 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 3, "surface map change invalidates chunk");
+        assert!(d3 != d2);
+    }
+
+    /// `open_doors`, `roofs`, and `room_roof` invalidate only the chunks affected by passing
+    /// doors, lifted roofs, or rebuilt room masks.
+    #[test]
+    fn open_doors_roofs_and_room_roof_invalidate_per_chunk() {
+        let standing_at = |x: f64, y: f64, peeks: bool| Standing {
+            place: DAffine3::from_translation(DVec3::new(x + 0.5, -(y + 0.5), 0.0)),
+            sprite: Sprite::default(),
+            id: 99,
+            peeks,
+            cell: Mat4::IDENTITY,
+        };
+
+        // Part A: `open_doors` + `room_roof` using `walled()` (room in chunk (0, 0)).
+        let (mut world, entity) = walled();
+        let mut drawn = WorldsDrawn::default();
+        // View covers chunks (0, 0), (1, 0), (2, 0) (3 chunks).
+        let view = chunks_view(DVec3::ZERO, [0, 2], [0, 0]);
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 3);
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 3, "steady frame hits cache");
+
+        // Walker passes the door at (4, 6) in chunk (0, 0): only chunk (0, 0) rebuilds.
+        let on_door = vec![standing_at(4.0, 6.0, false)];
+        let d_door = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            on_door,
+        );
+        assert_eq!(drawn.rebuilds, 4, "open door invalidates only chunk (0, 0)");
+        let fresh_door = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 6.0, false)],
+        );
+        assert!(d_door == fresh_door);
+
+        // Same walker still on door: 0 rebuilds.
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 6.0, false)],
+        );
+        assert_eq!(drawn.rebuilds, 4);
+
+        // Peeking viewer enters the room at (4, 4) in chunk (0, 0): lifts room roof in chunk (0, 0)
+        // only (and leaves door shut); distant chunks (1, 0) and (2, 0) stay cached.
+        let d_lifted = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 4.0, true)],
+        );
+        assert_eq!(
+            drawn.rebuilds, 5,
+            "room roof lift invalidates only chunk (0, 0)"
+        );
+        let fresh_lifted = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 4.0, true)],
+        );
+        assert!(d_lifted == fresh_lifted);
+
+        // Same peeking viewer stays inside: 0 rebuilds.
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 4.0, true)],
+        );
+        assert_eq!(drawn.rebuilds, 5);
+
+        // Breaking wall (2, 4) changes rooms and bumps `masks_gen`: all 3 chunks rebuild.
+        world
+            .get_mut::<TileWorld>(entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [2, 4], 'g');
+        let d_opened = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, 8, "room mask change invalidates all chunks");
+        let fresh_opened = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(d_opened == fresh_opened);
+
+        // Part B: `tiles.roofs` per-chunk invalidation using `roofed()`.
+        let mut roof_world = World::seeded(3);
+        let roof_entity = roof_world.spawn((Transform::IDENTITY, roofed()));
+        let mut roof_drawn = WorldsDrawn::default();
+        let _ = draw_frame(
+            &mut roof_drawn,
+            &roof_world,
+            roof_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(roof_drawn.rebuilds, 3);
+        // Peeking viewer lifts cave at (4, 5) strictly inside chunk (0, 0): only chunk (0, 0)
+        // rebuilds.
+        let d_cave = draw_frame(
+            &mut roof_drawn,
+            &roof_world,
+            roof_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 5.0, true)],
+        );
+        assert_eq!(
+            roof_drawn.rebuilds, 4,
+            "roof lift invalidates only chunk (0, 0)"
+        );
+        let fresh_cave = draw_frame(
+            &mut WorldsDrawn::default(),
+            &roof_world,
+            roof_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 5.0, true)],
+        );
+        assert!(d_cave == fresh_cave);
+        // Steady with same viewer: 0 rebuilds.
+        let _ = draw_frame(
+            &mut roof_drawn,
+            &roof_world,
+            roof_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            vec![standing_at(4.0, 5.0, true)],
+        );
+        assert_eq!(roof_drawn.rebuilds, 4);
+    }
+
+    /// Empty chunks without a generator skip building cleanly (while respecting neighbor edits),
+    /// and the cache evicts/reuses slots past [`MOST_KEPT`] and recycles stale slots in `finish`.
+    #[test]
+    fn empty_chunk_fast_skip_and_eviction_reuse() {
+        // Part A: Empty chunks fast-skip and cache as empty.
+        let mut empty_world = World::seeded(1);
+        let empty_tiles = TileWorld {
+            legend: vec![Tile::new('g', 0).joined(Joins::Dual, "", "")].into(),
+            ..TileWorld::default()
+        };
+        let empty_entity = empty_world.spawn((Transform::IDENTITY, empty_tiles));
+        let mut empty_drawn = WorldsDrawn::default();
+        let view4 = chunks_view(DVec3::ZERO, [0, 3], [0, 3]);
+        let d0 = draw_frame(
+            &mut empty_drawn,
+            &empty_world,
+            empty_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view4,
+            0.0,
+            Vec::new(),
+        );
+        assert!(d0.is_empty());
+        assert_eq!(empty_drawn.rebuilds, 16);
+        let _ = draw_frame(
+            &mut empty_drawn,
+            &empty_world,
+            empty_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view4,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(empty_drawn.rebuilds, 16, "empty chunks stay cached");
+
+        // A neighbor chunk's ground edit on the border must NOT be falsely fast-skipped by (0, 0).
+        empty_world
+            .get_mut::<TileWorld>(empty_entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [-1, 5], 'g');
+        let view_one = chunks_view(DVec3::ZERO, [0, 0], [0, 0]);
+        let d_border = draw_frame(
+            &mut empty_drawn,
+            &empty_world,
+            empty_entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view_one,
+            0.0,
+            Vec::new(),
+        );
+        assert!(
+            !d_border.is_empty(),
+            "chunk (0, 0) draws dual-grid corners from left neighbor (-1, 0)"
+        );
+
+        // Part B: Eviction past MOST_KEPT reuses existing slots and Vec capacities without growing
+        // `slots` past MOST_KEPT, and `finish()` recycles expired/dropped worlds' slots.
+        let mut world = World::seeded(2);
+        let tiles = TileWorld {
+            legend: vec![Tile::new('g', 0), Tile::new('#', 1), Tile::new('d', 2)].into(),
+            ..TileWorld::default()
+        };
+        let entity = world.spawn((Transform::IDENTITY, tiles, TileGen::default()));
+        let mut drawn = WorldsDrawn::default();
+
+        // 18 non-overlapping 8x8 views = 1,152 distinct chunks > MOST_KEPT (1,024).
+        for step in 0..18i32 {
+            let cx0 = step * 8;
+            let view = chunks_view(DVec3::ZERO, [cx0, cx0 + 7], [0, 7]);
+            let _ = draw_frame(
+                &mut drawn,
+                &world,
+                entity,
+                Vec4::ONE,
+                DVec3::ZERO,
+                view,
+                0.0,
+                Vec::new(),
+            );
+        }
+        assert_eq!(
+            drawn.cache.slots.len(),
+            MOST_KEPT,
+            "eviction caps pooled slots at MOST_KEPT"
+        );
+        assert_eq!(drawn.cache.index.len(), MOST_KEPT);
+        assert!(drawn.cache.free.is_empty());
+        assert!(
+            drawn.cache.free.capacity() >= drawn.cache.slots.len(),
+            "free list pre-reserved so finish() never allocates"
+        );
+
+        // Keep only 1 chunk alive past KEPT_FRAMES: the other MOST_KEPT - 1 recycle into `free`.
+        let one_view = chunks_view(DVec3::ZERO, [0, 0], [0, 0]);
+        for _ in 0..=KEPT_FRAMES + 1 {
+            let _ = draw_frame(
+                &mut drawn,
+                &world,
+                entity,
+                Vec4::ONE,
+                DVec3::ZERO,
+                one_view,
+                0.0,
+                Vec::new(),
+            );
+        }
+        assert_eq!(drawn.cache.index.len(), 1);
+        assert_eq!(drawn.cache.free.len(), MOST_KEPT - 1);
+        assert_eq!(drawn.cache.slots.len(), MOST_KEPT);
+
+        // Dropping the world (not drawn for a frame) recycles its remaining cached chunk too.
+        drawn.begin();
+        drawn.finish();
+        assert!(drawn.cache.index.is_empty());
+        assert_eq!(drawn.cache.free.len(), MOST_KEPT);
     }
 }

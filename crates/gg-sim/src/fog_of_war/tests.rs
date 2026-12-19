@@ -15,7 +15,7 @@ fn fogged(
 ) -> Entity {
     let map = TileMap {
         tiles: vec![".".repeat(columns); rows],
-        legend: vec![Tile::new('.', 0)],
+        legend: vec![Tile::new('.', 0)].into(),
         ..TileMap::default()
     };
     world.spawn((transform, map, fog))
@@ -136,7 +136,7 @@ fn wide_sparse_map_skips_dense_fog_expansion() {
     tiles[0] = ".".repeat(8192);
     let map = TileMap {
         tiles,
-        legend: vec![Tile::new('.', 0)],
+        legend: vec![Tile::new('.', 0)].into(),
         ..TileMap::default()
     };
     let entity = world.spawn((at(0.0, 0.0), map, FogOfWar::default()));

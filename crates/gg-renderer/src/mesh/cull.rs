@@ -48,24 +48,50 @@ const MESHLET_ACROSS: u64 = 32_768;
 /// Kept meshlets past it are dropped.
 const MOST_MESHLETS: u64 = 1 << 22;
 
+/// The most meshlets a run's indexed draw takes per view.
+///
+/// Packed vertex indices carry the kept meshlet index in their top 19 bits (`kept << 13`), beside
+/// a 7-bit triangle index and a 6-bit local vertex index. Kept meshlets past it are dropped.
+const MOST_INDEXED_MESHLETS: u64 = (1 << 19) - 1;
+
+/// The most triangle indices a frame plans per view for indexed meshlet draws.
+///
+/// Exact multiple of 3 (~64 MiB per view). Runs past it draw by their levels' indices.
+const MOST_MESHLET_INDICES: u64 = ((1 << 24) / 3) * 3;
+
 // Within `VK_EXT_mesh_shader`'s least `maxMeshWorkGroupCount` each way.
 const _: () = assert!(MESHLET_ACROSS <= 65_535 && MOST_MESHLETS / MESHLET_ACROSS <= 65_535);
+const _: () = assert!(MOST_MESHLET_INDICES.is_multiple_of(3));
 
 /// Words of a run's meshlet draw before its kept meshlets.
 ///
-/// See `offsets_main` in `shaders/cull.slang`. They hold a `VkDrawIndirectCommand`, a
-/// `VkDrawMeshTasksIndirectCommandEXT` and the count kept. Each kept meshlet then takes two words.
+/// See `offsets_main` in `shaders/cull.slang`. Through mesh shaders they hold a
+/// `VkDrawMeshTasksIndirectCommandEXT`, the drawn count and the kept count; without mesh shaders
+/// they hold a `VkDrawIndexedIndirectCommand`, a triangle counter and the kept count. Each kept
+/// meshlet then takes two words.
 const MESHLET_DRAW: u64 = 8;
 
 /// A run's meshlet room per view: every meshlet of its largest level, per instance, up to
-/// [`MOST_MESHLETS`].
-fn meshlet_room(placed: &PlacedMeshlets, count: u64) -> u64 {
-    (count * u64::from(placed.most)).min(MOST_MESHLETS)
+/// [`MOST_INDEXED_MESHLETS`] for indexed meshlet draws or [`MOST_MESHLETS`] for mesh shaders.
+fn meshlet_room(placed: &PlacedMeshlets, count: u64, indexed: bool) -> u64 {
+    let cap = if indexed {
+        MOST_INDEXED_MESHLETS
+    } else {
+        MOST_MESHLETS
+    };
+    (count * u64::from(placed.most)).min(cap)
 }
 
 /// A run's meshlet words per view: its draw and its [`meshlet_room`].
-fn meshlet_words(placed: &PlacedMeshlets, count: u64) -> u64 {
-    MESHLET_DRAW + 2 * meshlet_room(placed, count)
+fn meshlet_words(placed: &PlacedMeshlets, count: u64, indexed: bool) -> u64 {
+    MESHLET_DRAW + 2 * meshlet_room(placed, count, indexed)
+}
+
+/// A run's culled index room per view: every triangle index of its largest level, per instance, up
+/// to [`MOST_MESHLET_INDICES`].
+fn meshlet_indices(placed: &PlacedMeshlets, count: u64) -> u64 {
+    debug_assert!(placed.most_indices.is_multiple_of(3));
+    (count * u64::from(placed.most_indices)).min(MOST_MESHLET_INDICES)
 }
 
 /// The most meshlet words a frame plans per view.
@@ -272,6 +298,10 @@ pub(crate) struct Culling {
     /// Runs past them draw by indices. Such runs are a mesh drawable only since the plan, or runs
     /// past [`MOST_MESHLET_WORDS`].
     meshlet_budget: u64,
+    /// Culled triangle indices per view that the frame planned for indexed meshlet draws.
+    meshlet_index_budget: u64,
+    /// Whether this frame's meshlets draw indexed through vertex shaders rather than mesh shaders.
+    indexed_meshlets: bool,
     /// Whether runs past [`MOST_CULLED`], then [`MOST_CULLED_BYTES`], were warned of.
     capped: [AtomicBool; 2],
 }
@@ -306,6 +336,8 @@ impl Culling {
             pushed: None,
             meshlets_pushed: None,
             meshlet_budget: 0,
+            meshlet_index_budget: 0,
+            indexed_meshlets: false,
             capped: Default::default(),
         })
     }
@@ -351,22 +383,27 @@ pub(crate) struct Bounds {
     params_words: u64,
     /// Per view, [`meshlet_words`] of each run drawn by them, up to [`MOST_MESHLET_WORDS`].
     meshlet_words: u64,
-    /// Runs writing depth drawn by indices: those without meshlets or past [`MOST_MESHLET_WORDS`].
+    /// Per view, [`meshlet_indices`] of each run drawn by indexed meshlets, up to
+    /// [`MOST_MESHLET_INDICES`].
+    meshlet_indices: u64,
+    /// Runs writing depth drawn by indices: those without meshlets or past the meshlet or index
+    /// room.
     by_indices: u64,
+    /// Whether meshlets draw indexed through vertex shaders (when the device lacks mesh shaders).
+    indexed_meshlets: bool,
     /// Whether the cascades also cull and draw by meshlets, which they do through mesh shaders.
     ///
-    /// Through vertex shaders, the cascades draw by their levels' indices. A meshlet drawn through
-    /// vertex shaders shades three corners for each of
-    /// [`MAX_MESHLET_TRIANGLES`](crate::packed::MAX_MESHLET_TRIANGLES), its own or not. An indexed
-    /// draw reuses shaded vertices instead. Drawing only depth needs no meshlet IDs.
+    /// Without mesh shaders, shadow cascades draw depth-only via native LOD indices without extra
+    /// index-generation memory or compute work, because depth-only draws need no meshlet IDs.
     cascade_meshlets: bool,
 }
 
 impl Bounds {
     /// Adds a run of `count` instances of `params_words` words each.
     ///
-    /// A run that `writes_depth` draws by `placed` meshlets as far as [`MOST_MESHLET_WORDS`] holds,
-    /// else by indices. Glass draws by indices, with what blends.
+    /// A run that `writes_depth` draws by `placed` meshlets as far as [`MOST_MESHLET_WORDS`] (and
+    /// [`MOST_MESHLET_INDICES`] when [`Self::indexed_meshlets`]) holds, else by indices. Glass
+    /// draws by indices, with what blends.
     fn add(
         &mut self,
         count: u64,
@@ -379,8 +416,20 @@ impl Bounds {
         self.blocks += count.div_ceil(BLOCK);
         self.params_words += count * params_words;
         match placed {
+            Some(placed) if self.indexed_meshlets => {
+                let run_words = meshlet_words(placed, count, true);
+                let run_indices = meshlet_indices(placed, count);
+                if self.meshlet_words + run_words <= MOST_MESHLET_WORDS
+                    && self.meshlet_indices + run_indices <= MOST_MESHLET_INDICES
+                {
+                    self.meshlet_words += run_words;
+                    self.meshlet_indices += run_indices;
+                } else {
+                    self.by_indices += 1;
+                }
+            }
             Some(placed) => {
-                let words = self.meshlet_words + meshlet_words(placed, count);
+                let words = self.meshlet_words + meshlet_words(placed, count, false);
                 self.by_indices += u64::from(words > MOST_MESHLET_WORDS);
                 self.meshlet_words = words.min(MOST_MESHLET_WORDS);
             }
@@ -457,6 +506,8 @@ pub(crate) struct CullPlan {
     instances: BufferId,
     /// Each view's commands, then each meshlet view's meshlets: each run's draw and those kept.
     commands: BufferId,
+    /// Each meshlet view's culled triangle indices, when drawing meshlets through vertex shaders.
+    indices: Option<BufferId>,
     /// Whether each instance was unhidden, kept across frames. Each view's places and block counts
     /// follow.
     scratch: BufferId,
@@ -518,6 +569,12 @@ impl CullPlan {
             "culled draws",
             count * bounds.commands_bytes() + meshlet_bytes,
         );
+        let indices = (bounds.indexed_meshlets && bounds.meshlet_indices > 0).then(|| {
+            graph.buffer(
+                "culled indices",
+                meshlet_views as u64 * bounds.meshlet_indices * 4,
+            )
+        });
         let scratch = graph.buffer(
             "culling",
             bounds.instances * 4 + count * bounds.scratch_bytes(),
@@ -545,8 +602,12 @@ impl CullPlan {
             .read_buffer(gathered)
             .read_buffer(scratch)
             .write_buffer(commands)
-            .write_buffer(counts)
-            .add();
+            .write_buffer(counts);
+        let meshlets = match indices {
+            Some(indices) => meshlets.write_buffer(indices),
+            None => meshlets,
+        }
+        .add();
         Self {
             views,
             meshlet_views,
@@ -554,6 +615,7 @@ impl CullPlan {
             gathered,
             instances,
             commands,
+            indices,
             scratch,
             counts,
             gather,
@@ -605,8 +667,12 @@ impl CullPlan {
             .read_buffer(self.scratch)
             .read_buffer(pyramid)
             .write_buffer(self.commands)
-            .write_buffer(self.counts)
-            .add();
+            .write_buffer(self.counts);
+        let meshlets = match self.indices {
+            Some(indices) => meshlets.write_buffer(indices),
+            None => meshlets,
+        }
+        .add();
         let read = graph.read_back(label!("read culled counts"), self.counts);
         self.second = Some(SecondPass {
             depth,
@@ -626,25 +692,46 @@ impl CullPlan {
         self.views - 1
     }
 
-    /// `pass`, reading the kept instances, commands and meshlets.
+    /// `pass`, reading the kept instances, commands, meshlets, and any culled indices.
     pub(crate) fn drawn<'g>(&self, pass: RenderPass<'g>) -> RenderPass<'g> {
-        pass.read_buffer(self.instances).indirect(self.commands)
+        let pass = pass.read_buffer(self.instances).indirect(self.commands);
+        match self.indices {
+            Some(indices) => pass.index_buffer(indices),
+            None => pass,
+        }
+    }
+
+    /// The index of view `slot` among the views with meshlet room, if it has any.
+    fn meshlet_view_index(&self, slot: usize) -> Option<usize> {
+        if self.meshlet_views == self.views {
+            Some(slot)
+        } else if slot == FIRST {
+            Some(0)
+        } else if slot == self.second() {
+            Some(1)
+        } else {
+            None
+        }
     }
 
     /// Where view `slot`'s meshlets start among the commands, in words.
     ///
     /// `None` for a cascade without meshlet room. Such a cascade draws only by indices.
     fn meshlets_at(&self, slot: usize) -> Option<u64> {
-        let index = if self.meshlet_views == self.views {
-            slot
-        } else if slot == FIRST {
-            0
-        } else if slot == self.second() {
-            1
-        } else {
-            return None;
-        };
+        let index = self.meshlet_view_index(slot)?;
         Some(self.bounds.meshlets_at(self.views as u64, index as u64))
+    }
+
+    /// Where view `slot`'s culled triangle indices start in [`Self::indices`], in indices.
+    ///
+    /// `None` on mesh-shader GPUs, when no indexed meshlet indices are planned, or for a cascade
+    /// without meshlet room.
+    fn meshlet_indices_at(&self, slot: usize) -> Option<u32> {
+        if !self.bounds.indexed_meshlets || self.indices.is_none() {
+            return None;
+        }
+        let index = self.meshlet_view_index(slot)?;
+        Some((index as u64 * self.bounds.meshlet_indices) as u32)
     }
 
     /// Whether view `slot` draws culled run `run` of `culling` by its kept meshlets.
@@ -787,6 +874,9 @@ struct GpuRun {
     vertices: [u32; 2],
     /// 1 if its shader casts what passes of the shadows' light, as glass's do, else 0.
     passes: u32,
+    /// First culled index in each view's culled index buffer, and how many indices it has room for.
+    index_first: u32,
+    index_room: u32,
 }
 
 const _: () = {
@@ -795,7 +885,9 @@ const _: () = {
     assert!(offset_of!(GpuRun, levels) == 32);
     assert!(offset_of!(GpuRun, vertices) == 80);
     assert!(offset_of!(GpuRun, passes) == 88);
-    assert!(size_of::<GpuRun>() == 92);
+    assert!(offset_of!(GpuRun, index_first) == 92);
+    assert!(offset_of!(GpuRun, index_room) == 96);
+    assert!(size_of::<GpuRun>() == 100);
 };
 
 /// `Copy` in `shaders/gather.slang`.
@@ -907,6 +999,10 @@ struct GpuView {
     /// Of [`CullView::tiles`]: the map's texel holding its first pixel, X in the low 12 bits and
     /// Y in the next 12; from bit 24, the power of two of pixels a tile is wide.
     placed: u32,
+    /// Start of this view's culled triangle indices in `culled indices`, or [`NO_MESHLETS`] on
+    /// mesh-shader GPUs or views that cull no indexed meshlets.
+    meshlet_indices: u32,
+    _pad: [u32; 3],
 }
 
 const _: () = {
@@ -919,7 +1015,8 @@ const _: () = {
     assert!(offset_of!(GpuView, eye) == 288);
     assert!(offset_of!(GpuView, previous) == 304);
     assert!(offset_of!(GpuView, placed) == 316);
-    assert!(size_of::<GpuView>() == 320);
+    assert!(offset_of!(GpuView, meshlet_indices) == 320);
+    assert!(size_of::<GpuView>() == 336);
 };
 
 /// Words in a view's tiles, and in a [`GpuView`].
@@ -974,6 +1071,8 @@ impl GpuView {
                 );
                 origin[0] | origin[1] << 12 | tile.trailing_zeros() << 24
             }),
+            meshlet_indices: plan.meshlet_indices_at(slot).unwrap_or(NO_MESHLETS),
+            _pad: [0; 3],
         }
     }
 }
@@ -1014,6 +1113,7 @@ struct MeshletPush {
     pyramid: u64,
     bounds: u64,
     commands: u64,
+    indices: u64,
     run_count: u32,
     block_count: u32,
     instances: u32,
@@ -1031,9 +1131,10 @@ const _: () = {
     assert!(offset_of!(MeshletPush, pyramid) == 56);
     assert!(offset_of!(MeshletPush, bounds) == 64);
     assert!(offset_of!(MeshletPush, commands) == 72);
-    assert!(offset_of!(MeshletPush, run_count) == 80);
-    assert!(offset_of!(MeshletPush, unused) == 92);
-    assert!(size_of::<MeshletPush>() == 96);
+    assert!(offset_of!(MeshletPush, indices) == 80);
+    assert!(offset_of!(MeshletPush, run_count) == 88);
+    assert!(offset_of!(MeshletPush, unused) == 100);
+    assert!(size_of::<MeshletPush>() == 104);
     assert!(size_of::<MeshletPush>() <= 128);
 };
 
@@ -1128,6 +1229,7 @@ impl MeshPass {
     /// meshes drawable now. `None` if no run is counted.
     pub(crate) fn cull_bounds(&self, draws: &Draws) -> Option<Bounds> {
         let mut bounds = Bounds {
+            indexed_meshlets: !self.device.mesh_shaders(),
             cascade_meshlets: self.device.mesh_shaders(),
             ..Bounds::default()
         };
@@ -1205,6 +1307,8 @@ impl MeshPass {
         culling.pushed = None;
         culling.meshlets_pushed = None;
         culling.meshlet_budget = plan.bounds.meshlet_words;
+        culling.meshlet_index_budget = plan.bounds.meshlet_indices;
+        culling.indexed_meshlets = plan.bounds.indexed_meshlets;
         let mut totals = Totals::default();
         let (registered, warned) = ((&*self.meshes, &*self.shaders), &self.misfit_warned);
         // As `cull_bounds` took them, so what's culled here is what it counted.
@@ -1236,6 +1340,7 @@ impl MeshPass {
             instances,
             params_words,
             meshlet_words,
+            meshlet_indices,
             ..
         } = totals;
         // What the GPU writes stays within what the graph's buffers were made for.
@@ -1244,7 +1349,9 @@ impl MeshPass {
             culling.runs.len() as u64 <= bounds.runs
                 && u64::from(instances) <= bounds.instances
                 && culling.blocks.len() as u64 <= bounds.blocks
-                && u64::from(params_words) <= bounds.params_words,
+                && u64::from(params_words) <= bounds.params_words
+                && u64::from(meshlet_words) <= bounds.meshlet_words
+                && u64::from(meshlet_indices) <= bounds.meshlet_indices,
             "a culling's draws are those it was planned for"
         );
         (culling.instances, culling.params_words) = (instances, params_words);
@@ -1297,6 +1404,7 @@ impl MeshPass {
             frame.address(plan.scratch),
             frame.address(plan.counts),
         );
+        let indices = plan.indices.map_or(0, |indices| frame.address(indices));
         let [scene, order] = self.scene.addresses();
         let number = frame.number();
         let mut address = |bytes: &[u8]| -> Result<u64> { Ok(frame.upload(bytes)?.address()) };
@@ -1366,6 +1474,7 @@ impl MeshPass {
                 pyramid: 0,
                 bounds: self.meshlet_table.address(),
                 commands,
+                indices,
                 run_count: push.run_count,
                 block_count: push.block_count,
                 instances,
@@ -1516,7 +1625,10 @@ impl MeshPass {
             if self.device.mesh_shaders() {
                 pass.draw_mesh_tasks_indirect(plan.commands, draw + 16);
             } else {
-                pass.draw_indirect(plan.commands, draw);
+                let indices = plan
+                    .indices
+                    .expect("indexed meshlets declare an index buffer");
+                pass.draw_indexed_indirect_buffer(indices, plan.commands, draw, 1);
             }
             return;
         }
@@ -1543,27 +1655,43 @@ struct Totals {
     params_words: u32,
     commands: u32,
     meshlet_words: u32,
+    meshlet_indices: u32,
 }
 
 impl Totals {
-    /// Takes a run's meshlet words per view, if they fit within the planned `budget`.
+    /// Takes a run's meshlet words (and culled indices when `indexed`) per view, if they fit
+    /// within the planned budgets.
     ///
-    /// Returns the run's draw's start among the words, and its meshlet room. Past the budget it
+    /// Returns `(meshlet_draw, meshlet_room, index_first, index_room)`. Past either budget it
     /// takes nothing, and the run draws by indices.
     fn take_meshlets(
         &mut self,
         placed: &PlacedMeshlets,
         count: u32,
-        budget: u64,
-    ) -> Option<(u32, u32)> {
-        let words = meshlet_words(placed, u64::from(count));
-        let taken = u64::from(self.meshlet_words) + words;
-        if taken > budget {
+        word_budget: u64,
+        index_budget: u64,
+        indexed: bool,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let room = meshlet_room(placed, u64::from(count), indexed);
+        let words = MESHLET_DRAW + 2 * room;
+        let taken_words = u64::from(self.meshlet_words) + words;
+        if taken_words > word_budget {
             return None;
         }
+        let (index_first, index_room) = if indexed {
+            let indices = meshlet_indices(placed, u64::from(count));
+            let taken_indices = u64::from(self.meshlet_indices) + indices;
+            if taken_indices > index_budget {
+                return None;
+            }
+            let first = std::mem::replace(&mut self.meshlet_indices, taken_indices as u32);
+            (first, indices as u32)
+        } else {
+            (0, 0)
+        };
         // Within the budget, which is within `MOST_MESHLET_WORDS`.
-        let draw = std::mem::replace(&mut self.meshlet_words, taken as u32);
-        Some((draw, meshlet_room(placed, u64::from(count)) as u32))
+        let draw = std::mem::replace(&mut self.meshlet_words, taken_words as u32);
+        Some((draw, room as u32, index_first, index_room))
     }
 }
 
@@ -1617,7 +1745,7 @@ impl Culling {
     /// first `views` views.
     fn dispatch(&self, frame: &mut Frame<'_>, passes: [PassId; 3], push: &CullPush, views: usize) {
         let groups = u64::from(push.block_count).min(MOST_GROUPS) as u32;
-        let runs = u64::from(push.run_count).div_ceil(BLOCK) as u32;
+        let runs = u64::from(push.run_count).min(MOST_GROUPS) as u32;
         let [choose, offsets, write] = passes;
         let views = views as u32;
         for (pass, pipeline, across) in [
@@ -1670,8 +1798,15 @@ impl Culling {
         // Drawn by meshlets where room was planned: its draw's start among each view's meshlets,
         // and its room.
         let placed = (mesh.meshlets.as_ref()).filter(|_| shader.meshlets.is_some());
-        let drawn =
-            placed.and_then(|placed| totals.take_meshlets(placed, count, self.meshlet_budget));
+        let drawn = placed.and_then(|placed| {
+            totals.take_meshlets(
+                placed,
+                count,
+                self.meshlet_budget,
+                self.meshlet_index_budget,
+                self.indexed_meshlets,
+            )
+        });
         let placed = placed.filter(|_| drawn.is_some());
         let words = (shader.params_size / 4) as u32;
         let (first_block, block_count) = (self.blocks.len(), count.div_ceil(BLOCK as u32));
@@ -1681,6 +1816,7 @@ impl Culling {
             params_words,
             commands,
             meshlet_words,
+            meshlet_indices,
         } = *totals;
         for block in 0..block_count {
             let first = block * BLOCK as u32;
@@ -1712,8 +1848,9 @@ impl Culling {
                     meshlet_count,
                 }
             }));
-        // A run drawn by its levels' indices reads neither.
-        let (meshlet_draw, room) = drawn.unwrap_or((meshlet_words, 0));
+        // A run drawn by its levels' indices reads none of these.
+        let (meshlet_draw, room, index_first, index_room) =
+            drawn.unwrap_or((meshlet_words, 0, 0, 0));
         // Gathered as one view's are kept: each run's at its `output`.
         self.runs.push(GpuRun {
             first: instances,
@@ -1735,13 +1872,16 @@ impl Culling {
             moving: moves as u32,
             vertices: crate::halves(mesh.vertices.address()),
             passes: u32::from(shader.passes_light()),
+            index_first,
+            index_room,
         });
-        // Its meshlets' words were taken above.
+        // Its meshlets' words and indices were taken above.
         *totals = Totals {
             instances: instances + count,
             params_words: params_words + count * words,
             commands: commands + lods.levels.len() as u32,
             meshlet_words,
+            meshlet_indices,
         };
         Some(run_index)
     }
@@ -1841,6 +1981,7 @@ mod tests {
             first: 0,
             levels: vec![[0, most]],
             most,
+            most_indices: most * 3,
         };
         let (small, large) = (placed(2), placed(64));
         // Each run takes a draw, and 2 words for each of 3 instances' 2 meshlets.
@@ -1865,11 +2006,107 @@ mod tests {
         assert_eq!(bounds.meshlet_words, MOST_MESHLET_WORDS);
         assert_eq!(bounds.by_indices, 3, "each run once the room is full");
         let mut totals = Totals::default();
-        let drawn =
-            runs.map(|(placed, count)| totals.take_meshlets(placed, count, bounds.meshlet_words));
+        let drawn = runs.map(|(placed, count)| {
+            totals.take_meshlets(placed, count, bounds.meshlet_words, 0, false)
+        });
         let first = small_words as u32;
-        assert_eq!(drawn, [Some((0, 6)), None, Some((first, 6)), None]);
+        assert_eq!(
+            drawn,
+            [Some((0, 6, 0, 0)), None, Some((first, 6, 0, 0)), None]
+        );
         assert_eq!(u64::from(totals.meshlet_words), 2 * small_words);
+    }
+
+    /// Indexed meshlet runs check both meshlet-word room and culled index room per view.
+    ///
+    /// A run exceeding either `MOST_MESHLET_WORDS` or `MOST_MESHLET_INDICES` falls back to its
+    /// levels' indices, while later runs that still fit both caps keep drawing by meshlets.
+    #[test]
+    fn indexed_meshlet_runs_past_index_or_meshlet_room_fall_back_to_indices() {
+        let placed = |most, most_indices| PlacedMeshlets {
+            first: 0,
+            levels: vec![[0, most]],
+            most,
+            most_indices,
+        };
+        // Small mesh: 2 meshlets, 18 indices (6 triangles) per instance.
+        let small = placed(2, 18);
+        // Dense mesh: 100 meshlets, 30_000 indices (10_000 triangles) per instance.
+        let dense = placed(100, 30_000);
+        // Tiny-triangle mesh: 1_000 meshlets, 3_000 indices (1 triangle/meshlet) per instance.
+        let many_meshlets = placed(1_000, 3_000);
+
+        // 1. Overflowing `MOST_MESHLET_INDICES`: run 1 takes a small slice, run 2 asks for
+        // `MOST_MESHLET_INDICES` and falls back, run 3 still fits both caps.
+        let full_indices_count = (MOST_MESHLET_INDICES / 30_000 + 1) as u32;
+        let runs = [(&small, 3), (&dense, full_indices_count), (&small, 4)];
+        let mut bounds = Bounds {
+            indexed_meshlets: true,
+            ..Bounds::default()
+        };
+        for &(placed, count) in &runs {
+            bounds.add(u64::from(count), 1, Some(placed), true);
+        }
+        let w0 = MESHLET_DRAW + 2 * 6;
+        let w2 = MESHLET_DRAW + 2 * 8;
+        assert_eq!(bounds.meshlet_words, w0 + w2);
+        assert_eq!(bounds.meshlet_indices, 3 * 18 + 4 * 18);
+        assert_eq!(bounds.by_indices, 1, "dense run past index budget");
+        let mut totals = Totals::default();
+        let drawn = runs.map(|(placed, count)| {
+            totals.take_meshlets(
+                placed,
+                count,
+                bounds.meshlet_words,
+                bounds.meshlet_indices,
+                true,
+            )
+        });
+        assert_eq!(
+            drawn,
+            [Some((0, 6, 0, 54)), None, Some((w0 as u32, 8, 54, 72))]
+        );
+        assert_eq!(u64::from(totals.meshlet_words), bounds.meshlet_words);
+        assert_eq!(u64::from(totals.meshlet_indices), bounds.meshlet_indices);
+
+        // 2. Single run exceeding `MOST_INDEXED_MESHLETS` caps its per-run room to
+        // `MOST_INDEXED_MESHLETS` (19-bit kept IDs); repeating it overflows `MOST_MESHLET_WORDS`.
+        let cap_count = (MOST_INDEXED_MESHLETS / 1_000 + 2) as u32;
+        let mut bounds = Bounds {
+            indexed_meshlets: true,
+            ..Bounds::default()
+        };
+        // Each capped run takes `MESHLET_DRAW + 2 * MOST_INDEXED_MESHLETS` (~1 Mi words).
+        // `MOST_MESHLET_WORDS` (~8 Mi words) holds 8 such runs, and the 9th falls back.
+        let mut fitted = 0u64;
+        for _ in 0..10 {
+            let before = bounds.by_indices;
+            bounds.add(u64::from(cap_count), 1, Some(&many_meshlets), true);
+            if bounds.by_indices == before {
+                fitted += 1;
+            }
+        }
+        assert!(fitted > 0 && fitted < 10, "fitted {fitted} runs");
+        assert_eq!(bounds.by_indices, 10 - fitted);
+        assert!(bounds.meshlet_words <= MOST_MESHLET_WORDS);
+        assert!(bounds.meshlet_indices <= MOST_MESHLET_INDICES);
+        assert_eq!(bounds.meshlet_indices % 3, 0);
+        let mut totals = Totals::default();
+        let mut taken = 0u64;
+        for _ in 0..10 {
+            if let Some((_, room, _, idx_room)) = totals.take_meshlets(
+                &many_meshlets,
+                cap_count,
+                bounds.meshlet_words,
+                bounds.meshlet_indices,
+                true,
+            ) {
+                assert_eq!(u64::from(room), MOST_INDEXED_MESHLETS);
+                assert_eq!(idx_room % 3, 0);
+                taken += 1;
+            }
+        }
+        assert_eq!(taken, fitted);
     }
 
     /// The culling takes a draws' run whole if it fits what the runs before it left, and a scene's

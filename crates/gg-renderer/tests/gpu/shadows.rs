@@ -1370,6 +1370,169 @@ pub(crate) fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
     let (seen_counts, seen) = render(true, true).expect("mesh shaders already verified");
     assert_eq!(seen_counts, by_meshlets, "the same draws");
     compare("meshlets", WIDTH, HEIGHT, &seen);
+
+    // Double-sided opaque and masked meshlets beside a 200-instance (4-block) small-meshlet batch,
+    // exercising multi-block `offsets_main` scan and multi-instance `meshlets_main` packing.
+    let render_batch = |meshlets: bool, visibility_buffer: bool| {
+        let settings = Settings {
+            mesh_shaders: Some(mesh_shaders),
+            visibility_buffer,
+            ..settings(None)
+        };
+        let mut renderer = Renderer::headless_on(&harness::instance(), &settings, WIDTH, HEIGHT)
+            .expect("mesh shaders already verified");
+        let mut stores = Stores::default();
+        // Small 2-meshlet sphere (77 vertices, 120 triangles).
+        let (verts, idx) = sphere_of(0.18, 6, 10);
+        let mut small = ModelMesh::pack("small ball", &verts, idx, Vec::new()).expect("a mesh");
+        if meshlets {
+            cut_meshlets(&mut small);
+            assert!(
+                (1..=2).contains(&small.meshlets.meshlets.len()),
+                "expected 1-2 meshlets, got {}",
+                small.meshlets.meshlets.len()
+            );
+        }
+        let small = stores
+            .meshes
+            .add_model("small ball", &small)
+            .expect("a mesh");
+        // 1-meshlet plate with left-to-right vertex alpha ramp for double-sided opaque & masked.
+        let corner = |[x, y]: [f32; 2], uv: [f32; 2]| ModelVertex {
+            position: Vec3::new(x, y, 0.0),
+            uv: Vec2::from(uv),
+            color: Vec4::new(1.0, 1.0, 1.0, 0.5 - x),
+            normal: Vec3::Z,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        };
+        let plate_verts = [
+            corner([-0.5, -0.5], [0.0, 1.0]),
+            corner([0.5, -0.5], [1.0, 1.0]),
+            corner([0.5, 0.5], [1.0, 0.0]),
+            corner([-0.5, 0.5], [0.0, 0.0]),
+        ];
+        let mut plate_mesh = ModelMesh::pack(
+            "double plate",
+            &plate_verts,
+            vec![0, 1, 2, 2, 3, 0],
+            Vec::new(),
+        )
+        .expect("a mesh");
+        if meshlets {
+            cut_meshlets(&mut plate_mesh);
+            assert_eq!(plate_mesh.meshlets.meshlets.len(), 1);
+        }
+        let plate = stores
+            .meshes
+            .add_model("double plate", &plate_mesh)
+            .expect("a mesh");
+        let add = |stores: &mut Stores, mesh, material: Material| {
+            let material = stores.materials.add(&material);
+            MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders)
+        };
+        let batch_mat = Material {
+            base_color: Vec4::new(0.25, 0.65, 0.85, 1.0),
+            workflow: metallic(0.0, 0.4),
+            ..Material::default()
+        };
+        let double_opaque_mat = Material {
+            base_color: Vec4::new(0.85, 0.75, 0.2, 1.0),
+            workflow: metallic(0.0, 0.5),
+            double_sided: true,
+            ..Material::default()
+        };
+        let double_masked_mat = Material {
+            base_color: Vec4::new(0.9, 0.25, 0.35, 1.0),
+            workflow: metallic(0.0, 0.5),
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            double_sided: true,
+            ..Material::default()
+        };
+        let batch_draw = add(&mut stores, small, batch_mat);
+        let double_opaque = add(&mut stores, plate, double_opaque_mat);
+        let double_masked = add(&mut stores, plate, double_masked_mat);
+        let mut draws = Draws::default();
+        // 200 instances across 4 blocks (64 + 64 + 64 + 8), with outer columns frustum-culled
+        // so `gs_prefix` mixes culled and surviving instances across every block.
+        for i in 0..200u32 {
+            let col = (i % 20) as f32 - 9.5;
+            let row = (i / 20) as f32 - 4.5;
+            let at = Vec3::new(col * 0.55, row * 0.45, -2.5 - (i % 5) as f32 * 0.3);
+            let transform = Mat4::from_translation(at);
+            draws.push_draw(transform, &batch_draw, 10 + u64::from(i));
+        }
+        // Front-facing and back-facing (rotated PI around Y) double-sided opaque & masked plates.
+        let plates = [
+            (Vec3::new(-1.6, 0.9, -0.5), 0.2_f32, &double_opaque),
+            (Vec3::new(-0.5, 0.9, -0.5), PI - 0.2, &double_opaque),
+            (Vec3::new(0.6, 0.9, -0.5), 0.2_f32, &double_masked),
+            (Vec3::new(1.7, 0.9, -0.5), PI - 0.2, &double_masked),
+        ];
+        for (i, &(at, yaw, draw)) in plates.iter().enumerate() {
+            let transform = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), at);
+            draws.push_draw(transform, draw, 300 + i as u64);
+        }
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(3.5),
+            ..sun(Vec3::new(0.5, -0.7, -0.5), None)
+        }];
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 0.0, 3.5),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: PI / 4.0,
+                near: 0.1,
+            },
+        };
+        let viewport = filling([WIDTH, HEIGHT]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let counts = drawn_again(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        (counts, pixels)
+    };
+    let (batch_idx_counts, batch_indexed) = render_batch(false, false);
+    let (batch_fwd_counts, batch_fwd) = render_batch(true, false);
+    let (batch_vis_counts, batch_vis) = render_batch(true, true);
+    assert!(
+        batch_idx_counts.instances >= 100,
+        "expected multi-block surviving instances, got {:?}",
+        batch_idx_counts
+    );
+    assert_eq!(
+        (batch_fwd_counts.draws, batch_fwd_counts.instances),
+        (batch_idx_counts.draws, batch_idx_counts.instances),
+        "multi-block batch keeps the same instances"
+    );
+    assert!(
+        batch_fwd_counts.triangles > 0 && batch_fwd_counts.triangles < batch_idx_counts.triangles,
+        "cone culling drops back-facing meshlets: {batch_fwd_counts:?} vs {batch_idx_counts:?}"
+    );
+    assert_eq!(
+        batch_vis_counts, batch_fwd_counts,
+        "visibility buffer matches forward meshlet counts"
+    );
+    for at in (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| [x, y])) {
+        let (got, was) = (
+            pixel_at(&batch_fwd, WIDTH, at),
+            pixel_at(&batch_indexed, WIDTH, at),
+        );
+        assert!(
+            close(got, was),
+            "multi-block forward meshlets draw {at:?} as {got:?}, indices as {was:?}"
+        );
+    }
+    // Visibility shading computes per-pixel analytic normal derivatives rather than 2x2 quad
+    // `ddx`/`ddy`, so specular roughness filtering on small spheres can differ by a few levels.
+    let (vis_apart, vis_most) = (
+        pixels_apart(&batch_vis, &batch_indexed),
+        apart(&batch_vis, &batch_indexed),
+    );
+    assert!(
+        vis_apart <= 8 && vis_most <= 8,
+        "multi-block visibility meshlets differ on {vis_apart} pixels by up to {vis_most} levels"
+    );
 }
 
 /// Shadowed models against their reference.

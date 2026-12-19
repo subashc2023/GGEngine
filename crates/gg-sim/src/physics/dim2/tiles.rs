@@ -82,7 +82,7 @@ impl TileColliders {
         }
         self.across = across;
         self.chunks.reserve_exact(slots);
-        let lookup = Lookup::new(&map.legend);
+        let lookup = map.legend.lookup();
         let mut rects = Vec::new();
         for (y, band) in (0..).zip(map.tiles.chunks(CHUNK as usize)) {
             // Each of the band's rows' byte offset at the next chunk's first column.
@@ -160,7 +160,7 @@ impl TileColliders {
         dirty.sort_unstable();
         dirty.dedup();
         let mut rects = Vec::new();
-        let lookup = Lookup::new(&map.legend);
+        let lookup = map.legend.lookup();
         for index in dirty {
             let at = UVec2::new(index % self.across, index / self.across);
             let made = chunk_collider(rapier, (map, &lookup), at, scale, &mut rects);
@@ -189,7 +189,7 @@ impl TileColliders {
         shapes: &mut Vec<(ColliderHandle, SharedShape)>,
     ) -> bool {
         let mut rects = Vec::new();
-        let lookup = Lookup::new(&map.legend);
+        let lookup = map.legend.lookup();
         for (index, &handle) in (0..).zip(&self.chunks) {
             let (Some(handle), true) = (handle, self.strips()) else {
                 continue;
@@ -328,7 +328,8 @@ mod tests {
                 Tile::new('#', 0).solid(),
                 Tile::new('é', 0).solid(),
                 Tile::new('.', 0),
-            ],
+            ]
+            .into(),
             ..TileMap::default()
         };
         let mut physics = super::super::Physics2D::default();
@@ -347,7 +348,7 @@ mod tests {
         };
         let mut rects = Vec::new();
         let mut found = 0;
-        let lookup = Lookup::new(&map.legend);
+        let lookup = map.legend.lookup();
         for (index, handle) in (0..).zip(&built.chunks) {
             let at = UVec2::new(index % built.across, index / built.across);
             let alone = chunk_collider(rapier, (&map, &lookup), at, scale, &mut rects);
@@ -402,7 +403,7 @@ mod tests {
 
         let map = TileMap {
             tiles: vec!["é".repeat(200_000)],
-            legend: vec![crate::Tile::new('#', 0).solid()],
+            legend: vec![crate::Tile::new('#', 0).solid()].into(),
             ..TileMap::default()
         };
         let mut physics = super::super::Physics2D::default();

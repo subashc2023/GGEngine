@@ -24,6 +24,7 @@ use crate::reflections::{ReflectionData, ReflectionPlanesData};
 use crate::shadow::{self, CASCADES, OUTLINE, ShadowData, TILES};
 use crate::skin::SkinPlan;
 use crate::sky::{SkyData, SkyLit, Source};
+use crate::tonemap::Look;
 use crate::upscale;
 use crate::{
     Channel, DrawCounts, Reflections, RenderData, ViewMode, ao, atmosphere, exposure, fog,
@@ -91,6 +92,12 @@ fn draw_canvas(
     drawn
 }
 
+/// Frame data and skinned vertex buffer forwarded to [`Finish::trace`].
+struct TraceInputs<'a> {
+    shared: &'a FrameData,
+    skin_buffer: Option<BufferId>,
+}
+
 /// What recording the game's view reads across its stages.
 #[derive(Clone, Copy)]
 pub(super) struct ViewInputs<'a, 'd> {
@@ -111,6 +118,7 @@ impl Recorder<'_> {
         frame: &mut Frame<'_>,
         view: ViewPasses,
         inputs: &ViewInputs<'_, '_>,
+        grading: u64,
     ) -> Result<(DrawCounts, bool)> {
         let _zone = gg_core::zone!();
         let (skinning, meshes) = (&self.passes.skinning, &mut self.passes.meshes);
@@ -146,8 +154,11 @@ impl Recorder<'_> {
             &view.finish,
             inputs.data,
             inputs.viewing,
-            &shared,
-            skin_buffer,
+            TraceInputs {
+                shared: &shared,
+                skin_buffer,
+            },
+            grading,
         )?;
         Ok((counts, culled))
     }
@@ -246,6 +257,7 @@ impl Recorder<'_> {
         data: &RenderData<'_>,
         viewing: &Viewing<'_>,
         exposure: f32,
+        grading: u64,
     ) -> Result<DrawCounts> {
         let shared = self.frame_data(data, exposure, 0, 0);
         let mut counts = DrawCounts::default();
@@ -257,7 +269,17 @@ impl Recorder<'_> {
             let (meshes, size) = (&self.passes.meshes, viewing.view_size);
             counts += draw_canvas(meshes, &mut pass, data, size, canvas_data, on_canvas)?;
         }
-        self.record_finish(frame, &kept.finish, data, viewing, &shared, None)?;
+        self.record_finish(
+            frame,
+            &kept.finish,
+            data,
+            viewing,
+            TraceInputs {
+                shared: &shared,
+                skin_buffer: None,
+            },
+            grading,
+        )?;
         Ok(counts)
     }
 
@@ -1283,7 +1305,7 @@ impl Recorder<'_> {
             (self.passes.motion_blur).record(frame, plan, drawn, viewing.number, data.cut)?;
         }
         if let Some(plan) = &post.bloom {
-            (self.passes.bloom).record(frame, plan, &data.color_grading);
+            self.passes.bloom.record(frame, plan);
         }
         if let Some(plan) = &post.lens {
             self.passes.lens.record(frame, plan);
@@ -1320,17 +1342,21 @@ impl Recorder<'_> {
     }
 
     /// Records what the view shows in its place, if anything, reads its IDs back, then tonemaps,
-    /// outlines and reads back what it shows. `shared` is the frame's data, except what only the
-    /// view samples.
+    /// outlines and reads back what it shows. `trace` carries the frame data and skin buffer for
+    /// path tracing.
     fn record_finish(
         &mut self,
         frame: &mut Frame<'_>,
         finish: &Finish,
         data: &RenderData<'_>,
         viewing: &Viewing<'_>,
-        shared: &FrameData,
-        skin_buffer: Option<BufferId>,
+        trace: TraceInputs<'_>,
+        grading: u64,
     ) -> Result<()> {
+        let TraceInputs {
+            shared,
+            skin_buffer,
+        } = trace;
         if let Some(plan) = &finish.view_mode {
             let pass = self
                 .passes
@@ -1373,6 +1399,10 @@ impl Recorder<'_> {
             let picked = self.picks.take(frame.number(), Some(viewing.view_size));
             frame.read_ids(read, picked)?;
         }
+        let look = Look {
+            grading,
+            ..finish.look
+        };
         let kept = [
             (finish.sdr, OutputLight::SDR),
             (finish.hdr, viewing.light.held()),
@@ -1383,7 +1413,7 @@ impl Recorder<'_> {
             };
             let mut pass =
                 (frame.render(tonemap)).expect("the graph's own images are always there");
-            (self.passes.tonemap).draw(&mut pass, None, finish.sources(), finish.look, light);
+            (self.passes.tonemap).draw(&mut pass, None, finish.sources(), look, light);
         }
         if let (Some(plan), Some(outline)) = (&finish.outline, data.outline) {
             self.passes.outline.record(frame, plan, outline)?;

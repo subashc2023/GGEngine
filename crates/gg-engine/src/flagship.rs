@@ -401,7 +401,7 @@ fn spawn_colony(world: &mut World, scale: Scale) -> Entity {
     let generator = generator();
     let legend = ['g', 'd', '#', 'o', '%'].map(|symbol| Tile::new(symbol, 0).solid());
     let mut tiles = TileWorld {
-        legend: legend.to_vec(),
+        legend: legend.into_iter().collect(),
         ..TileWorld::default()
     };
     for row in 0..scale.side {

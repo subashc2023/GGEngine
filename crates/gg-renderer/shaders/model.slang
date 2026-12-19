@@ -101,29 +101,24 @@ uint triangle_byte(Header header, uint byte) {
     return (word >> ((byte & 3) * 8)) & 0xFF;
 }
 
-// The mesh's index of the vertex at `corner` of the draw's `kept`th meshlet, drawn through vertex
+// The mesh's index of vertex `local` of the draw's `kept`th meshlet, drawn indexed through vertex
 // shaders, and its instance's place among the draw's.
-uint2 meshlet_corner(uint corner, uint kept) {
+uint2 meshlet_vertex(uint local, uint kept) {
     uint2 entry = push.meshlets[KEPT + kept];
     Header header = *(Header*)push.vertices;
     // What draws the meshlet: `GpuMeshlet` in src/packed.rs.
-    uint at = header.meshlets + entry.y * 4;
-    uint first_vertex = ((uint*)push.vertices)[at];
-    uint first_triangle = ((uint*)push.vertices)[at + 2];
-    uint triangle_count = ((uint*)push.vertices)[at + 3];
-    uint local = 0;
-    if (corner / 3 < triangle_count) {
-        local = triangle_byte(header, first_triangle + corner);
-    }
+    uint first_vertex = ((uint*)push.vertices)[header.meshlets + entry.y * 4];
     uint index = ((uint*)push.vertices)[header.meshlet_vertices + first_vertex + local];
     return uint2(index, entry.x);
 }
 
-// A kept meshlet's corner through vertex shaders, each meshlet an instance of `MAX_TRIANGLES`
-// triangles. Those past its own are degenerate, every corner its first vertex.
+// A kept meshlet's vertex through indexed vertex shaders. Each 32-bit index packs the kept
+// meshlet in bits 31..13, its provoking triangle in bits 12..6, and the local vertex in bits 5..0.
 [shader("vertex")]
-Varyings meshlet_vertex_main(uint corner: SV_VulkanVertexID, uint kept: SV_VulkanInstanceID) {
-    uint2 vertex = meshlet_corner(corner, kept);
+Varyings meshlet_vertex_main(uint packed: SV_VulkanVertexID) {
+    uint kept = packed >> 13;
+    uint local = packed & 63u;
+    uint2 vertex = meshlet_vertex(local, kept);
     Vertex v = unpacked(vertex.x);
     return placed(v, v.position, vertex.y);
 }
@@ -654,12 +649,15 @@ Visible visible(Vertex vertex, uint instance, uint triangle) {
     return out;
 }
 
-// `meshlet_vertex_main` into the visibility buffer, carrying its meshlet's place in the draw and
-// its triangle's in the meshlet: no corner is shared, so all carry it.
+// `meshlet_vertex_main` into the visibility buffer, unpacking its kept meshlet, provoking
+// triangle, and local vertex from the packed index `meshlets.slang` wrote.
 [shader("vertex")]
-Visible meshlet_visibility_main(uint corner: SV_VulkanVertexID, uint kept: SV_VulkanInstanceID) {
-    uint2 vertex = meshlet_corner(corner, kept);
-    return visible(unpacked(vertex.x), vertex.y, kept << 7 | corner / 3);
+Visible meshlet_visibility_main(uint packed: SV_VulkanVertexID) {
+    uint kept = packed >> 13;
+    uint tri = (packed >> 6) & 0x7Fu;
+    uint local = packed & 63u;
+    uint2 vertex = meshlet_vertex(local, kept);
+    return visible(unpacked(vertex.x), vertex.y, kept << 7 | tri);
 }
 
 // Each triangle's meshlet's place in the draw and its own in the meshlet, as its primitive ID,

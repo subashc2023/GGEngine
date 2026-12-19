@@ -46,7 +46,7 @@ fn mapped() -> World {
     let mut world = World::seeded(1);
     let map = TileMap {
         tiles: vec!["....".into(), ". ..".into()],
-        legend: vec![Tile::new('.', 0)],
+        legend: vec![Tile::new('.', 0)].into(),
         ..TileMap::default()
     };
     world.spawn((Transform::from_translation(DVec3::new(10.0, 0.0, 0.0)), map));

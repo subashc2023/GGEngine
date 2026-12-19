@@ -1,8 +1,7 @@
 //! Bloom: light spreading round what's bright, as through a lens.
 //!
 //! A chain downsamples the view's colors and upsamples back (`shaders/bloom.slang`). The last pass
-//! blends the bloom in before the canvas, and grades as [`ColorGrading`] says. Where nothing
-//! blooms, the last pass only grades.
+//! blends the bloom in before passes that read the view's neighbors.
 //!
 //! Where only the tonemapping reads the view after the bloom, the tonemapping blends the bloom in
 //! as it reads the view ([`Late`]). The last pass would read and write the view whole for it.
@@ -14,8 +13,6 @@ use bytemuck::NoUninit;
 use gg_core::profile::Label;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId};
-
-use crate::color_grading::{ColorGrading, ColorGradingData};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bloom.spv"));
 
@@ -63,9 +60,6 @@ struct BloomPush {
     source: u32,
     target: u32,
     share: f32,
-    /// Which of [`BLOOMS`](Self::BLOOMS) and [`GRADES`](Self::GRADES) the last pass does.
-    does: u32,
-    color_grading: ColorGradingData,
 }
 
 const _: () = {
@@ -74,16 +68,9 @@ const _: () = {
     assert!(offset_of!(BloomPush, source) == 16);
     assert!(offset_of!(BloomPush, target) == 20);
     assert!(offset_of!(BloomPush, share) == 24);
-    assert!(offset_of!(BloomPush, does) == 28);
-    assert!(offset_of!(BloomPush, color_grading) == 32);
-    assert!(size_of::<BloomPush>() == 128);
+    assert!(size_of::<BloomPush>() == 28);
     assert!(size_of::<BloomPush>() <= 128);
 };
-
-impl BloomPush {
-    const BLOOMS: u32 = 1;
-    const GRADES: u32 = 2;
-}
 
 pub(crate) struct BloomPass {
     first: ComputePipeline,
@@ -92,8 +79,7 @@ pub(crate) struct BloomPass {
     composite: ComputePipeline,
 }
 
-/// A frame's bloom and color grading in its graph. The chain has [`levels`] levels, or none if the
-/// view doesn't bloom.
+/// A frame's bloom in its graph. The chain has [`levels`] levels.
 pub(crate) struct Plan {
     chain: Chain,
     /// The last pass, unless the tonemapping blends the bloom in ([`late`](Self::late)).
@@ -219,28 +205,25 @@ impl BloomPass {
         })
     }
 
-    /// Declares in `graph` the bloom and color grading of the view's HDR `colors`, `size` pixels,
-    /// in place.
+    /// Declares in `graph` the bloom of the view's HDR `colors`, `size` pixels, in place.
     ///
-    /// It declares the bloom only if `intensity` [`blooms`] the view (0 none, 1 only the first
-    /// level), and color grading only if `grades`. If `late`, it declares no last pass: the
-    /// frame's tonemapping blends [`Plan::late`] in, and the colors stay as they were.
+    /// `intensity` (0 none, 1 only the first level) must [`blooms`] the view. If `late`, it
+    /// declares no last pass: the frame's tonemapping blends [`Plan::late`] in, and the colors
+    /// stay as they were.
     ///
     /// # Panics
     ///
-    /// - If `late` and it grades or doesn't bloom, which need the last pass.
+    /// - If `intensity` doesn't [`blooms`] a view of `size` pixels.
     pub(crate) fn plan(
         graph: &mut Graph,
         colors: ImageId,
         size: [u32; 2],
         intensity: f32,
-        grades: bool,
         late: bool,
     ) -> Plan {
-        let blooms = blooms(intensity, size);
         assert!(
-            !late || (blooms && !grades),
-            "only a bloom alone blends in as the view is tonemapped"
+            blooms(intensity, size),
+            "bloom planned only when intensity blooms the view"
         );
         let names = ChainNames {
             images: [
@@ -267,20 +250,14 @@ impl BloomPass {
                 label!("bloom up 7"),
             ],
         };
-        let count = if blooms { levels(size) } else { 0 };
-        let chain = Chain::plan(graph, &names, colors, size, count);
-        let label = match (blooms, grades) {
-            (true, false) => label!("bloom"),
-            (true, true) => label!("bloom and color grading"),
-            (false, _) => label!("color grading"),
-        };
+        let chain = Chain::plan(graph, &names, colors, size, levels(size));
+        let (first, _) = chain.first().expect("a blooming view has a first level");
         let composite = (!late).then(|| {
-            let composite = graph.compute(label);
-            let composite = match chain.first() {
-                Some((first, _)) => composite.sample(first),
-                None => composite,
-            };
-            composite.write(colors).add()
+            graph
+                .compute(label!("bloom"))
+                .sample(first)
+                .write(colors)
+                .add()
         });
         Plan {
             composite,
@@ -291,39 +268,27 @@ impl BloomPass {
 
     /// Records `plan`.
     ///
-    /// If it blooms, its last pass blends the first level in, unless the tonemapping does. That
-    /// pass grades by `color_grading` unless that's the identity.
-    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, color_grading: &ColorGrading) {
+    /// Its last pass blends the first level in, unless the tonemapping does.
+    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan) {
         let (colors, size) = plan.chain.source();
-        let first = plan.chain.first();
-        if let Some(first) = first {
-            let pass = plan.chain.first_pass();
-            dispatch(frame, pass, &self.first, (colors, size), first, 0.0);
-            self.record_chain(frame, &plan.chain, |_| SHARE);
-        }
+        let first = plan
+            .chain
+            .first()
+            .expect("a blooming view has a first level");
+        let pass = plan.chain.first_pass();
+        dispatch(frame, pass, &self.first, (colors, size), first, 0.0);
+        self.record_chain(frame, &plan.chain, |_| SHARE);
         let Some(composite) = plan.composite else {
             return;
         };
-        let grades = !color_grading.is_identity();
-        let mut pass = frame.compute(composite);
-        let does =
-            (first.map_or(0, |_| BloomPush::BLOOMS)) | if grades { BloomPush::GRADES } else { 0 };
-        let push = BloomPush {
-            size,
-            source_size: first.map_or([0; 2], |(_, size)| size),
-            source: first.map_or(0, |(first, _)| pass.sampled(first)),
-            target: pass.storage(colors, 0),
-            share: plan.share,
-            does,
-            color_grading: if grades {
-                color_grading.data()
-            } else {
-                ColorGradingData::NONE
-            },
-        };
-        pass.set_pipeline(&self.composite);
-        pass.push_constants(bytemuck::bytes_of(&push));
-        pass.dispatch([size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1]);
+        dispatch(
+            frame,
+            composite,
+            &self.composite,
+            first,
+            (colors, size),
+            plan.share,
+        );
     }
 
     /// Records `chain` past its first level: the other downsamples, then the upsamples from the
@@ -375,8 +340,6 @@ fn dispatch(
         source: pass.sampled(source),
         target: pass.storage(target, 0),
         share,
-        does: 0,
-        color_grading: ColorGradingData::NONE,
     };
     pass.set_pipeline(pipeline);
     pass.push_constants(bytemuck::bytes_of(&push));

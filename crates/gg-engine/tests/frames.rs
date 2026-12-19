@@ -557,7 +557,8 @@ impl Layer for Scene {
                     glow: 2.0,
                     ..Tile::new('g', 0)
                 },
-            ],
+            ]
+            .into(),
             ..TileWorld::default()
         };
         let ground = Transform {

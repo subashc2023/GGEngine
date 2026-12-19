@@ -27,7 +27,7 @@ fn legend() -> Vec<Tile> {
 /// A static tile world of `seed`'s generator at the origin.
 fn spawn_world(world: &mut World, seed: u64) -> Entity {
     let tiles = TileWorld {
-        legend: legend(),
+        legend: legend().into(),
         ..TileWorld::default()
     };
     let body = RigidBody2D {
@@ -124,7 +124,7 @@ fn chunks_billions_of_tiles_out_are_made_exactly() {
 fn edits_hold_only_changed_tiles() {
     let generator = generator(3);
     let mut tiles = TileWorld {
-        legend: legend(),
+        legend: legend().into(),
         ..TileWorld::default()
     };
     let at = [10, 70];
@@ -178,7 +178,7 @@ fn edits_hold_only_changed_tiles() {
 fn carving_far_out_changes_only_solid_tiles() {
     let generator = generator(8);
     let mut tiles = TileWorld {
-        legend: legend(),
+        legend: legend().into(),
         ..TileWorld::default()
     };
     let at = TileWorld::middle([4_000_000_123, 900]);
@@ -384,7 +384,7 @@ fn a_sent_tile_world_makes_its_chunks_again() {
 
 fn tiles_solid(generator: &TileGen, at: [i64; 2]) -> bool {
     let tiles = TileWorld {
-        legend: legend(),
+        legend: legend().into(),
         ..TileWorld::default()
     };
     tiles.is_solid(tiles.tile(Some(generator), at))

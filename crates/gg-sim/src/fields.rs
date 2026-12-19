@@ -43,7 +43,6 @@ pub use step::Fields;
 use crate::ecs::Writable;
 use crate::sealed::Sealed;
 use crate::tile_gen::Generator;
-use crate::tile_map::Lookup;
 use crate::tile_world::{chunk_of, maker};
 use crate::{
     Component, Data, DataValue, Entity, EntityId, PathGrid, Reflect, RoomAt, Tick, TileWorld,
@@ -577,7 +576,7 @@ impl WorldFields for World {
         let world = self.get::<TileWorld>(grid)?;
         let doors = self.get::<PathGrid>(grid).map_or("", |grid| &grid.doors);
         let maker = maker(Generator::of(self, grid));
-        let table = step::Table::new(&fields.matter, Lookup::new(&world.legend), doors);
+        let table = step::Table::new(&fields.matter, world.lookup(), doors);
         let mut sum = 0.0;
         for &tile in &tiles {
             let Some((key, place)) = chunk_of(tile) else {
@@ -620,7 +619,7 @@ fn packed_at(world: &World, grid: Entity, tile: [i64; 2]) -> Option<step::Packed
     let symbol = tiles.tile_made(maker.as_ref(), tile);
     Some(step::Table::one(
         &fields.matter,
-        &Lookup::new(&tiles.legend),
+        &tiles.lookup(),
         doors,
         symbol,
     ))

@@ -27,10 +27,6 @@
 
 #include "culling.slang"
 
-// For a meshlet's draw through vertex shaders: three per triangle of a meshlet's most,
-// `MAX_MESHLET_TRIANGLES` in src/packed.rs.
-static const uint MESHLET_VERTICES = 372;
-
 struct Push {
     Run* runs;
     // Each block's run and first instance in it.
@@ -68,6 +64,10 @@ struct Push {
 
 // Per level, 8 bits each, four to a word: a level keeps at most the block's 64.
 groupshared uint2 sums[BLOCK];
+// Parallel reduction and exclusive scan of a run's block counts in `offsets_main`.
+groupshared uint offset_scan[BLOCK];
+groupshared uint level_totals[MAX_LEVELS];
+groupshared uint level_starts[MAX_LEVELS];
 
 // The level `view` draws the instance at, or `CULLED`. `KEEP_UNHIDDEN` also records whether it's
 // unhidden, for the next frame.
@@ -187,77 +187,123 @@ void choose_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     }
 }
 
-// A thread a run; each level's place in the run's room follows the last's.
+// A workgroup per run (grid-strided past `MOST_GROUPS`); each level's place in the run's room
+// follows the last's.
 [shader("compute")]
 [numthreads(BLOCK, 1, 1)]
 void offsets_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
-    uint r = group.x * BLOCK + thread.x;
-    if (r >= push.run_count) {
-        return;
-    }
     View view = push.views[group.y];
     // Only the game's view's passes count.
-    bool counted = counted(view);
+    bool is_counted = counted(view);
     uint block_levels = block_levels_at(view.slot);
     uint commands = view.slot * push.run_count * MAX_LEVELS;
-    Run run = push.runs[r];
-    // A run the view skips keeps nothing, and `choose_main` left its blocks alone.
-    bool skipped = skips(view, run);
-    uint totals[MAX_LEVELS];
-    for (uint l = 0; l < MAX_LEVELS; l++) {
-        totals[l] = 0;
-    }
-    for (uint b = run.blocks; !skipped && b < run.blocks + run.block_count; b++) {
+    uint run_groups = min(push.run_count, MOST_GROUPS);
+    // Uniform across the group, so every thread reaches each barrier.
+    for (uint r = group.x; r < push.run_count; r += run_groups) {
+        Run run = push.runs[r];
+        // A run the view skips keeps nothing, and `choose_main` left its blocks alone.
+        bool skipped = skips(view, run);
+        // Pass 1: reduce block counts per level across the workgroup.
         for (uint l = 0; l < run.level_count; l++) {
-            totals[l] += push.scratch[block_levels + b * MAX_LEVELS + l];
+            uint sum = 0;
+            if (!skipped) {
+                for (uint b = thread.x; b < run.block_count; b += BLOCK) {
+                    sum += push.scratch[block_levels + (run.blocks + b) * MAX_LEVELS + l];
+                }
+            }
+            offset_scan[thread.x] = sum;
+            GroupMemoryBarrierWithGroupSync();
+            for (uint stride = BLOCK >> 1; stride > 0; stride >>= 1) {
+                if (thread.x < stride) {
+                    offset_scan[thread.x] += offset_scan[thread.x + stride];
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
+            if (thread.x == 0) {
+                level_totals[l] = offset_scan[0];
+            }
+            GroupMemoryBarrierWithGroupSync();
         }
-    }
-    uint starts[MAX_LEVELS];
-    uint start = 0;
-    uint draws = 0;
-    uint instances = 0;
-    // `meshlets_main` counts the triangles of runs drawn by meshlets. A view culling no meshlets
-    // draws every run by indices.
-    bool by_meshlets = run.meshlets != NO_MESHLETS && view.meshlets != NO_MESHLETS;
-    for (uint l = 0; l < run.level_count; l++) {
-        starts[l] = start;
-        start += totals[l];
-        Level level = push.levels[run.levels + l];
-        Command command = { level.count, totals[l], level.start, 0, starts[l] };
-        push.commands[commands + run.commands + l] = command;
-        if (counted && totals[l] > 0) {
-            draws += 1;
-            instances += totals[l];
-            if (!by_meshlets) {
-                add_wide(2, totals[l] * (level.count / 3));
+        if (thread.x == 0) {
+            uint start = 0;
+            uint draws = 0;
+            uint instances = 0;
+            // `meshlets_main` counts the triangles of runs drawn by meshlets. A view culling no
+            // meshlets draws every run by indices.
+            bool by_meshlets = run.meshlets != NO_MESHLETS && view.meshlets != NO_MESHLETS;
+            for (uint l = 0; l < run.level_count; l++) {
+                uint total = level_totals[l];
+                level_starts[l] = start;
+                start += total;
+                Level level = push.levels[run.levels + l];
+                Command command = { level.count, total, level.start, 0, level_starts[l] };
+                push.commands[commands + run.commands + l] = command;
+                if (is_counted && total > 0) {
+                    draws += 1;
+                    instances += total;
+                    if (!by_meshlets) {
+                        add_wide(2, total * (level.count / 3));
+                    }
+                }
+            }
+            if (by_meshlets) {
+                // Its meshlet draw, which `meshlets_main` fills: either a
+                // `VkDrawIndexedIndirectCommand` (words 0..5) plus triangle counter (word 5) and
+                // kept count (word 7), or a `VkDrawMeshTasksIndirectCommandEXT` (words 4..7) with
+                // drawn count (word 1) and kept count (word 7).
+                uint record = view.meshlets + run.meshlet_draw;
+                if (view.meshlet_indices != NO_MESHLETS) {
+                    ((uint*)push.commands)[record + 0] = 0;
+                    ((uint*)push.commands)[record + 1] = 1;
+                    ((uint*)push.commands)[record + 2] = view.meshlet_indices + run.index_first;
+                    ((uint*)push.commands)[record + 3] = 0;
+                    ((uint*)push.commands)[record + 4] = 0;
+                    ((uint*)push.commands)[record + 5] = 0;
+                    ((uint*)push.commands)[record + 6] = 0;
+                    ((uint*)push.commands)[record + 7] = 0;
+                } else {
+                    ((uint*)push.commands)[record + 0] = 0;
+                    ((uint*)push.commands)[record + 1] = 0;
+                    ((uint*)push.commands)[record + 2] = 0;
+                    ((uint*)push.commands)[record + 3] = 0;
+                    ((uint*)push.commands)[record + 4] = 0;
+                    ((uint*)push.commands)[record + 5] = 0;
+                    ((uint*)push.commands)[record + 6] = 1;
+                    ((uint*)push.commands)[record + 7] = 0;
+                }
+            }
+            if (is_counted) {
+                InterlockedAdd(push.counts[0], draws);
+                InterlockedAdd(push.counts[1], instances);
             }
         }
-    }
-    if (by_meshlets) {
-        // Its meshlet draw, which `meshlets_main` fills: `MESHLET_VERTICES` per kept meshlet
-        // through vertex shaders, or a workgroup each, `ACROSS` across, through a mesh shader;
-        // then the count drawn, and the count kept, which may pass its room.
-        uint record = view.meshlets + run.meshlet_draw;
-        ((uint*)push.commands)[record] = MESHLET_VERTICES;
-        ((uint*)push.commands)[record + 1] = 0;
-        ((uint*)push.commands)[record + 2] = 0;
-        ((uint*)push.commands)[record + 3] = 0;
-        ((uint*)push.commands)[record + 4] = 0;
-        ((uint*)push.commands)[record + 5] = 0;
-        ((uint*)push.commands)[record + 6] = 1;
-        ((uint*)push.commands)[record + 7] = 0;
-    }
-    for (uint b = run.blocks; !skipped && b < run.blocks + run.block_count; b++) {
-        for (uint l = 0; l < run.level_count; l++) {
-            uint at = block_levels + b * MAX_LEVELS + l;
-            uint kept = push.scratch[at];
-            push.scratch[at] = starts[l];
-            starts[l] += kept;
+        GroupMemoryBarrierWithGroupSync();
+        // Pass 2: chunked parallel exclusive prefix scan of block counts per level.
+        if (!skipped) {
+            for (uint l = 0; l < run.level_count; l++) {
+                uint base_offset = level_starts[l];
+                for (uint chunk = 0; chunk < run.block_count; chunk += BLOCK) {
+                    uint b = chunk + thread.x;
+                    uint val = b < run.block_count
+                        ? push.scratch[block_levels + (run.blocks + b) * MAX_LEVELS + l]
+                        : 0;
+                    offset_scan[thread.x] = val;
+                    GroupMemoryBarrierWithGroupSync();
+                    for (uint offset = 1; offset < BLOCK; offset <<= 1) {
+                        uint before = thread.x >= offset ? offset_scan[thread.x - offset] : 0;
+                        GroupMemoryBarrierWithGroupSync();
+                        offset_scan[thread.x] += before;
+                        GroupMemoryBarrierWithGroupSync();
+                    }
+                    if (b < run.block_count) {
+                        push.scratch[block_levels + (run.blocks + b) * MAX_LEVELS + l] =
+                            base_offset + (offset_scan[thread.x] - val);
+                    }
+                    base_offset += offset_scan[BLOCK - 1];
+                    GroupMemoryBarrierWithGroupSync();
+                }
+            }
         }
-    }
-    if (counted) {
-        InterlockedAdd(push.counts[0], draws);
-        InterlockedAdd(push.counts[1], instances);
     }
 }
 

@@ -21,7 +21,7 @@ fn yard(world: &mut World) -> Entity {
     });
     let map = TileMap {
         tiles: rows.collect(),
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileMap::default()
     };
     let grid = world.spawn((Transform::IDENTITY, map, PathGrid::default()));

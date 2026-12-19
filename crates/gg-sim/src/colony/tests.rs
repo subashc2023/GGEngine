@@ -11,7 +11,7 @@ fn grid(rows: &[&str]) -> (World, Entity) {
     let mut world = World::default();
     let map = TileMap {
         tiles: rows.iter().map(|row| (*row).to_owned()).collect(),
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileMap::default()
     };
     let grid = PathGrid {
@@ -151,7 +151,7 @@ fn a_wall_parts_floods_that_met_outdoors() {
 fn tile_world(rows: &[&str]) -> (World, Entity) {
     let mut world = World::default();
     let mut tiles = TileWorld {
-        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)].into(),
         ..TileWorld::default()
     };
     for (row, text) in (0..).zip(rows) {
@@ -786,7 +786,8 @@ fn paths_cross_a_tile_world_and_follow_its_digs() {
     let tiles = TileWorld {
         legend: ['g', 'd', '#', 'o']
             .map(|s| Tile::new(s, 0).solid())
-            .to_vec(),
+            .into_iter()
+            .collect(),
         ..TileWorld::default()
     };
     let generator = TileGen {
@@ -833,7 +834,7 @@ fn paths_cross_a_tile_world_and_follow_its_digs() {
 fn walkers_cross_a_moat_by_its_bridge() {
     let mut world = World::default();
     let mut tiles = TileWorld {
-        legend: vec![Tile::new('~', 0).solid()],
+        legend: vec![Tile::new('~', 0).solid()].into(),
         ..TileWorld::default()
     };
     for at in -10..=10 {
@@ -852,7 +853,7 @@ fn walkers_cross_a_moat_by_its_bridge() {
     tick(&mut world, &mut number, 2);
     assert!(world.get::<Walker>(walker).expect("alive").stuck);
     let mut decks = TileWorld {
-        legend: vec![Tile::new('=', 1)],
+        legend: vec![Tile::new('=', 1)].into(),
         ..TileWorld::default()
     };
     decks.set(None::<&TileGen>, [10, 3], '=');

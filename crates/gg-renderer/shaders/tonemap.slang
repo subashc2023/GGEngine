@@ -5,6 +5,8 @@
 // - Sharpening first, where the upscale pass drew the view's colors (`sharpened`).
 // - Then bloom, where bloom.slang's last pass doesn't run: the view's light lerps toward the
 //   bloom's first level, as that pass would lerp it.
+// - Then color grading, where `grading` isn't zero: loaded from the frame's arena and applied
+//   before tonemapping so the canvas isn't graded (`color_grading.slang`).
 // - Light: 1 is SDR's white. An SDR target ends there. An HDR one ends at `headroom`, which the
 //   tonemappers roll highlights off to instead. Below that roll-off, both show the same light.
 // - The canvas's light past 1 shows in an HDR target, past `headroom` too: up to 10,000 nits, where
@@ -17,6 +19,7 @@
 //   pixel art and flat UI keep their exact colors, and a page's own shades have no bands.
 
 #include "common.slang"
+#include "color_grading.slang"
 #include "fullscreen.slang"
 #include "output.slang"
 
@@ -51,6 +54,9 @@ struct Push {
     float bloom_share;
     // How far the view's colors are sharpened, from 0 to 1 of RCAS's most. 0 leaves them as drawn.
     float sharpness;
+    // 16-byte-aligned device address of `ColorGrading` (low, high), or `uint2(0, 0)` when
+    // ungraded.
+    uint2 grading;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -308,6 +314,10 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
     }
     if (push.bloom != NO_BLOOM) {
         color = lerp(color, tent(uint2(pixel)), push.bloom_share);
+    }
+    if (any(push.grading != uint2(0, 0))) {
+        ColorGrading g = loadAligned<16>(bit_cast<ColorGrading*>(push.grading));
+        color = graded(color, g);
     }
     switch (push.tonemapper) {
     case PBR_NEUTRAL:

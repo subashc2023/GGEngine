@@ -13,7 +13,7 @@ use crate::{Data, Machine, Tile, TileGen, Transform, Walker, step_colony};
 fn world_at(rows: &[&str], at: [i64; 2], fields: TileFields, rooms: bool) -> (World, Entity) {
     let mut world = World::seeded(3);
     let mut tiles = TileWorld {
-        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)].into(),
         ..TileWorld::default()
     };
     for (row, text) in (0..).zip(rows) {

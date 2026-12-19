@@ -1826,7 +1826,7 @@ mod imp {
             let cx = crate::Context::seeded(0);
             let map = crate::TileMap {
                 tiles: vec!["#.#".to_owned()],
-                legend: vec![crate::Tile::new('#', 3).solid(), crate::Tile::new('.', 1)],
+                legend: vec![crate::Tile::new('#', 3).solid(), crate::Tile::new('.', 1)].into(),
                 columns: 4,
                 ..crate::TileMap::default()
             };

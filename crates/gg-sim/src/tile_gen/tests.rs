@@ -84,7 +84,7 @@ fn a_generated_map_fills_and_saves_as_its_generator() {
     world.register::<TileMap>().expect("registered");
     world.register::<TileGen>().expect("registered");
     let map = TileMap {
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         ..TileMap::default()
     };
     let entity = world.spawn((Transform::IDENTITY, map, small()));
@@ -120,7 +120,7 @@ fn a_scene_of_sand_and_generated_tiles_saves_its_bytes() {
 
     let mut world = World::seeded(1);
     let map = |tiles: &[&str]| TileMap {
-        legend: vec![Tile::new('#', 0).solid()],
+        legend: vec![Tile::new('#', 0).solid()].into(),
         tiles: tiles.iter().map(|&row| row.to_owned()).collect(),
         ..TileMap::default()
     };
