@@ -12,7 +12,7 @@
 //! Only the [`Log`](super::Log) holds inverses, and it releases what they keep.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::{fmt, mem};
 
 use gg_core::{Error, Result};
@@ -283,7 +283,7 @@ enum Undo {
         /// The instances among them ([`World::kept_instances`]); each takes its prefab file's
         /// changes made while it was out.
         #[cfg(feature = "dev")]
-        instances: Vec<(EntityId, Rc<Template>)>,
+        instances: Vec<(EntityId, Arc<Template>)>,
     },
     /// Applies `undo`, then sets the exclusive fields `excluded` to `to`.
     ///
@@ -330,7 +330,7 @@ struct Linked {
     /// Its instance and those among the entities ([`World::kept_instances`]); each takes its
     /// prefab file's changes made while it was out.
     #[cfg(feature = "dev")]
-    instances: Vec<(EntityId, Rc<Template>)>,
+    instances: Vec<(EntityId, Arc<Template>)>,
 }
 
 /// An entity's exclusive field made false when an operation made another entity's true.
@@ -1444,7 +1444,7 @@ impl World {
     /// The template of the prefab a create's `components` link, if they give a `PrefabRoot`.
     ///
     /// Fails like the `PrefabRoot`'s value and the template.
-    fn created_template(&self, components: &[(Ident, Value)]) -> Result<Option<Rc<Template>>> {
+    fn created_template(&self, components: &[(Ident, Value)]) -> Result<Option<Arc<Template>>> {
         let Some(linked) = self.component::<PrefabRoot>() else {
             return Ok(None);
         };

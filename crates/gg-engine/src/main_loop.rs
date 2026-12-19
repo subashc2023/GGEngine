@@ -29,7 +29,6 @@ use crate::front_end::{self, Opens};
 use crate::interrupt;
 use crate::layer::{Context, Stack};
 use crate::memory;
-use crate::package::Package;
 use crate::perf::{self, Perf, Summary};
 use crate::pipeline_cache;
 #[cfg(feature = "dev")]
@@ -1099,21 +1098,6 @@ pub(crate) fn load_vulkan(app: &App, args: &Args) -> Vulkan {
     Vulkan::load(app.name, args.validation, !args.headless && !args.embedded)
 }
 
-/// The engine's shaders that a run of `app` is known to draw with before its layers load: its
-/// menus', and its models' if its package holds any.
-fn known_shaders(app: &App, args: &Args) -> &'static [&'static str] {
-    // The menus', then the models'.
-    const SHADERS: [&str; 5] = ["text", "panel", "model", "model masked", "model blended"];
-    let menus = app.opens(args, false) != Opens::Asleep;
-    let models = app.files.packaged().is_some_and(Package::holds_models);
-    match (menus, models) {
-        (true, true) => &SHADERS,
-        (true, false) => &SHADERS[..2],
-        (false, true) => &SHADERS[2..],
-        (false, false) => &[],
-    }
-}
-
 pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
     Settings {
         gpu: args
@@ -1142,7 +1126,8 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,
-        shaders: known_shaders(app, args),
+        // Shaders compile lazily per variant on first use, so startup builds only Tier 0.
+        shaders: &[],
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: args.capture,
@@ -1347,23 +1332,6 @@ pub(crate) mod tests {
         Align, Camera, Entity, Layer, Projection, Sprite, Ticks, Transform, Viewpoint, World,
         render_thread,
     };
-
-    /// A run with menus knows it draws their text and panels. Each shader it names is the engine's.
-    #[test]
-    fn a_run_names_the_shaders_its_menus_draw_with() {
-        let shaders = |app: &App, args: &[&str]| {
-            let args = crate::args::parse_strs(args).expect("arguments");
-            known_shaders(app, &args.expect("a run"))
-        };
-        let plain = App::new("Game");
-        let menus = App::new("Game").front_end(crate::FrontEnd::new("GAME"));
-        assert!(shaders(&plain, &[]).is_empty());
-        assert!(shaders(&menus, &["--headless"]).is_empty());
-        let drawn = shaders(&menus, &[]);
-        assert_eq!(drawn, ["text", "panel"]);
-        let mut engine = gg_renderer::Shaders::default();
-        assert!(drawn.iter().all(|name| engine.add_engine(name).is_some()));
-    }
 
     /// Notes its ticks, its updates and the scenes it's asked for.
     #[derive(Default)]

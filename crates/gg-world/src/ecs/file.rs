@@ -1150,6 +1150,7 @@ impl World {
             deferred: Deferred::default(),
             resources: self.resources.emptied(),
             assets: self.assets.clone(),
+            templates: Arc::clone(&self.templates),
         };
         let slot = |line: usize, index: u32| {
             ((index as usize) < slots)

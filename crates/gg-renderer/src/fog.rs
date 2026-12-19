@@ -531,11 +531,16 @@ fn froxels(size: [u32; 2]) -> [u32; 3] {
     [across, down, SLICES]
 }
 
+/// Volumetric fog's two compute pipelines, built lazily together on first volumetric fog frame.
+pub(crate) struct FogVolume {
+    volume_light: ComputePipeline,
+    volume_sums: ComputePipeline,
+}
+
 /// Fogs the view's colors from its depth, through the volume within its reach.
 pub(crate) struct FogPass {
-    pipeline: ComputePipeline,
-    light: ComputePipeline,
-    sum: ComputePipeline,
+    fog: Option<ComputePipeline>,
+    volume: Option<FogVolume>,
 }
 
 pub(crate) struct Plan {
@@ -569,12 +574,48 @@ impl Plan {
 }
 
 impl FogPass {
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        Ok(Self {
-            pipeline: ComputePipeline::new(device, "fog", SPIRV, c"fog_main")?,
-            light: ComputePipeline::new(device, "fog volume light", VOLUME_SPIRV, c"light_main")?,
-            sum: ComputePipeline::new(device, "fog volume sums", VOLUME_SPIRV, c"sum_main")?,
+    pub(crate) fn new() -> Self {
+        Self {
+            fog: None,
+            volume: None,
+        }
+    }
+
+    pub(crate) fn has_fog(&self) -> bool {
+        self.fog.is_some()
+    }
+
+    pub(crate) fn has_volume(&self) -> bool {
+        self.volume.is_some()
+    }
+
+    pub(crate) fn make_fog(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "fog", SPIRV, c"fog_main")
+    }
+
+    pub(crate) fn make_volume(device: &Arc<Device>) -> Result<FogVolume> {
+        Ok(FogVolume {
+            volume_light: ComputePipeline::new(
+                device,
+                "fog volume light",
+                VOLUME_SPIRV,
+                c"light_main",
+            )?,
+            volume_sums: ComputePipeline::new(
+                device,
+                "fog volume sums",
+                VOLUME_SPIRV,
+                c"sum_main",
+            )?,
         })
+    }
+
+    pub(crate) fn install_fog(&mut self, fog: ComputePipeline) {
+        self.fog = Some(fog);
+    }
+
+    pub(crate) fn install_volume(&mut self, volume: FogVolume) {
+        self.volume = Some(volume);
     }
 
     /// Declares the pass that fogs `colors` from `depth` in `graph`. It also samples `lit`, the
@@ -656,6 +697,10 @@ impl FogPass {
         data_at: u64,
     ) -> Result<u64> {
         if let Some(volume) = &plan.volume {
+            let pipelines = self
+                .volume
+                .as_ref()
+                .expect("fog volume pipelines prepared before frame");
             let [across, down, deep] = volume.froxels;
             let Volumed {
                 history,
@@ -687,7 +732,7 @@ impl FogPass {
                 history: volume.last.map_or(0, |last| pass.sampled(last)),
                 unused: 0,
             };
-            pass.set_pipeline(&self.light);
+            pass.set_pipeline(&pipelines.volume_light);
             pass.push_constants(bytemuck::bytes_of(&push));
             // `light_main`'s workgroups are 4 froxels each way.
             pass.dispatch([across.div_ceil(4), down.div_ceil(4), deep.div_ceil(4)]);
@@ -698,7 +743,7 @@ impl FogPass {
                 sums: pass.storage(volume.sums, 0),
                 ..push
             };
-            pass.set_pipeline(&self.sum);
+            pass.set_pipeline(&pipelines.volume_sums);
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch([across.div_ceil(GROUP), down.div_ceil(GROUP), 1]);
         }
@@ -720,7 +765,11 @@ impl FogPass {
             depth: pass.sampled(plan.depth),
             target: pass.storage(plan.colors, 0),
         };
-        pass.set_pipeline(&self.pipeline);
+        let fog = self
+            .fog
+            .as_ref()
+            .expect("fog pipeline prepared before frame");
+        pass.set_pipeline(fog);
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);

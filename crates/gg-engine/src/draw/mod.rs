@@ -343,8 +343,12 @@ impl Scratch {
             return;
         };
         self.culled = true;
-        self.chunks
-            .update(drawn_transforms, columns, Holds::Sprites);
+        if columns.sprite.is_some() {
+            self.chunks
+                .update(drawn_transforms, columns, Holds::Sprites);
+        } else {
+            self.chunks.clear();
+        }
         #[cfg(test)]
         let columns = Columns {
             belt: columns.belt.filter(|_| !self.lines_unindexed),
@@ -354,12 +358,18 @@ impl Scratch {
             let looks = item_looks(drawn_transforms.world);
             let size = looks.map_or(0.0, |looks| looks.size);
             (self.lines).update(drawn_transforms, columns, Holds::Lines(size));
+        } else {
+            self.lines.clear();
         }
-        self.mapped = self.map.shown();
+        self.mapped = columns.sprite.is_some() && self.map.shown();
         let origin = drawn_transforms.origin.truncate();
         let view = view.map(|corner| origin + corner.as_dvec2());
-        self.chunks.gather(view, self.mapped, &mut self.listed);
-        self.lines.gather(view, false, &mut self.listed);
+        if columns.sprite.is_some() {
+            self.chunks.gather(view, self.mapped, &mut self.listed);
+        }
+        if columns.belt.is_some() {
+            self.lines.gather(view, false, &mut self.listed);
+        }
     }
 
     /// Finds the drawn runs as `segments` and blends the roots' matrices into `blended`.
@@ -598,11 +608,13 @@ impl Scratch {
         columns: Columns,
         gpu_places: bool,
     ) {
+        let Some(sprite) = columns.sprite else {
+            return;
+        };
         let _zone = gg_core::zone!("keep quads");
         let (world, origin) = (drawn_transforms.world, drawn_transforms.origin);
         let transform = drawn_transforms.transform;
         let Columns {
-            sprite,
             flipbook,
             tint,
             billboard,
@@ -640,7 +652,6 @@ impl Scratch {
         }
         let epoch = chunks.kept_epoch;
         let copied = drawn_transforms.past.copied_at();
-        let sprite = sprite.expect("an indexed table has sprites");
         for (index, indexed) in chunks.tables.iter_mut().enumerate() {
             if !indexed.on || indexed.listed.is_empty() {
                 continue;
@@ -801,9 +812,12 @@ impl Scratch {
         let lines_sequential = self.lines_sequential;
         // Whether the GPU places indexed sprites between ticks: it can't light them by tile, or
         // hide them in fog.
-        let gpu_places =
-            self.culled && !self.lights.any() && !self.fogs.any_hidden() && !quads_drawn;
-        if self.culled {
+        let gpu_places = self.culled
+            && columns.sprite.is_some()
+            && !self.lights.any()
+            && !self.fogs.any_hidden()
+            && !quads_drawn;
+        if self.culled && columns.sprite.is_some() {
             self.update_kept_quads(drawn_transforms, columns, gpu_places);
         }
         let Self {

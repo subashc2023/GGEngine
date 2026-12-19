@@ -42,7 +42,7 @@ pub(crate) type Caster = (usize, Vec3, f32);
 
 /// The frame's lights as shaders read them, and the binning pipeline.
 pub(crate) struct Lighting {
-    binning: ComputePipeline,
+    binning: Option<ComputePipeline>,
     chosen: Chosen,
 }
 
@@ -242,11 +242,23 @@ const _: () = {
 };
 
 impl Lighting {
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        Ok(Self {
-            binning: ComputePipeline::new(device, "light clusters", SPIRV, c"bin_main")?,
+    pub(crate) fn new() -> Self {
+        Self {
+            binning: None,
             chosen: Chosen::default(),
-        })
+        }
+    }
+
+    pub(crate) fn has_pipeline(&self) -> bool {
+        self.binning.is_some()
+    }
+
+    pub(crate) fn make_pipeline(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "light clusters", SPIRV, c"bin_main")
+    }
+
+    pub(crate) fn install_pipeline(&mut self, binning: ComputePipeline) {
+        self.binning = Some(binning);
     }
 
     /// Keeps at most [`MAX_LIGHTS`] of `lights` and orders them as shaders read them. Finds how far
@@ -358,7 +370,11 @@ impl Lighting {
             perspective: data.perspective,
             light_words: plan.bits,
         };
-        pass.set_pipeline(&self.binning);
+        let binning = self
+            .binning
+            .as_ref()
+            .expect("light cluster pipeline prepared before frame");
+        pass.set_pipeline(binning);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch([CLUSTERS, 1, 1]);
         (copies, data)

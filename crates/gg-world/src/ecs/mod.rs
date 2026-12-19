@@ -456,6 +456,9 @@ pub struct World {
     /// Names the textures its components show, where they cross into text. It's the context's,
     /// shared with copies. The context gives it again after each layer's tick.
     assets: Arc<Assets>,
+    /// Cached parsed prefab templates, shared across copies and invalidated by asset or component
+    /// revisions.
+    templates: Arc<Mutex<scene::TemplateCache>>,
 }
 
 /// The world's change tick, from 1 on.
@@ -587,6 +590,7 @@ impl World {
             deferred: Deferred::default(),
             resources: Resources::default(),
             assets: Arc::default(),
+            templates: Arc::default(),
         }
     }
 
@@ -1306,6 +1310,7 @@ impl World {
             deferred: Deferred::default(),
             resources: Resources::default(),
             assets: self.assets.clone(),
+            templates: Arc::clone(&self.templates),
         };
         // Alive, vacant or retired; a retired slot stays so.
         for (index, free) in (0..).zip(was_free) {
@@ -1325,6 +1330,7 @@ impl World {
         let mut world = World::seeded(0);
         world.components = self.components.clone();
         world.assets = Arc::clone(&self.assets);
+        world.templates = Arc::clone(&self.templates);
         world
     }
 

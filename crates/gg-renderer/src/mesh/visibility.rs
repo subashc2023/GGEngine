@@ -5,14 +5,16 @@
 //! also first finds the view's normals there, for reflections.
 
 use std::mem::offset_of;
+use std::sync::Arc;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::math::Mat4;
-use gg_gpu::{Compute, ComputePipeline, ImageId};
+use gg_gpu::{Compute, ComputePipeline, Device, ImageId};
 
 use super::MeshPass;
 use super::cull::CullPlan;
+use crate::shader;
 
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/visibility.spv"));
 
@@ -149,6 +151,24 @@ pub(crate) struct Motion {
 }
 
 impl MeshPass {
+    /// Builds the visibility-buffer shading compute pipeline on a worker thread.
+    pub(crate) fn make_shading(device: &Arc<Device>) -> Result<ComputePipeline> {
+        let spirv = shader::non_uniform(SPIRV);
+        ComputePipeline::new(device, "view shading", &spirv, c"shade_main")
+    }
+
+    /// Builds the visibility-buffer normals/motion compute pipeline on a worker thread.
+    pub(crate) fn make_normals(device: &Arc<Device>) -> Result<ComputePipeline> {
+        let spirv = shader::non_uniform(SPIRV);
+        ComputePipeline::new(device, "view normals", &spirv, c"normal_main")
+    }
+
+    /// Builds the visibility-buffer motion compute pipeline on a worker thread.
+    pub(crate) fn make_motion(device: &Arc<Device>) -> Result<ComputePipeline> {
+        let spirv = shader::non_uniform(SPIRV);
+        ComputePipeline::new(device, "view motion", &spirv, c"motion_main")
+    }
+
     /// Records into `pass` the shading of `view` from its visibility buffer, reading what `plan`
     /// kept ([`CullPlan::shaded`]).
     ///
@@ -173,7 +193,11 @@ impl MeshPass {
             .motion
             .map_or(NO_MOTION, |motion| pass.storage(motion, 0));
         let targets = [pass.storage(view.colors, 0), motion];
-        self.over_visibility(pass, plan, &self.shading, &seen, targets)
+        let pipeline = self
+            .shading
+            .as_ref()
+            .expect("view shading pipeline prepared before frame");
+        self.over_visibility(pass, plan, pipeline, &seen, targets)
     }
 
     /// Records into `pass` the finding of `view`'s normals and motion from its visibility buffer,
@@ -197,7 +221,11 @@ impl MeshPass {
             frame: view.frame,
         };
         let targets = [pass.storage(view.normals, 0), pass.storage(view.motion, 0)];
-        self.over_visibility(pass, plan, &self.normals, &seen, targets)
+        let pipeline = self
+            .normals
+            .as_ref()
+            .expect("view normals pipeline prepared before frame");
+        self.over_visibility(pass, plan, pipeline, &seen, targets)
     }
 
     /// Records into `pass` the finding of `view`'s world motion from its visibility buffer,
@@ -220,7 +248,11 @@ impl MeshPass {
             frame: view.frame,
         };
         let targets = [0, pass.storage(view.motion, 0)];
-        self.over_visibility(pass, plan, &self.motion, &seen, targets)
+        let pipeline = self
+            .motion
+            .as_ref()
+            .expect("view motion pipeline prepared before frame");
+        self.over_visibility(pass, plan, pipeline, &seen, targets)
     }
 
     /// Records `pipeline` over `seen`, a pixel per thread, into `pass`.

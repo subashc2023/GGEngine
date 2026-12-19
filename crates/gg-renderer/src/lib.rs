@@ -208,6 +208,8 @@ pub struct Renderer {
     /// for it of a renderer that may not were warned of.
     bounces: bool,
     unbounced_warned: bool,
+    /// Whether a frame asking for ray-traced reflections without a traced scene was warned of.
+    warned_no_rt: bool,
     /// Whether the last frame took bounce light whose probes settle still
     /// ([`Renderer::bounce_light_settling`]).
     bounce_settling: bool,
@@ -405,6 +407,7 @@ impl Renderer {
             untraced_warned: false,
             bounces: settings.bounce_light,
             unbounced_warned: false,
+            warned_no_rt: false,
             bounce_settling: false,
             images: Vec::new(),
             sky_sun: SkySun::default(),

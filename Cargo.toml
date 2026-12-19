@@ -127,8 +127,8 @@ kira = { version = "0.12.6", default-features = false, features = [
     "vorbis",
     "wav",
 ] }
-# macOS's C functions that say how much memory the process holds, which gg-engine logs, and Unix's
-# handler of Ctrl+C's signal.
+# macOS's C functions that say how much memory the process holds (gg-engine) and whether a job
+# thread is asleep (gg-world's `jobs::start`), and Unix's handler of Ctrl+C's signal.
 libc = "0.2.191"
 # Finds RenderDoc's library in the process, for captures. ash's version, so that the two build
 # once.

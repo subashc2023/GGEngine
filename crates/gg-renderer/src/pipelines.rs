@@ -26,11 +26,28 @@ impl Pipelines {
         }
     }
 
+    /// Whether a pipeline for a target of `format` has been made.
+    pub(crate) fn has(&self, format: Format) -> bool {
+        self.made.iter().any(|&(made_for, _)| made_for == format)
+    }
+
+    /// Makes a pipeline for a target of `format` without mutating `self`, so it can run inside a
+    /// worker thread. Install it with [`insert`](Self::insert).
+    pub(crate) fn make(&self, format: Format) -> Result<Pipeline> {
+        Pipeline::graphics(&self.device, &(self.desc)(format))
+    }
+
+    /// Installs a pipeline made by [`make`](Self::make) for `format`.
+    pub(crate) fn insert(&mut self, format: Format, pipeline: Pipeline) {
+        debug_assert!(!self.has(format), "duplicate pipeline for {format:?}");
+        self.made.push((format, pipeline));
+    }
+
     /// Makes the pipeline for a target of `format`, unless it's made. Must precede the frame that
     /// draws with it.
     pub(crate) fn prepare(&mut self, format: Format) -> Result<()> {
-        if self.made.iter().all(|&(made_for, _)| made_for != format) {
-            let pipeline = Pipeline::graphics(&self.device, &(self.desc)(format))?;
+        if !self.has(format) {
+            let pipeline = self.make(format)?;
             self.made.push((format, pipeline));
         }
         Ok(())

@@ -9,6 +9,7 @@ use gg_core::math::Vec4;
 use gg_core::{Result, label};
 use gg_gpu::{
     Blend, ComputePipeline, Device, Format, Frame, Graph, GraphicsDesc, ImageId, Pass, PassId,
+    Pipeline,
 };
 
 use crate::Viewport;
@@ -96,18 +97,28 @@ pub(crate) struct ViewPass {
 }
 
 impl ViewPass {
-    /// A pass into targets of `format`. [`prepare`](Self::prepare) readies it for others.
-    pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
-        let mut pipelines = Pipelines::new(device, |format| {
+    /// A pass with no format pipelines built yet; formats build lazily via [`make`](Self::make) and
+    /// [`insert`](Self::insert).
+    pub(crate) fn new(device: &Arc<Device>) -> Self {
+        let pipelines = Pipelines::new(device, |format| {
             GraphicsDesc::new("view", SPIRV, c"fragment_main", format, Blend::Opaque)
         });
-        pipelines.prepare(format)?;
-        Ok(Self { pipelines })
+        Self { pipelines }
     }
 
-    /// Readies it to draw into targets of `format`, before the frame that does.
-    pub(crate) fn prepare(&mut self, format: Format) -> Result<()> {
-        self.pipelines.prepare(format)
+    /// Whether a pipeline for targets of `format` has been built.
+    pub(crate) fn has(&self, format: Format) -> bool {
+        self.pipelines.has(format)
+    }
+
+    /// Builds a pipeline for targets of `format` on a worker thread.
+    pub(crate) fn make(&self, format: Format) -> Result<Pipeline> {
+        self.pipelines.make(format)
+    }
+
+    /// Installs a pipeline built by [`make`](Self::make) for `format`.
+    pub(crate) fn insert(&mut self, format: Format, pipeline: Pipeline) {
+        self.pipelines.insert(format, pipeline);
     }
 
     /// Draws the view's image, `placed` within `view`, the view's rect in the pass's target, which
@@ -218,34 +229,47 @@ pub(crate) struct OutlinePlan {
     distances: ImageId,
 }
 
+fn outline_desc(format: Format) -> GraphicsDesc<'static> {
+    GraphicsDesc::new(
+        "outline",
+        OUTLINE_SPIRV,
+        c"fragment_main",
+        format,
+        Blend::Alpha,
+    )
+}
+
 impl OutlinePass {
-    /// A pass into images of `format`. [`prepare`](Self::prepare) readies it for others.
-    pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
+    /// Creates an outline pass with its distance compute pipeline and no format pipelines yet.
+    /// Format pipelines build via [`make_format`](Self::make_format) and [`insert`](Self::insert).
+    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         let distances = ComputePipeline::new(
             device,
             "outline distances",
             DISTANCES_SPIRV,
             c"distances_main",
         )?;
-        let mut pipelines = Pipelines::new(device, |format| {
-            GraphicsDesc::new(
-                "outline",
-                OUTLINE_SPIRV,
-                c"fragment_main",
-                format,
-                Blend::Alpha,
-            )
-        });
-        pipelines.prepare(format)?;
+        let pipelines = Pipelines::new(device, outline_desc);
         Ok(Self {
             distances,
             pipelines,
         })
     }
 
-    /// Readies it to draw into images of `format`, before the frame that does.
-    pub(crate) fn prepare(&mut self, format: Format) -> Result<()> {
-        self.pipelines.prepare(format)
+    /// Whether a graphics pipeline for images of `format` has been built.
+    pub(crate) fn has(&self, format: Format) -> bool {
+        self.pipelines.has(format)
+    }
+
+    /// Builds a graphics pipeline for images of `format` without requiring an existing
+    /// [`OutlinePass`], so it can run alongside [`OutlinePass::new`] in one thread scope.
+    pub(crate) fn make_format(device: &Arc<Device>, format: Format) -> Result<Pipeline> {
+        Pipeline::graphics(device, &outline_desc(format))
+    }
+
+    /// Installs a graphics pipeline built by [`make_format`](Self::make_format) for `format`.
+    pub(crate) fn insert(&mut self, format: Format, pipeline: Pipeline) {
+        self.pipelines.insert(format, pipeline);
     }
 
     /// Declares the passes outlining the view, `size` pixels, in each of its `images`, from its

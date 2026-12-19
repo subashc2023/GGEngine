@@ -338,14 +338,19 @@ struct CocLast {
     held: u32,
 }
 
-pub(crate) struct DepthOfFieldPass {
-    coc_resolve: ComputePipeline,
+/// The six depth-of-field blur pipelines, built lazily on the first frame that blurs.
+pub(crate) struct DofPipelines {
     downsample: ComputePipeline,
     prefilter: ComputePipeline,
     tiles: ComputePipeline,
     dilate: ComputePipeline,
     gather: ComputePipeline,
     composite: ComputePipeline,
+}
+
+pub(crate) struct DepthOfFieldPass {
+    coc: Option<ComputePipeline>,
+    blur: Option<DofPipelines>,
     last: Option<CocLast>,
 }
 
@@ -396,18 +401,49 @@ pub(crate) struct Plan {
 }
 
 impl DepthOfFieldPass {
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
+    pub(crate) fn new() -> Self {
+        Self {
+            coc: None,
+            blur: None,
+            last: None,
+        }
+    }
+
+    pub(crate) fn has_coc(&self) -> bool {
+        self.coc.is_some()
+    }
+
+    pub(crate) fn has_blur(&self) -> bool {
+        self.blur.is_some()
+    }
+
+    pub(crate) fn make_coc(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(
+            device,
+            "depth of field coc resolve",
+            SPIRV,
+            c"coc_resolve_main",
+        )
+    }
+
+    pub(crate) fn make_blur(device: &Arc<Device>) -> Result<DofPipelines> {
         let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
-        Ok(Self {
-            coc_resolve: pipeline("depth of field coc resolve", c"coc_resolve_main")?,
+        Ok(DofPipelines {
             downsample: pipeline("depth of field downsample", c"downsample_main")?,
             prefilter: pipeline("depth of field prefilter", c"prefilter_main")?,
             tiles: pipeline("depth of field tiles", c"tiles_main")?,
             dilate: pipeline("depth of field dilate", c"dilate_main")?,
             gather: pipeline("depth of field gather", c"gather_main")?,
             composite: pipeline("depth of field composite", c"composite_main")?,
-            last: None,
         })
+    }
+
+    pub(crate) fn install_coc(&mut self, coc: ComputePipeline) {
+        self.coc = Some(coc);
+    }
+
+    pub(crate) fn install_blur(&mut self, blur: DofPipelines) {
+        self.blur = Some(blur);
     }
 
     /// Moves what it keeps of the frame before into the space of a frame whose origin is `by`
@@ -548,7 +584,11 @@ impl DepthOfFieldPass {
             unused_coc: 0,
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
         };
-        pass.set_pipeline(&self.coc_resolve);
+        let coc_resolve = self
+            .coc
+            .as_ref()
+            .expect("depth of field CoC pipeline prepared before frame");
+        pass.set_pipeline(coc_resolve);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch([
             plan.size[0].div_ceil(GROUP),
@@ -661,6 +701,10 @@ impl DepthOfFieldPass {
             unused_coc: 0,
             resolve: 0,
         };
+        let blur = self
+            .blur
+            .as_ref()
+            .expect("depth of field blur pipelines prepared before frame");
         let [downsample, prefilter, tiles, dilate, gather, composite] = plan.passes;
         let groups =
             |size: [u32; 2], group: u32| [size[0].div_ceil(group), size[1].div_ceil(group), 1];
@@ -676,7 +720,7 @@ impl DepthOfFieldPass {
             target: pass.storage(plan.reduced, 0),
             ..base
         };
-        pass.set_pipeline(&self.downsample);
+        pass.set_pipeline(&blur.downsample);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(groups(plan.reduced_size, GROUP));
         drop(pass);
@@ -686,7 +730,7 @@ impl DepthOfFieldPass {
             target: pass.storage(plan.prefiltered, 0),
             ..base
         };
-        pass.set_pipeline(&self.prefilter);
+        pass.set_pipeline(&blur.prefilter);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(groups(plan.reduced_size, GROUP));
         drop(pass);
@@ -696,7 +740,7 @@ impl DepthOfFieldPass {
             target: pass.storage(plan.tiled, 0),
             ..base
         };
-        pass.set_pipeline(&self.tiles);
+        pass.set_pipeline(&blur.tiles);
         pass.push_constants(bytemuck::bytes_of(&push));
         // A workgroup per tile.
         pass.dispatch([plan.tiles[0], plan.tiles[1], 1]);
@@ -707,7 +751,7 @@ impl DepthOfFieldPass {
             target: pass.storage(plan.dilated, 0),
             ..base
         };
-        pass.set_pipeline(&self.dilate);
+        pass.set_pipeline(&blur.dilate);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(groups(plan.tiles, GROUP));
         drop(pass);
@@ -719,7 +763,7 @@ impl DepthOfFieldPass {
             near: pass.storage(plan.near, 0),
             ..base
         };
-        pass.set_pipeline(&self.gather);
+        pass.set_pipeline(&blur.gather);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(groups(plan.reduced_size, GROUP));
         drop(pass);
@@ -736,7 +780,7 @@ impl DepthOfFieldPass {
             near: pass.sampled(plan.near),
             ..base
         };
-        pass.set_pipeline(&self.composite);
+        pass.set_pipeline(&blur.composite);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(groups(plan.size, GROUP));
     }

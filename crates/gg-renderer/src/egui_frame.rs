@@ -9,7 +9,7 @@ use epaint::textures::{TextureFilter, TextureWrapMode, TexturesDelta};
 use epaint::{ClippedPrimitive, ColorImage, ImageData, ImageDelta, Primitive, TextureId};
 use gg_core::Result;
 use gg_gpu::{
-    Blend, Device, Format, Frame, GraphicsDesc, MAX_TEXTURE_SIZE, Pass, Sampler, Texture,
+    Blend, Device, Format, Frame, GraphicsDesc, MAX_TEXTURE_SIZE, Pass, Pipeline, Sampler, Texture,
     TextureFormat,
 };
 use tracing::warn;
@@ -31,6 +31,11 @@ pub struct EguiFrame<'a> {
 }
 
 impl EguiFrame<'_> {
+    /// Whether it has no primitives to draw.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.primitives.is_empty()
+    }
+
     /// Whether it paints a [`ViewCallback`].
     pub(crate) fn draws_view(&self) -> bool {
         (self.primitives.iter()).any(|clipped| match &clipped.primitive {
@@ -95,13 +100,19 @@ impl UiPass {
         self.pipelines.len()
     }
 
-    /// Makes the pipeline that draws `ui` into a target of `format`, if it draws anything and the
-    /// pipeline isn't made yet. Must precede the frame that draws it.
-    pub(crate) fn prepare(&mut self, format: Format, ui: &EguiFrame<'_>) -> Result<()> {
-        if ui.primitives.is_empty() {
-            return Ok(());
-        }
-        self.pipelines.prepare(format)
+    /// Whether a pipeline for targets of `format` has been built.
+    pub(crate) fn has(&self, format: Format) -> bool {
+        self.pipelines.has(format)
+    }
+
+    /// Builds a pipeline for targets of `format` on a worker thread.
+    pub(crate) fn make(&self, format: Format) -> Result<Pipeline> {
+        self.pipelines.make(format)
+    }
+
+    /// Installs a pipeline built by [`make`](Self::make) for `format`.
+    pub(crate) fn insert(&mut self, format: Format, pipeline: Pipeline) {
+        self.pipelines.insert(format, pipeline);
     }
 
     /// Takes `ui`'s texture changes, for the next frame that renders.
@@ -176,8 +187,7 @@ impl UiPass {
     ///
     /// # Panics
     ///
-    /// - If `ui` draws anything, and [`prepare`](Self::prepare) wasn't given it and the pass's
-    ///   target's format.
+    /// - If `ui` draws anything, and no pipeline was installed for the pass's target's format.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,

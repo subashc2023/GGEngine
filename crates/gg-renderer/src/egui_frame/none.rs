@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use gg_core::Result;
-use gg_gpu::{Device, Format, Frame, Pass};
+use gg_gpu::{Device, Format, Frame, Pass, Pipeline};
 
 use crate::display::OutputLight;
 use crate::view::View;
@@ -14,6 +14,10 @@ use crate::view::View;
 pub(crate) struct EguiFrame<'a>(Infallible, PhantomData<&'a ()>);
 
 impl EguiFrame<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self.0 {}
+    }
+
     pub(crate) fn draws_view(&self) -> bool {
         match self.0 {}
     }
@@ -26,9 +30,15 @@ impl UiPass {
         Self
     }
 
-    pub(crate) fn prepare(&mut self, _: Format, ui: &EguiFrame<'_>) -> Result<()> {
-        match ui.0 {}
+    pub(crate) fn has(&self, _: Format) -> bool {
+        true
     }
+
+    pub(crate) fn make(&self, _: Format) -> Result<Pipeline> {
+        unreachable!("no UI without egui")
+    }
+
+    pub(crate) fn insert(&mut self, _: Format, _: Pipeline) {}
 
     pub(crate) fn queue(&mut self, ui: &mut EguiFrame<'_>) {
         match ui.0 {}

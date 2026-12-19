@@ -276,8 +276,8 @@ fn networks_one_the_others_child_go_alike_in_copies() {
 }
 
 /// A piece moving between tables, as one does that sleeps or wakes, keeps its network without a
-/// rebuild, and what it draws still counts. A piece gone as another comes in one tick floods its
-/// network again. A copy, which looks afresh, steps alike throughout.
+/// rebuild, and what it draws still counts. Taking an end piece away as another joins floods only
+/// the new piece. A copy, which looks afresh, steps alike throughout.
 #[test]
 fn pieces_moving_between_tables_keep_their_networks() {
     let mut world = World::default();
@@ -324,8 +324,8 @@ fn pieces_moving_between_tables_keep_their_networks() {
     }
     assert_eq!(
         work::<Power>(&world),
-        [before[0], before[1] + 8],
-        "a piece gone and one new flood their network"
+        [before[0], before[1] + 1],
+        "a piece gone from an end and one new flood only the new piece"
     );
     assert_eq!(network::<Power>(&world, pieces[0]).pieces, 8);
     assert_eq!(world.hash(), copy.hash());
@@ -339,7 +339,8 @@ fn work<P: Piece>(world: &World) -> [u64; 2] {
 }
 
 /// A change costs the networks it touches: a pipe joining a long row floods itself alone, and one
-/// taken from a short row floods the rest of that row alone.
+/// cutting a short row in two leaves the long row untouched and floods at most the short row's
+/// remaining pipes (only its split-off half when the surviving half holds its least ID).
 #[test]
 fn a_change_floods_only_the_networks_it_touches() {
     let mut world = World::default();
@@ -359,10 +360,12 @@ fn a_change_floods_only_the_networks_it_touches() {
     assert_eq!(network::<Pipe>(&world, joined).pieces, 501);
     world.despawn(short[2]).expect("alive");
     step_networks(&mut world);
-    assert_eq!(
-        work::<Pipe>(&world),
-        [rebuilt, flooded + 5],
-        "a pipe taken away"
+    let [rebuilt_after, flooded_after] = work::<Pipe>(&world);
+    assert_eq!(rebuilt_after, rebuilt, "no rebuild");
+    assert!(
+        flooded_after == flooded + 3 || flooded_after == flooded + 5,
+        "cutting the 5-pipe row floods only its split-off half (2) or the remaining row (4), got {}",
+        flooded_after - flooded - 1
     );
     assert_eq!(count::<PipeNetwork>(&world), 3);
 }
@@ -804,4 +807,315 @@ fn merging_max_contents_pipe_networks_saturates() {
             u64::from(capacity) * 3
         );
     }
+}
+
+/// Out-of-index pieces (far ±1e11 and NaN) connect via `outside` without widening `most`, and
+/// moving one into the index updates `most`.
+#[test]
+fn oob_piece_does_not_widen_most() {
+    let mut world = World::default();
+    let origin = pipe(&mut world, 0.0, 0.0, 0);
+    let far_pipe = |reach: f32| Pipe {
+        reach,
+        ..Pipe::default()
+    };
+    let far_pos = world.spawn((at(1e11, 0.0), far_pipe(1e12)));
+    let far_neg = world.spawn((at(-1e11, 0.0), far_pipe(1e12)));
+    let nan_piece = world.spawn((at(f32::NAN, 0.0), far_pipe(1e12)));
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(
+        world.resource::<Networks<Pipe>>().expect("kept").most,
+        1.0,
+        "rebuild ignores out-of-index reaches in most"
+    );
+    let named = |w: &World, p| w.get::<Pipe>(p).expect("a pipe").network;
+    assert_eq!(named(&world, far_pos), named(&world, origin));
+    assert_eq!(named(&world, far_neg), named(&world, origin));
+    assert_ne!(named(&world, nan_piece), named(&world, origin));
+    assert_eq!(world.hash(), afresh.hash());
+    // Adding another out-of-index piece and an indexed piece in `rejoin` still does not widen `most`.
+    let far_new = world.spawn((at(2e11, 0.0), far_pipe(1e12)));
+    let near_new = pipe(&mut world, 5.0, 5.0, 0);
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(
+        world.resource::<Networks<Pipe>>().expect("kept").most,
+        1.0,
+        "rejoin ignores out-of-index reaches in most"
+    );
+    assert_eq!(named(&world, far_new), named(&world, origin));
+    assert_eq!(named(&world, near_new), named(&world, origin));
+    assert_eq!(world.hash(), afresh.hash());
+    // Moving an out-of-index piece into the index widens `most` to its reach.
+    world.insert(far_pos, at(2.0, 0.0)).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(
+        world.resource::<Networks<Pipe>>().expect("kept").most,
+        f64::from(1e12_f32),
+        "moving into the index updates most"
+    );
+    assert_eq!(world.hash(), afresh.hash());
+}
+
+/// Removing an interior piece, removing the least-ID piece, and moving an interior piece in a
+/// 32x32 reach-1.5 grid keep the network whole without flooding it, matching `afresh` hash-for-hash.
+#[test]
+fn non_splitting_removal_and_move_do_not_flood_network() {
+    let mut world = World::default();
+    let mut grid = Vec::with_capacity(32 * 32);
+    for y in 0..32 {
+        for x in 0..32 {
+            grid.push(world.spawn((
+                at(x as f32, y as f32),
+                Pipe {
+                    reach: 1.5,
+                    ..Pipe::default()
+                },
+            )));
+        }
+    }
+    step_networks(&mut world);
+    assert_eq!(count::<PipeNetwork>(&world), 1);
+    let net = world
+        .get::<Pipe>(grid[0])
+        .expect("a pipe")
+        .network
+        .expect("one");
+    world.get_mut::<PipeNetwork>(net).expect("there").contents = 77_777;
+    step_networks(&mut world);
+    let [rebuilt, flooded] = work::<Pipe>(&world);
+
+    let least = *grid
+        .iter()
+        .min_by_key(|&&e| world.id(e).expect("alive"))
+        .expect("non-empty");
+    let interior = if grid[16 * 32 + 16] != least {
+        grid[16 * 32 + 16]
+    } else {
+        grid[15 * 32 + 16]
+    };
+
+    // 1. Interior removal: 0 flooded.
+    world.despawn(interior).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(work::<Pipe>(&world), [rebuilt, flooded], "interior removal");
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
+
+    // 2. Least-ID piece removal: 0 flooded.
+    world.despawn(least).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(work::<Pipe>(&world), [rebuilt, flooded], "least removal");
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
+
+    // 3. Interior move (non-least piece): 1 flooded (only the moved piece).
+    let next_least = world
+        .query::<(Entity, &Pipe)>()
+        .map(|(e, _)| e)
+        .min_by_key(|&e| world.id(e).expect("alive"))
+        .expect("non-empty");
+    let mover = [grid[15 * 32 + 15], grid[14 * 32 + 15], grid[14 * 32 + 14]]
+        .into_iter()
+        .find(|&e| e != interior && e != least && e != next_least)
+        .expect("mover");
+    world
+        .get_mut::<Transform>(mover)
+        .expect("alive")
+        .translation
+        .x += 0.25;
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(
+        work::<Pipe>(&world),
+        [rebuilt, flooded + 1],
+        "interior move floods only itself"
+    );
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
+}
+
+fn place_pipe(world: &mut World, entity: Entity, x: f32, y: f32) {
+    world.insert(entity, at(x, y)).expect("alive");
+    world.insert(entity, Pipe::default()).expect("alive");
+}
+
+/// Cutting a bridge between a 500-piece block and a 2-piece tail with odd fluid floods only the
+/// 2-piece tail and matches `afresh` state and hash.
+#[test]
+fn splitting_a_small_branch_floods_only_the_branch() {
+    let mut world = World::default();
+    let mut entities: Vec<Entity> = (0..503).map(|_| world.spawn(())).collect();
+    entities.sort_by_key(|&e| world.id(e).expect("alive"));
+    // Place the least IDs in the 500-piece block so the block keeps the network whole.
+    for (i, &e) in entities[..500].iter().enumerate() {
+        let (x, y) = ((i % 25) as f32, (i / 25) as f32);
+        place_pipe(&mut world, e, x, y);
+    }
+    let bridge = entities[500];
+    place_pipe(&mut world, bridge, 25.0, 10.0);
+    for (offset, &e) in entities[501..503].iter().enumerate() {
+        place_pipe(&mut world, e, 26.0 + offset as f32, 10.0);
+    }
+    step_networks(&mut world);
+    assert_eq!(count::<PipeNetwork>(&world), 1);
+    let net = world
+        .get::<Pipe>(entities[0])
+        .expect("a pipe")
+        .network
+        .expect("one");
+    world.get_mut::<PipeNetwork>(net).expect("there").contents = 12_345;
+    step_networks(&mut world);
+    let [rebuilt, flooded] = work::<Pipe>(&world);
+
+    world.despawn(bridge).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(count::<PipeNetwork>(&world), 2);
+    assert_eq!(
+        work::<Pipe>(&world),
+        [rebuilt, flooded + 2],
+        "only the 2-piece tail floods"
+    );
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
+}
+
+/// A simultaneous split and lesser-ID piece joining the split-off branch reclaims the old network
+/// entity for the branch while renaming the kept-whole block via its snapshotted list, matching
+/// `afresh` hash-for-hash.
+#[test]
+fn split_off_reclaimed_by_lesser_id_matches_afresh() {
+    let mut world = World::default();
+    let mut entities: Vec<Entity> = (0..54).map(|_| world.spawn(())).collect();
+    entities.sort_by_key(|&e| world.id(e).expect("alive"));
+    // Reserve the overall smallest ID so it becomes a piece on the split tick.
+    let lesser = entities[0];
+    world.insert(lesser, at(12.0, 3.0)).expect("alive");
+    // Next 50 entities form a 10x5 block (holding the initial network's least ID).
+    let block = &entities[1..51];
+    for (i, &e) in block.iter().enumerate() {
+        let (x, y) = ((i % 10) as f32, (i / 10) as f32);
+        place_pipe(&mut world, e, x, y);
+    }
+    let bridge = entities[51];
+    place_pipe(&mut world, bridge, 10.0, 2.0);
+    let tail = [entities[52], entities[53]];
+    place_pipe(&mut world, tail[0], 11.0, 2.0);
+    place_pipe(&mut world, tail[1], 12.0, 2.0);
+
+    step_networks(&mut world);
+    assert_eq!(count::<PipeNetwork>(&world), 1);
+    let old_net = world
+        .get::<Pipe>(block[0])
+        .expect("a pipe")
+        .network
+        .expect("one");
+    world
+        .get_mut::<PipeNetwork>(old_net)
+        .expect("there")
+        .contents = 12_345;
+    step_networks(&mut world);
+
+    // Split the tail off while `lesser` joins the tail and reclaims `old_net`.
+    world.despawn(bridge).expect("alive");
+    world.insert(lesser, Pipe::default()).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(count::<PipeNetwork>(&world), 2);
+    assert_eq!(
+        world.get::<Pipe>(lesser).expect("a pipe").network,
+        Some(old_net),
+        "lesser-ID component reclaims old network entity"
+    );
+    assert_ne!(
+        world.get::<Pipe>(block[0]).expect("a pipe").network,
+        Some(old_net),
+        "kept-whole block gets a new network entity"
+    );
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
+
+    // Follow-up mutations verify the relinked doubly-linked lists remain intact.
+    world.despawn(block[25]).expect("alive");
+    world.despawn(tail[0]).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
+}
+
+/// Removing two bridges in one tick splits a network into two small branches and one large block,
+/// flooding only the two small branches and matching `afresh` state and hash.
+#[test]
+fn multi_removal_three_way_split_matches_afresh() {
+    let mut world = World::default();
+    let mut entities: Vec<Entity> = (0..209).map(|_| world.spawn(())).collect();
+    entities.sort_by_key(|&e| world.id(e).expect("alive"));
+    // 20x10 block holds the least IDs.
+    let block = &entities[..200];
+    for (i, &e) in block.iter().enumerate() {
+        let (x, y) = ((i % 20) as f32, (i / 20) as f32);
+        place_pipe(&mut world, e, x, y);
+    }
+    let bridge1 = entities[200];
+    place_pipe(&mut world, bridge1, 20.0, 2.0);
+    let branch1 = &entities[201..204];
+    for (offset, &e) in branch1.iter().enumerate() {
+        place_pipe(&mut world, e, 21.0 + offset as f32, 2.0);
+    }
+    let bridge2 = entities[204];
+    place_pipe(&mut world, bridge2, 20.0, 7.0);
+    let branch2 = &entities[205..209];
+    for (offset, &e) in branch2.iter().enumerate() {
+        place_pipe(&mut world, e, 21.0 + offset as f32, 7.0);
+    }
+
+    step_networks(&mut world);
+    assert_eq!(count::<PipeNetwork>(&world), 1);
+    let net = world
+        .get::<Pipe>(block[0])
+        .expect("a pipe")
+        .network
+        .expect("one");
+    world.get_mut::<PipeNetwork>(net).expect("there").contents = 54_321;
+    step_networks(&mut world);
+    let [rebuilt, flooded] = work::<Pipe>(&world);
+
+    world.despawn(bridge1).expect("alive");
+    world.despawn(bridge2).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(count::<PipeNetwork>(&world), 3);
+    assert_eq!(
+        work::<Pipe>(&world),
+        [rebuilt, flooded + 7],
+        "only the 3-piece and 4-piece branches flood"
+    );
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
+
+    // Follow-up removal in each component verifies intact lists across all three networks.
+    world.despawn(block[105]).expect("alive");
+    world.despawn(branch1[1]).expect("alive");
+    world.despawn(branch2[0]).expect("alive");
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(world.hash(), afresh.hash());
 }

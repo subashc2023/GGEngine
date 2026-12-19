@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
-use gg_gpu::{Blend, ColorImage, Device, Format, GraphicsDesc, ImageId, Pass};
+use gg_gpu::{Blend, Device, Format, GraphicsDesc, ImageId, Pass, Pipeline};
 
 use crate::Viewport;
 use crate::bloom::Late;
@@ -121,20 +121,29 @@ pub(crate) struct TonemapPass {
 }
 
 impl TonemapPass {
-    /// A pass into the view's image, of [`ColorImage::FORMAT`], and into an output of `format`.
-    /// [`prepare`](Self::prepare) readies it for others.
+    /// A pass into an output of `format`. Other formats are built lazily with [`make`](Self::make)
+    /// and installed with [`insert`](Self::insert).
     pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
         let mut pipelines = Pipelines::new(device, |format| {
             GraphicsDesc::new("tonemap", SPIRV, c"fragment_main", format, Blend::Opaque)
         });
-        pipelines.prepare(ColorImage::FORMAT)?;
         pipelines.prepare(format)?;
         Ok(Self { pipelines })
     }
 
-    /// Readies it to draw into targets of `format`, before the frame that does.
-    pub(crate) fn prepare(&mut self, format: Format) -> Result<()> {
-        self.pipelines.prepare(format)
+    /// Whether a pipeline for targets of `format` has been built.
+    pub(crate) fn has(&self, format: Format) -> bool {
+        self.pipelines.has(format)
+    }
+
+    /// Builds a pipeline for targets of `format` on a worker thread.
+    pub(crate) fn make(&self, format: Format) -> Result<Pipeline> {
+        self.pipelines.make(format)
+    }
+
+    /// Installs a pipeline built by [`make`](Self::make) for `format`.
+    pub(crate) fn insert(&mut self, format: Format, pipeline: Pipeline) {
+        self.pipelines.insert(format, pipeline);
     }
 
     /// Draws `sources`, the view's colors with the canvas's over them, as `look` says, each of the

@@ -5,10 +5,9 @@ use std::ffi::CString;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 
+use gg_core::Result;
 use gg_core::math::{Mat4, Vec3, Vec4};
-use gg_core::{Error, Result};
 #[cfg(doc)]
 use gg_gpu::Format;
 use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline};
@@ -16,7 +15,7 @@ use tracing::warn;
 
 use crate::ggx_coat::CoatTables;
 use crate::traced::Source;
-use crate::{Draws, codes, model, parallel, shader};
+use crate::{Draws, codes, model, shader};
 
 mod casters;
 mod cull;
@@ -29,11 +28,12 @@ mod visibility;
 
 #[cfg(test)]
 pub(crate) use cull::SPIRV as CULL_SPIRV;
-pub(crate) use cull::{COUNTS, CullPlan, CullView, FIRST, counts};
+pub(crate) use cull::{COUNTS, CullBase, CullPlan, CullView, Culling, FIRST, counts};
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
 pub(crate) use draw::{Casting, FrameData, LodView, Part, Push, Runs, Uploaded, Way};
 use pipelines::Early;
+pub(crate) use pipelines::{Variant, VariantMask, VariantRequest, make_variant};
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};
 pub(crate) use scene::Change as SceneChange;
@@ -83,10 +83,10 @@ pub(crate) struct MeshPass {
     meshlet_table: MeshletTable,
     /// Shades the view from its visibility buffer. `normals` finds the view's normals and motion
     /// there for reflections, and `motion` finds motion alone for ambient occlusion without
-    /// reflections.
-    shading: ComputePipeline,
-    normals: ComputePipeline,
-    motion: ComputePipeline,
+    /// reflections. Built lazily on first use.
+    shading: Option<ComputePipeline>,
+    normals: Option<ComputePipeline>,
+    motion: Option<ComputePipeline>,
     /// By mesh handle, where this frame's skin pass moved the mesh's vertices, or 0 if it didn't.
     /// The mesh's draws read the moved vertices instead. Kept across frames, so it allocates
     /// nothing once grown.
@@ -181,16 +181,13 @@ fn drawable<'a>(
     }
 }
 
-struct GpuShader {
-    /// Draws its geometry by its vertex shader.
-    geometry: Drawing,
-    /// Draws on the canvas, for what draws there ([`shader::Added::canvas`]).
-    canvas: Option<Pipeline>,
-    /// For a model shader: draws a view's kept meshlets. It draws through mesh shaders where the
-    /// device has them, otherwise through vertex shaders ([`shader::Added::meshlets`]).
-    meshlets: Option<Drawing>,
-    /// Draws the kept meshlets into the visibility buffer, likewise.
-    visibility: Option<Pipeline>,
+pub(super) struct GpuShader {
+    /// Retained shader source and modules for lazy per-variant compilation.
+    source: Box<shader::Added>,
+    /// Variants whose pipelines have been compiled into `pipelines`.
+    built: VariantMask,
+    /// Compiled pipelines indexed by [`Variant`] discriminant.
+    pipelines: [Option<Pipeline>; Variant::COUNT],
     /// Labels its runs of draws in captures.
     label: CString,
     vertex_size: usize,
@@ -204,79 +201,167 @@ struct GpuShader {
     /// Whether it's the engine's masked model shader, whose draws the path tracer tests by their
     /// materials' cutoffs.
     masked: bool,
+    /// Whether this shader has meshlet modules ([`shader::Added::meshlets`]).
+    has_meshlets: bool,
+    /// Whether this shader draws on the canvas ([`shader::Added::canvas`]).
+    has_canvas: bool,
+    /// Whether this shader multiplies through what's behind it ([`shader::Added::through`]).
+    has_through: bool,
+    /// Whether this shader draws solids' glass back faces ([`shader::Added::backs`]).
+    has_backs: bool,
+    /// Whether this shader casts passing shadow light ([`shader::Added::passing`]).
+    has_passing: bool,
+    /// Whether this shader has a cut-out shadow fragment module ([`shader::Added::shadow`]).
+    has_shadow: bool,
+    /// Whether this shader can draw early normals/motion (depth-writing meshlet model shader).
+    has_normals: bool,
+    /// Whether this shader uses derivative-scaled variants on this device.
+    scales: bool,
 }
 
 impl GpuShader {
     /// Whether its runs are culled, as their draws are batched ([`shader::batched`]).
     ///
     /// Those of one that doesn't write depth, glass's, draw with what blends.
-    fn culled(&self) -> bool {
-        self.writes_depth || self.geometry.through.is_some() || self.refracts()
+    pub(super) fn culled(&self) -> bool {
+        self.writes_depth || self.has_through || self.has_backs
     }
 
     /// Whether it's the shader of glass that bends light, which draws its solids' back faces apart
     /// and writes depth while it blends.
-    fn refracts(&self) -> bool {
-        self.geometry.backs.is_some()
+    pub(super) fn refracts(&self) -> bool {
+        self.has_backs
     }
 
     /// Whether it casts what it lets through of the shadows' light, into their maps of it, as
     /// glass's shaders do ([`shader::Added::passing`]).
-    fn passes_light(&self) -> bool {
-        self.geometry.passing.is_some()
+    pub(super) fn passes_light(&self) -> bool {
+        self.has_passing
     }
-}
 
-/// What draws a shader's geometry one way: by its vertex shader, or by a model shader's meshlets.
-struct Drawing {
-    shaded: Pipeline,
-    /// Draws only its depth, if it writes depth. It uses its vertex shader, and `shadow_main` if
-    /// its shadows are cut out ([`shader::Added::shadow`]).
-    depth_only: Option<DepthOnly>,
-    /// Draws first, multiplying the view's colors by what passes through it, if it has
-    /// [`shader::Added::through`].
-    through: Option<Pipeline>,
-    /// Draws its solids' back faces' normals and depth, for glass that bends light
-    /// ([`shader::Added::backs`]).
-    backs: Option<Pipeline>,
-    /// Draws what it lets through of the shadows' light into their maps of it, for glass
-    /// ([`shader::Added::passing`]).
-    passing: Option<Pipeline>,
-    /// Draws only its depth, for glass: the depth of the nearest glass, at which what blends splits
-    /// ([`Way::GlassDepth`]).
-    glass_depth: Option<Pipeline>,
-    /// What stands in for the pipelines that sample the view's textures, in a view rendered below
-    /// its size, where the device needs it.
-    scaled: Option<Scaled>,
-}
+    /// Whether it draws nearest glass depth ([`Way::GlassDepth`]).
+    pub(super) fn has_glass_depth(&self) -> bool {
+        self.has_through || self.has_backs
+    }
 
-/// Draws only a shader's depth.
-///
-/// It draws into a shadow map, clamped to the map's near side and set back by slope. It also draws
-/// into the depth the view's ambient occlusion takes. For a model shader (with `normal_main`), it
-/// also draws the shader's normals and motion for reflections, or motion alone (`motion_main`) for
-/// ambient occlusion without reflections, where it's nearest in that depth.
-struct DepthOnly {
-    shadow: Pipeline,
-    view: Pipeline,
-    normals: Option<Pipeline>,
-    motion: Option<Pipeline>,
-}
+    /// Resolves the [`Variant`] drawn for `(way, by_meshlets, biased)`, or `None` if this shader
+    /// skips that draw.
+    pub(super) fn variant_for(&self, way: Way, by_meshlets: bool, biased: bool) -> Option<Variant> {
+        let meshlets = by_meshlets && self.has_meshlets;
+        let scaled = biased && self.scales;
+        match way {
+            Way::Shaded {
+                beside_visibility, ..
+            } => {
+                if beside_visibility && meshlets {
+                    return None;
+                }
+                Some(match (meshlets, scaled) {
+                    (false, false) => Variant::Shaded,
+                    (false, true) => Variant::ShadedScaled,
+                    (true, false) => Variant::MeshletShaded,
+                    (true, true) => Variant::MeshletShadedScaled,
+                })
+            }
+            Way::Shadows(_) => {
+                if !self.writes_depth {
+                    return None;
+                }
+                Some(if meshlets {
+                    Variant::MeshletShadow
+                } else {
+                    Variant::Shadow
+                })
+            }
+            Way::Depth { beside_visibility } => {
+                if !self.writes_depth || (beside_visibility && meshlets) {
+                    return None;
+                }
+                let scaled_depth = scaled && self.has_shadow;
+                Some(match (meshlets, scaled_depth) {
+                    (false, false) => Variant::Depth,
+                    (false, true) => Variant::DepthScaled,
+                    (true, false) => Variant::MeshletDepth,
+                    (true, true) => Variant::MeshletDepthScaled,
+                })
+            }
+            Way::Normals { beside_visibility } => {
+                if !self.has_normals || (beside_visibility && meshlets) {
+                    return None;
+                }
+                Some(match (meshlets, scaled) {
+                    (false, false) => Variant::Normals,
+                    (false, true) => Variant::NormalsScaled,
+                    (true, false) => Variant::MeshletNormals,
+                    (true, true) => Variant::MeshletNormalsScaled,
+                })
+            }
+            Way::Motion { beside_visibility } => {
+                if !self.has_normals || (beside_visibility && meshlets) {
+                    return None;
+                }
+                let scaled_motion = scaled && self.has_shadow;
+                Some(match (meshlets, scaled_motion) {
+                    (false, false) => Variant::Motion,
+                    (false, true) => Variant::MotionScaled,
+                    (true, false) => Variant::MeshletMotion,
+                    (true, true) => Variant::MeshletMotionScaled,
+                })
+            }
+            Way::BackFaces => {
+                if !self.writes_depth {
+                    return None;
+                }
+                let scaled_depth = scaled && self.has_shadow;
+                Some(if scaled_depth {
+                    Variant::DepthScaled
+                } else {
+                    Variant::Depth
+                })
+            }
+            Way::Visibility => meshlets.then_some(Variant::Visibility),
+            Way::Canvas => self.has_canvas.then_some(Variant::Canvas),
+            Way::GlassBacks => self.has_backs.then_some(Variant::Backs),
+            Way::Passing(_) => self.has_passing.then_some(Variant::Passing),
+            Way::GlassDepth => self.has_glass_depth().then_some(Variant::GlassDepth),
+        }
+    }
 
-/// A model shader's pipelines for a view rendered below its size, on a device whose anisotropic
-/// samplers ignore a level's bias ([`Device::ignores_anisotropic_bias`]).
-///
-/// Each stands in for its namesake in [`Drawing`] or [`DepthOnly`]. Their fragment shaders scale
-/// their derivatives in place of the bias (`SCALED` in shaders/shading.slang). They're pipelines of
-/// their own because scaling took 1.5% of Bistro's GPU time at full size, with a branch on the bias
-/// or without.
-struct Scaled {
-    shaded: Pipeline,
-    /// For a shader whose depth samples its textures: the masked one's, by `shadow_main`.
-    depth: Option<Pipeline>,
-    normals: Option<Pipeline>,
-    motion: Option<Pipeline>,
-    through: Option<Pipeline>,
+    /// Resolves the [`Variant::Through`] / [`Variant::ThroughScaled`] pre-pass drawn before
+    /// [`Way::Shaded`], if any.
+    pub(super) fn through_variant(
+        &self,
+        way: Way,
+        by_meshlets: bool,
+        biased: bool,
+    ) -> Option<Variant> {
+        let meshlets = by_meshlets && self.has_meshlets;
+        if !matches!(way, Way::Shaded { .. }) || !self.has_through || meshlets {
+            return None;
+        }
+        let scaled = biased && self.scales;
+        Some(if scaled {
+            Variant::ThroughScaled
+        } else {
+            Variant::Through
+        })
+    }
+
+    /// Returns the compiled [`Pipeline`] for `variant`.
+    ///
+    /// # Panics
+    ///
+    /// - If `variant` was not prepared before the frame began.
+    pub(super) fn pipeline(&self, variant: Variant) -> &Pipeline {
+        self.pipelines[variant as usize]
+            .as_ref()
+            .unwrap_or_else(|| {
+                panic!(
+                    "shader {:?} variant {variant:?} was not prepared before frame",
+                    self.source.name
+                )
+            })
+    }
 }
 
 struct GpuMesh {
@@ -328,19 +413,7 @@ impl MeshPass {
         shaders: &[&str],
         keeps_sources: bool,
     ) -> Result<Self> {
-        let from_visibility = shader::non_uniform(visibility::SPIRV);
-        let pipeline = |name, entry| ComputePipeline::new(device, name, &from_visibility, entry);
-        // Each pipeline is made on a thread of its own, like `Renderer`'s passes.
-        let (early, culling, shading, normals, motion) = thread::scope(|scope| {
-            let early = parallel::make(scope, || Early::new(device, shaders));
-            let culling = parallel::make(scope, || cull::Culling::new(device));
-            let shading = parallel::make(scope, || pipeline("view shading", c"shade_main"));
-            let normals = parallel::make(scope, || pipeline("view normals", c"normal_main"));
-            let motion = parallel::make(scope, || pipeline("view motion", c"motion_main"));
-            let (culling, shading) = (culling.made()?, shading.made()?);
-            let (normals, motion) = (normals.made()?, motion.made()?);
-            Ok::<_, Error>((early.made()?, culling, shading, normals, motion))
-        })?;
+        let early = Early::new(device, shaders)?;
         Ok(Self {
             device: device.clone(),
             shaders: Vec::new(),
@@ -355,10 +428,10 @@ impl MeshPass {
             },
             coat: CoatTables::new(device)?,
             budget,
-            culling,
-            shading,
-            normals,
-            motion,
+            culling: cull::Culling::new(),
+            shading: None,
+            normals: None,
+            motion: None,
             scene: scene::Kept::default(),
             casters: casters::Casters::default(),
             kept_sprites: crate::kept_sprites::Table::default(),
@@ -376,6 +449,46 @@ impl MeshPass {
             misfit_warned: AtomicBool::new(false),
             keeps_sources,
         })
+    }
+
+    pub(crate) fn has_cull_base(&self) -> bool {
+        self.culling.has_base()
+    }
+
+    pub(crate) fn has_cull_meshlets(&self) -> bool {
+        self.culling.has_meshlets()
+    }
+
+    pub(crate) fn install_cull_base(&mut self, base: CullBase) {
+        self.culling.install_base(base);
+    }
+
+    pub(crate) fn install_cull_meshlets(&mut self, meshlets: ComputePipeline) {
+        self.culling.install_meshlets(meshlets);
+    }
+
+    pub(crate) fn has_shading(&self) -> bool {
+        self.shading.is_some()
+    }
+
+    pub(crate) fn has_normals(&self) -> bool {
+        self.normals.is_some()
+    }
+
+    pub(crate) fn has_motion(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    pub(crate) fn install_shading(&mut self, pipeline: ComputePipeline) {
+        self.shading = Some(pipeline);
+    }
+
+    pub(crate) fn install_normals(&mut self, pipeline: ComputePipeline) {
+        self.normals = Some(pipeline);
+    }
+
+    pub(crate) fn install_motion(&mut self, pipeline: ComputePipeline) {
+        self.motion = Some(pipeline);
     }
 
     /// Skinned mesh `index`'s vertices and their count, if drawable. The address is the mesh's

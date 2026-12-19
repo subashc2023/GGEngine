@@ -7,8 +7,6 @@
 #[cfg(feature = "dev")]
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
-#[cfg(feature = "dev")]
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
@@ -23,7 +21,7 @@ use crate::{ModelRoot, Prefab, PrefabRoot, Transform};
 
 /// An instance of a prefab in a world: its template, and its parts' IDs, the root's first.
 pub(super) struct Instance {
-    pub(super) template: Rc<Template>,
+    pub(super) template: Arc<Template>,
     pub(super) ids: Vec<EntityId>,
 }
 
@@ -519,7 +517,7 @@ impl World {
     pub(super) fn linkable(
         &self,
         root: Entity,
-        template: Rc<Template>,
+        template: Arc<Template>,
         prefab: &str,
     ) -> Result<()> {
         let ids = template.ids(self.id(root).expect("alive"))?;
@@ -731,7 +729,7 @@ impl World {
     /// apply the prefab's file changes once an undo or redo puts them back. An instance whose
     /// template doesn't load gives none.
     #[cfg(feature = "dev")]
-    pub(super) fn kept_instances(&self, root: Entity) -> Vec<(EntityId, Rc<Template>)> {
+    pub(super) fn kept_instances(&self, root: Entity) -> Vec<(EntityId, Arc<Template>)> {
         let claims = self.claims(&[root], &mut Expanding::default());
         let instances = claims.unwrap_or_default().instances.into_iter();
         let kept =
@@ -746,7 +744,7 @@ impl World {
     /// skips an instance gone with one refitted before it. It also skips one whose template
     /// doesn't load now, which a save then refuses.
     #[cfg(feature = "dev")]
-    pub(super) fn refit_kept(&mut self, kept: &[(EntityId, Rc<Template>)]) {
+    pub(super) fn refit_kept(&mut self, kept: &[(EntityId, Arc<Template>)]) {
         let mut now = Expanding::default();
         for (id, template) in kept {
             let Some(root) = self.entity(*id) else {
@@ -756,7 +754,7 @@ impl World {
             else {
                 continue;
             };
-            let template = Rc::clone(template);
+            let template = Arc::clone(template);
             self.refit(&Instance { template, ids }, &new);
         }
     }

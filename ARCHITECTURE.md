@@ -2314,7 +2314,9 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-sim/src/chunk_index.rs),
   - Items draw where the tick left them, culled by the straight-down view, a line at a time and
     then an item at a time.
 - **A change to a network costs what it touches.** A piece new or moved joins the networks it
-  reaches whole, and a piece gone or moved floods again only the network it left. Otherwise sums
+  reaches whole. A piece gone or moved searches from its old neighbors in lockstep until they meet
+  or a smaller split branch empties, flooding only split-off parts (falling back to the whole
+  network when its least piece ID moves or splits, or more than 64 frontiers open). Otherwise sums
   change by what changed rows add and take. Sums are integers, so they equal fresh ones bit for
   bit.
   - Networks are a function of the pieces alone: in order of their least piece ID, each keeping
@@ -3756,15 +3758,16 @@ Vulkan loads on its own thread, `gg-vulkan`, while the job system starts and the
 
 Pipelines are made on their own threads, `gg-pipelines`, which start and end with each batch.
 
-- A batch is the renderer's passes' pipelines, or each added shader's. SMAA's is a batch of its
-  own, made by the first frame that uses SMAA.
-- The renderer's batch has the engine's shaders that the first frame is known to draw with: the
-  sprites', the menus', and the models' if the game's package holds a model.
-- It also has the upscale's, the sky's and the atmosphere's pipelines, even for a game without
-  them. Made by the first frame that needed them, each held a first start's first frame about
-  0.1 s.
+- Startup builds only the output tonemap pipeline, optional ray-tracing structures, and any engine
+  shaders named explicitly in `Settings::shaders`.
+- Before a frame acquires its swapchain image, `prepare_pipelines` checks every pass, target
+  format and shader variant the planned frame needs, plus streaming-asset anticipation for 3D views
+  whose models or sky are still uploading, and builds all missing pipelines together in one
+  `thread::scope`.
+- Shaders compile per variant on first use rather than when registered; hot-reloaded replacement
+  shaders rebuild only their already-built variants and keep old pipelines on error.
 - Drivers compile shaders as pipelines are made, and Metal compiles each anew the first time an app
-  starts. Made one after another, pipelines would hold that start back for seconds.
+  starts. Skipping unused passes and variants cuts cold-start compile work and driver memory.
 - Pipelines don't use the job system's threads: gg-renderer doesn't own them, and a tick may hold
   them.
 

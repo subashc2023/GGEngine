@@ -146,7 +146,7 @@ type Registered<'a> = (&'a [Held<GpuMesh>], &'a [Option<GpuShader>]);
 fn moves_whole((meshes, shaders): Registered<'_>, mesh: u32, shader: u32) -> Option<bool> {
     let shader = casting_shader(shaders, shader)?;
     let mesh = meshes.get(mesh as usize).and_then(Held::ready);
-    Some(shader.meshlets.is_none() || mesh.is_some_and(|mesh| mesh.skinned.is_some()))
+    Some(!shader.has_meshlets || mesh.is_some_and(|mesh| mesh.skinned.is_some()))
 }
 
 /// Adds `sphere` to `list`. Returns whether it has bounds and room.
@@ -333,7 +333,7 @@ impl MeshPass {
         // Whether every instance of a run is drawn again this frame: its shader may move its
         // vertices, or its joints moved.
         let anew = |casters: &Casters, mesh: u32, shader: u32| {
-            let moves = |shader: &GpuShader| shader.meshlets.is_none();
+            let moves = |shader: &GpuShader| !shader.has_meshlets;
             casting_shader(shaders, shader).is_some_and(moves) || casters.posed(mesh)
         };
         // The scene's runs that move whole.

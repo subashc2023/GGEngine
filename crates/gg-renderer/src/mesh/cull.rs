@@ -258,18 +258,24 @@ enum Keep {
     Passing = 5,
 }
 
-/// The culling and pyramid pipelines, and what a frame culls.
-///
-/// They are kept so that a frame culling no more than the last frame allocates nothing.
-pub(crate) struct Culling {
+/// The six core culling and depth-pyramid compute pipelines, built lazily on the first frame that
+/// culls runs.
+pub(crate) struct CullBase {
     gather: ComputePipeline,
     choose: ComputePipeline,
     offsets: ComputePipeline,
     write: ComputePipeline,
-    meshlets: ComputePipeline,
     /// Builds the pyramid's first level from depth; `pyramid_reduce` builds the rest.
     pyramid_depth: ComputePipeline,
     pyramid_reduce: ComputePipeline,
+}
+
+/// The culling and pyramid pipelines, and what a frame culls.
+///
+/// They are kept so that a frame culling no more than the last frame allocates nothing.
+pub(crate) struct Culling {
+    base: Option<CullBase>,
+    meshlets: Option<ComputePipeline>,
     runs: Vec<GpuRun>,
     blocks: Vec<[u32; 2]>,
     /// A block of a run each, as `blocks` has them.
@@ -307,22 +313,10 @@ pub(crate) struct Culling {
 }
 
 impl Culling {
-    pub(crate) fn new(device: &std::sync::Arc<Device>) -> Result<Self> {
-        let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
-        let pyramid = |name, entry| ComputePipeline::new(device, name, PYRAMID_SPIRV, entry);
-        Ok(Self {
-            gather: ComputePipeline::new(device, "cull gather", GATHER_SPIRV, c"gather_main")?,
-            choose: pipeline("cull choose", c"choose_main")?,
-            offsets: pipeline("cull offsets", c"offsets_main")?,
-            write: pipeline("cull write", c"write_main")?,
-            meshlets: ComputePipeline::new(
-                device,
-                "cull meshlets",
-                MESHLETS_SPIRV,
-                c"meshlets_main",
-            )?,
-            pyramid_depth: pyramid("depth pyramid", c"depth_main")?,
-            pyramid_reduce: pyramid("depth pyramid levels", c"reduce_main")?,
+    pub(crate) fn new() -> Self {
+        Self {
+            base: None,
+            meshlets: None,
             runs: Vec::new(),
             blocks: Vec::new(),
             copies: Vec::new(),
@@ -339,7 +333,40 @@ impl Culling {
             meshlet_index_budget: 0,
             indexed_meshlets: false,
             capped: Default::default(),
+        }
+    }
+
+    pub(crate) fn has_base(&self) -> bool {
+        self.base.is_some()
+    }
+
+    pub(crate) fn has_meshlets(&self) -> bool {
+        self.meshlets.is_some()
+    }
+
+    pub(crate) fn make_base(device: &std::sync::Arc<Device>) -> Result<CullBase> {
+        let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
+        let pyramid = |name, entry| ComputePipeline::new(device, name, PYRAMID_SPIRV, entry);
+        Ok(CullBase {
+            gather: ComputePipeline::new(device, "cull gather", GATHER_SPIRV, c"gather_main")?,
+            choose: pipeline("cull choose", c"choose_main")?,
+            offsets: pipeline("cull offsets", c"offsets_main")?,
+            write: pipeline("cull write", c"write_main")?,
+            pyramid_depth: pyramid("depth pyramid", c"depth_main")?,
+            pyramid_reduce: pyramid("depth pyramid levels", c"reduce_main")?,
         })
+    }
+
+    pub(crate) fn make_meshlets(device: &std::sync::Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "cull meshlets", MESHLETS_SPIRV, c"meshlets_main")
+    }
+
+    pub(crate) fn install_base(&mut self, base: CullBase) {
+        self.base = Some(base);
+    }
+
+    pub(crate) fn install_meshlets(&mut self, meshlets: ComputePipeline) {
+        self.meshlets = Some(meshlets);
     }
 
     pub(super) fn of_run(&self, run: usize) -> Option<usize> {
@@ -396,6 +423,8 @@ pub(crate) struct Bounds {
     /// Without mesh shaders, shadow cascades draw depth-only via native LOD indices without extra
     /// index-generation memory or compute work, because depth-only draws need no meshlet IDs.
     cascade_meshlets: bool,
+    /// Whether any run exceeded the culling instance or byte budget and must draw unculled.
+    has_unculled: bool,
 }
 
 impl Bounds {
@@ -752,6 +781,11 @@ impl CullPlan {
     /// the frame's room.
     pub(crate) fn by_indices(&self) -> bool {
         self.bounds.by_indices > 0
+    }
+
+    /// Whether any run exceeded the culling budget and will draw unculled.
+    pub(crate) fn has_unculled(&self) -> bool {
+        self.bounds.has_unculled
     }
 
     /// `pass`, reading the kept instances and meshlets to shade the view from its visibility buffer
@@ -1248,7 +1282,7 @@ impl MeshPass {
             if count > 0 {
                 let mesh = self.meshes.get(mesh as usize).and_then(Held::ready);
                 let placed = mesh.and_then(|mesh| mesh.meshlets.as_ref());
-                let placed = placed.filter(|_| shader.meshlets.is_some());
+                let placed = placed.filter(|_| shader.has_meshlets);
                 bounds.add(
                     count,
                     (shader.params_size / 4) as u64,
@@ -1257,6 +1291,7 @@ impl MeshPass {
                 );
             }
         }
+        bounds.has_unculled = budget.refused > 0;
         budget.warn(&self.culling.capped);
         (bounds.runs > 0).then_some(bounds)
     }
@@ -1446,8 +1481,12 @@ impl MeshPass {
             instances,
             params_words,
         };
+        let base = culling
+            .base
+            .as_ref()
+            .expect("cull base pipelines prepared before frame");
         let mut pass = frame.compute(plan.gather);
-        pass.set_pipeline(&culling.gather);
+        pass.set_pipeline(&base.gather);
         pass.push_constants(bytemuck::bytes_of(&gather));
         pass.dispatch([groups, 1, 1]);
         drop(pass);
@@ -1511,6 +1550,10 @@ impl MeshPass {
             frame.read_back(second.read)?;
             return Ok(());
         };
+        let base = culling
+            .base
+            .as_ref()
+            .expect("cull base pipelines prepared before frame");
         let pyramid = frame.address(second.pyramid);
         let (mut source, mut source_size) = (0, second.size);
         let mut target = 0;
@@ -1518,10 +1561,10 @@ impl MeshPass {
             let mut pass = frame.compute(level);
             let target_size = source_size.map(|side| side.div_ceil(2));
             let depth = if i == 0 {
-                pass.set_pipeline(&culling.pyramid_depth);
+                pass.set_pipeline(&base.pyramid_depth);
                 pass.sampled(second.depth)
             } else {
-                pass.set_pipeline(&culling.pyramid_reduce);
+                pass.set_pipeline(&base.pyramid_reduce);
                 0
             };
             let built = PyramidPush {
@@ -1744,14 +1787,18 @@ impl Culling {
     /// Records a culling pass's `passes` (choose, offsets, write), each pushing `push`, for its
     /// first `views` views.
     fn dispatch(&self, frame: &mut Frame<'_>, passes: [PassId; 3], push: &CullPush, views: usize) {
+        let base = self
+            .base
+            .as_ref()
+            .expect("cull base pipelines prepared before frame");
         let groups = u64::from(push.block_count).min(MOST_GROUPS) as u32;
         let runs = u64::from(push.run_count).min(MOST_GROUPS) as u32;
         let [choose, offsets, write] = passes;
         let views = views as u32;
         for (pass, pipeline, across) in [
-            (choose, &self.choose, groups),
-            (offsets, &self.offsets, runs),
-            (write, &self.write, groups),
+            (choose, &base.choose, groups),
+            (offsets, &base.offsets, runs),
+            (write, &base.write, groups),
         ] {
             let mut pass = frame.compute(pass);
             pass.set_pipeline(pipeline);
@@ -1762,8 +1809,12 @@ impl Culling {
 
     /// Records a culling pass's meshlet culling, pushing `push`, for its first `views` views.
     fn meshlets_dispatch(&self, pass: &mut Compute<'_, '_>, push: &MeshletPush, views: usize) {
+        let meshlets = self
+            .meshlets
+            .as_ref()
+            .expect("cull meshlets pipeline prepared before frame");
         let groups = u64::from(push.block_count).min(MOST_GROUPS) as u32;
-        pass.set_pipeline(&self.meshlets);
+        pass.set_pipeline(meshlets);
         pass.push_constants(bytemuck::bytes_of(push));
         pass.dispatch([groups, views as u32, 1]);
     }
@@ -1797,7 +1848,7 @@ impl Culling {
             u32::try_from(count).expect("a run's instances fit the 32-bit count Vulkan takes");
         // Drawn by meshlets where room was planned: its draw's start among each view's meshlets,
         // and its room.
-        let placed = (mesh.meshlets.as_ref()).filter(|_| shader.meshlets.is_some());
+        let placed = (mesh.meshlets.as_ref()).filter(|_| shader.has_meshlets);
         let drawn = placed.and_then(|placed| {
             totals.take_meshlets(
                 placed,

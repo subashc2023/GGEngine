@@ -4,7 +4,7 @@
 //! ([`rewind`](World::rewind)) and SyncTest restore a snapshot. A snapshot taken into a kept copy
 //! reuses that copy's memory. It allocates as [`World`] describes.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::table::{copy_stale_tables, copy_tables};
 use super::{Deferred, World, next_serial};
@@ -48,6 +48,7 @@ impl Clone for World {
             deferred: _,
             resources,
             assets,
+            templates,
         } = self;
         Self {
             meta: meta.clone(),
@@ -84,6 +85,7 @@ impl Clone for World {
             deferred: Deferred::default(),
             resources: resources.clone(),
             assets: assets.clone(),
+            templates: Arc::clone(templates),
         }
     }
 
@@ -132,6 +134,7 @@ impl World {
             deferred: _,
             resources,
             assets,
+            templates,
         } = source;
         // Keeps the queue's memory, like the other copies into the world's own.
         self.deferred.clear();
@@ -205,6 +208,9 @@ impl World {
         // Likewise, so no append joins an edit from before the ticks a rewind runs again.
         self.ticks_begun = self.ticks_begun.max(*ticks_begun);
         self.assets.clone_from(assets);
+        if !Arc::ptr_eq(&self.templates, templates) {
+            self.templates.clone_from(templates);
+        }
     }
 
     /// Makes the world the copy of `source` that frames draw while ticks change `source`.

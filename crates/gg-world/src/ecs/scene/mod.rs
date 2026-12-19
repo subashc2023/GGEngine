@@ -55,7 +55,7 @@ use crate::codes;
 use crate::reflect::{Meta, Show};
 use crate::registry::Asset;
 use read::{Loaded, ParsedScene};
-pub(super) use template::{Expanding, Template};
+pub(super) use template::{Expanding, Template, TemplateCache};
 pub(crate) use write::Gone;
 #[cfg(feature = "dev")]
 pub use write::{SavedSet, SceneBaseline};

@@ -5,8 +5,7 @@ use std::time::Duration;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
 use gg_gpu::{
-    ColorImage, Format, Frame, Frames, ImageId, PassId, Target, Texture as GpuTexture,
-    TextureFormat,
+    ColorImage, Frame, Frames, ImageId, PassId, Target, Texture as GpuTexture, TextureFormat,
 };
 use tracing::warn;
 
@@ -24,13 +23,11 @@ use crate::pick::Picks;
 use crate::shadow::{self, CASCADES, Cascades, Piece, Step, Tiles};
 use crate::skin::{SkinPlan, Skinning};
 use crate::sky::{SkyLit, SkyPass, Source};
-use crate::smaa::SmaaPass;
 use crate::tonemap::{self, Look};
 use crate::trace::{self, TracePass};
 use crate::traced::{TracedPlan, TracedScene};
 use crate::upscale;
 use crate::view::{OutlinePlan, View};
-use crate::view_mode::ViewModePass;
 use crate::{
     AmbientOcclusion, Antialiasing, Channel, ColorGrading, DrawCounts, Fog, Hdr, ImagePlacement,
     OFFSCREEN, Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind,
@@ -41,6 +38,7 @@ use crate::{
 mod carried;
 mod decide;
 mod plan;
+mod prepare;
 mod record;
 
 pub(crate) use carried::Carried;
@@ -832,16 +830,23 @@ fn record_sky(
     frame: &mut Frame<'_>,
     tables: &Option<atmosphere::Plan>,
     plan: &Option<sky::Plan>,
-    atmosphere: &AtmospherePass,
-    sky: &SkyPass,
+    atmosphere: Option<&AtmospherePass>,
+    sky: Option<&SkyPass>,
 ) -> Result<Option<u64>> {
     let air = match tables {
-        Some(tables) => Some(atmosphere.record(frame, tables)?),
+        Some(tables) => {
+            let atmosphere = atmosphere.expect("atmosphere pass prepared before frame");
+            Some(atmosphere.record(frame, tables)?)
+        }
         None => None,
     };
     if let Some(plan) = plan {
+        let sky = sky.expect("sky pass prepared before frame");
         match (tables, air) {
-            (Some(tables), Some(air)) => atmosphere.cube(frame, plan, tables, air),
+            (Some(tables), Some(air)) => {
+                let atmosphere = atmosphere.expect("atmosphere pass prepared before frame");
+                atmosphere.cube(frame, plan, tables, air);
+            }
             _ => sky.image_to_cube(frame, plan)?,
         }
         sky.prefilter(frame, plan);
@@ -1065,15 +1070,6 @@ impl Renderer {
                 None
             }
         };
-        // The UI's pipelines wait for a UI to draw, because most runs of a game draw none.
-        if let Some(ui) = ui {
-            self.passes.ui.prepare(self.output.format(), ui)?;
-        }
-        for (key, swapchain) in self.window_keys.iter().zip(&self.windows) {
-            if let Some((_, window)) = windows.iter().find(|(drawn, _)| drawn == key) {
-                self.passes.ui.prepare(swapchain.format(), window)?;
-            }
-        }
         // The frame's passes. The view's images are its own, at its size, so it never shows
         // stretched. A resizing drag makes them again every frame, in the blocks they fit, or in
         // new ones as they grow. Growing them in steps and rendering into part of them would avoid
@@ -1291,6 +1287,26 @@ impl Renderer {
         let window_passes = &mut self.window_passes;
         let frame_pass =
             plan::plan_frame(graph, output, clear, finish, windows_drawn, window_passes);
+        // Compiles any missing lazy passes, format pipelines, or shader variants in parallel
+        // before anything is acquired. Steady-state frames take the zero-allocation fast path.
+        prepare::Preparer {
+            device: &self.device,
+            passes: &mut self.passes,
+            output_format: self.output.format(),
+            window_keys: &self.window_keys,
+            windows: &self.windows,
+            visibility_buffer: self.visibility_buffer,
+        }
+        .prepare_pipelines(
+            &data,
+            &decided,
+            &viewing,
+            &planned,
+            finish,
+            ui,
+            windows,
+            effects.bounce_retained,
+        )?;
         // Room for what the world can grow is found before anything is acquired. So a frame that
         // GPU memory has no room for is skipped whole, rather than failing midway.
         if let Err(error) = self.passes.meshes.grow_scene() {
@@ -1439,8 +1455,8 @@ impl Renderer {
             &mut frame,
             &tables,
             &plan,
-            &self.passes.atmosphere,
-            &self.passes.sky,
+            self.passes.atmosphere.as_ref(),
+            self.passes.sky.as_ref(),
         )?;
         // Whether the frame keeps the view's colors for the next frame's reflections, and whether
         // it accumulates its ambient occlusion for the next frame. Both are noted once it's
@@ -1623,12 +1639,6 @@ impl Renderer {
         drawing: u64,
     ) -> Result<Ready> {
         let renders_view = decided.shows == Shows::View;
-        // Antialiased temporally, the view except its canvas is drawn off by the frame's offset,
-        // and culled as drawn. Antialiased by SMAA, the view is drawn as it is.
-        let smaa = decided.antialiasing == Antialiasing::Smaa;
-        if smaa && self.passes.smaa.is_none() {
-            self.passes.smaa = Some(SmaaPass::new(&self.device)?);
-        }
         self.modes(decided)?;
         // A frame rendering the view without antialiasing lets TAA's history go, as AO's and
         // reflections' below. History made again, or let go, holds none of the frame before. A
@@ -1667,13 +1677,6 @@ impl Renderer {
         } else if renders_view {
             self.carried.dof_coc.release();
             self.passes.depth_of_field.forget();
-        }
-        let format = self.output.format();
-        self.passes.tonemap.prepare(format)?;
-        self.passes.view.prepare(format)?;
-        if decided.hdr_kept {
-            self.passes.tonemap.prepare(Format::HDR)?;
-            self.passes.outline.prepare(Format::HDR)?;
         }
         let atmosphere = (data.atmosphere.filter(|_| renders_view))
             .map(|atmosphere| atmosphere::Seen::new(atmosphere, data.lights, altitude));
@@ -1781,14 +1784,11 @@ impl Renderer {
         Ok(shown)
     }
 
-    /// Makes the passes that show the view in place of its light, as `decided` says.
+    /// Updates view-mode warnings and ensures emitter-tree pipelines before path tracing plans.
     ///
     /// A view that shows paths traced, of a renderer that traces nothing, shows black, warned of
     /// once while frames ask.
     fn modes(&mut self, decided: &Decided<'_>) -> Result<()> {
-        if decided.image_shown.is_some() && self.passes.view_mode.is_none() {
-            self.passes.view_mode = Some(ViewModePass::new(&self.device)?);
-        }
         if decided.image_shown.is_none() {
             self.missing = None;
         }
@@ -1802,9 +1802,6 @@ impl Renderer {
                 );
                 self.untraced_warned = true;
             }
-            if self.passes.view_mode.is_none() {
-                self.passes.view_mode = Some(ViewModePass::new(&self.device)?);
-            }
         } else {
             self.untraced_warned = false;
         }
@@ -1812,9 +1809,6 @@ impl Renderer {
             && let Some(traced) = &mut self.passes.traced
         {
             traced.ensure_emitter_pipelines()?;
-            if self.passes.trace.is_none() {
-                self.passes.trace = Some(TracePass::new(&self.device, traced.uses_queries())?);
-            }
         }
         Ok(())
     }
@@ -1947,23 +1941,18 @@ impl Renderer {
         );
         if traced.is_some_and(|(s, _)| s.ray_traced)
             && self.passes.traced.is_none()
-            && !self.passes.reflections.warned_no_rt
+            && !self.warned_no_rt
         {
             warn!(
                 code = codes::RENDERER_NO_RT_REFLECTIONS.as_str(),
                 "the frame asks for ray-traced reflections, but the renderer doesn't keep what \
                  its rays trace: falling back to screen-space reflections"
             );
-            self.passes.reflections.warned_no_rt = true;
+            self.warned_no_rt = true;
         }
         let rt_reflections = traced.is_some_and(|(s, _)| s.ray_traced)
             && self.passes.traced.is_some()
             && !rays_shown;
-        if rt_reflections && let Some(traced_scene) = &self.passes.traced {
-            self.passes
-                .reflections
-                .ensure_rt(&self.device, traced_scene.uses_queries())?;
-        }
         // Within its reach, fog under a perspective is lit in a volume of froxels, in images kept
         // at the froxels' size. A frame rendering the view without it lets them go.
         let volumed = renders_view && fog::volumed(data.fog, perspective);

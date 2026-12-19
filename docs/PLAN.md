@@ -209,7 +209,7 @@ Each phase's milestones, and what each deferred, are in git history.
   mirror-floor AO contact halos under `ray_traced: true`; single-fog and single-haze radiative
   transfer across SSR, RT reflections and glass; and TAA swing-driven blend floor, same-surface
   neighbor wake priming and gamut-clamped symmetric chroma stabilization (2026-12-19)
-- **Showcase art pass (`plans/showcase-aaa.md` item 6)**: `looks/ortho.ron`, 14 `gg art` recipes
+- **Showcase art pass**: `looks/ortho.ron`, 14 `gg art` recipes
   (baked 2D sheets and 5 sculpted 3D desert-canyon GLBs), 2D PBR lighting rigs and physical
   `Sky::Atmosphere` horizon haze upgrading all seven D-grade scenes (`climb`, `caves`, `colony`,
   `factory`, `village`, `talk`, `world`) to B+/A- with freshly recorded `crossing.recording`
@@ -221,6 +221,12 @@ Each phase's milestones, and what each deferred, are in git history.
   on graded views); pooled chunk-local tile-world sprite cache; 2-pass parallel `draw_items` on
   `jobs::join`; and `TileLegend` `OnceLock<Arc<LookupTable>>` caching across `TileMap` and
   `TileWorld` (2026-12-19)
+- **Startup, simulation and hygiene sweep**: lazy per-pass and 25-variant per-shader pipeline
+  creation unified in `prepare_pipelines` (cutting eager startup from 103 pipelines to 1 and cold
+  M5 Max startup 2.35–2.79×); revision-keyed `Arc<Template>` prefab cache; lockstep multi-source
+  BFS network removal and in-index `most` reach guard; macOS `jobs::start` Mach sleep settle;
+  unregistered-`Sprite` straight-down view skip; and pruned completed `plans/` proposals
+  (2026-12-19)
 
 ## Open
 

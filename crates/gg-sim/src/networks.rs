@@ -1,11 +1,11 @@
 //! Pipes and power as networks: pieces that reach each other form a network, which a tick solves
 //! as a whole, so a tick costs the networks, not the pieces.
 //!
-//! A piece that joins joins the networks it reaches, and a piece that leaves or moves floods again
-//! the network it left; other networks stay as they are. Between, the pieces' flows are summed per
-//! network and kept up to date from the pieces that changed. Each network's state is a component
-//! on an entity of its own, which the step makes and despawns, so the hash, snapshots, peers and
-//! scenes carry it like any other.
+//! A piece that joins joins the networks it reaches, and a piece that leaves or moves checks its
+//! old neighbors and floods only what split off; other networks stay as they are. Between, the
+//! pieces' flows are summed per network and kept up to date from the pieces that changed. Each
+//! network's state is a component on an entity of its own, which the step makes and despawns, so
+//! the hash, snapshots, peers and scenes carry it like any other.
 
 use std::marker::PhantomData;
 
@@ -282,9 +282,10 @@ fn share(part: u64, whole: u64) -> f32 {
 ///
 /// A tick costs the networks, and what changed since the last:
 ///
-/// - A piece new or moved costs the pieces within the widest reach any piece has had since every
-///   network was last made afresh, and joins the networks it reaches whole.
-/// - A piece gone or moved floods again the network it left, which costs that network's pieces.
+/// - A piece new or moved costs the pieces within the widest reach any indexed piece has had since
+///   every network was last made afresh, and joins the networks it reaches whole.
+/// - A piece gone or moved searches from its old neighbors in lockstep and floods only the parts
+///   that split off, or the network whole when its least ID leaves or moves or many frontiers open.
 /// - Networks joined into one cost the pieces of all but the one of least ID: each names the
 ///   network it's in now.
 /// - A world copied, restored or loaded makes every network afresh once, which costs every piece of
@@ -324,6 +325,9 @@ fn step<P: Piece>(world: &mut World) {
     }
 }
 
+/// The most distinct neighbor frontiers searched in lockstep before flooding a network whole.
+const MAX_LOCAL_FRONTIERS: usize = 64;
+
 /// What [`step_networks`] knows of a world's networks of one kind of piece, and a change's scratch,
 /// kept for its memory.
 struct Networks<P> {
@@ -348,12 +352,13 @@ struct Networks<P> {
     gone_pieces: Vec<Entity>,
     /// How many pieces there are.
     count: usize,
-    /// The most reach of any piece since the last rebuild, or more: how far a piece new or moved
-    /// looks for pieces that reach it.
+    /// The most reach of any indexed piece since the last rebuild, or more: how far a piece new or
+    /// moved looks for indexed pieces that reach it.
     most: f64,
     /// The pieces the index doesn't hold, past `i32`'s chunks or at a NaN, as of the last look. No
-    /// look finds them, but theirs can find pieces it holds. Their reach counts in `most` too, but
-    /// the index can't return them, so a look for pieces that reach another checks each.
+    /// look finds them, but theirs can find pieces it holds. Out-of-index pieces do not widen
+    /// `most`, because the index can't return them; a look for pieces that reach another checks
+    /// each directly.
     outside: Vec<Entity>,
     /// Rebuilds of every network and the pieces changes flooded, for tests; and the changes, whose
     /// count stamps the networks each touched.
@@ -384,7 +389,49 @@ struct Networks<P> {
     gone: Vec<(EntityId, Entity)>,
     /// The pieces near one.
     near: Vec<Entity>,
+    /// Pieces leaving a network in the current change, sorted by network handle.
+    leaving: Vec<Leaving>,
+    /// Nodes visited by the current local BFS.
+    bfs_nodes: Vec<BfsNode>,
+    /// Frontier components of the current local BFS.
+    bfs_comps: Vec<BfsComp>,
+    /// Components whose BFS queues emptied while another component remained active.
+    bfs_exhausted: Vec<u32>,
+    /// Component owning each visited slot during a local BFS; `u32::MAX` when unvisited.
+    bfs_owner: Vec<u32>,
     kind: PhantomData<fn() -> P>,
+}
+
+/// A piece leaving a network during a change: gone, or moved or changed in reach or kind.
+#[derive(Clone, Copy)]
+struct Leaving {
+    network: u32,
+    id: EntityId,
+    at: DVec2,
+    reach: f32,
+    moved: bool,
+}
+
+/// A node visited during a local multi-source BFS over a network's surviving pieces.
+#[derive(Clone, Copy)]
+struct BfsNode {
+    entity: Entity,
+    /// Next node in this component's BFS queue, or `u32::MAX`.
+    q_next: u32,
+    /// Next node in this component's visited list, or `u32::MAX`.
+    v_next: u32,
+}
+
+/// A frontier component in the local lockstep multi-source BFS.
+#[derive(Clone, Copy)]
+struct BfsComp {
+    parent: u32,
+    active: bool,
+    contains_least: bool,
+    head_q: u32,
+    tail_q: u32,
+    head_v: u32,
+    tail_v: u32,
 }
 
 /// A piece as last looked at.
@@ -392,26 +439,34 @@ struct Networks<P> {
 struct Kept {
     /// The piece, or [`Entity::DEAD`] once gone.
     entity: Entity,
+    /// The piece's ID, kept so it remains readable even after the entity is despawned.
+    id: EntityId,
     at: DVec2,
     reach: u32,
     kind: u32,
     sums: [u64; 3],
     /// Its network's handle.
     network: u32,
+    /// The slot of the previous piece of its network, or `u32::MAX`.
+    prev: u32,
     /// The slot of the next piece of its network, or `u32::MAX`.
     next: u32,
 }
 
 impl Kept {
-    const NONE: Self = Self {
-        entity: Entity::DEAD,
-        at: DVec2::ZERO,
-        reach: 0,
-        kind: 0,
-        sums: [0; 3],
-        network: u32::MAX,
-        next: u32::MAX,
-    };
+    fn none() -> Self {
+        Self {
+            entity: Entity::DEAD,
+            id: EntityId::new(1).expect("not zero"),
+            at: DVec2::ZERO,
+            reach: 0,
+            kind: 0,
+            sums: [0; 3],
+            network: u32::MAX,
+            prev: u32::MAX,
+            next: u32::MAX,
+        }
+    }
 }
 
 /// A network: its entity, and its pieces' count, sums and least ID.
@@ -428,6 +483,12 @@ struct Network {
     /// else `u32::MAX`.
     touched: u64,
     found: u32,
+    /// Stamped with `changes` when a moved or new piece naming this network has `id <= least`.
+    must_flood: u64,
+    /// Stamped with `changes` when `named_min` holds the least ID among moved or new pieces naming
+    /// this network in the current change.
+    named_min_stamp: u64,
+    named_min: EntityId,
 }
 
 /// A piece a rebuild or a change found, or a network a change joins whole.
@@ -447,6 +508,8 @@ struct Found {
     pieces: u32,
     /// The handle of the network it stands for, or `u32::MAX` for a piece.
     whole: u32,
+    /// Snapshot of `networks[whole].first` for a whole network, or `u32::MAX` for a piece.
+    first: u32,
     /// Whether it's new or moved, so it looks for the pieces that reach it too.
     both: bool,
     /// Its network's index in `made`.
@@ -466,6 +529,7 @@ impl Found {
             was: was.filter(|&was| world.get::<P::Network>(was).is_some()),
             pieces: 1,
             whole: u32::MAX,
+            first: u32::MAX,
             both,
             made: u32::MAX,
         }
@@ -476,9 +540,8 @@ impl Found {
 #[derive(Clone, Copy)]
 struct Old {
     entity: Entity,
-    /// Its handle, or `u32::MAX` in a rebuild; and whether it joins whole, so keeps its list.
+    /// Its handle, or `u32::MAX` in a rebuild.
     handle: u32,
-    whole: bool,
     /// What it held, and its pieces' capacities now.
     held: u64,
     capacity: u64,
@@ -520,6 +583,11 @@ impl<P> Default for Networks<P> {
             ours: Vec::new(),
             gone: Vec::new(),
             near: Vec::new(),
+            leaving: Vec::new(),
+            bfs_nodes: Vec::new(),
+            bfs_comps: Vec::new(),
+            bfs_exhausted: Vec::new(),
+            bfs_owner: Vec::new(),
             kind: PhantomData,
         }
     }
@@ -535,6 +603,11 @@ impl<P> Clone for Networks<P> {
         self.seen = None;
         self.networks.clear();
         self.free.clear();
+        self.leaving.clear();
+        self.bfs_nodes.clear();
+        self.bfs_comps.clear();
+        self.bfs_exhausted.clear();
+        self.bfs_owner.clear();
     }
 }
 
@@ -585,7 +658,7 @@ impl<P: Piece> Networks<P> {
         };
         let mut rebuild = since.is_none();
         let mut looked = since.is_none();
-        self.pieces.resize(world.slots(), Kept::NONE);
+        self.pieces.resize(world.slots(), Kept::none());
         self.tables.resize_with(world.tables().len(), Vec::new);
         self.left.clear();
         self.changed.clear();
@@ -727,92 +800,185 @@ impl<P: Piece> Networks<P> {
         self.found.sort_unstable_by_key(|found| found.id);
         self.count = self.found.len();
         // Only the pieces found are kept, so a piece gone since can't pass for one found.
-        self.pieces.fill(Kept::NONE);
-        self.at.resize(world.slots(), u32::MAX);
-        self.most = 0.0;
-        for (index, found) in self.found.iter().enumerate() {
-            self.at[found.entity.slot()] = index as u32;
-            let reach = f64::from(found.reach);
-            if reach >= 0.0 {
-                self.most = self.most.max(reach);
-            }
-        }
+        self.pieces.fill(Kept::none());
         let index = world.resource::<crate::ChunkIndex<P>>();
         let index = index.expect("brought up to date");
         self.outside.clear();
-        let outside = self.found.iter().map(|found| found.entity);
-        self.outside
-            .extend(outside.filter(|&entity| index.position(entity).is_none()));
+        self.at.resize(world.slots(), u32::MAX);
+        // Size local-BFS scratch alongside `at` so the first incremental removal or move in steady
+        // state never allocates.
+        self.bfs_owner.resize(world.slots(), u32::MAX);
+        self.bfs_nodes.reserve(self.found.len());
+        self.bfs_comps.reserve(MAX_LOCAL_FRONTIERS + 1);
+        self.bfs_exhausted.reserve(MAX_LOCAL_FRONTIERS);
+        self.leaving.reserve(self.found.len());
+        self.most = 0.0;
+        for (at, found) in self.found.iter().enumerate() {
+            self.at[found.entity.slot()] = at as u32;
+            if index.position(found.entity).is_some() {
+                let reach = f64::from(found.reach);
+                if reach >= 0.0 {
+                    self.most = self.most.max(reach);
+                }
+            } else {
+                self.outside.push(found.entity);
+            }
+        }
         // A rebuild skips a piece only a wrong index holds.
         self.join(index);
     }
 
-    /// Finds what a change touched, by ID, and joins those that reach each other into sets: the
-    /// pieces of the networks pieces left, moved from or name, flooded again; the pieces new; and
-    /// the networks those new or moved reach, or are reached by, whole. Other networks keep theirs.
+    /// Finds what a change touched, by ID, and joins those that reach each other into sets: pieces
+    /// new or moved, the parts of networks that split off, and networks kept or reached whole.
     ///
-    /// Returns false if it met a piece neither found nor kept, or one of a network out of its
-    /// reach, which only lost tracking or a wrong index leaves: a rebuild makes the change then.
+    /// Returns false if it met a piece neither found nor kept, a network with surviving pieces and
+    /// no old neighbors, or one of a network out of its reach, which only lost tracking or a wrong
+    /// index leaves: a rebuild makes the change then.
     fn rejoin(&mut self, world: &World) -> bool {
         let _zone = gg_core::zone!("rejoin networks");
         self.changes += 1;
         self.touched.clear();
         self.found.clear();
-        // The networks pieces left. A piece gone stays in its network's list until it's made again.
+        self.leaving.clear();
+        let index = world.resource::<crate::ChunkIndex<P>>();
+        let index = index.expect("brought up to date");
+        self.bfs_owner.resize(world.slots(), u32::MAX);
+        // Unlink pieces that left their network (gone) and pieces kept that moved or changed.
         for at in 0..self.gone_pieces.len() {
-            let kept = &mut self.pieces[self.gone_pieces[at].slot()];
-            kept.entity = Entity::DEAD;
-            let network = kept.network;
-            self.touch(network);
+            let entity = self.gone_pieces[at];
+            let kept = self.unlink_piece(entity.slot());
+            self.touch(kept.network);
+            self.leaving.push(Leaving {
+                network: kept.network,
+                id: kept.id,
+                at: kept.at,
+                reach: f32::from_bits(kept.reach),
+                moved: false,
+            });
         }
-        // The networks pieces moved from, and those pieces new name, which they take a share of.
         for at in 0..self.changed.len() {
             let entity = self.changed[at];
-            let kept = self.pieces[entity.slot()];
-            let named = (world.get::<P>(entity).and_then(Piece::network))
-                .and_then(|named| self.handle(named));
-            if kept.entity == entity {
+            let slot = entity.slot();
+            if self.pieces[slot].entity == entity {
+                let kept = self.unlink_piece(slot);
                 self.touch(kept.network);
-            } else if let Some(named) = named {
-                self.touch(named);
+                self.record_named(kept.network, kept.id);
+                self.leaving.push(Leaving {
+                    network: kept.network,
+                    id: kept.id,
+                    at: kept.at,
+                    reach: f32::from_bits(kept.reach),
+                    moved: true,
+                });
+            } else {
+                let named = world
+                    .get::<P>(entity)
+                    .and_then(Piece::network)
+                    .and_then(|named| self.handle(named));
+                if let Some(named) = named {
+                    self.touch(named);
+                    let id = world.id(entity).expect("a changed piece is alive");
+                    self.record_named(named, id);
+                }
             }
         }
+        // Prune out-of-index pieces before local BFS so only unchanged surviving pieces remain.
+        let kept = &self.pieces;
+        self.outside.retain(|&entity| {
+            kept[entity.slot()].entity == entity && index.position(entity).is_none()
+        });
+        self.leaving.sort_unstable_by_key(|leaving| leaving.network);
+        // Check each touched network: keep whole if still connected, unlink only split-off parts,
+        // or flood whole when its least ID moves/splits or too many frontiers open.
         for at in 0..self.touched.len() {
-            let mut slot = self.networks[self.touched[at] as usize].first;
-            while slot != u32::MAX {
-                let kept = self.pieces[slot as usize];
-                slot = kept.next;
-                if kept.entity != Entity::DEAD {
-                    self.found_piece(world, kept.entity, Some(kept));
+            let handle = self.touched[at];
+            let net = self.networks[handle as usize];
+            if net.pieces == 0 {
+                continue;
+            }
+            let start = self.leaving.partition_point(|l| l.network < handle);
+            let mut end = start;
+            while end < self.leaving.len() && self.leaving[end].network == handle {
+                end += 1;
+            }
+            let must_flood = net.must_flood == self.changes
+                || self.leaving[start..end]
+                    .iter()
+                    .any(|l| l.moved && l.id == net.least);
+            if must_flood {
+                self.flood_network(world, handle);
+                continue;
+            }
+            if start == end {
+                self.push_whole(handle);
+                continue;
+            }
+            let lost_least = self.leaving[start..end].iter().any(|l| l.id == net.least);
+            self.collect_seeds(index, handle, start, end);
+            let k = self.bfs_comps.len();
+            if k == 0 {
+                return false;
+            }
+            if k == 1 {
+                self.clear_bfs_owner();
+                self.finish_connected(world, handle, lost_least);
+            } else if k > MAX_LOCAL_FRONTIERS {
+                self.clear_bfs_owner();
+                self.flood_network(world, handle);
+            } else {
+                self.run_local_bfs(index, handle);
+                self.clear_bfs_owner();
+                if self.bfs_exhausted.is_empty() {
+                    self.finish_connected(world, handle, lost_least);
+                } else if lost_least
+                    || self
+                        .bfs_exhausted
+                        .iter()
+                        .any(|&c| self.bfs_comps[c as usize].contains_least)
+                {
+                    self.flood_network(world, handle);
+                } else {
+                    debug_assert!(
+                        net.named_min_stamp != self.changes || net.named_min > net.least,
+                        "lesser-ID naming piece must have forced a flood"
+                    );
+                    for i in 0..self.bfs_exhausted.len() {
+                        let comp = self.bfs_exhausted[i] as usize;
+                        let mut node = self.bfs_comps[comp].head_v;
+                        while node != u32::MAX {
+                            let entity = self.bfs_nodes[node as usize].entity;
+                            node = self.bfs_nodes[node as usize].v_next;
+                            let kept = self.unlink_piece(entity.slot());
+                            self.found_piece(world, entity, Some(kept));
+                        }
+                    }
+                    self.push_whole(handle);
                 }
             }
         }
         for at in 0..self.changed.len() {
             let entity = self.changed[at];
-            if self.pieces[entity.slot()].entity != entity {
-                self.found_piece(world, entity, None);
-            }
+            self.found_piece(world, entity, None);
         }
-        let pieces = self.found.len();
-        self.flooded += pieces as u64;
+        let before_untouched = self.found.len();
         self.at.resize(world.slots(), u32::MAX);
-        for (index, found) in self.found.iter().enumerate() {
-            self.at[found.entity.slot()] = index as u32;
-            let reach = f64::from(found.reach);
-            if found.both && reach >= 0.0 {
-                self.most = self.most.max(reach);
+        let mut singles = 0u64;
+        for (at, found) in self.found.iter().enumerate() {
+            if found.whole == u32::MAX {
+                singles += 1;
+                self.at[found.entity.slot()] = at as u32;
+                let reach = f64::from(found.reach);
+                if found.both && index.position(found.entity).is_some() && reach >= 0.0 {
+                    self.most = self.most.max(reach);
+                }
             }
         }
-        let index = world.resource::<crate::ChunkIndex<P>>();
-        let index = index.expect("brought up to date");
-        // The pieces the index doesn't hold: those kept still out of it, and those new or moved
-        // out of it.
-        let kept = &self.pieces;
-        self.outside.retain(|&entity| {
-            kept[entity.slot()].entity == entity && index.position(entity).is_none()
-        });
-        let changed = self.changed.iter().copied();
-        let out = changed.filter(|&entity| index.position(entity).is_none());
+        self.flooded += singles;
+        let out = self
+            .changed
+            .iter()
+            .copied()
+            .filter(|&entity| index.position(entity).is_none());
         self.outside.extend(out);
         self.outside.sort_unstable();
         self.outside.dedup();
@@ -820,7 +986,7 @@ impl<P: Piece> Networks<P> {
         // pieces still reach each other, and nothing else changed near them.
         let mut placed = true;
         let mut near = std::mem::take(&mut self.near);
-        for a in 0..pieces {
+        for a in 0..before_untouched {
             let found = self.found[a];
             if !found.both {
                 continue;
@@ -844,30 +1010,361 @@ impl<P: Piece> Networks<P> {
                     continue;
                 }
                 self.touch(kept.network);
-                self.found.push(Found {
-                    id: network.least,
-                    entity: network.entity,
-                    at: DVec2::ZERO,
-                    reach: 0.0,
-                    kind: network.kind,
-                    sums: network.sums,
-                    was: Some(network.entity),
-                    pieces: network.pieces,
-                    whole: kept.network,
-                    both: false,
-                    made: u32::MAX,
-                });
+                self.push_whole(kept.network);
             }
         }
         self.near = near;
         self.found.sort_unstable_by_key(|found| found.id);
-        for (index, found) in self.found.iter().enumerate() {
+        for (at, found) in self.found.iter().enumerate() {
             match found.whole {
-                u32::MAX => self.at[found.entity.slot()] = index as u32,
-                whole => self.networks[whole as usize].found = index as u32,
+                u32::MAX => self.at[found.entity.slot()] = at as u32,
+                whole => self.networks[whole as usize].found = at as u32,
             }
         }
         self.join(index) && placed
+    }
+
+    /// Unlinks the kept piece at `slot` from its network's doubly-linked list and subtracts its
+    /// count and sums from that network.
+    fn unlink_piece(&mut self, slot: usize) -> Kept {
+        let kept = self.pieces[slot];
+        debug_assert_ne!(kept.entity, Entity::DEAD);
+        let net = &mut self.networks[kept.network as usize];
+        if kept.prev != u32::MAX {
+            self.pieces[kept.prev as usize].next = kept.next;
+        } else {
+            debug_assert_eq!(net.first, slot as u32);
+            net.first = kept.next;
+        }
+        if kept.next != u32::MAX {
+            self.pieces[kept.next as usize].prev = kept.prev;
+        }
+        net.pieces -= 1;
+        for (sum, old) in net.sums.iter_mut().zip(kept.sums) {
+            *sum -= old;
+        }
+        self.pieces[slot].entity = Entity::DEAD;
+        self.pieces[slot].prev = u32::MAX;
+        self.pieces[slot].next = u32::MAX;
+        kept
+    }
+
+    /// Records `id` of a moved or new piece naming network `handle` in the current change.
+    fn record_named(&mut self, handle: u32, id: EntityId) {
+        let net = &mut self.networks[handle as usize];
+        if id <= net.least {
+            net.must_flood = self.changes;
+        }
+        if net.named_min_stamp != self.changes || id < net.named_min {
+            net.named_min_stamp = self.changes;
+            net.named_min = id;
+        }
+    }
+
+    /// Pushes every surviving piece of network `handle` onto `self.found`.
+    fn flood_network(&mut self, world: &World, handle: u32) {
+        let mut slot = self.networks[handle as usize].first;
+        while slot != u32::MAX {
+            let kept = self.pieces[slot as usize];
+            slot = kept.next;
+            debug_assert_ne!(kept.entity, Entity::DEAD);
+            self.found_piece(world, kept.entity, Some(kept));
+        }
+    }
+
+    /// Pushes network `handle` onto `self.found` as a single whole entry.
+    fn push_whole(&mut self, handle: u32) {
+        let network = self.networks[handle as usize];
+        self.found.push(Found {
+            id: network.least,
+            entity: network.entity,
+            at: DVec2::ZERO,
+            reach: 0.0,
+            kind: network.kind,
+            sums: network.sums,
+            was: Some(network.entity),
+            pieces: network.pieces,
+            whole: handle,
+            first: network.first,
+            both: false,
+            made: u32::MAX,
+        });
+    }
+
+    /// Finalizes a touched network proved still connected: recomputes `least` if it left, and
+    /// floods if a moved or new piece naming it has `id <= least`, else pushes it whole.
+    fn finish_connected(&mut self, world: &World, handle: u32, lost_least: bool) {
+        if lost_least {
+            let mut slot = self.networks[handle as usize].first;
+            debug_assert_ne!(slot, u32::MAX, "a connected network has surviving pieces");
+            let mut least = self.pieces[slot as usize].id;
+            slot = self.pieces[slot as usize].next;
+            while slot != u32::MAX {
+                let kept = self.pieces[slot as usize];
+                if kept.id < least {
+                    least = kept.id;
+                }
+                slot = kept.next;
+            }
+            self.networks[handle as usize].least = least;
+        }
+        let net = self.networks[handle as usize];
+        if net.named_min_stamp == self.changes && net.named_min <= net.least {
+            self.flood_network(world, handle);
+        } else {
+            self.push_whole(handle);
+        }
+    }
+
+    /// Seeds `bfs_nodes` and `bfs_comps` with the deduplicated surviving old neighbors in
+    /// `handle` of `self.leaving[start..end]`, stopping early past `MAX_LOCAL_FRONTIERS`.
+    fn collect_seeds(
+        &mut self,
+        index: &crate::ChunkIndex<P>,
+        handle: u32,
+        start: usize,
+        end: usize,
+    ) {
+        self.bfs_nodes.clear();
+        self.bfs_comps.clear();
+        let least = self.networks[handle as usize].least;
+        for li in start..end {
+            let leaving = self.leaving[li];
+            let reach = f64::from(leaving.reach);
+            if reach >= 0.0 {
+                for other in index.in_radius(leaving.at, reach) {
+                    if self.seed_bfs(other, handle, least)
+                        && self.bfs_comps.len() > MAX_LOCAL_FRONTIERS
+                    {
+                        return;
+                    }
+                }
+            }
+            if crate::chunk_index::chunk_key(leaving.at.x, leaving.at.y).is_some() {
+                for other in index.in_radius(leaving.at, self.most) {
+                    let kept = self.pieces[other.slot()];
+                    if kept.entity != other || kept.network != handle {
+                        continue;
+                    }
+                    let q_reach = f64::from(f32::from_bits(kept.reach));
+                    let corners = (kept.at - q_reach).cmple(kept.at + q_reach).all();
+                    if q_reach >= 0.0
+                        && corners
+                        && leaving.at.distance_squared(kept.at) <= q_reach * q_reach
+                        && self.seed_bfs(other, handle, least)
+                        && self.bfs_comps.len() > MAX_LOCAL_FRONTIERS
+                    {
+                        return;
+                    }
+                }
+                for oi in 0..self.outside.len() {
+                    let other = self.outside[oi];
+                    let kept = self.pieces[other.slot()];
+                    if kept.entity != other || kept.network != handle {
+                        continue;
+                    }
+                    let q_reach = f64::from(f32::from_bits(kept.reach));
+                    let corners = (kept.at - q_reach).cmple(kept.at + q_reach).all();
+                    if q_reach >= 0.0
+                        && corners
+                        && leaving.at.distance_squared(kept.at) <= q_reach * q_reach
+                        && self.seed_bfs(other, handle, least)
+                        && self.bfs_comps.len() > MAX_LOCAL_FRONTIERS
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds surviving piece `entity` of `handle` as a new BFS seed if not already seeded.
+    fn seed_bfs(&mut self, entity: Entity, handle: u32, least: EntityId) -> bool {
+        let slot = entity.slot();
+        let kept = self.pieces[slot];
+        if kept.entity != entity || kept.network != handle || self.bfs_owner[slot] != u32::MAX {
+            return false;
+        }
+        let node = self.bfs_nodes.len() as u32;
+        let comp = self.bfs_comps.len() as u32;
+        self.bfs_owner[slot] = comp;
+        self.bfs_nodes.push(BfsNode {
+            entity,
+            q_next: u32::MAX,
+            v_next: u32::MAX,
+        });
+        self.bfs_comps.push(BfsComp {
+            parent: comp,
+            active: true,
+            contains_least: kept.id == least,
+            head_q: node,
+            tail_q: node,
+            head_v: node,
+            tail_v: node,
+        });
+        true
+    }
+
+    /// Runs lockstep multi-source BFS across `self.bfs_comps` within `handle`, stopping as soon as
+    /// at most one frontier component remains active.
+    fn run_local_bfs(&mut self, index: &crate::ChunkIndex<P>, handle: u32) {
+        let k = self.bfs_comps.len();
+        let least = self.networks[handle as usize].least;
+        let mut active_count = k;
+        self.bfs_exhausted.clear();
+        while active_count > 1 {
+            for c in 0..k {
+                if active_count <= 1 {
+                    break;
+                }
+                if !self.bfs_comps[c].active {
+                    continue;
+                }
+                debug_assert_eq!(self.bfs_comps[c].parent, c as u32);
+                let head = self.bfs_comps[c].head_q;
+                if head == u32::MAX {
+                    self.bfs_comps[c].active = false;
+                    active_count -= 1;
+                    self.bfs_exhausted.push(c as u32);
+                    continue;
+                }
+                let next = self.bfs_nodes[head as usize].q_next;
+                self.bfs_comps[c].head_q = next;
+                if next == u32::MAX {
+                    self.bfs_comps[c].tail_q = u32::MAX;
+                }
+                let u = self.bfs_nodes[head as usize].entity;
+                let u_kept = self.pieces[u.slot()];
+                let u_at = u_kept.at;
+                let u_reach = f64::from(f32::from_bits(u_kept.reach));
+                let rc = c as u32;
+                if u_reach >= 0.0 {
+                    for other in index.in_radius(u_at, u_reach) {
+                        self.bfs_visit(other, handle, least, rc, &mut active_count);
+                        if active_count <= 1 {
+                            break;
+                        }
+                    }
+                }
+                if active_count > 1 && index.position(u).is_some() {
+                    for other in index.in_radius(u_at, self.most) {
+                        let kept = self.pieces[other.slot()];
+                        if kept.entity != other || kept.network != handle {
+                            continue;
+                        }
+                        let q_reach = f64::from(f32::from_bits(kept.reach));
+                        let corners = (kept.at - q_reach).cmple(kept.at + q_reach).all();
+                        if q_reach >= 0.0
+                            && corners
+                            && u_at.distance_squared(kept.at) <= q_reach * q_reach
+                        {
+                            self.bfs_visit(other, handle, least, rc, &mut active_count);
+                            if active_count <= 1 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if active_count > 1 && index.position(u).is_some() {
+                    for oi in 0..self.outside.len() {
+                        let other = self.outside[oi];
+                        let kept = self.pieces[other.slot()];
+                        if kept.entity != other || kept.network != handle {
+                            continue;
+                        }
+                        let q_reach = f64::from(f32::from_bits(kept.reach));
+                        let corners = (kept.at - q_reach).cmple(kept.at + q_reach).all();
+                        if q_reach >= 0.0
+                            && corners
+                            && u_at.distance_squared(kept.at) <= q_reach * q_reach
+                        {
+                            self.bfs_visit(other, handle, least, rc, &mut active_count);
+                            if active_count <= 1 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if active_count > 1 && self.bfs_comps[c].head_q == u32::MAX {
+                    self.bfs_comps[c].active = false;
+                    active_count -= 1;
+                    self.bfs_exhausted.push(rc);
+                }
+            }
+        }
+    }
+
+    /// Visits candidate neighbor `other` from active root component `rc` during a local BFS.
+    fn bfs_visit(
+        &mut self,
+        other: Entity,
+        handle: u32,
+        least: EntityId,
+        rc: u32,
+        active_count: &mut usize,
+    ) {
+        let slot = other.slot();
+        let kept = self.pieces[slot];
+        if kept.entity != other || kept.network != handle {
+            return;
+        }
+        let owner = self.bfs_owner[slot];
+        if owner == u32::MAX {
+            let node = self.bfs_nodes.len() as u32;
+            self.bfs_owner[slot] = rc;
+            self.bfs_nodes.push(BfsNode {
+                entity: other,
+                q_next: u32::MAX,
+                v_next: u32::MAX,
+            });
+            let comp = &mut self.bfs_comps[rc as usize];
+            if kept.id == least {
+                comp.contains_least = true;
+            }
+            if comp.head_q == u32::MAX {
+                comp.head_q = node;
+                comp.tail_q = node;
+            } else {
+                self.bfs_nodes[comp.tail_q as usize].q_next = node;
+                comp.tail_q = node;
+            }
+            self.bfs_nodes[comp.tail_v as usize].v_next = node;
+            comp.tail_v = node;
+            return;
+        }
+        let ro = bfs_find(&mut self.bfs_comps, owner);
+        if ro == rc {
+            return;
+        }
+        let ro_comp = self.bfs_comps[ro as usize];
+        debug_assert!(ro_comp.active, "an exhausted component is isolated");
+        self.bfs_comps[ro as usize].parent = rc;
+        if ro_comp.active {
+            self.bfs_comps[ro as usize].active = false;
+            *active_count -= 1;
+        }
+        let rc_comp = &mut self.bfs_comps[rc as usize];
+        rc_comp.contains_least |= ro_comp.contains_least;
+        if ro_comp.head_q != u32::MAX {
+            if rc_comp.head_q == u32::MAX {
+                rc_comp.head_q = ro_comp.head_q;
+                rc_comp.tail_q = ro_comp.tail_q;
+            } else {
+                self.bfs_nodes[rc_comp.tail_q as usize].q_next = ro_comp.head_q;
+                rc_comp.tail_q = ro_comp.tail_q;
+            }
+        }
+        if ro_comp.head_v != u32::MAX {
+            self.bfs_nodes[rc_comp.tail_v as usize].v_next = ro_comp.head_v;
+            rc_comp.tail_v = ro_comp.tail_v;
+        }
+    }
+
+    /// Resets `bfs_owner` only for slots visited in `bfs_nodes`.
+    fn clear_bfs_owner(&mut self) {
+        for node in &self.bfs_nodes {
+            self.bfs_owner[node.entity.slot()] = u32::MAX;
+        }
     }
 
     /// Puts network `handle` among those the current change touched, once.
@@ -1072,7 +1569,6 @@ impl<P: Piece> Networks<P> {
                     self.olds.push(Old {
                         entity: was,
                         handle: self.handle(was).unwrap_or(u32::MAX),
-                        whole: found.whole != u32::MAX,
                         held: P::held(network),
                         capacity: 0,
                         given: 0,
@@ -1091,6 +1587,7 @@ impl<P: Piece> Networks<P> {
             }
             let range = self.starts[root] as usize..self.starts[root + 1] as usize;
             let (mut sums, mut pieces, mut taken) = ([0u64; 3], 0, None);
+            let (mut kept_whole, mut list) = (u32::MAX, u32::MAX);
             for &b in &self.members[range.clone()] {
                 let found = &self.found[b as usize];
                 for (sum, add) in sums.iter_mut().zip(found.sums) {
@@ -1105,17 +1602,18 @@ impl<P: Piece> Networks<P> {
                     if !old.taken {
                         old.taken = true;
                         taken = Some(*old);
+                        if found.whole != u32::MAX {
+                            debug_assert_eq!(old.handle, found.whole);
+                            kept_whole = found.whole;
+                            list = found.first;
+                        }
                     }
                 }
             }
             // A network joined whole that keeps its entity keeps its pieces' list.
-            let (entity, handle, mut list) = match taken {
-                Some(old) if old.whole => {
-                    let first = self.networks[old.handle as usize].first;
-                    (old.entity, old.handle, first)
-                }
-                Some(old) => (old.entity, old.handle, u32::MAX),
-                None => (world.spawn(P::Network::default()), u32::MAX, u32::MAX),
+            let (entity, handle) = match taken {
+                Some(old) => (old.entity, old.handle),
+                None => (world.spawn(P::Network::default()), u32::MAX),
             };
             let mut network = Network {
                 entity,
@@ -1126,6 +1624,9 @@ impl<P: Piece> Networks<P> {
                 first: u32::MAX,
                 touched: self.changes,
                 found: u32::MAX,
+                must_flood: 0,
+                named_min_stamp: 0,
+                named_min: self.found[root].id,
             };
             let handle = match handle {
                 u32::MAX => self.free.pop().unwrap_or_else(|| {
@@ -1142,13 +1643,19 @@ impl<P: Piece> Networks<P> {
                 let found = self.found[b];
                 if found.whole == u32::MAX {
                     let slot = found.entity.slot();
+                    if list != u32::MAX {
+                        debug_assert_eq!(self.pieces[list as usize].prev, u32::MAX);
+                        self.pieces[list as usize].prev = slot as u32;
+                    }
                     self.pieces[slot] = Kept {
                         entity: found.entity,
+                        id: found.id,
                         at: found.at,
                         reach: found.reach.to_bits(),
                         kind: found.kind,
                         sums: found.sums,
                         network: handle,
+                        prev: u32::MAX,
                         next: list,
                     };
                     list = slot as u32;
@@ -1156,15 +1663,23 @@ impl<P: Piece> Networks<P> {
                         let got = world.get_mut::<P>(found.entity).expect("found");
                         got.set_network(Some(entity));
                     }
-                } else if found.whole != handle {
-                    // A network joined whole to another: its pieces name the other now.
-                    let mut slot = self.networks[found.whole as usize].first;
+                } else if found.whole != kept_whole {
+                    // A network joined whole to another, or whose old entity was taken by a
+                    // lesser-ID component: walk its snapshotted list and rename its pieces.
+                    let mut slot = found.first;
                     while slot != u32::MAX {
+                        let next = self.pieces[slot as usize].next;
+                        if list != u32::MAX {
+                            debug_assert_eq!(self.pieces[list as usize].prev, u32::MAX);
+                            self.pieces[list as usize].prev = slot;
+                        }
                         let kept = &mut self.pieces[slot as usize];
-                        let next = std::mem::replace(&mut kept.next, list);
+                        kept.prev = u32::MAX;
+                        kept.next = list;
                         kept.network = handle;
+                        let piece_entity = kept.entity;
                         list = slot;
-                        let got = world.get_mut::<P>(kept.entity).expect("kept");
+                        let got = world.get_mut::<P>(piece_entity).expect("kept");
                         got.set_network(Some(entity));
                         slot = next;
                     }
@@ -1265,6 +1780,16 @@ impl<P: Piece> Networks<P> {
             }
         }
     }
+}
+
+/// The root of `c`'s BFS component, halving the path to it.
+fn bfs_find(comps: &mut [BfsComp], mut c: u32) -> u32 {
+    while comps[c as usize].parent != c {
+        let up = comps[comps[c as usize].parent as usize].parent;
+        comps[c as usize].parent = up;
+        c = up;
+    }
+    c
 }
 
 /// The root of `a`'s set, halving the path to it.

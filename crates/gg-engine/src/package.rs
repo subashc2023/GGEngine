@@ -370,11 +370,6 @@ impl Package {
         self.fallback_fonts.iter().map(|font| &**font)
     }
 
-    /// Whether it holds any model.
-    pub(crate) fn holds_models(&self) -> bool {
-        self.entries.iter().any(|entry| entry.kind == Kind::Model)
-    }
-
     fn entry(&self, path: &str) -> Option<&Entry> {
         let found = self
             .entries

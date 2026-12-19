@@ -920,15 +920,21 @@ pub(crate) struct Emitted {
     emitters: u64,
 }
 
-/// The particle pipelines, rings and plan, kept across frames.
-///
-/// Once they've grown, a frame allocates nothing.
-pub(crate) struct ParticlePass {
+/// Core particle pipelines (emission, pool growth, origin shift, draw), built lazily on the first
+/// frame with particle emitters.
+pub(crate) struct ParticleCore {
     emit: ComputePipeline,
     grow: ComputePipeline,
     moved: ComputePipeline,
     draw: Pipeline,
-    distances: ComputePipeline,
+}
+
+/// The particle pipelines, rings and plan, kept across frames.
+///
+/// Once they've grown, a frame allocates nothing.
+pub(crate) struct ParticlePass {
+    core: Option<ParticleCore>,
+    distances: Option<ComputePipeline>,
     rings: Rings,
     emitters: Vec<GpuEmitter>,
     /// How far the origin moved since particles were last drawn. The next frame drawing them moves
@@ -937,7 +943,25 @@ pub(crate) struct ParticlePass {
 }
 
 impl ParticlePass {
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
+    pub(crate) fn new() -> Self {
+        Self {
+            core: None,
+            distances: None,
+            rings: Rings::default(),
+            emitters: Vec::new(),
+            shift: Vec3::ZERO,
+        }
+    }
+
+    pub(crate) fn has_core(&self) -> bool {
+        self.core.is_some()
+    }
+
+    pub(crate) fn has_distances(&self) -> bool {
+        self.distances.is_some()
+    }
+
+    pub(crate) fn make_core(device: &Arc<Device>) -> Result<ParticleCore> {
         let draw = Pipeline::graphics(
             device,
             &GraphicsDesc {
@@ -953,21 +977,24 @@ impl ParticlePass {
                 )
             },
         )?;
-        Ok(Self {
+        Ok(ParticleCore {
             emit: ComputePipeline::new(device, "particle emission", EMIT, c"emit_main")?,
             grow: ComputePipeline::new(device, "particle pool growth", EMIT, c"grow_main")?,
             moved: ComputePipeline::new(device, "particle pool moved", EMIT, c"moved_main")?,
             draw,
-            distances: ComputePipeline::new(
-                device,
-                "view distances",
-                DISTANCES,
-                c"distances_main",
-            )?,
-            rings: Rings::default(),
-            emitters: Vec::new(),
-            shift: Vec3::ZERO,
         })
+    }
+
+    pub(crate) fn make_distances(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "view distances", DISTANCES, c"distances_main")
+    }
+
+    pub(crate) fn install_core(&mut self, core: ParticleCore) {
+        self.core = Some(core);
+    }
+
+    pub(crate) fn install_distances(&mut self, distances: ComputePipeline) {
+        self.distances = Some(distances);
     }
 
     /// Moves live particles into a frame whose origin is `by` further on, before the next births.
@@ -1042,10 +1069,14 @@ impl ParticlePass {
         (self.emitters).extend(
             (planned.iter()).map(|planned| gpu_emitter(&draws.particles[planned.index], planned)),
         );
+        let core = self
+            .core
+            .as_ref()
+            .expect("particle core pipelines prepared before frame");
         if let Some((from, pass, slots)) = plan.grow {
             let mut pass = frame.compute(pass);
             let (from, pool) = (pass.address(from), pass.address(plan.pool));
-            pass.set_pipeline(&self.grow);
+            pass.set_pipeline(&core.grow);
             let words = slots * (RECORD / 4) as u32;
             let mut first = 0;
             while first < words {
@@ -1067,7 +1098,7 @@ impl ParticlePass {
         if let Some((pass, by, slots)) = plan.moved {
             let mut pass = frame.compute(pass);
             let pool = pass.address(plan.pool);
-            pass.set_pipeline(&self.moved);
+            pass.set_pipeline(&core.moved);
             let mut first = 0;
             while first < slots {
                 let groups = (slots - first).div_ceil(GROUP).min(MOST_GROUPS);
@@ -1091,7 +1122,7 @@ impl ParticlePass {
             [] => 0,
             emitters => pass.upload(bytemuck::cast_slice(emitters))?.address(),
         };
-        pass.set_pipeline(&self.emit);
+        pass.set_pipeline(&core.emit);
         for (i, planned) in self.rings.planned.iter().enumerate() {
             let count = planned.writes();
             if count == 0 {
@@ -1143,7 +1174,11 @@ impl ParticlePass {
             target: pass.storage(distances, 0),
             rows: Vec4::new(third.z, third.w, fourth.z, fourth.w),
         };
-        pass.set_pipeline(&self.distances);
+        let distances = self
+            .distances
+            .as_ref()
+            .expect("particle distances pipeline prepared before frame");
+        pass.set_pipeline(distances);
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = size.map(|side| side.div_ceil(DISTANCES_GROUP));
         pass.dispatch([across, down, 1]);
@@ -1155,8 +1190,12 @@ impl ParticlePass {
     /// particles face the view along `right` and `up`. Soft ones draw hard until
     /// [`fading`](ParticleDraws::fading).
     pub(crate) fn draws(&self, emitted: Emitted, right: Vec3, up: Vec3) -> ParticleDraws<'_> {
+        let core = self
+            .core
+            .as_ref()
+            .expect("particle core pipelines prepared before frame");
         ParticleDraws {
-            pipeline: &self.draw,
+            pipeline: &core.draw,
             planned: &self.rings.planned,
             emitted,
             right,

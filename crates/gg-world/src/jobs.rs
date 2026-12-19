@@ -5,11 +5,85 @@
 //! Outside the pool (tests' threads, a one-thread run), jobs run in turn on the calling thread.
 
 use std::num::NonZeroUsize;
+#[cfg(target_os = "macos")]
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 use crate::codes;
 use gg_core::{Error, Result};
+
+// Mach's `thread_info` and `pthread_mach_thread_np`, behind safe wrappers.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    /// A live Mach thread port, as [`waiting`] reads it.
+    #[derive(Clone, Copy)]
+    pub(super) struct Thread(libc::mach_port_t);
+
+    /// The calling thread's Mach port.
+    pub(super) fn this_thread() -> Thread {
+        // SAFETY: `pthread_self` is the calling thread, alive as the call runs. The port isn't a
+        // new right, so there's none to free.
+        Thread(unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) })
+    }
+
+    /// Whether the OS shows `thread` blocked.
+    fn waiting(thread: Thread) -> bool {
+        // SAFETY: all zeros is a `thread_basic_info`, a struct of integers.
+        let mut info: libc::thread_basic_info = unsafe { std::mem::zeroed() };
+        let mut count = libc::THREAD_BASIC_INFO_COUNT;
+        // SAFETY: `info` has room for the `count` words of `THREAD_BASIC_INFO` the kernel writes.
+        // `thread.0` is a live Mach thread port (a pool thread, or a scoped test thread).
+        let result = unsafe {
+            libc::thread_info(
+                thread.0,
+                libc::THREAD_BASIC_INFO as libc::thread_flavor_t,
+                (&raw mut info).cast(),
+                &mut count,
+            )
+        };
+        result == libc::KERN_SUCCESS && info.run_state == libc::TH_STATE_WAITING
+    }
+
+    /// Waits until the OS shows every thread in `threads` blocked for `settle` continuously:
+    /// asleep on a condition variable, not held a moment by a lock. Returns false if `deadline`
+    /// passes first.
+    pub(super) fn wait_all_asleep(threads: &[Thread], settle: Duration, deadline: Instant) -> bool {
+        if threads.is_empty() {
+            return true;
+        }
+        let mut since: Vec<Option<Instant>> = vec![None; threads.len()];
+        loop {
+            let now = Instant::now();
+            let mut all_settled = true;
+            for (&thread, started) in threads.iter().zip(&mut since) {
+                if waiting(thread) {
+                    let from = *started.get_or_insert(now);
+                    if now.saturating_duration_since(from) < settle {
+                        all_settled = false;
+                    }
+                } else {
+                    *started = None;
+                    all_settled = false;
+                }
+            }
+            if all_settled {
+                return true;
+            }
+            if now >= deadline {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            thread::sleep(Duration::from_millis(1).min(remaining));
+        }
+    }
+}
 
 /// Starts a pool of `threads` threads, and one more for the ticks ([`spawn_long`]).
 ///
@@ -18,12 +92,11 @@ use gg_core::{Error, Result};
 /// was started before in the process.
 ///
 /// Returns with every thread warm, so steady frames allocate nothing. Each thread allocates at two
-/// first times. Both happen here, before it returns, unless a loaded machine doesn't run the
-/// thread within the 10 ms it's given:
+/// first times, and both happen here before it returns:
 ///
 /// - The first time it looks for a job to steal, because crossbeam-epoch records it.
 /// - On macOS, the first time it sleeps for want of a job, because std makes the mutex and
-///   condition variable then.
+///   condition variable then. Startup waits until the OS shows each thread asleep.
 pub fn start(threads: NonZeroUsize) -> Result<()> {
     if threads.get() == 1 {
         return Ok(());
@@ -47,10 +120,42 @@ pub fn start(threads: NonZeroUsize) -> Result<()> {
 
 /// Makes each of the pool's threads steal and then sleep once.
 ///
+/// The calling thread (index 0) returns from the broadcast and waits on its latch until index 1
+/// sees the OS hold it asleep (`TH_STATE_WAITING`) for `SETTLE`, past crossbeam-epoch's setup and
+/// std's first sleep allocation. Once the broadcast returns, the calling thread waits the same way
+/// until every other pool thread is asleep.
+#[cfg(target_os = "macos")]
+fn warm_up() {
+    let _zone = gg_core::zone!();
+    const SETTLE: Duration = Duration::from_millis(10);
+    const LIMIT: Duration = Duration::from_secs(10);
+    let main_thread = macos::this_thread();
+    let deadline = Instant::now() + LIMIT;
+    let workers = Mutex::new(Vec::new());
+    rayon_core::broadcast(|context| {
+        // Index 0 is the calling thread, taken over by `use_current_thread`.
+        if context.index() == 0 {
+            return;
+        }
+        workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(macos::this_thread());
+        if context.index() == 1 {
+            let _ = macos::wait_all_asleep(&[main_thread], SETTLE, deadline);
+        }
+    });
+    let workers = workers.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let _ = macos::wait_all_asleep(&workers, SETTLE, deadline);
+}
+
+/// Makes each of the pool's threads steal and then sleep once.
+///
 /// The calling thread, the pool's first, runs its share of a broadcast and waits for the others.
 /// The others sleep in their shares. A waiting thread sleeps after 33 rounds of looking
 /// (`ROUNDS_UNTIL_SLEEPING` in rayon-core), well within the others' wait. Once the others finish,
 /// they idle the same way, so a second wait lets them sleep.
+#[cfg(not(target_os = "macos"))]
 fn warm_up() {
     let _zone = gg_core::zone!();
     const BUSY: Duration = Duration::from_millis(10);
@@ -179,5 +284,74 @@ mod tests {
             )
         });
         assert_ne!(a, b);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn wait_all_asleep_detects_blocked_and_spinning_threads() {
+        use std::sync::{Condvar, Mutex};
+
+        let gate = (Mutex::new(false), Condvar::new());
+        let ports = (Mutex::new(Vec::new()), Condvar::new());
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    {
+                        let mut list = ports.0.lock().unwrap();
+                        list.push(macos::this_thread());
+                        ports.1.notify_one();
+                    }
+                    let mut release = gate.0.lock().unwrap();
+                    while !*release {
+                        release = gate.1.wait(release).unwrap();
+                    }
+                });
+            }
+            let threads = {
+                let mut list = ports.0.lock().unwrap();
+                while list.len() < 2 {
+                    list = ports.1.wait(list).unwrap();
+                }
+                list.clone()
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            assert!(
+                macos::wait_all_asleep(&threads, Duration::from_millis(10), deadline),
+                "condvar-blocked threads should be observed asleep"
+            );
+            *gate.0.lock().unwrap() = true;
+            gate.1.notify_all();
+        });
+
+        let stop = AtomicBool::new(false);
+        let port = (Mutex::new(None), Condvar::new());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                {
+                    let mut slot = port.0.lock().unwrap();
+                    *slot = Some(macos::this_thread());
+                    port.1.notify_one();
+                }
+                while !stop.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+            let spinner = {
+                let mut slot = port.0.lock().unwrap();
+                loop {
+                    if let Some(thread) = *slot {
+                        break thread;
+                    }
+                    slot = port.1.wait(slot).unwrap();
+                }
+            };
+            let deadline = Instant::now() + Duration::from_millis(25);
+            let settled = macos::wait_all_asleep(&[spinner], Duration::from_millis(10), deadline);
+            stop.store(true, Ordering::Relaxed);
+            assert!(
+                !settled,
+                "spinning thread should not be observed asleep for 10 ms"
+            );
+        });
     }
 }

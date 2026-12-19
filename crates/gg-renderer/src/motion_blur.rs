@@ -111,11 +111,16 @@ struct Blurred {
     clip_from_world: Mat4,
 }
 
-pub(crate) struct MotionBlurPass {
+/// The four motion-blur compute pipelines, built lazily on the first frame that blurs.
+pub(crate) struct MotionBlurPipelines {
     velocity: ComputePipeline,
     tiles: ComputePipeline,
     neighbors: ComputePipeline,
     gather: ComputePipeline,
+}
+
+pub(crate) struct MotionBlurPass {
+    pipelines: Option<MotionBlurPipelines>,
     last: Option<Blurred>,
 }
 
@@ -156,15 +161,29 @@ impl MotionBlurPass {
         }
     }
 
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
+    pub(crate) fn new() -> Self {
+        Self {
+            pipelines: None,
+            last: None,
+        }
+    }
+
+    pub(crate) fn has_pipelines(&self) -> bool {
+        self.pipelines.is_some()
+    }
+
+    pub(crate) fn make_pipelines(device: &Arc<Device>) -> Result<MotionBlurPipelines> {
         let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
-        Ok(Self {
+        Ok(MotionBlurPipelines {
             velocity: pipeline("motion blur velocity", c"velocity_main")?,
             tiles: pipeline("motion blur tiles", c"tiles_main")?,
             neighbors: pipeline("motion blur neighbors", c"neighbors_main")?,
             gather: pipeline("motion blur gather", c"gather_main")?,
-            last: None,
         })
+    }
+
+    pub(crate) fn install_pipelines(&mut self, pipelines: MotionBlurPipelines) {
+        self.pipelines = Some(pipelines);
     }
 
     /// Declares the motion blur, by `blur`, in `graph`.
@@ -242,6 +261,10 @@ impl MotionBlurPass {
             unused: 0,
         };
         let pixels = |size: [u32; 2]| [size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1];
+        let pipelines = self
+            .pipelines
+            .as_ref()
+            .expect("motion blur pipelines prepared before frame");
         let mut pass = frame.compute(velocities);
         let seen = Seen {
             world_from_clip: drawn.clip_from_world.inverse(),
@@ -257,7 +280,7 @@ impl MotionBlurPass {
             target: pass.storage(plan.velocity, 0),
             ..base
         };
-        pass.set_pipeline(&self.velocity);
+        pass.set_pipeline(&pipelines.velocity);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(pixels(plan.size));
         drop(pass);
@@ -267,7 +290,7 @@ impl MotionBlurPass {
             target: pass.storage(plan.tiled, 0),
             ..base
         };
-        pass.set_pipeline(&self.tiles);
+        pass.set_pipeline(&pipelines.tiles);
         pass.push_constants(bytemuck::bytes_of(&push));
         // A workgroup per tile.
         pass.dispatch([plan.tiles[0], plan.tiles[1], 1]);
@@ -278,7 +301,7 @@ impl MotionBlurPass {
             target: pass.storage(plan.neighbors, 0),
             ..base
         };
-        pass.set_pipeline(&self.neighbors);
+        pass.set_pipeline(&pipelines.neighbors);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(pixels(plan.tiles));
         drop(pass);
@@ -290,7 +313,7 @@ impl MotionBlurPass {
             target: pass.storage(plan.blurred, 0),
             ..base
         };
-        pass.set_pipeline(&self.gather);
+        pass.set_pipeline(&pipelines.gather);
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(pixels(plan.size));
         self.last = Some(Blurred {

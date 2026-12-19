@@ -528,8 +528,6 @@ pub(crate) struct ReflectionPass {
     rt: Option<ComputePipeline>,
     blur: ComputePipeline,
     keep: ComputePipeline,
-    /// Whether a frame asking for ray-traced reflections without a traced scene was warned of.
-    pub(crate) warned_no_rt: bool,
 }
 
 /// Optional medium textures sampled by `trace_main` for SSR un-fogging/un-hazing and re-fogging.
@@ -683,23 +681,21 @@ impl ReflectionPass {
             rt: None,
             blur: pipeline("reflections blur", c"blur_main")?,
             keep: pipeline("reflections keep", c"keep_main")?,
-            warned_no_rt: false,
         })
     }
 
-    /// Lazily builds the ray-traced reflection fallback pipeline on first active frame.
-    pub(crate) fn ensure_rt(&mut self, device: &Arc<Device>, uses_queries: bool) -> Result<()> {
-        if self.rt.is_some() {
-            return Ok(());
-        }
+    pub(crate) fn has_rt(&self) -> bool {
+        self.rt.is_some()
+    }
+
+    /// Builds the ray-traced reflection fallback pipeline on a worker thread.
+    pub(crate) fn make_rt(device: &Arc<Device>, uses_queries: bool) -> Result<ComputePipeline> {
         let spirv = if uses_queries { QUERIED } else { WALKED };
-        self.rt = Some(ComputePipeline::new(
-            device,
-            "reflections rt",
-            spirv,
-            c"rt_reflections_main",
-        )?);
-        Ok(())
+        ComputePipeline::new(device, "reflections rt", spirv, c"rt_reflections_main")
+    }
+
+    pub(crate) fn install_rt(&mut self, rt: ComputePipeline) {
+        self.rt = Some(rt);
     }
 
     /// Upper-bounds extra frame-arena bytes uploaded by [`record`](Self::record) when ray-traced

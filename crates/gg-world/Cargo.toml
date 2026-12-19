@@ -18,6 +18,10 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
 
+# Mach's thread_info, so `jobs::start` waits until each worker's first sleep finishes on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tracing-subscriber.workspace = true
 

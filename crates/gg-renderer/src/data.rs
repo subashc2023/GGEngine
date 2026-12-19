@@ -572,11 +572,10 @@ pub struct Settings<'a> {
     ///   unfinished copies nothing. So what's in flight stays within three frames' budgets, however
     ///   far the frames outpace the copy engine.
     pub upload_budget: u64,
-    /// Make the pipelines of these engine shaders at the start, beside the renderer's own: those
-    /// the first frame is known to draw with, by [`Shaders::engine`]'s names.
+    /// Engine shaders whose pipelines are pre-built at startup, by [`Shaders::engine`]'s names.
     ///
-    /// The sprite shader's are always made then. The frame that brings any other shader makes its
-    /// pipelines, and waits for them. A name that isn't an engine shader's panics.
+    /// Empty builds no shader pipelines at startup. Every other shader builds each variant lazily
+    /// on the first frame that draws with it. A name that isn't an engine shader's panics.
     pub shaders: &'a [&'a str],
     /// Make every pipeline through a pipeline cache holding this.
     ///

@@ -225,7 +225,7 @@ struct Resolved {
 ///
 /// The offsets follow the count.
 pub(crate) struct TaaPass {
-    resolve: ComputePipeline,
+    resolve: Option<ComputePipeline>,
     resolved: u64,
     /// Resolving frames whose unjittered camera moved from the previous resolved frame.
     moving: u64,
@@ -432,13 +432,25 @@ impl TaaPass {
         self.last = None;
     }
 
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        Ok(Self {
-            resolve: ComputePipeline::new(device, "taa resolve", SPIRV, c"resolve_main")?,
+    pub(crate) fn new() -> Self {
+        Self {
+            resolve: None,
             resolved: 0,
             moving: 0,
             last: None,
-        })
+        }
+    }
+
+    pub(crate) fn has_pipeline(&self) -> bool {
+        self.resolve.is_some()
+    }
+
+    pub(crate) fn make_pipeline(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "taa resolve", SPIRV, c"resolve_main")
+    }
+
+    pub(crate) fn install_pipeline(&mut self, resolve: ComputePipeline) {
+        self.resolve = Some(resolve);
     }
 
     /// The next resolving frame's offset in pixels, cycling through `offsets`.
@@ -606,7 +618,11 @@ impl TaaPass {
         let push = ResolvePush {
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
         };
-        pass.set_pipeline(&self.resolve);
+        let pipeline = self
+            .resolve
+            .as_ref()
+            .expect("TAA resolve pipeline prepared before frame");
+        pass.set_pipeline(pipeline);
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);

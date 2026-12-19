@@ -5,8 +5,7 @@
 //! entities, each field as the prefab has it.
 
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use gg_core::{Error, Result};
 
@@ -156,6 +155,55 @@ impl Template {
     }
 }
 
+/// A cached prefab template together with its nesting depth (`1` for a leaf prefab, `1 + max` of
+/// its children's depths for nested prefabs).
+#[derive(Clone)]
+struct CachedTemplate {
+    template: Arc<Template>,
+    depth: usize,
+}
+
+/// Parsed prefab templates shared across a world and its copies.
+///
+/// Keyed by `(assets.revision(), components.revision())`; any change to assets or component types
+/// clears all entries on the next access.
+#[derive(Default)]
+pub(crate) struct TemplateCache {
+    revision: Option<(u64, u64)>,
+    entries: HashMap<Prefab, CachedTemplate>,
+}
+
+impl TemplateCache {
+    fn get(&mut self, revision: (u64, u64), prefab: Prefab) -> Option<CachedTemplate> {
+        if self.revision != Some(revision) {
+            self.entries.clear();
+            self.revision = Some(revision);
+            return None;
+        }
+        self.entries.get(&prefab).cloned()
+    }
+
+    fn insert(&mut self, revision: (u64, u64), prefab: Prefab, entry: CachedTemplate) {
+        if self.revision != Some(revision) {
+            self.entries.clear();
+            self.revision = Some(revision);
+        }
+        self.entries.insert(prefab, entry);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many prefab texts [`Expanding::template`] has parsed on this thread.
+    static TEMPLATES_PARSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many prefab texts [`Expanding::template`] has parsed on this thread.
+#[cfg(test)]
+pub(crate) fn templates_parsed() -> u64 {
+    TEMPLATES_PARSED.with(std::cell::Cell::get)
+}
+
 /// Makes prefabs' templates for a load, save or operation.
 ///
 /// It makes each template once, from its text, and none for a prefab that links itself.
@@ -163,7 +211,9 @@ impl Template {
 pub(crate) struct Expanding {
     /// The prefabs whose templates are being made, each linking the next.
     making: Vec<Prefab>,
-    made: HashMap<Prefab, Rc<Template>>,
+    /// The deepest child template seen while making each prefab in `making`, parallel to it.
+    max_child_depth: Vec<usize>,
+    made: HashMap<Prefab, CachedTemplate>,
     /// The text to make each prefab here from, in place of the assets' text, such as a reload's.
     texts: HashMap<Prefab, Arc<str>>,
 }
@@ -178,6 +228,12 @@ impl Expanding {
         }
     }
 
+    fn note_child_depth(&mut self, depth: usize) {
+        if let Some(parent) = self.max_child_depth.last_mut() {
+            *parent = (*parent).max(depth);
+        }
+    }
+
     /// The template of a prefab of `text` that isn't among the assets.
     ///
     /// A save as a prefab uses it to check what it writes. None names it, so it links none of those
@@ -185,12 +241,12 @@ impl Expanding {
     ///
     /// Fails if the text fails to load ([`World::load_scene`]).
     #[cfg(feature = "dev")]
-    pub(crate) fn text_template(&mut self, world: &World, text: &str) -> Result<Rc<Template>> {
+    pub(crate) fn text_template(&mut self, world: &World, text: &str) -> Result<Arc<Template>> {
         let scratch = world.scratch();
         let loaded = read::parse(&scratch, text, true, self)?;
         let parent_type = world.component::<Parent>();
         let parent_type = parent_type.expect("every world has registered `Parent`");
-        Ok(Rc::new(Template::of(
+        Ok(Arc::new(Template::of(
             loaded,
             parent_type,
             &world.components,
@@ -205,10 +261,7 @@ impl Expanding {
     /// Fails with `scene.prefab_cycle` for a prefab that links itself, directly or through those
     /// it links, and with `scene.too_deep` if nesting exceeds [`MAX_PREFAB_DEPTH`]. Fails if the
     /// text fails to load ([`World::load_scene`]), with the message naming the prefab's path.
-    pub(crate) fn template(&mut self, world: &World, prefab: Prefab) -> Result<Rc<Template>> {
-        if let Some(made) = self.made.get(&prefab) {
-            return Ok(Rc::clone(made));
-        }
+    pub(crate) fn template(&mut self, world: &World, prefab: Prefab) -> Result<Arc<Template>> {
         let assets = world.assets();
         let path = |prefab: Prefab| assets.prefab_path(prefab).to_owned();
         if let Some(at) = self.making.iter().position(|&making| making == prefab) {
@@ -235,28 +288,72 @@ impl Expanding {
                 ),
             ));
         }
+        if let Some(entry) = self.made.get(&prefab).cloned()
+            && self.making.len() + entry.depth <= MAX_PREFAB_DEPTH
+        {
+            self.note_child_depth(entry.depth);
+            return Ok(entry.template);
+        }
+        let revision = self
+            .texts
+            .is_empty()
+            .then(|| (assets.revision(), world.components.revision()));
+        if let Some(rev) = revision {
+            let cached = {
+                let mut cache = world
+                    .templates
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                cache.get(rev, prefab)
+            };
+            if let Some(entry) = cached
+                && self.making.len() + entry.depth <= MAX_PREFAB_DEPTH
+            {
+                self.note_child_depth(entry.depth);
+                let template = Arc::clone(&entry.template);
+                self.made.insert(prefab, entry);
+                return Ok(template);
+            }
+        }
         let text = (self.texts.get(&prefab)).or_else(|| assets.prefab_text(prefab));
-        let template = match text.cloned() {
-            None => Template::empty(),
+        let (template, depth) = match text.cloned() {
+            None => (Template::empty(), 1),
             Some(text) => {
                 let scratch = world.scratch();
                 self.making.push(prefab);
+                self.max_child_depth.push(0);
+                #[cfg(test)]
+                TEMPLATES_PARSED.with(|count| count.set(count.get() + 1));
                 let loaded = read::parse(&scratch, &text, true, self);
                 self.making.pop();
+                let child_depth = self.max_child_depth.pop().expect("parallel to `making`");
                 let loaded = loaded.map_err(|error| {
                     let message = format!("in prefab `{}`, {error}", path(prefab));
                     error.with_message(message)
                 })?;
                 let parent_type = world.component::<Parent>();
-                Template::of(
+                let template = Template::of(
                     loaded,
                     parent_type.expect("every world has registered `Parent`"),
                     &world.components,
-                )
+                );
+                (template, 1 + child_depth)
             }
         };
-        let template = Rc::new(template);
-        self.made.insert(prefab, Rc::clone(&template));
+        let entry = CachedTemplate {
+            template: Arc::new(template),
+            depth,
+        };
+        self.note_child_depth(entry.depth);
+        let template = Arc::clone(&entry.template);
+        self.made.insert(prefab, entry.clone());
+        if let Some(rev) = revision {
+            let mut cache = world
+                .templates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            cache.insert(rev, prefab, entry);
+        }
         Ok(template)
     }
 }
@@ -312,5 +409,393 @@ mod tests {
             .err()
             .expect("depth past MAX_PREFAB_DEPTH is refused");
         assert_eq!(error.code(), codes::SCENE_TOO_DEEP, "{error}");
+    }
+
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    struct Tag {
+        value: i32,
+    }
+
+    fn tag_prefab(root_val: i32, child_val: i32) -> String {
+        format!(
+            "(entities: {{\
+                \"0000000000000001\": (Tag: (value: {root_val})), \
+                \"0000000000000002\": (Parent: (\"0000000000000001\"), Tag: (value: {child_val})),\
+            }})\n"
+        )
+    }
+
+    #[test]
+    fn cached_template_is_reused_without_reparsing() {
+        let mut world = World::seeded(1);
+        world.register::<crate::Transform>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        world.register::<Tag>().expect("registered");
+
+        let prefab = world.assets_mut().add_prefab(
+            "unit.prefab".into(),
+            "unit.prefab".into(),
+            Some(tag_prefab(7, 9).into()),
+        );
+
+        let before = templates_parsed();
+        let first = Expanding::default()
+            .template(&world, prefab)
+            .expect("parsed");
+        assert_eq!(templates_parsed() - before, 1);
+
+        let second = Expanding::default()
+            .template(&world, prefab)
+            .expect("cached");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(templates_parsed() - before, 1);
+
+        let r1 = world
+            .spawn_prefab(prefab, crate::Transform::IDENTITY)
+            .expect("spawned");
+        let r2 = world
+            .spawn_prefab(prefab, crate::Transform::IDENTITY)
+            .expect("spawned");
+        assert_eq!(templates_parsed() - before, 1);
+
+        let _saved = world.save_scene(&[r1, r2]).expect("saved");
+        assert_eq!(templates_parsed() - before, 1);
+
+        #[cfg(feature = "dev")]
+        {
+            let child = world.children(r1).expect("alive").next().expect("child");
+            assert!(world.overrides(r1).expect("overrides").is_some());
+            assert!(world.overrides(child).expect("overrides").is_some());
+            assert!(world.overrides(r2).expect("overrides").is_some());
+            assert_eq!(templates_parsed() - before, 1);
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn cache_invalidates_on_prefab_text_change() {
+        let mut world = World::seeded(2);
+        world.register::<crate::Transform>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        world.register::<Tag>().expect("registered");
+
+        let prefab = world.assets_mut().add_prefab(
+            "unit.prefab".into(),
+            "unit.prefab".into(),
+            Some(tag_prefab(1, 2).into()),
+        );
+
+        let before = templates_parsed();
+        let t1 = Expanding::default().template(&world, prefab).expect("v1");
+        assert_eq!(templates_parsed() - before, 1);
+
+        let v2: Arc<str> = tag_prefab(10, 20).into();
+        world.assets_mut().set_prefab_text(prefab, v2);
+
+        let t2 = Expanding::default().template(&world, prefab).expect("v2");
+        assert_eq!(templates_parsed() - before, 2);
+        assert!(!Arc::ptr_eq(&t1, &t2));
+
+        let root = world
+            .spawn_prefab(prefab, crate::Transform::IDENTITY)
+            .expect("spawned");
+        assert_eq!(world.get::<Tag>(root), Some(&Tag { value: 10 }));
+        assert_eq!(templates_parsed() - before, 2);
+    }
+
+    #[test]
+    fn cache_invalidates_on_component_changes() {
+        use crate::ecs::Kind;
+        use crate::reflect::Value;
+
+        let mut world = World::seeded(3);
+        world.register::<PrefabRoot>().expect("registered");
+        let prefab = world.assets_mut().add_prefab(
+            "plain.prefab".into(),
+            "plain.prefab".into(),
+            Some("(entities: {\"0000000000000001\": ()})\n".into()),
+        );
+
+        let before = templates_parsed();
+        let t1 = Expanding::default().template(&world, prefab).expect("t1");
+        assert_eq!(templates_parsed() - before, 1);
+
+        world.register::<Tag>().expect("registered");
+        let t2 = Expanding::default().template(&world, prefab).expect("t2");
+        assert_eq!(templates_parsed() - before, 2);
+        assert!(!Arc::ptr_eq(&t1, &t2));
+
+        let id = world
+            .declare(
+                "ScriptTag",
+                "",
+                vec![("score".into(), Kind::Number, Value::F64(1.0))],
+            )
+            .expect("declared");
+        let t3 = Expanding::default().template(&world, prefab).expect("t3");
+        assert_eq!(templates_parsed() - before, 3);
+        assert!(!Arc::ptr_eq(&t2, &t3));
+
+        world
+            .redeclare(
+                id,
+                "",
+                vec![("score".into(), Kind::Number, Value::F64(2.0))],
+            )
+            .expect("redeclared");
+        let t4 = Expanding::default().template(&world, prefab).expect("t4");
+        assert_eq!(templates_parsed() - before, 4);
+        assert!(!Arc::ptr_eq(&t3, &t4));
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn refits_sees_new_nested_prefab_without_poisoning_cache() {
+        let mut world = World::seeded(4);
+        world.register::<crate::Transform>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        world.register::<Tag>().expect("registered");
+
+        let inner = world.assets_mut().add_prefab(
+            "inner.prefab".into(),
+            "inner.prefab".into(),
+            Some("(entities: {\"0000000000000001\": (Tag: (value: 1))})\n".into()),
+        );
+        let outer = world.assets_mut().add_prefab(
+            "outer.prefab".into(),
+            "outer.prefab".into(),
+            Some(
+                "(entities: {\
+                    \"0000000000000001\": (), \
+                    \"0000000000000002\": (\
+                        Parent: (\"0000000000000001\"), \
+                        PrefabRoot: (\"inner.prefab\"),\
+                    ),\
+                })\n"
+                    .into(),
+            ),
+        );
+
+        let outer_root = world
+            .spawn_prefab(outer, crate::Transform::IDENTITY)
+            .expect("spawned");
+        let inner_root = world
+            .children(outer_root)
+            .expect("alive")
+            .next()
+            .expect("inner root");
+        assert_eq!(world.get::<Tag>(inner_root), Some(&Tag { value: 1 }));
+
+        // Both outer and inner are now cached.
+        let before = templates_parsed();
+        let cached_outer = Expanding::default()
+            .template(&world, outer)
+            .expect("cached outer");
+        let cached_inner = Expanding::default()
+            .template(&world, inner)
+            .expect("cached inner");
+        assert_eq!(templates_parsed(), before);
+
+        let new_inner: Arc<str> = "(entities: {\"0000000000000001\": (Tag: (value: 99))})\n".into();
+        let refits = world.refits(inner, &new_inner).expect("refits");
+
+        // A failed refit and an unapplied refit must leave the shared cache intact.
+        let bad: Arc<str> = "(entities: {".into();
+        assert!(world.refits(inner, &bad).is_err());
+
+        let after_refits = templates_parsed();
+        let still_outer = Expanding::default()
+            .template(&world, outer)
+            .expect("still cached outer");
+        let still_inner = Expanding::default()
+            .template(&world, inner)
+            .expect("still cached inner");
+        assert_eq!(templates_parsed(), after_refits);
+        assert!(Arc::ptr_eq(&cached_outer, &still_outer));
+        assert!(Arc::ptr_eq(&cached_inner, &still_inner));
+
+        // Applying `refits` updates the instance spawned from `outer` to `new_inner`.
+        world.refit_prefab(refits);
+        assert_eq!(world.get::<Tag>(inner_root), Some(&Tag { value: 99 }));
+    }
+
+    #[test]
+    fn errors_are_never_cached() {
+        let mut world = World::seeded(5);
+        world.register::<PrefabRoot>().expect("registered");
+
+        let bad_ron = world.assets_mut().add_prefab(
+            "bad.prefab".into(),
+            "bad.prefab".into(),
+            Some("(entities: {".into()),
+        );
+        let before = templates_parsed();
+        for _ in 0..2 {
+            let err = Expanding::default()
+                .template(&world, bad_ron)
+                .err()
+                .expect("bad ron fails");
+            assert_eq!(err.code(), codes::SCENE_SYNTAX, "{err}");
+        }
+        assert_eq!(templates_parsed() - before, 2);
+
+        let missing_comp = world.assets_mut().add_prefab(
+            "missing.prefab".into(),
+            "missing.prefab".into(),
+            Some("(entities: {\"0000000000000001\": (Tag: (value: 5))})\n".into()),
+        );
+        let before = templates_parsed();
+        for _ in 0..2 {
+            let err = Expanding::default()
+                .template(&world, missing_comp)
+                .err()
+                .expect("unregistered component fails");
+            assert_eq!(err.code(), codes::REFLECT_UNKNOWN_TYPE, "{err}");
+        }
+        assert_eq!(templates_parsed() - before, 2);
+
+        // Registering the missing component immediately succeeds and populates the cache.
+        world.register::<Tag>().expect("registered");
+        let t1 = Expanding::default()
+            .template(&world, missing_comp)
+            .expect("now parses");
+        assert_eq!(templates_parsed() - before, 3);
+        let t2 = Expanding::default()
+            .template(&world, missing_comp)
+            .expect("cached");
+        assert!(Arc::ptr_eq(&t1, &t2));
+        assert_eq!(templates_parsed() - before, 3);
+
+        let cycle_a = world.assets_mut().add_prefab(
+            "cycle_a.prefab".into(),
+            "cycle_a.prefab".into(),
+            Some(
+                "(entities: {\
+                    \"0000000000000001\": (), \
+                    \"0000000000000002\": (\
+                        Parent: (\"0000000000000001\"), \
+                        PrefabRoot: (\"cycle_b.prefab\"),\
+                    ),\
+                })\n"
+                    .into(),
+            ),
+        );
+        world.assets_mut().add_prefab(
+            "cycle_b.prefab".into(),
+            "cycle_b.prefab".into(),
+            Some(
+                "(entities: {\
+                    \"0000000000000001\": (), \
+                    \"0000000000000002\": (\
+                        Parent: (\"0000000000000001\"), \
+                        PrefabRoot: (\"cycle_a.prefab\"),\
+                    ),\
+                })\n"
+                    .into(),
+            ),
+        );
+        let before = templates_parsed();
+        for _ in 0..2 {
+            let err = Expanding::default()
+                .template(&world, cycle_a)
+                .err()
+                .expect("cycle fails");
+            assert_eq!(err.code(), codes::SCENE_PREFAB_CYCLE, "{err}");
+        }
+        assert_eq!(templates_parsed() - before, 4);
+    }
+
+    #[test]
+    fn cached_max_depth_chain_still_rejects_deeper_parent() {
+        let mut world = World::seeded(6);
+        world.register::<PrefabRoot>().expect("registered");
+
+        // Register both the depth-64 chain and its depth-65 parent before warming so assets'
+        // revision stays constant across warming and the depth-65 check.
+        let ok_root = register_chain(&mut world, "cached_ok", MAX_PREFAB_DEPTH);
+        let too_deep = world.assets_mut().add_prefab(
+            "too_deep.prefab".into(),
+            "too_deep.prefab".into(),
+            Some(
+                "(entities: {\
+                    \"0000000000000001\": (), \
+                    \"0000000000000002\": (\
+                        Parent: (\"0000000000000001\"), \
+                        PrefabRoot: (\"cached_ok_0.prefab\"),\
+                    ),\
+                })\n"
+                    .into(),
+            ),
+        );
+
+        let warmed = Expanding::default()
+            .template(&world, ok_root)
+            .expect("depth 64 warms cache");
+        let before = templates_parsed();
+        let hit = Expanding::default()
+            .template(&world, ok_root)
+            .expect("depth 64 hits cache");
+        assert_eq!(templates_parsed(), before);
+        assert!(Arc::ptr_eq(&warmed, &hit));
+
+        let err = Expanding::default()
+            .template(&world, too_deep)
+            .err()
+            .expect("depth 65 refused even with cached depth-64 child");
+        assert_eq!(err.code(), codes::SCENE_TOO_DEEP, "{err}");
+
+        let after_err = templates_parsed();
+        let still_hit = Expanding::default()
+            .template(&world, ok_root)
+            .expect("depth 64 still cached");
+        assert_eq!(templates_parsed(), after_err);
+        assert!(Arc::ptr_eq(&warmed, &still_hit));
+    }
+
+    #[test]
+    fn concurrent_scratch_parse_scene_shares_cache() {
+        let mut world = World::seeded(7);
+        world.register::<crate::Transform>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        world.register::<Tag>().expect("registered");
+
+        let prefab = world.assets_mut().add_prefab(
+            "shared.prefab".into(),
+            "shared.prefab".into(),
+            Some(tag_prefab(42, 43).into()),
+        );
+        let scene = "(entities: {\"0000000000000001\": (PrefabRoot: (\"shared.prefab\"))})\n";
+
+        // Cold race across threads.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let scratch = world.scratch();
+                scope.spawn(move || {
+                    scratch.parse_scene(scene).expect("parsed");
+                });
+            }
+        });
+
+        // Warm cache shared across threads: zero reparses and identical Arcs.
+        let templates: Vec<Arc<Template>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let scratch = world.scratch();
+                    scope.spawn(move || {
+                        let before = templates_parsed();
+                        scratch.parse_scene(scene).expect("parsed from cache");
+                        let template = Expanding::default()
+                            .template(&scratch, prefab)
+                            .expect("cached");
+                        assert_eq!(templates_parsed(), before);
+                        template
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for template in &templates[1..] {
+            assert!(Arc::ptr_eq(&templates[0], template));
+        }
     }
 }

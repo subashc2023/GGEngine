@@ -130,7 +130,7 @@ impl SkinPlan {
 /// The pipeline, the frame's plan and previous-frame poses, kept across frames so they allocate
 /// nothing once grown.
 pub(crate) struct Skinning {
-    pipeline: ComputePipeline,
+    pipeline: Option<ComputePipeline>,
     planned: Vec<Planned>,
     /// Whether skins past [`MOST_SKINNED`] were warned of.
     capped: AtomicBool,
@@ -142,9 +142,9 @@ pub(crate) struct Skinning {
 }
 
 impl Skinning {
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        Ok(Self {
-            pipeline: ComputePipeline::new(device, "skin", SPIRV, c"skin_main")?,
+    pub(crate) fn new() -> Self {
+        Self {
+            pipeline: None,
             planned: Vec::new(),
             capped: AtomicBool::new(false),
             prev_frame: None,
@@ -152,7 +152,19 @@ impl Skinning {
             prev_index: HashMap::new(),
             prev_joints: Vec::new(),
             uses_prev: false,
-        })
+        }
+    }
+
+    pub(crate) fn has_pipeline(&self) -> bool {
+        self.pipeline.is_some()
+    }
+
+    pub(crate) fn make_pipeline(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "skin", SPIRV, c"skin_main")
+    }
+
+    pub(crate) fn install_pipeline(&mut self, pipeline: ComputePipeline) {
+        self.pipeline = Some(pipeline);
     }
 
     /// Declares in `graph` the buffer and pass that move `draws`' skins of `meshes`' skinned,
@@ -257,7 +269,11 @@ impl Skinning {
             0
         };
         let matrix_bytes = size_of::<Mat4>() as u64;
-        pass.set_pipeline(&self.pipeline);
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .expect("skin pipeline prepared before frame");
+        pass.set_pipeline(pipeline);
         for planned in &self.planned {
             let (first_joint, joint_count) = planned.joints;
             let (prev_joints_addr, has_prev) = match planned.prev_joints {

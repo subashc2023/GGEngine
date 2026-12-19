@@ -169,13 +169,14 @@ impl Map {
     ) {
         let _zone = gg_core::zone!("draw map");
         let now = world.change_tick();
-        let Some(transform) = world.component::<Transform>() else {
+        let (Some(transform), Some(sprite)) = (world.component::<Transform>(), columns.sprite)
+        else {
             return;
         };
         let parts = Parts {
             world,
             transform,
-            sprite: columns.sprite,
+            sprite,
             tint: columns.tint,
         };
         // Which seen chunks' images are stale, on the job system's threads.
@@ -264,7 +265,7 @@ impl Map {
 struct Parts<'a> {
     world: &'a World,
     transform: crate::ecs::ComponentId,
-    sprite: Option<crate::ecs::ComponentId>,
+    sprite: crate::ecs::ComponentId,
     tint: Option<crate::ecs::ComponentId>,
 }
 
@@ -275,11 +276,10 @@ impl<'a> Parts<'a> {
     /// The columns of table `table`.
     fn read(&self, table: u32) -> Read<'a> {
         let rows = &self.world.tables()[table as usize];
-        let sprite = self.sprite.expect("an indexed table has sprites");
         (
             rows,
             rows.column::<Transform>(self.transform).expect("indexed"),
-            rows.column::<Sprite>(sprite).expect("indexed"),
+            rows.column::<Sprite>(self.sprite).expect("indexed"),
             self.tint.and_then(|id| rows.column::<Tint>(id)),
         )
     }
@@ -293,7 +293,7 @@ impl<'a> Parts<'a> {
         if chunk.changed > stamp {
             return true;
         }
-        let ids = [Some(self.transform), self.sprite, self.tint];
+        let ids = [Some(self.transform), Some(self.sprite), self.tint];
         chunk.members.iter().any(|&Member { table, row }| {
             let rows = &self.world.tables()[table as usize];
             let joined = rows.joined();

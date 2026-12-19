@@ -1,160 +1,390 @@
-//! The pipelines each shader draws with, made as it's added or recompiled.
+//! Per-variant graphics pipelines for each shader, built lazily on first use or recompiled on
+//! hot reload.
 
 use std::ffi::{CStr, CString};
 use std::mem;
 use std::sync::Arc;
-use std::thread::{self, Scope};
+use std::thread;
 
-use gg_core::{Error, Result};
+use gg_core::Result;
 use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pipeline};
 
-use super::{DepthOnly, Drawing, GpuShader, MeshPass, Scaled, scene};
+use super::cull::CullPlan;
+use super::{Casting, GpuShader, Held, MeshPass, Part, Way, scene};
 use crate::parallel::{self, Making};
-use crate::{Shaders, Uploads, shader, shadow};
+use crate::{Draws, Shaders, Uploads, shader, shadow};
 
-/// A shader's geometry for its pipelines.
-///
-/// It holds the shader's module (`name`), its cut-out shadows' module
-/// ([`shader::Added::shadow`]), a model shader's normals module ([`shader::Meshlets`]), glass's
-/// module of what passes through ([`shader::Added::through`]), the back faces' module of glass
-/// that bends light ([`shader::Added::backs`]), and glass's module of what it lets through of the
-/// shadows' light ([`shader::Added::passing`]). It also holds its geometry's entry point in each
-/// module, or in `mesh`, a separate mesh-shader module ([`GraphicsDesc::mesh`]).
-struct Geometry<'a> {
-    name: &'a str,
-    spirv: &'a [u8],
-    shadow: Option<&'a [u8]>,
-    normals: Option<&'a [u8]>,
-    through: Option<&'a [u8]>,
-    backs: Option<&'a [u8]>,
-    passing: Option<&'a [u8]>,
-    entry: &'a CStr,
-    mesh: Option<&'a [u8]>,
+/// Every graphics pipeline variant a [`GpuShader`] can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub(crate) enum Variant {
+    Shaded = 0,
+    ShadedScaled = 1,
+    Shadow = 2,
+    Depth = 3,
+    DepthScaled = 4,
+    Normals = 5,
+    NormalsScaled = 6,
+    Motion = 7,
+    MotionScaled = 8,
+    Through = 9,
+    ThroughScaled = 10,
+    Backs = 11,
+    Passing = 12,
+    GlassDepth = 13,
+    MeshletShaded = 14,
+    MeshletShadedScaled = 15,
+    MeshletShadow = 16,
+    MeshletDepth = 17,
+    MeshletDepthScaled = 18,
+    MeshletNormals = 19,
+    MeshletNormalsScaled = 20,
+    MeshletMotion = 21,
+    MeshletMotionScaled = 22,
+    Visibility = 23,
+    Canvas = 24,
+}
+
+impl Variant {
+    pub(crate) const COUNT: usize = 25;
+
+    fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::Shaded,
+            1 => Self::ShadedScaled,
+            2 => Self::Shadow,
+            3 => Self::Depth,
+            4 => Self::DepthScaled,
+            5 => Self::Normals,
+            6 => Self::NormalsScaled,
+            7 => Self::Motion,
+            8 => Self::MotionScaled,
+            9 => Self::Through,
+            10 => Self::ThroughScaled,
+            11 => Self::Backs,
+            12 => Self::Passing,
+            13 => Self::GlassDepth,
+            14 => Self::MeshletShaded,
+            15 => Self::MeshletShadedScaled,
+            16 => Self::MeshletShadow,
+            17 => Self::MeshletDepth,
+            18 => Self::MeshletDepthScaled,
+            19 => Self::MeshletNormals,
+            20 => Self::MeshletNormalsScaled,
+            21 => Self::MeshletMotion,
+            22 => Self::MeshletMotionScaled,
+            23 => Self::Visibility,
+            24 => Self::Canvas,
+            _ => unreachable!("variant index out of range"),
+        }
+    }
+}
+
+/// A compact bitset of [`Variant`]s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VariantMask(u32);
+
+impl VariantMask {
+    pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const SHADED: Self = Self::of(Variant::Shaded);
+
+    pub(crate) const fn of(variant: Variant) -> Self {
+        Self(1u32 << (variant as u8))
+    }
+
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn insert(&mut self, variant: Variant) {
+        self.0 |= 1u32 << (variant as u8);
+    }
+
+    pub(crate) const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub(crate) const fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) fn iter(self) -> VariantIter {
+        VariantIter(self.0)
+    }
+}
+
+/// Iterates set [`Variant`] bits of a [`VariantMask`] in ascending order.
+pub(crate) struct VariantIter(u32);
+
+impl Iterator for VariantIter {
+    type Item = Variant;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.0 == 0 {
+            return None;
+        }
+        let bit = self.0.trailing_zeros() as u8;
+        self.0 &= self.0 - 1;
+        Some(Variant::from_index(bit))
+    }
 }
 
 /// The constants that specialize a model shader to scale its derivatives: `SCALED`, constant 0, as
 /// true (shaders/shading.slang).
 const SCALED: [u32; 1] = [1];
 
-impl Geometry<'_> {
-    /// Makes its pipeline into the game's view, with `fragment_main`.
-    ///
-    /// The pipeline blends by `blend`, and writes IDs if `ids` ([`shader::Added::ids`]). If it
-    /// writes depth, this also makes its depth-only pipelines, by its geometry, and by
-    /// `shadow_main` if its shadows are cut out. If it writes depth, this also makes its normals
-    /// and motion pipelines by `normal_main` and `motion_main`, if it has their module. With a
-    /// module of what passes through, it
-    /// also makes the pipeline that multiplies the view's colors by that first. With a module of
-    /// back faces, its pipeline writes depth too, as glass that bends light does, and this makes
-    /// the pipeline drawing its solids' back faces. With either, as glass has, this also makes the
-    /// pipeline drawing its depth alone, by its geometry. With a module of what passes of the
-    /// shadows' light, this makes the pipeline drawing that into their maps of it. If `scaled`, it
-    /// also makes
-    /// those that sample the view's textures again, specialized to scale their derivatives
-    /// ([`Scaled`]).
-    fn pipelines(
-        &self,
-        device: &Arc<Device>,
-        blend: Blend,
-        ids: bool,
-        scaled: bool,
-    ) -> Result<Drawing> {
-        let writes_depth = shader::writes_depth(blend);
-        // Glass that bends light writes depth while it blends, so only the nearest shows.
-        let shaded_depth = writes_depth || self.backs.is_some();
-        let glass = self.through.is_some() || self.backs.is_some();
-        let shaded = |name: &str, constants: &[u32]| {
+/// Geometry modules and entry point shared across a group of [`Variant`]s (either vertex geometry
+/// or meshlet geometry).
+struct Geometry<'a> {
+    spirv: &'a [u8],
+    shadow: Option<&'a [u8]>,
+    normals: Option<&'a [u8]>,
+    entry: &'a CStr,
+    mesh: Option<&'a [u8]>,
+}
+
+/// Returns every [`Variant`] that `added` supports on `device`.
+pub(super) fn available_mask(added: &shader::Added, device: &Device) -> VariantMask {
+    let mut mask = VariantMask::of(Variant::Shaded);
+    let writes_depth = shader::writes_depth(added.blend);
+    let scaled = added.scales && device.ignores_anisotropic_bias();
+    let has_shadow = added.shadow.is_some();
+    let has_meshlets = added.meshlets.is_some();
+    let has_normals = has_meshlets && writes_depth;
+    let glass = added.through.is_some() || added.backs.is_some();
+
+    if scaled {
+        mask.insert(Variant::ShadedScaled);
+    }
+    if writes_depth {
+        mask.insert(Variant::Shadow);
+        mask.insert(Variant::Depth);
+        if scaled && has_shadow {
+            mask.insert(Variant::DepthScaled);
+        }
+    }
+    if has_normals {
+        mask.insert(Variant::Normals);
+        mask.insert(Variant::Motion);
+        if scaled {
+            mask.insert(Variant::NormalsScaled);
+            if has_shadow {
+                mask.insert(Variant::MotionScaled);
+            }
+        }
+    }
+    if added.through.is_some() {
+        mask.insert(Variant::Through);
+        if scaled {
+            mask.insert(Variant::ThroughScaled);
+        }
+    }
+    if added.backs.is_some() {
+        mask.insert(Variant::Backs);
+    }
+    if added.passing.is_some() {
+        mask.insert(Variant::Passing);
+    }
+    if glass {
+        mask.insert(Variant::GlassDepth);
+    }
+    if has_meshlets {
+        mask.insert(Variant::MeshletShaded);
+        mask.insert(Variant::Visibility);
+        if scaled {
+            mask.insert(Variant::MeshletShadedScaled);
+        }
+        if writes_depth {
+            mask.insert(Variant::MeshletShadow);
+            mask.insert(Variant::MeshletDepth);
+            mask.insert(Variant::MeshletNormals);
+            mask.insert(Variant::MeshletMotion);
+            if scaled {
+                mask.insert(Variant::MeshletNormalsScaled);
+                if has_shadow {
+                    mask.insert(Variant::MeshletDepthScaled);
+                    mask.insert(Variant::MeshletMotionScaled);
+                }
+            }
+        }
+    }
+    if added.canvas.is_some() {
+        mask.insert(Variant::Canvas);
+    }
+    mask
+}
+
+/// Builds a single graphics [`Pipeline`] for `variant` of `added` on `device`.
+///
+/// # Panics
+///
+/// - If `variant` is not in [`available_mask(added, device)`](available_mask).
+pub(crate) fn make_variant(
+    device: &Arc<Device>,
+    added: &shader::Added,
+    variant: Variant,
+) -> Result<Pipeline> {
+    let writes_depth = shader::writes_depth(added.blend);
+    // Glass that bends light writes depth while it blends, so only the nearest shows.
+    let shaded_depth = writes_depth || added.backs.is_some();
+    let name = added.name.as_str();
+
+    let vertex_geo = || Geometry {
+        spirv: &added.spirv,
+        shadow: added.shadow.as_deref(),
+        normals: (added.meshlets.as_deref()).map(|m| m.normals.as_slice()),
+        entry: c"vertex_main",
+        mesh: None,
+    };
+    let meshlet_geo = || {
+        let meshlets = added
+            .meshlets
+            .as_deref()
+            .expect("meshlet variant requires meshlet modules");
+        if device.mesh_shaders() {
+            Geometry {
+                spirv: &added.spirv,
+                shadow: added.shadow.as_deref(),
+                normals: Some(meshlets.normals.as_slice()),
+                entry: c"mesh_main",
+                mesh: Some(meshlets.mesh.as_slice()),
+            }
+        } else {
+            Geometry {
+                spirv: meshlets.vertices.as_slice(),
+                shadow: meshlets.vertices_shadow.as_deref(),
+                normals: Some(meshlets.vertices_normals.as_slice()),
+                entry: c"meshlet_vertex_main",
+                mesh: None,
+            }
+        }
+    };
+
+    let shaded = |geo: Geometry<'_>, label: &str, depth_write: bool, constants: &[u32]| {
+        Pipeline::graphics(
+            device,
+            &GraphicsDesc {
+                name: label,
+                spirv: geo.spirv,
+                vertex: geo.entry,
+                mesh: geo.mesh,
+                fragment: Some(c"fragment_main"),
+                format: Format::HDR.with_ids().with_motion().with_depth(),
+                blend: added.blend,
+                depth_write,
+                ids_write: added.ids,
+                depth_bias: 0.0,
+                depth_clamp: false,
+                constants,
+            },
+        )
+    };
+    let depth_only = |geo: Geometry<'_>, label: &str, shadow: bool, constants: &[u32]| {
+        Pipeline::graphics(
+            device,
+            &GraphicsDesc {
+                name: label,
+                spirv: geo.shadow.unwrap_or(geo.spirv),
+                vertex: geo.entry,
+                mesh: geo.mesh,
+                fragment: geo.shadow.map(|_| c"shadow_main"),
+                format: Format::DEPTH,
+                blend: Blend::Opaque,
+                depth_write: true,
+                ids_write: false,
+                depth_bias: if shadow { shadow::DEPTH_BIAS } else { 0.0 },
+                depth_clamp: shadow,
+                constants,
+            },
+        )
+    };
+    let normals = |geo: Geometry<'_>, label: &str, constants: &[u32]| {
+        let spirv = geo
+            .normals
+            .expect("normals variant requires normals module");
+        Pipeline::graphics(
+            device,
+            &GraphicsDesc {
+                name: label,
+                spirv,
+                vertex: geo.entry,
+                mesh: geo.mesh,
+                fragment: Some(c"normal_main"),
+                format: Format::HDR.with_motion().with_depth(),
+                blend: Blend::Opaque,
+                depth_write: false,
+                ids_write: false,
+                depth_bias: 0.0,
+                depth_clamp: false,
+                constants,
+            },
+        )
+    };
+    let motion = |geo: Geometry<'_>, label: &str, constants: &[u32]| {
+        let spirv = geo.normals.expect("motion variant requires normals module");
+        Pipeline::graphics(
+            device,
+            &GraphicsDesc {
+                name: label,
+                spirv,
+                vertex: geo.entry,
+                mesh: geo.mesh,
+                fragment: Some(c"motion_main"),
+                format: Format::MOTION.with_depth(),
+                blend: Blend::Opaque,
+                depth_write: false,
+                ids_write: false,
+                depth_bias: 0.0,
+                depth_clamp: false,
+                constants,
+            },
+        )
+    };
+    let through = |label: &str, constants: &[u32]| {
+        let spirv = added
+            .through
+            .as_deref()
+            .expect("through variant requires through module");
+        let format = Format::HDR.with_ids().with_motion().with_depth();
+        let desc = GraphicsDesc::new(label, spirv, c"through_main", format, Blend::Multiply);
+        let desc = GraphicsDesc { constants, ..desc };
+        Pipeline::graphics(device, &desc)
+    };
+
+    match variant {
+        Variant::Shaded => shaded(vertex_geo(), name, shaded_depth, &[]),
+        Variant::ShadedScaled => shaded(
+            vertex_geo(),
+            &format!("{name} scaled"),
+            shaded_depth,
+            &SCALED,
+        ),
+        Variant::Shadow => depth_only(vertex_geo(), &format!("{name} shadow"), true, &[]),
+        Variant::Depth => depth_only(vertex_geo(), &format!("{name} depth"), false, &[]),
+        Variant::DepthScaled => depth_only(
+            vertex_geo(),
+            &format!("{name} depth scaled"),
+            false,
+            &SCALED,
+        ),
+        Variant::Normals => normals(vertex_geo(), &format!("{name} normals"), &[]),
+        Variant::NormalsScaled => normals(vertex_geo(), &format!("{name} normals scaled"), &SCALED),
+        Variant::Motion => motion(vertex_geo(), &format!("{name} motion"), &[]),
+        Variant::MotionScaled => motion(vertex_geo(), &format!("{name} motion scaled"), &SCALED),
+        Variant::Through => through(&format!("{name} through"), &[]),
+        Variant::ThroughScaled => through(&format!("{name} through scaled"), &SCALED),
+        Variant::Backs => {
+            let spirv = added
+                .backs
+                .as_deref()
+                .expect("backs variant requires backs module");
             Pipeline::graphics(
                 device,
                 &GraphicsDesc {
-                    name,
-                    spirv: self.spirv,
-                    vertex: self.entry,
-                    mesh: self.mesh,
-                    fragment: Some(c"fragment_main"),
-                    format: Format::HDR.with_ids().with_motion().with_depth(),
-                    blend,
-                    depth_write: shaded_depth,
-                    ids_write: ids,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
-                    constants,
-                },
-            )
-        };
-        // What's opaque casts shadows by its own geometry. It also draws depth that way for the
-        // view's ambient occlusion.
-        let depth_only = |name: &str, shadow: bool, constants: &[u32]| {
-            Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    name,
-                    spirv: self.shadow.unwrap_or(self.spirv),
-                    vertex: self.entry,
-                    mesh: self.mesh,
-                    fragment: self.shadow.map(|_| c"shadow_main"),
-                    format: Format::DEPTH,
-                    blend: Blend::Opaque,
-                    depth_write: true,
-                    ids_write: false,
-                    depth_bias: if shadow { shadow::DEPTH_BIAS } else { 0.0 },
-                    depth_clamp: shadow,
-                    constants,
-                },
-            )
-        };
-        // Normals and motion go into HDR and motion images. They test against the depth-only depth
-        // without writing it, so only what's nearest there draws.
-        let normals = |name: &str, spirv, constants: &[u32]| {
-            Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    name,
+                    name: &format!("{name} backs"),
                     spirv,
-                    vertex: self.entry,
-                    mesh: self.mesh,
-                    fragment: Some(c"normal_main"),
-                    format: Format::HDR.with_motion().with_depth(),
-                    blend: Blend::Opaque,
-                    depth_write: false,
-                    ids_write: false,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
-                    constants,
-                },
-            )
-        };
-        // Motion alone goes into a motion image, testing against the depth-only depth without
-        // writing it, when ambient occlusion runs without reflections.
-        let motion = |name: &str, spirv, constants: &[u32]| {
-            Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    name,
-                    spirv,
-                    vertex: self.entry,
-                    mesh: self.mesh,
-                    fragment: Some(c"motion_main"),
-                    format: Format::MOTION.with_depth(),
-                    blend: Blend::Opaque,
-                    depth_write: false,
-                    ids_write: false,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
-                    constants,
-                },
-            )
-        };
-        // The back faces of solids' glass that bends light, by `back_main`: their normals, where
-        // nearest in a depth of their own.
-        let backs = |name: &str, spirv| {
-            Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    name,
-                    spirv,
-                    vertex: self.entry,
-                    mesh: self.mesh,
+                    vertex: c"vertex_main",
+                    mesh: None,
                     fragment: Some(c"back_main"),
                     format: Format::HDR.with_depth(),
                     blend: Blend::Opaque,
@@ -165,18 +395,19 @@ impl Geometry<'_> {
                     constants: &[],
                 },
             )
-        };
-        // What passes of the shadows' light, by `passing_main`: its optical depth summed in a
-        // cascade's map of it, the nearest depth in alpha. It draws without depth, and both sides
-        // of each triangle, a solid's far faces too.
-        let passing = |name: &str, spirv| {
+        }
+        Variant::Passing => {
+            let spirv = added
+                .passing
+                .as_deref()
+                .expect("passing variant requires passing module");
             Pipeline::graphics(
                 device,
                 &GraphicsDesc {
-                    name,
+                    name: &format!("{name} passing"),
                     spirv,
-                    vertex: self.entry,
-                    mesh: self.mesh,
+                    vertex: c"vertex_main",
+                    mesh: None,
                     fragment: Some(c"passing_main"),
                     format: Format::HDR,
                     blend: Blend::Summed,
@@ -187,127 +418,58 @@ impl Geometry<'_> {
                     constants: &[],
                 },
             )
-        };
-        // What passes through, by `through_main`. It writes no IDs, depth or motion.
-        let through = |name: &str, spirv, constants: &[u32]| {
-            let format = Format::HDR.with_ids().with_motion().with_depth();
-            let desc = GraphicsDesc::new(name, spirv, c"through_main", format, Blend::Multiply);
-            let desc = GraphicsDesc {
-                vertex: self.entry,
-                mesh: self.mesh,
-                constants,
-                ..desc
-            };
-            Pipeline::graphics(device, &desc)
-        };
-        let name = self.name;
-        // Only what writes depth draws its normals.
-        let normals_spirv = self.normals.filter(|_| writes_depth);
-        // Each on a thread of its own, because a driver compiles a pipeline's shaders as it's made.
-        thread::scope(|scope| {
-            let (shaded, depth_only, normals, motion, through) =
-                (&shaded, &depth_only, &normals, &motion, &through);
-            let (backs, cast) = (&backs, &passing);
-            let pipeline = parallel::make(scope, move || shaded(name, &[]));
-            let back_faces = (self.backs)
-                .map(|spirv| parallel::make(scope, move || backs(&format!("{name} backs"), spirv)));
-            let casting = (self.passing).map(|spirv| {
-                parallel::make(scope, move || cast(&format!("{name} passing"), spirv))
-            });
-            let passing = (self.through).map(|spirv| {
-                parallel::make(scope, move || {
-                    through(&format!("{name} through"), spirv, &[])
-                })
-            });
-            // Glass's depth draws as an opaque shader's does, without a module of cut-out shadows.
-            let glass_depth = glass.then(|| {
-                parallel::make(scope, move || {
-                    depth_only(&format!("{name} glass depth"), false, &[])
-                })
-            });
-            let depth = writes_depth.then(|| {
-                let (shadow, view) = (format!("{name} shadow"), format!("{name} depth"));
-                // One after the other: they share shaders, and the second finds them compiled.
-                let both = move || {
-                    Ok((
-                        depth_only(&shadow, true, &[])?,
-                        depth_only(&view, false, &[])?,
-                    ))
-                };
-                let normals = normals_spirv.map(|spirv| {
-                    parallel::make(scope, move || {
-                        normals(&format!("{name} normals"), spirv, &[])
-                    })
-                });
-                let motion = normals_spirv.map(|spirv| {
-                    parallel::make(scope, move || motion(&format!("{name} motion"), spirv, &[]))
-                });
-                (parallel::make(scope, both), normals, motion)
-            });
-            // Depth and motion sample the view's textures only for masked shaders (`self.shadow`),
-            // and shadow maps have their own pixels.
-            let scaled = scaled.then(|| {
-                let made =
-                    parallel::make(scope, move || shaded(&format!("{name} scaled"), &SCALED));
-                let depth = (writes_depth && self.shadow.is_some()).then(|| {
-                    parallel::make(scope, move || {
-                        depth_only(&format!("{name} depth scaled"), false, &SCALED)
-                    })
-                });
-                let normals = normals_spirv.map(|spirv| {
-                    parallel::make(scope, move || {
-                        normals(&format!("{name} normals scaled"), spirv, &SCALED)
-                    })
-                });
-                let motion = normals_spirv
-                    .filter(|_| self.shadow.is_some())
-                    .map(|spirv| {
-                        parallel::make(scope, move || {
-                            motion(&format!("{name} motion scaled"), spirv, &SCALED)
-                        })
-                    });
-                let passing = (self.through).map(|spirv| {
-                    parallel::make(scope, move || {
-                        through(&format!("{name} through scaled"), spirv, &SCALED)
-                    })
-                });
-                (made, depth, normals, motion, passing)
-            });
-            let shaded = pipeline.made()?;
-            let through = passing.map(Making::made).transpose()?;
-            let backs = back_faces.map(Making::made).transpose()?;
-            let passing = casting.map(Making::made).transpose()?;
-            let glass_depth = glass_depth.map(Making::made).transpose()?;
-            let depth_only = depth.map(|(both, normals, motion)| {
-                let (shadow, view) = both.made()?;
-                let normals = normals.map(Making::made).transpose()?;
-                let motion = motion.map(Making::made).transpose()?;
-                Ok::<_, Error>(DepthOnly {
-                    shadow,
-                    view,
-                    normals,
-                    motion,
-                })
-            });
-            let scaled = scaled.map(|(made, depth, normals, motion, passing)| {
-                Ok::<_, Error>(Scaled {
-                    shaded: made.made()?,
-                    depth: depth.map(Making::made).transpose()?,
-                    normals: normals.map(Making::made).transpose()?,
-                    motion: motion.map(Making::made).transpose()?,
-                    through: passing.map(Making::made).transpose()?,
-                })
-            });
-            Ok(Drawing {
-                shaded,
-                depth_only: depth_only.transpose()?,
-                through,
-                backs,
-                passing,
-                glass_depth,
-                scaled: scaled.transpose()?,
-            })
-        })
+        }
+        Variant::GlassDepth => depth_only(vertex_geo(), &format!("{name} glass depth"), false, &[]),
+        Variant::MeshletShaded => shaded(
+            meshlet_geo(),
+            &format!("{name} meshlets"),
+            writes_depth,
+            &[],
+        ),
+        Variant::MeshletShadedScaled => shaded(
+            meshlet_geo(),
+            &format!("{name} meshlets scaled"),
+            writes_depth,
+            &SCALED,
+        ),
+        Variant::MeshletShadow => {
+            depth_only(meshlet_geo(), &format!("{name} meshlets shadow"), true, &[])
+        }
+        Variant::MeshletDepth => {
+            depth_only(meshlet_geo(), &format!("{name} meshlets depth"), false, &[])
+        }
+        Variant::MeshletDepthScaled => depth_only(
+            meshlet_geo(),
+            &format!("{name} meshlets depth scaled"),
+            false,
+            &SCALED,
+        ),
+        Variant::MeshletNormals => normals(meshlet_geo(), &format!("{name} meshlets normals"), &[]),
+        Variant::MeshletNormalsScaled => normals(
+            meshlet_geo(),
+            &format!("{name} meshlets normals scaled"),
+            &SCALED,
+        ),
+        Variant::MeshletMotion => motion(meshlet_geo(), &format!("{name} meshlets motion"), &[]),
+        Variant::MeshletMotionScaled => motion(
+            meshlet_geo(),
+            &format!("{name} meshlets motion scaled"),
+            &SCALED,
+        ),
+        Variant::Visibility => {
+            let meshlets = added
+                .meshlets
+                .as_deref()
+                .expect("visibility variant requires meshlet modules");
+            visibility_pipeline(device, name, meshlets)
+        }
+        Variant::Canvas => {
+            let spirv = added
+                .canvas
+                .as_deref()
+                .expect("canvas variant requires canvas module");
+            canvas_pipeline(device, added, spirv)
+        }
     }
 }
 
@@ -362,16 +524,33 @@ fn canvas_pipeline(device: &Arc<Device>, added: &shader::Added, spirv: &[u8]) ->
     Pipeline::graphics(device, &GraphicsDesc { ids_write, ..desc })
 }
 
-/// The pipelines of the engine's shaders made as the renderer starts, until a frame brings each
-/// shader.
-pub(super) struct Early(Vec<(shader::Added, Made)>);
+/// Pre-built variant sets for engine shaders explicitly named in
+/// [`Settings::shaders`](crate::Settings::shaders), kept until a frame brings each shader.
+pub(super) struct Early(
+    Vec<(
+        shader::Added,
+        VariantMask,
+        [Option<Pipeline>; Variant::COUNT],
+    )>,
+);
 
 impl Early {
-    /// Makes the pipelines of the sprite shader, which every `Shaders` has, and of the engine's
-    /// shaders `names` names ([`Settings::shaders`](crate::Settings::shaders)).
+    /// Builds pipelines ONLY for the engine shaders explicitly named in `names`.
+    ///
+    /// When `names` is empty, builds 0 pipelines and spawns 0 threads (does not pre-build
+    /// `"sprite"`).
     pub(super) fn new(device: &Arc<Device>, names: &[&str]) -> Result<Self> {
+        if names.is_empty() {
+            return Ok(Self(Vec::new()));
+        }
         let mut shaders = Shaders::default();
+        if !names.contains(&"sprite") {
+            shaders.changes.clear();
+        }
         for name in names {
+            if *name == "sprite" {
+                continue;
+            }
             (shaders.add_engine(name)).expect("the engine has the shader");
         }
         let added: Vec<_> = (shaders.changes.into_iter())
@@ -380,118 +559,133 @@ impl Early {
                 shader::Change::Removed(_) => None,
             })
             .collect();
-        let made: Result<Vec<_>> = thread::scope(|scope| {
-            let making = added.iter().map(|added| making(scope, device, added));
-            let making: Vec<_> = making.collect();
-            making.into_iter().map(Making::made).collect()
+        let built: Result<Vec<_>> = thread::scope(|scope| {
+            let tasks: Vec<_> = added
+                .iter()
+                .map(|added| {
+                    let mask = available_mask(added, device);
+                    let mut making: [Option<Making<'_, Pipeline>>; Variant::COUNT] =
+                        [const { None }; Variant::COUNT];
+                    for variant in mask.iter() {
+                        making[variant as usize] = Some(parallel::make(scope, move || {
+                            make_variant(device, added, variant)
+                        }));
+                    }
+                    (mask, making)
+                })
+                .collect();
+            let mut results = Vec::with_capacity(tasks.len());
+            for (mask, making) in tasks {
+                let mut pipelines = [const { None }; Variant::COUNT];
+                for (slot, task) in pipelines.iter_mut().zip(making) {
+                    if let Some(task) = task {
+                        *slot = Some(task.made()?);
+                    }
+                }
+                results.push((mask, pipelines));
+            }
+            Ok(results)
         });
-        Ok(Self(added.into_iter().zip(made?).collect()))
+        let entries = added
+            .into_iter()
+            .zip(built?)
+            .map(|(added, (mask, pipelines))| (added, mask, pipelines))
+            .collect();
+        Ok(Self(entries))
     }
 
     /// Takes the pipelines made for `added`, if any were: of a shader of its name and code.
-    fn take(&mut self, added: &shader::Added) -> Option<Made> {
+    fn take(
+        &mut self,
+        added: &shader::Added,
+    ) -> Option<(VariantMask, [Option<Pipeline>; Variant::COUNT])> {
         let same = |early: &shader::Added| {
             (&early.name, &early.spirv, early.blend) == (&added.name, &added.spirv, added.blend)
         };
-        let at = self.0.iter().position(|(early, _)| same(early))?;
-        Some(self.0.swap_remove(at).1)
+        let at = self.0.iter().position(|(early, ..)| same(early))?;
+        let (_, mask, pipelines) = self.0.swap_remove(at);
+        Some((mask, pipelines))
     }
 }
 
-/// A shader's pipelines.
-struct Made {
-    /// Its geometry's.
-    view: Drawing,
-    canvas: Option<Pipeline>,
-    /// Its meshlets', likewise, and its visibility buffer's. A shader without meshlets has neither.
-    meshlets: Option<Drawing>,
-    visibility: Option<Pipeline>,
+/// Builds a [`GpuShader`] from its source metadata and optional pre-built pipelines.
+fn make_gpu_shader(
+    added: Box<shader::Added>,
+    device: &Device,
+    built: VariantMask,
+    pipelines: [Option<Pipeline>; Variant::COUNT],
+) -> GpuShader {
+    let writes_depth = shader::writes_depth(added.blend);
+    let has_meshlets = added.meshlets.is_some();
+    let has_shadow = added.shadow.is_some();
+    let has_normals = has_meshlets && writes_depth;
+    let label = CString::new(added.name.split('\0').next().unwrap_or_default())
+        .expect("cut at its first nul");
+    let vertex_size = added.vertex_size;
+    let params_size = added.params_size;
+    let splits = added.splits;
+    let model = added.model;
+    let masked = has_meshlets && has_shadow;
+    let has_canvas = added.canvas.is_some();
+    let has_through = added.through.is_some();
+    let has_backs = added.backs.is_some();
+    let has_passing = added.passing.is_some();
+    let scales = added.scales && device.ignores_anisotropic_bias();
+    GpuShader {
+        source: added,
+        built,
+        pipelines,
+        label,
+        vertex_size,
+        params_size,
+        writes_depth,
+        splits,
+        model,
+        masked,
+        has_meshlets,
+        has_canvas,
+        has_through,
+        has_backs,
+        has_passing,
+        has_shadow,
+        has_normals,
+        scales,
+    }
 }
 
-/// Starts making `added`'s pipelines on `scope`'s threads, each group on a thread of its own.
-///
-/// A model shader on a device whose anisotropic samplers ignore a level's bias gets its
-/// [`Scaled`] pipelines too.
-fn making<'scope>(
-    scope: &'scope Scope<'scope, '_>,
-    device: &'scope Arc<Device>,
-    added: &'scope shader::Added,
-) -> Making<'scope, Made> {
-    let normals = (added.meshlets.as_deref()).map(|meshlets| meshlets.normals.as_slice());
-    let scaled = added.scales && device.ignores_anisotropic_bias();
-    let view = parallel::make(scope, move || {
-        let geometry = Geometry {
-            name: &added.name,
-            spirv: &added.spirv,
-            shadow: added.shadow.as_deref(),
-            normals,
-            through: added.through.as_deref(),
-            backs: added.backs.as_deref(),
-            passing: added.passing.as_deref(),
-            entry: c"vertex_main",
-            mesh: None,
-        };
-        geometry.pipelines(device, added.blend, added.ids, scaled)
-    });
-    let canvas = (added.canvas.as_deref())
-        .map(|spirv| parallel::make(scope, move || canvas_pipeline(device, added, spirv)));
-    // A model shader's meshlets, through the device's mesh shaders if it has them, with the
-    // shader's own fragment shaders.
-    let meshlets = (added.meshlets.as_deref()).map(|meshlets| {
-        parallel::make(scope, move || {
-            let name = format!("{} meshlets", added.name);
-            let geometry = if device.mesh_shaders() {
-                Geometry {
-                    name: &name,
-                    spirv: &added.spirv,
-                    shadow: added.shadow.as_deref(),
-                    normals,
-                    through: None,
-                    backs: None,
-                    passing: None,
-                    entry: c"mesh_main",
-                    mesh: Some(&meshlets.mesh),
-                }
-            } else {
-                Geometry {
-                    name: &name,
-                    spirv: &meshlets.vertices,
-                    shadow: meshlets.vertices_shadow.as_deref(),
-                    normals: Some(&meshlets.vertices_normals),
-                    through: None,
-                    backs: None,
-                    passing: None,
-                    entry: c"meshlet_vertex_main",
-                    mesh: None,
-                }
-            };
-            geometry.pipelines(device, added.blend, added.ids, scaled)
-        })
-    });
-    // And into the visibility buffer.
-    let visibility = (added.meshlets.as_deref()).map(|meshlets| {
-        parallel::make(scope, move || {
-            visibility_pipeline(device, &added.name, meshlets)
-        })
-    });
-    parallel::make(scope, move || {
-        Ok(Made {
-            view: view.made()?,
-            canvas: canvas.map(Making::made).transpose()?,
-            meshlets: meshlets.map(Making::made).transpose()?,
-            visibility: visibility.map(Making::made).transpose()?,
-        })
-    })
+/// Which mesh passes are active in a planned frame, used to gather missing shader [`Variant`]s.
+pub(crate) struct VariantRequest<'a> {
+    pub(crate) draws: &'a Draws,
+    pub(crate) canvas: &'a Draws,
+    pub(crate) has_canvas: bool,
+    pub(crate) has_draws: bool,
+    pub(crate) cull: Option<&'a CullPlan>,
+    pub(crate) biased: bool,
+    pub(crate) visibility: bool,
+    pub(crate) shaded: bool,
+    pub(crate) depth_first: bool,
+    pub(crate) early_depth: bool,
+    pub(crate) early_normals: bool,
+    pub(crate) early_motion: bool,
+    pub(crate) early_back: bool,
+    pub(crate) shadows: bool,
+    pub(crate) passing: bool,
+    pub(crate) glass_depth: bool,
+    pub(crate) glass_backs: bool,
+    pub(crate) uploads_assets: bool,
+    pub(crate) anticipate_visibility: bool,
+    pub(crate) anticipate_back_faces: bool,
+    pub(crate) anticipate_shadows: bool,
 }
 
 impl MeshPass {
-    /// Makes the pipelines of `uploads`' shaders, taking them, and drops those of removed shaders.
+    /// Registers `uploads`' shaders without eagerly compiling pipelines for newly added shaders,
+    /// drops removed shaders, and recompiles already-built variants of replaced shaders.
     ///
-    /// A recompiled shader's new pipeline replaces the old one, which retires until the GPU is done
-    /// with it. If the new one can't be made, it warns and keeps the old one. A removed shader
-    /// stays removed. Then it takes the scene's changes as frame `frame`'s, the next to begin,
-    /// noting the instances that came, went or moved, and those that came to hold still
-    /// ([`MeshPass::casters_moved`]). Returns whether any of that changes what's drawn.
+    /// A recompiled shader's new pipelines replace the old ones, which retire until the GPU is
+    /// done with them. If compiling a replacement fails, it warns and retains the old shader
+    /// untouched. Then it applies the scene's changes as frame `frame`'s and settles casters.
+    /// Returns whether any of that changes what's drawn.
     ///
     /// # Panics
     ///
@@ -499,28 +693,11 @@ impl MeshPass {
     pub(crate) fn add_shaders(&mut self, uploads: &mut Uploads, frame: u64) -> Result<bool> {
         let _zone = gg_core::zone!();
         let changed = !uploads.shaders.is_empty();
-        // Threads start only for shaders to add, because starting a scope allocates, and frames
-        // don't.
         if !uploads.shaders.is_empty() {
             let changes = mem::take(&mut uploads.shaders);
-            let device = self.device.clone();
-            // Every added shader's pipelines on threads of their own, except those made at the
-            // start, then each change in turn.
-            thread::scope(|scope| {
-                let making: Vec<_> = (changes.iter())
-                    .map(|change| match change {
-                        shader::Change::Added(added) => {
-                            let early = self.early.take(added);
-                            Some(early.ok_or_else(|| making(scope, &device, added)))
-                        }
-                        shader::Change::Removed(_) => None,
-                    })
-                    .collect();
-                for (change, making) in changes.iter().zip(making) {
-                    self.add_shader(change, making.map(|early| early.or_else(Making::made)))?;
-                }
-                Ok::<_, Error>(())
-            })?;
+            for change in changes {
+                self.apply_shader_change(change);
+            }
         }
         let (registered, casters) = ((&*self.meshes, &*self.shaders), &mut self.casters);
         let mut moved = |moved: scene::Moved<'_>| casters.scene_moved(registered, moved);
@@ -533,25 +710,21 @@ impl MeshPass {
         Ok(changed)
     }
 
-    /// Takes `change`: drops a removed shader's pipelines, or takes an added one's, `made` or not.
-    ///
-    /// # Panics
-    ///
-    /// - Like [`MeshPass::add_shaders`].
-    /// - If an added shader has nothing `made`.
-    fn add_shader(&mut self, change: &shader::Change, made: Option<Result<Made>>) -> Result<()> {
+    /// Applies one shader change: drops a removed shader, registers a new shader with its
+    /// metadata (using any early pre-built pipelines, else 0 pipelines), or hot-reloads a
+    /// replacement shader by rebuilding its previously-built variants in parallel.
+    fn apply_shader_change(&mut self, change: shader::Change) {
         let added = match change {
             shader::Change::Added(added) => added,
             shader::Change::Removed(index) => {
-                let shader = self.shaders.get_mut(*index as usize);
+                let shader = self.shaders.get_mut(index as usize);
                 let shader = shader.expect("a renderer draws with the shaders of one `Shaders`");
-                // The pipeline retires until the GPU is done with the frames that draw with it.
+                // The pipelines retire until the GPU is done with the frames that draw with them.
                 *shader = None;
                 self.changes = self.changes.wrapping_add(1);
-                return Ok(());
+                return;
             }
         };
-        let made = made.expect("an added shader's pipelines are made");
         let index = added.index as usize;
         // A recompiled shader replaces one the pass has. Any other shader is its `Shaders`' next.
         let follows = if added.replacement {
@@ -563,60 +736,302 @@ impl MeshPass {
             follows,
             "a renderer draws with the shaders of one `Shaders`"
         );
-        // Draws' sizes are checked against it, so a replacement keeps its own types. That holds
-        // because only the `Shaders` that added it replaces it.
-        if let Some(Some(old)) = self.shaders.get(index) {
-            assert_eq!(
-                (old.vertex_size, old.params_size),
-                (added.vertex_size, added.params_size),
-                "shader {:?} is replaced by one for other types; a renderer draws with the shaders \
-                 of one `Shaders`",
-                added.name
-            );
+        if !added.replacement {
+            let (built, pipelines) = self
+                .early
+                .take(&added)
+                .unwrap_or((VariantMask::EMPTY, [const { None }; Variant::COUNT]));
+            let gpu_shader = make_gpu_shader(added, &self.device, built, pipelines);
+            self.shaders.push(Some(gpu_shader));
+            self.changes = self.changes.wrapping_add(1);
+            return;
         }
-        let writes_depth = shader::writes_depth(added.blend);
-        match self.shaders.get_mut(index) {
-            Some(Some(old)) => match made {
-                Ok(made) => {
-                    old.geometry = made.view;
-                    old.canvas = made.canvas;
-                    (old.meshlets, old.visibility) = (made.meshlets, made.visibility);
-                    old.writes_depth = writes_depth;
-                    old.splits = added.splits;
-                    self.changes = self.changes.wrapping_add(1);
-                }
-                Err(error) => gg_core::log_warn!(
-                    error,
-                    shader = added.name,
-                    "{error:#}; the shader keeps drawing as it did"
-                ),
-            },
-            Some(None) => unreachable!("its `Shaders` drops a removed shader's replacement"),
-            None => {
-                let Made {
-                    view,
-                    canvas,
-                    meshlets,
-                    visibility,
-                } = made?;
-                self.shaders.push(Some(GpuShader {
-                    geometry: view,
-                    canvas,
-                    meshlets,
-                    visibility,
-                    // A name with a nul is labeled up to it.
-                    label: CString::new(added.name.split('\0').next().unwrap_or_default())
-                        .expect("cut at its first nul"),
-                    vertex_size: added.vertex_size,
-                    params_size: added.params_size,
-                    writes_depth,
-                    splits: added.splits,
-                    model: added.model,
-                    masked: added.meshlets.is_some() && added.shadow.is_some(),
+        let old = self.shaders[index]
+            .as_ref()
+            .expect("its `Shaders` drops a removed shader's replacement");
+        assert_eq!(
+            (old.vertex_size, old.params_size),
+            (added.vertex_size, added.params_size),
+            "shader {:?} is replaced by one for other types; a renderer draws with the shaders \
+             of one `Shaders`",
+            added.name
+        );
+        let avail = available_mask(&added, &self.device);
+        let rebuild = if old.built.is_empty() {
+            VariantMask::SHADED.intersection(avail)
+        } else {
+            let kept = old.built.intersection(avail);
+            if kept.is_empty() {
+                VariantMask::SHADED.intersection(avail)
+            } else {
+                kept
+            }
+        };
+        let device = &self.device;
+        let built: Result<[Option<Pipeline>; Variant::COUNT]> = thread::scope(|scope| {
+            let mut making: [Option<Making<'_, Pipeline>>; Variant::COUNT] =
+                [const { None }; Variant::COUNT];
+            for variant in rebuild.iter() {
+                let added_ref = &*added;
+                making[variant as usize] = Some(parallel::make(scope, move || {
+                    make_variant(device, added_ref, variant)
                 }));
+            }
+            let mut pipelines = [const { None }; Variant::COUNT];
+            for (slot, task) in pipelines.iter_mut().zip(making) {
+                if let Some(task) = task {
+                    *slot = Some(task.made()?);
+                }
+            }
+            Ok(pipelines)
+        });
+        match built {
+            Ok(pipelines) => {
+                let updated = make_gpu_shader(added, &self.device, rebuild, pipelines);
+                self.shaders[index] = Some(updated);
                 self.changes = self.changes.wrapping_add(1);
             }
+            Err(error) => gg_core::log_warn!(
+                error,
+                shader = added.name,
+                "{error:#}; the shader keeps drawing as it did"
+            ),
         }
-        Ok(())
+    }
+
+    /// Scans the planned frame's runs and appends every missing `(shader_index, Variant)` into
+    /// `missing` (deduplicated via reusable `wanted` scratch buffer, 0 allocations in steady
+    /// state).
+    ///
+    /// Returns whether any non-particle draw or scene run uses a meshlet-capable shader whose mesh
+    /// may draw by meshlets (used to anticipate visibility-buffer pipelines on streaming frames).
+    pub(crate) fn collect_needed_variants(
+        &self,
+        req: &VariantRequest<'_>,
+        wanted: &mut Vec<VariantMask>,
+        missing: &mut Vec<(usize, Variant)>,
+    ) -> bool {
+        wanted.clear();
+        wanted.resize(self.shaders.len(), VariantMask::EMPTY);
+        missing.clear();
+
+        if req.has_canvas {
+            for run in &req.canvas.runs {
+                if run.particles.is_some() {
+                    continue;
+                }
+                let s_idx = run.shader as usize;
+                let Some(Some(shader)) = self.shaders.get(s_idx) else {
+                    continue;
+                };
+                if shader.has_canvas {
+                    wanted[s_idx].insert(Variant::Canvas);
+                }
+            }
+        }
+
+        let mut has_meshlet_runs = false;
+
+        if req.has_draws {
+            let cull_has_meshlets = req.cull.is_some_and(CullPlan::by_meshlets);
+            let cull_fallback_possible = req.cull.is_none_or(|c| {
+                c.by_indices()
+                    || c.has_unculled()
+                    || !self.streaming.is_empty()
+                    || req.uploads_assets
+            });
+            let mesh_shaders = self.device.mesh_shaders();
+            let cascade_meshlets = mesh_shaders && cull_has_meshlets;
+
+            let mut visit_run = |mesh: u32, shader_idx: u32| {
+                let s_idx = shader_idx as usize;
+                let Some(Some(shader)) = self.shaders.get(s_idx) else {
+                    return;
+                };
+                // Removed meshes never draw. `None` (still in `data.uploads`) and `Held::Waiting`
+                // may finish uploading on this frame before recording, so never skip them.
+                let mesh_state = self.meshes.get(mesh as usize);
+                if matches!(mesh_state, Some(Held::Removed)) {
+                    return;
+                }
+                let mesh_is_ready_meshlets =
+                    matches!(mesh_state, Some(Held::Ready(m)) if m.meshlets.is_some());
+                let mesh_is_ready_no_meshlets = !req.uploads_assets
+                    && matches!(mesh_state, Some(Held::Ready(m)) if m.meshlets.is_none());
+
+                if shader.has_meshlets && !mesh_is_ready_no_meshlets {
+                    has_meshlet_runs = true;
+                }
+
+                let can_view_meshlets = cull_has_meshlets
+                    && shader.has_meshlets
+                    && shader.culled()
+                    && !mesh_is_ready_no_meshlets;
+                let guaranteed_view_meshlets =
+                    can_view_meshlets && mesh_is_ready_meshlets && !cull_fallback_possible;
+                let can_view_geometry = !guaranteed_view_meshlets;
+
+                let mask = &mut wanted[s_idx];
+                let mut add = |way: Way, by_meshlets: bool, biased: bool| {
+                    if let Some(v) = shader.variant_for(way, by_meshlets, biased) {
+                        mask.insert(v);
+                    }
+                    if let Some(v) = shader.through_variant(way, by_meshlets, biased) {
+                        mask.insert(v);
+                    }
+                };
+
+                if req.visibility && can_view_meshlets {
+                    add(Way::Visibility, true, false);
+                }
+
+                if req.shaded {
+                    let way = Way::Shaded {
+                        beside_visibility: req.visibility,
+                        part: Part::Whole,
+                    };
+                    if can_view_geometry {
+                        add(way, false, req.biased);
+                    }
+                    if can_view_meshlets && !req.visibility {
+                        add(way, true, req.biased);
+                    }
+                }
+
+                if req.depth_first && shader.culled() && shader.writes_depth {
+                    let way = Way::Depth {
+                        beside_visibility: false,
+                    };
+                    if can_view_geometry {
+                        add(way, false, req.biased);
+                    }
+                    if can_view_meshlets {
+                        add(way, true, req.biased);
+                    }
+                }
+
+                if req.early_depth && shader.culled() && shader.writes_depth && can_view_geometry {
+                    add(
+                        Way::Depth {
+                            beside_visibility: true,
+                        },
+                        false,
+                        req.biased,
+                    );
+                }
+
+                if req.early_normals && shader.culled() && shader.has_normals {
+                    let way = Way::Normals {
+                        beside_visibility: req.visibility,
+                    };
+                    if can_view_geometry {
+                        add(way, false, req.biased);
+                    }
+                    if can_view_meshlets && !req.visibility {
+                        add(way, true, req.biased);
+                    }
+                }
+
+                if req.early_motion && shader.culled() && shader.has_normals {
+                    let way = Way::Motion {
+                        beside_visibility: req.visibility,
+                    };
+                    if can_view_geometry {
+                        add(way, false, req.biased);
+                    }
+                    if can_view_meshlets && !req.visibility {
+                        add(way, true, req.biased);
+                    }
+                }
+
+                if (req.early_back || req.anticipate_back_faces)
+                    && shader.culled()
+                    && shader.writes_depth
+                {
+                    add(Way::BackFaces, false, req.biased);
+                }
+
+                if req.shadows && shader.writes_depth {
+                    let can_cascade_meshlets = cascade_meshlets
+                        && shader.has_meshlets
+                        && shader.culled()
+                        && !mesh_is_ready_no_meshlets;
+                    let guaranteed_cascade_meshlets =
+                        can_cascade_meshlets && mesh_is_ready_meshlets && !cull_fallback_possible;
+                    if !guaranteed_cascade_meshlets {
+                        add(Way::Shadows(Casting::All), false, false);
+                    }
+                    if can_cascade_meshlets {
+                        add(Way::Shadows(Casting::All), true, false);
+                    }
+                }
+
+                if req.passing && shader.has_passing {
+                    add(Way::Passing(0), false, false);
+                }
+
+                if req.glass_depth && shader.has_glass_depth() {
+                    add(Way::GlassDepth, false, false);
+                }
+
+                if req.glass_backs && shader.has_backs {
+                    add(Way::GlassBacks, false, false);
+                }
+
+                // Frame-1 streaming anticipation: compile visibility and shadow variants in the
+                // same thread scope while meshes stream so Frame 2 doesn't stall.
+                if req.anticipate_visibility && shader.has_meshlets && !mesh_is_ready_no_meshlets {
+                    mask.insert(Variant::Visibility);
+                }
+                if req.anticipate_shadows && shader.writes_depth {
+                    if mesh_shaders && shader.has_meshlets && !mesh_is_ready_no_meshlets {
+                        mask.insert(Variant::MeshletShadow);
+                    } else {
+                        mask.insert(Variant::Shadow);
+                    }
+                }
+            };
+
+            for run in &req.draws.runs {
+                if run.particles.is_some() {
+                    continue;
+                }
+                visit_run(run.mesh, run.shader);
+            }
+            if req.cull.is_some() {
+                for run in self.scene.runs() {
+                    visit_run(run.mesh, run.shader);
+                }
+            }
+        }
+
+        for (idx, (&want, slot)) in wanted.iter().zip(&self.shaders).enumerate() {
+            if let Some(shader) = slot {
+                let diff = want.difference(shader.built);
+                for variant in diff.iter() {
+                    missing.push((idx, variant));
+                }
+            }
+        }
+        has_meshlet_runs
+    }
+
+    /// Borrows shader `index`'s retained [`shader::Added`] source for building a variant on a
+    /// worker thread.
+    pub(crate) fn shader_source(&self, index: usize) -> &shader::Added {
+        self.shaders[index]
+            .as_ref()
+            .expect("missing variant refers to an active shader")
+            .source
+            .as_ref()
+    }
+
+    /// Installs a compiled `pipeline` for `(index, variant)`.
+    pub(crate) fn install_variant(&mut self, index: usize, variant: Variant, pipeline: Pipeline) {
+        let shader = self.shaders[index]
+            .as_mut()
+            .expect("missing variant refers to an active shader");
+        shader.pipelines[variant as usize] = Some(pipeline);
+        shader.built.insert(variant);
     }
 }

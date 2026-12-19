@@ -896,13 +896,18 @@ impl Recorder<'_> {
             frame_data: &rt_frame_data,
         });
         // Records the occlusion and reflections `early` has, as the frame's next passes.
-        let (ao_pass, reflection_pass) = (&self.passes.ao, &self.passes.reflections);
+        let (ao_pass, reflection_pass) =
+            (self.passes.ao.as_ref(), self.passes.reflections.as_ref());
         let record_early = |frame: &mut Frame<'_>, early: &EarlyPasses| {
             if let (Some(plan), Some(seen)) = (&early.ao, &occlusion_seen) {
-                ao_pass.record(frame, plan, seen)?;
+                ao_pass
+                    .expect("AO pass prepared before frame")
+                    .record(frame, plan, seen)?;
             }
             if let (Some(plan), Some(seen)) = (&early.reflections, &reflections_seen) {
-                reflection_pass.record(frame, plan, seen, rt_record.as_ref())?;
+                reflection_pass
+                    .expect("reflection pass prepared before frame")
+                    .record(frame, plan, seen, rt_record.as_ref())?;
             }
             Ok::<_, Error>(())
         };
@@ -1073,7 +1078,11 @@ impl Recorder<'_> {
         // color, unless the view shows a part of shading.
         let draws_sky = !view_mode::shading(data.view_mode);
         if draws_sky && let (Some(seen), Some(tables), Some(air)) = (&atmosphere, tables, air) {
-            let made = &self.passes.atmosphere;
+            let made = self
+                .passes
+                .atmosphere
+                .as_ref()
+                .expect("atmosphere pass prepared before frame");
             let drawn = atmosphere::Drawn {
                 atmosphere: air,
                 transmittance: pass.sampled(tables.transmittance()),
@@ -1086,7 +1095,11 @@ impl Recorder<'_> {
             && lit.is_some()
             && let Some((Source::Image { sky, .. }, _)) = sky
         {
-            let drawn = &self.passes.sky;
+            let drawn = self
+                .passes
+                .sky
+                .as_ref()
+                .expect("sky pass prepared before frame");
             drawn.draw(&mut pass, &data.viewpoint, aspect, jitter, &sky, exposure);
         }
         // Up to its glass if a pass of its own draws the glass, and the rest after it.
@@ -1223,7 +1236,11 @@ impl Recorder<'_> {
                     &mut pass, at, shared, biased, size, draws, uploaded, rest, way, None, None,
                 )?;
             }
-            self.passes.behind.record(frame, &glass.behind);
+            self.passes
+                .behind
+                .as_ref()
+                .expect("behind pass prepared before frame")
+                .record(frame, &glass.behind);
             let mut pass =
                 (frame.render(glass.pass)).expect("the graph's own images are always there");
             let thickness = (data.reflections.filter(Reflections::reflects))
@@ -1336,11 +1353,17 @@ impl Recorder<'_> {
             smaa.record(frame, plan, data.tonemapper, &data.color_grading);
         }
         if let Some(keep) = &post.keep {
-            self.passes.reflections.keep(frame, keep);
+            self.passes
+                .reflections
+                .as_ref()
+                .expect("reflection pass prepared before frame")
+                .keep(frame, keep);
         }
         if let (Some(plan), Some(auto_exposure)) = (&post.exposure, &data.auto_exposure) {
             self.passes
                 .exposure
+                .as_ref()
+                .expect("exposure pass prepared before frame")
                 .record(frame, plan, exposure, auto_exposure)?;
         }
         if let Some(plan) = &post.focus {
@@ -1350,21 +1373,40 @@ impl Recorder<'_> {
             (self.passes.motion_blur).record(frame, plan, drawn, viewing.number, data.cut)?;
         }
         if let Some(plan) = &post.bloom {
-            self.passes.bloom.record(frame, plan);
+            self.passes
+                .bloom
+                .as_ref()
+                .expect("bloom pass prepared before frame")
+                .record(frame, plan);
         }
         if let Some(plan) = &post.lens {
-            self.passes.lens.record(frame, plan);
+            self.passes
+                .lens
+                .as_ref()
+                .expect("lens pass prepared before frame")
+                .record(frame, plan);
         }
         if let Some(plan) = &post.defocus {
+            let bloom = self
+                .passes
+                .bloom
+                .as_ref()
+                .expect("bloom pass prepared before frame");
             self.passes
                 .view_blur
-                .record(frame, plan, &self.passes.bloom);
+                .as_ref()
+                .expect("view blur pass prepared before frame")
+                .record(frame, plan, bloom);
         }
         let (size, view_size) = (viewing.size, viewing.view_size);
         if let Some(plan) = &post.upscale {
             let mut pass =
                 (frame.render(plan.pass)).expect("the graph's own images are always there");
-            let upscale = &self.passes.upscale;
+            let upscale = self
+                .passes
+                .upscale
+                .as_ref()
+                .expect("upscale pass prepared before frame");
             let (colors, ids) = plan.sampled;
             let (colors, ids) = (
                 colors.map(|c| pass.sampled(c)),
@@ -1461,7 +1503,11 @@ impl Recorder<'_> {
             (self.passes.tonemap).draw(&mut pass, None, finish.sources(), look, light);
         }
         if let (Some(plan), Some(outline)) = (&finish.outline, data.outline) {
-            self.passes.outline.record(frame, plan, outline)?;
+            self.passes
+                .outline
+                .as_ref()
+                .expect("outline pass prepared before frame")
+                .record(frame, plan, outline)?;
         }
         if let Some(read) = finish.read_view {
             *self.view_read = frame.number();

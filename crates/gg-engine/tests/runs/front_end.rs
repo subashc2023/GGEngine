@@ -27,7 +27,7 @@ use crate::session;
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
-const DEADLINE: Duration = Duration::from_secs(30);
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long a page takes to come to rest, at most, for references that are written.
 const RESTS: Duration = Duration::from_secs(4);

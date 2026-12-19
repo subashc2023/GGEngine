@@ -224,11 +224,13 @@ impl Chunks {
                 self.remove(index, row, now);
             }
         }
+        self.tables.truncate(world.tables().len());
         let drawing = match holds {
             Holds::Sprites => columns.sprite,
             Holds::Lines(_) => columns.belt,
         };
         let Some(drawing) = drawing else {
+            self.clear();
             return;
         };
         let rehold = self.holding.replace(holds) != Some(holds);
@@ -377,6 +379,13 @@ impl Chunks {
                 self.insert(index, row, place, now);
             }
         }
+    }
+
+    /// Forgets every row, seen chunk and indexed world, keeping capacities for later frames.
+    pub(super) fn clear(&mut self) {
+        self.reset();
+        self.seen.clear();
+        self.indexed = None;
     }
 
     /// Forgets every row, for another world.
@@ -1144,5 +1153,281 @@ mod tests {
             );
             world.advance();
         }
+    }
+
+    /// A straight-down view, normal or zoomed out to the map, draws worlds whose `Sprite` isn't
+    /// registered identically to an unculled frame, while still culling `Belt` lines.
+    #[test]
+    fn straight_down_view_draws_without_registered_sprite() {
+        let everything = Some([Vec2::splat(-1e5), Vec2::splat(1e5)]);
+        let partial = Some([Vec2::new(40.0, 60.0), Vec2::new(120.0, 100.0)]);
+        let past = Past::default();
+
+        // Circles without Sprite registered.
+        let mut circles = World::default();
+        for i in 0..40u64 {
+            let at = Transform::from_translation(DVec3::new(
+                pick(i, 31) * 200.0 - 50.0,
+                pick(i, 32) * 200.0 - 50.0,
+                (i % 3) as f64 * 0.25,
+            ));
+            let circle = Circle {
+                color: Vec4::new(pick(i, 33) as f32, 0.5, 1.0, 1.0),
+                ..Circle::default()
+            };
+            circles.spawn((at, circle));
+        }
+        assert!(circles.component::<Sprite>().is_none());
+
+        let unculled = frame(&circles, &past, 1.0, None, &mut Scratch::default());
+        assert!(!unculled.is_empty());
+
+        let mut scratch = Scratch::default();
+        let placed = placed_frame(
+            &circles,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut scratch,
+        );
+        assert!(bits(&placed) == bits(&unculled), "circles culled (placed)");
+        assert!(scratch.chunks.tables.is_empty());
+        assert!(!scratch.mapped);
+
+        let drawn = frame(&circles, &past, 1.0, everything, &mut scratch);
+        assert!(bits(&drawn) == bits(&unculled), "circles culled (drawn)");
+
+        // Zoomed-out map view with prepared map pages so `map.shown()` is true.
+        let mut textures = Textures::default();
+        (scratch.map.below, scratch.map.scale) = (Some(2.0), Some(1.0));
+        scratch.map.prepare(&mut textures, 1);
+        assert!(scratch.map.shown());
+        let mapped = frame(&circles, &past, 1.0, everything, &mut scratch);
+        assert!(!scratch.mapped);
+        assert!(bits(&mapped) == bits(&unculled), "circles zoomed-out map");
+        scratch.map.flush(&mut textures, &scratch.chunks);
+
+        // Belts + ItemLooks without Sprite registered.
+        let mut belts = World::default();
+        let look = |n: f32| Sprite {
+            color: Vec4::splat(n),
+            ..Sprite::default()
+        };
+        belts.spawn(ItemLooks {
+            size: 0.25,
+            sprites: vec![look(0.5), look(0.75)],
+        });
+        let belt_count = 300;
+        for i in 0..belt_count as u64 {
+            spawn_line(&mut belts, i);
+        }
+        assert!(belts.component::<Sprite>().is_none());
+
+        let unculled = frame(&belts, &past, 1.0, None, &mut Scratch::default());
+        assert!(!unculled.is_empty());
+
+        let mut belt_scratch = Scratch::default();
+        let culled = placed_frame(
+            &belts,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut belt_scratch,
+        );
+        assert!(bits(&culled) == bits(&unculled), "belts culled (full)");
+        assert!(belt_scratch.chunks.tables.is_empty());
+
+        // Partial view still culls belts even without Sprite registered.
+        let partial_culled = frame(&belts, &past, 1.0, partial, &mut belt_scratch);
+        let mut unindexed = Scratch {
+            lines_unindexed: true,
+            ..Scratch::default()
+        };
+        let partial_all = frame(&belts, &past, 1.0, partial, &mut unindexed);
+        assert!(
+            bits(&partial_culled) == bits(&partial_all),
+            "belts culled (partial): {}",
+            first_difference(&bits(&partial_culled), &bits(&partial_all))
+        );
+        let listed: usize = belt_scratch
+            .lines
+            .tables
+            .iter()
+            .map(|table| table.listed.len())
+            .sum();
+        assert!(0 < listed && listed < belt_count, "{listed} lines listed");
+
+        // Zoomed-out map view on belts without Sprite registered.
+        (belt_scratch.map.below, belt_scratch.map.scale) = (Some(2.0), Some(1.0));
+        belt_scratch.map.prepare(&mut textures, 1);
+        assert!(belt_scratch.map.shown());
+        let mapped = frame(&belts, &past, 1.0, everything, &mut belt_scratch);
+        assert!(!belt_scratch.mapped);
+        assert!(bits(&mapped) == bits(&unculled), "belts zoomed-out map");
+        belt_scratch.map.flush(&mut textures, &belt_scratch.chunks);
+    }
+
+    /// Reusing one `Scratch` from a world with `Sprite` to a world without `Sprite` and then to a
+    /// world that registers `Sprite` later leaves no stale indices and draws identically.
+    #[test]
+    fn reusing_scratch_across_worlds_with_and_without_sprite() {
+        let everything = Some([Vec2::splat(-1e5), Vec2::splat(1e5)]);
+        let past = Past::default();
+        let mut kept = Scratch::default();
+        let mut textures = Textures::default();
+
+        // 1. World WITH Sprite and Belt.
+        let mut with_sprite = World::default();
+        for i in 0..100 {
+            spawn(&mut with_sprite, i);
+        }
+        let look = |n: f32| Sprite {
+            color: Vec4::splat(n),
+            ..Sprite::default()
+        };
+        with_sprite.spawn(ItemLooks {
+            size: 0.25,
+            sprites: vec![look(0.4), look(0.8)],
+        });
+        for i in 0..40 {
+            spawn_line(&mut with_sprite, i);
+        }
+
+        let placed = placed_frame(
+            &with_sprite,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut kept,
+        );
+        assert!(!placed.kept_slots().is_empty());
+        let culled = placed.with_kept_drawn(&kept.kept_sprites);
+        let unculled = frame(&with_sprite, &past, 1.0, None, &mut Scratch::default());
+        if let Err(diff) = near(&culled, &unculled) {
+            panic!("phase 1 placed: {diff}");
+        }
+        assert!(kept.chunks.len() > 0);
+        assert!(kept.chunks.tables.iter().any(|t| t.on));
+        assert!(kept.lines.tables.iter().any(|t| t.on));
+
+        // Also draw a zoomed-out map frame so chunks hold map images.
+        (kept.map.below, kept.map.scale) = (Some(2.0), Some(1.0));
+        kept.map.prepare(&mut textures, kept.chunks.len());
+        let map_draws = placed_frame(
+            &with_sprite,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut kept,
+        );
+        assert!(kept.mapped);
+        assert!(!map_draws.is_empty());
+        kept.map.flush(&mut textures, &kept.chunks);
+
+        // 2. Same Scratch on a world WITHOUT Sprite or Belt (only Circles), map still enabled.
+        let mut circles_only = World::default();
+        for i in 0..25u64 {
+            let at = Transform::from_translation(DVec3::new(i as f64 * 5.0, 2.0, 0.0));
+            circles_only.spawn((at, Circle::default()));
+        }
+        assert!(circles_only.component::<Sprite>().is_none());
+        assert!(circles_only.component::<Belt>().is_none());
+
+        let culled = placed_frame(
+            &circles_only,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut kept,
+        );
+        let unculled = frame(&circles_only, &past, 1.0, None, &mut Scratch::default());
+        assert!(!kept.mapped);
+        assert!(kept.chunks.tables.is_empty());
+        assert!(kept.chunks.seen.is_empty());
+        assert_eq!(kept.chunks.len(), 0);
+        assert!(kept.lines.tables.is_empty());
+        assert!(kept.lines.seen.is_empty());
+        assert_eq!(kept.lines.len(), 0);
+        assert!(bits(&culled) == bits(&unculled), "phase 2 circles only");
+        kept.map.flush(&mut textures, &kept.chunks);
+
+        // 3. Re-populate Sprite index on world 1, then switch DIRECTLY to a Belt-only world (no
+        // Sprite) whose table 0 is belts, checking no stale sprite table corrupts belts.
+        (kept.map.below, kept.map.scale) = (None, None);
+        kept.quads_drawn = false;
+        placed_frame(
+            &with_sprite,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut kept,
+        );
+        assert!(kept.chunks.tables.iter().any(|t| t.on));
+
+        let mut late_sprite = World::default();
+        // Table 0 holds (Transform, Belt).
+        for i in 0..30 {
+            spawn_line(&mut late_sprite, i);
+        }
+        late_sprite.spawn(ItemLooks {
+            size: 0.25,
+            sprites: vec![look(0.3), look(0.9)],
+        });
+        assert!(late_sprite.component::<Sprite>().is_none());
+
+        let culled = placed_frame(
+            &late_sprite,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut kept,
+        );
+        let unculled = frame(&late_sprite, &past, 1.0, None, &mut Scratch::default());
+        assert!(kept.chunks.tables.is_empty());
+        assert!(kept.lines.tables.iter().any(|t| t.on));
+        assert!(
+            bits(&culled) == bits(&unculled),
+            "phase 3 belts without sprite"
+        );
+
+        // 4. Same world later registers Sprite and spawns sprites (same serial, no advance first).
+        for i in 0..60 {
+            spawn(&mut late_sprite, i);
+        }
+        assert!(late_sprite.component::<Sprite>().is_some());
+
+        kept.quads_drawn = false;
+        let placed = placed_frame(
+            &late_sprite,
+            &past,
+            (1.0, DVec3::ZERO),
+            everything,
+            &mut kept,
+        );
+        assert!(!placed.kept_slots().is_empty());
+        let culled = placed.with_kept_drawn(&kept.kept_sprites);
+        let unculled = frame(&late_sprite, &past, 1.0, None, &mut Scratch::default());
+        if let Err(diff) = near(&culled, &unculled) {
+            panic!("phase 4 late sprites placed: {diff}");
+        }
+        assert!(kept.chunks.tables.iter().any(|t| t.on));
+        assert!(kept.chunks.len() > 0);
+
+        late_sprite.advance();
+        let drawn = frame(&late_sprite, &past, 1.0, everything, &mut kept);
+        let unculled = frame(&late_sprite, &past, 1.0, None, &mut Scratch::default());
+        assert!(
+            bits(&drawn) == bits(&unculled),
+            "phase 4 late sprites drawn: {}",
+            first_difference(&bits(&drawn), &bits(&unculled))
+        );
+
+        // And zoomed-out map works again once Sprite is registered.
+        (kept.map.below, kept.map.scale) = (Some(2.0), Some(1.0));
+        kept.map.prepare(&mut textures, kept.chunks.len());
+        let mapped = frame(&late_sprite, &past, 1.0, everything, &mut kept);
+        assert!(kept.mapped);
+        assert!(!mapped.is_empty());
+        kept.map.flush(&mut textures, &kept.chunks);
     }
 }
