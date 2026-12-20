@@ -195,32 +195,49 @@ pub(crate) const COC_TARGETS: usize = 2;
 /// recording. Dropped when a frame renders without temporal CoC resolution.
 #[derive(Default)]
 pub(crate) struct History {
-    images: Option<[StorageImage; COC_TARGETS]>,
+    active: Option<[StorageImage; COC_TARGETS]>,
+    staged: Option<[StorageImage; COC_TARGETS]>,
 }
 
 impl History {
-    /// Ensures ping-pong CoC images match `size`.
+    /// Ensures ping-pong CoC images match `size`, staging any replacement without touching
+    /// `active`.
     ///
-    /// Returns whether the images were created or replaced. When `true`, the caller calls
-    /// [`DepthOfFieldPass::forget`] so the next frame resolves with no history (`held = 0`).
+    /// Returns whether new images were staged (`fresh = true`), in which case the caller plans
+    /// [`DepthOfFieldPass::plan_coc`] with `fresh = true` while keeping `last` intact if skipped.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<bool> {
+        self.staged = None;
         if self
-            .images
+            .active
             .as_ref()
             .is_some_and(|images| images[0].size() == size)
         {
             return Ok(false);
         }
-        // Existing images retire until the GPU is done with them.
-        self.images = None;
         let image = |name| StorageImage::with_format(device, size, 1, StorageFormat::R32f, name);
-        self.images = Some([image("dof coc 0")?, image("dof coc 1")?]);
+        self.staged = Some([image("dof coc 0")?, image("dof coc 1")?]);
         Ok(true)
+    }
+
+    /// Promotes any staged CoC images into `active` after `Frames::begin` succeeds.
+    pub(crate) fn commit(&mut self) -> bool {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Drops staged CoC images without disturbing `active`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
     }
 
     /// Drops the CoC history images so a view without temporal CoC resolution releases GPU memory.
     pub(crate) fn release(&mut self) {
-        self.images = None;
+        self.active = None;
+        self.staged = None;
     }
 
     /// Its images as a frame's targets, in [`DepthOfFieldPass::plan_coc`]'s order.
@@ -229,8 +246,9 @@ impl History {
     ///
     /// - [`prepare`](Self::prepare) hasn't made them.
     pub(crate) fn targets(&mut self) -> [Target<'_>; COC_TARGETS] {
-        self.images
+        self.staged
             .as_mut()
+            .or(self.active.as_mut())
             .expect("a frame binds DoF CoC history once it's prepared")
             .each_mut()
             .map(Target::Storage)
@@ -487,6 +505,7 @@ impl DepthOfFieldPass {
         depth: ImageId,
         motion: ImageId,
         prev_depth: Option<ImageId>,
+        fresh: bool,
     ) -> CocPlan {
         debug_assert!(
             circle.uses_depth(),
@@ -501,7 +520,7 @@ impl DepthOfFieldPass {
             circle.mul.to_bits(),
             circle.largest.to_bits(),
         ];
-        let taken = self.last.filter(|last| {
+        let taken = (!fresh).then_some(self.last).flatten().filter(|last| {
             last.frame + 1 == frame && last.sizes == sizes && last.circle_bits == circle_bits
         });
         let history = taken.map(|_| images[against]);

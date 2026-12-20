@@ -68,6 +68,9 @@ impl Tonemapper {
     }
 }
 
+/// The view's colors index when there's none: `NO_IMAGE` in `shaders/tonemap.slang`.
+const NO_IMAGE: u32 = u32::MAX;
+
 /// The canvas's index when there's none: `NO_CANVAS` in `shaders/tonemap.slang`.
 const NO_CANVAS: u32 = u32::MAX;
 
@@ -77,8 +80,9 @@ const NO_BLOOM: u32 = u32::MAX;
 /// What the tonemapping reads of a view, in its frame's graph.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sources {
-    /// The view's colors after all its passes, or an image shown in their place.
-    pub(crate) colors: ImageId,
+    /// The view's colors after all its passes, an image shown in their place, or `None` when
+    /// drawing the canvas without a world.
+    pub(crate) colors: Option<ImageId>,
     /// The canvas's colors, laid over the view's.
     pub(crate) canvas: Option<ImageId>,
     /// The bloom blended into the view's colors first, where bloom's last pass doesn't run.
@@ -89,9 +93,7 @@ impl Sources {
     /// The images a pass that tonemaps them samples.
     pub(crate) fn images(&self) -> impl Iterator<Item = ImageId> + use<> {
         let bloom = self.bloom.map(|bloom| bloom.level);
-        [Some(self.colors), self.canvas, bloom]
-            .into_iter()
-            .flatten()
+        [self.colors, self.canvas, bloom].into_iter().flatten()
     }
 }
 
@@ -171,7 +173,9 @@ impl TonemapPass {
         let bloom = sources.bloom;
         let push = TonemapPush {
             origin: viewport.map_or([0, 0], |viewport| viewport.origin),
-            image: pass.sampled(sources.colors),
+            image: sources
+                .colors
+                .map_or(NO_IMAGE, |colors| pass.sampled(colors)),
             tonemapper: look.tonemapper.index(),
             canvas: (sources.canvas).map_or(NO_CANVAS, |canvas| pass.sampled(canvas)),
             blurred: look.blurred.into(),

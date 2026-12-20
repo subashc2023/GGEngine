@@ -541,6 +541,7 @@ struct Targets {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
     float4 motion : SV_Target2;
+    float4 lit : SV_Target3;
 };
 
 // The sky behind the world from its table, and the sun's disk through the transmittance unless
@@ -561,5 +562,6 @@ Targets fragment_main(Varyings input) {
     out.color = float4(min(color * push.scale, BRIGHTEST), 1.0);
     out.id = uint2(0, 0);
     out.motion = float4(0.0);
+    out.lit = float4(1.0, 1.0, 1.0, 1.0);
     return out;
 }

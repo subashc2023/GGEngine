@@ -90,6 +90,7 @@ impl SyncTest {
     /// layouts part.
     pub(crate) fn compare(&mut self, tick: Tick, world: &World) -> Result<()> {
         if world.hash() == self.world.hash() {
+            crate::rewind::release(&mut self.world);
             self.matched += 1;
             return Ok(());
         }
@@ -412,6 +413,74 @@ mod tests {
         let played = [1.0, 2.0, 3.0, 4.0, 5.0, 4.0, 3.0, 2.0, 3.0, 4.0];
         assert_eq!(seen, played, "forward, back while held, then forward");
         assert_eq!(stack.sync_test_mut().map(|sync| sync.matched()), Some(10));
+    }
+
+    /// Under SyncTest, a warmed `Rewind` ring recycles its `Arc<World>` buffers through
+    /// `SyncTest::compare`'s `rewind::release` instead of allocating a fresh `World` every tick.
+    #[test]
+    fn a_rewind_under_sync_test_reuses_ring_world_allocations() {
+        use std::collections::HashSet;
+
+        let mut cx = Context::seeded(7);
+        cx.world_mut().spawn((crate::Rewind {
+            seconds: 4.0 * Tick::SECONDS,
+            ..crate::Rewind::default()
+        },));
+        let mover = cx.world_mut().spawn(Transform::IDENTITY);
+        let mut stack = Stack::default();
+        stack.push_layer(Rewinder(mover));
+        stack.sync_test();
+        stack.attach(&mut cx).expect("loaded");
+
+        // Warm the 4-tick ring and populate the single recycled spare.
+        for number in 0..8u64 {
+            assert!(stack.tick(&mut cx, Tick { number }));
+            assert!(!cx.exiting(), "tick {number}");
+        }
+        // After compare's `rewind::release`, live ring holds 4 unshared copies and the pool holds
+        // the 1 spare returned by SyncTest's copy.
+        assert_eq!(crate::rewind::shared(cx.world()), 0);
+        assert_eq!(crate::rewind::recycled(cx.world()), 1);
+
+        // Steady-state ticks circulate the exact same 5 `Arc<World>` pointers with zero allocations
+        // in `step_rewind` (and zero steady-state allocations across `stack.tick` once warmed).
+        let mut seen_ptrs: HashSet<usize> = crate::rewind::copies(cx.world())
+            .map(|w| std::ptr::from_ref(w) as usize)
+            .collect();
+        // Run one more tick so the spare in the pool also enters `copies(cx.world())`.
+        assert!(stack.tick(&mut cx, Tick { number: 8 }));
+        seen_ptrs.extend(crate::rewind::copies(cx.world()).map(|w| std::ptr::from_ref(w) as usize));
+        assert_eq!(seen_ptrs.len(), 5, "4 ring slots + 1 recycled spare");
+
+        // Compare steady-state allocations against a single fresh `World::clone()`: SyncTest's
+        // rerun copy bumps `World::serial`, so `Measured::fit` re-seeds its small metadata cache
+        // (8 small allocations) on `SyncTest::world`, while the recycled `Arc<World>` pool
+        // prevents the dozens of table/column/resource allocations a fresh `World::clone()` costs
+        // and circulates the exact same 5 `World` pointers across every tick.
+        let (clone_allocs, cloned) = crate::allocations::counted(|| cx.world().clone());
+        drop(cloned);
+        assert!(
+            clone_allocs > 16,
+            "a fresh World::clone allocates many buffers, got {clone_allocs}"
+        );
+
+        for number in 9..24u64 {
+            let (allocs, ran) =
+                crate::allocations::counted(|| stack.tick(&mut cx, Tick { number }));
+            assert!(ran && !cx.exiting(), "tick {number}");
+            assert!(
+                allocs < clone_allocs,
+                "tick {number}: steady SyncTest rewind ({allocs}) must avoid cloning World ({clone_allocs})"
+            );
+            for copy in crate::rewind::copies(cx.world()) {
+                let ptr = std::ptr::from_ref(copy) as usize;
+                assert!(
+                    seen_ptrs.contains(&ptr),
+                    "tick {number}: unexpected fresh World allocation"
+                );
+            }
+        }
+        assert_eq!(stack.sync_test_mut().map(|sync| sync.matched()), Some(24));
     }
 
     /// A command that its queue wouldn't requeue, such as one holding something opaque, stops the

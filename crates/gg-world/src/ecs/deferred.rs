@@ -255,6 +255,8 @@ impl World {
             &mut self.tables,
             &self.by_component,
             &self.components,
+            &self.non_empty,
+            &mut self.query_cache,
             self.change_tick.now(),
         );
         (query, &mut self.deferred)

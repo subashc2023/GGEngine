@@ -242,7 +242,7 @@ impl Micromap {
     pub(crate) fn new(device: &Arc<Device>, size: u64, name: &str) -> Result<Self> {
         let functions = device.micromap_fn();
         let usage = vk::BufferUsageFlags::MICROMAP_STORAGE_EXT;
-        let buffer = Buffer::new(device, size, usage, Memory::Gpu, name)?;
+        let buffer = Buffer::new(device, size, usage, Memory::Gpu, name.to_owned())?;
         let info = vk::MicromapCreateInfoEXT::default()
             .buffer(buffer.raw())
             .size(size)
@@ -370,7 +370,7 @@ impl Structure {
         let functions = device.acceleration_structure_fn();
         let usage = vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
-        let buffer = Buffer::new(device, size, usage, Memory::Gpu, name)?;
+        let buffer = Buffer::new(device, size, usage, Memory::Gpu, name.to_owned())?;
         let info = vk::AccelerationStructureCreateInfoKHR::default()
             .buffer(buffer.raw())
             .size(size)
@@ -423,7 +423,13 @@ impl Scratch {
         let alignment = device.scratch_alignment();
         let usage =
             vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
-        let buffer = Buffer::new(device, size + alignment, usage, Memory::Gpu, name)?;
+        let buffer = Buffer::new(
+            device,
+            size + alignment,
+            usage,
+            Memory::Gpu,
+            name.to_owned(),
+        )?;
         let address = buffer.address().next_multiple_of(alignment);
         Ok(Self {
             _buffer: buffer,

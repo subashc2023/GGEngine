@@ -127,6 +127,10 @@ pub enum ImageKind {
     ///
     /// [`Hdr`]: Self::Hdr
     Normals,
+    /// Lit-pixel mask (`R8G8B8A8_UNORM`) beside a view pass's colors, IDs and motion. Passes render
+    /// it with the primary color target's blend state, compute passes write it as storage, and
+    /// later passes sample it.
+    Lit,
 }
 
 impl ImageKind {
@@ -137,6 +141,7 @@ impl ImageKind {
             Self::Ids | Self::Visibility => vk::Format::R32G32_UINT,
             Self::Depth => vk::Format::D32_SFLOAT,
             Self::Scalar => vk::Format::R32_SFLOAT,
+            Self::Lit => vk::Format::R8G8B8A8_UNORM,
         }
     }
 
@@ -157,7 +162,7 @@ impl ImageKind {
                     | vk::ImageUsageFlags::STORAGE
                     | vk::ImageUsageFlags::TRANSFER_SRC
             }
-            Self::Motion | Self::Normals => {
+            Self::Motion | Self::Normals | Self::Lit => {
                 vk::ImageUsageFlags::COLOR_ATTACHMENT
                     | vk::ImageUsageFlags::SAMPLED
                     | vk::ImageUsageFlags::STORAGE
@@ -183,7 +188,8 @@ impl ImageKind {
             | Self::Motion
             | Self::Visibility
             | Self::Scalar
-            | Self::Normals => COLOR_RANGE,
+            | Self::Normals
+            | Self::Lit => COLOR_RANGE,
             Self::Depth => DEPTH_RANGE,
         }
     }
@@ -212,6 +218,9 @@ pub(crate) enum Use {
     /// The motion beside the pass's color target (with or without IDs), cleared first to 0. With
     /// `kept`, the motion stays as the image's last use left it.
     Motion { kept: bool },
+    /// The lit-pixel mask beside the pass's color target, cleared first to 0. With `kept`, the mask
+    /// stays as the image's last use left it.
+    Lit { kept: bool },
     /// The depth the pass's draws test and write, cleared first to 0, as far away as depth goes.
     /// With `kept`, the depth stays as the image's last use left it.
     Depth { kept: bool },
@@ -242,13 +251,15 @@ impl Use {
             discards,
         };
         match self {
-            Self::Color(Some(_)) | Self::Ids { kept: false } | Self::Motion { kept: false } => {
-                color(vk::AccessFlags2::NONE, true)
-            }
+            Self::Color(Some(_))
+            | Self::Ids { kept: false }
+            | Self::Motion { kept: false }
+            | Self::Lit { kept: false } => color(vk::AccessFlags2::NONE, true),
             // Blending reads what's there, like loading what's kept.
-            Self::Color(None) | Self::Ids { kept: true } | Self::Motion { kept: true } => {
-                color(vk::AccessFlags2::COLOR_ATTACHMENT_READ, false)
-            }
+            Self::Color(None)
+            | Self::Ids { kept: true }
+            | Self::Motion { kept: true }
+            | Self::Lit { kept: true } => color(vk::AccessFlags2::COLOR_ATTACHMENT_READ, false),
             // A clear or a load writes or reads at the early fragment tests, and a store writes at
             // the late ones.
             Self::Depth { kept } => Access {
@@ -297,7 +308,11 @@ impl Use {
     fn attaches(self) -> bool {
         matches!(
             self,
-            Self::Color(_) | Self::Ids { .. } | Self::Motion { .. } | Self::Depth { .. }
+            Self::Color(_)
+                | Self::Ids { .. }
+                | Self::Motion { .. }
+                | Self::Lit { .. }
+                | Self::Depth { .. }
         )
     }
 }
@@ -585,6 +600,19 @@ impl Graph {
     /// If a side is 0.
     pub fn normals(&mut self, name: &'static str, size: [u32; 2]) -> ImageId {
         self.transient(name, ImageKind::Normals, size)
+    }
+
+    /// A graph image holding the lit-pixel mask (`R8G8B8A8_UNORM`), `size` pixels, named `name`.
+    ///
+    /// Passes render it beside their colors ([`RenderPass::lit`]) through pipelines made for a
+    /// format [`with_lit`](crate::Format::with_lit). Compute passes write it as storage, and later
+    /// passes sample it.
+    ///
+    /// # Panics
+    ///
+    /// If a side is 0.
+    pub fn lit(&mut self, name: &'static str, size: [u32; 2]) -> ImageId {
+        self.transient(name, ImageKind::Lit, size)
     }
 
     /// The graph's own images added so far, in order, each with its debug name, kind and size.
@@ -907,11 +935,12 @@ impl RenderPass<'_> {
     /// Draws into `image` over what its last use left there.
     ///
     /// It works like [`clear`](Self::clear), [`visibility`](Self::visibility), [`ids`](Self::ids),
-    /// [`motion`](Self::motion) or [`depth`](Self::depth), except for the clear. `image` is one of:
+    /// [`motion`](Self::motion), [`lit`](Self::lit) or [`depth`](Self::depth), except for the
+    /// clear. `image` is one of:
     ///
     /// - a target or graph color image of either range, whose colors its draws blend over
     /// - a visibility buffer
-    /// - an image of IDs or motion
+    /// - an image of IDs, motion or lit mask
     /// - a graph image of depth, which its draws test against
     ///
     /// A target is kept as colors. [`keep_depth`](Self::keep_depth) keeps a depth target.
@@ -922,6 +951,7 @@ impl RenderPass<'_> {
         let use_ = match self.graph.kind(image) {
             Some(ImageKind::Ids) => Use::Ids { kept: true },
             Some(ImageKind::Motion) => Use::Motion { kept: true },
+            Some(ImageKind::Lit) => Use::Lit { kept: true },
             Some(ImageKind::Depth) => Use::Depth { kept: true },
             None
             | Some(
@@ -966,6 +996,14 @@ impl RenderPass<'_> {
     /// Pipelines made for a format [`with_motion`](crate::Format::with_motion) write it.
     pub fn motion(self, motion: ImageId) -> Self {
         self.with(motion, Use::Motion { kept: false })
+    }
+
+    /// Draws the draws' lit-pixel mask into `lit`, cleared first to 0.
+    ///
+    /// Pipelines made for a format [`with_lit`](crate::Format::with_lit) write it at location 3
+    /// beside colors, IDs and motion.
+    pub fn lit(self, lit: ImageId) -> Self {
+        self.with(lit, Use::Lit { kept: false })
     }
 
     /// Tests the draws against `depth`, a graph image of depth or a depth target, cleared first to
@@ -1052,17 +1090,19 @@ impl RenderPass<'_> {
         } = self;
         let uses = &graph.uses[start.0..];
         let count = |is: fn(&Use) -> bool| uses.iter().filter(|(_, use_)| is(use_)).count();
-        let (colors, ids, motions, depths) = (
+        let (colors, ids, motions, lits, depths) = (
             count(|use_| matches!(use_, Use::Color(_))),
             count(|use_| matches!(use_, Use::Ids { .. })),
             count(|use_| matches!(use_, Use::Motion { .. })),
+            count(|use_| matches!(use_, Use::Lit { .. })),
             count(|use_| matches!(use_, Use::Depth { .. })),
         );
         assert!(
-            (colors == 1 && ids <= 1 && motions <= 1 && depths <= 1)
-                || (colors, ids, motions, depths) == (0, 0, 0, 1),
+            (colors == 1 && ids <= 1 && motions <= 1 && lits <= 1 && depths <= 1)
+                || (colors, ids, motions, lits, depths) == (0, 0, 0, 0, 1),
             "pass {label:?} draws into one color target, beside at most one image of IDs, one of \
-             motion, and one of depth, or into one image of depth alone; it has {uses:?}"
+             motion, one of lit mask, and one of depth, or into one image of depth alone; it has \
+             {uses:?}"
         );
         let mut size = None;
         for (i, &(image, use_)) in uses.iter().enumerate() {
@@ -1087,6 +1127,7 @@ impl RenderPass<'_> {
                 ),
                 Use::Ids { .. } => kind == Some(ImageKind::Ids),
                 Use::Motion { .. } => kind == Some(ImageKind::Motion),
+                Use::Lit { .. } => kind == Some(ImageKind::Lit),
                 Use::Depth { .. } => kind.is_none_or(|kind| kind == ImageKind::Depth),
                 Use::Sampled => kind.is_none_or(ImageKind::sampled),
                 Use::ComputeSampled
@@ -2104,5 +2145,56 @@ mod tests {
             graph.render(label()).motion(motion).depth(depth).add();
         }));
         assert!(refused.is_err(), "motion without a color target");
+    }
+
+    #[test]
+    fn lit_attaches_cleared_or_kept_and_writes_as_storage() {
+        let mut graph = Graph::default();
+        let size = [4, 4];
+        let (hdr, ids, motion, lit, depth) = (
+            graph.hdr("hdr", size),
+            graph.ids("ids", size),
+            graph.motion("motion", size),
+            graph.lit("lit", size),
+            graph.depth("depth", size),
+        );
+        assert_eq!(ImageKind::Lit.format(), vk::Format::R8G8B8A8_UNORM);
+        assert!(ImageKind::Lit.sampled() && ImageKind::Lit.storage());
+        let first = graph
+            .render(label())
+            .clear(hdr, [0.0; 4])
+            .ids(ids)
+            .motion(motion)
+            .lit(lit)
+            .depth(depth)
+            .add();
+        assert_eq!(
+            graph.uses(first),
+            [
+                (hdr, Use::Color(Some([0.0; 4]))),
+                (ids, Use::Ids { kept: false }),
+                (motion, Use::Motion { kept: false }),
+                (lit, Use::Lit { kept: false }),
+                (depth, Use::Depth { kept: false }),
+            ]
+        );
+        let kept = graph
+            .render(label())
+            .keep(hdr)
+            .keep(ids)
+            .keep(motion)
+            .keep(lit)
+            .keep(depth)
+            .add();
+        assert_eq!(graph.uses(kept)[3], (lit, Use::Lit { kept: true }));
+        let sampled = graph.compute(label()).sample(lit).add();
+        assert_eq!(graph.uses(sampled), [(lit, Use::ComputeSampled)]);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut graph = Graph::default();
+            let lit = graph.lit("lit", [4, 4]);
+            let depth = graph.depth("depth", [4, 4]);
+            graph.render(label()).lit(lit).depth(depth).add();
+        }));
+        assert!(refused.is_err(), "lit without a color target");
     }
 }

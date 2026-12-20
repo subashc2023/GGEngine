@@ -102,6 +102,7 @@ mod vulkan;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use gg_core::math::DVec3;
@@ -157,13 +158,16 @@ pub use pick::{MAX_PICKS, PixelPick};
 pub use reflections::Reflections;
 pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader, files_slangc_named};
 pub use shadow::{ShadowDrawn, ShadowMoved, ShadowQuality};
-pub use sky::SkyImage;
+pub use sky::{SkyImage, SkySunData, find_sky_sun};
 pub use sprite::{CutBefore, Sprite, SpriteSheet};
 pub use taa::Antialiasing;
 pub use text::Glyph;
 pub use texture::{Map, Mipmaps, Texels, Texture, Textures};
 #[doc(hidden)]
-pub use texture::{add_levels, add_map_mipmaps, widen_by_normals, widen_roughness};
+pub use texture::{
+    add_levels, add_map_mipmaps, add_mask_mipmaps, downsample_mask, widen_by_normals,
+    widen_roughness,
+};
 pub use tonemap::Tonemapper;
 pub use upscale::MIN_RENDER_SCALE;
 pub use view::{ImagePlacement, Outline};
@@ -215,7 +219,7 @@ pub struct Renderer {
     bounce_settling: bool,
     /// What [`Renderer::images`] gives.
     images: Vec<FrameImage>,
-    /// An image sky's sun, as frames find it and read it back.
+    /// Tracks which image sky showing has reported its sun.
     sky_sun: SkySun,
     /// The images frames carry from one to the next, kept apart from their passes.
     carried: Carried,
@@ -271,7 +275,7 @@ pub struct Renderer {
 }
 
 enum Output {
-    Window(Swapchain),
+    Window(Box<Swapchain>),
     /// The image, and the size and color space it's to have. The next frame remakes the image if
     /// they differ.
     Offscreen(ColorImage, [u32; 2], ColorSpace),
@@ -283,14 +287,6 @@ impl Output {
         match self {
             Self::Window(swapchain) => swapchain.format(),
             Self::Offscreen(image, ..) => image.format(),
-        }
-    }
-
-    /// How the pixels rendered into it stand for light.
-    fn color_space(&self) -> ColorSpace {
-        match self {
-            Self::Window(swapchain) => swapchain.color_space(),
-            Self::Offscreen(image, ..) => image.color_space(),
         }
     }
 }
@@ -325,7 +321,12 @@ impl Renderer {
             settings.micromaps,
         )?;
         let swapchain = Swapchain::new(&device, surface, width, height, settings.vsync)?;
-        Self::new(&instance, &device, Output::Window(swapchain), settings)
+        Self::new(
+            &instance,
+            &device,
+            Output::Window(Box::new(swapchain)),
+            settings,
+        )
     }
 
     /// A renderer on `vulkan` into an offscreen image of `width` by `height` pixels.
@@ -474,7 +475,8 @@ impl Renderer {
             "window {key} is already open"
         );
         let surface = Surface::new(&self.instance, window, title)?;
-        let swapchain = Swapchain::new(&self.device, surface, width, height, self.vsync)?;
+        let mut swapchain = Swapchain::new(&self.device, surface, width, height, self.vsync)?;
+        swapchain.set_visible(true);
         self.window_keys.push(key);
         self.windows.push(swapchain);
         Ok(())
@@ -513,6 +515,27 @@ impl Renderer {
         }
         for window in &mut self.windows {
             window.set_vsync(vsync);
+        }
+    }
+
+    /// Sets whether the main window is shown on screen.
+    ///
+    /// A shown window bounds paced display waits by a deadline so a wedged display does not hang
+    /// the run. Headless, it does nothing.
+    pub fn set_visible(&mut self, visible: bool) {
+        if let Output::Window(swapchain) = &mut self.output {
+            swapchain.set_visible(visible);
+        }
+    }
+
+    /// Shared atomic visibility flag for the main window's swapchain, or `None` headless.
+    ///
+    /// Updating this from the window event thread immediately pauses or resumes any in-flight
+    /// paced display wait on the render thread without waiting for frame hand-off.
+    pub fn visibility(&self) -> Option<Arc<AtomicBool>> {
+        match &self.output {
+            Output::Window(swapchain) => Some(swapchain.visibility()),
+            Output::Offscreen(..) => None,
         }
     }
 

@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use gg_core::math::{Vec2, Vec4};
 use gg_renderer::{Texture, Viewport};
 use gg_ui::{
-    Ambient, AssetKind, Control, Device, FontId, ImageId, Measure, PadLook, Prompt, SoundId,
+    Ambient, AssetKind, Control, Device, FileId, FontId, ImageId, Measure, PadLook, Prompt, SoundId,
 };
 
+use super::GameUi;
 use crate::actions::PlayerBindings;
 use crate::assets::Assets;
 use crate::canvas::CANVAS_HEIGHT;
@@ -22,9 +23,28 @@ use crate::{
 /// The name of the engine's bold font among the assets.
 pub(crate) const BOLD: &str = "gg-engine/Inter Bold";
 
-/// The engine's own images that a file names `gg:NAME`, each with its PNG.
-pub(crate) const IMAGES: [(&str, &[u8]); 1] =
-    [("mark", include_bytes!("../../assets/front_end/mark.png"))];
+/// An engine-embedded image exposed to UIs as `gg:<name>`.
+#[derive(Clone, Copy)]
+pub(crate) struct OwnImage {
+    pub(crate) name: &'static str,
+    pub(crate) png: &'static [u8],
+    /// Optional maximum width in pixels; larger images are halved to fit on load.
+    pub(crate) max_width: Option<u32>,
+}
+
+/// The engine's own images that a file names `gg:NAME`, each with its PNG and optional max width.
+pub(crate) const IMAGES: [OwnImage; 2] = [
+    OwnImage {
+        name: "mark",
+        png: include_bytes!("../../assets/front_end/mark.png"),
+        max_width: None,
+    },
+    OwnImage {
+        name: "mark_small",
+        png: include_bytes!("../../assets/front_end/mark.png"),
+        max_width: Some(512),
+    },
+];
 
 /// What a UI takes input, steps and draws by, which the context lends beside its UIs.
 pub(crate) struct Lent<'a> {
@@ -143,6 +163,10 @@ pub(crate) struct Names {
     wanted: Vec<(AssetKind, Box<str>)>,
     /// What didn't load, as was warned, so no frame tries it again.
     failed: Vec<(AssetKind, Box<str>)>,
+    /// Loaded UI files' gg-ui [`FileId`]s, indexed by the file index returned from `Uis::add_file`.
+    pub(super) file_ids: Vec<FileId>,
+    /// Each added [`GameUi`]'s file index into [`file_ids`](Self::file_ids), indexed by `ui.0`.
+    pub(super) ui_files: Vec<usize>,
 }
 
 /// A sound that a style or a theme names.
@@ -227,6 +251,40 @@ impl Names {
     pub(crate) fn own_image(&self, name: &str) -> Option<Texture> {
         let own = self.images.iter().find(|(own, _)| *own == name);
         own.map(|&(_, texture)| texture)
+    }
+
+    /// Removes the engine's own image `name` and its cached size, returning its texture if loaded.
+    pub(crate) fn remove_own(&mut self, name: &str) -> Option<Texture> {
+        let pos = self.images.iter().position(|(own, _)| *own == name)?;
+        let (_, texture) = self.images.swap_remove(pos);
+        self.sizes.remove(&texture.index());
+        Some(texture)
+    }
+
+    /// Records the [`FileId`] for the file at `index` in `Uis`.
+    pub(crate) fn record_file(&mut self, index: usize, id: FileId) {
+        if self.file_ids.len() == index {
+            self.file_ids.push(id);
+        } else if index < self.file_ids.len() {
+            self.file_ids[index] = id;
+        }
+    }
+
+    /// Records the file index backing `ui`.
+    pub(crate) fn record_ui(&mut self, ui: GameUi, file: usize) {
+        let ui_index = ui.0 as usize;
+        if self.ui_files.len() == ui_index {
+            self.ui_files.push(file);
+        } else if ui_index < self.ui_files.len() {
+            self.ui_files[ui_index] = file;
+        }
+    }
+
+    /// Cached pixel dimensions of the engine's own image `name`, if currently loaded.
+    #[cfg(test)]
+    pub(crate) fn own_image_size(&self, name: &str) -> Option<Vec2> {
+        let texture = self.own_image(name)?;
+        self.sizes.get(&texture.index()).copied()
     }
 
     /// Notes `texture`'s new size, if a UI showed it. Returns whether one did.

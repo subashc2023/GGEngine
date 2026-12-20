@@ -107,6 +107,7 @@ impl<'a> Frame<'a> {
         let mut color_attachment = None;
         let mut ids_attachment = None;
         let mut motion_attachment = None;
+        let mut lit_attachment = None;
         let mut depth_attachment = None;
         for &(image, use_) in uses {
             let (_, view, _) = self.parts(image);
@@ -162,6 +163,13 @@ impl<'a> Frame<'a> {
                             color: vk::ClearColorValue { float32: [0.0; 4] },
                         }));
                 }
+                Use::Lit { kept } => {
+                    format = format.with_lit();
+                    lit_attachment =
+                        Some(attachment.load_op(load(kept)).clear_value(vk::ClearValue {
+                            color: vk::ClearColorValue { float32: [0.0; 4] },
+                        }));
+                }
                 Use::Depth { kept } => {
                     format = format.with_depth();
                     depth_attachment =
@@ -179,12 +187,17 @@ impl<'a> Frame<'a> {
                 | Use::CopyDestination => {}
             }
         }
-        // Pack present color attachments contiguously in order: color, IDs, motion.
-        let mut attachments = [vk::RenderingAttachmentInfo::default(); 3];
+        // Pack present color attachments contiguously in order: color, IDs, motion, lit.
+        let mut attachments = [vk::RenderingAttachmentInfo::default(); 4];
         let mut colors = 0;
-        for attachment in [color_attachment, ids_attachment, motion_attachment]
-            .into_iter()
-            .flatten()
+        for attachment in [
+            color_attachment,
+            ids_attachment,
+            motion_attachment,
+            lit_attachment,
+        ]
+        .into_iter()
+        .flatten()
         {
             attachments[colors] = attachment;
             colors += 1;
@@ -261,8 +274,8 @@ impl<'a> Pass<'_, 'a> {
         [self.extent.width, self.extent.height]
     }
 
-    /// The formats of the pass's color target, IDs, motion and depth, for those it has. Its
-    /// pipelines must be made for them.
+    /// The formats of the pass's color target, IDs, motion, lit mask and depth, for those it has.
+    /// Its pipelines must be made for them.
     pub fn format(&self) -> Format {
         self.format
     }
@@ -341,13 +354,13 @@ impl<'a> Pass<'_, 'a> {
             pipeline.format(),
             self.format,
             "a pipeline is made for the formats of the pass it draws in: its target's, its IDs', \
-             its motion's and its depth image's"
+             its motion's, its lit mask's and its depth image's"
         );
         self.pipeline_set = true;
         self.mesh_pipeline = pipeline.mesh();
-        // SAFETY: the commands are recording inside a pass whose formats (target's, IDs', motion's
-        // and depth image's) are the pipeline's, and the pipeline retires until the frame has
-        // finished.
+        // SAFETY: the commands are recording inside a pass whose formats (target's, IDs', motion's,
+        // lit mask's and depth image's) are the pipeline's, and the pipeline retires until the
+        // frame has finished.
         unsafe {
             self.frame.frames.device.raw().cmd_bind_pipeline(
                 self.commands(),

@@ -5,7 +5,7 @@
 //! Past three quarters of the limit, large resources get no blocks of their own. VMA refuses to
 //! go beyond the limit.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -293,6 +293,15 @@ impl Allocator {
         memory: Memory,
         name: &str,
     ) -> Result<(vk::Image, Allocation)> {
+        let vk::Extent3D { width, height, .. } = info.extent;
+        let (format, levels) = (info.format, info.mip_levels);
+        let subject = || {
+            format!(
+                "image {name:?} of {width}x{height} {format:?} pixels in {levels} level(s), in \
+                 {memory:?} memory"
+            )
+        };
+        self.within_limit(image_estimate_bytes(info), "vmaCreateImage", subject)?;
         let mut image = vk::Image::null();
         let mut raw = ptr::null_mut();
         // SAFETY: as in `create_buffer`.
@@ -308,8 +317,6 @@ impl Allocator {
                 &mut allocation_info,
             )
         };
-        let vk::Extent3D { width, height, .. } = info.extent;
-        let (format, levels) = (info.format, info.mip_levels);
         check(
             "vmaCreateImage",
             format_args!(
@@ -536,6 +543,50 @@ fn allocation(raw: VmaAllocation, info: &VmaAllocationInfo) -> Allocation {
     }
 }
 
+/// Estimates GPU memory bytes for `info` so synthetic [`Allocator::limit`] checks cover dedicated
+/// and pooled image creations (`StorageImage`, `Texture`, `ColorImage`).
+fn image_estimate_bytes(info: &vk::ImageCreateInfo<'_>) -> u64 {
+    let w = u64::from(info.extent.width.max(1));
+    let h = u64::from(info.extent.height.max(1));
+    let d = u64::from(info.extent.depth.max(1));
+    let layers = u64::from(info.array_layers.max(1));
+    let samples = u64::from(info.samples.as_raw().max(1));
+    let slice_bytes = match info.format {
+        vk::Format::BC5_UNORM_BLOCK
+        | vk::Format::BC6H_UFLOAT_BLOCK
+        | vk::Format::BC7_SRGB_BLOCK
+        | vk::Format::BC7_UNORM_BLOCK => w
+            .div_ceil(4)
+            .saturating_mul(h.div_ceil(4))
+            .saturating_mul(16),
+        vk::Format::R8_UNORM => w.saturating_mul(h),
+        vk::Format::R16_SFLOAT | vk::Format::R16_UNORM | vk::Format::R8G8_UNORM => {
+            w.saturating_mul(h).saturating_mul(2)
+        }
+        vk::Format::R16G16B16A16_SFLOAT | vk::Format::R32G32_UINT | vk::Format::R32G32_SFLOAT => {
+            w.saturating_mul(h).saturating_mul(8)
+        }
+        vk::Format::R32G32B32A32_SFLOAT | vk::Format::R32G32B32A32_UINT => {
+            w.saturating_mul(h).saturating_mul(16)
+        }
+        _ => w.saturating_mul(h).saturating_mul(4),
+    };
+    let base = slice_bytes
+        .saturating_mul(d)
+        .saturating_mul(layers)
+        .saturating_mul(samples);
+    if info.mip_levels > 1 {
+        let mips = if info.image_type == vk::ImageType::TYPE_3D {
+            base / 7
+        } else {
+            base / 3
+        };
+        base.saturating_add(mips)
+    } else {
+        base
+    }
+}
+
 fn check(call: &str, subject: impl fmt::Display, result: vk::Result) -> Result<()> {
     if result == vk::Result::SUCCESS {
         Ok(())
@@ -565,12 +616,23 @@ unsafe extern "C" fn name_memory(
     else {
         return;
     };
-    let Ok(name) = CString::new(format!("VMA memory, type {memory_type}, {size} bytes")) else {
+    let mut buf = [0u8; 96];
+    let mut cursor = std::io::Cursor::new(&mut buf[..95]);
+    if std::io::Write::write_fmt(
+        &mut cursor,
+        format_args!("VMA memory, type {memory_type}, {size} bytes"),
+    )
+    .is_err()
+    {
+        return;
+    }
+    let len = cursor.position() as usize;
+    let Ok(name) = std::ffi::CStr::from_bytes_with_nul(&buf[..=len]) else {
         return;
     };
     let info = vk::DebugUtilsObjectNameInfoEXT::default()
         .object_handle(memory)
-        .object_name(&name);
+        .object_name(name);
     #[expect(clippy::let_underscore_must_use, reason = "a name only aids debugging")]
     // SAFETY: the memory was just allocated, so no other thread uses it yet. A failed name is
     // ignored: names only aid debugging.
@@ -609,4 +671,65 @@ unsafe fn literal(text: *const c_char) -> String {
     unsafe { CStr::from_ptr(text) }
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_estimate_bytes_handles_samples_3d_mips_and_saturation() {
+        let base_2d = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .extent(vk::Extent3D {
+                width: 64,
+                height: 64,
+                depth: 1,
+            })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1);
+        assert_eq!(image_estimate_bytes(&base_2d), 64 * 64 * 4);
+
+        let msaa_4x = vk::ImageCreateInfo {
+            samples: vk::SampleCountFlags::TYPE_4,
+            ..base_2d
+        };
+        assert_eq!(image_estimate_bytes(&msaa_4x), 64 * 64 * 4 * 4);
+
+        let mipped_2d = vk::ImageCreateInfo {
+            mip_levels: 7,
+            ..base_2d
+        };
+        let bytes_2d = 64 * 64 * 4;
+        assert_eq!(image_estimate_bytes(&mipped_2d), bytes_2d + bytes_2d / 3);
+
+        let mipped_3d = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_3D)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .extent(vk::Extent3D {
+                width: 16,
+                height: 16,
+                depth: 16,
+            })
+            .mip_levels(5)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1);
+        let bytes_3d = 16 * 16 * 16 * 4;
+        assert_eq!(image_estimate_bytes(&mipped_3d), bytes_3d + bytes_3d / 7);
+
+        let huge = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_3D)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .extent(vk::Extent3D {
+                width: u32::MAX,
+                height: u32::MAX,
+                depth: u32::MAX,
+            })
+            .mip_levels(32)
+            .array_layers(u32::MAX)
+            .samples(vk::SampleCountFlags::TYPE_64);
+        assert_eq!(image_estimate_bytes(&huge), u64::MAX);
+    }
 }

@@ -233,7 +233,8 @@ pub(crate) const TARGETS: usize = 2;
 /// It's apart from [`AoPass`] because a frame takes its images as targets while recording.
 #[derive(Default)]
 pub(crate) struct History {
-    images: Option<[StorageImage; TARGETS]>,
+    active: Option<[StorageImage; TARGETS]>,
+    staged: Option<[StorageImage; TARGETS]>,
     last: Option<Accumulated>,
     /// Frames accumulated. The count picks each frame's noise among [`PHASES`].
     ///
@@ -269,26 +270,40 @@ impl History {
         }
     }
 
-    /// Makes its images at `size` if there are none or they're another size, forgetting what was
-    /// accumulated.
+    /// Stages new images at `size` if none exist or their size differs, keeping `active` and
+    /// `last` intact until `Frames::begin` succeeds.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<()> {
-        if (self.images.as_ref()).is_some_and(|images| images[0].size() == size) {
+        self.staged = None;
+        if (self.active.as_ref()).is_some_and(|images| images[0].size() == size) {
             return Ok(());
         }
-        self.forget();
         let image = |name| StorageImage::new(device, size, 1, false, name);
-        self.images = Some([
+        self.staged = Some([
             image("ambient occlusion history 0")?,
             image("ambient occlusion history 1")?,
         ]);
         Ok(())
     }
 
+    /// Promotes staged images into `active` after `Frames::begin` succeeds.
+    pub(crate) fn commit(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            self.last = None;
+        }
+    }
+
+    /// Drops staged images without disturbing `active` or `last`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
+    }
+
     /// Drops its images and what they accumulated, like a frame without ambient occlusion does.
     /// Images made again hold nothing until a frame accumulates.
     pub(crate) fn forget(&mut self) {
         // They retire once the GPU is done with them.
-        self.images = None;
+        self.active = None;
+        self.staged = None;
         self.last = None;
     }
 
@@ -296,10 +311,12 @@ impl History {
     /// against.
     ///
     /// It's the last accumulating frame's matrix, if that frame was the one before, it was at
-    /// `size`, and the view isn't `cut`.
+    /// `size`, the view isn't `cut`, and no fresh replacement images are staged.
     pub(crate) fn against(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Mat4> {
         (self.last)
-            .filter(|last| !cut && last.frame + 1 == frame && last.size == size)
+            .filter(|last| {
+                !cut && self.staged.is_none() && last.frame + 1 == frame && last.size == size
+            })
             .map(|last| last.clip_from_world)
     }
 
@@ -347,7 +364,11 @@ impl History {
     ///
     /// - [`prepare`](Self::prepare) hasn't made them.
     pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
-        let images = (self.images.as_mut()).expect("a frame binds AO's history once it's prepared");
+        let images = self
+            .staged
+            .as_mut()
+            .or(self.active.as_mut())
+            .expect("a frame binds AO's history once it's prepared");
         images.each_mut().map(Target::Storage)
     }
 }

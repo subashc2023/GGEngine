@@ -67,7 +67,31 @@ pub(super) struct Cell {
     pub(super) polygon: u32,
 }
 
+/// Fixed 64-bit sizes for [`NavMesh::measured_bytes`], so every platform and peer counts alike.
+const NAVMESH_BASE_BYTES: u64 = 192;
+const POLYGON_BYTES: u64 = 24;
+const PORTAL_BYTES: u64 = 20;
+const COLUMN_BYTES: u64 = 4;
+const CELL_BYTES: u64 = 8;
+
+const _: () = {
+    assert!(std::mem::size_of::<NavMesh>() + 16 <= NAVMESH_BASE_BYTES as usize);
+    assert!(std::mem::size_of::<Polygon>() <= POLYGON_BYTES as usize);
+    assert!(std::mem::size_of::<Portal>() <= PORTAL_BYTES as usize);
+    assert!(std::mem::size_of::<u32>() <= COLUMN_BYTES as usize);
+    assert!(std::mem::size_of::<Cell>() <= CELL_BYTES as usize);
+};
+
 impl NavMesh {
+    /// Deterministic heap bytes held by this baked navmesh, using fixed 64-bit element sizes.
+    pub(super) fn measured_bytes(&self) -> u64 {
+        NAVMESH_BASE_BYTES
+            .saturating_add((self.polygons.len() as u64).saturating_mul(POLYGON_BYTES))
+            .saturating_add((self.portals.len() as u64).saturating_mul(PORTAL_BYTES))
+            .saturating_add((self.columns.len() as u64).saturating_mul(COLUMN_BYTES))
+            .saturating_add((self.cells.len() as u64).saturating_mul(CELL_BYTES))
+    }
+
     /// Grid corner `corner`'s X and Z in the world.
     pub(super) fn corner(&self, [x, z]: [u32; 2]) -> Vec2 {
         let size = self.cell_size;

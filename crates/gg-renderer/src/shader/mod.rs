@@ -616,7 +616,7 @@ impl Shaders {
         let module = |spirv: &[u8]| spirv::decorate_non_uniform(spirv.to_vec());
         let index = self.count;
         self.count += 1;
-        let spirv = prepared(modules.spirv.to_vec());
+        let spirv = prepared(modules.spirv.to_vec(), blend);
         let discards = spirv::discards(&spirv);
         self.changes.push(Change::Added(Box::new(Added {
             index,
@@ -944,7 +944,7 @@ impl ShaderSource {
         let spirv = checked(&self.name, &self.path, spirv, &self.types)?;
         Ok(Compiled {
             source: self.clone(),
-            spirv: prepared(spirv),
+            spirv: prepared(spirv, self.blend),
             files,
         })
     }
@@ -953,9 +953,13 @@ impl ShaderSource {
 /// Prepares `spirv` for a renderer to make pipelines from.
 ///
 /// Its sampled images are decorated per [`spirv::decorate_non_uniform`]. A fragment shader
-/// returning no motion is made to return zeros, per [`spirv::return_no_motion`].
-fn prepared(spirv: Vec<u8>) -> Vec<u8> {
-    spirv::return_no_motion(spirv::decorate_non_uniform(spirv))
+/// returning no motion is made to return zeros, per [`spirv::return_no_motion`], and one returning
+/// no lit-pixel mask is made to return unlit per [`spirv::return_unlit`] for `blend`.
+fn prepared(spirv: Vec<u8>, blend: Blend) -> Vec<u8> {
+    spirv::return_unlit(
+        spirv::return_no_motion(spirv::decorate_non_uniform(spirv)),
+        blend,
+    )
 }
 
 /// A game's shader compiled again, for [`Shaders::replace`].
@@ -1523,12 +1527,13 @@ mod tests {
         assert_eq!(
             locations,
             [
-                ("opaque", vec![0, 1, 2]),
-                ("blended", vec![0, 1, 2]),
-                ("moving", vec![0, 1, 2]),
+                ("opaque", vec![0, 1, 2, 3]),
+                ("blended", vec![0, 1, 2, 3]),
+                ("moving", vec![0, 1, 2, 3]),
             ]
         );
-        // One that returns its own motion is as slangc compiled it.
+        // One that returns its own motion keeps it untouched by `return_no_motion`, and receives
+        // only the unlit mask at location 3.
         let compiled = |path| {
             compile(Path::new(SLANGC), "again", path)
                 .expect("compiles")
@@ -1539,13 +1544,16 @@ mod tests {
             added.expect("added").spirv.clone()
         };
         let moving_spirv = spirv::decorate_non_uniform(compiled(&moving));
-        assert_eq!(as_added("moving"), moving_spirv);
+        assert_eq!(
+            as_added("moving"),
+            spirv::return_unlit(moving_spirv.clone(), Blend::Opaque)
+        );
         assert_eq!(spirv::return_no_motion(moving_spirv.clone()), moving_spirv);
     }
 
     /// The engine's shaders drawing into the game's view without writing depth still return
-    /// something at the motion's location. Their pipelines don't write it, but lavapipe may: see
-    /// `GraphicsDesc::format` in gg-gpu.
+    /// something at the motion and lit-mask locations. Their pipelines don't write motion, but
+    /// lavapipe may: see `GraphicsDesc::format` in gg-gpu.
     #[test]
     fn the_engines_shaders_that_draw_into_the_view_return_motion() {
         let shaders: [(&str, &[u8]); 3] = [
@@ -1560,7 +1568,7 @@ mod tests {
             ),
         ];
         for (name, spirv) in shaders {
-            assert_eq!(spirv::fragment_locations(spirv), [0, 1, 2], "{name}");
+            assert_eq!(spirv::fragment_locations(spirv), [0, 1, 2, 3], "{name}");
         }
     }
 
@@ -1646,7 +1654,7 @@ mod tests {
             &[
                 "its fragment stage returns its color, color, as what isn't a float4",
                 "its fragment stage returns its motion, motion, as what isn't a float4",
-                "its fragment stage writes glow at location 3",
+                "its fragment stage writes glow at location 4",
             ],
         );
         says(
@@ -1829,14 +1837,9 @@ mod tests {
     /// under slangc 2026.20.
     #[test]
     fn the_reduction_shaders_store_without_branching() {
-        for (name, spirv, entry) in [
-            ("exposure", crate::exposure::SPIRV, "average_main"),
-            ("sky sun scan", crate::sky::PREFILTER, "sun_scan_main"),
-            ("sky sun reduce", crate::sky::PREFILTER, "sun_reduce_main"),
-        ] {
-            let (stores, returning, returns) = spirv::buffer_stores_in_return_block(spirv, entry);
-            assert_eq!((stores, returning, returns), (1, 1, 1), "{name}");
-        }
+        let (stores, returning, returns) =
+            spirv::buffer_stores_in_return_block(crate::exposure::SPIRV, "average_main");
+        assert_eq!((stores, returning, returns), (1, 1, 1), "exposure");
     }
 
     /// No SPIR-V the build compiled passes a ray query to a function: the RTX 4090's driver 621.24

@@ -29,6 +29,16 @@ const DOWN: u32 = 9;
 const SLICES: u32 = 24;
 const CLUSTERS: u32 = ACROSS * DOWN * SLICES;
 
+/// Camera-centered world-space light grid dimensions for off-frustum RT reflection hits.
+const WORLD_X: u32 = 16;
+const WORLD_Y: u32 = 8;
+const WORLD_Z: u32 = 16;
+const WORLD_CELLS: u32 = WORLD_X * WORLD_Y * WORLD_Z;
+/// Header words before the world grid's counts and index lists: `(origin.x, origin.y, origin.z, inv_cell)`.
+const WORLD_HEADER: u32 = 4;
+/// Number of log2 stack-histogram bins used to choose the outlier-resistant world-grid cell size.
+const WORLD_HIST_BINS: usize = 16;
+
 /// The most lights a frame keeps.
 ///
 /// It bounds the clusters' buffer to under 2 MiB and the binning to 14 million tests of a light
@@ -72,6 +82,8 @@ struct Chosen {
     /// How far ahead of the view the farthest binned light reaches. A perspective's slices end
     /// there.
     reach: f32,
+    /// Outlier-resistant cell size of the camera-centered world-space light grid, in world units.
+    world_cell_size: f32,
     /// The shadows' caster, by its index among `lights`.
     caster: Option<(u32, Vec3, f32)>,
     /// The kept lights' indices among the frame's, in order. Past [`MAX_LIGHTS`], it first holds
@@ -218,6 +230,59 @@ fn rank(
     2 + eff_gap.to_bits()
 }
 
+/// Accumulates one binned light's required world-grid cell size into a 16-bin log2 stack histogram.
+#[inline]
+fn record_world_scale(
+    position: Vec3,
+    range: f32,
+    eye: Vec3,
+    hist: &mut [u32; WORLD_HIST_BINS],
+    total: &mut u32,
+    max_s: &mut f32,
+) {
+    let d = (position - eye).abs();
+    let sx = (d.x + range) / (0.5 * WORLD_X as f32);
+    let sy = (d.y + range) / (0.5 * WORLD_Y as f32);
+    let sz = (d.z + range) / (0.5 * WORLD_Z as f32);
+    let s = sx.max(sy).max(sz);
+    if !s.is_finite() || s <= 0.0 {
+        return;
+    }
+    *max_s = max_s.max(s);
+    // Bin 0 covers (0, 0.5]; bin b (1..=14) covers (0.5 * 2^(b-1), 0.5 * 2^b]; bin 15 covers > 8192.
+    let bin = if s <= 0.5 {
+        0
+    } else if s > 8192.0 {
+        WORLD_HIST_BINS - 1
+    } else {
+        (libm::ceilf(libm::log2f(s * 2.0)) as usize).min(WORLD_HIST_BINS - 1)
+    };
+    hist[bin] += 1;
+    *total += 1;
+}
+
+/// Computes the 95th-percentile outlier-resistant world-grid cell size from the 16-bin histogram.
+fn finalize_world_cell_size(hist: &[u32; WORLD_HIST_BINS], total: u32, max_s: f32) -> f32 {
+    if total == 0 || !max_s.is_finite() || max_s <= 0.0 {
+        return 4.0;
+    }
+    let target = ((u64::from(total) * 95).div_ceil(100) as u32).max(1);
+    let mut seen = 0u32;
+    let mut p95_bound = max_s;
+    for (bin, &count) in hist.iter().enumerate() {
+        seen += count;
+        if seen >= target {
+            p95_bound = if bin + 1 < WORLD_HIST_BINS {
+                0.5 * (1u32 << bin) as f32
+            } else {
+                max_s
+            };
+            break;
+        }
+    }
+    max_s.min(p95_bound).max(0.5)
+}
+
 impl Chosen {
     /// Keeps at most [`MAX_LIGHTS`] of `lights` (applying `sun_override`) and orders them as
     /// shaders read them.
@@ -259,6 +324,9 @@ impl Chosen {
         self.binned_scratch.clear();
         self.caster = None;
         self.reach = f32::MIN;
+        let mut hist = [0u32; WORLD_HIST_BINS];
+        let mut hist_total = 0u32;
+        let mut max_s = 0.0_f32;
 
         if effective_count <= MAX_LIGHTS {
             self.has_prev_keys = false;
@@ -279,6 +347,14 @@ impl Chosen {
                             let range = light.range.expect("a light that's binned has a range");
                             let reach = ahead.dot(light.position - eye) + range;
                             self.reach = self.reach.max(reach);
+                            record_world_scale(
+                                light.position,
+                                range,
+                                eye,
+                                &mut hist,
+                                &mut hist_total,
+                                &mut max_s,
+                            );
                         }
                     }
                 }
@@ -301,12 +377,21 @@ impl Chosen {
                             let range = light.range.expect("a light that's binned has a range");
                             let reach = ahead.dot(light.position - eye) + range;
                             self.reach = self.reach.max(reach);
+                            record_world_scale(
+                                light.position,
+                                range,
+                                eye,
+                                &mut hist,
+                                &mut hist_total,
+                                &mut max_s,
+                            );
                         }
                     }
                 }
             }
             self.everywhere = self.lights.len() as u32;
             self.lights.extend_from_slice(&self.binned_scratch);
+            self.world_cell_size = finalize_world_cell_size(&hist, hist_total, max_s);
             return;
         }
 
@@ -383,10 +468,19 @@ impl Chosen {
                 let range = light.range.expect("a light that's binned has a range");
                 let reach = ahead.dot(light.position - eye) + range;
                 self.reach = self.reach.max(reach);
+                record_world_scale(
+                    light.position,
+                    range,
+                    eye,
+                    &mut hist,
+                    &mut hist_total,
+                    &mut max_s,
+                );
             }
         }
         self.everywhere = self.lights.len() as u32;
         self.lights.extend_from_slice(&self.binned_scratch);
+        self.world_cell_size = finalize_world_cell_size(&hist, hist_total, max_s);
         std::mem::swap(&mut self.prev_keys, &mut self.next_keys);
         self.has_prev_keys = true;
     }
@@ -401,6 +495,8 @@ pub(crate) struct ClusterPlan {
     words: u32,
     /// The light copies' words. The cluster counts and indices start after them.
     bits: u32,
+    /// Word offset from the buffer's start to the world-space light grid header.
+    world_offset: u32,
 }
 
 /// `Clusters` in `shaders/mesh.slang`, field for field. `Clusters` documents the fields.
@@ -422,7 +518,7 @@ pub(crate) struct ClusterData {
     across: u32,
     down: u32,
     slices: u32,
-    unused: u32,
+    world_offset: u32,
 }
 
 const _: () = {
@@ -432,7 +528,7 @@ const _: () = {
     assert!(offset_of!(ClusterData, w) == 44);
     assert!(offset_of!(ClusterData, depth) == 60);
     assert!(offset_of!(ClusterData, slice_scale) == 76);
-    assert!(offset_of!(ClusterData, unused) == 100);
+    assert!(offset_of!(ClusterData, world_offset) == 100);
     assert!(size_of::<ClusterData>() == 104);
 };
 
@@ -458,6 +554,8 @@ struct BinPush {
     slice_bias: f32,
     perspective: u32,
     light_words: u32,
+    world_cell_size: f32,
+    world_offset: u32,
 }
 
 const _: () = {
@@ -469,8 +567,9 @@ const _: () = {
     assert!(offset_of!(BinPush, clusters) == 64);
     assert!(offset_of!(BinPush, first) == 72);
     assert!(offset_of!(BinPush, light_words) == 116);
-    assert!(size_of::<BinPush>() == 120);
-    assert!(size_of::<BinPush>() <= 128);
+    assert!(offset_of!(BinPush, world_cell_size) == 120);
+    assert!(offset_of!(BinPush, world_offset) == 124);
+    assert!(size_of::<BinPush>() == 128);
 };
 
 impl Lighting {
@@ -546,7 +645,11 @@ impl Lighting {
         let words = binned.min(MAX_CLUSTER_LIGHTS);
         let bits = size_of_val(self.chosen.lights.as_slice()) / 4;
         let bits = u32::try_from(bits).expect("the lights' copies take fewer than 2^32 words");
-        let bytes = (u64::from(bits) + u64::from(CLUSTERS) * (1 + u64::from(words))) * 4;
+        let frustum_words = u64::from(CLUSTERS) * (1 + u64::from(words));
+        let world_offset = u32::try_from(u64::from(bits) + frustum_words)
+            .expect("the clusters' words take fewer than 2^32 words");
+        let world_words = u64::from(WORLD_HEADER) + u64::from(WORLD_CELLS) * (1 + u64::from(words));
+        let bytes = (u64::from(world_offset) + world_words) * 4;
         let buffer = graph.buffer("light clusters", bytes);
         let pass = (graph.compute(label!("light clusters")).on_compute_queue())
             .write_buffer(buffer)
@@ -556,6 +659,7 @@ impl Lighting {
             pass,
             words,
             bits,
+            world_offset,
         })
     }
 
@@ -585,6 +689,7 @@ impl Lighting {
         let data = ClusterData {
             words: plan.words,
             bits: plan.bits,
+            world_offset: plan.world_offset,
             ..clusters(self.chosen.everywhere, self.chosen.reach, viewpoint, aspect)
         };
         let projection = viewpoint.projection_matrix(aspect);
@@ -612,6 +717,8 @@ impl Lighting {
             slice_bias: data.slice_bias,
             perspective: data.perspective,
             light_words: plan.bits,
+            world_cell_size: self.chosen.world_cell_size,
+            world_offset: plan.world_offset,
         };
         let binning = self
             .binning
@@ -619,7 +726,7 @@ impl Lighting {
             .expect("light cluster pipeline prepared before frame");
         pass.set_pipeline(binning);
         pass.push_constants(bytemuck::bytes_of(&push));
-        pass.dispatch([CLUSTERS, 1, 1]);
+        pass.dispatch([CLUSTERS + WORLD_CELLS, 1, 1]);
         (copies, data)
     }
 }
@@ -661,7 +768,7 @@ fn clusters(everywhere: u32, reach: f32, viewpoint: &Viewpoint, aspect: f32) -> 
         across: ACROSS,
         down: DOWN,
         slices: SLICES,
-        unused: 0,
+        world_offset: 0,
     }
 }
 
@@ -1031,5 +1138,77 @@ mod tests {
             placed(&data, seen(4.0, 0.0, 0.0)),
             [8.0, 4.5, 12.0]
         ));
+    }
+
+    /// Far outlier lights do not blow up the world-space light grid's cell size, tiny ranges stay
+    /// floored at 0.5, tight scenes keep their exact max scale, and scenes without binned lights
+    /// fall back to 4.0.
+    #[test]
+    fn world_grid_cell_size_ignores_far_outliers() {
+        let viewpoint = Viewpoint {
+            position: DVec3::ZERO,
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: FRAC_PI_2,
+                near: 0.1,
+            },
+        };
+        let mut chosen = Chosen::default();
+
+        // No binned lights -> default 4.0.
+        chosen.order(
+            &[directional(None)],
+            SunOverride::None,
+            None,
+            &viewpoint,
+            DVec3::ZERO,
+            false,
+        );
+        assert_eq!(chosen.world_cell_size, 4.0);
+
+        // 50 local point lights within 8 m (range 2 m -> s <= 1.25) plus 2 extreme outliers at
+        // 10,000 m (range 50 m -> s ~ 1256). The 95th-percentile bin caps cell size at <= 2.0.
+        let mut with_outliers: Vec<_> = (0..50)
+            .map(|i| point(Vec3::new((i % 10) as f32 * 0.8, 0.0, 0.0), Some(2.0)))
+            .collect();
+        with_outliers.push(point(Vec3::new(10_000.0, 0.0, 0.0), Some(50.0)));
+        with_outliers.push(point(Vec3::new(-10_000.0, 0.0, 0.0), Some(50.0)));
+        chosen.order(
+            &with_outliers,
+            SunOverride::None,
+            None,
+            &viewpoint,
+            DVec3::ZERO,
+            false,
+        );
+        assert!(
+            (0.5..=2.0).contains(&chosen.world_cell_size),
+            "outliers expanded world_cell_size to {}",
+            chosen.world_cell_size
+        );
+
+        // Tiny local cluster floors at 0.5.
+        let tiny = [point(Vec3::new(0.1, 0.0, 0.0), Some(0.2))];
+        chosen.order(
+            &tiny,
+            SunOverride::None,
+            None,
+            &viewpoint,
+            DVec3::ZERO,
+            false,
+        );
+        assert_eq!(chosen.world_cell_size, 0.5);
+
+        // Clean scene without outliers keeps tight max_s (|20| + 4) / 8 = 3.0.
+        let clean = [point(Vec3::new(20.0, 0.0, 0.0), Some(4.0))];
+        chosen.order(
+            &clean,
+            SunOverride::None,
+            None,
+            &viewpoint,
+            DVec3::ZERO,
+            false,
+        );
+        assert_eq!(chosen.world_cell_size, 3.0);
     }
 }

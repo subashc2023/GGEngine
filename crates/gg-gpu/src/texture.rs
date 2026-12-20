@@ -10,7 +10,7 @@ use ash::vk;
 use gg_core::Result;
 
 use crate::device::Retired;
-use crate::image::image_view;
+use crate::image::image_view_swizzled;
 use crate::vma::{Allocation, Memory};
 use crate::{COLOR_RANGE, Device, UploadPath};
 
@@ -63,6 +63,10 @@ pub enum TextureFormat {
     ///
     /// Alpha reads as it is. For color as images store it.
     Rgba8Srgb,
+    /// Single 8-bit normalized channel, 1 byte a pixel, swizzled as `(1, 1, 1, R)` in shaders.
+    ///
+    /// For alpha masks, taking a quarter of RGBA8's memory.
+    R8Unorm,
     /// Color compressed as BC7, in blocks of 4 by 4 pixels of 16 bytes each.
     ///
     /// It is sRGB-encoded like [`TextureFormat::Rgba8Srgb`]: color reads decoded to linear before
@@ -91,9 +95,10 @@ pub enum TextureFormat {
 
 impl TextureFormat {
     /// Every format.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Rgba8Unorm,
         Self::Rgba8Srgb,
+        Self::R8Unorm,
         Self::Bc7Srgb,
         Self::Bc7Unorm,
         Self::Bc5Unorm,
@@ -105,11 +110,31 @@ impl TextureFormat {
         match self {
             Self::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
             Self::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
+            Self::R8Unorm => vk::Format::R8_UNORM,
             Self::Bc7Srgb => vk::Format::BC7_SRGB_BLOCK,
             Self::Bc7Unorm => vk::Format::BC7_UNORM_BLOCK,
             Self::Bc5Unorm => vk::Format::BC5_UNORM_BLOCK,
             Self::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
             Self::Bc6hUfloat => vk::Format::BC6H_UFLOAT_BLOCK,
+        }
+    }
+
+    /// Channel mapping for views of this format.
+    pub(crate) fn components(self) -> vk::ComponentMapping {
+        match self {
+            Self::R8Unorm => vk::ComponentMapping {
+                r: vk::ComponentSwizzle::ONE,
+                g: vk::ComponentSwizzle::ONE,
+                b: vk::ComponentSwizzle::ONE,
+                a: vk::ComponentSwizzle::R,
+            },
+            Self::Rgba8Unorm
+            | Self::Rgba8Srgb
+            | Self::Bc7Srgb
+            | Self::Bc7Unorm
+            | Self::Bc5Unorm
+            | Self::Rgba16Float
+            | Self::Bc6hUfloat => vk::ComponentMapping::default(),
         }
     }
 
@@ -127,7 +152,7 @@ impl TextureFormat {
     /// first. Without `mipmapped` there is only the first level; with it, every level
     /// [`mip_sizes`] gives.
     ///
-    /// - A level of RGBA8 has 4 bytes a pixel, and a level of 16-bit floats 8.
+    /// - A level of R8 has 1 byte a pixel, RGBA8 has 4, and 16-bit floats 8.
     /// - A level of BC7, BC5 or BC6H has 16 bytes per block of 4 by 4 pixels. Its sides round up
     ///   to whole blocks, so a one-pixel level has a block.
     ///
@@ -150,10 +175,10 @@ impl TextureFormat {
 
     /// The pixels across and down of a texel block, which copies move whole.
     ///
-    /// A block is 1 by 1 for RGBA8 and 16-bit floats, and 4 by 4 for BC7, BC5 and BC6H.
+    /// A block is 1 by 1 for R8, RGBA8 and 16-bit floats, and 4 by 4 for BC7, BC5 and BC6H.
     fn block_size(self) -> [u32; 2] {
         match self {
-            Self::Rgba8Unorm | Self::Rgba8Srgb | Self::Rgba16Float => [1, 1],
+            Self::Rgba8Unorm | Self::Rgba8Srgb | Self::R8Unorm | Self::Rgba16Float => [1, 1],
             Self::Bc7Srgb | Self::Bc7Unorm | Self::Bc5Unorm | Self::Bc6hUfloat => [4, 4],
         }
     }
@@ -163,6 +188,7 @@ impl TextureFormat {
     /// Each level's and each copy's pixels start a multiple of this after the first's.
     pub(crate) fn block_bytes(self) -> u64 {
         match self {
+            Self::R8Unorm => 1,
             Self::Rgba8Unorm | Self::Rgba8Srgb => 4,
             Self::Rgba16Float => 8,
             Self::Bc7Srgb | Self::Bc7Unorm | Self::Bc5Unorm | Self::Bc6hUfloat => 16,
@@ -558,7 +584,15 @@ impl Image {
         // SAFETY: the image is live.
         unsafe { device.set_name(raw, name) };
         let shape = vk::ImageViewType::TYPE_2D;
-        let view = match image_view(device, raw, shape, info.format, COLOR_RANGE, name) {
+        let view = match image_view_swizzled(
+            device,
+            raw,
+            shape,
+            info.format,
+            COLOR_RANGE,
+            format.components(),
+            name,
+        ) {
             Ok(view) => view,
             Err(error) => {
                 device.retire(Retired::Image(raw, vk::ImageView::null(), allocation));
@@ -722,17 +756,24 @@ pub(crate) fn next_part(
     };
     let smallest = u64::from(unit.min(left)) * row_bytes;
     if row == 0 && total - at <= budget.max(smallest) {
-        for (i, &(size, at)) in all.iter().enumerate().skip(level) {
-            part.regions[i - level] = Region {
+        for (i, &(size, offset)) in all.iter().enumerate().skip(level) {
+            // Transfer queues require each region's buffer offset to be a multiple of 4
+            // (VUID-vkCmdCopyBufferToImage-commandBuffer-07737). Staging starts 16-byte aligned,
+            // so stop batching before any level whose offset relative to the part isn't.
+            if i > level && !(offset - at).is_multiple_of(4) {
+                break;
+            }
+            let bytes = format.level_bytes(size);
+            part.regions[part.count] = Region {
                 level: i as u32,
-                offset: at,
-                bytes: format.level_bytes(size),
+                offset,
+                bytes,
                 y: 0,
                 size,
             };
+            part.count += 1;
+            part.bytes += bytes;
         }
-        part.count = count - level;
-        part.bytes = total - at;
         return part;
     }
     let want = (budget / row_bytes).min(u64::from(u32::MAX)) as u32;
@@ -962,6 +1003,41 @@ mod tests {
                         region.offset.is_multiple_of(format.block_bytes()),
                         "{region:?}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn r8_unorm_mip_tail_parts_keep_four_byte_relative_offsets() {
+        let r8 = TextureFormat::R8Unorm;
+        let swizzle = r8.components();
+        assert_eq!(
+            (swizzle.r, swizzle.g, swizzle.b, swizzle.a),
+            (
+                vk::ComponentSwizzle::ONE,
+                vk::ComponentSwizzle::ONE,
+                vk::ComponentSwizzle::ONE,
+                vk::ComponentSwizzle::R,
+            )
+        );
+        for size in [[5, 3], [13, 5], [211, 5], [512, 341]] {
+            assert_eq!(
+                r8.bytes(size, true) * 4,
+                TextureFormat::Rgba8Unorm.bytes(size, true),
+                "{size:?} takes a quarter of RGBA8's bytes"
+            );
+            for (unit, budget) in [(1, 1 << 20), (1, 64), (4, 256)] {
+                let parts = parts(r8, size, true, unit, budget);
+                for (regions, _) in parts {
+                    let part_offset = regions[0].offset;
+                    for region in regions {
+                        assert!(
+                            (region.offset - part_offset).is_multiple_of(4),
+                            "{size:?} unit={unit} budget={budget}: region {region:?} relative to \
+                             part {part_offset} isn't 4-byte aligned"
+                        );
+                    }
                 }
             }
         }

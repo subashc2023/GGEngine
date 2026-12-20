@@ -21,9 +21,9 @@ use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, Births, Blend, Bursts, Circle,
     DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line, Lod, Lods,
     Material, MeshDraw, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Particles, PixelPick,
-    Pixels, Projection, Reflections, RenderData, Renderer, Sampled, Sampler, Settings, Shaders,
-    SkinVertex, SkyImage, Sprite, Texture, ViewCallback, ViewMode, Viewpoint, Viewport, Wrap,
-    codes,
+    Pixels, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled, Sampler, Settings,
+    Shaders, SkinVertex, SkyImage, Sprite, Texture, ViewCallback, ViewMode, Viewpoint, Viewport,
+    Wrap, codes,
 };
 
 use crate::support::*;
@@ -2406,9 +2406,28 @@ pub(crate) fn shaders_read_the_frames_data() {
         .add::<[f32; 3], Vec4>("frame data", &shader("frame_data.slang"), Blend::Opaque)
         .expect("a shader");
     let square = square(&mut stores.meshes);
+    // Custom shaders are unlit and excluded from auto-exposure metering, so place a lit surface
+    // behind a middle band of `frame_data` so auto-exposure has lit pixels to adapt to.
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(PI),
+        ..sun(Vec3::NEG_Z, None)
+    }];
+    let lit_square = model_square(&mut stores.meshes);
+    let lit_mat = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    });
+    let lit_draw =
+        MeshDraw::with_material(lit_square, lit_mat, &stores.materials, &mut stores.shaders);
     let mut draws = Draws::default();
-    let huge = Mat4::from_scale(Vec3::splat(100.0));
-    draws.push(square, shader, huge, Vec4::ZERO);
+    let band = Mat4::from_translation(Vec3::new(0.1, 0.2, 0.0))
+        * Mat4::from_scale(Vec3::new(100.0, 0.5, 1.0));
+    draws.push(square, shader, band, Vec4::ZERO);
+    let backdrop =
+        Mat4::from_translation(Vec3::new(0.1, 0.2, -0.5)) * Mat4::from_scale(Vec3::splat(100.0));
+    draws.push_draw(backdrop, &lit_draw, 0);
     let viewpoint = Viewpoint {
         position: DVec3::new(0.1, 0.2, 0.3),
         ..Viewpoint::default()

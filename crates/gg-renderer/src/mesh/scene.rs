@@ -8,8 +8,9 @@ use std::sync::atomic::AtomicBool;
 use bytemuck::{Pod, Zeroable};
 use gg_core::Result;
 use gg_core::math::{Mat3, Mat4, Vec3};
-use gg_gpu::{Device, Faces, Frame, GpuBuffer};
+use gg_gpu::{Device, Faces, Frame};
 
+use super::StagedTable;
 use super::casters::STILL_AFTER;
 use crate::draws::too_many;
 use crate::{MeshDraw, halves};
@@ -156,11 +157,9 @@ pub(crate) struct SceneRun {
 /// What a renderer keeps of its scene.
 ///
 /// It keeps each slot's instance, and the instance's record on the CPU and in a GPU table. It keeps
-/// the instances by batch then ID on both. A GPU table full of slots is made again at twice the
-/// size before a frame begins, and filled from the CPU's records once one does. The old table
-/// retires then, until the GPU is done with it. Its slots end at the last that holds an instance,
-/// and a table taken never shrinks.
-#[derive(Default)]
+/// the instances by batch then ID on both. Each GPU table grows transactionally via [`StagedTable`]
+/// before a frame begins, retains its staged buffer across skip runs without holding a third copy,
+/// and shrinks after a window of frames leaves it at most half full.
 pub(crate) struct Kept {
     /// By slot: its instance, if any.
     slots: Vec<Option<Member>>,
@@ -181,13 +180,9 @@ pub(crate) struct Kept {
     order: Vec<u32>,
     /// Whether `order` changed since last written.
     reordered: bool,
-    /// The GPU's records table and its room. The next field holds the order's, likewise.
-    table: Option<(GpuBuffer, usize)>,
-    ordered: Option<(GpuBuffer, usize)>,
-    /// Tables [`Kept::grow`] made, which wait beside the old ones until a frame begins. The next
-    /// field holds the order's.
-    grown: Option<(GpuBuffer, usize)>,
-    grown_order: Option<(GpuBuffer, usize)>,
+    /// The GPU's records table and order table, each with transactional staging and shrink window.
+    table: StagedTable,
+    ordered: StagedTable,
     /// The bytes, and their offsets, a frame writes into the table.
     bytes: Vec<u8>,
     offsets: Vec<u64>,
@@ -198,6 +193,31 @@ pub(crate) struct Kept {
     moving: Vec<u32>,
     /// By slot: whether `moving` lists it. It only grows, so a slot is listed once.
     listed: Vec<bool>,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            records: Vec::new(),
+            dirty: Vec::new(),
+            changed: Vec::new(),
+            members: Vec::new(),
+            added: Vec::new(),
+            removed: false,
+            merged: Vec::new(),
+            runs: Vec::new(),
+            order: Vec::new(),
+            reordered: false,
+            table: StagedTable::new(LEAST, size_of::<Record>()),
+            ordered: StagedTable::new(LEAST, size_of::<u32>()),
+            bytes: Vec::new(),
+            offsets: Vec::new(),
+            capped: AtomicBool::new(false),
+            moving: Vec::new(),
+            listed: Vec::new(),
+        }
+    }
 }
 
 /// An instance that comes, goes or changes, as [`Kept::apply`] tells of it.
@@ -218,11 +238,6 @@ pub(crate) enum Moved<'a> {
 
 /// The fewest records or slots a GPU table holds.
 const LEAST: usize = 1024;
-
-/// The room of `table`, 0 for none.
-fn room(table: &Option<(GpuBuffer, usize)>) -> usize {
-    table.as_ref().map_or(0, |&(_, room)| room)
-}
 
 /// The most slots a renderer keeps of its scene. An instance set in a slot past it is left out, so
 /// it doesn't draw.
@@ -581,79 +596,61 @@ impl Kept {
         })
     }
 
-    /// Makes its GPU tables anew where slots or the order outgrew them, or where none existed, so
-    /// a frame finds the memory before it begins.
+    /// Number of tracked slots up to the last live instance.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Prepares GPU tables for growth or opportunistic shrink before a frame begins.
     ///
-    /// The new tables wait beside the old ones until [`Kept::write`] takes them, in a frame that
-    /// has begun. So a frame skipped after this call leaves the old tables, and the records they
-    /// hold, to the next. Both new tables are made before either is kept. So if one fails to be
-    /// made, the other retires, to be made by a later call.
+    /// Both tables stage beside their active buffers until [`Kept::write`] commits them. If the
+    /// order table fails to allocate after the records table staged, the staged records table is
+    /// discarded immediately so partial growth holds zero extra memory.
     pub(crate) fn grow(&mut self, device: &Arc<Device>) -> Result<()> {
         let slots = self.slots.len();
-        let table = if room(&self.table).max(room(&self.grown)) < slots && slots > 0 {
-            let room = slots.next_power_of_two().max(LEAST);
-            let table = GpuBuffer::new(device, room as u64 * RECORD, "scene")?;
-            Some((table, room))
+        if slots > 0 || self.table.is_active() {
+            self.table.prepare(device, slots, "scene")?;
         } else {
-            None
-        };
-        let len = self.order.len();
-        let ordered = if self.reordered
-            && len > 0
-            && room(&self.ordered).max(room(&self.grown_order)) < len
-        {
-            let room = len.next_power_of_two().max(LEAST);
-            let ordered = GpuBuffer::new(device, room as u64 * 4, "scene order")?;
-            Some((ordered, room))
-        } else {
-            None
-        };
-        // A table grown before, in a frame that was skipped, is too small now. No frame read it.
-        if table.is_some() {
-            self.grown = table;
+            self.table.discard_staged();
         }
-        if ordered.is_some() {
-            self.grown_order = ordered;
+        let len = self.order.len();
+        let want_order = (self.reordered && len > 0)
+            || self.ordered.is_active()
+            || len > self.ordered.active_room();
+        if want_order {
+            if let Err(error) = self.ordered.prepare(device, len, "scene order") {
+                self.table.discard_staged();
+                return Err(error);
+            }
+        } else {
+            self.ordered.discard_staged();
         }
         Ok(())
     }
 
-    /// Takes the tables [`Kept::grow`] made in place of the old ones, where slots or the order
-    /// still outgrow those, and lets go of the rest. Every held slot's record is then written whole
-    /// into the new table.
-    fn take_grown(&mut self) {
-        if let Some(grown) = self.grown.take()
-            && room(&self.table) < self.slots.len()
-        {
-            // The old table retires until the GPU is done with the frames reading it. An empty
-            // slot isn't in the order, so no frame reads its record.
-            self.table = Some(grown);
-            let slots = self.dirty.iter_mut().zip(&self.slots).enumerate();
-            for (slot, (dirty, held)) in slots {
-                if !*dirty && held.is_some() {
-                    *dirty = true;
-                    self.changed.push(slot as u32);
-                }
-            }
-        }
-        if let Some(grown) = self.grown_order.take()
-            && room(&self.ordered) < self.order.len()
-        {
-            self.ordered = Some(grown);
-        }
+    /// Drops staged buffers without disturbing active tables.
+    pub(crate) fn discard_staged(&mut self) {
+        self.table.discard_staged();
+        self.ordered.discard_staged();
     }
 
-    /// The bytes [`Kept::write`] would upload to the frame's arena: changed records and the order.
-    /// While slots outgrow the table, that's every held slot's record, for the new table.
-    pub(crate) fn pending_bytes(&self) -> u64 {
-        let order = if self.reordered { self.order.len() } else { 0 };
-        let records = if room(&self.table) < self.slots.len() {
+    /// Arena bytes `(total, largest)` that [`Kept::write`] uploads: changed records (or every held
+    /// record when a table replacement is staged or needed) and the order.
+    pub(crate) fn pending_bytes(&self) -> (u64, u64) {
+        let order = if (self.reordered || self.ordered.needs_rewrite(self.order.len()))
+            && !self.order.is_empty()
+        {
+            (self.order.len() as u64 * 4).next_multiple_of(16)
+        } else {
+            0
+        };
+        let records = if self.table.needs_rewrite(self.slots.len()) {
             self.slots.iter().filter(|slot| slot.is_some()).count()
         } else {
             self.changed.len()
         };
-        let records = records as u64 * RECORD;
-        records.next_multiple_of(16) + (order as u64 * 4).next_multiple_of(16)
+        let records = (records as u64 * RECORD).next_multiple_of(16);
+        (records + order, records.max(order))
     }
 
     /// Marks live model slots dirty when their material handle is in `removed`, so their GPU
@@ -700,9 +697,17 @@ impl Kept {
         remap: impl Fn(u32, u32) -> u32,
     ) -> Result<()> {
         self.grow(device)?;
-        self.take_grown();
+        if self.table.has_staged() {
+            let slots = self.dirty.iter_mut().zip(&self.slots).enumerate();
+            for (slot, (dirty, held)) in slots {
+                if !*dirty && held.is_some() {
+                    *dirty = true;
+                    self.changed.push(slot as u32);
+                }
+            }
+        }
         if !self.changed.is_empty()
-            && let Some((table, _)) = &mut self.table
+            && let Some((table, _)) = self.table.target_mut()
         {
             let _zone = gg_core::zone!("write scene");
             self.bytes.clear();
@@ -721,20 +726,19 @@ impl Kept {
                 self.dirty[slot as usize] = false;
             }
         }
-        if self.reordered && !self.order.is_empty() {
-            let (ordered, _) = self.ordered.as_mut().expect("made by `grow`, and taken");
+        self.table.commit(self.slots.len());
+        if (self.reordered || self.ordered.has_staged()) && !self.order.is_empty() {
+            let (ordered, _) = self.ordered.target_mut().expect("prepared by `grow`");
             frame.write_buffer(ordered, 0, bytemuck::cast_slice(&self.order))?;
             self.reordered = false;
         }
+        self.ordered.commit(self.order.len());
         Ok(())
     }
 
     /// The GPU addresses of its records table and order. 0 for one not made.
     pub(crate) fn addresses(&self) -> [u64; 2] {
-        let address = |table: &Option<(GpuBuffer, usize)>| {
-            table.as_ref().map_or(0, |(table, _)| table.address())
-        };
-        [address(&self.table), address(&self.ordered)]
+        [self.table.address(), self.ordered.address()]
     }
 }
 
@@ -871,7 +875,7 @@ mod tests {
         }
         kept.apply(&mut scene.changes, 1, &mut |_| {});
         assert_eq!(kept.changed, [3, 500, 1000]);
-        assert_eq!(kept.pending_bytes(), 3 * RECORD + 16);
+        assert_eq!(kept.pending_bytes(), (3 * RECORD + 16, 3 * RECORD));
 
         scene.remove(1000);
         scene.remove(500);
@@ -891,7 +895,7 @@ mod tests {
         scene.clear();
         kept.apply(&mut scene.changes, 4, &mut |_| {});
         assert!(kept.changed.is_empty() && kept.slots.is_empty());
-        assert_eq!(kept.pending_bytes(), 0);
+        assert_eq!(kept.pending_bytes(), (0, 0));
     }
 
     /// An instance moves from the frame it's set or changed in until it has held still for

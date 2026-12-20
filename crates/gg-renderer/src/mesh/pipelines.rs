@@ -296,7 +296,7 @@ pub(crate) fn make_variant(
                 vertex: geo.entry,
                 mesh: geo.mesh,
                 fragment: Some(c"fragment_main"),
-                format: Format::HDR.with_ids().with_motion().with_depth(),
+                format: Format::HDR.with_ids().with_motion().with_lit().with_depth(),
                 blend: added.blend,
                 depth_write: !depth_equal && depth_write,
                 depth_equal,
@@ -376,7 +376,7 @@ pub(crate) fn make_variant(
             .through
             .as_deref()
             .expect("through variant requires through module");
-        let format = Format::HDR.with_ids().with_motion().with_depth();
+        let format = Format::HDR.with_ids().with_motion().with_lit().with_depth();
         let desc = GraphicsDesc::new(label, spirv, c"through_main", format, Blend::Multiply);
         let desc = GraphicsDesc { constants, ..desc };
         Pipeline::graphics(device, &desc)

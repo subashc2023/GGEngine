@@ -23,8 +23,8 @@ const SOUNDS: [&str; 9] = [
     "back", "change", "close", "confirm", "deny", "move", "open", "start", "sting",
 ];
 
-/// The engine's images, which a UI names `gg:mark`.
-const IMAGES: [&str; 1] = ["mark"];
+/// The engine's images, which a UI names `gg:mark` and `gg:mark_small`.
+const IMAGES: [&str; 2] = ["mark", "mark_small"];
 
 /// The folder that the engine's screens go by, for a `use` and for a game's that replace them.
 const SCREENS: &str = "ui/front_end/";

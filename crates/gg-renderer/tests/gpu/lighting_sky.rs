@@ -3237,3 +3237,110 @@ pub(crate) fn cluster_cap_keeps_brightest_lights_deterministically() {
     );
     shut_down(renderer);
 }
+
+/// An image sky's sun lights and casts shadows on its very first showing frame.
+///
+/// With CPU sun detection at load, a disagreeing directional light gives way to the image sky's
+/// sun immediately on frame 1 after the sky texture finishes streaming, matching frame 6.
+pub(crate) fn image_sky_sun_lights_on_its_first_showing_frame() {
+    const SIZE: u32 = 64;
+    const SKY: [u32; 2] = [512, 256];
+    const SUN: [u32; 2] = [256, 40];
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 8.0, 21.0);
+    let viewport = filling([SIZE, SIZE]);
+    let at = |x: f32, z: f32| [(32.0 + 8.0 * x) as u32, (32.0 + 8.0 * z) as u32];
+    let [from_sun, from_other, open] = [at(-1.1, 0.0), at(0.0, -1.0), at(2.0, 2.0)];
+
+    // Floor and shadow-casting plate, settled before the sky texture is added so only the sky
+    // streams during the sky-load loop below.
+    let square = model_square(&mut stores.meshes);
+    let white = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    });
+    let draw = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(20.0, Vec3::ZERO), &draw, 0);
+    draws.push_draw(facing_up(1.0, Vec3::new(0.0, 2.0, 0.0)), &draw, 0);
+
+    // Disagreeing directional light casting shadows along -Z (at `from_other`), whereas the sky's
+    // sun casts shadows along -X (at `from_sun`).
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(1.0e6),
+        ..sun(Vec3::new(0.0, -2.0, -1.0), Some(100.0))
+    }];
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+    let sky = sky_texture(&mut stores.textures, SKY, |x, y| {
+        if [x, y] == SUN { [6260.0; 3] } else { [0.1; 3] }
+    });
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0e6,
+        rotation: 0.0,
+    });
+
+    let render_exposed = |renderer: &mut Renderer, stores: &mut Stores| {
+        let data = RenderData {
+            exposure: 2.0e-6,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(renderer, data);
+    };
+
+    // Wait only until the sky texture finishes streaming (its `finish_texture` runs during upload
+    // after `ready()`, so the final streaming frame still hasn't shown the sky).
+    let mut settled = false;
+    for _ in 0..200 {
+        render_exposed(&mut renderer, &mut stores);
+        if renderer.streaming().is_empty() {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "sky texture still streaming after 200 frames");
+    let pixel = |frame: &[u8], pos| pixel_at(frame, SIZE, pos);
+    let before_showing = frame_pixels(&mut renderer);
+    assert!(
+        pixel(&before_showing, from_other)[0] + 32 <= pixel(&before_showing, open)[0],
+        "expected the disagreeing light to still cast its shadow before the sky shows: \
+         other={:?}, open={:?}",
+        pixel(&before_showing, from_other),
+        pixel(&before_showing, open)
+    );
+
+    // Frame 1 showing the image sky: sun must light and cast shadows immediately with zero shadow
+    // from the disagreeing directional light.
+    render_exposed(&mut renderer, &mut stores);
+    let first_showing = frame_pixels(&mut renderer);
+    assert!(
+        pixel(&first_showing, from_sun)[0] + 32 <= pixel(&first_showing, open)[0],
+        "image sky sun cast no shadow on its first showing frame: sun={:?}, open={:?}",
+        pixel(&first_showing, from_sun),
+        pixel(&first_showing, open)
+    );
+    assert!(
+        close(
+            pixel(&first_showing, from_other),
+            pixel(&first_showing, open)
+        ),
+        "disagreeing directional light still cast a shadow on the image sky's first showing \
+         frame: other={:?}, open={:?}",
+        pixel(&first_showing, from_other),
+        pixel(&first_showing, open)
+    );
+
+    // Frame 6 showing the image sky must match frame 1 identically.
+    for _ in 0..5 {
+        render_exposed(&mut renderer, &mut stores);
+    }
+    let sixth_showing = frame_pixels(&mut renderer);
+    assert_eq!(
+        first_showing, sixth_showing,
+        "first showing frame of the image sky differed from its sixth showing frame"
+    );
+    shut_down(renderer);
+}

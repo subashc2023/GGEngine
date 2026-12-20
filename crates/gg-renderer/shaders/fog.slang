@@ -22,7 +22,7 @@
 // Within the fog's volume (`sums` not 0), the way to a point is read from the sums that
 // fog_volume.slang adds up front to back, where the sun's light is shadowed instead of scaled, and
 // the sky's reaches only air that sees the sky. Past the volume's reach, the closed form goes on
-// from its far side, lit by the whole sky.
+// from its far side, carrying the final slice's temporally blended sky share (`far_sky`).
 //
 // What's let through is `least` or more, the opacity's cap, over the whole way.
 
@@ -116,11 +116,11 @@ float volume_distance(Fog fog, float depth) {
 }
 
 // The volume's sums to `distance` along `way` from `origin`, within its reach: rgb, the light
-// scattered toward the eye; a, the share let through. Each slice's sum is at its far side, and the
-// first slice's starts from nothing at the eye.
-float4 volume_sums(Fog fog, float3 origin, float3 way, float distance) {
+// scattered toward the eye; a, the share let through. Outputs the projected froxel `uv`. Each
+// slice's sum is at its far side, and the first slice's starts from nothing at the eye.
+float4 volume_sums(Fog fog, float3 origin, float3 way, float distance, out float2 uv) {
     float4 clip = mul(fog.clip_from_world, float4(origin + way * distance, 1.0));
-    float2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    uv = clip.xy / clip.w * 0.5 + 0.5;
     float slices = volume_depth(fog, distance) * FOG_SLICES;
     float3 at = float3(uv, (max(slices, 1.0) - 0.5) / FOG_SLICES);
     float4 sums = volumes[fog.sums].SampleLevel(samplers[LINEAR_CLAMP], at, 0.0);
@@ -143,15 +143,21 @@ float4 fog_along_with(Fog fog, uint irradiance, uint specular_levels, float2 sky
     if (!(fog.density > 0.0)) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    float3 light = fog_light_of(fog, irradiance, specular_levels, sky_turn, way,
-                                float3(fog.sun_share), 1.0);
     if (fog.sums == 0) {
+        float3 light = fog_light_of(fog, irradiance, specular_levels, sky_turn, way,
+                                    float3(fog.sun_share), 1.0);
         float through = max(transmittance(fog, origin, way, 0.0, distance, endless), fog.least);
         return float4(light * (1.0 - through), through);
     }
     bool past = endless || distance > fog.reach;
-    float4 sums = volume_sums(fog, origin, way, past ? fog.reach : distance);
+    float2 uv;
+    float4 sums = volume_sums(fog, origin, way, past ? fog.reach : distance, uv);
     if (past) {
+        float sky = fog.far_sky != 0
+            ? textures[fog.far_sky].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0).r
+            : 1.0;
+        float3 light = fog_light_of(fog, irradiance, specular_levels, sky_turn, way,
+                                    float3(fog.sun_share), sky);
         float rest = transmittance(fog, origin, way, fog.reach, distance, endless);
         sums = float4(sums.rgb + sums.a * light * (1.0 - rest), sums.a * rest);
     }

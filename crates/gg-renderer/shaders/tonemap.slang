@@ -29,7 +29,7 @@
 struct Push {
     // The view's top left in the target, in pixels.
     uint2 origin;
-    // The view's colors in the bindless set.
+    // The view's colors in the bindless set, or `NO_IMAGE` when drawing the canvas without a world.
     uint image;
     // `Tonemapper::index` in src/tonemap.rs.
     uint tonemapper;
@@ -64,6 +64,9 @@ static const uint PBR_NEUTRAL = 0;
 static const uint ACES = 1;
 static const uint AGX = 2;
 static const uint NONE = 3;
+
+// No view image: `NO_IMAGE` in src/tonemap.rs.
+static const uint NO_IMAGE = 0xFFFFFFFFu;
 
 // No canvas: `NO_CANVAS` in src/tonemap.rs.
 static const uint NO_CANVAS = 0xFFFFFFFFu;
@@ -306,10 +309,12 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
     // A pixel's position is its center, so its whole part is the pixel's. Pixels count from the
     // view's top left, so the noise is the same in the view's image and in the output.
     int2 pixel = int2(position.xy) - int2(push.origin);
-    float4 drawn = textures[push.image].Load(int3(pixel, 0));
+    float4 drawn = push.image == NO_IMAGE
+        ? float4(0.0, 0.0, 0.0, 1.0)
+        : textures[push.image].Load(int3(pixel, 0));
     // What blends can leave below 0, and the tonemappers would make infinity NaN.
     float3 color = finite(drawn.rgb);
-    if (push.sharpness > 0.0) {
+    if (push.sharpness > 0.0 && push.image != NO_IMAGE) {
         color = sharpened(pixel, color);
     }
     if (push.bloom != NO_BLOOM) {

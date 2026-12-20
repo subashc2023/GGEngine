@@ -37,6 +37,7 @@ mod ops;
 mod packed;
 mod prefab;
 mod query;
+mod query_cache;
 mod resources;
 pub(crate) mod scene;
 mod snapshot;
@@ -50,7 +51,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::mem;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use gg_core::{Error, Result};
 
@@ -89,6 +90,7 @@ pub use ops::Operation;
 #[cfg(all(any(test, feature = "testing"), feature = "dev"))]
 pub use prefab::Overrides;
 pub use query::{Mut, Query, QueryIter, QueryIterMut, ReadOnlyQuery, RowMut, Without};
+use query_cache::{NonEmptyTables, QueryCache};
 use resources::Resources;
 pub use resources::{Measure, Resource, Saved};
 #[cfg(feature = "dev")]
@@ -442,6 +444,10 @@ pub struct World {
     by_signature: HashMap<Box<[ComponentId]>, u32, Keyed>,
     /// Ascending table indices holding each [`ComponentId`], indexed by `id.0`.
     by_component: Vec<Vec<u32>>,
+    /// Two-level bitset of non-empty tables in `tables`.
+    non_empty: NonEmptyTables,
+    /// Cached matching tables per query key, incrementally updated when new tables are created.
+    query_cache: RwLock<QueryCache>,
     components: Components,
     /// The component types of the table an entity moves to.
     scratch: Vec<ComponentId>,
@@ -593,6 +599,8 @@ impl World {
             tables: Vec::new(),
             by_signature: HashMap::default(),
             by_component: Vec::new(),
+            non_empty: NonEmptyTables::default(),
+            query_cache: RwLock::default(),
             components,
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -742,6 +750,7 @@ impl World {
             last_id,
             tick,
         );
+        self.non_empty.set(table as usize);
         self.note_slot_life_batch(&entities, max_slot);
         self.version += count as u64;
         entities
@@ -781,6 +790,7 @@ impl World {
         let row = into.entities().len() as u32;
         components.push(into, ids);
         into.push_entity(entity, id, self.change_tick.now());
+        self.non_empty.set(table as usize);
         self.meta[entity.index as usize].location = Some(Location { table, row });
         self.note_slot_life(entity.index);
         self.version += 1;
@@ -863,6 +873,7 @@ impl World {
             into.push_from(position, &mut *from);
         }
         into.push_entity(entity, id, self.change_tick.now());
+        self.non_empty.set(table as usize);
         let at = Location { table, row: row_at };
         self.meta[entity.index as usize].location = Some(at);
         self.version += 1;
@@ -1069,7 +1080,13 @@ impl World {
     ///
     /// If `Q` names a component twice.
     pub fn query<Q: ReadOnlyQuery>(&self) -> QueryIter<'_, Q> {
-        QueryIter::new(&self.tables, &self.by_component, &self.components)
+        QueryIter::new(
+            &self.tables,
+            &self.by_component,
+            &self.components,
+            &self.non_empty,
+            &self.query_cache,
+        )
     }
 
     /// Like [`query`](Self::query), with terms that change components too, such as
@@ -1095,6 +1112,8 @@ impl World {
             &mut self.tables,
             &self.by_component,
             &self.components,
+            &self.non_empty,
+            &mut self.query_cache,
             self.change_tick.now(),
         )
     }
@@ -1222,6 +1241,11 @@ impl World {
         }
         self.tables.push(Table::new(signature, &self.components));
         self.by_signature.insert(signature.into(), table);
+        self.non_empty.push_empty(table as usize);
+        self.query_cache
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .on_new_table(table, &self.tables[table as usize]);
         table
     }
 
@@ -1356,7 +1380,11 @@ impl World {
     fn remove_slot(&mut self, index: u32) {
         let at = self.meta[index as usize].location;
         let at = at.expect("the slot's entity is alive");
-        let moved = self.tables[at.table as usize].swap_remove(at.row as usize, &self.entity_ids);
+        let table = &mut self.tables[at.table as usize];
+        let moved = table.swap_remove(at.row as usize, &self.entity_ids);
+        if table.entities().is_empty() {
+            self.non_empty.clear(at.table as usize);
+        }
         let id = self.leave(index, at, moved);
         self.free_slot(index);
         self.forget_marks(id);
@@ -1372,6 +1400,9 @@ impl World {
         let at = at.expect("the slot's entity is alive");
         let table = &mut self.tables[at.table as usize];
         let (row, moved) = table.take_row(at.row as usize, &self.components, &self.entity_ids);
+        if table.entities().is_empty() {
+            self.non_empty.clear(at.table as usize);
+        }
         let id = self.leave(index, at, moved);
         *self.kept.entry(id).or_insert(0) += 1;
         row
@@ -1502,6 +1533,8 @@ impl World {
             tables: Vec::new(),
             by_signature: HashMap::default(),
             by_component: Vec::new(),
+            non_empty: NonEmptyTables::default(),
+            query_cache: RwLock::default(),
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -1551,8 +1584,22 @@ impl World {
         ) {
             self.meta[moved.index as usize].location = Some(at);
         }
+        if from.entities().is_empty() {
+            self.non_empty.clear(at.table as usize);
+        }
+        self.non_empty.set(to as usize);
         self.meta[entity.index as usize].location = Some(Location { table: to, row });
         self.version += 1;
+    }
+
+    /// Asserts that `non_empty` and every cached entry in `query_cache` match `tables`.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn assert_query_index_consistent(&self) {
+        self.non_empty.assert_consistent(&self.tables);
+        self.query_cache
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .assert_consistent(&self.tables);
     }
 }
 
@@ -1863,8 +1910,13 @@ impl crate::WorldInternal for World {
                     self.by_component[at].push(index);
                 }
             }
+            self.non_empty.rebuild(&self.tables);
             self.retire_inverses();
         }
+        self.query_cache
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.by_component.truncate(len);
         self.components.forget(len);
         debug_assert!(
@@ -2721,6 +2773,8 @@ mod tests {
             }
             check_links(&world);
             check_ids(&world);
+            #[cfg(debug_assertions)]
+            world.assert_query_index_consistent();
             if step % 100 == 0 {
                 scene_matches_the_model(&world, &live, step);
             }

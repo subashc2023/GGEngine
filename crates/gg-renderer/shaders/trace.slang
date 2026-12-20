@@ -394,6 +394,10 @@ struct Queried : IScene {
     uint2 address;
 
     Hit nearest(Material* materials, float3 origin, float3 direction) {
+        if (all(address == 0u)) {
+            Hit hit = {};
+            return hit;
+        }
         RaytracingAccelerationStructure tlas =
             RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
         RayDesc ray;
@@ -419,6 +423,10 @@ struct Queried : IScene {
 
     // As `nearest`, culling no face.
     Hit nearest_face(Material* materials, float3 origin, float3 direction) {
+        if (all(address == 0u)) {
+            Hit hit = {};
+            return hit;
+        }
         RaytracingAccelerationStructure tlas =
             RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
         RayDesc ray;
@@ -443,6 +451,9 @@ struct Queried : IScene {
     // A tested instance's candidates are non-opaque, met once each as their BLAS says (trace.rs);
     // an untested one's are opaque, and the first ends the search.
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        if (all(address == 0u)) {
+            return float3(1.0);
+        }
         RaytracingAccelerationStructure tlas =
             RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
         RayDesc ray;
@@ -470,6 +481,9 @@ struct Queried : IScene {
     }
 
     float3 probe_visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        if (all(address == 0u)) {
+            return float3(1.0);
+        }
         RaytracingAccelerationStructure tlas =
             RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
         RayDesc ray;
@@ -993,6 +1007,112 @@ Found found(Material* materials, Hit hit, float3 direction) {
     return out;
 }
 
+// Analytical UV and unit vertex-normal differentials across an RT reflection ray-cone footprint.
+struct HitDiffs {
+    float2 duv_1;
+    float2 duv_2;
+    float3 dn_1;
+    float3 dn_2;
+};
+
+// True when `x` is finite (neither NaN nor ±Inf), preserving negative values (unlike `finite()`).
+bool is_finite_f32(float x) {
+    return (asuint(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+// Replaces non-finite lanes of a signed 2D derivative with 0 while keeping negative values intact.
+float2 finite_deriv2(float2 v) {
+    return float2(is_finite_f32(v.x) ? v.x : 0.0, is_finite_f32(v.y) ? v.y : 0.0);
+}
+
+// Replaces non-finite lanes of a signed 3D derivative with 0 while keeping negative values intact.
+float3 finite_deriv3(float3 v) {
+    return float3(is_finite_f32(v.x) ? v.x : 0.0, is_finite_f32(v.y) ? v.y : 0.0,
+                  is_finite_f32(v.z) ? v.z : 0.0);
+}
+
+// Unpacks `hit` as `found` does, and computes ray-cone texture UV and unit vertex-normal
+// differentials across the circular cone of width `spread_angle * (d_eye + hit_dist)` projected
+// onto the triangle plane with grazing clamp `0.15`.
+Found found_with_diffs(Material* materials, Hit hit, float3 direction, float3 ray_start,
+                       float d_eye, float spread_angle, out HitDiffs diffs) {
+    Corners corners = corners_of(hit.instance, hit.primitive);
+    Vertex a = corners.a;
+    Vertex b = corners.b;
+    Vertex c = corners.c;
+    float4x4 transform = world_from_mesh(corners.header, hit.object_to_world);
+    Turned ta = turned(a, transform);
+    Turned tb = turned(b, transform);
+    Turned tc = turned(c, transform);
+    float3 w = float3(1.0 - hit.weights.x - hit.weights.y, hit.weights);
+    float3 wa = mul(transform, float4(a.position, 1.0)).xyz;
+    float3 wb = mul(transform, float4(b.position, 1.0)).xyz;
+    float3 wc = mul(transform, float4(c.position, 1.0)).xyz;
+    Found out;
+    out.material = materials[corners.material];
+    out.world = w.x * wa + w.y * wb + w.z * wc;
+    out.normal = w.x * ta.normal + w.y * tb.normal + w.z * tc.normal;
+    out.tangent = w.x * ta.tangent + w.y * tb.tangent + w.z * tc.tangent;
+    out.uv = w.x * a.uv + w.y * b.uv + w.z * c.uv;
+    out.color = (w.x * a.color + w.y * b.color + w.z * c.color) * corners.tint;
+    out.emissive = corners.emissive;
+    float3 e1 = wb - wa;
+    float3 e2 = wc - wa;
+    float3 crossed = cross(e1, e2);
+    float cross_len2 = dot(crossed, crossed);
+    // A mirroring transform reverses the winding the cross product follows.
+    out.geometric = normalize(crossed) * ta.side;
+    out.front = dot(out.geometric, direction) < 0.0;
+    out.area = 0.5 * length(crossed);
+    out.flat = all(a.normal == b.normal) && all(b.normal == c.normal);
+    float3 toward = out.front ? out.geometric : -out.geometric;
+    out.lifted = out.flat ? float3(0.0) : lifted_by(a, b, c, w, (float3x3)transform, toward);
+    out.lifted_far = out.flat || out.material.transmission <= 0.0
+        ? float3(0.0)
+        : lifted_by(a, b, c, w, (float3x3)transform, -toward);
+
+    diffs = {};
+    float hit_dist = distance(ray_start, out.world);
+    float cone_width = spread_angle * (d_eye + hit_dist);
+    if (cross_len2 > 1.0e-20 && cone_width > 0.0 && is_finite_f32(cone_width)) {
+        float3 t1;
+        float3 t2;
+        basis(direction, t1, t2);
+        float3 a1 = cone_width * t1;
+        float3 a2 = cone_width * t2;
+        float n_dot_r = dot(out.geometric, direction);
+        float denom = (n_dot_r >= 0.0 ? 1.0 : -1.0) * max(abs(n_dot_r), 0.15);
+        float3 dp1 = a1 - direction * (dot(a1, out.geometric) / denom);
+        float3 dp2 = a2 - direction * (dot(a2, out.geometric) / denom);
+
+        float inv_cross_len2 = 1.0 / cross_len2;
+        float3 grad_b1 = cross(e2, crossed) * inv_cross_len2;
+        float3 grad_b2 = cross(crossed, e1) * inv_cross_len2;
+        float2 db1 = float2(dot(grad_b1, dp1), dot(grad_b2, dp1));
+        float2 db2 = float2(dot(grad_b1, dp2), dot(grad_b2, dp2));
+
+        float2 duv_e1 = b.uv - a.uv;
+        float2 duv_e2 = c.uv - a.uv;
+        diffs.duv_1 = finite_deriv2(duv_e1 * db1.x + duv_e2 * db1.y);
+        diffs.duv_2 = finite_deriv2(duv_e1 * db2.x + duv_e2 * db2.y);
+
+        if (!out.flat) {
+            float n_len2 = dot(out.normal, out.normal);
+            if (n_len2 > 1.0e-12) {
+                float inv_n_len = rsqrt(n_len2);
+                float3 n_hat = out.normal * inv_n_len;
+                float3 dn_e1 = tb.normal - ta.normal;
+                float3 dn_e2 = tc.normal - ta.normal;
+                float3 raw_dn1 = dn_e1 * db1.x + dn_e2 * db1.y;
+                float3 raw_dn2 = dn_e1 * db2.x + dn_e2 * db2.y;
+                diffs.dn_1 = finite_deriv3((raw_dn1 - n_hat * dot(n_hat, raw_dn1)) * inv_n_len);
+                diffs.dn_2 = finite_deriv3((raw_dn2 - n_hat * dot(n_hat, raw_dn2)) * inv_n_len);
+            }
+        }
+    }
+    return out;
+}
+
 // A normal of GGX's of `alpha` visible from `v`, about +Z, from two uniform numbers `u` (Dupuy and
 // Benyoub, "Sampling Visible GGX Normals with Spherical Caps", 2023). `v` may be below the horizon,
 // as a walk's are: its density, v·h over π on the sphere, holds for any `v`.
@@ -1404,6 +1524,15 @@ float3 emitted(Material material, float4 color, float2 uv, float3 emissive) {
         return color.rgb;
     }
     return sampled_at(material, 4, uv).rgb * material.emissive + emissive;
+}
+
+// `emitted`, sampling the emissive map with analytical ray-cone UV derivatives `duv_1` and `duv_2`.
+float3 emitted_by(Material material, float4 color, float2 uv, float2 duv_1, float2 duv_2,
+                  float3 emissive) {
+    if ((material.flags & UNLIT) != 0) {
+        return color.rgb;
+    }
+    return sampled_by(material, 4, uv, duv_1, duv_2).rgb * material.emissive + emissive;
 }
 
 // The power heuristic's weight for a way of density `mine` against one of density `other`.
@@ -2644,8 +2773,10 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
             push.sums[base] = block;
         }
     }
-    float3 mean = (push.sums[base + 1u].rgb + push.sums[base].rgb)
-        / float(trace.taken + trace.samples);
+    uint total = trace.taken + trace.samples;
+    float3 mean = total > 0u
+        ? (push.sums[base + 1u].rgb + push.sums[base].rgb) / float(total)
+        : float3(0.0);
     float3 shown = min(mean * frame.exposure, BRIGHTEST);
     storage[trace.target][uint3(pixel, 0)] = float4(nearest_half(shown), 1.0);
 }
@@ -2715,6 +2846,9 @@ static const uint RT_REFLECTION_GROUP = 64u;
 static const uint RT_REFLECTION_MAX_GROUPS_X = 4096u;
 // Maximum ray passes per reflection pixel (handles translucent blends and glass deterministically).
 static const uint RT_REFLECTION_PASSES = 4u;
+// Minimum effective roughness on RT reflection secondary hits: bounds single-sample GGX variance
+// while letting curved surfaces widen further via `filtered_roughness`.
+static const float RT_MIN_HIT_ROUGHNESS = 0.12;
 
 // Data for `rt_reflections_main`, uploaded and bound at `push.probes`.
 // Pure POD (zero pointers, 128 bytes); matches `RtReflectionData` in `src/reflections.rs` field
@@ -2790,7 +2924,9 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         return;
     }
     float3 R = reflect(-to_eye, normal_world);
-    float bias = max(1.0e-3, 2.0e-3 * length(center));
+    float d_eye = length(center);
+    float spread_angle = abs(rt.view_mul.y) / float(max(rt.size.y, 1u));
+    float bias = max(1.0e-3, 2.0e-3 * d_eye);
     float3 origin = offset_ray(world_pos + normal_world * bias, normal_world);
     float3 start = origin;
 
@@ -2806,7 +2942,8 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         if (!hit.found) {
             break;
         }
-        Found at = found(frame.materials, hit, R);
+        HitDiffs diffs;
+        Found at = found_with_diffs(frame.materials, hit, R, start, d_eye, spread_angle, diffs);
         float hit_dist = distance(start, at.world);
         if (hit_dist >= rt.distance) {
             break;
@@ -2826,9 +2963,9 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
             }
             if (is_glass) {
                 if ((material.flags & SOLID) != 0u) {
-                    float4 exit_color =
-                        sampled_at(material, 0, at.uv) * material.base_color * at.color;
-                    float4 exit_surface = sampled_at(material, 1, at.uv);
+                    float4 exit_color = sampled_by(material, 0, at.uv, diffs.duv_1, diffs.duv_2)
+                        * material.base_color * at.color;
+                    float4 exit_surface = sampled_by(material, 1, at.uv, diffs.duv_1, diffs.duv_2);
                     bool exit_glossy = (material.flags & SPECULAR_GLOSSINESS) != 0u;
                     float exit_metallic =
                         exit_glossy ? 0.0 : saturate(material.metallic * exit_surface.b);
@@ -2867,7 +3004,8 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
             break;
         }
 
-        float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
+        float4 color = sampled_by(material, 0, at.uv, diffs.duv_1, diffs.duv_2)
+            * material.base_color * at.color;
         float alpha = is_blended ? saturate(color.a) : 1.0;
         if (is_blended && alpha <= 1.0e-4) {
             origin = offset_ray(at.world, -geometric);
@@ -2883,9 +3021,11 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         if (unlit_scene || (material.flags & UNLIT) != 0u) {
             hit_radiance = finite(color.rgb);
         } else {
-            float4 surface_map = sampled_at(material, 1, at.uv);
-            float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
-            float roughness = roughness_of(material, surface_map);
+            float4 surface_map = sampled_by(material, 1, at.uv, diffs.duv_1, diffs.duv_2);
+            float2 mapped = sampled_by(material, 2, at.uv, diffs.duv_1, diffs.duv_2).xy * 2.0 - 1.0;
+            float raw_roughness = roughness_of(material, surface_map);
+            float roughness = max(filtered_roughness(raw_roughness, diffs.dn_1, diffs.dn_2),
+                                  RT_MIN_HIT_ROUGHNESS);
             float metallic;
             Surface lit = surface_of(material, at.world, -R, geometric, at.normal, at.tangent,
                                      at.front, color.rgb, surface_map, roughness, mapped, push.coat,
@@ -2902,7 +3042,8 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
                 glass_pass = saturate((1.0 - metallic) * material.transmission * glass_through);
             }
 
-            // Direct light with zero extra shadow rays (cascaded shadow maps + clustered lights).
+            // Direct light with zero extra shadow rays (cascaded shadow maps + clustered lights
+            // and camera-centered world-space light grid for off-frustum hits).
             float3 direct = float3(0.0);
             if (frame.light_count > 0u) {
                 uint found_cluster = cluster(push.frame, at.world);
@@ -2914,17 +3055,43 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
                         reflected(frame.lights, push.coat, lit, i, shadowing, sun_shadow, true);
                 }
                 if (found_cluster == NO_CLUSTER) {
-                    uint local_end = min(frame.light_count, everywhere + 256u);
-                    for (uint i = everywhere; i < local_end; i++) {
-                        Light shining = frame.lights[i];
-                        float3 between = shining.position - at.world;
-                        float reach2 =
-                            dot(between, between) * shining.inverse_range * shining.inverse_range;
-                        if (shining.kind != 0u && reach2 >= 1.0) {
-                            continue;
+                    uint woff = frame.clusters.world_offset;
+                    if (woff != 0u) {
+                        // Single base pointer from `frame.lights`, as `Clusters` in mesh.slang
+                        // says why (AMD driver).
+                        uint* buf = (uint*)frame.lights;
+                        float3 grid_origin = float3(asfloat(buf[woff]), asfloat(buf[woff + 1u]),
+                                                    asfloat(buf[woff + 2u]));
+                        float inv_cell = asfloat(buf[woff + 3u]);
+                        float3 rel = floor((at.world - grid_origin) * inv_cell);
+                        bool rel_finite = is_finite_f32(rel.x) && is_finite_f32(rel.y)
+                            && is_finite_f32(rel.z);
+                        float3 clamped = clamp(rel_finite ? rel : float3(0.0), float3(0.0),
+                                               float3(float(WORLD_GRID_X - 1u),
+                                                      float(WORLD_GRID_Y - 1u),
+                                                      float(WORLD_GRID_Z - 1u)));
+                        uint3 wcell = uint3(clamped);
+                        uint cell =
+                            (wcell.z * WORLD_GRID_Y + wcell.y) * WORLD_GRID_X + wcell.x;
+                        uint wbase = woff + WORLD_GRID_HEADER;
+                        uint count = buf[wbase + cell];
+                        uint list_base = wbase + WORLD_GRID_CELLS + cell * frame.clusters.words;
+                        for (uint k = 0u; k < count; k++) {
+                            direct += reflected(frame.lights, push.coat, lit, buf[list_base + k],
+                                                shadowing, sun_shadow, true);
                         }
-                        direct +=
-                            reflected(frame.lights, push.coat, lit, i, shadowing, sun_shadow, true);
+                    } else {
+                        for (uint i = everywhere; i < frame.light_count; i++) {
+                            Light shining = frame.lights[i];
+                            float3 between = shining.position - at.world;
+                            float reach2 = dot(between, between) * shining.inverse_range
+                                * shining.inverse_range;
+                            if (shining.kind != 0u && reach2 >= 1.0) {
+                                continue;
+                            }
+                            direct += reflected(frame.lights, push.coat, lit, i, shadowing,
+                                                sun_shadow, true);
+                        }
                     }
                 } else {
                     uint* at_bits = (uint*)frame.lights + frame.clusters.bits;
@@ -2974,7 +3141,8 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
             float3 indirect = (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit)
                 + (sky_spec + geom_diff) * hit_reflectance;
 
-            float3 emission = emitted(material, color, at.uv, at.emissive);
+            float3 emission = emitted_by(material, color, at.uv, diffs.duv_1, diffs.duv_2,
+                                         at.emissive);
             hit_radiance =
                 min(finite(max((direct + indirect) * frame.exposure + emission, 0.0)), BRIGHTEST);
         }

@@ -48,6 +48,16 @@ use crate::vma::{Allocation, Memory};
 /// About a second at 60 fps. Fewer would remake every image each time a pass is toggled.
 pub const UNDECLARED_FRAMES: u32 = 60;
 
+/// Begun frames over which a graph's own buffer tracks its peak declared size before shrinking.
+///
+/// When the peak over a window rounds up to at most half the buffer's current size, the next
+/// frame attempts to allocate a smaller buffer.
+pub const BUFFER_SHRINK_WINDOW: u32 = 128;
+
+/// Consecutive out-of-memory skips of the same graph shape before undeclared transients are
+/// evicted so the new graph can fit.
+pub const SKIP_EVICT_FRAMES: u32 = 4;
+
 /// The images and buffers made for the graphs' own, and the blocks of memory the images are in.
 pub(crate) struct Transients {
     device: Arc<Device>,
@@ -62,6 +72,10 @@ pub(crate) struct Transients {
     buffers: Vec<MadeBuffer>,
     /// For each of the graph's buffers, by index, the one made for it, in `buffers`.
     buffer_of: Vec<usize>,
+    /// Signature of the last graph skipped for want of memory ([`Graph::skip_signature`]).
+    skip_signature: u64,
+    /// Consecutive out-of-memory skips matching `skip_signature`.
+    consecutive_skips: u32,
 }
 
 /// A buffer made for one of a graph's own.
@@ -81,6 +95,33 @@ struct MadeBuffer {
     /// Whether a frame has recorded the buffer's fill with zeros. [`Transients::fill`] leaves the
     /// fill to the buffer's first use.
     filled: bool,
+    /// Whether any begun frame has chosen this buffer. `false` means it was made in
+    /// `prepare_buffers` for a frame that has not yet begun, so no GPU command has ever used it.
+    begun: bool,
+    /// Peak declared size in bytes over the current shrinking window of [`BUFFER_SHRINK_WINDOW`]
+    /// begun frames.
+    peak_declared: u64,
+    /// Begun frames elapsed in the current shrinking window.
+    window_frames: u32,
+    /// Smaller target size chosen at the end of a shrinking window, applied on the next
+    /// `prepare_buffers` call whose declaration still fits.
+    shrink_to: Option<u64>,
+}
+
+impl MadeBuffer {
+    fn new(name: &'static str, buffer: Buffer) -> Self {
+        Self {
+            name,
+            buffer,
+            hazards: [Hazard::default(); 2],
+            crossing: Crossing::default(),
+            filled: false,
+            begun: false,
+            peak_declared: 0,
+            window_frames: 0,
+            shrink_to: None,
+        }
+    }
 }
 
 /// What filling a buffer with zeros does: a transfer, as `vkCmdFillBuffer`'s barriers treat it.
@@ -161,6 +202,8 @@ impl Transients {
             taken: Vec::new(),
             buffers: Vec::new(),
             buffer_of: Vec::new(),
+            skip_signature: 0,
+            consecutive_skips: 0,
         }
     }
 
@@ -220,57 +263,119 @@ impl Transients {
             .any(|made| made.holds(&self.blocks))
     }
 
+    /// Usage flags shared by every transient graph buffer on this device.
+    fn buffer_usage(&self) -> vk::BufferUsageFlags {
+        let mut usage = vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::INDIRECT_BUFFER
+            | vk::BufferUsageFlags::INDEX_BUFFER
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+            | vk::BufferUsageFlags::TRANSFER_SRC
+            | vk::BufferUsageFlags::TRANSFER_DST;
+        // For build passes, which read dynamic vertices or an `Opacity` in place.
+        if self.device.ray_query() {
+            usage |= vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
+        }
+        if self.device.micromaps() {
+            usage |= vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT;
+        }
+        usage
+    }
+
     /// Readies the buffers for `graph`'s own.
     ///
     /// Each takes the smallest buffer made earlier of its name that holds enough bytes. Otherwise
     /// it gets a new one of [`buffer_size`] bytes. So a buffer declared a little larger than last
-    /// frame's isn't remade every frame. Buffers that no buffer of the graph's takes stay until
-    /// [`Transients::let_go`].
+    /// frame's isn't remade every frame.
     ///
-    /// If a new buffer fails to be made, those made before it in the call go. The buffers made for
-    /// earlier frames stay, so a graph that memory has no room for leaves them to the next.
+    /// Across consecutive skipped frames, any unbegun (`begun == false`) buffer of the same name
+    /// that doesn't fit or isn't chosen is destroyed immediately before allocating a new one, so at
+    /// most `{last_begun, newest}` stay held per name. If a chosen begun buffer was scheduled to
+    /// shrink (`shrink_to`) and the declaration fits the smaller target, it attempts to allocate
+    /// the smaller buffer and falls back to the existing one on error.
+    ///
+    /// If a new buffer fails to be made, those created earlier in this call are destroyed
+    /// immediately. The buffers made for earlier begun frames stay.
     ///
     /// Fails with `gpu.buffer_too_large` if a buffer is declared past the device's buffer limit.
     fn prepare_buffers(&mut self, graph: &Graph) -> Result<()> {
-        let before = self.buffers.len();
+        let mut created_start = self.buffers.len();
         self.buffer_of.clear();
+        let usage = self.buffer_usage();
+        let limit = self.device.buffer_limit();
         for decl in &graph.buffers {
             let fitting = (self.buffers.iter().enumerate())
                 .filter(|(_, made)| made.name == decl.name && decl.size <= made.buffer.size())
-                .min_by_key(|(_, made)| made.buffer.size());
-            if let Some((found, _)) = fitting {
+                .min_by_key(|(_, made)| made.buffer.size())
+                .map(|(i, _)| i);
+            if let Some(mut found) = fitting {
+                // Drop and immediately destroy any unbegun buffer of the same name not chosen.
+                let mut i = 0;
+                while i < created_start {
+                    if i != found && !self.buffers[i].begun && self.buffers[i].name == decl.name {
+                        let removed = self.buffers.remove(i);
+                        // SAFETY: `begun == false` means no begun frame has ever used this buffer.
+                        unsafe { removed.buffer.destroy_immediately() };
+                        created_start -= 1;
+                        if found > i {
+                            found -= 1;
+                        }
+                        for of in &mut self.buffer_of {
+                            *of -= usize::from(*of > i);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if self.buffers[found].begun
+                    && let Some(target) = self.buffers[found].shrink_to.take()
+                    && decl.size <= target
+                    && let Ok(buffer) =
+                        Buffer::new(&self.device, target, usage, Memory::Gpu, decl.name)
+                {
+                    trace!(
+                        name = decl.name,
+                        from = self.buffers[found].buffer.size(),
+                        bytes = target,
+                        "Transient buffer shrunk"
+                    );
+                    self.buffers.push(MadeBuffer::new(decl.name, buffer));
+                    self.buffer_of.push(self.buffers.len() - 1);
+                    continue;
+                }
                 self.buffer_of.push(found);
                 continue;
             }
-            let mut usage = vk::BufferUsageFlags::STORAGE_BUFFER
-                | vk::BufferUsageFlags::INDIRECT_BUFFER
-                | vk::BufferUsageFlags::INDEX_BUFFER
-                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                | vk::BufferUsageFlags::TRANSFER_SRC
-                | vk::BufferUsageFlags::TRANSFER_DST;
-            // For build passes, which read dynamic vertices or an `Opacity` in place.
-            if self.device.ray_query() {
-                usage |= vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
+            // Destroy any existing unbegun buffer of the same name before allocating the larger one
+            // so a growing skipped run keeps at most `{last_begun, newest}`.
+            let mut i = 0;
+            while i < created_start {
+                if !self.buffers[i].begun && self.buffers[i].name == decl.name {
+                    let removed = self.buffers.remove(i);
+                    // SAFETY: `begun == false` means no begun frame has ever used this buffer.
+                    unsafe { removed.buffer.destroy_immediately() };
+                    created_start -= 1;
+                    for of in &mut self.buffer_of {
+                        *of -= usize::from(*of > i);
+                    }
+                } else {
+                    i += 1;
+                }
             }
-            if self.device.micromaps() {
-                usage |= vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT;
-            }
-            let size = buffer_size(decl.size, self.device.buffer_limit());
+            let size = buffer_size(decl.size, limit);
             let buffer = match Buffer::new(&self.device, size, usage, Memory::Gpu, decl.name) {
                 Ok(buffer) => buffer,
                 Err(error) => {
-                    self.buffers.truncate(before);
+                    for made in self.buffers.drain(created_start..) {
+                        // SAFETY: these buffers were created inside this `prepare_buffers` call
+                        // and have never been exposed to any GPU command.
+                        unsafe { made.buffer.destroy_immediately() };
+                    }
+                    self.buffer_of.clear();
                     return Err(error);
                 }
             };
             trace!(name = decl.name, bytes = size, "Transient buffer made");
-            self.buffers.push(MadeBuffer {
-                name: decl.name,
-                buffer,
-                hazards: [Hazard::default(); 2],
-                crossing: Crossing::default(),
-                filled: false,
-            });
+            self.buffers.push(MadeBuffer::new(decl.name, buffer));
             self.buffer_of.push(self.buffers.len() - 1);
         }
         Ok(())
@@ -280,9 +385,26 @@ impl Transients {
     /// its frame has begun. A graph that holds an image lets go of nothing.
     ///
     /// Images left undeclared by [`UNDECLARED_FRAMES`] frames begun in a row retire, with the
-    /// blocks they leave empty. So do the buffers that no buffer of the graph's took. They retire
-    /// until the frames using them have finished.
+    /// blocks they leave empty. So do the buffers that no buffer of the graph's took. Chosen
+    /// buffers are marked begun and track their peak declared size over [`BUFFER_SHRINK_WINDOW`]
+    /// frames.
     pub(crate) fn let_go(&mut self, graph: &Graph) {
+        self.consecutive_skips = 0;
+        let limit = self.device.buffer_limit();
+        for (&made_idx, decl) in self.buffer_of.iter().zip(&graph.buffers) {
+            let made = &mut self.buffers[made_idx];
+            let was_begun = made.begun;
+            made.begun = true;
+            if graph.held.is_none() && was_begun {
+                made.peak_declared = made.peak_declared.max(decl.size);
+                made.window_frames += 1;
+                if made.window_frames >= BUFFER_SHRINK_WINDOW {
+                    made.shrink_to = shrink_target(made.peak_declared, made.buffer.size(), limit);
+                    made.peak_declared = 0;
+                    made.window_frames = 0;
+                }
+            }
+        }
         if graph.held.is_some() {
             return;
         }
@@ -313,12 +435,105 @@ impl Transients {
                 i += 1;
                 continue;
             }
-            // Dropped, it retires.
-            self.buffers.remove(i);
+            let removed = self.buffers.remove(i);
+            if !removed.begun {
+                // SAFETY: `begun == false` means no begun frame has ever used this buffer.
+                unsafe { removed.buffer.destroy_immediately() };
+            }
+            // Otherwise `removed` drops here and retires until the frames using it finish.
             for of in &mut self.buffer_of {
                 *of -= usize::from(*of > i);
             }
         }
+    }
+
+    /// Records an out-of-memory skip for `graph` and evicts undeclared transients once the same
+    /// graph shape has been skipped [`SKIP_EVICT_FRAMES`] times in a row.
+    ///
+    /// Returns `true` if anything was evicted so the caller can settle retired memory.
+    pub(crate) fn note_oom_skip(&mut self, graph: &Graph) -> bool {
+        let signature = graph.skip_signature();
+        if self.consecutive_skips > 0 && self.skip_signature == signature {
+            self.consecutive_skips += 1;
+        } else {
+            self.skip_signature = signature;
+            self.consecutive_skips = 1;
+        }
+        if self.consecutive_skips >= SKIP_EVICT_FRAMES {
+            self.consecutive_skips = 0;
+            return self.evict_undeclared(graph);
+        }
+        false
+    }
+
+    /// Removes transient buffers and images not usable by `graph`, preserving any image held by
+    /// `graph.held`. Returns `true` if anything was evicted.
+    fn evict_undeclared(&mut self, graph: &Graph) -> bool {
+        match_declared_buffers(
+            self.buffers
+                .iter()
+                .map(|made| (made.name, made.buffer.size(), made.begun)),
+            graph.buffers.iter().map(|decl| (decl.name, decl.size)),
+            &mut self.buffer_of,
+        );
+        let mut evicted = false;
+        let mut i = 0;
+        let mut orig = 0;
+        while i < self.buffers.len() {
+            let keep = self.buffer_of.contains(&orig);
+            orig += 1;
+            if keep {
+                i += 1;
+                continue;
+            }
+            let removed = self.buffers.remove(i);
+            trace!(
+                name = removed.name,
+                bytes = removed.buffer.size(),
+                "Transient buffer evicted after repeated OOM skips"
+            );
+            if !removed.begun {
+                // SAFETY: `begun == false` means no begun frame has ever used this buffer.
+                unsafe { removed.buffer.destroy_immediately() };
+            }
+            evicted = true;
+        }
+        self.buffer_of.clear();
+        let held_decl = graph
+            .held
+            .and_then(|id| match graph.images.get(id.0 as usize) {
+                Some(&ImageDecl::Transient { name, kind, size }) => Some((name, kind, size)),
+                _ => None,
+            });
+        self.taken.resize(self.made.len(), false);
+        let mut evicted_images = false;
+        let mut i = 0;
+        while i < self.made.len() {
+            let made = &self.made[i];
+            let declared = graph.images.iter().any(|decl| {
+                matches!(
+                    *decl,
+                    ImageDecl::Transient { name, kind, size }
+                        if (made.name, made.kind, made.size) == (name, kind, size)
+                )
+            });
+            let is_held = held_decl == Some((made.name, made.kind, made.size));
+            if declared || is_held {
+                i += 1;
+                continue;
+            }
+            trace!(
+                name = made.name,
+                "Transient image evicted after repeated OOM skips"
+            );
+            self.remove_made(i);
+            evicted_images = true;
+        }
+        if evicted_images {
+            self.remove_empty_blocks();
+            evicted = true;
+        }
+        evicted
     }
 
     /// Whether the uses of two of the graph's images overlap in a block they share.
@@ -705,6 +920,86 @@ impl Drop for Transients {
     }
 }
 
+/// Populates `kept` with indices of existing buffers matching `decls`, assigning at most one
+/// smallest fitting buffer (`size >= decl.size`, preferring `begun` buffers on ties) per
+/// declaration.
+fn match_declared_buffers<'a>(
+    buffers: impl Iterator<Item = (&'static str, u64, bool)> + Clone,
+    decls: impl IntoIterator<Item = (&'a str, u64)>,
+    kept: &mut Vec<usize>,
+) {
+    kept.clear();
+    for (decl_name, decl_size) in decls {
+        let best = buffers
+            .clone()
+            .enumerate()
+            .filter(|&(idx, (name, size, _))| {
+                !kept.contains(&idx) && name == decl_name && decl_size <= size
+            })
+            .min_by_key(|&(_, (_, size, begun))| (size, !begun))
+            .map(|(idx, _)| idx);
+        if let Some(idx) = best {
+            kept.push(idx);
+        }
+    }
+}
+
+/// Returns the smaller buffer size to shrink to after a window whose peak declared size was
+/// `peak_declared`, or `None` if the buffer should keep its `current` size.
+fn shrink_target(peak_declared: u64, current: u64, limit: u64) -> Option<u64> {
+    if peak_declared == 0 {
+        return None;
+    }
+    let target = buffer_size(peak_declared, limit);
+    (target <= current / 2 && target < current).then_some(target)
+}
+
+impl Graph {
+    /// Zero-allocation FNV-1a fingerprint of the graph's transient declarations, used to detect
+    /// repeated out-of-memory skips of the same graph shape.
+    ///
+    /// Covers declared transient images `(name, kind, size)`, declared buffer names only (omitting
+    /// buffer sizes so a growing world still matches), and the held image name if any.
+    pub(super) fn skip_signature(&self) -> u64 {
+        const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+        fn mix(hash: &mut u64, bytes: &[u8]) {
+            for &byte in bytes {
+                *hash ^= u64::from(byte);
+                *hash = hash.wrapping_mul(PRIME);
+            }
+        }
+        fn mix_str(hash: &mut u64, s: &str) {
+            mix(hash, &(s.len() as u64).to_le_bytes());
+            mix(hash, s.as_bytes());
+        }
+        let mut hash = OFFSET_BASIS;
+        mix(&mut hash, &[1]);
+        for decl in &self.images {
+            if let ImageDecl::Transient { name, kind, size } = *decl {
+                mix_str(&mut hash, name);
+                mix(&mut hash, &[kind as u8]);
+                mix(&mut hash, &size[0].to_le_bytes());
+                mix(&mut hash, &size[1].to_le_bytes());
+            }
+        }
+        mix(&mut hash, &[2]);
+        for decl in &self.buffers {
+            mix_str(&mut hash, decl.name);
+        }
+        mix(&mut hash, &[3]);
+        if let Some(held) = self.held
+            && let Some(&ImageDecl::Transient { name, .. }) = self.images.get(held.0 as usize)
+        {
+            mix(&mut hash, &[1]);
+            mix_str(&mut hash, name);
+        } else {
+            mix(&mut hash, &[0]);
+        }
+        hash
+    }
+}
+
 /// The bytes of the buffer made for a graph's buffer declared of `declared` bytes, on a device
 /// whose buffers hold at most `limit`.
 ///
@@ -977,5 +1272,66 @@ mod tests {
         assert_eq!(state.blocks, [10, 30]);
         assert_eq!(state.made, [(0, 0), (1, 1)]);
         assert_eq!(state.retired, [31]);
+    }
+
+    #[test]
+    fn shrink_target_shrinks_only_when_peak_fits_in_half_the_buffer() {
+        let limit = 1 << 30;
+        assert_eq!(shrink_target(0, 4 << 20, limit), None);
+        assert_eq!(shrink_target(1 << 20, 4 << 20, limit), Some(1 << 20));
+        assert_eq!(shrink_target(2 << 20, 4 << 20, limit), Some(2 << 20));
+        // One byte over half rounds up to 4 MiB, so it does not shrink.
+        assert_eq!(shrink_target((2 << 20) + 1, 4 << 20, limit), None);
+        // Minimum 4-byte buffer never shrinks below 4.
+        assert_eq!(shrink_target(1, 4, limit), None);
+    }
+
+    #[test]
+    fn skip_signature_ignores_buffer_sizes_and_tracks_images_names_and_held() {
+        let mut a = Graph::default();
+        let _ = a.color("view", [1280, 720]);
+        let _ = a.buffer("instances", 1 << 20);
+
+        let mut a_grown = Graph::default();
+        let _ = a_grown.color("view", [1280, 720]);
+        let _ = a_grown.buffer("instances", 8 << 20);
+        assert_eq!(a.skip_signature(), a_grown.skip_signature());
+
+        let mut diff_buf_name = Graph::default();
+        let _ = diff_buf_name.color("view", [1280, 720]);
+        let _ = diff_buf_name.buffer("other", 1 << 20);
+        assert_ne!(a.skip_signature(), diff_buf_name.skip_signature());
+
+        let mut diff_img_size = Graph::default();
+        let _ = diff_img_size.color("view", [1920, 1080]);
+        let _ = diff_img_size.buffer("instances", 1 << 20);
+        assert_ne!(a.skip_signature(), diff_img_size.skip_signature());
+
+        let mut diff_img_kind = Graph::default();
+        let _ = diff_img_kind.hdr("view", [1280, 720]);
+        let _ = diff_img_kind.buffer("instances", 1 << 20);
+        assert_ne!(a.skip_signature(), diff_img_kind.skip_signature());
+
+        let mut unheld = Graph::default();
+        let _ = unheld.hdr("kept", [640, 360]);
+        let mut held = Graph::default();
+        let _ = held.held("kept", [640, 360]);
+        assert_ne!(unheld.skip_signature(), held.skip_signature());
+    }
+
+    #[test]
+    fn match_declared_buffers_evicts_undersized_begun_and_duplicate_buffers() {
+        let buffers = [
+            ("growing", 1 << 20, true),  // undersized begun buffer -> evict
+            ("growing", 8 << 20, false), // larger fitting buffer
+            ("growing", 4 << 20, true),  // smallest fitting buffer -> keep
+            ("growing", 4 << 20, false), // duplicate fitting unbegun -> evict
+            ("stale", 2 << 20, true),    // undeclared -> evict
+            ("too_small", 512, true),    // undersized for 1024 -> evict
+        ];
+        let decls = [("growing", 3 << 20), ("too_small", 1024)];
+        let mut kept = Vec::new();
+        match_declared_buffers(buffers.iter().copied(), decls, &mut kept);
+        assert_eq!(kept, [2]);
     }
 }

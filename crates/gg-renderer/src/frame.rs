@@ -7,22 +7,23 @@ use gg_core::{Error, Result};
 use gg_gpu::{
     ColorImage, Frame, Frames, ImageId, PassId, Target, Texture as GpuTexture, TextureFormat,
 };
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::BounceLight;
 use crate::atmosphere::AtmospherePass;
 use crate::bounce_light::{self, BounceLightPass};
-use crate::cluster::{ClusterPlan, Lighting};
+use crate::cluster::ClusterPlan;
+use crate::color_grading::ColorGradingData;
 use crate::display::OutputLight;
-use crate::egui_frame::EguiFrame;
+use crate::egui_frame::{EguiFrame, UiPass};
 use crate::exposure::Adapting;
 use crate::light::{EffectiveLights, LightSummary, effective_lights};
-use crate::mesh::{CullPlan, LodView, MeshPass};
-use crate::particles::{ParticlePass, ParticlePlan};
+use crate::mesh::{CullPlan, LodView};
+use crate::particles::ParticlePlan;
 use crate::passes::Passes;
 use crate::pick::Picks;
 use crate::shadow::{self, CASCADES, Cascades, Piece, Step, Tiles};
-use crate::skin::{SkinPlan, Skinning};
+use crate::skin::SkinPlan;
 use crate::sky::{SkyLit, SkyPass, Source};
 use crate::tonemap::{self, Look};
 use crate::trace::{self, TracePass};
@@ -43,7 +44,7 @@ mod prepare;
 mod record;
 
 pub(crate) use carried::Carried;
-use carried::{Bound, Planned};
+use carried::{Bound, DeferredReleases, Planned, WorldDemand};
 use decide::{Decided, Facts, Shows, decide};
 
 /// Warns that the view shows image `name`, unless the frame makes it (`found`).
@@ -63,57 +64,154 @@ fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
     }
 }
 
-/// The most bytes a frame takes of its arena for what the world can grow, and 1 MiB for the rest.
+/// Fixed headroom reserved in every frame's upload arena for small push/uniform uploads.
+const ARENA_OVERHEAD: u64 = 1 << 20;
+
+/// Running `(total_bytes, largest_upload)` accumulator for [`Frames::reserve_sized`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ArenaTotals {
+    total: u64,
+    largest: u64,
+}
+
+impl ArenaTotals {
+    fn new() -> Self {
+        Self {
+            total: ARENA_OVERHEAD,
+            largest: 0,
+        }
+    }
+
+    fn add_pair(&mut self, (total, largest): (u64, u64)) {
+        self.total = self.total.saturating_add(total);
+        self.largest = self.largest.max(largest);
+    }
+
+    fn add_one(&mut self, bytes: u64) {
+        self.total = self.total.saturating_add(bytes);
+        self.largest = self.largest.max(bytes);
+    }
+
+    fn finish(self) -> (u64, u64) {
+        (self.total, self.largest)
+    }
+}
+
+/// Arena bytes `(total, largest)` that UI textures and meshes upload for `ui` and drawn `windows`.
+fn ui_upload_bytes(
+    ui_pass: &UiPass,
+    ui: Option<&EguiFrame<'_>>,
+    window_keys: &[u64],
+    windows: &[(u64, EguiFrame<'_>)],
+) -> (u64, u64) {
+    let mut totals = ArenaTotals {
+        total: 0,
+        largest: 0,
+    };
+    totals.add_pair(ui_pass.texture_upload_bytes());
+    if let Some(ui) = ui {
+        totals.add_pair(UiPass::frame_upload_bytes(ui));
+    }
+    for key in window_keys {
+        if let Some((_, window)) = windows.iter().find(|(drawn, _)| drawn == key) {
+            totals.add_pair(UiPass::frame_upload_bytes(window));
+        }
+    }
+    totals.finish()
+}
+
+/// Arena bytes `(total, largest)` that SMAA uploads on the first frame its lookup textures write.
+fn smaa_upload_bytes(smaa: Option<&smaa::SmaaPass>) -> (u64, u64) {
+    smaa.map_or((0, 0), smaa::SmaaPass::upload_bytes)
+}
+
+/// Arena bytes `(total, largest)` that `pixels` uploads when new pixel bytes accompany the frame.
+fn pixels_upload_bytes(pixels: Option<Pixels<'_>>) -> (u64, u64) {
+    let bytes = pixels
+        .and_then(|p| p.bytes)
+        .map_or(0, |b| (b.len() as u64).next_multiple_of(16));
+    (bytes, bytes)
+}
+
+/// Returns whether `error` is a pre-acquire GPU OOM that can skip or fall back cleanly.
+fn is_skippable_oom(frames: &Frames, error: &Error) -> bool {
+    error.code() == gg_gpu::codes::GPU_OUT_OF_MEMORY && !frames.failed()
+}
+
+/// The most bytes `(total, largest)` a frame takes of its upload arena, plus [`ARENA_OVERHEAD`].
 ///
-/// That is the scene's changes and the texture writes. When raster passes run or the frame shows a
-/// kept view, it adds the draws' and canvas's arrays, culling runs and particles (for full raster).
-/// When the frame renders a view, it includes lights, skins' joints if skinned, and trace tables.
+/// Accounts for every table rewrite/dirty write, written textures, draw and canvas arrays
+/// (including kept-sprite `slots`), UI textures and meshes, SMAA lookup textures, `RenderData::pixels`,
+/// lighting, particles, skinning, color grading, atmosphere, and traced tables. When `canvas_only`
+/// is true, excludes world-only tables, draws, lights, particles, SMAA, and traced uploads.
 fn arena_bytes(
     data: &RenderData<'_>,
     view: &ViewPlan<'_>,
-    meshes: &MeshPass,
-    lighting: &Lighting,
-    particles: &ParticlePass,
-    skinning: &Skinning,
-    traced: Option<&TracedScene>,
-) -> u64 {
+    passes: &Passes,
+    ui: Option<&EguiFrame<'_>>,
+    window_keys: &[u64],
+    windows: &[(u64, EguiFrame<'_>)],
+    canvas_only: bool,
+) -> (u64, u64) {
     let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
-    let draws_bytes = || {
-        let mut bytes = 0;
-        for draws in [data.draws, data.canvas] {
-            bytes += aligned(size_of_val(draws.transforms.as_slice()))
-                + aligned(size_of_val(draws.ids.as_slice()))
-                + aligned(draws.params.len());
-        }
-        bytes
-    };
-    let mut bytes = meshes.upload_bytes(data.uploads) + (1 << 20);
+    let mut totals = ArenaTotals::new();
+    totals.add_pair(passes.meshes.pending_upload_bytes(
+        data.uploads,
+        data.draws,
+        data.canvas,
+        canvas_only,
+    ));
+    totals.add_pair(ui_upload_bytes(&passes.ui, ui, window_keys, windows));
     match view {
-        ViewPlan::Kept(_) => {
-            bytes += draws_bytes()
-                + aligned(size_of_val(data.draws.joints.as_slice()))
-                + aligned(size_of_val(lighting.lights()))
-                + particles.upload_bytes();
+        ViewPlan::CanvasOnly(_) => {
+            totals.add_pair(mesh::draws_bytes(data.canvas));
+        }
+        ViewPlan::Pixels(pixels) => {
+            totals.add_pair(pixels_upload_bytes(Some(*pixels)));
+        }
+        ViewPlan::Nothing => {}
+        ViewPlan::Kept(kept) => {
+            totals.add_pair(mesh::draws_bytes(data.draws));
+            totals.add_pair(mesh::draws_bytes(data.canvas));
+            totals.add_one(aligned(size_of_val(data.draws.joints.as_slice())));
+            totals.add_one(aligned(size_of_val(passes.lighting.lights())));
+            totals.add_one(passes.particles.upload_bytes());
+            if kept.finish.grades {
+                totals.add_one(aligned(size_of::<ColorGradingData>()));
+            }
         }
         ViewPlan::View(view) => {
-            bytes += aligned(size_of_val(lighting.lights()));
+            totals.add_one(aligned(size_of_val(passes.lighting.lights())));
+            if data.atmosphere.is_some() {
+                totals.add_one(aligned(size_of::<atmosphere::AtmosphereData>()));
+            }
+            if view.finish.grades {
+                totals.add_one(aligned(size_of::<ColorGradingData>()));
+            }
             if view.skin.is_some() {
-                bytes += aligned(size_of_val(data.draws.joints.as_slice()))
-                    + aligned(skinning.prev_joints_bytes());
+                totals.add_one(aligned(size_of_val(data.draws.joints.as_slice())));
+                totals.add_one(aligned(passes.skinning.prev_joints_bytes()));
             }
             let mut has_traced = false;
             match &view.raster {
                 ViewRaster::None => {}
                 ViewRaster::IdsOnly(ids) => {
-                    bytes += draws_bytes();
-                    bytes += ids.cull.as_ref().map_or(0, CullPlan::upload_bytes);
+                    totals.add_pair(mesh::draws_bytes(data.draws));
+                    totals.add_pair(mesh::draws_bytes(data.canvas));
+                    if let Some(cull) = &ids.cull {
+                        totals.add_one(cull.upload_bytes());
+                    }
                 }
                 ViewRaster::Full(full) => {
-                    bytes += draws_bytes() + particles.upload_bytes();
-                    bytes += full.before.cull.as_ref().map_or(0, CullPlan::upload_bytes);
+                    totals.add_pair(mesh::draws_bytes(data.draws));
+                    totals.add_pair(mesh::draws_bytes(data.canvas));
+                    totals.add_one(passes.particles.upload_bytes());
+                    if let Some(cull) = &full.before.cull {
+                        totals.add_one(cull.upload_bytes());
+                    }
                     has_traced = full.before.traced.is_some();
                     if full.before.bounce.is_some() {
-                        bytes += BounceLightPass::upload_bytes();
+                        totals.add_one(BounceLightPass::upload_bytes());
                     }
                     if full
                         .drawn
@@ -122,22 +220,25 @@ fn arena_bytes(
                         .and_then(|early| early.reflections.as_ref())
                         .is_some_and(reflections::Plan::has_rt)
                     {
-                        bytes += reflections::ReflectionPass::rt_upload_bytes();
+                        totals.add_one(reflections::ReflectionPass::rt_upload_bytes());
                     }
                     if full.post.coc.is_some() {
-                        bytes += aligned(depth_of_field::DepthOfFieldPass::coc_upload_bytes());
+                        totals
+                            .add_one(aligned(depth_of_field::DepthOfFieldPass::coc_upload_bytes()));
                     }
                 }
             }
             if (view.finish.trace.is_some() || has_traced)
-                && let Some(traced) = traced
+                && let Some(traced) = passes.traced.as_ref()
             {
-                bytes += traced.upload_bytes(meshes, data.draws);
+                totals.add_pair(traced.upload_bytes(&passes.meshes, data.draws));
             }
         }
-        ViewPlan::Nothing | ViewPlan::Pixels(_) => {}
     }
-    bytes
+    if !canvas_only {
+        totals.add_pair(smaa_upload_bytes(passes.smaa.as_ref()));
+    }
+    totals.finish()
 }
 
 /// How long a skipped frame pauses before it returns: about a 60 Hz display's frame.
@@ -153,17 +254,15 @@ const SKIPPED_PAUSE: Duration = Duration::from_millis(16);
 /// It warns `renderer.frame_skipped` once for each run of skipped frames, counted in `skips`. Past
 /// `most` in a row, `error` passes too ([`most_skipped`](crate::Settings::most_skipped)). It
 /// [settles](Frames::settle) the frames, so what was let go of since the last frame, such as
-/// TAA's history at a resize, is freed before the next frame tries again. `particles` are there if
-/// the frame planned them.
+/// staged history at a resize, is freed before the next frame tries again.
 fn skipped(
     frames: &mut Frames,
     skips: &mut u32,
     most: Option<u32>,
-    particles: Option<&mut ParticlePass>,
     number: u64,
     error: Error,
 ) -> Result<bool> {
-    if error.code() != gg_gpu::codes::GPU_OUT_OF_MEMORY || frames.failed() {
+    if !is_skippable_oom(frames, &error) {
         return Err(error);
     }
     frames.settle()?;
@@ -180,10 +279,6 @@ fn skipped(
         );
     }
     *skips = skips.saturating_add(1);
-    // The births the frame planned aren't written, and the pool keeps its name from before.
-    if let Some(particles) = particles {
-        particles.skipped();
-    }
     let _zone = gg_core::zone!("skipped frame's pause");
     std::thread::sleep(SKIPPED_PAUSE);
     Ok(false)
@@ -248,6 +343,47 @@ struct KeptPasses {
     finish: Finish,
 }
 
+/// The passes of a view that shows only its canvas over black when the world didn't fit in GPU
+/// memory.
+struct CanvasOnlyPasses {
+    canvas: Canvas,
+    look: Look,
+    sdr: Option<(ImageId, PassId)>,
+    hdr: Option<(ImageId, PassId)>,
+    kept: Option<ImageId>,
+    read_view: Option<PassId>,
+}
+
+impl CanvasOnlyPasses {
+    /// What tonemapping reads: no world image (`None`) and the canvas overlay.
+    fn sources(&self) -> tonemap::Sources {
+        tonemap::Sources {
+            colors: None,
+            canvas: Some(self.canvas.colors),
+            bloom: None,
+        }
+    }
+
+    /// The images the frame's pass samples to show the canvas fallback.
+    fn shows(&self) -> impl Iterator<Item = ImageId> + use<> {
+        let tonemapped = self.kept.is_none().then(|| self.sources().images());
+        self.kept
+            .into_iter()
+            .chain(tonemapped.into_iter().flatten())
+    }
+
+    /// How the frame's pass shows the canvas fallback.
+    fn shown(&self) -> Shown {
+        match self.kept {
+            Some(image) => Shown::Image(image),
+            None => Shown::Tonemapped(Tonemapped {
+                sources: self.sources(),
+                look: self.look,
+            }),
+        }
+    }
+}
+
 /// What a frame planned for the game's view, as [`Decided::shows`] says.
 #[expect(
     clippy::large_enum_variant,
@@ -256,6 +392,7 @@ struct KeptPasses {
 enum ViewPlan<'a> {
     Nothing,
     Pixels(Pixels<'a>),
+    CanvasOnly(CanvasOnlyPasses),
     Kept(KeptPasses),
     View(ViewPasses),
 }
@@ -284,6 +421,8 @@ struct Drawn {
     ids: ImageId,
     /// How far what's opaque in the view moved in the world since the frame before.
     motion: ImageId,
+    /// Which pixels carry lit shading, for auto-exposure metering.
+    lit: ImageId,
     depth: ImageId,
     opaque: Opaque,
     /// Finds what the view shows nearest from opaque depth, for bounce light's cascades.
@@ -427,7 +566,7 @@ impl Finish {
     /// What a pass that tonemaps the view reads.
     fn sources(&self) -> tonemap::Sources {
         tonemap::Sources {
-            colors: self.shown,
+            colors: Some(self.shown),
             canvas: self.canvas,
             bloom: self.bloom,
         }
@@ -684,8 +823,13 @@ struct Viewing<'a> {
     rt_reflections: bool,
     /// TAA's first target ([`carried::Firsts::taa`]).
     resolved: usize,
+    /// Whether TAA's history was staged afresh this frame (suppresses history read without
+    /// mutating `TaaPass::last` before `Frames::begin`).
+    taa_fresh: bool,
     /// Whether thin-lens depth of field temporally resolves circles of confusion this frame.
     dof_coc: bool,
+    /// Whether depth of field's CoC history was staged afresh this frame.
+    dof_coc_fresh: bool,
     /// [`carried::Firsts::dof_coc`].
     dof_coc_first: usize,
     /// [`carried::Firsts::reflections`].
@@ -799,8 +943,12 @@ struct Ready {
     /// The frame's offset for TAA, and its world-to-clip matrix off by it.
     jitter: Vec2,
     view_projection: Mat4,
+    /// Whether TAA's history images were staged afresh this frame.
+    taa_fresh: bool,
     /// Whether thin-lens depth of field temporally resolves circles of confusion this frame.
     dof_coc: bool,
+    /// Whether depth of field's CoC history images were staged afresh this frame.
+    dof_coc_fresh: bool,
     /// The atmosphere shown in place of an image sky, if any.
     atmosphere: Option<atmosphere::Seen>,
     /// What the sky's light is prefiltered from, and what a texel of 1 stands for.
@@ -832,7 +980,7 @@ fn record_sky(
                 let atmosphere = atmosphere.expect("atmosphere pass prepared before frame");
                 atmosphere.cube(frame, plan, tables, air);
             }
-            _ => sky.image_to_cube(frame, plan)?,
+            _ => sky.image_to_cube(frame, plan),
         }
         sky.prefilter(frame, plan);
     }
@@ -912,7 +1060,88 @@ impl Presenter<'_> {
     }
 }
 
+/// Outcome of attempting a full world frame before deciding whether to fall back to canvas/UI.
+enum WorldAttempt {
+    /// The world frame rendered (`true`) or had no acquirable swapchain image (`false`).
+    Done(bool),
+    /// A pre-acquire GPU out-of-memory error occurred; all staged resources are rolled back.
+    OutOfMemory(Error),
+}
+
+/// Read-only per-frame context computed once before world or fallback rendering.
+struct FrameInputs<'a> {
+    altitude: Viewpoint,
+    light_summary: LightSummary,
+    ui: Option<&'a EguiFrame<'a>>,
+    windows: &'a [(u64, EguiFrame<'a>)],
+    number: u64,
+    drawing: u64,
+    casters_unsteady: bool,
+    had_uploads: bool,
+    had_uploads_assets: bool,
+    settled: bool,
+    unjittered: Mat4,
+    has_view: bool,
+    rendered: [u32; 2],
+    spatial: bool,
+}
+
 impl Renderer {
+    /// Rolls back all staged pre-acquire allocations while preserving committed active state.
+    fn rollback_pre_acquire(&mut self, particles_skipped: bool) {
+        self.carried.rollback();
+        self.passes.ui.rollback_textures();
+        self.passes
+            .meshes
+            .rollback_written_textures(self.frames.submitted());
+        if particles_skipped {
+            self.passes.particles.skipped();
+        }
+    }
+
+    /// Executes pass-level deferred releases immediately after [`Frames::begin`] succeeds.
+    fn apply_pass_releases(
+        passes: &mut Passes,
+        bounce_settling: &mut bool,
+        releases: DeferredReleases,
+    ) {
+        if releases.taa_forget {
+            passes.taa.forget();
+        }
+        if releases.dof_coc_forget {
+            passes.depth_of_field.forget();
+        }
+        if releases.bounce_inactive {
+            if let Some(pass) = &mut passes.bounce_light {
+                pass.inactive();
+            }
+            *bounce_settling = false;
+        }
+        if releases.particles {
+            passes.particles.forget();
+        }
+        if releases.casters {
+            passes.meshes.casters_forgotten();
+        }
+    }
+
+    /// Installs any staged offscreen output replacement after `frame.submit()` releases borrows.
+    fn commit_pending_offscreen(&mut self) {
+        if let Some(staged) = self.carried.pending_offscreen.take()
+            && let Output::Offscreen(image, ..) = &mut self.output
+        {
+            *image = staged;
+        }
+    }
+
+    /// Format of the output target that this frame will render into (staged offscreen if present).
+    fn active_output_format(&self) -> gg_gpu::Format {
+        self.carried
+            .pending_offscreen
+            .as_ref()
+            .map_or_else(|| self.output.format(), ColorImage::format)
+    }
+
     pub(super) fn render_frame(
         &mut self,
         data: RenderData<'_>,
@@ -923,7 +1152,7 @@ impl Renderer {
         let data = view_mode::adjusted(data);
         // Only the atmosphere reads the viewpoint's altitude, which is the world's.
         let altitude = data.viewpoint;
-        let data = self.rebased(data);
+        let mut data = self.rebased(data);
         let light_summary = LightSummary::scan(data.lights);
         // egui sends each texture change once, so changes wait for a frame that renders.
         for (_, window) in windows.iter_mut() {
@@ -941,8 +1170,22 @@ impl Renderer {
         // uploads bring something, or an asset is still on its way to the GPU.
         let casters_unsteady =
             data.uploads.changes_casters() || !self.passes.meshes.streaming().is_empty();
-        // This runs before the frame begins, because a failure after would present it unrendered.
-        let changed = self.passes.meshes.add_shaders(data.uploads, number)?
+        let had_uploads = !data.uploads.is_empty();
+        let had_uploads_assets = data.uploads.uploads_assets();
+        // CPU-side scene, shader, mesh, material, and kept-sprite updates run before the retry
+        // check so leaving a scene or removing entities immediately eases `WorldDemand`.
+        let shader_or_scene_changed = match self.passes.meshes.add_shaders(data.uploads, number) {
+            Ok(changed) => changed,
+            Err(error) => {
+                let (skips, most) = (&mut self.skips, self.most_skipped);
+                return skipped(&mut self.frames, skips, most, number, error);
+            }
+        };
+        self.passes
+            .meshes
+            .apply_cpu_uploads(data.uploads, number, self.frames.finished());
+        let changed = shader_or_scene_changed
+            || had_uploads
             || !data.uploads.is_empty()
             || !self.passes.meshes.streaming().is_empty();
         // A blurred view isn't kept while bounce light settles.
@@ -955,14 +1198,119 @@ impl Renderer {
         let [width, height] = data.viewport.size;
         let unjittered = data.viewpoint.view_projection(data.viewport.aspect());
         let has_view = width > 0 && height > 0;
-        let pixels_shown = self.pixels_of(&data, has_view)?;
         // What the view renders at before it's upscaled to its own size. A view drawn below its
         // size under TAA is upscaled by the resolve; otherwise by the upscale pass, which the kept
         // view's frame drew last. The data's antialiasing decides that, because a frame showing
         // the kept view decides none.
         let rendered = upscale::rendered(data.viewport.size, data.render_scale);
         let spatial = rendered != data.viewport.size && data.antialiasing != Antialiasing::Taa;
-        let light = self.output_light(data.display.hdr)?;
+        let has_fallback_ui =
+            (has_view && !data.canvas.is_empty()) || ui.is_some() || !windows.is_empty();
+        let demand = WorldDemand::capture(&data, &self.passes.meshes, rendered, self.traces);
+        let try_world =
+            !has_fallback_ui || self.carried.world_fallback.should_retry(demand, data.cut);
+
+        if try_world {
+            let inputs = FrameInputs {
+                altitude,
+                light_summary,
+                ui,
+                windows,
+                number,
+                drawing,
+                casters_unsteady,
+                had_uploads,
+                had_uploads_assets,
+                settled,
+                unjittered,
+                has_view,
+                rendered,
+                spatial,
+            };
+            match self.render_world_frame(&mut data, &inputs)? {
+                WorldAttempt::Done(rendered) => return Ok(rendered),
+                WorldAttempt::OutOfMemory(error) => {
+                    if !has_fallback_ui {
+                        let (skips, most) = (&mut self.skips, self.most_skipped);
+                        return skipped(&mut self.frames, skips, most, number, error);
+                    }
+                    // Discard staged world tables so fallback holds no unused world allocations.
+                    self.passes.meshes.discard_world_staged();
+                    if let Some(traced) = &mut self.passes.traced {
+                        traced.discard_staged();
+                    }
+                    let (should_warn, evict) = self.carried.world_fallback.record_oom(demand);
+                    if should_warn {
+                        warn!(
+                            code = codes::RENDERER_WORLD_SKIPPED.as_str(),
+                            frame = number,
+                            "World didn't fit in GPU memory ({error:#}); drawing canvas and UI \
+                             without world until memory frees"
+                        );
+                    }
+                    self.frames.settle()?;
+                    if evict {
+                        self.carried.release_world_images();
+                        self.passes.taa.forget();
+                        self.passes.depth_of_field.forget();
+                        self.passes.meshes.casters_forgotten();
+                        self.passes.particles.forget();
+                        self.bounce_settling = false;
+                        if let Some(pass) = &mut self.passes.bounce_light {
+                            pass.inactive();
+                        }
+                        self.frames.settle()?;
+                    }
+                }
+            }
+        }
+        self.render_canvas_fallback(&mut data, ui, windows, number, has_view)
+    }
+
+    /// Attempts a full world frame, routing any pre-acquire GPU OOM to rollback and
+    /// [`WorldAttempt::OutOfMemory`] while propagating non-OOM errors immediately.
+    fn render_world_frame(
+        &mut self,
+        data: &mut RenderData<'_>,
+        inputs: &FrameInputs<'_>,
+    ) -> Result<WorldAttempt> {
+        let FrameInputs {
+            altitude,
+            ref light_summary,
+            ui,
+            windows,
+            number,
+            drawing,
+            casters_unsteady,
+            had_uploads,
+            had_uploads_assets,
+            settled,
+            unjittered,
+            has_view,
+            rendered,
+            spatial,
+        } = *inputs;
+        let mut releases = DeferredReleases::default();
+        let mut planned_particles = false;
+        macro_rules! pre_acquire {
+            ($expr:expr) => {
+                match $expr {
+                    Ok(val) => val,
+                    Err(error) => {
+                        let skippable = is_skippable_oom(&self.frames, &error);
+                        self.rollback_pre_acquire(planned_particles && skippable);
+                        return if skippable {
+                            Ok(WorldAttempt::OutOfMemory(error))
+                        } else {
+                            Err(error)
+                        };
+                    }
+                }
+            };
+        }
+
+        let pixels_shown = pre_acquire!(self.pixels_of(data, has_view));
+        let light = pre_acquire!(self.output_light(data.display.hdr));
         let facts = Facts {
             rendered,
             settled,
@@ -973,7 +1321,7 @@ impl Renderer {
             traces: self.traces,
             hdr_output: light.hdr(),
         };
-        let decided = decide(&data, facts);
+        let decided = decide(data, facts);
         let path_traced = decided.path_traced.is_some();
         // Path tracing skips upscaling; IDs-only raster renders directly at the view's size.
         let rendered = if path_traced {
@@ -987,31 +1335,35 @@ impl Renderer {
         let Ready {
             jitter,
             view_projection,
+            taa_fresh,
             dof_coc,
+            dof_coc_fresh,
             atmosphere,
             sky,
             effects,
-        } = self.ready(
-            &data,
+        } = pre_acquire!(self.ready(
+            data,
             &decided,
             &altitude,
-            &light_summary,
+            light_summary,
             unjittered,
             rendered,
             drawing,
-        )?;
-        // The image sky's sun, once read back, shadows as far as the brightest directional light
-        // would.
+            had_uploads,
+            &mut releases,
+        ));
+        // The image sky's sun lights from the first frame the image shows, shadowing as far as the
+        // brightest directional light would.
         let image_sun = sky.and_then(|(source, luminance)| {
             let reach = light_summary.shadow_caster.map(|(_, _, distance)| distance);
-            Some(self.sky_sun.of(&source)?.light(luminance, reach))
+            Some(source.sun()?.light(luminance, reach))
         });
         let EffectiveLights {
             sun_override,
             caster: effective_caster,
             fog_sun,
             has_lights: has_shining_lights,
-        } = effective_lights(&light_summary, atmosphere.as_ref(), image_sun);
+        } = effective_lights(light_summary, atmosphere.as_ref(), image_sun);
         if renders_view {
             self.passes.lighting.order(
                 data.lights,
@@ -1022,11 +1374,11 @@ impl Renderer {
                 data.forgets_history(),
             );
             if path_traced {
-                self.passes.particles.forget();
+                releases.particles = true;
             }
         } else if !shows_kept {
             // The pool goes undeclared, so the graph lets go of it, unless the graph holds it.
-            self.passes.particles.forget();
+            releases.particles = true;
         }
         // The shadows' cascades, where the view renders without path tracing, a light casts and
         // something casts: each placed in its kept map, with what the frame draws of the map. A
@@ -1042,22 +1394,29 @@ impl Renderer {
         let shadow_lod = LodView::new(&unjittered, rendered);
         let shadowed = match cascades {
             Some(mut cascades) => {
-                if (self.carried.shadows).prepare(&self.device, cascades.map_size())? {
-                    self.passes.meshes.casters_forgotten();
+                let fresh = pre_acquire!(
+                    self.carried
+                        .shadows
+                        .prepare(&self.device, cascades.map_size())
+                );
+                if fresh {
+                    releases.casters = true;
                 }
-                let moved = (self.passes.meshes.casters_moved(data.draws, shadow_lod))
+                let moved = (!fresh)
+                    .then(|| self.passes.meshes.casters_moved(data.draws, shadow_lod))
+                    .flatten()
                     .filter(|_| !casters_unsteady);
                 let steps = self.carried.shadows.cache.plan(&mut cascades, moved);
                 // The moving maps are made once something moves over a still map.
                 if steps.iter().any(|step| step.moving.is_some()) {
-                    self.carried.shadows.prepare_moving(&self.device)?;
+                    pre_acquire!(self.carried.shadows.prepare_moving(&self.device));
                 }
                 Some((cascades, steps))
             }
             None => {
                 if renders_view {
-                    self.carried.shadows.release();
-                    self.passes.meshes.casters_forgotten();
+                    releases.shadows = true;
+                    releases.casters = true;
                 }
                 None
             }
@@ -1103,7 +1462,7 @@ impl Renderer {
             tables,
             plan,
             held,
-        } = self.carried.plan(&self.device, graph, bound, air, sky)?;
+        } = pre_acquire!(self.carried.plan(&self.device, graph, bound, air, sky));
         let full_raster = renders_view && !path_traced;
         let partial_before = self
             .passes
@@ -1111,7 +1470,7 @@ impl Renderer {
             .as_ref()
             .is_some_and(TracedScene::is_partial);
         let streaming_empty_before =
-            !data.uploads.uploads_assets() && self.passes.meshes.streaming().is_empty();
+            !had_uploads_assets && self.passes.meshes.streaming().is_empty();
         let bounce_input = effects.bounced.map(|light| {
             let pass = (self.passes.bounce_light.as_ref()).expect("made as the frame decided it");
             // Only perspective frames take bounce light.
@@ -1210,7 +1569,9 @@ impl Renderer {
             traced: effects.traced,
             rt_reflections: effects.rt_reflections,
             resolved: firsts.taa,
+            taa_fresh,
             dof_coc,
+            dof_coc_fresh,
             dof_coc_first: firsts.dof_coc,
             reflections_first: firsts.reflections,
             occlusion_first: firsts.ao,
@@ -1233,7 +1594,7 @@ impl Renderer {
                     missing: &mut self.missing,
                     images: &mut self.images,
                 };
-                let view = planner.plan_view(&data, &viewing, shadowed.as_ref());
+                let view = planner.plan_view(data, &viewing, shadowed.as_ref());
                 // The kept maps and bounce light's probe atlases are targets, which the graph
                 // doesn't list.
                 if let (true, Some(shadowed)) = (data.list_images, &shadowed) {
@@ -1269,7 +1630,7 @@ impl Renderer {
             Shows::Kept => ViewPlan::Kept(plan::plan_kept(
                 graph,
                 &mut self.missing,
-                &data,
+                data,
                 &viewing,
                 spatial,
             )),
@@ -1278,101 +1639,72 @@ impl Renderer {
             }
             Shows::Nothing => ViewPlan::Nothing,
         };
+        planned_particles = matches!(
+            &planned,
+            ViewPlan::View(ViewPasses {
+                raster: ViewRaster::Full(_),
+                ..
+            })
+        );
         let finish = match &planned {
             ViewPlan::View(view) => Some(&view.finish),
             ViewPlan::Kept(kept) => Some(&kept.finish),
-            ViewPlan::Pixels(_) | ViewPlan::Nothing => None,
+            ViewPlan::CanvasOnly(_) | ViewPlan::Pixels(_) | ViewPlan::Nothing => None,
         };
         let clear = light.cleared(data.clear_color);
         let window_passes = &mut self.window_passes;
-        let frame_pass =
-            plan::plan_frame(graph, output, clear, finish, windows_drawn, window_passes);
+        let frame_pass = match finish {
+            Some(finish) => plan::plan_frame(
+                graph,
+                output,
+                clear,
+                finish.shows(),
+                windows_drawn,
+                window_passes,
+            ),
+            None => plan::plan_frame(
+                graph,
+                output,
+                clear,
+                std::iter::empty(),
+                windows_drawn,
+                window_passes,
+            ),
+        };
         // Compiles any missing lazy passes, format pipelines, or shader variants in parallel
         // before anything is acquired. Steady-state frames take the zero-allocation fast path.
-        prepare::Preparer {
-            device: &self.device,
-            passes: &mut self.passes,
-            output_format: self.output.format(),
-            window_keys: &self.window_keys,
-            windows: &self.windows,
-            visibility_buffer: self.visibility_buffer,
-        }
-        .prepare_pipelines(
-            &data,
-            &decided,
-            &viewing,
-            &light_summary,
-            &planned,
-            finish,
-            ui,
-            windows,
-            effects.bounce_retained,
-        )?;
+        let output_format = self.active_output_format();
+        pre_acquire!(
+            prepare::Preparer {
+                device: &self.device,
+                passes: &mut self.passes,
+                output_format,
+                window_keys: &self.window_keys,
+                windows: &self.windows,
+                visibility_buffer: self.visibility_buffer,
+            }
+            .prepare_pipelines(
+                data,
+                &decided,
+                &viewing,
+                light_summary,
+                &planned,
+                finish,
+                ui,
+                windows,
+                effects.bounce_retained,
+                had_uploads_assets,
+            )
+        );
         // Room for what the world can grow is found before anything is acquired. So a frame that
         // GPU memory has no room for is skipped whole, rather than failing midway.
-        if let Err(error) = self.passes.meshes.grow_scene() {
-            let particles = full_raster.then_some(&mut self.passes.particles);
-            let (skips, most) = (&mut self.skips, self.most_skipped);
-            return skipped(&mut self.frames, skips, most, particles, number, error);
-        }
-        let (meshes, lighting, particles, skinning, traced) = (
-            &self.passes.meshes,
-            &self.passes.lighting,
-            &self.passes.particles,
-            &self.passes.skinning,
-            self.passes.traced.as_ref(),
-        );
-        let bytes = arena_bytes(
-            &data, &planned, meshes, lighting, particles, skinning, traced,
-        );
-        self.frames.reserve(bytes);
-        let target = match &mut self.output {
-            Output::Window(swapchain) => Target::Swapchain(swapchain),
-            Output::Offscreen(image, ..) => Target::Image(image),
-        };
-        let others = (self.window_keys.iter().zip(&mut self.windows))
-            .filter(|(key, _)| has_ui(key))
-            .map(|(_, swapchain)| Target::Swapchain(swapchain));
-        // The noise the occlusion uses, from the history. It's read before the frame takes the
-        // history's images.
-        let occlusion_noise = self.carried.ao.noise(unjittered);
-        let targets = self.carried.targets(bound, target, others);
-        let mut frame = {
-            // Taken apart whole, so a frame that failed to begin borrows the frames no more.
-            let begun = self.frames.begin(targets, &self.graph);
-            let (begun, failed) =
-                begun.map_or_else(|error| (None, Some(error)), |begun| (begun, None));
-            if let Some(error) = failed {
-                drop(begun);
-                let particles = full_raster.then_some(&mut self.passes.particles);
-                let (skips, most) = (&mut self.skips, self.most_skipped);
-                return skipped(&mut self.frames, skips, most, particles, number, error);
-            }
-            let Some(frame) = begun else {
-                // The births the frame planned aren't written. One that shows a kept view planned
-                // none, and the graph still holds the pool.
-                if full_raster {
-                    self.passes.particles.forget();
-                }
-                return Ok(false);
-            };
-            frame
-        };
-        self.skips = 0;
-        let (picks, adapting) = (&mut self.picks, &mut self.adapting);
-        read_back(&frame, picks, &self.counted, &mut self.drawn, adapting);
-        let bounce_readbacks = bounce_light::Readbacks::from_frame(&frame);
-        // Reports the image sky's sun that frame found. That sun lights from the next frame on.
-        if let (Some(sun), Some((_, luminance))) = (self.sky_sun.read(&frame), sky) {
-            sky::report(sun, luminance, &light_summary);
-        }
-        // What lit shading multiplies light by in this frame, as its view's exposure adapts.
-        let adapting = &mut self.adapting[usize::from(data.from_viewport)];
-        let exposure = adapting.step(data.auto_exposure, data.exposure, number, data.time);
-        self.exposed = exposure;
-        debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
-        self.passes.meshes.upload(&mut frame, data.uploads)?;
-        let traces_paths = decided.path_traced == Some(true);
+        pre_acquire!(self.passes.meshes.prepare_tables_and_uploads(
+            data.uploads,
+            data.draws,
+            data.canvas,
+            false,
+            self.frames.submitted(),
+        ));
         let (has_before_traced, planned_bounce_state) = match &planned {
             ViewPlan::View(ViewPasses {
                 raster: ViewRaster::Full(FullRaster { before, .. }),
@@ -1383,10 +1715,91 @@ impl Renderer {
             ),
             _ => (false, None),
         };
+        let traces_paths = decided.path_traced == Some(true);
+        if (traces_paths || has_before_traced)
+            && let Some(traced) = &mut self.passes.traced
+        {
+            pre_acquire!(traced.prepare_tables(&self.passes.meshes, data.draws));
+        }
+        pre_acquire!(self.passes.ui.prepare_textures());
+
+        let (total_bytes, largest_upload) = arena_bytes(
+            data,
+            &planned,
+            &self.passes,
+            ui,
+            &self.window_keys,
+            windows,
+            false,
+        );
+        self.frames.reserve_sized(total_bytes, largest_upload);
+        let others = (self.window_keys.iter().zip(&mut self.windows))
+            .filter(|(key, _)| has_ui(key))
+            .map(|(_, swapchain)| Target::Swapchain(swapchain));
+        // The noise the occlusion uses, from the history. It's read before the frame takes the
+        // history's images.
+        let occlusion_noise = self.carried.ao.noise(unjittered);
+        let pending_pixels = self.carried.pending_pixels.take();
+        let targets = self.carried.targets(bound, &mut self.output, others);
+        let mut frame = {
+            // Taken apart whole, so a frame that failed to begin borrows the frames no more.
+            let begun = self.frames.begin(targets, &self.graph);
+            let (begun, failed) =
+                begun.map_or_else(|error| (None, Some(error)), |begun| (begun, None));
+            if let Some(error) = failed {
+                drop(begun);
+                drop(pending_pixels);
+                let skippable = is_skippable_oom(&self.frames, &error);
+                self.rollback_pre_acquire(planned_particles && skippable);
+                return if skippable {
+                    Ok(WorldAttempt::OutOfMemory(error))
+                } else {
+                    Err(error)
+                };
+            }
+            if begun.is_none() {
+                drop(begun);
+                drop(pending_pixels);
+                self.rollback_pre_acquire(false);
+                // The births the frame planned aren't written. One that shows a kept view planned
+                // none, and the graph still holds the pool.
+                if planned_particles {
+                    self.passes.particles.forget();
+                }
+                return Ok(WorldAttempt::Done(false));
+            }
+            begun.expect("checked Some above")
+        };
+        // Commit pass-level state and pixel texture now that `Frames::begin` succeeded.
+        self.skips = 0;
+        if let Some(texture) = pending_pixels {
+            self.pixels = Some((texture, false));
+        }
+        Self::apply_pass_releases(&mut self.passes, &mut self.bounce_settling, releases);
+
+        let (picks, adapting) = (&mut self.picks, &mut self.adapting);
+        read_back(&frame, picks, &self.counted, &mut self.drawn, adapting);
+        let bounce_readbacks = bounce_light::Readbacks::from_frame(&frame);
+        // Reports an image sky's sun once per showing, after `Frames::begin` succeeds so skipped
+        // frames neither suppress nor duplicate the log.
+        if let Some((source, luminance)) = sky {
+            self.sky_sun.report_once(&source, luminance, light_summary);
+        }
+        // What lit shading multiplies light by in this frame, as its view's exposure adapts.
+        let adapting = &mut self.adapting[usize::from(data.from_viewport)];
+        let exposure = adapting.step(data.auto_exposure, data.exposure, number, data.time);
+        self.exposed = exposure;
+        debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
+        self.passes
+            .meshes
+            .upload(&mut frame, data.uploads, data.draws, data.canvas)?;
         let has_bounce_plan = planned_bounce_state.is_some();
         let skin_buffer = match &planned {
             ViewPlan::View(view) => view.skin.as_ref().map(SkinPlan::buffer),
-            ViewPlan::Kept(_) | ViewPlan::Pixels(_) | ViewPlan::Nothing => None,
+            ViewPlan::Kept(_)
+            | ViewPlan::CanvasOnly(_)
+            | ViewPlan::Pixels(_)
+            | ViewPlan::Nothing => None,
         };
         // What rays trace, gathered once for paths and before-view tracing passes alike.
         let gathered = match &mut self.passes.traced {
@@ -1469,7 +1882,10 @@ impl Renderer {
                 ),
                 ViewRaster::None | ViewRaster::IdsOnly(_) => (false, false),
             },
-            ViewPlan::Kept(_) | ViewPlan::Pixels(_) | ViewPlan::Nothing => (false, false),
+            ViewPlan::Kept(_)
+            | ViewPlan::CanvasOnly(_)
+            | ViewPlan::Pixels(_)
+            | ViewPlan::Nothing => (false, false),
         };
         let recorder = Recorder {
             passes: &mut self.passes,
@@ -1484,7 +1900,7 @@ impl Renderer {
                 let grading = upload_grading(&mut frame, view.finish.grades, &data.color_grading)?;
                 let shown = view.finish.shown_as(grading);
                 let inputs = record::ViewInputs {
-                    data: &data,
+                    data,
                     viewing: &viewing,
                     exposure,
                     air,
@@ -1498,7 +1914,12 @@ impl Renderer {
                 let grading = upload_grading(&mut frame, kept.finish.grades, &data.color_grading)?;
                 let shown = kept.finish.shown_as(grading);
                 let counts =
-                    recorder.record_kept(&mut frame, kept, &data, &viewing, exposure, grading)?;
+                    recorder.record_kept(&mut frame, kept, data, &viewing, exposure, grading)?;
+                (counts, Some((shown, size)), false)
+            }
+            ViewPlan::CanvasOnly(canvas_only) => {
+                let (counts, shown) =
+                    recorder.record_canvas_only(&mut frame, &canvas_only, data, size, light)?;
                 (counts, Some((shown, size)), false)
             }
             ViewPlan::Pixels(pixels) => {
@@ -1528,6 +1949,14 @@ impl Renderer {
         };
         presenter.present(&mut frame, frame_pass, shown, data.viewport, ui, windows)?;
         frame.submit()?;
+        // Commit staged offscreen output, staged carried replacements, and deferred carried
+        // releases now that `frame` has released its target borrows.
+        self.commit_pending_offscreen();
+        self.carried.commit();
+        releases.apply_carried(&mut self.carried);
+        if self.carried.world_fallback.recovered() {
+            info!("World resumed after GPU memory recovered");
+        }
         if renders_view {
             self.kept_view.drew();
             self.passes.skinning.commit(drawing, data.draws);
@@ -1544,7 +1973,6 @@ impl Renderer {
         }
         if let Some(plan) = &plan {
             self.carried.sky_light.prefiltered(plan);
-            self.sky_sun.prefiltered(plan, number);
         }
         if keeps {
             let fog_sky = sky
@@ -1599,37 +2027,209 @@ impl Renderer {
             self.bounce_settling = has_bounce_plan && (partial_after || !streaming_empty_after);
         }
         self.waited = self.frames.waited();
+        Ok(WorldAttempt::Done(true))
+    }
+
+    /// Renders a minimal canvas and UI frame over black when the world didn't fit in GPU memory.
+    ///
+    /// Falls through to [`skipped`] (respecting
+    /// [`Settings::most_skipped`](crate::Settings::most_skipped)) if even the canvas and UI
+    /// fallback cannot fit in GPU memory.
+    fn render_canvas_fallback(
+        &mut self,
+        data: &mut RenderData<'_>,
+        ui: Option<&EguiFrame<'_>>,
+        windows: &[(u64, EguiFrame<'_>)],
+        number: u64,
+        has_view: bool,
+    ) -> Result<bool> {
+        let _zone = gg_core::zone!("canvas fallback frame");
+        macro_rules! fallback_try {
+            ($expr:expr) => {
+                match $expr {
+                    Ok(val) => val,
+                    Err(error) => {
+                        self.rollback_pre_acquire(false);
+                        let (skips, most) = (&mut self.skips, self.most_skipped);
+                        return skipped(&mut self.frames, skips, most, number, error);
+                    }
+                }
+            };
+        }
+
+        let light = fallback_try!(self.output_light(data.display.hdr));
+        let size = data.viewport.size;
+        let has_ui = |key: &u64| windows.iter().any(|(drawn, _)| drawn == key);
+        let windows_drawn = self.window_keys.iter().filter(|key| has_ui(key)).count();
+        let ui_paints_view = ui.is_some_and(EguiFrame::draws_view);
+        let hdr_output = light.hdr();
+        let sdr_kept = data.read_view || (ui_paints_view && !hdr_output);
+        let hdr_kept = ui_paints_view && hdr_output;
+
+        let graph = &mut self.graph;
+        if data.list_images {
+            self.images.clear();
+        }
+        graph.clear();
+        let output = graph.target(0);
+        let bound = Bound::canvas_only(windows_drawn);
+        let planned = if has_view && !data.canvas.is_empty() {
+            ViewPlan::CanvasOnly(plan::plan_canvas_only(
+                graph, data, size, sdr_kept, hdr_kept, hdr_output,
+            ))
+        } else {
+            ViewPlan::Nothing
+        };
+        let clear = light.cleared([0.0, 0.0, 0.0, 1.0]);
+        let window_passes = &mut self.window_passes;
+        let frame_pass = match &planned {
+            ViewPlan::CanvasOnly(canvas_only) => plan::plan_frame(
+                graph,
+                output,
+                clear,
+                canvas_only.shows(),
+                windows_drawn,
+                window_passes,
+            ),
+            _ => plan::plan_frame(
+                graph,
+                output,
+                clear,
+                std::iter::empty(),
+                windows_drawn,
+                window_passes,
+            ),
+        };
+        let output_format = self.active_output_format();
+        let canvas_only_ref = match &planned {
+            ViewPlan::CanvasOnly(c) => Some(c),
+            _ => None,
+        };
+        fallback_try!(
+            prepare::Preparer {
+                device: &self.device,
+                passes: &mut self.passes,
+                output_format,
+                window_keys: &self.window_keys,
+                windows: &self.windows,
+                visibility_buffer: self.visibility_buffer,
+            }
+            .prepare_canvas_only(data, canvas_only_ref, ui, windows)
+        );
+        fallback_try!(self.passes.meshes.prepare_tables_and_uploads(
+            data.uploads,
+            data.draws,
+            data.canvas,
+            true,
+            self.frames.submitted(),
+        ));
+        fallback_try!(self.passes.ui.prepare_textures());
+
+        let (total_bytes, largest_upload) = arena_bytes(
+            data,
+            &planned,
+            &self.passes,
+            ui,
+            &self.window_keys,
+            windows,
+            true,
+        );
+        self.frames.reserve_sized(total_bytes, largest_upload);
+        let others = (self.window_keys.iter().zip(&mut self.windows))
+            .filter(|(key, _)| has_ui(key))
+            .map(|(_, swapchain)| Target::Swapchain(swapchain));
+        let targets = self.carried.targets(bound, &mut self.output, others);
+        let mut frame = {
+            let begun = self.frames.begin(targets, &self.graph);
+            let (begun, failed) =
+                begun.map_or_else(|error| (None, Some(error)), |begun| (begun, None));
+            if let Some(error) = failed {
+                drop(begun);
+                self.rollback_pre_acquire(false);
+                let (skips, most) = (&mut self.skips, self.most_skipped);
+                return skipped(&mut self.frames, skips, most, number, error);
+            }
+            if begun.is_none() {
+                drop(begun);
+                self.rollback_pre_acquire(false);
+                return Ok(false);
+            }
+            begun.expect("checked Some above")
+        };
+        self.skips = 0;
+        let (picks, adapting) = (&mut self.picks, &mut self.adapting);
+        read_back(&frame, picks, &self.counted, &mut self.drawn, adapting);
+        self.passes
+            .meshes
+            .upload_canvas_only(&mut frame, data.uploads, data.canvas)?;
+        self.passes.ui.write_textures(&mut frame)?;
+        let (counts, shown) = match &planned {
+            ViewPlan::CanvasOnly(canvas_only) => {
+                let recorder = Recorder {
+                    passes: &mut self.passes,
+                    view_read: &mut self.view_read,
+                    light_read: &mut self.light_read,
+                    picks: &mut self.picks,
+                };
+                let (counts, shown) =
+                    recorder.record_canvas_only(&mut frame, canvas_only, data, size, light)?;
+                (counts, Some((shown, size)))
+            }
+            _ => {
+                if data.read_picks {
+                    self.picks.take(frame.number(), None);
+                }
+                (DrawCounts::default(), None)
+            }
+        };
+        self.counted[(number % 2) as usize] = (number, counts, false);
+        let presenter = Presenter {
+            light,
+            passes: &mut self.passes,
+            window_keys: &self.window_keys,
+            window_passes: &self.window_passes,
+        };
+        presenter.present(&mut frame, frame_pass, shown, data.viewport, ui, windows)?;
+        frame.submit()?;
+        self.commit_pending_offscreen();
+        self.waited = self.frames.waited();
         Ok(true)
     }
 
     /// The light the output shows, as the display's `hdr` asks. It sets the swapchain's HDR, or
-    /// makes the offscreen image again at its size and color space.
+    /// stages a resized/re-spaced offscreen image without dropping the active image until commit.
     ///
     /// Where the OS says what the display shows now, highlights roll off to that.
     fn output_light(&mut self, hdr: Option<Hdr>) -> Result<OutputLight> {
         let peak = self.display_peak();
         let hdr = hdr.map(|hdr| hdr.with_peak(peak.unwrap_or(hdr.peak)));
         let display_peak = self.display_light().peak;
-        match &mut self.output {
+        self.carried.pending_offscreen = None;
+        let space = match &mut self.output {
             // What the swapchain presents from here on is what the frame's pipelines are made for.
-            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(|hdr| hdr.light(display_peak))),
+            Output::Window(swapchain) => {
+                swapchain.set_hdr(hdr.map(|hdr| hdr.light(display_peak)));
+                swapchain.color_space()
+            }
             Output::Offscreen(image, size, space) => {
                 if image.size() != *size || image.color_space() != *space {
                     let [width, height] = *size;
-                    let device = &self.device;
-                    *image = ColorImage::in_color_space(device, width, height, *space, OFFSCREEN)?;
+                    let staged =
+                        ColorImage::in_color_space(&self.device, width, height, *space, OFFSCREEN)?;
+                    self.carried.pending_offscreen = Some(staged);
                 }
+                *space
             }
-        }
-        Ok(OutputLight::new(self.output.color_space(), hdr))
+        };
+        Ok(OutputLight::new(space, hdr))
     }
 
-    /// Makes what the frame needs before it plans its passes, as `decided` says.
+    /// Makes what the frame needs before it plans its passes, as `decided` says, recording any
+    /// desired releases in `releases` instead of mutating live history before `Frames::begin`.
     ///
     /// That is the passes made by the first frame that uses them, TAA's history and the frame's
-    /// offset, the pipelines of the output's format, the atmosphere and sky the view shows, and its
-    /// ambient occlusion and reflections. A frame rendering the view without some of these lets go
-    /// of what they keep. `altitude` is the world's viewpoint, which only the atmosphere reads.
+    /// offset, the atmosphere and sky the view shows, and its ambient occlusion and reflections.
+    /// `altitude` is the world's viewpoint, which only the atmosphere reads.
     #[expect(
         clippy::too_many_arguments,
         reason = "prepares frame state from distinct per-frame inputs before planning"
@@ -1643,47 +2243,53 @@ impl Renderer {
         unjittered: Mat4,
         rendered: [u32; 2],
         drawing: u64,
+        had_uploads: bool,
+        releases: &mut DeferredReleases,
     ) -> Result<Ready> {
         let renders_view = decided.shows == Shows::View;
         self.modes(decided)?;
-        // A frame rendering the view without antialiasing lets TAA's history go, as AO's and
-        // reflections' below. History made again, or let go, holds none of the frame before. A
-        // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
-        let (jitter, view_projection) = if decided.antialiasing == Antialiasing::Taa {
-            if self
+        // A frame rendering the view without antialiasing schedules TAA's release in `releases`.
+        // History staged afresh suppresses history reading via `taa_fresh` without clearing
+        // `TaaPass::last` until `Frames::begin` succeeds.
+        let (jitter, view_projection, taa_fresh) = if decided.antialiasing == Antialiasing::Taa {
+            let fresh = self
                 .carried
                 .taa
-                .prepare(&self.device, rendered, data.viewport.size)?
-            {
-                self.passes.taa.forget();
+                .prepare(&self.device, rendered, data.viewport.size)?;
+            if fresh {
+                releases.taa_forget = true;
             }
             let offsets = taa::offsets_for(rendered, data.viewport.size);
             let jitter = taa::normalized(self.passes.taa.offset(offsets), rendered);
-            (jitter, taa::jitter(jitter) * unjittered)
+            (jitter, taa::jitter(jitter) * unjittered, fresh)
         } else {
             if renders_view {
-                self.carried.taa.release();
-                self.passes.taa.forget();
+                releases.taa = true;
+                releases.taa_forget = true;
             }
-            (Vec2::ZERO, unjittered)
+            (Vec2::ZERO, unjittered, false)
         };
         let dof_coc = decided.antialiasing == Antialiasing::Taa
             && data.depth_of_field.is_some_and(|focus| {
                 depth_of_field::Circle::new(focus, &data.viewpoint, data.viewport.size)
                     .is_some_and(|circle| circle.uses_depth())
             });
-        if dof_coc {
-            if self
+        let dof_coc_fresh = if dof_coc {
+            let fresh = self
                 .carried
                 .dof_coc
-                .prepare(&self.device, data.viewport.size)?
-            {
-                self.passes.depth_of_field.forget();
+                .prepare(&self.device, data.viewport.size)?;
+            if fresh {
+                releases.dof_coc_forget = true;
             }
-        } else if renders_view {
-            self.carried.dof_coc.release();
-            self.passes.depth_of_field.forget();
-        }
+            fresh
+        } else {
+            if renders_view {
+                releases.dof_coc = true;
+                releases.dof_coc_forget = true;
+            }
+            false
+        };
         let atmosphere = (data.atmosphere.filter(|_| renders_view))
             .map(|atmosphere| atmosphere::Seen::new(atmosphere, light_summary, altitude));
         // The source is the atmosphere, for a sun of illuminance 1, or the image sky while its slot
@@ -1692,21 +2298,39 @@ impl Renderer {
         let sky = match &atmosphere {
             Some(seen) => Some((Source::Atmosphere(seen.lit()), seen.illuminance())),
             None => data.sky.filter(|_| renders_view).and_then(|sky| {
-                let (size, shown) = self.passes.meshes.texture_shown(sky.texture)?;
-                Some((Source::Image { sky, size, shown }, sky.luminance))
+                let (size, shown, sun) = self.passes.meshes.texture_shown(sky.texture)?;
+                Some((
+                    Source::Image {
+                        sky,
+                        size,
+                        shown,
+                        sun,
+                    },
+                    sky.luminance,
+                ))
             }),
         };
         if atmosphere.is_none() && renders_view {
-            self.carried.tables.forget();
+            releases.tables = true;
         }
         if sky.is_none() && renders_view {
-            self.carried.sky_light.forget();
+            releases.sky_light = true;
         }
-        let effects = self.effects(data, decided, sky.is_some(), rendered, drawing)?;
+        let effects = self.effects(
+            data,
+            decided,
+            sky.is_some(),
+            rendered,
+            drawing,
+            had_uploads,
+            releases,
+        )?;
         Ok(Ready {
             jitter,
             view_projection,
+            taa_fresh,
             dof_coc,
+            dof_coc_fresh,
             atmosphere,
             sky,
             effects,
@@ -1765,13 +2389,14 @@ impl Renderer {
     /// The pixels the view shows in place of its draws, if it has an area (`has_view`) and there
     /// are some to show.
     ///
-    /// The pixels go into a texture of their size, remade as that size changes. Pixels to show
-    /// again that no frame wrote at their size show nothing.
+    /// A resized texture is staged in `carried.pending_pixels` until `Frames::begin` succeeds so
+    /// a skipped frame preserves the previously written pixels texture intact.
     fn pixels_of<'a>(
         &mut self,
         data: &RenderData<'a>,
         has_view: bool,
     ) -> Result<Option<Pixels<'a>>> {
+        self.carried.pending_pixels = None;
         let pixels = data.pixels.filter(|_| has_view);
         if let Some(Pixels {
             size,
@@ -1784,9 +2409,17 @@ impl Renderer {
             let format = TextureFormat::Rgba8Srgb;
             let name = "view pixels";
             let texture = GpuTexture::new(&self.device, width, height, format, false, name)?;
-            self.pixels = Some((texture, false));
+            self.carried.pending_pixels = Some(texture);
         }
         let shown = pixels.filter(|Pixels { size, bytes, .. }| {
+            if self
+                .carried
+                .pending_pixels
+                .as_ref()
+                .is_some_and(|texture| texture.size() == *size && bytes.is_some())
+            {
+                return true;
+            }
             (self.pixels.as_ref()).is_some_and(|(texture, written)| {
                 texture.size() == *size && (bytes.is_some() || *written)
             })
@@ -1823,9 +2456,13 @@ impl Renderer {
         Ok(())
     }
 
-    /// The view's bounce light, ambient occlusion and reflections, with the images they keep
-    /// across frames made, or let go of by a frame rendering the view without them. Reflections
-    /// and ambient occlusion each need a sky (`skied`) or bounce light.
+    /// The view's bounce light, ambient occlusion and reflections, staging resized images and
+    /// deferring releases into `releases` until `Frames::begin` succeeds. Reflections and ambient
+    /// occlusion each need a sky (`skied`) or bounce light.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "prepares effects transactionally from per-frame view inputs"
+    )]
     fn effects(
         &mut self,
         data: &RenderData<'_>,
@@ -1833,6 +2470,8 @@ impl Renderer {
         skied: bool,
         rendered: [u32; 2],
         number: u64,
+        had_uploads: bool,
+        releases: &mut DeferredReleases,
     ) -> Result<Effects> {
         let renders_view = decided.shows == Shows::View;
         if data.bounce_light.is_some_and(|light| light.lights())
@@ -1847,16 +2486,13 @@ impl Renderer {
             self.unbounced_warned = true;
         }
         if decided.path_traced.is_some() {
-            self.carried.ao.forget();
-            self.carried.reflections.forget();
-            self.carried.fog.forget();
-            self.carried.bounce.forget();
-            if let Some(pass) = &mut self.passes.bounce_light {
-                pass.inactive();
-            }
-            self.bounce_settling = false;
-            self.passes.taa.forget();
-            self.passes.depth_of_field.forget();
+            releases.ao = true;
+            releases.reflections = true;
+            releases.fog = true;
+            releases.bounce = true;
+            releases.bounce_inactive = true;
+            releases.taa_forget = true;
+            releases.dof_coc_forget = true;
             return Ok(Effects {
                 occluded: None,
                 occlusion_size: [0, 0],
@@ -1878,6 +2514,7 @@ impl Renderer {
                 .traced
                 .as_ref()
                 .is_some_and(|traced| traced.emitter_count() > 0)
+            || had_uploads
             || !data.uploads.is_empty()
             || !self.passes.meshes.streaming().is_empty()
             || self.passes.meshes.traced_scene_emitters() > 0
@@ -1898,11 +2535,8 @@ impl Renderer {
                 traced.ensure_emitter_pipelines()?;
             }
         } else if renders_view && !bounce_retained {
-            self.carried.bounce.forget();
-            if let Some(pass) = &mut self.passes.bounce_light {
-                pass.inactive();
-            }
-            self.bounce_settling = false;
+            releases.bounce = true;
+            releases.bounce_inactive = true;
         }
         let bounce_ao_spacing = bounce_retained
             .then(|| {
@@ -1917,26 +2551,25 @@ impl Renderer {
         let occluded = (data.ambient_occlusion)
             .filter(|occlusion| occlusion.darkens() && (skied || bounce_retained) && perspective);
         // The occlusion is averaged over frames in a history of the occlusion's size. A frame
-        // rendering the view without occlusion lets the history go. The average is against what
-        // the frame before accumulated, if it did at this size and this frame keeps its history.
+        // rendering the view without occlusion defers releasing the history. The average is against
+        // what the frame before accumulated, if it did at this size and this frame keeps history.
         let occlusion_size = ao::occlusion_size(rendered, self.half_size_occlusion);
         if occluded.is_some() {
             self.carried.ao.prepare(&self.device, occlusion_size)?;
         } else if renders_view {
-            self.carried.ao.forget();
+            releases.ao = true;
         }
         let occluded_against = (self.carried.ao).against(number, rendered, data.forgets_history());
         // Under a perspective, reflections trace through its depth against the colors the frame
         // before kept, whenever a sky or bounce light supplies indirect specular. Each reflecting
-        // frame keeps its colors for the next, in images of the view's size. A frame rendering the
-        // view without reflections lets the images go.
+        // frame keeps its colors for the next, in images of the view's size.
         let reflected = (data.reflections).filter(|reflections| {
             reflections.reflects() && (skied || bounce_retained) && perspective
         });
         if reflected.is_some() {
             self.carried.reflections.prepare(&self.device, rendered)?;
         } else if renders_view {
-            self.carried.reflections.forget();
+            releases.reflections = true;
         }
         // Reflections trace against the colors the frame before kept, if it kept them at this
         // size and this frame keeps its history. They also take how that frame drew the colors.
@@ -1964,12 +2597,12 @@ impl Renderer {
             && self.passes.traced.is_some()
             && !rays_shown;
         // Within its reach, fog under a perspective is lit in a volume of froxels, in images kept
-        // at the froxels' size. A frame rendering the view without it lets them go.
+        // at the froxels' size.
         let volumed = renders_view && fog::volumed(data.fog, perspective);
         if volumed {
             self.carried.fog.prepare(&self.device, rendered)?;
         } else if renders_view {
-            self.carried.fog.forget();
+            releases.fog = true;
         }
         Ok(Effects {
             occluded,
@@ -1983,5 +2616,72 @@ impl Renderer {
             bounce_ao_spacing,
             bounced,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Draws, Shaders};
+
+    #[test]
+    fn arena_totals_accounts_for_draws_slots_pixels_and_largest_upload() {
+        let mut shaders = Shaders::default();
+        let mut draws = Draws::default();
+        draws.extend_kept_sprites(&mut shaders, 0..1000);
+        let (draws_total, draws_largest) = mesh::draws_bytes(&draws);
+        let expected_slots = (1000 * size_of::<u32>() as u64).next_multiple_of(16);
+        assert_eq!(draws_total, expected_slots);
+        assert_eq!(draws_largest, expected_slots);
+
+        let pixel_buf = vec![0u8; 64 * 64 * 4];
+        let pixels = Pixels {
+            size: [64, 64],
+            bytes: Some(&pixel_buf),
+            at: [0, 0],
+            shown: [64, 64],
+        };
+        let (px_total, px_largest) = pixels_upload_bytes(Some(pixels));
+        assert_eq!(px_total, 64 * 64 * 4);
+        assert_eq!(px_largest, 64 * 64 * 4);
+        assert_eq!(pixels_upload_bytes(None), (0, 0));
+
+        let mut totals = ArenaTotals::new();
+        totals.add_pair((draws_total, draws_largest));
+        totals.add_pair((px_total, px_largest));
+        totals.add_one(128);
+        let (total, largest) = totals.finish();
+        assert_eq!(total, ARENA_OVERHEAD + draws_total + px_total + 128);
+        assert_eq!(largest, px_largest.max(draws_largest));
+    }
+
+    #[cfg(feature = "egui")]
+    #[test]
+    fn ui_frame_upload_bytes_counts_vertices_and_indices() {
+        let mut mesh = epaint::Mesh::with_texture(epaint::TextureId::default());
+        mesh.vertices.resize(
+            4,
+            epaint::Vertex {
+                pos: epaint::Pos2::ZERO,
+                uv: epaint::Pos2::ZERO,
+                color: epaint::Color32::WHITE,
+            },
+        );
+        mesh.indices.extend_from_slice(&[0, 1, 2, 2, 3, 0]);
+        let primitives = [epaint::ClippedPrimitive {
+            clip_rect: epaint::Rect::EVERYTHING,
+            primitive: epaint::Primitive::Mesh(mesh),
+        }];
+        let mut delta = epaint::textures::TexturesDelta::default();
+        let frame = EguiFrame {
+            primitives: &primitives,
+            textures: &mut delta,
+            pixels_per_point: 1.0,
+        };
+        let verts = (4 * size_of::<epaint::Vertex>() as u64).next_multiple_of(16);
+        let inds = (6 * size_of::<u32>() as u64).next_multiple_of(16);
+        let (total, largest) = UiPass::frame_upload_bytes(&frame);
+        assert_eq!(total, verts + inds);
+        assert_eq!(largest, verts.max(inds));
     }
 }

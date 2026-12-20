@@ -78,6 +78,18 @@ impl Pair {
 /// above each lower first ID and below each higher second one.
 type Side = (u64, u64, bool, u32);
 
+/// Fixed 64-bit per-element sizes for [`Contacts::measured_bytes`], so every platform and peer
+/// counts alike without reading capacities or platform `size_of`.
+const PAIR_BYTES: u64 = 40;
+const EVENT_BYTES: u64 = 48;
+const SIDE_BYTES: u64 = 24;
+
+const _: () = {
+    assert!(mem::size_of::<Pair>() <= PAIR_BYTES as usize);
+    assert!(mem::size_of::<(Pair, bool)>() <= EVENT_BYTES as usize);
+    assert!(mem::size_of::<Side>() <= SIDE_BYTES as usize);
+};
+
 /// A physics resource's contacts and the last step's events. Snapshots copy both, so a restored
 /// world steps on to the events its original had.
 #[derive(Default)]
@@ -277,6 +289,17 @@ impl Contacts {
         };
         contacts.sort_sides();
         contacts
+    }
+
+    /// Deterministic bytes held by active contacts, last-step events, and their side indices,
+    /// using lengths and fixed 64-bit element sizes so every peer counts alike.
+    pub(super) fn measured_bytes(&self) -> u64 {
+        let touching = (self.touching.len() as u64).saturating_mul(PAIR_BYTES);
+        let events = (self.events.len() as u64).saturating_mul(EVENT_BYTES);
+        let sides = (self.touching_sides.len() as u64)
+            .saturating_add(self.event_sides.len() as u64)
+            .saturating_mul(SIDE_BYTES);
+        touching.saturating_add(events).saturating_add(sides)
     }
 
     /// The heap bytes held by its contact and event vectors.

@@ -18,6 +18,7 @@
 #include "color_grading.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
+[[vk::binding(1, 0)]] SamplerState samplers[];
 
 // The histogram's bins, and bins a stop, from 2^LOWEST candela per square meter, darker than
 // starlight, to 2^20, which only the sun's disk and lamps' filaments pass: `BINS`, `PER_STOP` and
@@ -51,6 +52,9 @@ struct Push {
     // The percentiles the meter counts between, as fractions.
     float low;
     float high;
+    // The view's lit-pixel mask, a bindless texture (0 meters all pixels).
+    uint lit;
+    uint unused;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -72,17 +76,24 @@ void histogram_main(uint3 thread: SV_DispatchThreadID, uint index: SV_GroupIndex
     wg_frac[index] = 0;
     GroupMemoryBarrierWithGroupSync();
     if (all(thread.xy < push.size)) {
-        float3 color = finite(textures[push.colors].Load(int3(int2(thread.xy), 0)).rgb);
-        float stops = log2(dot(color, LUMA) * push.unexposed) - LOWEST;
-        // Darker than the lowest bin, black included, as a sky after dusk, isn't metered, so a view
-        // half such sky meters what's lit. NaN fails the test too.
-        if (stops >= 0.0) {
-            float pos = min(stops * PER_STOP, float(BINS));
-            uint bin = min(uint(pos), BINS - 1u);
-            float fraction = saturate(pos - float(bin));
-            uint q = uint(round(fraction * float(FRAC_SCALE)));
-            InterlockedAdd(counted[bin], 1);
-            InterlockedAdd(wg_frac[bin], q);
+        bool is_lit = push.lit == 0
+            || textures[push.lit].SampleLevel(
+                   samplers[LINEAR_CLAMP],
+                   (float2(thread.xy) + 0.5) / float2(push.size),
+                   0.0).r >= 0.5;
+        if (is_lit) {
+            float3 color = finite(textures[push.colors].Load(int3(int2(thread.xy), 0)).rgb);
+            float stops = log2(dot(color, LUMA) * push.unexposed) - LOWEST;
+            // Darker than the lowest bin, black included, as a sky after dusk, isn't metered, so
+            // a view half such sky meters what's lit. NaN fails the test too.
+            if (stops >= 0.0) {
+                float pos = min(stops * PER_STOP, float(BINS));
+                uint bin = min(uint(pos), BINS - 1u);
+                float fraction = saturate(pos - float(bin));
+                uint q = uint(round(fraction * float(FRAC_SCALE)));
+                InterlockedAdd(counted[bin], 1);
+                InterlockedAdd(wg_frac[bin], q);
+            }
         }
     }
     GroupMemoryBarrierWithGroupSync();

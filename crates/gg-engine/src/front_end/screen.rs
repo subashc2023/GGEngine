@@ -448,6 +448,8 @@ pub(crate) struct Shell {
     /// Seconds since the player did anything.
     idle: f32,
     minimized: bool,
+    /// Whether the full-resolution boot mark (`gg:mark`) was released after Boot finished.
+    mark_released: bool,
 }
 
 impl Shell {
@@ -515,6 +517,7 @@ impl Shell {
             held: HeldInput::default(),
             idle: 0.0,
             minimized: false,
+            mark_released: false,
         })
     }
 
@@ -950,6 +953,13 @@ impl Shell {
         self.idle += dt;
         let happened = self.shared.flow.update(cx, dt);
         self.follow(cx);
+        if !self.mark_released
+            && self.stage != Stage::Boot
+            && !self.pages[Page::Boot as usize].ui.showing(cx)
+        {
+            self.mark_released = true;
+            cx.release_own_image("mark", self.pages[Page::Boot as usize].ui);
+        }
         match &happened {
             Some(Happened::Arrived(_)) => self.left = None,
             Some(Happened::Failed(_)) => self.undo(cx),
@@ -1201,4 +1211,61 @@ fn is_start(event: &Event<'_>) -> bool {
             ..
         }
     )
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+    use crate::front_end::testing::{Bench, with_levels};
+
+    /// Full `gg:mark` is released after Boot finishes leaving while `gg:mark_small` stays loaded
+    /// for calibration UIs, unless another UI explicitly references `gg:mark`.
+    #[test]
+    fn boot_releases_full_mark_and_keeps_small_calibration_mark() {
+        let mut bench = Bench::new("front-mark-release", with_levels());
+        assert_eq!(bench.stage(), Stage::Boot);
+        let full_size = bench
+            .cx
+            .own_image_size("mark")
+            .expect("full mark loaded during boot");
+        assert!(full_size.x > 512.0, "full mark stays high-res: {full_size}");
+        let small_size = bench
+            .cx
+            .own_image_size("mark_small")
+            .expect("small calibration mark loaded");
+        assert!(
+            small_size.x <= 512.0 && small_size.y > 0.0,
+            "mark_small is downsampled to <= 512px wide: {small_size}"
+        );
+
+        // Skip Boot and let its leave transition complete.
+        bench.press(Key::Space);
+        assert_eq!(bench.stage(), Stage::Title);
+        bench.seconds(1.0);
+        assert!(
+            bench.cx.own_image_size("mark").is_none(),
+            "full mark should be released once Boot is no longer showing"
+        );
+        assert_eq!(
+            bench.cx.own_image_size("mark_small"),
+            Some(small_size),
+            "mark_small must stay loaded for calibration panels"
+        );
+
+        // If another UI references `gg:mark`, it must NOT be released after Boot.
+        let mut kept = Bench::new("front-mark-kept", with_levels());
+        kept.cx
+            .add_ui_embedded(
+                "custom-mark",
+                "ui/custom_mark.ui",
+                r#"stack { image { source: "gg:mark"; mask: true } }"#,
+            )
+            .expect("custom UI referencing gg:mark loads");
+        kept.press(Key::Space);
+        kept.seconds(1.0);
+        assert!(
+            kept.cx.own_image_size("mark").is_some(),
+            "full mark must stay loaded when another UI references gg:mark"
+        );
+    }
 }

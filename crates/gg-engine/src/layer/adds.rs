@@ -958,19 +958,30 @@ impl Context {
         font
     }
 
-    /// Adds `png`, an image the engine embeds for its own UI, with mip levels, so that it draws
-    /// smooth at any size. Gives the texture and its size in pixels.
+    /// Adds `png`, an alpha-mask image the engine embeds for its own UI, as single-channel
+    /// [`Texels::Mask`] (`R8Unorm`) with mip levels, optionally halving down to `max_width` pixels
+    /// wide.
     ///
-    /// Fails with `renderer.too_many_textures` if the renderer hasn't room for it.
+    /// Gives the texture and its uploaded size in pixels. Fails with `renderer.too_many_textures`
+    /// if the renderer hasn't room for it.
     ///
     /// # Panics
     ///
     /// - If `png` doesn't decode.
-    pub(crate) fn add_embedded(&mut self, name: &str, png: &[u8]) -> Result<(Texture, [u32; 2])> {
-        let decoded = crate::image::decode_rgba8(png.to_vec());
-        let (size, pixels) = decoded.expect("the engine's own images decode");
-        let texels = Texels::Color(Mipmaps::AlphaWeighted);
-        let texture = self.gpu.textures.add(name, size, pixels, texels)?;
+    pub(crate) fn add_embedded_mask(
+        &mut self,
+        name: &str,
+        png: &[u8],
+        max_width: Option<u32>,
+    ) -> Result<(Texture, [u32; 2])> {
+        let (mut size, mut pixels) =
+            crate::image::decode_alpha8(png).expect("the engine's own images decode");
+        if let Some(max_width) = max_width.map(|width| width.max(1))
+            && size[0] > max_width
+        {
+            (size, pixels) = gg_renderer::downsample_mask(&pixels, size, max_width);
+        }
+        let texture = self.gpu.textures.add(name, size, pixels, Texels::Mask)?;
         self.add_assets(|assets| assets.add_unnamed(texture));
         Ok((texture, size))
     }

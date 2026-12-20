@@ -553,15 +553,18 @@ pub(crate) const TARGETS: usize = 4;
 #[derive(Default)]
 pub(crate) struct Tables {
     /// Transmittance, multiple scattering, sky view and aerial perspective.
-    images: Option<[StorageImage; TARGETS]>,
+    active: Option<[StorageImage; TARGETS]>,
+    /// Staged replacement tables allocated before `Frames::begin`.
+    staged: Option<[StorageImage; TARGETS]>,
     /// What the air's tables, the sky view and the aerial perspective were made from, as
     /// [`AtmosphereData::inputs`] gives it. `None` until a submitted frame made them.
     made: [Option<AtmosphereData>; 3],
 }
 
 impl Tables {
-    /// Makes the images if there are none, and adds the passes that make the tables `data`
-    /// changes to `graph`.
+    /// Stages the atmosphere images if none exist yet, keeping committed state untouched until
+    /// `Frames::begin` succeeds, and adds the passes that make the tables `data` changes to
+    /// `graph`.
     ///
     /// The tables are the frame's targets from `first` on, in [`Tables::targets`]' order. The
     /// passes are compute passes on the graphics queue, because they write images. Transmittance
@@ -574,20 +577,21 @@ impl Tables {
         first: usize,
         data: AtmosphereData,
     ) -> Result<Plan> {
-        if self.images.is_none() {
+        self.staged = None;
+        if self.active.is_none() {
             let image = |size, name| StorageImage::new(device, size, 1, false, name);
-            self.images = Some([
+            self.staged = Some([
                 image(TRANSMITTANCE, "atmosphere transmittance")?,
                 image(MULTIPLE, "atmosphere multiple scattering")?,
                 image(SKY_VIEW, "atmosphere sky view")?,
                 image(AERIAL, "atmosphere aerial perspective")?,
             ]);
-            self.made = [None; 3];
         }
+        let fresh = self.staged.is_some();
         let inputs = data.inputs();
         let changed = std::array::from_fn(|i| {
             let new = bytemuck::bytes_of(&inputs[i]);
-            self.made[i].is_none_or(|made| bytemuck::bytes_of(&made) != new)
+            fresh || self.made[i].is_none_or(|made| bytemuck::bytes_of(&made) != new)
         });
         let [air, sky, hazed] = changed;
         let images = [0, 1, 2, 3].map(|i| graph.target(first + i));
@@ -626,6 +630,19 @@ impl Tables {
         })
     }
 
+    /// Promotes staged images into `active` after `Frames::begin` succeeds.
+    pub(crate) fn commit(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            self.made = [None; 3];
+        }
+    }
+
+    /// Drops staged images without disturbing `active` or `made`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
+    }
+
     /// The images a frame that shows the atmosphere takes as targets, in [`Tables::plan`]'s
     /// order.
     ///
@@ -633,7 +650,11 @@ impl Tables {
     ///
     /// - No plan has made them.
     pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
-        let images = (self.images.as_mut()).expect("a frame binds the tables its plan made");
+        let images = self
+            .staged
+            .as_mut()
+            .or(self.active.as_mut())
+            .expect("a frame binds the tables its plan made");
         images.each_mut().map(Target::Storage)
     }
 
@@ -721,7 +742,7 @@ impl AtmospherePass {
                             "atmosphere sky",
                             SKY,
                             c"fragment_main",
-                            Format::HDR.with_ids().with_motion().with_depth(),
+                            Format::HDR.with_ids().with_motion().with_lit().with_depth(),
                             Blend::Opaque,
                         )
                     },

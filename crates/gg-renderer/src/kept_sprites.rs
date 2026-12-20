@@ -12,8 +12,9 @@ use std::sync::Arc;
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::math::{Mat4, Quat, Vec3, Vec4};
-use gg_gpu::{Device, Frame, GpuBuffer};
+use gg_gpu::{Device, Frame};
 
+use crate::mesh::StagedTable;
 use crate::sprite::{self, Sprite};
 #[cfg(doc)]
 use crate::{Draws, Uploads};
@@ -221,20 +222,33 @@ const LEAST: usize = 1024;
 
 /// What a renderer keeps of the kept sprites: each slot's record on the CPU, and in a GPU table.
 ///
-/// A table too small for the slots is made again at the next power of two, and filled from the
-/// CPU's records. The old one retires until the GPU is done with it.
-#[derive(Default)]
+/// Its GPU buffer grows transactionally via [`StagedTable`] before a frame begins, retains its
+/// staged buffer across skip runs, and shrinks after a window of frames draws only slots within
+/// half its capacity.
 pub(crate) struct Table {
     records: Vec<KeptSprite>,
     /// By slot: whether its record changed since last written. The next field lists the slots that
     /// did.
     dirty: Vec<bool>,
     changed: Vec<u32>,
-    /// The GPU's table and its room.
-    table: Option<(GpuBuffer, usize)>,
+    /// The GPU's table with transactional staging and shrink window.
+    table: StagedTable,
     /// The bytes, and their offsets, a frame writes into the table.
     bytes: Vec<u8>,
     offsets: Vec<u64>,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            records: Vec::new(),
+            dirty: Vec::new(),
+            changed: Vec::new(),
+            table: StagedTable::new(LEAST, size_of::<KeptSprite>()),
+            bytes: Vec::new(),
+            offsets: Vec::new(),
+        }
+    }
 }
 
 impl Table {
@@ -254,41 +268,106 @@ impl Table {
         }
     }
 
-    /// Writes to the GPU's table what changed since last time, before the frame's passes read it.
-    /// A table too small is first made again, and every record written into it.
-    pub(crate) fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
-        let slots = self.records.len();
-        let room = self.table.as_ref().map_or(0, |&(_, room)| room);
-        if slots > room {
-            let room = slots.next_power_of_two().max(LEAST);
-            let table = GpuBuffer::new(device, room as u64 * RECORD, "kept sprites")?;
-            self.table = Some((table, room));
-            self.changed.clear();
-            self.changed.extend(0..slots as u32);
-            self.dirty.fill(true);
+    /// Slot capacity needed on the GPU for `drawn_max_slot` (highest kept-sprite slot drawn this
+    /// frame, if any).
+    fn needed(&self, drawn_max_slot: Option<u32>) -> usize {
+        drawn_max_slot.map_or(0, |slot| (slot as usize + 1).min(self.records.len()))
+    }
+
+    /// Prepares the GPU table for `drawn_max_slot` before a frame begins.
+    pub(crate) fn prepare(
+        &mut self,
+        device: &Arc<Device>,
+        drawn_max_slot: Option<u32>,
+    ) -> Result<()> {
+        let needed = self.needed(drawn_max_slot);
+        if needed > 0 || self.table.is_active() {
+            self.table.prepare(device, needed, "kept sprites")?;
+        } else {
+            self.table.discard_staged();
         }
-        let Some((table, _)) = &mut self.table else {
+        Ok(())
+    }
+
+    /// Drops any staged buffer without touching the active table.
+    pub(crate) fn discard_staged(&mut self) {
+        self.table.discard_staged();
+    }
+
+    /// Arena bytes `(total, largest)` that [`Table::write`] will upload for `drawn_max_slot`.
+    pub(crate) fn pending_bytes(&self, drawn_max_slot: Option<u32>) -> (u64, u64) {
+        let needed = self.needed(drawn_max_slot);
+        if self.table.needs_rewrite(needed) {
+            let room = if self.table.has_staged() {
+                self.table.staged_room()
+            } else {
+                needed.max(LEAST).next_power_of_two()
+            };
+            let count = self.records.len().min(room);
+            let bytes = (count as u64 * RECORD).next_multiple_of(16);
+            (bytes, bytes)
+        } else if let Some(&(_, room)) = self.table.active() {
+            let count = self
+                .changed
+                .iter()
+                .filter(|&&slot| (slot as usize) < room)
+                .count();
+            let bytes = (count as u64 * RECORD).next_multiple_of(16);
+            (bytes, bytes)
+        } else {
+            (0, 0)
+        }
+    }
+
+    /// Writes to the GPU's table what changed since last time (or every live record up to the
+    /// table's capacity when replacing/shrinking), before the frame's passes read it.
+    pub(crate) fn write(
+        &mut self,
+        device: &Arc<Device>,
+        frame: &mut Frame<'_>,
+        drawn_max_slot: Option<u32>,
+    ) -> Result<()> {
+        self.prepare(device, drawn_max_slot)?;
+        let needed = self.needed(drawn_max_slot);
+        let rewrite = self.table.has_staged();
+        let Some((table, room)) = self.table.target_mut() else {
             return Ok(());
         };
-        if self.changed.is_empty() {
-            return Ok(());
+        if rewrite {
+            let count = self.records.len().min(room);
+            if count > 0 {
+                let _zone = gg_core::zone!("write kept sprites");
+                frame.write_buffer(table, 0, bytemuck::cast_slice(&self.records[..count]))?;
+            }
+            for slot in self.changed.drain(..) {
+                self.dirty[slot as usize] = false;
+            }
+        } else if !self.changed.is_empty() {
+            let _zone = gg_core::zone!("write kept sprites");
+            self.bytes.clear();
+            self.offsets.clear();
+            for &slot in &self.changed {
+                let at = slot as usize;
+                if at < room {
+                    self.bytes
+                        .extend_from_slice(bytemuck::bytes_of(&self.records[at]));
+                    self.offsets.push(u64::from(slot) * RECORD);
+                }
+            }
+            if !self.offsets.is_empty() {
+                frame.write_buffer_pieces(table, RECORD, &self.offsets, &self.bytes)?;
+            }
+            for slot in self.changed.drain(..) {
+                self.dirty[slot as usize] = false;
+            }
         }
-        let _zone = gg_core::zone!("write kept sprites");
-        self.bytes.clear();
-        self.offsets.clear();
-        for &slot in &self.changed {
-            let record = &self.records[slot as usize];
-            self.bytes.extend_from_slice(bytemuck::bytes_of(record));
-            self.offsets.push(u64::from(slot) * RECORD);
-            self.dirty[slot as usize] = false;
-        }
-        self.changed.clear();
-        frame.write_buffer_pieces(table, RECORD, &self.offsets, &self.bytes)
+        self.table.commit(needed);
+        Ok(())
     }
 
     /// The GPU address of its table, 0 before one is made.
     pub(crate) fn address(&self) -> u64 {
-        self.table.as_ref().map_or(0, |(table, _)| table.address())
+        self.table.address()
     }
 }
 

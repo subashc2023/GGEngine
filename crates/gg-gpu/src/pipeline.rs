@@ -18,9 +18,9 @@ use crate::{Device, vk_error, vk_failed};
 
 /// The pixel formats of what a pass renders into. Pipelines are made for them.
 ///
-/// It holds the pass's color target's format, the IDs' and motion's formats if the pass has them,
-/// and the depth's if it has depth, as a [`Graph`]'s passes declare them. A pass of only depth
-/// holds only the depth's.
+/// It holds the pass's color target's format, the IDs', motion's and lit mask's formats if the
+/// pass has them, and the depth's if it has depth, as a [`Graph`]'s passes declare them. A pass of
+/// only depth holds only the depth's.
 ///
 /// [`Graph`]: crate::Graph
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,8 @@ pub struct Format {
     pub(crate) ids: vk::Format,
     /// `UNDEFINED` for a pass without motion.
     pub(crate) motion: vk::Format,
+    /// `UNDEFINED` for a pass without a lit-pixel mask.
+    pub(crate) lit: vk::Format,
     /// `UNDEFINED` for a pass without depth.
     pub(crate) depth: vk::Format,
 }
@@ -69,12 +71,13 @@ impl Format {
     /// [`Graph::depth`]: crate::Graph::depth
     pub const DEPTH: Self = Self::new(vk::Format::UNDEFINED).with_depth();
 
-    /// A target's format, `color`, without IDs or depth.
+    /// A target's format, `color`, without IDs, motion, lit mask or depth.
     pub(crate) const fn new(color: vk::Format) -> Self {
         Self {
             color,
             ids: vk::Format::UNDEFINED,
             motion: vk::Format::UNDEFINED,
+            lit: vk::Format::UNDEFINED,
             depth: vk::Format::UNDEFINED,
         }
     }
@@ -99,6 +102,17 @@ impl Format {
         }
     }
 
+    /// This format with the lit-pixel mask ([`RenderPass::lit`](crate::RenderPass::lit)).
+    ///
+    /// The mask binds after motion (location 3 beside color, IDs and motion) and uses the same
+    /// blend state as the primary color target.
+    pub const fn with_lit(self) -> Self {
+        Self {
+            lit: ImageKind::Lit.format(),
+            ..self
+        }
+    }
+
     /// This format with depth's ([`RenderPass::depth`](crate::RenderPass::depth)).
     pub const fn with_depth(self) -> Self {
         Self {
@@ -117,6 +131,11 @@ impl Format {
 
     fn has_motion(self) -> bool {
         self.motion != vk::Format::UNDEFINED
+    }
+
+    /// Whether this format attaches a lit-pixel mask.
+    pub fn has_lit(self) -> bool {
+        self.lit != vk::Format::UNDEFINED
     }
 
     fn has_depth(self) -> bool {
@@ -366,7 +385,7 @@ impl Pipeline {
     /// - It writes IDs for targets without them.
     /// - It has no fragment shader but its targets have colors.
     /// - It blends into a visibility buffer.
-    /// - Its targets have IDs or motion without a color target.
+    /// - Its targets have IDs, motion or a lit mask without a color target.
     /// - Its geometry is a mesh shader and the device draws through none.
     pub fn graphics(device: &Arc<Device>, desc: &GraphicsDesc<'_>) -> Result<Self> {
         let _zone = gg_core::zone!();
@@ -380,6 +399,10 @@ impl Pipeline {
         assert!(
             desc.format.has_color() || !desc.format.has_motion(),
             "a pipeline draws motion only beside a color target"
+        );
+        assert!(
+            desc.format.has_color() || !desc.format.has_lit(),
+            "a pipeline draws a lit mask only beside a color target"
         );
         // Integers don't blend (VUID-VkGraphicsPipelineCreateInfo-renderPass-06062).
         assert!(
@@ -500,9 +523,11 @@ impl Pipeline {
                 .alpha_blend_op(vk::BlendOp::MAX)
                 .color_write_mask(vk::ColorComponentFlags::A)
         };
-        // Pack present color targets contiguously in order: color, IDs, motion.
-        let mut attachments = [vk::PipelineColorBlendAttachmentState::default(); 3];
-        let mut formats = [vk::Format::UNDEFINED; 3];
+        // Pack present color targets contiguously in order: color, IDs, motion, lit.
+        // The lit mask shares attachment 0's blend state (`attachment`) so lavapipe's cleared
+        // `independent_blend_enable` quirk (`GraphicsDesc::format`) produces identical blending.
+        let mut attachments = [vk::PipelineColorBlendAttachmentState::default(); 4];
+        let mut formats = [vk::Format::UNDEFINED; 4];
         let mut count = 0;
         if desc.format.has_color() {
             attachments[count] = attachment;
@@ -517,6 +542,11 @@ impl Pipeline {
         if desc.format.has_motion() {
             attachments[count] = motion;
             formats[count] = desc.format.motion;
+            count += 1;
+        }
+        if desc.format.has_lit() {
+            attachments[count] = attachment;
+            formats[count] = desc.format.lit;
             count += 1;
         }
         let color_blend =

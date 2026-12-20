@@ -127,6 +127,21 @@ impl SmaaPass {
         })
     }
 
+    /// Arena bytes `(total, largest)` that [`write_textures`](Self::write_textures) uploads on
+    /// the first SMAA frame, or `(0, 0)` once written.
+    pub(crate) fn upload_bytes(&self) -> (u64, u64) {
+        if self.written {
+            return (0, 0);
+        }
+        let area = TextureFormat::Rgba8Unorm
+            .bytes(lookup::AREA_SIZE, false)
+            .next_multiple_of(16);
+        let search = TextureFormat::Rgba8Unorm
+            .bytes(lookup::SEARCH_SIZE, false)
+            .next_multiple_of(16);
+        (area + search, area.max(search))
+    }
+
     /// Writes the lookup textures in `frame`, before its passes, unless a frame has written them.
     /// They take a millisecond or so to make.
     pub(crate) fn write_textures(&mut self, frame: &mut Frame<'_>) -> Result<()> {

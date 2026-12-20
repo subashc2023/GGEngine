@@ -1699,18 +1699,21 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
            float3 geometric, float3 interpolated, float4 tangent, bool front, float4 color,
            float4 surface, float roughness, float2 mapped, float occlusion, float3 emission,
            float4 reflection, uint2 pixel, bool taps, bool solid, float mat_occlusion,
-           float verified_sky) {
+           float verified_sky, out bool is_lit) {
     if (frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT) {
+        is_lit = false;
         return surface_in_mode(frame.view_mode, material, interpolated, tangent, front, color,
                                surface, roughness, mapped, occlusion, emission);
     }
     if (frame.view_mode > VIEW_MODE_BOUNCE_LIGHT) {
+        is_lit = false;
         bool unlit = (material.flags & UNLIT) != 0;
         return float4(unlit ? float3(0.0) : min(reflection.rgb, BRIGHTEST), color.a);
     }
     bool unlit = frame.light_count == 0 && frame.specular_levels == 0
         && frame.probes.irradiance == 0;
     if (unlit || (material.flags & UNLIT) != 0) {
+        is_lit = false;
         if (frame.view_mode != VIEW_MODE_LIGHT) {
             return float4(0.0, 0.0, 0.0, color.a);
         }
@@ -1756,6 +1759,13 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
     float exposure = frame.exposure;
+    // Collapsed to one scalar across the light loop to avoid spilling `emission` and indirect RGB
+    // on Apple GPUs: `emit_lum > 0 && emit_lum > indirect_lum + direct_lum` iff
+    // `direct_lum < emit_excess`.
+    float emit_lum = luminance(emission);
+    float emit_excess = emit_lum > 0.0
+        ? emit_lum - luminance((sky_diffused + sky_reflected) * exposure + mirrored)
+        : -1.0;
     float3 rest;
     float direct_scale = exposure;
     if (frame.view_mode == VIEW_MODE_LIGHT) {
@@ -1809,6 +1819,7 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
             light_sum += reflected(lights, coat, lit, at[base + k], shadowing, shadow, solid);
         }
     }
+    is_lit = !(luminance(light_sum * direct_scale) < emit_excess);
     float3 shown = light_sum * direct_scale + rest;
     if (frame.view_mode != VIEW_MODE_LIGHT) {
         return float4(min(shown, BRIGHTEST), color.a);
@@ -1820,8 +1831,8 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
 float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 world,
            float3 geometric, float3 interpolated, float4 tangent, bool front, float4 color,
            float4 surface, float roughness, float2 mapped, float occlusion, float3 emission,
-           float4 reflection, uint2 pixel, bool taps, bool solid) {
+           float4 reflection, uint2 pixel, bool taps, bool solid, out bool is_lit) {
     return lit(frame, lights, coat, material, world, geometric, interpolated, tangent, front, color,
                surface, roughness, mapped, occlusion, emission, reflection, pixel, taps, solid,
-               occlusion, 0.0);
+               occlusion, 0.0, is_lit);
 }

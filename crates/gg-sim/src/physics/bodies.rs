@@ -37,6 +37,12 @@ use crate::ecs::Budget;
 use crate::physics::{BodyType, MADE_PHYSICS, MAX_SPEED, normalized_speed};
 use crate::{Entity, Result, Transform, World};
 
+/// Fixed 64-bit per-entry bytes for rapier's dynamic state counted by [`Physics::state_bytes`].
+const CONTACT_PAIR_BYTES: u64 = 128;
+const CONTACT_MANIFOLD_BYTES: u64 = 512;
+const INTERSECTION_PAIR_BYTES: u64 = 64;
+const ACTIVE_BODY_BYTES: u64 = 64;
+
 /// What rapier keeps from one step to the next.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Rapier {
@@ -187,6 +193,27 @@ pub(in crate::physics) fn rebuild(
 }
 
 impl Physics {
+    /// Deterministic bytes held by dynamic physics state not covered by per-component measures:
+    /// contacts, narrow-phase pairs and manifolds, sensor overlaps, and active island bodies.
+    #[doc(hidden)]
+    pub fn state_bytes(&self) -> u64 {
+        let contacts = self.contacts.measured_bytes();
+        let narrow = &self.rapier.narrow_phase;
+        let mut pairs = 0u64;
+        let mut manifolds = 0u64;
+        for pair in narrow.contact_pairs() {
+            pairs = pairs.saturating_add(1);
+            manifolds = manifolds.saturating_add(pair.manifolds().len() as u64);
+        }
+        let overlaps = narrow.intersection_pairs().count() as u64;
+        let active = self.rapier.islands.num_active_bodies() as u64;
+        contacts
+            .saturating_add(pairs.saturating_mul(CONTACT_PAIR_BYTES))
+            .saturating_add(manifolds.saturating_mul(CONTACT_MANIFOLD_BYTES))
+            .saturating_add(overlaps.saturating_mul(INTERSECTION_PAIR_BYTES))
+            .saturating_add(active.saturating_mul(ACTIVE_BODY_BYTES))
+    }
+
     /// Puts each collider into rapier's broad phase where it is, as a step leaves it.
     ///
     /// So characters, motors and queries find colliders made since the last step before the next.

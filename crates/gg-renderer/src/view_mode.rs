@@ -262,7 +262,7 @@ const _: () = {
 /// `kind`'s number, as `shaders/view_mode.slang` has it. 0 is none.
 fn kind(kind: ImageKind) -> u32 {
     match kind {
-        ImageKind::Color => 1,
+        ImageKind::Color | ImageKind::Lit => 1,
         ImageKind::Hdr => 2,
         ImageKind::Ids => 3,
         ImageKind::Motion => 4,

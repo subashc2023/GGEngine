@@ -9,6 +9,8 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+# Decodes BC6H skies on the CPU to detect an image sky's sun at texture load.
+bcdec_rs.workspace = true
 # derive, for the plain data that shaders read: vertices, parameters and the texture handles in
 # them, and push constants. min_const_generics, for arrays of any length among it.
 bytemuck = { workspace = true, features = ["derive", "min_const_generics"] }

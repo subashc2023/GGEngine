@@ -577,7 +577,8 @@ impl Focus {
 /// Probe atlas images and carried cross-frame state held by [`Carried`](crate::frame::Carried).
 #[derive(Default)]
 pub(crate) struct Images {
-    images: Option<[StorageImage; TARGETS]>,
+    active: Option<[StorageImage; TARGETS]>,
+    staged: Option<[StorageImage; TARGETS]>,
     /// Last committed cascade volume (integer world cells).
     last: Option<Volume>,
     /// True after allocation until the first frame clearing the atlases submits.
@@ -591,9 +592,11 @@ pub(crate) struct Images {
 }
 
 impl Images {
-    /// Lazily allocates the three `Rgba16Float` probe atlases on first active frame.
+    /// Lazily stages the three `Rgba16Float` probe atlases on first active frame without touching
+    /// committed state until `Frames::begin` succeeds.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>) -> Result<()> {
-        if self.images.is_some() {
+        self.staged = None;
+        if self.active.is_some() {
             return Ok(());
         }
         let names = [
@@ -603,10 +606,22 @@ impl Images {
         ];
         let [irradiance, distances, states] =
             [0, 1, 2].map(|i| StorageImage::new(device, SIZES[i], 1, false, names[i]));
-        self.images = Some([irradiance?, distances?, states?]);
-        self.last = None;
-        self.needs_clear = true;
+        self.staged = Some([irradiance?, distances?, states?]);
         Ok(())
+    }
+
+    /// Promotes staged probe atlases into `active` after `Frames::begin` succeeds.
+    pub(crate) fn commit(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            self.last = None;
+            self.needs_clear = true;
+        }
+    }
+
+    /// Drops staged probe atlases without disturbing `active` or carried state.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
     }
 
     /// Latches a cut reset and clears carried volume and focus state so skipped frames keep it.
@@ -626,7 +641,8 @@ impl Images {
 
     /// Drops the probe images and resets all carried volume, focus, and initial-load state.
     pub(crate) fn forget(&mut self) {
-        self.images = None;
+        self.active = None;
+        self.staged = None;
         self.last = None;
         self.needs_clear = false;
         self.cut_pending = false;
@@ -645,7 +661,11 @@ impl Images {
     ///
     /// - [`Images::prepare`] has not allocated them.
     pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
-        let images = (self.images.as_mut()).expect("a frame binds the probes it prepared");
+        let images = self
+            .staged
+            .as_mut()
+            .or(self.active.as_mut())
+            .expect("a frame binds the probes it prepared");
         images.each_mut().map(Target::Storage)
     }
 }
@@ -727,11 +747,12 @@ impl SchedulerState {
         partial: bool,
         streaming_empty: bool,
     ) -> FrameState {
+        let needs_clear = images.needs_clear || images.staged.is_some();
         let load_just_completed = !images.initial_load_complete && !partial && streaming_empty;
         let next_initial_load_complete = images.initial_load_complete || load_just_completed;
         let is_cut = seen.cut || images.cut_pending;
         let last = images.last.filter(|last| {
-            !is_cut && !load_just_completed && !images.needs_clear && last.spacing == light.spacing
+            !is_cut && !load_just_completed && !needs_clear && last.spacing == light.spacing
         });
         let (focus_point, damped_dist) = if is_cut || load_just_completed {
             (None, None)
@@ -775,7 +796,7 @@ impl SchedulerState {
         }
 
         let trigger_burst =
-            is_cut || load_just_completed || images.needs_clear || octave_stepped || resets_all;
+            is_cut || load_just_completed || needs_clear || octave_stepped || resets_all;
         let active_burst = if trigger_burst {
             BURST_FRAMES
         } else {
@@ -821,13 +842,13 @@ impl SchedulerState {
         let mut probes = volume.data(seen.origin, [0; TARGETS], seen.has_sky);
         // Hide newly scrolled probes from view shading once initial full-reset settling has
         // finished; cold starts and cuts show probes from age 1 so there is no blackout gap.
-        if !images.needs_clear && !resets_all && !self.initial_settle_pending {
+        if !needs_clear && !resets_all && !self.initial_settle_pending {
             probes.flags |= PROBES_FLAG_MATURE_ONLY;
         }
         // Hold multi-bounce off ONLY during the one-time initial cold-start sweep after a full
         // reset so Cascade 0 dark-room probes never read coarse outdoor Cascade 2 sky on update 1,
         // without re-disabling multi-bounce on routine 1-cell cascade scrolls.
-        let bouncing = u32::from(!images.needs_clear && !resets_all && !self.initial_sweep_pending);
+        let bouncing = u32::from(!needs_clear && !resets_all && !self.initial_sweep_pending);
         let update = ProbesUpdate {
             turn: turn_rows,
             moved,
@@ -853,7 +874,7 @@ impl SchedulerState {
             seen,
             first,
             max_pairs,
-            needs_clear: images.needs_clear,
+            needs_clear,
             cascade_mask,
             resets_all,
             octave_stepped,
@@ -1033,7 +1054,12 @@ impl SkySignature {
     fn new(sky: Option<(Source, f32)>, atmosphere: Option<Atmosphere>) -> Self {
         let (kind, texture, shown, size, rotation_bits, luminance_bits) = match sky {
             None => (0, 0, 0, [0, 0], 0, 0),
-            Some((Source::Image { sky, size, shown }, luminance)) => (
+            Some((
+                Source::Image {
+                    sky, size, shown, ..
+                },
+                luminance,
+            )) => (
                 1,
                 sky.texture.index,
                 shown,
@@ -1442,12 +1468,14 @@ impl BounceLightPass {
         let mut base_update = state.update;
         base_update.spacings.w = base_exposure;
         base_update.emitter_count = emitter_count;
+        let missing_tlas = traced.uses_queries() && traced.tree_address() == 0;
         let static_eligible = !state.needs_clear
             && !state.resets_all
             && state.cascade_mask == 0
             && !self.state.settling()
             && state.update.bouncing != 0
             && !traced.is_partial()
+            && !missing_tlas
             && meshes.streaming().is_empty()
             && static_inputs.draws.skins.is_empty()
             && !static_inputs.sky_prefiltered;
@@ -1461,7 +1489,9 @@ impl BounceLightPass {
         );
         let pending = self.static_tracker.evaluate(static_eligible, signature);
         self.pending_static = Some(pending);
-        if pending.frozen {
+        // Skip probe ray tracing and integration when frozen on static scenes or when initial
+        // TLAS creation deferred on OOM (`tlas.address() == 0`), avoiding bogus all-sky misses.
+        if pending.frozen || missing_tlas {
             base_update.pair_budget = 0;
         }
         let pair_budget = base_update.pair_budget;

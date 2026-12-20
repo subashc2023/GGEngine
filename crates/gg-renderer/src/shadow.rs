@@ -167,9 +167,13 @@ pub(crate) const TARGETS: usize = CASCADES;
 pub(crate) struct Maps {
     /// The still maps, nearest cascade first. `None` until a frame casts shadows, and once let
     /// go.
-    images: Option<[DepthImage; CASCADES]>,
+    active: Option<[DepthImage; CASCADES]>,
+    /// Replacement still maps staged before `Frames::begin`.
+    staged: Option<[DepthImage; CASCADES]>,
     /// The moving maps, likewise. `None` until a frame draws what moves over the still maps.
     moving: Option<[DepthImage; CASCADES]>,
+    /// Replacement moving maps staged before `Frames::begin`.
+    staged_moving: Option<[DepthImage; CASCADES]>,
     pub(crate) cache: Cache,
     /// What the last frame submitted with shadows did with each cascade's maps.
     drawn: Option<[Step; CASCADES]>,
@@ -210,35 +214,68 @@ fn count(tiles: &Tiles) -> u32 {
 }
 
 impl Maps {
-    /// Makes the still maps, `size` texels each, unless they're there at that size. Returns
-    /// whether it made them: maps made anew hold nothing, as the cache then knows.
+    /// Stages new still maps at `size` if none exist or their size differs, keeping `active`,
+    /// `moving`, and `cache` intact until `Frames::begin` succeeds.
+    ///
+    /// Returns whether new still maps were staged (`fresh = true`), in which case the caller plans
+    /// `cache.plan` with `moved = None` so every cascade draws afresh without mutating `cache.kept`.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<bool> {
-        if (self.images.as_ref()).is_some_and(|images| images[0].size() == size) {
+        self.staged = None;
+        self.staged_moving = None;
+        if (self.active.as_ref()).is_some_and(|images| images[0].size() == size) {
             return Ok(false);
         }
-        // The old maps go first, so both sizes' memory is never held at once.
-        self.release();
-        self.images = Some(made(device, NAMES, size)?);
+        self.staged = Some(made(device, NAMES, size)?);
         Ok(true)
     }
 
-    /// Makes the moving maps, the still maps' size, unless they're there.
+    /// Stages moving maps at the still maps' size unless matching moving maps already exist.
     ///
     /// # Panics
     ///
     /// - If no [`Maps::prepare`] made the still maps.
     pub(crate) fn prepare_moving(&mut self, device: &Arc<Device>) -> Result<()> {
-        if self.moving.is_none() {
-            let images = self.images.as_ref();
-            let size = images.expect("the still maps are made first")[0].size();
-            self.moving = Some(made(device, MOVING_NAMES, size)?);
+        self.staged_moving = None;
+        let size = self
+            .staged
+            .as_ref()
+            .or(self.active.as_ref())
+            .expect("the still maps are made first")[0]
+            .size();
+        if self.staged.is_none()
+            && self
+                .moving
+                .as_ref()
+                .is_some_and(|images| images[0].size() == size)
+        {
+            return Ok(());
         }
+        self.staged_moving = Some(made(device, MOVING_NAMES, size)?);
         Ok(())
+    }
+
+    /// Promotes staged shadow maps into `active`/`moving` after `Frames::begin` succeeds.
+    ///
+    /// Leaves `cache.planned` intact so [`Maps::commit`] installs it after `frame.submit()`.
+    pub(crate) fn commit_staged(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            self.moving = self.staged_moving.take();
+            self.drawn = None;
+        } else if let Some(moving) = self.staged_moving.take() {
+            self.moving = Some(moving);
+        }
+    }
+
+    /// Drops staged shadow maps without disturbing `active`, `moving`, or `cache`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
+        self.staged_moving = None;
     }
 
     /// Lets the maps go, with what they hold.
     pub(crate) fn release(&mut self) {
-        (self.images, self.moving) = (None, None);
+        (self.active, self.staged, self.moving, self.staged_moving) = (None, None, None, None);
         self.cache.forget();
         self.drawn = None;
     }
@@ -281,11 +318,16 @@ impl Maps {
     /// - If no [`Maps::prepare`] made the still maps, or no [`Maps::prepare_moving`] the moving
     ///   maps asked for.
     pub(crate) fn targets(&mut self, moving: bool) -> [Option<[Target<'_>; TARGETS]>; 2] {
-        let images = self.images.as_mut();
-        let images = images.expect("a frame binding the shadow maps prepared them");
+        let images = self
+            .staged
+            .as_mut()
+            .or(self.active.as_mut())
+            .expect("a frame binding the shadow maps prepared them");
         let moving = moving.then(|| {
-            let moving = self.moving.as_mut();
-            moving.expect("a frame binding the moving shadow maps prepared them")
+            self.staged_moving
+                .as_mut()
+                .or(self.moving.as_mut())
+                .expect("a frame binding the moving shadow maps prepared them")
         });
         [Some(images), moving].map(|maps| Some(maps?.each_mut().map(Target::Depth)))
     }

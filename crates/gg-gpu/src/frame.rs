@@ -61,7 +61,7 @@ pub use graph::{
     PassId, RenderPass,
 };
 pub use pass::{Indices, Pass};
-pub use transients::UNDECLARED_FRAMES;
+pub use transients::{BUFFER_SHRINK_WINDOW, SKIP_EVICT_FRAMES, UNDECLARED_FRAMES};
 pub use upload::Upload;
 
 /// How many frames the GPU works on at once.
@@ -208,6 +208,8 @@ pub struct Frames {
     spare_targets: Vec<Target<'static>>,
     /// The bytes the next frame begun takes of its arena ([`Frames::reserve`]).
     reserve: u64,
+    /// The largest single upload in the next frame's reserve ([`Frames::reserve_sized`]).
+    reserved_largest: u64,
     scratch: Scratch,
     /// How long the last `begin` waited, as [`Frames::waited`] describes.
     waited: Duration,
@@ -447,6 +449,7 @@ impl Frames {
             buffer_barriers: Vec::new(),
             spare_targets: Vec::new(),
             reserve: 0,
+            reserved_largest: 0,
             scratch: Scratch::default(),
             waited: Duration::ZERO,
             recording: false,
@@ -597,6 +600,7 @@ impl Frames {
         }
         let slot = (self.submitted % FRAMES_IN_FLIGHT) as usize;
         let reserve = std::mem::take(&mut self.reserve);
+        let reserved_largest = std::mem::take(&mut self.reserved_largest);
         self.waited = Duration::ZERO;
         if let Some(previous) = self.submitted.checked_sub(FRAMES_IN_FLIGHT) {
             let start = Instant::now();
@@ -644,6 +648,13 @@ impl Frames {
         if let Err(error) = self.transients.prepare(graph) {
             self.spare_targets = emptied(list);
             self.unbegin(true)?;
+            if error.code() == codes::GPU_OUT_OF_MEMORY && self.transients.note_oom_skip(graph) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the OOM error is returned to the caller; a settle failure is secondary"
+                )]
+                let _ = self.settle();
+            }
             return Err(error);
         }
         // Every slot grows to the most targets at once. A set bound only some frames, such as the
@@ -670,9 +681,16 @@ impl Frames {
         // The arena makes room before any image is acquired, so a frame whose uploads don't fit
         // fails while it can still be dropped. Buffers it lets go retire with the frame begun.
         self.device.frame_begun(self.submitted + 1);
-        if let Err(error) = self.arenas[slot].reset(&self.device, reserve) {
+        if let Err(error) = self.arenas[slot].reset(&self.device, reserve, reserved_largest) {
             self.spare_targets = emptied(list);
             self.unbegin(true)?;
+            if error.code() == codes::GPU_OUT_OF_MEMORY && self.transients.note_oom_skip(graph) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the OOM error is returned to the caller; a settle failure is secondary"
+                )]
+                let _ = self.settle();
+            }
             return Err(error);
         }
         // What the graph leaves undeclared goes, as the frame begins. Only `start` can still fail
@@ -1006,6 +1024,12 @@ impl Frames {
         self.waited
     }
 
+    /// The last frame number the GPU had finished as of the last [`Frames::begin`] or
+    /// [`Frames::settle`], or 0 before any finishes.
+    pub fn finished(&self) -> u64 {
+        self.finished
+    }
+
     /// The GPU time of the last frame whose timestamps came back.
     ///
     /// A frame's begin reads the timestamps of the frame two before it. The time runs to the
@@ -1061,7 +1085,19 @@ impl Frames {
     /// be dropped, rather than as it uploads. Uploads past `bytes` grow the arena as they come.
     /// Only the next [`Frames::begin`] takes it, whether or not that frame begins.
     pub fn reserve(&mut self, bytes: u64) {
+        self.reserve_sized(bytes, bytes);
+    }
+
+    /// Has the next frame begun make room in its arena for `bytes` of uploads whose largest single
+    /// upload is `largest` bytes, before it acquires anything.
+    ///
+    /// When `bytes` passes the device's buffer limit, knowing `largest` lets the arena size its
+    /// trailing spare buffer to the worst-case packing remainder instead of a full limit-sized
+    /// buffer. Passing `0` for `largest` falls back to the conservative bound of `bytes`. Only the
+    /// next [`Frames::begin`] takes it, whether or not that frame begins.
+    pub fn reserve_sized(&mut self, bytes: u64, largest: u64) {
         self.reserve = bytes;
+        self.reserved_largest = largest;
     }
 
     /// Whether a frame failed in a way that keeps any frame from beginning again, as
@@ -1928,7 +1964,7 @@ impl<'a> Frame<'a> {
             let name = format!("frame {} image read", self.slot);
             let usage = vk::BufferUsageFlags::TRANSFER_DST;
             let device = &self.frames.device;
-            reads.buffer = Some(Buffer::new(device, bytes, usage, Memory::Readback, &name)?);
+            reads.buffer = Some(Buffer::new(device, bytes, usage, Memory::Readback, name)?);
         }
         self.open_pass(pass);
         let reads = &mut self.frames.image_reads[self.slot];

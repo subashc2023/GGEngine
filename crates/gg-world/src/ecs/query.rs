@@ -7,7 +7,10 @@ use std::marker::PhantomData;
 use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::slice;
+use std::sync::{Arc, PoisonError, RwLock};
 
+use super::MOST;
+use super::query_cache::{CachedTables, NonEmptyTables, QueryCache, QueryKey, SPARSE_CAP};
 use super::table::{
     AnyColumn, Changed, ComponentId, Components, Reached, RowMark, RowMarks, Table,
 };
@@ -47,64 +50,242 @@ pub trait Query: seal::Query {}
 )]
 pub trait ReadOnlyQuery: Query + seal::ReadOnlyQuery {}
 
+/// Cursor walking a two-level bitset (or intersection of two) in ascending table index order.
+#[derive(Default)]
+struct DenseCursor {
+    sum_idx: usize,
+    sum_bits: u64,
+    word_base: usize,
+    word_bits: u64,
+    cur_word: usize,
+}
+
+impl DenseCursor {
+    #[inline]
+    fn next_single(&mut self, words: &[u64], summary: &[u64]) -> Option<usize> {
+        loop {
+            if self.word_bits != 0 {
+                let bit = self.word_bits.trailing_zeros() as usize;
+                self.word_bits &= self.word_bits - 1;
+                return Some((self.cur_word << 6) | bit);
+            }
+            while self.sum_bits == 0 {
+                if self.sum_idx >= summary.len() {
+                    return None;
+                }
+                self.sum_bits = summary[self.sum_idx];
+                self.word_base = self.sum_idx << 6;
+                self.sum_idx += 1;
+            }
+            let sbit = self.sum_bits.trailing_zeros() as usize;
+            self.sum_bits &= self.sum_bits - 1;
+            self.cur_word = self.word_base | sbit;
+            self.word_bits = words[self.cur_word];
+        }
+    }
+
+    #[inline]
+    fn next_and(
+        &mut self,
+        a_words: &[u64],
+        a_summary: &[u64],
+        b_words: &[u64],
+        b_summary: &[u64],
+    ) -> Option<usize> {
+        let sum_len = a_summary.len().min(b_summary.len());
+        let words_len = a_words.len().min(b_words.len());
+        loop {
+            if self.word_bits != 0 {
+                let bit = self.word_bits.trailing_zeros() as usize;
+                self.word_bits &= self.word_bits - 1;
+                return Some((self.cur_word << 6) | bit);
+            }
+            while self.sum_bits == 0 {
+                if self.sum_idx >= sum_len {
+                    return None;
+                }
+                self.sum_bits = a_summary[self.sum_idx] & b_summary[self.sum_idx];
+                self.word_base = self.sum_idx << 6;
+                self.sum_idx += 1;
+            }
+            let sbit = self.sum_bits.trailing_zeros() as usize;
+            self.sum_bits &= self.sum_bits - 1;
+            self.cur_word = self.word_base | sbit;
+            if self.cur_word < words_len {
+                self.word_bits = a_words[self.cur_word] & b_words[self.cur_word];
+            }
+        }
+    }
+}
+
 enum TableScan<'w> {
-    All(slice::Iter<'w, Table>),
-    Indexed {
+    Empty,
+    NonEmpty {
         tables: &'w [Table],
+        non_empty: &'w NonEmptyTables,
+        cursor: DenseCursor,
+    },
+    Slice {
+        tables: &'w [Table],
+        non_empty: &'w NonEmptyTables,
         indices: slice::Iter<'w, u32>,
+    },
+    CachedSparse {
+        tables: &'w [Table],
+        non_empty: &'w NonEmptyTables,
+        cached: Arc<CachedTables>,
+        pos: usize,
+    },
+    CachedDense {
+        tables: &'w [Table],
+        non_empty: &'w NonEmptyTables,
+        cached: Arc<CachedTables>,
+        cursor: DenseCursor,
     },
 }
 
 impl<'w> TableScan<'w> {
     #[inline]
-    fn next_matching<Q: seal::Query>(&mut self, needs: Q::Needs) -> Option<&'w Table> {
+    fn next_table(&mut self) -> Option<&'w Table> {
         match self {
-            Self::All(tables) => tables.find(|table| Q::matches(needs, table)),
-            Self::Indexed { tables, indices } => {
+            Self::Empty => None,
+            Self::NonEmpty {
+                tables,
+                non_empty,
+                cursor,
+            } => {
+                let idx = cursor.next_single(non_empty.words(), non_empty.summary())?;
+                Some(&tables[idx])
+            }
+            Self::Slice {
+                tables,
+                non_empty,
+                indices,
+            } => {
                 for &idx in indices.by_ref() {
-                    let table = &tables[idx as usize];
-                    if Q::matches(needs, table) {
-                        return Some(table);
+                    let i = idx as usize;
+                    if non_empty.is_set(i) {
+                        return Some(&tables[i]);
                     }
                 }
                 None
+            }
+            Self::CachedSparse {
+                tables,
+                non_empty,
+                cached,
+                pos,
+            } => {
+                let CachedTables::Sparse(list) = &**cached else {
+                    unreachable!("CachedSparse holds CachedTables::Sparse");
+                };
+                while *pos < list.len() {
+                    let i = list[*pos] as usize;
+                    *pos += 1;
+                    if non_empty.is_set(i) {
+                        return Some(&tables[i]);
+                    }
+                }
+                None
+            }
+            Self::CachedDense {
+                tables,
+                non_empty,
+                cached,
+                cursor,
+            } => {
+                let CachedTables::Dense { words, summary } = &**cached else {
+                    unreachable!("CachedDense holds CachedTables::Dense");
+                };
+                let idx =
+                    cursor.next_and(words, summary, non_empty.words(), non_empty.summary())?;
+                Some(&tables[idx])
             }
         }
     }
 }
 
 enum TableScanMut<'w> {
-    All(slice::IterMut<'w, Table>),
-    Indexed {
+    Empty,
+    NonEmpty {
         tables: &'w mut [Table],
         offset: usize,
+        non_empty: &'w NonEmptyTables,
+        cursor: DenseCursor,
+    },
+    Slice {
+        tables: &'w mut [Table],
+        offset: usize,
+        non_empty: &'w NonEmptyTables,
         indices: slice::Iter<'w, u32>,
+    },
+    Dense {
+        tables: &'w mut [Table],
+        offset: usize,
+        cached_words: &'w [u64],
+        cached_summary: &'w [u64],
+        non_empty: &'w NonEmptyTables,
+        cursor: DenseCursor,
     },
 }
 
 impl<'w> TableScanMut<'w> {
     #[inline]
-    fn next_matching<Q: seal::Query>(&mut self, needs: Q::Needs) -> Option<&'w mut Table> {
+    fn take_table(
+        tables: &mut &'w mut [Table],
+        offset: &mut usize,
+        target: usize,
+    ) -> &'w mut Table {
+        let skip = target - *offset;
+        let (_, rest) = mem::take(tables).split_at_mut(skip);
+        let (table, tail) = rest.split_first_mut().expect("indexed table exists");
+        *tables = tail;
+        *offset = target + 1;
+        table
+    }
+
+    #[inline]
+    fn next_table(&mut self) -> Option<&'w mut Table> {
         match self {
-            Self::All(tables) => tables.find(|table| Q::matches(needs, table)),
-            Self::Indexed {
+            Self::Empty => None,
+            Self::NonEmpty {
                 tables,
                 offset,
+                non_empty,
+                cursor,
+            } => {
+                let target = cursor.next_single(non_empty.words(), non_empty.summary())?;
+                Some(Self::take_table(tables, offset, target))
+            }
+            Self::Slice {
+                tables,
+                offset,
+                non_empty,
                 indices,
             } => {
                 for &idx in indices.by_ref() {
                     let target = idx as usize;
-                    if !Q::matches(needs, &tables[target - *offset]) {
-                        continue;
+                    if non_empty.is_set(target) {
+                        return Some(Self::take_table(tables, offset, target));
                     }
-                    let skip = target - *offset;
-                    let (_, rest) = mem::take(tables).split_at_mut(skip);
-                    let (table, tail) = rest.split_first_mut().expect("indexed table exists");
-                    *tables = tail;
-                    *offset = target + 1;
-                    return Some(table);
                 }
                 None
+            }
+            Self::Dense {
+                tables,
+                offset,
+                cached_words,
+                cached_summary,
+                non_empty,
+                cursor,
+            } => {
+                let target = cursor.next_and(
+                    cached_words,
+                    cached_summary,
+                    non_empty.words(),
+                    non_empty.summary(),
+                )?;
+                Some(Self::take_table(tables, offset, target))
             }
         }
     }
@@ -135,20 +316,78 @@ impl<'w, Q: ReadOnlyQuery> QueryIter<'w, Q> {
         tables: &'w [Table],
         by_component: &'w [Vec<u32>],
         components: &Components,
+        non_empty: &'w NonEmptyTables,
+        query_cache: &RwLock<QueryCache>,
     ) -> Self {
         Q::check();
         let needs = Q::needs(components);
-        let scan = match needs.and_then(|n| Q::candidate_tables(n, by_component)) {
-            Some(list) => TableScan::Indexed {
-                tables,
-                indices: list.iter(),
-            },
-            None => TableScan::All(tables.iter()),
+        let scan = match needs {
+            None => TableScan::Empty,
+            Some(n) => {
+                let key = Q::query_key(n);
+                if key.req == 0 && key.exc == 0 {
+                    TableScan::NonEmpty {
+                        tables,
+                        non_empty,
+                        cursor: DenseCursor::default(),
+                    }
+                } else if key.req == 1 && key.exc == 0 {
+                    let list = by_component
+                        .get(key.ids[0].0 as usize)
+                        .map_or(&[][..], Vec::as_slice);
+                    if list.len() <= SPARSE_CAP {
+                        TableScan::Slice {
+                            tables,
+                            non_empty,
+                            indices: list.iter(),
+                        }
+                    } else {
+                        Self::cached_scan(tables, by_component, non_empty, query_cache, key)
+                    }
+                } else {
+                    Self::cached_scan(tables, by_component, non_empty, query_cache, key)
+                }
+            }
         };
         Self {
             tables: scan,
             needs,
             rows: None,
+        }
+    }
+
+    fn cached_scan(
+        tables: &'w [Table],
+        by_component: &'w [Vec<u32>],
+        non_empty: &'w NonEmptyTables,
+        query_cache: &RwLock<QueryCache>,
+        key: QueryKey,
+    ) -> TableScan<'w> {
+        let hit = {
+            let guard = query_cache.read().unwrap_or_else(PoisonError::into_inner);
+            guard.get(&key)
+        };
+        let cached = match hit {
+            Some(cached) => cached,
+            None => {
+                let built = QueryCache::build_tables(&key, tables, by_component);
+                let mut guard = query_cache.write().unwrap_or_else(PoisonError::into_inner);
+                guard.insert(key, built, by_component)
+            }
+        };
+        match &*cached {
+            CachedTables::Sparse(_) => TableScan::CachedSparse {
+                tables,
+                non_empty,
+                cached,
+                pos: 0,
+            },
+            CachedTables::Dense { .. } => TableScan::CachedDense {
+                tables,
+                non_empty,
+                cached,
+                cursor: DenseCursor::default(),
+            },
         }
     }
 }
@@ -158,23 +397,76 @@ impl<'w, Q: Query> QueryIterMut<'w, Q> {
         tables: &'w mut [Table],
         by_component: &'w [Vec<u32>],
         components: &Components,
+        non_empty: &'w NonEmptyTables,
+        query_cache: &'w mut RwLock<QueryCache>,
         tick: u64,
     ) -> Self {
         Q::check();
         let needs = Q::needs(components);
-        let scan = match needs.and_then(|n| Q::candidate_tables(n, by_component)) {
-            Some(list) => TableScanMut::Indexed {
-                tables,
-                offset: 0,
-                indices: list.iter(),
-            },
-            None => TableScanMut::All(tables.iter_mut()),
+        let scan = match needs {
+            None => TableScanMut::Empty,
+            Some(n) => {
+                let key = Q::query_key(n);
+                if key.req == 0 && key.exc == 0 {
+                    TableScanMut::NonEmpty {
+                        tables,
+                        offset: 0,
+                        non_empty,
+                        cursor: DenseCursor::default(),
+                    }
+                } else if key.req == 1 && key.exc == 0 {
+                    let list = by_component
+                        .get(key.ids[0].0 as usize)
+                        .map_or(&[][..], Vec::as_slice);
+                    if list.len() <= SPARSE_CAP {
+                        TableScanMut::Slice {
+                            tables,
+                            offset: 0,
+                            non_empty,
+                            indices: list.iter(),
+                        }
+                    } else {
+                        Self::cached_scan(tables, by_component, non_empty, query_cache, key)
+                    }
+                } else {
+                    Self::cached_scan(tables, by_component, non_empty, query_cache, key)
+                }
+            }
         };
         Self {
             tables: scan,
             needs,
             rows: None,
             tick,
+        }
+    }
+
+    fn cached_scan(
+        tables: &'w mut [Table],
+        by_component: &'w [Vec<u32>],
+        non_empty: &'w NonEmptyTables,
+        query_cache: &'w mut RwLock<QueryCache>,
+        key: QueryKey,
+    ) -> TableScanMut<'w> {
+        let cached = query_cache
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_ref(key, tables, by_component);
+        match cached {
+            CachedTables::Sparse(list) => TableScanMut::Slice {
+                tables,
+                offset: 0,
+                non_empty,
+                indices: list.iter(),
+            },
+            CachedTables::Dense { words, summary } => TableScanMut::Dense {
+                tables,
+                offset: 0,
+                cached_words: words,
+                cached_summary: summary,
+                non_empty,
+                cursor: DenseCursor::default(),
+            },
         }
     }
 }
@@ -188,7 +480,8 @@ impl<'w, Q: ReadOnlyQuery> Iterator for QueryIter<'w, Q> {
                 return Some(item);
             }
             let needs = self.needs?;
-            let table = self.tables.next_matching::<Q>(needs)?;
+            let table = self.tables.next_table()?;
+            debug_assert!(Q::matches(needs, table));
             self.rows = Some(Q::fetch(needs, table));
         }
     }
@@ -202,7 +495,8 @@ impl<'w, Q: ReadOnlyQuery> Iterator for QueryIter<'w, Q> {
         let Some(needs) = self.needs else {
             return acc;
         };
-        while let Some(table) = self.tables.next_matching::<Q>(needs) {
+        while let Some(table) = self.tables.next_table() {
+            debug_assert!(Q::matches(needs, table));
             acc = Q::fetch(needs, table).fold(acc, &mut f);
         }
         acc
@@ -218,7 +512,8 @@ impl<'w, Q: Query> Iterator for QueryIterMut<'w, Q> {
                 return Some(item);
             }
             let needs = self.needs?;
-            let table = self.tables.next_matching::<Q>(needs)?;
+            let table = self.tables.next_table()?;
+            debug_assert!(Q::matches(needs, table));
             self.rows = Some(Q::fetch_mut(needs, table, self.tick));
         }
     }
@@ -232,7 +527,8 @@ impl<'w, Q: Query> Iterator for QueryIterMut<'w, Q> {
         let Some(needs) = self.needs else {
             return acc;
         };
-        while let Some(table) = self.tables.next_matching::<Q>(needs) {
+        while let Some(table) = self.tables.next_table() {
+            debug_assert!(Q::matches(needs, table));
             acc = Q::fetch_mut(needs, table, self.tick).fold(acc, &mut f);
         }
         acc
@@ -266,7 +562,8 @@ impl<'w, Q: Query> QueryIterMut<'w, Q> {
         let Some(needs) = self.needs else {
             return;
         };
-        while let Some(table) = self.tables.next_matching::<Q>(needs) {
+        while let Some(table) = self.tables.next_table() {
+            debug_assert!(Q::matches(needs, table));
             let len = table.entities().len();
             split::<Q, _>(Q::slices_mut(needs, table, self.tick), len, &f);
         }
@@ -344,9 +641,8 @@ mod seal {
         /// `None` if a component hasn't been seen in `components`: no table matches.
         fn needs(components: &Components) -> Option<Self::Needs>;
 
-        /// Shortest ascending list of table indices for a required component; `None` if the query
-        /// has no required components.
-        fn candidate_tables(needs: Self::Needs, by_component: &[Vec<u32>]) -> Option<&[u32]>;
+        /// Canonical cache key of required and registered excluded component IDs.
+        fn query_key(needs: Self::Needs) -> QueryKey;
 
         fn matches(needs: Self::Needs, table: &Table) -> bool;
 
@@ -426,6 +722,11 @@ mod seal {
 
         /// Component ID required on every matching table, if this term requires one.
         fn required_id(_need: Self::Need) -> Option<ComponentId> {
+            None
+        }
+
+        /// Component ID excluded on every matching table, if this term excludes a registered one.
+        fn excluded_id(_need: Self::Need) -> Option<ComponentId> {
             None
         }
 
@@ -784,6 +1085,10 @@ impl<T: Component> Term for Without<T> {
         Some(components.get(TypeId::of::<T>()))
     }
 
+    fn excluded_id(need: Option<ComponentId>) -> Option<ComponentId> {
+        need
+    }
+
     fn has(need: Option<ComponentId>, table: &Table) -> bool {
         need.is_none_or(|id| !table.has(id))
     }
@@ -835,9 +1140,20 @@ macro_rules! term_query {
                 <$term as Term>::need(components)
             }
 
-            fn candidate_tables(needs: Self::Needs, by_component: &[Vec<u32>]) -> Option<&[u32]> {
-                <$term as Term>::required_id(needs)
-                    .map(|id| by_component.get(id.0 as usize).map_or(&[][..], Vec::as_slice))
+            fn query_key(needs: Self::Needs) -> QueryKey {
+                let mut req = [ComponentId::default(); MOST];
+                let mut req_len = 0;
+                let mut exc = [ComponentId::default(); MOST];
+                let mut exc_len = 0;
+                if let Some(id) = <$term as Term>::required_id(needs) {
+                    req[req_len] = id;
+                    req_len += 1;
+                }
+                if let Some(id) = <$term as Term>::excluded_id(needs) {
+                    exc[exc_len] = id;
+                    exc_len += 1;
+                }
+                QueryKey::from_slices(&req[..req_len], &exc[..exc_len])
             }
 
             fn matches(needs: Self::Needs, table: &Table) -> bool {
@@ -1007,17 +1323,22 @@ macro_rules! tuple_query {
                 Some(($($T::need(components)?,)+))
             }
 
-            fn candidate_tables(needs: Self::Needs, by_component: &[Vec<u32>]) -> Option<&[u32]> {
-                let mut best: Option<&[u32]> = None;
+            fn query_key(needs: Self::Needs) -> QueryKey {
+                let mut req = [ComponentId::default(); MOST];
+                let mut req_len = 0;
+                let mut exc = [ComponentId::default(); MOST];
+                let mut exc_len = 0;
                 $(
                     if let Some(id) = $T::required_id(needs.$i) {
-                        let list = by_component.get(id.0 as usize).map_or(&[][..], Vec::as_slice);
-                        if best.is_none_or(|prev| list.len() < prev.len()) {
-                            best = Some(list);
-                        }
+                        req[req_len] = id;
+                        req_len += 1;
+                    }
+                    if let Some(id) = $T::excluded_id(needs.$i) {
+                        exc[exc_len] = id;
+                        exc_len += 1;
                     }
                 )+
-                best
+                QueryKey::from_slices(&req[..req_len], &exc[..exc_len])
             }
 
             fn matches(needs: Self::Needs, table: &Table) -> bool {
@@ -1453,5 +1774,465 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag0;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag1;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag2;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag3;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag4;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag5;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag6;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag7;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag8;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag9;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag10;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag11;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag12;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag13;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag14;
+    #[derive(Clone, Copy, Debug, PartialEq, Component)]
+    struct Tag15;
+
+    fn set_tag(world: &mut World, entity: Entity, bit: u32, on: bool) {
+        macro_rules! tags {
+            ($($b:literal => $T:ident),*) => {
+                match (bit, on) {
+                    $(
+                        ($b, true) => world.insert(entity, $T).expect("alive"),
+                        ($b, false) => drop(world.remove::<$T>(entity).expect("alive")),
+                    )*
+                    _ => unreachable!("16 tags"),
+                }
+            };
+        }
+        tags!(
+            0 => Tag0, 1 => Tag1, 2 => Tag2, 3 => Tag3,
+            4 => Tag4, 5 => Tag5, 6 => Tag6, 7 => Tag7,
+            8 => Tag8, 9 => Tag9, 10 => Tag10, 11 => Tag11,
+            12 => Tag12, 13 => Tag13, 14 => Tag14, 15 => Tag15
+        );
+    }
+
+    fn spawn_with_tags(world: &mut World, order: u32, mask: u16) -> Entity {
+        let entity = world.spawn((Visits(0), Order(order)));
+        for bit in 0..16u32 {
+            if mask & (1 << bit) != 0 {
+                set_tag(world, entity, bit, true);
+            }
+        }
+        entity
+    }
+
+    /// Nested cold `&World::query` calls (and concurrent cold queries on job threads) never
+    /// deadlock because no `QueryCache` lock is held while iterating or building.
+    #[test]
+    fn nested_and_concurrent_cold_queries_never_deadlock() {
+        let (world, _) = world();
+        let mut pairs = 0usize;
+        for (a_ent, a_ord) in world.query::<(Entity, &Order)>() {
+            // Cold cached inner query with exclusion while outer `&World::query` is active.
+            let inner: usize = world
+                .query::<(&Visits, &Order, Without<M1>)>()
+                .filter(|(_, b_ord, ())| b_ord.0 == a_ord.0)
+                .count();
+            if world.get::<M1>(a_ent).is_none() {
+                assert_eq!(inner, 1);
+                pairs += 1;
+            } else {
+                assert_eq!(inner, 0);
+            }
+        }
+        assert!(pairs > 0);
+
+        // Concurrent cold misses on multiple threads race cleanly into `QueryCache::insert`.
+        let (fresh, _) = self::world();
+        let (left, right) = jobs::on_threads(4, || {
+            jobs::join(
+                || fresh.query::<(&Visits, &Order, Without<M2>)>().count(),
+                || fresh.query::<(&Visits, &Order, Without<M2>)>().count(),
+            )
+        });
+        assert_eq!(left, right);
+        assert!(left > 0);
+        #[cfg(debug_assertions)]
+        fresh.assert_query_index_consistent();
+    }
+
+    /// `Without<T>` behaves identically before and after `T` is registered, and repeated or
+    /// contradictory `Without<T>` terms stay consistent.
+    #[test]
+    fn without_before_and_after_registration() {
+        let mut world = World::seeded(3);
+        let a = world.spawn((Visits(1), Order(1)));
+        let b = world.spawn((Visits(2), Order(2)));
+
+        // `M1` is not registered yet: `Without<M1>` matches all tables with `Visits`.
+        let before: Vec<Entity> = world
+            .query::<(Entity, &Visits, Without<M1>)>()
+            .map(|(e, ..)| e)
+            .collect();
+        assert_eq!(before, [a, b]);
+        let unconstrained_before: Vec<Entity> = world
+            .query::<(Entity, Without<M1>)>()
+            .map(|(e, ())| e)
+            .collect();
+        assert_eq!(unconstrained_before, [a, b]);
+
+        // Now register `M1` and attach it to `b`, creating a new archetype table.
+        world.insert(b, M1).expect("alive");
+        let after: Vec<Entity> = world
+            .query::<(Entity, &Visits, Without<M1>)>()
+            .map(|(e, ..)| e)
+            .collect();
+        assert_eq!(after, [a]);
+        let unconstrained_after: Vec<Entity> = world
+            .query::<(Entity, Without<M1>)>()
+            .map(|(e, ())| e)
+            .collect();
+        assert_eq!(unconstrained_after, [a]);
+        // Query without `Without<M1>` still sees both `a` and `b`.
+        let all_visits: Vec<Entity> = world.query::<(Entity, &Visits)>().map(|(e, _)| e).collect();
+        assert_eq!(all_visits, [a, b]);
+        // Duplicate `Without<M1>` deduplicates cleanly; contradictory `(&M1, Without<M1>)` is empty.
+        assert_eq!(
+            world.query::<(&Visits, Without<M1>, Without<M1>)>().count(),
+            1
+        );
+        assert_eq!(world.query::<(&M1, Without<M1>)>().count(), 0);
+        #[cfg(debug_assertions)]
+        world.assert_query_index_consistent();
+    }
+
+    /// Queries promote from `Sparse` to `Dense` past `SPARSE_CAP` both when built cold and when
+    /// updated incrementally via `on_new_table`, preserving ascending table index order.
+    #[test]
+    fn sparse_to_dense_promotion_and_incremental_tables() {
+        let mut world = World::seeded(5);
+        // Prime cached queries before any tables exist (both constrained and unconstrained).
+        assert_eq!(world.query::<(&Visits, &Order)>().count(), 0);
+        assert_eq!(world.query::<(Entity, Without<Tag9>)>().count(), 0);
+        world.register::<Tag9>().expect("registered");
+        assert_eq!(world.query::<(Entity, Without<Tag9>)>().count(), 0);
+
+        // Create 512 distinct tables (2^9 via Tag0..Tag8), crossing `SPARSE_CAP = 256`.
+        let mut expected_all = Vec::new();
+        let mut expected_tag0 = Vec::new();
+        for mask in 0..512u16 {
+            let e = spawn_with_tags(&mut world, u32::from(mask), mask);
+            expected_all.push(u32::from(mask));
+            if mask & 1 != 0 {
+                expected_tag0.push(u32::from(mask));
+            }
+            // Leave odd-numbered low masks empty after creating their tables to test skipping.
+            if mask < 64 && mask % 2 == 1 {
+                world.despawn(e).expect("alive");
+                expected_all.pop();
+                if mask & 1 != 0 {
+                    expected_tag0.pop();
+                }
+            }
+        }
+
+        // Verify incremental cached queries promoted to `Dense` and match exact table order.
+        let got_all: Vec<u32> = world
+            .query::<(&Visits, &Order)>()
+            .map(|(_, o)| o.0)
+            .collect();
+        assert_eq!(got_all, expected_all);
+        let got_unconstrained: Vec<u32> = world
+            .query::<(&Order, Without<Tag9>)>()
+            .map(|(o, ())| o.0)
+            .collect();
+        assert_eq!(got_unconstrained, expected_all);
+
+        // Cold query built straight into `Dense` (> 256 matching tables for `&Visits` / `(&Visits, &Tag0)`).
+        // `expected_tag0` has 256 - 32 = 224 non-empty tables, out of 256 matching tables; add Tag9
+        // variants so `(&Visits, &Tag0)` exceeds 256 matching tables too.
+        for extra in 0..10u16 {
+            let mask = (1 << 9) | 1 | (extra << 1);
+            spawn_with_tags(&mut world, 1000 + u32::from(extra), mask);
+            expected_tag0.push(1000 + u32::from(extra));
+        }
+        let got_tag0: Vec<u32> = world
+            .query::<(&Visits, &Tag0, &Order)>()
+            .map(|(_, _, o)| o.0)
+            .collect();
+        assert_eq!(got_tag0, expected_tag0);
+
+        // Verify `query_mut` (for_each + par_for_each) and `query_deferred` match ascending order.
+        let mut mut_seen = Vec::new();
+        for (visits, _, order) in world.query_mut::<(&mut Visits, &Tag0, &Order)>() {
+            visits.0 += 1;
+            mut_seen.push(order.0);
+        }
+        assert_eq!(mut_seen, expected_tag0);
+        world
+            .query_mut::<(&mut Visits, &Tag0)>()
+            .par_for_each(|(v, _)| v.0 += 1);
+        for (v, _) in world.query::<(&Visits, &Tag0)>() {
+            assert_eq!(v.0, 2);
+        }
+        let (q, _deferred) = world.query_deferred::<(&Visits, &Order)>();
+        assert_eq!(q.count(), expected_all.len() + 10);
+
+        #[cfg(debug_assertions)]
+        world.assert_query_index_consistent();
+    }
+
+    /// Empty tables are skipped across every row-mutation path (`despawn`, `Log` delete/undo,
+    /// `spawn_batch`, `spawn_copy`, `load_scene`, `load_packed`), and become visible again as soon
+    /// as a row enters.
+    #[test]
+    fn empty_table_skipping_and_spawn_copy_into_empty_table() {
+        use crate::ecs::{Log, Operation, PrefabCopies};
+        use crate::{PrefabRoot, Transform};
+        use gg_core::math::DVec3;
+
+        let mut world = World::seeded(7);
+        world.register::<Transform>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        world.register::<Visits>().expect("registered");
+
+        // `spawn_copy` into a table, despawn to make it empty, then `spawn_copy` back into it.
+        let prefab_text = "(entities: {\"0000000000000001\": (Transform: ())})\n";
+        let prefab = world.assets_mut().add_prefab(
+            "copy.prefab".into(),
+            "copy.prefab".into(),
+            Some(prefab_text.into()),
+        );
+        let mut copies = PrefabCopies::default();
+        let first = world
+            .spawn_copy(&mut copies, prefab, DVec3::ZERO)
+            .expect("spawned");
+        assert_eq!(world.query::<&Transform>().count(), 1);
+        world.despawn(first).expect("alive");
+        assert_eq!(world.query::<&Transform>().count(), 0);
+        let second = world
+            .spawn_copy(&mut copies, prefab, DVec3::X)
+            .expect("spawned into empty table");
+        assert_eq!(
+            world
+                .query::<(Entity, &Transform)>()
+                .map(|(e, _)| e)
+                .collect::<Vec<_>>(),
+            [second]
+        );
+        #[cfg(debug_assertions)]
+        world.assert_query_index_consistent();
+
+        // `Log::apply(Delete)` (`vacate`) empties a table, and `Log::undo` (`place`) restores it.
+        let id = world.id(second).expect("alive");
+        let mut log = Log::default();
+        log.apply(&mut world, Operation::Delete { entity: id })
+            .expect("deleted");
+        assert_eq!(world.query::<&Transform>().count(), 0);
+        #[cfg(debug_assertions)]
+        world.assert_query_index_consistent();
+        log.undo(&mut world).expect("undone");
+        assert_eq!(world.query::<&Transform>().count(), 1);
+        #[cfg(debug_assertions)]
+        world.assert_query_index_consistent();
+
+        // `spawn_batch` populates an emptied table.
+        let batch = world.spawn_batch([Visits(1), Visits(2)]);
+        for e in batch {
+            world.despawn(e).expect("alive");
+        }
+        assert_eq!(world.query::<&Visits>().count(), 0);
+        assert_eq!(world.spawn_batch([Visits(3)]).len(), 1);
+        assert_eq!(world.query::<&Visits>().count(), 1);
+
+        // `save_packed` / `load_packed` preserves empty & non-empty table bits accurately.
+        let mut bytes = Vec::new();
+        world.save_packed(&mut bytes, None, false).expect("saved");
+        let mut loaded = World::seeded(9);
+        loaded.register::<Transform>().expect("registered");
+        loaded.register::<PrefabRoot>().expect("registered");
+        loaded.register::<Visits>().expect("registered");
+        loaded.load_packed(&bytes, true).expect("loaded");
+        assert_eq!(loaded.query::<&Transform>().count(), 1);
+        assert_eq!(loaded.query::<&Visits>().count(), 1);
+        #[cfg(debug_assertions)]
+        loaded.assert_query_index_consistent();
+    }
+
+    /// `forget_types`, shaped `copy_from`, and non-shaped `copy_from` keep `non_empty` and
+    /// `query_cache` valid, with zero steady-state allocations on warmed queries.
+    #[test]
+    fn forget_types_copy_from_and_zero_steady_state_allocations() {
+        use crate::allocations::counted;
+
+        let mut world = World::seeded(11);
+        let keep = world.spawn((Visits(1), Order(1)));
+        let base_types = world.component_types().count();
+        let drop_ent = world.spawn((Visits(2), Order(2), M1));
+        assert_eq!(world.query::<(&Visits, &Order, Without<M1>)>().count(), 1);
+        assert_eq!(world.query::<(&Visits, &M1)>().count(), 1);
+
+        // Forget `M1`: strips `M1` from `drop_ent`, compacts tables, rebuilds `non_empty`, and
+        // clears stale cached queries.
+        world.forget_types(base_types);
+        assert_eq!(world.query::<(&Visits, &Order)>().count(), 2);
+        assert_eq!(world.query::<(&Visits, &M1)>().count(), 0);
+        assert!(world.contains(keep) && world.contains(drop_ent));
+        #[cfg(debug_assertions)]
+        world.assert_query_index_consistent();
+
+        // Shaped vs non-shaped `copy_from`.
+        let mut copy = world.clone();
+        // Warm queries on `copy` (both sparse & cached).
+        assert_eq!(copy.query::<(&Visits, &Order)>().count(), 2);
+        // Despawn `drop_ent` on `world` (same table shape, one row gone, still non-empty).
+        world.despawn(drop_ent).expect("alive");
+        copy.clone_from(&world);
+        assert_eq!(copy.query::<(&Visits, &Order)>().count(), 1);
+        // Warm query on `copy` after shaped `clone_from` allocates nothing!
+        let (allocs, count) = counted(|| copy.query::<(&Visits, &Order)>().count());
+        assert_eq!(allocs, 0, "shaped copy_from keeps query_cache warm");
+        assert_eq!(count, 1);
+        #[cfg(debug_assertions)]
+        copy.assert_query_index_consistent();
+
+        // Non-shaped `copy_from`: add a new table on `world`, then `clone_from` clears and rebuilds.
+        world.spawn((Visits(9), Order(9), M2));
+        copy.clone_from(&world);
+        assert_eq!(copy.query::<(&Visits, &Order)>().count(), 2);
+        assert_eq!(copy.query::<(&Visits, &Order, Without<M2>)>().count(), 1);
+        #[cfg(debug_assertions)]
+        copy.assert_query_index_consistent();
+
+        // Warm all query paths (fast path 1, fast path 2, cached read, cached mut, deferred) and
+        // assert zero steady-state heap allocations.
+        assert_eq!(copy.query::<Entity>().count(), 2);
+        assert_eq!(copy.query::<&Visits>().count(), 2);
+        assert_eq!(copy.query::<(&Visits, &Order)>().count(), 2);
+        assert_eq!(copy.query::<(&Visits, Without<M2>)>().count(), 1);
+        assert_eq!(copy.query_mut::<(&mut Visits, &Order)>().count(), 2);
+        let (allocs, _) = counted(|| {
+            let a = copy.query::<Entity>().count();
+            let b = copy.query::<&Visits>().count();
+            let c = copy.query::<(&Visits, &Order)>().count();
+            let d = copy.query::<(&Visits, Without<M2>)>().count();
+            let e = copy.query_mut::<(&mut Visits, &Order)>().count();
+            let (q, _) = copy.query_deferred::<(&mut Visits, Without<M2>)>();
+            a + b + c + d + e + q.count()
+        });
+        assert_eq!(allocs, 0, "warmed queries must allocate zero bytes");
+    }
+
+    /// 65,536-table stress test across all 16 summary words verifies exact ascending table order,
+    /// dense bitset skipping, and zero steady-state allocations.
+    #[test]
+    fn sixty_five_thousand_tables_stress() {
+        use crate::allocations::counted;
+
+        let mut world = World::seeded(17);
+        let walker = world.spawn((Visits(0), Order(u32::MAX)));
+        let keep_steps = [0u32, 1, 63, 64, 257, 4095, 4096, 8192, 32768, 65535];
+        let mut keepers = Vec::new();
+        let mut cur_mask = 0u16;
+        for step in 0..65_536u32 {
+            if step > 0 {
+                let bit = step.trailing_zeros();
+                let on = (step ^ (step >> 1)) & (1 << bit) != 0;
+                set_tag(&mut world, walker, bit, on);
+                if on {
+                    cur_mask |= 1 << bit;
+                } else {
+                    cur_mask &= !(1 << bit);
+                }
+            }
+            if keep_steps.contains(&step) {
+                let keeper = spawn_with_tags(&mut world, step, cur_mask);
+                keepers.push((keeper, step, cur_mask));
+            }
+        }
+        world.despawn(walker).expect("alive");
+        assert_eq!(world.tables().len(), 65_536);
+
+        // Compute expected ascending table order for each query.
+        let mut by_table: Vec<(u32, u32, u16)> = keepers
+            .iter()
+            .map(|&(e, step, mask)| (world.table_row(e).expect("alive").0, step, mask))
+            .collect();
+        by_table.sort_by_key(|&(t, _, _)| t);
+
+        let all_expected: Vec<u32> = by_table.iter().map(|&(_, s, _)| s).collect();
+        let t0_expected: Vec<u32> = by_table
+            .iter()
+            .filter(|&&(_, _, m)| m & 1 != 0)
+            .map(|&(_, s, _)| s)
+            .collect();
+        let t0_not_t1_expected: Vec<u32> = by_table
+            .iter()
+            .filter(|&&(_, _, m)| (m & 1 != 0) && (m & 2 == 0))
+            .map(|&(_, s, _)| s)
+            .collect();
+
+        // Fast path 1 (`Entity` -> NonEmptyTables), wide single-component (`&Order` -> Dense),
+        // multi-component (`(&Visits, &Tag0, &Order)` -> Dense), and exclusion (`(&Tag0, &Order, Without<Tag1>)`).
+        assert_eq!(world.query::<Entity>().count(), keepers.len());
+        assert_eq!(
+            world.query::<&Order>().map(|o| o.0).collect::<Vec<_>>(),
+            all_expected
+        );
+        assert_eq!(
+            world
+                .query::<(&Visits, &Tag0, &Order)>()
+                .map(|(_, _, o)| o.0)
+                .collect::<Vec<_>>(),
+            t0_expected
+        );
+        assert_eq!(
+            world
+                .query::<(&Tag0, &Order, Without<Tag1>)>()
+                .map(|(_, o, ())| o.0)
+                .collect::<Vec<_>>(),
+            t0_not_t1_expected
+        );
+        assert_eq!(
+            world
+                .query_mut::<(&mut Visits, &Tag0, &Order, Without<Tag1>)>()
+                .map(|(v, _, o, ())| {
+                    v.0 += 1;
+                    o.0
+                })
+                .collect::<Vec<_>>(),
+            t0_not_t1_expected
+        );
+
+        // Warmed queries over 65,536 tables allocate zero bytes.
+        let (allocs, sum) = counted(|| {
+            world.query::<Entity>().count()
+                + world.query::<&Order>().count()
+                + world.query::<(&Visits, &Tag0, &Order)>().count()
+                + world.query::<(&Tag0, &Order, Without<Tag1>)>().count()
+                + world
+                    .query_mut::<(&mut Visits, &Tag0, &Order, Without<Tag1>)>()
+                    .count()
+        });
+        assert_eq!(allocs, 0, "65,536-table warmed queries allocate zero bytes");
+        assert_eq!(
+            sum,
+            2 * keepers.len() + t0_expected.len() + 2 * t0_not_t1_expected.len()
+        );
+        #[cfg(debug_assertions)]
+        world.assert_query_index_consistent();
     }
 }

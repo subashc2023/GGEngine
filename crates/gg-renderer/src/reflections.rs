@@ -371,7 +371,8 @@ pub(crate) const TARGETS: usize = 4;
 /// because a frame takes them as targets while recording.
 #[derive(Default)]
 pub(crate) struct Images {
-    images: Option<[StorageImage; TARGETS]>,
+    active: Option<[StorageImage; TARGETS]>,
+    staged: Option<[StorageImage; TARGETS]>,
     last: Option<Kept>,
 }
 
@@ -424,14 +425,13 @@ impl Images {
         }
     }
 
-    /// Makes its images at `size` if there are none or they're another size.
-    ///
-    /// Making them forgets the kept colors.
+    /// Stages new images at `size` if none exist or their size differs, keeping `active` and
+    /// `last` intact until `Frames::begin` succeeds.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<()> {
-        if (self.images.as_ref()).is_some_and(|images| images[0].size() == size) {
+        self.staged = None;
+        if (self.active.as_ref()).is_some_and(|images| images[0].size() == size) {
             return Ok(());
         }
-        self.forget();
         let kept = StorageImage::new(device, size, 1, false, "reflections kept")?;
         let in_levels = |name| StorageImage::new(device, padded(size), LEVELS, false, name);
         let reflected = in_levels("reflections")?;
@@ -443,8 +443,21 @@ impl Images {
             StorageFormat::Rg32f,
             "reflection planes",
         )?;
-        self.images = Some([kept, reflected, surfaces, planes]);
+        self.staged = Some([kept, reflected, surfaces, planes]);
         Ok(())
+    }
+
+    /// Promotes staged images into `active` after `Frames::begin` succeeds.
+    pub(crate) fn commit(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            self.last = None;
+        }
+    }
+
+    /// Drops staged images without disturbing `active` or `last`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
     }
 
     /// Drops its images and the kept colors, like a frame without reflections does.
@@ -452,7 +465,8 @@ impl Images {
     /// Images made again hold no colors until a frame keeps some.
     pub(crate) fn forget(&mut self) {
         // They retire once the GPU is done with them.
-        self.images = None;
+        self.active = None;
+        self.staged = None;
         self.last = None;
     }
 
@@ -464,10 +478,12 @@ impl Images {
         self.last = None;
     }
 
-    /// What frame `frame` traces against, if the frame before kept colors at `size` and the view
-    /// isn't `cut`.
+    /// What frame `frame` traces against, if the frame before kept colors at `size`, the view
+    /// isn't `cut`, and no fresh replacement images are staged.
     pub(crate) fn traced_against(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Kept> {
-        (self.last).filter(|last| !cut && last.frame + 1 == frame && last.size == size)
+        (self.last).filter(|last| {
+            !cut && self.staged.is_none() && last.frame + 1 == frame && last.size == size
+        })
     }
 
     /// Notes that submitted frame `frame` kept the view's colors at `size`, for the next frame's
@@ -518,7 +534,11 @@ impl Images {
     ///
     /// - [`prepare`](Self::prepare) hasn't made them.
     pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
-        let images = (self.images.as_mut()).expect("a frame binds the reflections once prepared");
+        let images = self
+            .staged
+            .as_mut()
+            .or(self.active.as_mut())
+            .expect("a frame binds the reflections once prepared");
         images.each_mut().map(Target::Storage)
     }
 }
@@ -540,7 +560,7 @@ pub(crate) struct ReflectionPass {
 /// Optional medium textures sampled by `trace_main` for SSR un-fogging/un-hazing and re-fogging.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MediumPlanInputs {
-    pub(crate) prev_fog_sums: Option<ImageId>,
+    pub(crate) prev_fog: Option<(ImageId, ImageId)>,
     pub(crate) sky_irradiance: Option<ImageId>,
     pub(crate) aerial: Option<ImageId>,
 }
@@ -582,7 +602,7 @@ pub(crate) struct Plan {
     back: ImageId,
     normals: [Option<ImageId>; 2],
     motions: [Option<ImageId>; 2],
-    prev_fog_sums: Option<ImageId>,
+    prev_fog: Option<(ImageId, ImageId)>,
     sky_irradiance: Option<ImageId>,
     aerial: Option<ImageId>,
     pyramid: BufferId,
@@ -795,7 +815,7 @@ impl ReflectionPass {
             .copied()
             .chain(normals.into_iter().flatten())
             .chain(distinct_motions.into_iter().flatten())
-            .chain(medium.prev_fog_sums)
+            .chain(medium.prev_fog.into_iter().flat_map(|(s, f)| [s, f]))
             .chain(medium.sky_irradiance)
             .chain(medium.aerial);
         let trace = sampled.fold(trace, ComputePass::sample);
@@ -858,7 +878,7 @@ impl ReflectionPass {
             back,
             normals,
             motions,
-            prev_fog_sums: medium.prev_fog_sums,
+            prev_fog: medium.prev_fog,
             sky_irradiance: medium.sky_irradiance,
             aerial: medium.aerial,
             pyramid,
@@ -958,18 +978,19 @@ impl ReflectionPass {
             (plan.normals).map(|normals| normals.map_or(0, |normals| pass.sampled(normals)));
         let motions = (plan.motions).map(|motion| motion.map_or(0, |motion| pass.sampled(motion)));
         let prev = seen.kept;
-        let prev_fog_sums = plan.prev_fog_sums.map_or(0, |sums| pass.sampled(sums));
+        let prev_fog_pair = plan
+            .prev_fog
+            .map(|(sums, far_sky)| (pass.sampled(sums), pass.sampled(far_sky)));
         let prev_fog_base = FogData::new(
             prev.fog,
             prev.fog_sky,
             prev.fog_sun,
             prev.exposure,
-            (prev_fog_sums != 0).then_some(prev.clip_from_world),
+            prev_fog_pair.map(|_| prev.clip_from_world),
         );
-        let prev_fog = if prev_fog_sums != 0 {
-            prev_fog_base.summed(prev_fog_sums)
-        } else {
-            prev_fog_base
+        let prev_fog = match prev_fog_pair {
+            Some((sums, far_sky)) => prev_fog_base.summed(sums, far_sky),
+            None => prev_fog_base,
         };
         let aerial_slot = plan.aerial.map_or(0, |aerial| pass.sampled(aerial));
         let curr_aerial = if aerial_slot != 0 {

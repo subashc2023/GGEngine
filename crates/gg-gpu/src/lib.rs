@@ -72,9 +72,10 @@ pub use color_space::{ColorSpace, HdrLight};
 pub use device::{Device, GpuChoice, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use display_light::DisplayLight;
 pub use frame::{
-    Arenas, BufferId, Build, BuildPass, Compute, ComputePass, CopyRegion, Frame, Frames, Graph,
-    ImageId, ImageKind, ImageRead, Indices, MAX_BUFFER_READ, MAX_BUFFER_READS,
-    MAX_COMPACTION_QUERIES, MAX_READS, Pass, PassId, RenderPass, Target, UNDECLARED_FRAMES, Upload,
+    Arenas, BUFFER_SHRINK_WINDOW, BufferId, Build, BuildPass, Compute, ComputePass, CopyRegion,
+    Frame, Frames, Graph, ImageId, ImageKind, ImageRead, Indices, MAX_BUFFER_READ,
+    MAX_BUFFER_READS, MAX_COMPACTION_QUERIES, MAX_READS, Pass, PassId, RenderPass,
+    SKIP_EVICT_FRAMES, Target, UNDECLARED_FRAMES, Upload,
 };
 pub use image::{ColorImage, DepthImage};
 pub use instance::{Instance, InstanceDesc, Validation};

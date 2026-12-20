@@ -16,7 +16,7 @@ mod patch;
 pub(super) use check::breaches;
 #[cfg(test)]
 pub(super) use check::engine_breaches;
-pub(super) use patch::{bound_indices, decorate_non_uniform, return_no_motion};
+pub(super) use patch::{bound_indices, decorate_non_uniform, return_no_motion, return_unlit};
 
 /// SPIR-V's magic number, opening a module.
 const MAGIC: u32 = 0x0723_0203;
@@ -46,7 +46,6 @@ const OP_TYPE_RUNTIME_ARRAY: u32 = 29;
 const OP_TYPE_STRUCT: u32 = 30;
 const OP_TYPE_POINTER: u32 = 32;
 const OP_CONSTANT: u32 = 43;
-#[cfg(test)]
 const OP_CONSTANT_COMPOSITE: u32 = 44;
 const OP_CONSTANT_NULL: u32 = 46;
 const OP_SPEC_CONSTANT: u32 = 50;
@@ -67,6 +66,8 @@ const OP_ARRAY_LENGTH: u32 = 68;
 const OP_IN_BOUNDS_PTR_ACCESS_CHAIN: u32 = 70;
 const OP_DECORATE: u32 = 71;
 const OP_MEMBER_DECORATE: u32 = 72;
+const OP_COMPOSITE_CONSTRUCT: u32 = 80;
+const OP_COMPOSITE_EXTRACT: u32 = 81;
 const OP_SAMPLED_IMAGE: u32 = 86;
 const OP_BITCAST: u32 = 124;
 const OP_SELECT: u32 = 169;

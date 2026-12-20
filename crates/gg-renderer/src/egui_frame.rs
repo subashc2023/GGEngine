@@ -77,6 +77,8 @@ pub(crate) struct UiPass {
     textures: HashMap<TextureId, (Texture, Sampler)>,
     /// Texture changes not yet applied, in order. egui sends each change once.
     to_set: Vec<(TextureId, ImageDelta)>,
+    /// Pre-allocated whole-image textures staged before `Frames::begin`, keyed by `to_set` index.
+    staged: Vec<(usize, Texture)>,
     /// Textures to free once the changes before them are drawn.
     to_free: Vec<TextureId>,
 }
@@ -91,6 +93,7 @@ impl UiPass {
             }),
             textures: HashMap::new(),
             to_set: Vec::new(),
+            staged: Vec::new(),
             to_free: Vec::new(),
         }
     }
@@ -128,10 +131,93 @@ impl UiPass {
         self.to_free.extend(ui.textures.free.drain());
     }
 
+    /// Pre-allocates GPU images for every whole-image delta queued in `to_set` before
+    /// `Frames::begin` so out-of-memory errors route through the pre-acquire skip boundary.
+    pub(crate) fn prepare_textures(&mut self) -> Result<()> {
+        self.staged.clear();
+        for (idx, (id, delta)) in self.to_set.iter().enumerate() {
+            if delta.pos.is_some() {
+                continue;
+            }
+            let ImageData::Color(image) = &delta.image;
+            let sides = 1..=MAX_TEXTURE_SIZE as usize;
+            if !image.size.iter().all(|side| sides.contains(side))
+                || image.pixels.len() != image.size[0] * image.size[1]
+            {
+                continue;
+            }
+            let size = [image.size[0] as u32, image.size[1] as u32];
+            let name = format!("egui texture {id:?}");
+            match Texture::new(
+                &self.device,
+                size[0],
+                size[1],
+                TextureFormat::Rgba8Unorm,
+                false,
+                &name,
+            ) {
+                Ok(texture) => self.staged.push((idx, texture)),
+                Err(error) => {
+                    self.staged.clear();
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops pre-allocated textures on skip or rollback while leaving `to_set` queued for retry.
+    pub(crate) fn rollback_textures(&mut self) {
+        self.staged.clear();
+    }
+
+    /// Arena bytes `(total, largest)` that [`write_textures`](Self::write_textures) uploads for
+    /// queued texture deltas.
+    pub(crate) fn texture_upload_bytes(&self) -> (u64, u64) {
+        let mut total = 0u64;
+        let mut largest = 0u64;
+        for (_, delta) in &self.to_set {
+            let ImageData::Color(image) = &delta.image;
+            let bytes =
+                ((image.pixels.len() * size_of::<epaint::Color32>()) as u64).next_multiple_of(16);
+            total = total.saturating_add(bytes);
+            largest = largest.max(bytes);
+        }
+        (total, largest)
+    }
+
+    /// Arena bytes `(total, largest)` that [`draw`](Self::draw) uploads for `ui`'s meshes.
+    pub(crate) fn frame_upload_bytes(ui: &EguiFrame<'_>) -> (u64, u64) {
+        let mut total = 0u64;
+        let mut largest = 0u64;
+        for clipped in ui.primitives {
+            let Primitive::Mesh(mesh) = &clipped.primitive else {
+                continue;
+            };
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            let verts =
+                ((mesh.vertices.len() * size_of::<epaint::Vertex>()) as u64).next_multiple_of(16);
+            let inds = ((mesh.indices.len() * size_of::<u32>()) as u64).next_multiple_of(16);
+            total = total.saturating_add(verts).saturating_add(inds);
+            largest = largest.max(verts).max(inds);
+        }
+        (total, largest)
+    }
+
     /// Applies the queued texture changes. Must precede the frame's passes.
     pub(crate) fn write_textures(&mut self, frame: &mut Frame<'_>) -> Result<()> {
         let _zone = gg_core::zone!();
-        for (id, delta) in self.to_set.drain(..) {
+        let Self {
+            device,
+            textures,
+            to_set,
+            staged,
+            ..
+        } = self;
+        let mut staged = staged.drain(..).peekable();
+        for (idx, (id, delta)) in to_set.drain(..).enumerate() {
             let ImageData::Color(image) = &delta.image;
             let size = [image.size[0] as u32, image.size[1] as u32];
             let pixels: &[u8] = bytemuck::cast_slice(&image.pixels);
@@ -139,7 +225,7 @@ impl UiPass {
             let origin = match delta.pos {
                 Some(pos) => {
                     // A patch that doesn't fit its texture changes nothing, not even its sampler.
-                    if let Some((texture, _)) = self.textures.get(&id)
+                    if let Some((texture, _)) = textures.get(&id)
                         && !patches_texture(id, pos, image, texture.size())
                     {
                         continue;
@@ -151,28 +237,34 @@ impl UiPass {
                     // An image that makes no texture still removes the old texture, so what
                     // samples it draws nothing.
                     if !makes_texture(id, image.size, image.pixels.len()) {
-                        self.textures.remove(&id);
+                        textures.remove(&id);
                         continue;
                     }
-                    let name = format!("egui texture {id:?}");
-                    let texture = Texture::new(
-                        &self.device,
-                        size[0],
-                        size[1],
-                        // egui's colors are sRGB-encoded. The shader decodes them after
-                        // multiplying, as egui expects.
-                        TextureFormat::Rgba8Unorm,
-                        // No mip levels: the texture is drawn at its size, and patches couldn't
-                        // update them.
-                        false,
-                        &name,
-                    )?;
-                    self.textures.insert(id, (texture, sampler));
+                    let texture = if let Some((_, texture)) =
+                        staged.next_if(|&(staged_idx, _)| staged_idx == idx)
+                    {
+                        texture
+                    } else {
+                        let name = format!("egui texture {id:?}");
+                        Texture::new(
+                            device,
+                            size[0],
+                            size[1],
+                            // egui's colors are sRGB-encoded. The shader decodes them after
+                            // multiplying, as egui expects.
+                            TextureFormat::Rgba8Unorm,
+                            // No mip levels: the texture is drawn at its size, and patches couldn't
+                            // update them.
+                            false,
+                            &name,
+                        )?
+                    };
+                    textures.insert(id, (texture, sampler));
                     [0, 0]
                 }
             };
             // egui patches only textures it has set whole before.
-            if let Some((texture, current)) = self.textures.get_mut(&id) {
+            if let Some((texture, current)) = textures.get_mut(&id) {
                 *current = sampler;
                 frame.write_texture(texture, origin, size, pixels)?;
             }

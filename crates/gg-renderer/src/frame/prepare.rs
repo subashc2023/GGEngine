@@ -6,7 +6,9 @@ use std::thread;
 use gg_core::Result;
 use gg_gpu::{ColorImage, Device, Format, Pipeline, Swapchain};
 
-use super::{Decided, Finish, Opaque, ShadowDraw, Shows, ViewPlan, ViewRaster, Viewing};
+use super::{
+    CanvasOnlyPasses, Decided, Finish, Opaque, ShadowDraw, Shows, ViewPlan, ViewRaster, Viewing,
+};
 use crate::ao::AoPass;
 use crate::atmosphere::AtmospherePass;
 use crate::behind::BehindPass;
@@ -151,6 +153,7 @@ impl Preparer<'_> {
         ui: Option<&EguiFrame<'_>>,
         windows: &[(u64, EguiFrame<'_>)],
         bounce_retained: bool,
+        uploads_assets: bool,
     ) -> Result<()> {
         let mut need = Need::EMPTY;
         let mut tonemap_formats = FormatSet::<3>::new();
@@ -236,6 +239,46 @@ impl Preparer<'_> {
         self.passes.missing_variants.clear();
         match planned {
             ViewPlan::Nothing | ViewPlan::Pixels(_) => {}
+            ViewPlan::CanvasOnly(canvas_only) => {
+                if canvas_only.kept.is_none() && !self.passes.tonemap.has(output_format) {
+                    tonemap_formats.push_unique(output_format);
+                }
+                if canvas_only.sdr.is_some() && !self.passes.tonemap.has(ColorImage::FORMAT) {
+                    tonemap_formats.push_unique(ColorImage::FORMAT);
+                }
+                if canvas_only.hdr.is_some() && !self.passes.tonemap.has(Format::HDR) {
+                    tonemap_formats.push_unique(Format::HDR);
+                }
+                let req = VariantRequest {
+                    draws: data.draws,
+                    canvas: data.canvas,
+                    has_canvas: true,
+                    has_draws: false,
+                    cull: None,
+                    biased: false,
+                    visibility: false,
+                    shaded: false,
+                    depth_prepassed: false,
+                    depth_first: false,
+                    early_depth: false,
+                    early_normals: false,
+                    early_motion: false,
+                    early_back: false,
+                    shadows: false,
+                    passing: false,
+                    glass_depth: false,
+                    glass_backs: false,
+                    uploads_assets: false,
+                    anticipate_visibility: false,
+                    anticipate_back_faces: false,
+                    anticipate_shadows: false,
+                };
+                self.passes.meshes.collect_needed_variants(
+                    &req,
+                    &mut self.passes.wanted_variants,
+                    &mut self.passes.missing_variants,
+                );
+            }
             ViewPlan::Kept(kept) => {
                 if kept.canvas.is_some() {
                     let req = VariantRequest {
@@ -303,7 +346,7 @@ impl Preparer<'_> {
                             passing: false,
                             glass_depth: false,
                             glass_backs: false,
-                            uploads_assets: data.uploads.uploads_assets(),
+                            uploads_assets,
                             anticipate_visibility: false,
                             anticipate_back_faces: false,
                             anticipate_shadows: false,
@@ -483,7 +526,7 @@ impl Preparer<'_> {
                                 .glass
                                 .as_ref()
                                 .is_some_and(|g| g.behind.backs.is_some()),
-                            uploads_assets: data.uploads.uploads_assets(),
+                            uploads_assets,
                             anticipate_visibility: self.visibility_buffer,
                             anticipate_back_faces: will_reflect,
                             anticipate_shadows: light_summary.shadow_caster.is_some(),
@@ -870,6 +913,148 @@ impl Preparer<'_> {
             self.passes.ui.insert(fmt, pipeline);
         }
         for (idx, variant, pipeline) in built.variants_built {
+            self.passes.meshes.install_variant(idx, variant, pipeline);
+        }
+        Ok(())
+    }
+
+    /// Ensures the minimal tonemap, view, UI, and canvas mesh shader pipelines exist for a
+    /// canvas/UI fallback frame (`ViewPlan::CanvasOnly` or `ViewPlan::Nothing`).
+    pub(super) fn prepare_canvas_only(
+        self,
+        data: &RenderData<'_>,
+        canvas_only: Option<&CanvasOnlyPasses>,
+        ui: Option<&EguiFrame<'_>>,
+        windows: &[(u64, EguiFrame<'_>)],
+    ) -> Result<()> {
+        let mut tonemap_formats = FormatSet::<3>::new();
+        let mut view_format = None;
+        let mut ui_formats = FormatSet::<8>::new();
+        let output_format = self.output_format;
+        self.passes.missing_variants.clear();
+
+        if let Some(canvas_only) = canvas_only {
+            if canvas_only.kept.is_none() && !self.passes.tonemap.has(output_format) {
+                tonemap_formats.push_unique(output_format);
+            }
+            if canvas_only.sdr.is_some() && !self.passes.tonemap.has(ColorImage::FORMAT) {
+                tonemap_formats.push_unique(ColorImage::FORMAT);
+            }
+            if canvas_only.hdr.is_some() && !self.passes.tonemap.has(Format::HDR) {
+                tonemap_formats.push_unique(Format::HDR);
+            }
+            let req = VariantRequest {
+                draws: data.draws,
+                canvas: data.canvas,
+                has_canvas: true,
+                has_draws: false,
+                cull: None,
+                biased: false,
+                visibility: false,
+                shaded: false,
+                depth_prepassed: false,
+                depth_first: false,
+                early_depth: false,
+                early_normals: false,
+                early_motion: false,
+                early_back: false,
+                shadows: false,
+                passing: false,
+                glass_depth: false,
+                glass_backs: false,
+                uploads_assets: false,
+                anticipate_visibility: false,
+                anticipate_back_faces: false,
+                anticipate_shadows: false,
+            };
+            self.passes.meshes.collect_needed_variants(
+                &req,
+                &mut self.passes.wanted_variants,
+                &mut self.passes.missing_variants,
+            );
+        }
+        let needs_view = canvas_only.is_some_and(|c| c.sdr.is_some() || c.hdr.is_some())
+            || ui.is_some_and(EguiFrame::draws_view);
+        if needs_view && !self.passes.view.has(output_format) {
+            view_format = Some(output_format);
+        }
+        if ui.is_some_and(|u| !u.is_empty()) && !self.passes.ui.has(output_format) {
+            ui_formats.push_unique(output_format);
+        }
+        for (key, swapchain) in self.window_keys.iter().zip(self.windows) {
+            if windows
+                .iter()
+                .any(|(drawn, w)| drawn == key && !w.is_empty())
+            {
+                let fmt = swapchain.format();
+                if !self.passes.ui.has(fmt) {
+                    ui_formats.push_unique(fmt);
+                }
+            }
+        }
+
+        if tonemap_formats.is_empty()
+            && view_format.is_none()
+            && ui_formats.is_empty()
+            && self.passes.missing_variants.is_empty()
+        {
+            return Ok(());
+        }
+
+        let _zone = gg_core::zone!("prepare canvas fallback pipelines");
+        let device = self.device;
+        let (tonemap_built, view_built, ui_built, variants_built) = thread::scope(|scope| {
+            let passes = &self.passes;
+            let tonemap_tasks: Vec<(Format, Making<'_, Pipeline>)> = tonemap_formats
+                .iter()
+                .map(|fmt| (fmt, parallel::make(scope, move || passes.tonemap.make(fmt))))
+                .collect();
+            let view_task =
+                view_format.map(|fmt| (fmt, parallel::make(scope, move || passes.view.make(fmt))));
+            let ui_tasks: Vec<(Format, Making<'_, Pipeline>)> = ui_formats
+                .iter()
+                .map(|fmt| (fmt, parallel::make(scope, move || passes.ui.make(fmt))))
+                .collect();
+            let variant_tasks: Vec<(usize, Variant, Making<'_, Pipeline>)> = passes
+                .missing_variants
+                .iter()
+                .copied()
+                .map(|(idx, variant)| {
+                    let source = passes.meshes.shader_source(idx);
+                    let task = parallel::make(scope, move || make_variant(device, source, variant));
+                    (idx, variant, task)
+                })
+                .collect();
+
+            let mut tonemap_built = Vec::with_capacity(tonemap_tasks.len());
+            for (fmt, task) in tonemap_tasks {
+                tonemap_built.push((fmt, task.made()?));
+            }
+            let view_built = match view_task {
+                Some((fmt, task)) => Some((fmt, task.made()?)),
+                None => None,
+            };
+            let mut ui_built = Vec::with_capacity(ui_tasks.len());
+            for (fmt, task) in ui_tasks {
+                ui_built.push((fmt, task.made()?));
+            }
+            let mut variants_built = Vec::with_capacity(variant_tasks.len());
+            for (idx, variant, task) in variant_tasks {
+                variants_built.push((idx, variant, task.made()?));
+            }
+            Ok::<_, gg_core::Error>((tonemap_built, view_built, ui_built, variants_built))
+        })?;
+
+        for (fmt, pipeline) in tonemap_built {
+            self.passes.tonemap.insert(fmt, pipeline);
+        }
+        if let Some((fmt, pipeline)) = view_built {
+            self.passes.view.insert(fmt, pipeline);
+        }
+        for (fmt, pipeline) in ui_built {
+            self.passes.ui.insert(fmt, pipeline);
+        }
+        for (idx, variant, pipeline) in variants_built {
             self.passes.meshes.install_variant(idx, variant, pipeline);
         }
         Ok(())

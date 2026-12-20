@@ -527,13 +527,18 @@ impl TracePass {
         let mut pass = frame.compute(plan.pass);
         let shared = frame_data(&|image| pass.sampled(image));
         let found = traced.data();
+        // If initial TLAS creation deferred on OOM (`tree_address() == 0`), trace zero paths so
+        // `trace_main` never queries a null TLAS while still writing valid pixels into transient
+        // `plan.shown` for tonemap and readback.
+        let missing_tlas = traced.uses_queries() && traced.tree_address() == 0;
+        let samples = if missing_tlas { 0 } else { self.taking };
         let trace = TraceData {
             world_from_clip: self.clip_from_world.inverse().to_cols_array(),
             scene: found.scene,
             instances: found.instances,
             size: plan.size,
             taken: self.taken,
-            samples: self.taking,
+            samples,
             target: pass.storage(plan.shown, 0),
             bounces: self.bounces,
             instance_count: found.instance_count,
@@ -557,8 +562,9 @@ impl TracePass {
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);
         drop(pass);
+        self.waiting |= traced.is_partial() || missing_tlas;
         if !self.waiting {
-            self.taken += self.taking;
+            self.taken += samples;
         }
         let Some(read) = plan.read else {
             return Ok(0);

@@ -7,9 +7,12 @@
 //! - It warns `gpu.slow_wait` after each slice it is still waiting.
 //! - A wait for the GPU's work fails with `gpu.hang` past [`DEADLINE`]. The device is then marked
 //!   hung, and drops leak what the GPU may still use instead of waiting again.
-//! - A wait for the display only warns. A hidden window can hold its images as long as it stays
-//!   hidden, such as under FIFO on Wayland.
+//! - A wait for a hidden or covered display only warns. A hidden window can hold its images as
+//!   long as it stays hidden, such as under FIFO on Wayland.
+//! - A wait for a shown display fails with `gpu.display_timeout` past [`DEADLINE`] without marking
+//!   the device hung.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -25,32 +28,51 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 
 /// How a wait is sliced, and whether it fails past a deadline.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Watch {
+pub(crate) struct Watch<'a> {
     slice: Duration,
     deadline: Option<Duration>,
+    /// Whether passing `deadline` marks the device hung (`gpu.hang`) rather than timing out a
+    /// display wait (`gpu.display_timeout`).
+    pub(crate) hangs_device: bool,
+    /// Optional live visibility flag for display waits; while `false`, the deadline timer resets
+    /// instead of expiring so minimizing or occluding a window mid-wait never triggers a false
+    /// timeout.
+    visible: Option<&'a AtomicBool>,
 }
 
-impl Watch {
-    /// For the GPU's work: warns each [`SLICE`], and fails past [`DEADLINE`].
-    pub(crate) const WORK: Self = Self {
+impl<'a> Watch<'a> {
+    /// For the GPU's work: warns each [`SLICE`], and fails with `gpu.hang` past [`DEADLINE`].
+    pub(crate) const WORK: Watch<'static> = Watch {
         slice: SLICE,
         deadline: Some(DEADLINE),
+        hangs_device: true,
+        visible: None,
     };
 
-    /// For the display: warns each [`SLICE`], and never fails.
-    pub(crate) const DISPLAY: Self = Self {
-        slice: SLICE,
-        deadline: None,
-    };
-
-    /// A watch of `slice` and `deadline`, for tests.
-    pub(crate) const fn new(slice: Duration, deadline: Option<Duration>) -> Self {
-        Self { slice, deadline }
+    /// The watch for a display wait: bounded by [`DEADLINE`] while `visible` is `true`, and
+    /// paused/reset whenever `visible` flips `false` so hidden or occluded windows never time out.
+    pub(crate) const fn display(visible: &'a AtomicBool) -> Self {
+        Self {
+            slice: SLICE,
+            deadline: Some(DEADLINE),
+            hangs_device: false,
+            visible: Some(visible),
+        }
     }
 
-    /// Whether the wait fails past a deadline.
-    pub(crate) fn fails(self) -> bool {
-        self.deadline.is_some()
+    /// A watch of `slice` and `deadline`, for tests.
+    pub(crate) const fn new(slice: Duration, deadline: Option<Duration>) -> Watch<'static> {
+        Watch {
+            slice,
+            deadline,
+            hangs_device: deadline.is_some(),
+            visible: None,
+        }
+    }
+
+    /// Whether passing the deadline fails the device, so a hung device fails this wait at once.
+    pub(crate) fn fails_device(self) -> bool {
+        self.deadline.is_some() && self.hangs_device
     }
 
     /// The slice in nanoseconds, as Vulkan's timeouts take it.
@@ -75,7 +97,7 @@ pub(crate) enum Waited {
 /// and `Ok(false)` on a timeout. `slow` hears how long the wait has taken after each slice that
 /// timed out, unless the deadline has passed.
 pub(crate) fn sliced(
-    watch: Watch,
+    watch: Watch<'_>,
     wait: impl FnMut(u64) -> Result<bool, vk::Result>,
     slow: impl FnMut(Duration),
 ) -> Waited {
@@ -87,11 +109,15 @@ pub(crate) fn sliced(
 ///
 /// Tests give their own clock, so a slow sleep can't change how many slices pass.
 fn sliced_by(
-    watch: Watch,
+    watch: Watch<'_>,
     mut wait: impl FnMut(u64) -> Result<bool, vk::Result>,
     mut slow: impl FnMut(Duration),
     mut elapsed: impl FnMut() -> Duration,
 ) -> Waited {
+    let mut shown_since = match watch.visible {
+        Some(visible) if !visible.load(Ordering::Relaxed) => None,
+        _ => Some(Duration::ZERO),
+    };
     loop {
         match wait(watch.slice_ns()) {
             Ok(true) => return Waited::Done,
@@ -99,8 +125,22 @@ fn sliced_by(
             Err(result) => return Waited::Failed(result),
         }
         let waited = elapsed();
-        if watch.deadline.is_some_and(|deadline| waited >= deadline) {
-            return Waited::Hung(waited);
+        let counted = match watch.visible {
+            Some(visible) => {
+                if visible.load(Ordering::Relaxed) {
+                    let start = *shown_since.get_or_insert(waited);
+                    Some(waited.saturating_sub(start))
+                } else {
+                    shown_since = None;
+                    None
+                }
+            }
+            None => Some(waited),
+        };
+        if let (Some(deadline), Some(counted)) = (watch.deadline, counted)
+            && counted >= deadline
+        {
+            return Waited::Hung(counted);
         }
         slow(waited);
     }
@@ -192,5 +232,62 @@ mod tests {
         );
         assert_eq!(timed_out(Err(vk::Result::TIMEOUT)), Ok(false));
         assert_eq!(timed_out(Ok(())), Ok(true));
+    }
+
+    #[test]
+    fn display_watch_bounds_only_shown_windows_without_hanging_the_device() {
+        const {
+            assert!(Watch::WORK.hangs_device);
+        }
+        let hidden = AtomicBool::new(false);
+        let shown = AtomicBool::new(true);
+        let hidden_watch = Watch::display(&hidden);
+        let shown_watch = Watch::display(&shown);
+        assert!(Watch::WORK.fails_device());
+        assert!(!hidden_watch.hangs_device);
+        assert!(!shown_watch.hangs_device);
+        assert!(!hidden_watch.fails_device());
+        assert!(!shown_watch.fails_device());
+        assert_eq!(shown_watch.deadline, Some(DEADLINE));
+
+        // A shown display watch ends with `Waited::Hung` past its deadline while a hidden one
+        // keeps waiting until the display releases an image.
+        let clock = Cell::new(Duration::ZERO);
+        let waited = sliced_by(shown_watch, after(u32::MAX, &clock), |_| {}, || clock.get());
+        assert_eq!(waited, Waited::Hung(DEADLINE));
+
+        let clock = Cell::new(Duration::ZERO);
+        let waited = sliced_by(hidden_watch, after(20, &clock), |_| {}, || clock.get());
+        assert_eq!(waited, Waited::Done);
+    }
+
+    #[test]
+    fn display_watch_resets_its_deadline_when_hidden_mid_wait() {
+        let visible = AtomicBool::new(true);
+        let watch = Watch::display(&visible);
+        let clock = Cell::new(Duration::ZERO);
+        let mut slices = 0u32;
+        // Stay shown for 11 slices (55 s, just under 60 s), hide for 20 slices (100 s), then show
+        // again: it must not time out while hidden, and once re-shown must allow a full DEADLINE
+        // before timing out.
+        let waited = sliced_by(
+            watch,
+            |timeout| {
+                slices += 1;
+                if slices == 12 {
+                    visible.store(false, Ordering::Relaxed);
+                } else if slices == 32 {
+                    visible.store(true, Ordering::Relaxed);
+                }
+                clock.set(clock.get() + Duration::from_nanos(timeout));
+                Ok(false)
+            },
+            |_| {},
+            || clock.get(),
+        );
+        assert_eq!(waited, Waited::Hung(DEADLINE));
+        // Slice 32 re-arms `shown_since` at 160 s; 12 more 5 s slices reach 220 s (60 s shown).
+        assert_eq!(slices, 44);
+        assert_eq!(clock.get(), Duration::from_secs(44 * 5));
     }
 }

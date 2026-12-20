@@ -33,6 +33,8 @@ gg_diag::codes! {
     GPU_VULKAN = "gpu.vulkan";
     /// A wait passed its deadline because the device hung, or a call wasn't tried because it had.
     GPU_HANG = "gpu.hang";
+    /// A wait for a shown window's display passed its deadline, without hanging the device.
+    GPU_DISPLAY_TIMEOUT = "gpu.display_timeout";
     /// A wait for the device has taken long, with how long so far.
     GPU_SLOW_WAIT = "gpu.slow_wait";
     /// The device hung, so it and its instance are left undestroyed.

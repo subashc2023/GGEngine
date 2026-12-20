@@ -59,6 +59,10 @@ struct BinPush {
     uint perspective;
     // Every light's words, copied.
     uint light_words;
+    // Cell width in world units for the camera-centered `16 × 8 × 16` world-space light grid.
+    float world_cell_size;
+    // Word offset from `copies` to the world-space light grid's 4-word header.
+    uint world_offset;
 };
 [[vk::push_constant]] ConstantBuffer<BinPush> push;
 
@@ -75,6 +79,18 @@ float slice_start(uint slice) {
     return from;
 }
 
+// Distance from `p` to `[lo, hi]` along one world-grid axis, extending to -inf on cell 0 and +inf
+// on cell `dim - 1` so points outside the bounded grid clamp into the nearest border cell.
+float axis_dist(float p, float lo, float hi, uint idx, uint dim) {
+    if (p < lo) {
+        return idx == 0u ? 0.0 : (lo - p);
+    }
+    if (p > hi) {
+        return (idx + 1u == dim) ? 0.0 : (p - hi);
+    }
+    return 0.0;
+}
+
 // Strict total order for top-128 reduction: higher contribution score first, smaller shader index
 // breaks ties. Padding sentinels `(0, 0xFFFFFFFF)` always rank after every real light.
 bool better_light(uint sa, uint ia, uint sb, uint ib) {
@@ -87,33 +103,63 @@ void bin_main(uint3 group: SV_GroupID, uint thread: SV_GroupIndex) {
     if (thread == 0u) {
         gs_count = 0u;
     }
-    uint cluster = group.x;
+    uint group_id = group.x;
     uint tiles = push.across * push.down;
     uint clusters = tiles * push.slices;
-    for (uint word = cluster * GROUP + thread; word < push.light_words; word += clusters * GROUP) {
-        push.copies[word] = ((uint*)push.lights)[word];
+    bool is_world = group_id >= clusters;
+    if (!is_world) {
+        for (uint word = group_id * GROUP + thread; word < push.light_words;
+             word += clusters * GROUP) {
+            push.copies[word] = ((uint*)push.lights)[word];
+        }
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint tile = cluster % tiles;
-    uint slice = cluster / tiles;
-    float near = slice_start(slice);
-    float far = slice_start(slice + 1);
-    // The tile's sides in the view's space, a unit ahead or anywhere.
-    float2 grid = float2(push.across, push.down);
-    float2 at = float2(tile % push.across, tile / push.across);
-    float2 scale = float2(push.x_scale, push.y_scale);
-    float2 a = (at / grid * 2.0 - 1.0) * scale;
-    float2 b = ((at + 1.0) / grid * 2.0 - 1.0) * scale;
-    // The box round the cluster: with perspective, round its corners at its near and far sides.
-    float2 least = min(a, b);
-    float2 most = max(a, b);
-    if (push.perspective != 0) {
-        least = min(min(a * near, a * far), min(b * near, b * far));
-        most = max(max(a * near, a * far), max(b * near, b * far));
+    uint cell = 0u;
+    uint3 cell_coord = uint3(0u);
+    float3 box_least;
+    float3 box_most;
+    if (is_world) {
+        cell = group_id - clusters;
+        cell_coord = uint3(cell % WORLD_GRID_X, (cell / WORLD_GRID_X) % WORLD_GRID_Y,
+                           cell / (WORLD_GRID_X * WORLD_GRID_Y));
+        float cell_size = push.world_cell_size;
+        // Recover camera world position from orthonormal view basis `(right, up, ahead)`: each
+        // row holds `(axis, -dot(axis, eye))`.
+        float3 eye = -(push.right.w * push.right.xyz + push.up.w * push.up.xyz
+                       + push.ahead.w * push.ahead.xyz);
+        float3 grid_origin =
+            eye - 0.5 * float3(WORLD_GRID_X, WORLD_GRID_Y, WORLD_GRID_Z) * cell_size;
+        if (cell == 0u && thread == 0u) {
+            uint* header = push.copies + push.world_offset;
+            header[0] = asuint(grid_origin.x);
+            header[1] = asuint(grid_origin.y);
+            header[2] = asuint(grid_origin.z);
+            header[3] = asuint(1.0 / cell_size);
+        }
+        box_least = grid_origin + float3(cell_coord) * cell_size;
+        box_most = box_least + float3(cell_size);
+    } else {
+        uint tile = group_id % tiles;
+        uint slice = group_id / tiles;
+        float near = slice_start(slice);
+        float far = slice_start(slice + 1);
+        // The tile's sides in the view's space, a unit ahead or anywhere.
+        float2 grid = float2(push.across, push.down);
+        float2 at = float2(tile % push.across, tile / push.across);
+        float2 scale = float2(push.x_scale, push.y_scale);
+        float2 a = (at / grid * 2.0 - 1.0) * scale;
+        float2 b = ((at + 1.0) / grid * 2.0 - 1.0) * scale;
+        // The box round the cluster: with perspective, round its corners at its near and far sides.
+        float2 least = min(a, b);
+        float2 most = max(a, b);
+        if (push.perspective != 0) {
+            least = min(min(a * near, a * far), min(b * near, b * far));
+            most = max(max(a * near, a * far), max(b * near, b * far));
+        }
+        box_least = float3(least, near);
+        box_most = float3(most, far);
     }
-    float3 box_least = float3(least, near);
-    float3 box_most = float3(most, far);
 
     // Stream binned lights in chunks of 64, reducing 256 -> 128 whenever needed so every chunk's
     // overlapping lights fit in `gs_score`/`gs_idx`.
@@ -121,10 +167,21 @@ void bin_main(uint3 group: SV_GroupID, uint thread: SV_GroupIndex) {
         uint local_i = base + thread;
         if (local_i < push.count) {
             Light light = push.lights[push.first + local_i];
-            float4 p = float4(light.position, 1.0);
-            float3 seen = float3(dot(push.right, p), dot(push.up, p), dot(push.ahead, p));
-            float3 off = seen - clamp(seen, box_least, box_most);
-            float dist_box2 = dot(off, off);
+            float dist_box2;
+            if (is_world) {
+                float dx =
+                    axis_dist(light.position.x, box_least.x, box_most.x, cell_coord.x, WORLD_GRID_X);
+                float dy =
+                    axis_dist(light.position.y, box_least.y, box_most.y, cell_coord.y, WORLD_GRID_Y);
+                float dz =
+                    axis_dist(light.position.z, box_least.z, box_most.z, cell_coord.z, WORLD_GRID_Z);
+                dist_box2 = dx * dx + dy * dy + dz * dz;
+            } else {
+                float4 p = float4(light.position, 1.0);
+                float3 seen = float3(dot(push.right, p), dot(push.up, p), dot(push.ahead, p));
+                float3 off = seen - clamp(seen, box_least, box_most);
+                dist_box2 = dot(off, off);
+            }
             float range = 1.0 / light.inverse_range;
             if (dist_box2 <= range * range) {
                 float d2 = max(dist_box2, 1e-4);
@@ -214,11 +271,22 @@ void bin_main(uint3 group: SV_GroupID, uint thread: SV_GroupIndex) {
         }
     }
 
-    if (thread == 0u) {
-        push.clusters[cluster] = total;
-    }
-    uint out_base = clusters + cluster * push.words;
-    for (uint i = thread; i < total; i += GROUP) {
-        push.clusters[out_base + i] = gs_idx[i];
+    if (is_world) {
+        uint* world_cells = push.copies + push.world_offset + WORLD_GRID_HEADER;
+        if (thread == 0u) {
+            world_cells[cell] = total;
+        }
+        uint out_base = WORLD_GRID_CELLS + cell * push.words;
+        for (uint i = thread; i < total; i += GROUP) {
+            world_cells[out_base + i] = gs_idx[i];
+        }
+    } else {
+        if (thread == 0u) {
+            push.clusters[group_id] = total;
+        }
+        uint out_base = clusters + group_id * push.words;
+        for (uint i = thread; i < total; i += GROUP) {
+            push.clusters[out_base + i] = gs_idx[i];
+        }
     }
 }

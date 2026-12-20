@@ -15,8 +15,9 @@ use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, BounceLight, Channel,
     Draws, Fog, Map, Material, Materials, Mesh, MeshDraw, Meshes, Mipmaps, ModelMesh, ModelVertex,
-    PackedVertex, PixelPick, Projection, Reflections, RenderData, RenderLight, Renderer, Sampled,
-    Settings, SkinVertex, SkyImage, Texels, Tracing, ViewMode, Viewpoint, Viewport,
+    PackedVertex, PixelPick, Projection, Reflections, RenderData, RenderLight, RenderLightKind,
+    Renderer, Sampled, Settings, SkinVertex, SkyImage, Texels, Tracing, ViewMode, Viewpoint,
+    Viewport,
 };
 
 use crate::support::*;
@@ -3971,4 +3972,401 @@ pub fn reflections_in_fog_are_not_double_fogged_and_match_rt() {
         );
         shut_down(renderer);
     }
+}
+
+/// Ray-traced reflections select mip levels analytically via ray cones and regularize secondary-hit
+/// roughness against sub-pixel GGX fireflies.
+///
+/// - Part 1: A mirror floor looks up at two off-frustum overhead panels carrying distinct colors
+///   per mip level (`Texels::ColorLevels`). The `[256, 256]` panel samples mip >= 2 (blue) under
+///   the propagated ray cone, while the `[16, 16]` panel stays at mip 0 (red).
+/// - Part 2: Under an upward directional light aligned with the mirror reflection peak, a flat
+///   `0.045` metal ceiling is floored at `RT_MIN_HIT_ROUGHNESS = 0.12`, and a curved `0.25 m`
+///   sphere widens further via `filtered_roughness` from analytical vertex-normal derivatives.
+pub(crate) fn rt_reflections_use_ray_cone_mip_lod_and_regularize_hit_roughness() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 96;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+
+    let facing_down = |side: f32, at: Vec3| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(side, side, 1.0),
+            Quat::from_rotation_x(FRAC_PI_2),
+            at,
+        )
+    };
+    let looking_down_perspective = Viewpoint {
+        position: DVec3::new(0.0, 1.5, 0.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_2),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling(SIZE);
+    let rt_cfg = Some(Reflections {
+        ray_traced: true,
+        ..Reflections::default()
+    });
+
+    // Part 1: Ray-cone mip LOD selection on off-frustum reflected textures.
+    {
+        let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+            return;
+        };
+        renderer.read_light(true);
+
+        let mut stores = Stores::default();
+        // Give the scene a faint sky so the mirror floor shades as a lit reflector rather than
+        // falling into the engine's unlit-scene flat base-color preview mode.
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.005, 0.005, 0.005]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let mip_chain = |side: u32, color_at: fn(usize) -> [u8; 4]| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for (level, [w, h]) in gg_gpu::mip_sizes(side, side).enumerate() {
+                let c = color_at(level);
+                for _ in 0..(w as usize * h as usize) {
+                    bytes.extend_from_slice(&c);
+                }
+            }
+            bytes
+        };
+        let high_res = stores
+            .textures
+            .add(
+                "rt mip 256",
+                [256, 256],
+                mip_chain(256, |level| match level {
+                    0 => [255, 0, 0, 255],
+                    1 => [0, 255, 0, 255],
+                    _ => [0, 0, 255, 255],
+                }),
+                Texels::ColorLevels,
+            )
+            .expect("256x256 mip-colored texture");
+        let low_res = stores
+            .textures
+            .add(
+                "rt mip 16",
+                [16, 16],
+                mip_chain(16, |level| match level {
+                    0 => [255, 0, 0, 255],
+                    _ => [0, 0, 255, 255],
+                }),
+                Texels::ColorLevels,
+            )
+            .expect("16x16 mip-colored texture");
+
+        let square = model_square(&mut stores.meshes);
+        let floor_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        });
+        let left_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            base_color_texture: Sampled::of(high_res),
+            unlit: true,
+            ..Material::default()
+        });
+        let right_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            base_color_texture: Sampled::of(low_res),
+            unlit: true,
+            ..Material::default()
+        });
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let floor = MeshDraw::with_material(square, floor_mat, materials, shaders);
+        let left_wall = MeshDraw::with_material(square, left_mat, materials, shaders);
+        let right_wall = MeshDraw::with_material(square, right_mat, materials, shaders);
+
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(4.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(facing_down(2.0, Vec3::new(-2.0, 4.5, 0.0)), &left_wall, 0);
+        draws.push_draw(facing_down(2.0, Vec3::new(2.0, 4.5, 0.0)), &right_wall, 0);
+
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            looking_down_perspective,
+            &draws,
+        );
+        // Several frames ensure walked BVHs finish uploading across transfer queues.
+        for i in 0..8 {
+            let data = RenderData {
+                reflections: rt_cfg,
+                cut: i == 0,
+                ..stores.data(viewport, looking_down_perspective, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let hdr = light_read(&renderer);
+        let px_left = pixel_of(looking_down_perspective, SIZE, Vec3::new(-0.5, 0.0, 0.0));
+        let px_right = pixel_of(looking_down_perspective, SIZE, Vec3::new(0.5, 0.0, 0.0));
+        let left = light_mean(&hdr, WIDTH, px_left, 1);
+        let right = light_mean(&hdr, WIDTH, px_right, 1);
+        assert!(
+            left.z > 0.3 && left.z > left.x * 3.0 && left.z > left.y * 3.0,
+            "256x256 overhead texture should sample mip >= 2 (blue) under ray cone, got {left:?}"
+        );
+        assert!(
+            right.x > 0.3 && right.x > right.z * 3.0 && right.x > right.y * 3.0,
+            "16x16 overhead texture should sample mip 0 (red) under ray cone, got {right:?}"
+        );
+        shut_down(renderer);
+    }
+
+    // Part 2: Hit-roughness regularization (flat floor at 0.12 + curved normal-derivative widening).
+    {
+        let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+            return;
+        };
+        renderer.read_light(true);
+
+        let mut stores = Stores {
+            // Points straight UP (+Y), so `to_light = -Y`: misses the +Y mirror floor completely
+            // and hits the -Y overhead specular targets head-on along the mirror reflection peak.
+            lights: vec![RenderLight {
+                color: Vec3::splat(0.1),
+                ..sun(Vec3::Y, None)
+            }],
+            ..Stores::default()
+        };
+        // Reflections require a sky or bounce light; use a near-black sky so direct-light
+        // specular on the overhead targets dominates cleanly.
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| {
+            [0.0001, 0.0001, 0.0001]
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let ball = sphere(&mut stores.meshes, 0.25, 32, 64);
+        let floor_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.045),
+            ..Material::default()
+        });
+        let shiny_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.045),
+            ..Material::default()
+        });
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let floor = MeshDraw::with_material(square, floor_mat, materials, shaders);
+        let flat_target = MeshDraw::with_material(square, shiny_mat, materials, shaders);
+        let curved_target = MeshDraw::with_material(ball, shiny_mat, materials, shaders);
+
+        let mut flat_draws = Draws::default();
+        flat_draws.push_draw(facing_up(4.0, Vec3::ZERO), &floor, 0);
+        flat_draws.push_draw(facing_down(4.0, Vec3::new(0.0, 3.5, 0.0)), &flat_target, 0);
+
+        let mut sphere_draws = Draws::default();
+        sphere_draws.push_draw(facing_up(4.0, Vec3::ZERO), &floor, 0);
+        sphere_draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 3.75, 0.0)),
+            &curved_target,
+            0,
+        );
+
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            looking_down_perspective,
+            &flat_draws,
+        );
+        for i in 0..8 {
+            let data = RenderData {
+                reflections: rt_cfg,
+                cut: i == 0,
+                ..stores.data(viewport, looking_down_perspective, &flat_draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let flat_hdr = light_read(&renderer);
+        assert!(
+            flat_hdr.iter().all(|c| c.is_finite()),
+            "flat regularized RT reflection contained non-finite pixels"
+        );
+        let center = [WIDTH / 2, HEIGHT / 2];
+        let flat_luma = luminance(light_mean(&flat_hdr, WIDTH, center, 1));
+        assert!(
+            (10.0..120.0).contains(&flat_luma),
+            "flat r=0.045 target should regularize to RT_MIN_HIT_ROUGHNESS=0.12 (~38 luma, not \
+             ~1940), got {flat_luma:.4}"
+        );
+
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            looking_down_perspective,
+            &sphere_draws,
+        );
+        for i in 0..8 {
+            let data = RenderData {
+                reflections: rt_cfg,
+                cut: i == 0,
+                ..stores.data(viewport, looking_down_perspective, &sphere_draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let sphere_hdr = light_read(&renderer);
+        assert!(
+            sphere_hdr.iter().all(|c| c.is_finite()),
+            "curved regularized RT reflection contained non-finite pixels"
+        );
+        let sphere_luma = luminance(light_mean(&sphere_hdr, WIDTH, center, 1));
+        assert!(
+            sphere_luma > 0.02 && sphere_luma < flat_luma * 0.25,
+            "curved sphere hit roughness should widen past 0.12 via normal derivatives: \
+             sphere_luma={sphere_luma:.4}, flat_luma={flat_luma:.4}"
+        );
+        shut_down(renderer);
+    }
+}
+
+/// Ray-traced reflections shade off-frustum point lights beyond the old 256-light fallback cap via
+/// the camera-centered world-space light grid and its per-cell top-128 reduction.
+pub(crate) fn rt_reflections_shade_more_than_256_off_frustum_point_lights() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 96;
+    const SIZE: [u32; 2] = [WIDTH, HEIGHT];
+
+    let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    renderer.read_light(true);
+
+    // 150 very dim decoys co-located with light 300 (stressing the cell's top-128 reduction) plus
+    // 150 ring decoys, then light index 300 (past 256) bright green illuminating the off-frustum
+    // overhead wall at y = 4.0 while staying out of range of the floor at y = 0.0.
+    let mut lights = Vec::with_capacity(301);
+    for _ in 0..150 {
+        lights.push(RenderLight {
+            kind: RenderLightKind::Point,
+            position: Vec3::new(0.0, 3.4, 0.0),
+            direction: Vec3::NEG_Y,
+            color: Vec3::splat(0.0001),
+            range: Some(2.0),
+            shadow_distance: None,
+        });
+    }
+    for i in 0..150u32 {
+        let angle = 2.0 * PI * (i as f32) / 150.0;
+        lights.push(RenderLight {
+            kind: RenderLightKind::Point,
+            position: Vec3::new(
+                4.0 * math::libm::cosf(angle),
+                3.4,
+                4.0 * math::libm::sinf(angle),
+            ),
+            direction: Vec3::NEG_Y,
+            color: Vec3::splat(0.0001),
+            range: Some(2.0),
+            shadow_distance: None,
+        });
+    }
+    lights.push(RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::new(0.0, 3.4, 0.0),
+        direction: Vec3::NEG_Y,
+        color: Vec3::new(0.0, 12.0, 0.0),
+        range: Some(2.0),
+        shadow_distance: None,
+    });
+
+    let mut stores = Stores {
+        lights,
+        ..Stores::default()
+    };
+    // Reflections require a sky or bounce light; use a near-black sky so only point light #300
+    // lights the overhead ceiling.
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| {
+        [0.0001, 0.0001, 0.0001]
+    });
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let floor_mat = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(1.0, 0.05),
+        ..Material::default()
+    });
+    let ceiling_mat = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 0.9),
+        ..Material::default()
+    });
+    let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+    let floor = MeshDraw::with_material(square, floor_mat, materials, shaders);
+    let ceiling = MeshDraw::with_material(square, ceiling_mat, materials, shaders);
+
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(4.0, Vec3::ZERO), &floor, 0);
+    draws.push_draw(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(8.0, 8.0, 1.0),
+            Quat::from_rotation_x(FRAC_PI_2),
+            Vec3::new(0.0, 4.0, 0.0),
+        ),
+        &ceiling,
+        0,
+    );
+
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.5, 0.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_2),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+    // Without reflections: floor at y = 0 is 3.4 m from light 300 (> 2.0 m range), so dark.
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let without = light_read(&renderer);
+    let center = [WIDTH / 2, HEIGHT / 2];
+    let without_luma = luminance(light_mean(&without, WIDTH, center, 1));
+    assert!(
+        without_luma < 0.01,
+        "floor should be dark without RT reflections, got {without_luma:.4}"
+    );
+
+    // With RT reflections: ceiling behind the camera (NO_CLUSTER) is shaded by light index 300 via
+    // the world-space light grid, reflecting bright green on the mirror floor.
+    let rt_cfg = Some(Reflections {
+        ray_traced: true,
+        ..Reflections::default()
+    });
+    // Several frames ensure walked BVHs finish uploading across transfer queues.
+    for i in 0..8 {
+        let data = RenderData {
+            reflections: rt_cfg,
+            cut: i == 0,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let with = light_read(&renderer);
+    let reflected = light_mean(&with, WIDTH, center, 1);
+    assert!(
+        reflected.y > 2.0 && reflected.y > reflected.x * 10.0 && reflected.y > reflected.z * 10.0,
+        "expected bright green reflection from off-frustum point light #300 via world grid, got \
+         {reflected:?}"
+    );
+    shut_down(renderer);
 }

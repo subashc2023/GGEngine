@@ -23,6 +23,12 @@ pub const MACHINE_SLOTS: usize = 4;
 /// The ticks a machine whose output is full waits before trying again.
 const RETRY: u64 = 8;
 
+/// Machines evaluated per recursive job in [`step_machines`].
+const CHUNK: usize = 256;
+
+/// Fewest due machines that warrant parallel evaluation in [`step_machines`].
+const PARALLEL_MIN: usize = 512;
+
 /// A machine crafting a recipe of the mods' [`Data`]: it takes the recipe's inputs from the front
 /// of its `input` line, crafts, and puts the recipe's outputs at the start of its `output` line.
 ///
@@ -232,6 +238,10 @@ struct Busy {
     ready: Vec<Due>,
     visits: Vec<(EntityId, Entity)>,
     plans: Plans,
+    /// Per-visit speculative evaluations filled during Phase 2.
+    outcomes: Vec<Outcome>,
+    /// Generation-stamped belt mutation marks tracked during Phase 3.
+    marks: BeltMarks,
 }
 
 /// Empty: a copy looks at every machine afresh.
@@ -313,40 +323,152 @@ impl Busy {
     }
 }
 
-/// Plans looked up in a step, by kind and recipe, so a step reads the data once for each pair.
+/// Plans looked up across steps, keyed by [`Data::digest`], so steady ticks read no data maps.
 ///
-/// Entries keep their names' memory from step to step, so steady steps don't allocate; each step
-/// looks afresh, because the data may differ.
+/// Entries keep their names' memory across reloads; they are cleared only when `data.digest()`
+/// changes.
 #[derive(Default)]
 struct Plans {
+    digest: Option<u64>,
     entries: Vec<(String, String, Result<Plan, &'static str>)>,
-    /// The entries this step filled.
+    /// The entries filled for `digest`.
     used: usize,
 }
 
 impl Plans {
-    /// The plan of `machine` in `data`, looked up once a step.
-    fn of(&mut self, data: &Data, machine: &Machine) -> Result<Plan, &'static str> {
-        let (kind, recipe) = (machine.kind.as_str(), machine.recipe.as_str());
-        let found = (self.entries[..self.used].iter())
+    /// Invalidates cached entries if `data`'s digest changed.
+    fn sync_digest(&mut self, data: &Data) {
+        let digest = data.digest();
+        if self.digest != Some(digest) {
+            self.used = 0;
+            self.digest = Some(digest);
+        }
+    }
+
+    /// Read-only lookup for parallel evaluation.
+    fn get(&self, kind: &str, recipe: &str) -> Option<Result<Plan, &'static str>> {
+        self.entries[..self.used]
+            .iter()
             .find(|(k, r, _)| k == kind && r == recipe)
-            .map(|(.., plan)| *plan);
-        if let Some(plan) = found {
-            return plan;
+            .map(|(.., plan)| *plan)
+    }
+
+    /// Inserts `machine`'s plan into the cache if not already present.
+    fn cache(&mut self, data: &Data, machine: &Machine) {
+        let _ = self.entry_index(data, machine);
+    }
+
+    /// The plan of `machine` in `data`, cached until `data.digest()` changes.
+    fn of(&mut self, data: &Data, machine: &Machine) -> Result<Plan, &'static str> {
+        let at = self.entry_index(data, machine);
+        self.entries[at].2
+    }
+
+    /// Index in `entries` for `machine`'s `(kind, recipe)`, inserting on miss.
+    fn entry_index(&mut self, data: &Data, machine: &Machine) -> usize {
+        let (kind, recipe) = (machine.kind.as_str(), machine.recipe.as_str());
+        if let Some(at) = self.entries[..self.used]
+            .iter()
+            .position(|(k, r, _)| k == kind && r == recipe)
+        {
+            return at;
         }
         let plan = Plan::of(data, machine);
         if self.used == self.entries.len() {
             self.entries.push((String::new(), String::new(), plan));
         }
-        let entry = &mut self.entries[self.used];
+        let at = self.used;
+        let entry = &mut self.entries[at];
         entry.0.clear();
         entry.0.push_str(kind);
         entry.1.clear();
         entry.1.push_str(recipe);
         entry.2 = plan;
         self.used += 1;
-        plan
+        at
     }
+}
+
+/// Generation-stamped belt dirtiness tracker for Phase 3 sequential conflict detection.
+#[derive(Default)]
+struct BeltMarks {
+    /// Per entity slot: `[front_gen, start_gen]`.
+    marks: Vec<[u32; 2]>,
+    /// Current tick's generation (never 0).
+    generation: u32,
+}
+
+impl BeltMarks {
+    /// Starts a new tick's mark generation without zeroing `marks` except on `u32` wrap.
+    fn begin(&mut self, slots: usize) {
+        if self.marks.len() < slots {
+            self.marks.resize(slots, [0, 0]);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.marks.fill([0, 0]);
+            self.generation = 1;
+        }
+    }
+
+    #[inline]
+    fn front_dirty(&self, belt: Option<Entity>) -> bool {
+        belt.is_some_and(|e| {
+            self.marks
+                .get(e.slot())
+                .is_some_and(|m| m[0] == self.generation)
+        })
+    }
+
+    #[inline]
+    fn start_dirty(&self, belt: Option<Entity>) -> bool {
+        belt.is_some_and(|e| {
+            self.marks
+                .get(e.slot())
+                .is_some_and(|m| m[1] == self.generation)
+        })
+    }
+
+    #[inline]
+    fn mark_taken(&mut self, belt: Entity, start_changed: bool) {
+        let slot = belt.slot();
+        self.marks[slot][0] = self.generation;
+        if start_changed {
+            self.marks[slot][1] = self.generation;
+        }
+    }
+
+    #[inline]
+    fn mark_inserted(&mut self, belt: Entity, front_changed: bool) {
+        let slot = belt.slot();
+        self.marks[slot][1] = self.generation;
+        if front_changed {
+            self.marks[slot][0] = self.generation;
+        }
+    }
+}
+
+/// Speculative evaluation of one due machine produced in Phase 2 and committed in Phase 3.
+#[derive(Clone, Copy, Default)]
+struct Outcome {
+    /// Requires exact sequential fallback in Phase 3 (e.g. `spacing == 0` with `remaining > 1`).
+    fallback: bool,
+    /// `(kind, recipe)` missed in `Plans` during Phase 2 and should be cached in Phase 3.
+    plan_missed: bool,
+    /// `Some(why)` when the machine's kind/recipe is missing or invalid in `Data`.
+    unknown: Option<&'static str>,
+    input: Option<Entity>,
+    output: Option<Entity>,
+    take_input: bool,
+    checked_output: bool,
+    insert_output: Option<u32>,
+    /// New `Power.consume` watts to write via [`draw`], or `None` when untouched (early wake).
+    power: Option<u32>,
+    held: [u32; MACHINE_SLOTS],
+    done_at: Option<u64>,
+    put: u32,
+    finished: bool,
+    asleep: Option<Asleep>,
 }
 
 /// Steps every [`Machine`] due once, by `data`'s prototypes, and returns how many crafts finished.
@@ -369,18 +491,102 @@ pub fn step_machines(world: &mut World, tick: Tick, data: &Data) -> usize {
     let finished = world.resource_scope(|world, busy: &mut Busy| {
         busy.update(world, machine, tick.number);
         busy.take_due(world, tick.number);
-        busy.plans.used = 0;
+        busy.plans.sync_digest(data);
         let mut finished = 0;
-        for at in 0..busy.visits.len() {
-            let (id, entity) = busy.visits[at];
-            let plan = busy
-                .plans
-                .of(data, world.get::<Machine>(entity).expect("due"));
-            finished += usize::from(visit(world, entity, tick.number, plan));
-            // A visit queues its machine's next rest itself, so the next look skips its marks.
-            let rest = world.get::<Machine>(entity).expect("due").asleep;
-            if let Some(Asleep { until: Some(until) }) = rest {
-                busy.wheel.push(Due { until, id, entity });
+        if busy.visits.len() < PARALLEL_MIN {
+            for at in 0..busy.visits.len() {
+                let (id, entity) = busy.visits[at];
+                let plan = busy
+                    .plans
+                    .of(data, world.get::<Machine>(entity).expect("due"));
+                finished += usize::from(visit(world, entity, tick.number, plan));
+                // A visit queues its machine's next rest itself, so the next look skips its marks.
+                let rest = world.get::<Machine>(entity).expect("due").asleep;
+                if let Some(Asleep { until: Some(until) }) = rest {
+                    busy.wheel.push(Due { until, id, entity });
+                }
+            }
+        } else {
+            busy.outcomes.resize(busy.visits.len(), Outcome::default());
+            eval_slice(
+                world,
+                data,
+                &busy.plans,
+                tick.number,
+                &busy.visits,
+                &mut busy.outcomes,
+            );
+            busy.marks.begin(world.slots());
+            for at in 0..busy.visits.len() {
+                let (id, entity) = busy.visits[at];
+                let outcome = busy.outcomes[at];
+                if outcome.plan_missed {
+                    busy.plans
+                        .cache(data, world.get::<Machine>(entity).expect("due"));
+                }
+                let conflict = outcome.fallback
+                    || (outcome.input.is_some() && outcome.input == outcome.output)
+                    || busy.marks.front_dirty(outcome.input)
+                    || (outcome.checked_output && busy.marks.start_dirty(outcome.output));
+                if conflict {
+                    let plan = busy
+                        .plans
+                        .of(data, world.get::<Machine>(entity).expect("due"));
+                    finished += usize::from(visit_with_marks(
+                        world,
+                        entity,
+                        tick.number,
+                        plan,
+                        &mut busy.marks,
+                    ));
+                    let rest = world.get::<Machine>(entity).expect("due").asleep;
+                    if let Some(Asleep { until: Some(until) }) = rest {
+                        busy.wheel.push(Due { until, id, entity });
+                    }
+                    continue;
+                }
+                if let Some(what) = outcome.unknown {
+                    warn_unknown(world, entity, what);
+                    draw(world, entity, 0);
+                    world.get_mut::<Machine>(entity).expect("due").asleep =
+                        Some(Asleep { until: None });
+                    continue;
+                }
+                if outcome.take_input
+                    && let Some(in_belt) = outcome.input
+                    && let Some(belt) = world.get_mut::<Belt>(in_belt)
+                {
+                    let _taken = belt.take_front();
+                    debug_assert!(_taken.is_some(), "clean input belt had an item at front");
+                    let start_changed = belt.is_empty() || belt.first_gap_exceeds_length();
+                    busy.marks.mark_taken(in_belt, start_changed);
+                }
+                if let Some(kind) = outcome.insert_output
+                    && let Some(out_belt) = outcome.output
+                {
+                    let belt = world.get_mut::<Belt>(out_belt).expect("a belt");
+                    let front_before = belt.front();
+                    let _inserted = belt.insert(0, kind);
+                    debug_assert!(_inserted, "clean output belt had room at start");
+                    let front_changed = belt.front() != front_before;
+                    busy.marks.mark_inserted(out_belt, front_changed);
+                }
+                if let Some(watts) = outcome.power {
+                    draw(world, entity, watts);
+                }
+                let machine = world.get_mut::<Machine>(entity).expect("due");
+                machine.held = outcome.held;
+                machine.done_at = outcome.done_at;
+                machine.put = outcome.put;
+                machine.made = machine.made.saturating_add(u32::from(outcome.finished));
+                machine.asleep = outcome.asleep;
+                if outcome.finished {
+                    world.happened(Happening::Crafted { machine: entity });
+                }
+                finished += usize::from(outcome.finished);
+                if let Some(Asleep { until: Some(until) }) = outcome.asleep {
+                    busy.wheel.push(Due { until, id, entity });
+                }
             }
         }
         busy.seen = Some((world.serial(), world.change_tick()));
@@ -391,22 +597,212 @@ pub fn step_machines(world: &mut World, tick: Tick, data: &Data) -> usize {
     finished.expect("inserted")
 }
 
+/// Evaluates `visits` in parallel into `outcomes` using recursive binary splits of [`CHUNK`].
+fn eval_slice(
+    world: &World,
+    data: &Data,
+    plans: &Plans,
+    now: u64,
+    visits: &[(EntityId, Entity)],
+    outcomes: &mut [Outcome],
+) {
+    debug_assert_eq!(visits.len(), outcomes.len());
+    if visits.len() <= CHUNK {
+        let _zone = (visits.len() == CHUNK).then(|| gg_core::zone!("job"));
+        for (&(_, entity), outcome) in visits.iter().zip(outcomes.iter_mut()) {
+            *outcome = eval_one(world, data, plans, entity, now);
+        }
+        return;
+    }
+    let mid = visits.len().div_ceil(CHUNK) / 2 * CHUNK;
+    let (v_left, v_right) = visits.split_at(mid);
+    let (o_left, o_right) = outcomes.split_at_mut(mid);
+    crate::jobs::join(
+        || eval_slice(world, data, plans, now, v_left, o_left),
+        || eval_slice(world, data, plans, now, v_right, o_right),
+    );
+}
+
+/// Speculatively evaluates one due machine against the read-only pre-tick world state.
+fn eval_one(world: &World, data: &Data, plans: &Plans, entity: Entity, now: u64) -> Outcome {
+    let machine = world.get::<Machine>(entity).expect("due");
+    let (plan, plan_missed) = match plans.get(&machine.kind, &machine.recipe) {
+        Some(cached) => (cached, false),
+        None => (Plan::of(data, machine), true),
+    };
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(what) => {
+            return Outcome {
+                plan_missed,
+                unknown: Some(what),
+                ..Outcome::default()
+            };
+        }
+    };
+    let (input, output) = (machine.input, machine.output);
+    let (mut held, mut done_at, mut put) = (machine.held, machine.done_at, machine.put);
+    let mut finished = false;
+    let mut take_input = false;
+    let mut checked_output = false;
+    let mut insert_output = None;
+
+    let front = input.and_then(|line| world.get::<Belt>(line)?.front());
+    let needed = front.and_then(|kind| {
+        let slots = plan.takes[..plan.inputs].iter().enumerate();
+        slots
+            .filter(|&(slot, &(takes, count))| takes == kind && held[slot] < count)
+            .map(|(slot, _)| slot)
+            .next()
+    });
+    if let (Some(slot), Some(_)) = (needed, input) {
+        take_input = true;
+        held[slot] += 1;
+    }
+
+    if let Some(done) = done_at {
+        if done > now {
+            return Outcome {
+                plan_missed,
+                input,
+                output,
+                take_input,
+                held,
+                done_at,
+                put,
+                asleep: Some(Asleep { until: Some(done) }),
+                ..Outcome::default()
+            };
+        }
+        let made = plan.made();
+        match output.and_then(|line| world.get::<Belt>(line)) {
+            None => {
+                put = made;
+            }
+            Some(belt) => {
+                if put < made {
+                    let remaining = made - put;
+                    if belt.spacing() == 0 && remaining > 1 {
+                        return Outcome {
+                            fallback: true,
+                            plan_missed,
+                            ..Outcome::default()
+                        };
+                    }
+                    checked_output = true;
+                    match plan.output(put) {
+                        None => put = made,
+                        Some(kind) => {
+                            if belt.has_room_at_start() {
+                                insert_output = Some(kind);
+                                put += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if put < made {
+            return Outcome {
+                plan_missed,
+                input,
+                output,
+                take_input,
+                checked_output,
+                insert_output,
+                power: Some(0),
+                held,
+                done_at,
+                put,
+                finished: false,
+                asleep: Some(Asleep {
+                    until: Some(now.saturating_add(RETRY)),
+                }),
+                ..Outcome::default()
+            };
+        }
+        (done_at, put, finished) = (None, 0, true);
+    }
+
+    let ready = (plan.takes[..plan.inputs].iter().enumerate())
+        .all(|(slot, &(_, count))| held[slot] >= count);
+    let (power, until) = if ready {
+        for (slot, &(_, count)) in plan.takes[..plan.inputs].iter().enumerate() {
+            held[slot] -= count;
+        }
+        let share = share(world, entity, plan.power).max(0.1);
+        let ticks = (plan.time / (f64::from(Tick::SECONDS) * plan.speed * share)).ceil();
+        let done = now.saturating_add((ticks as u64).max(1));
+        done_at = Some(done);
+        (Some(plan.power), Some(done))
+    } else {
+        let wakes = input.and_then(|line| world.get::<Belt>(line)?.wakes);
+        (
+            Some(0),
+            (wakes != Some(entity)).then_some(now.saturating_add(RETRY)),
+        )
+    };
+    Outcome {
+        plan_missed,
+        input,
+        output,
+        take_input,
+        checked_output,
+        insert_output,
+        power,
+        held,
+        done_at,
+        put,
+        finished,
+        asleep: Some(Asleep { until }),
+        ..Outcome::default()
+    }
+}
+
+/// Logs `machine.unknown` for `entity`.
+fn warn_unknown(world: &World, entity: Entity, what: &'static str) {
+    let id = world.id(entity).expect("due");
+    let machine = world.get::<Machine>(entity).expect("due");
+    let (kind, recipe) = (&machine.kind, &machine.recipe);
+    warn!(
+        code = codes::MACHINE_UNKNOWN.as_str(),
+        entity = %id,
+        kind = %kind,
+        recipe = %recipe,
+        "Entity {id}'s Machine of kind `{kind}` crafting `{recipe}` names what the mods' \
+         data doesn't hold ({what}), so it rests until woken"
+    );
+}
+
 /// One due machine's tick at tick `now`, by its `plan`. Returns whether a craft finished.
 fn visit(world: &mut World, entity: Entity, now: u64, plan: Result<Plan, &'static str>) -> bool {
+    visit_machine(world, entity, now, plan, None)
+}
+
+/// Sequential fallback for Phase 3, recording belt mutations in `marks`.
+fn visit_with_marks(
+    world: &mut World,
+    entity: Entity,
+    now: u64,
+    plan: Result<Plan, &'static str>,
+    marks: &mut BeltMarks,
+) -> bool {
+    visit_machine(world, entity, now, plan, Some(marks))
+}
+
+/// Shared sequential implementation of one due machine's tick.
+fn visit_machine(
+    world: &mut World,
+    entity: Entity,
+    now: u64,
+    plan: Result<Plan, &'static str>,
+    mut marks: Option<&mut BeltMarks>,
+) -> bool {
     let machine = world.get::<Machine>(entity).expect("due");
     let plan = match plan {
         Ok(plan) => plan,
         Err(what) => {
-            let id = world.id(entity).expect("due");
-            let (kind, recipe) = (&machine.kind, &machine.recipe);
-            warn!(
-                code = codes::MACHINE_UNKNOWN.as_str(),
-                entity = %id,
-                kind = %kind,
-                recipe = %recipe,
-                "Entity {id}'s Machine of kind `{kind}` crafting `{recipe}` names what the mods' \
-                 data doesn't hold ({what}), so it rests until woken"
-            );
+            warn_unknown(world, entity, what);
             draw(world, entity, 0);
             world.get_mut::<Machine>(entity).expect("due").asleep = Some(Asleep { until: None });
             return false;
@@ -426,7 +822,12 @@ fn visit(world: &mut World, entity: Entity, now: u64, plan: Result<Plan, &'stati
             .next()
     });
     if let (Some(slot), Some(line)) = (needed, input) {
-        world.get_mut::<Belt>(line).and_then(Belt::take_front);
+        if let Some(belt) = world.get_mut::<Belt>(line)
+            && belt.take_front().is_some()
+            && let Some(marks) = marks.as_deref_mut()
+        {
+            marks.mark_taken(line, belt.is_empty() || belt.first_gap_exceeds_length());
+        }
         held[slot] += 1;
     }
     if let Some(done) = done_at {
@@ -448,9 +849,13 @@ fn visit(world: &mut World, entity: Entity, now: u64, plan: Result<Plan, &'stati
                     break;
                 };
                 let belt = world.get_mut::<Belt>(line).expect("a belt");
+                let front_before = belt.front();
                 let room = belt.insert(0, kind);
                 if !room {
                     break;
+                }
+                if let Some(marks) = marks.as_deref_mut() {
+                    marks.mark_inserted(line, belt.front() != front_before);
                 }
                 put += 1;
             }
@@ -784,5 +1189,533 @@ mod tests {
             Some(u64::MAX)
         );
         assert_eq!(world.get::<Machine>(sink).expect("a machine").made, 1);
+    }
+
+    /// Pure sequential reference oracle running `visit` on every due machine without Phase 2/3.
+    fn step_machines_sequential(world: &mut World, tick: Tick, data: &Data) -> usize {
+        wake_due(world, tick);
+        let Some(machine) = world.component::<Machine>() else {
+            return 0;
+        };
+        if world.resource::<Busy>().is_none() {
+            world.insert_resource(Busy::default());
+        }
+        let finished = world.resource_scope(|world, busy: &mut Busy| {
+            busy.update(world, machine, tick.number);
+            busy.take_due(world, tick.number);
+            busy.plans.sync_digest(data);
+            let mut finished = 0;
+            for at in 0..busy.visits.len() {
+                let (id, entity) = busy.visits[at];
+                let plan = busy
+                    .plans
+                    .of(data, world.get::<Machine>(entity).expect("due"));
+                finished += usize::from(visit(world, entity, tick.number, plan));
+                let rest = world.get::<Machine>(entity).expect("due").asleep;
+                if let Some(Asleep { until: Some(until) }) = rest {
+                    busy.wheel.push(Due { until, id, entity });
+                }
+            }
+            busy.seen = Some((world.serial(), world.change_tick()));
+            finished
+        });
+        world.advance();
+        finished.expect("inserted")
+    }
+
+    /// Extended prototype data with multi-output, self-loop, and fast recipes for stress testing.
+    fn stress_data(smelt_time: f64) -> Data {
+        let mut kinds: BTreeMap<String, BTreeMap<String, Prototype>> = BTreeMap::new();
+        let mut put = |kind: &str, name: &str, values: &[(&str, DataValue)]| {
+            let values = values
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()));
+            let prototypes = kinds.entry(kind.to_owned()).or_default();
+            prototypes.insert(name.to_owned(), values.collect());
+        };
+        let counts = |pairs: &[(&str, f64)]| {
+            let pairs = pairs
+                .iter()
+                .map(|(item, count)| ((*item).to_owned(), DataValue::Number(*count)));
+            DataValue::Table(pairs.collect())
+        };
+        for item in ["ore", "plate", "slag"] {
+            put("item", item, &[]);
+        }
+        put(
+            "recipe",
+            "ore",
+            &[
+                ("time", DataValue::Number(0.03125)),
+                ("outputs", counts(&[("ore", 1.0)])),
+            ],
+        );
+        put(
+            "recipe",
+            "plate",
+            &[
+                ("time", DataValue::Number(smelt_time)),
+                ("inputs", counts(&[("ore", 1.0)])),
+                ("outputs", counts(&[("plate", 1.0)])),
+            ],
+        );
+        put(
+            "recipe",
+            "recycle",
+            &[
+                ("time", DataValue::Number(0.03125)),
+                ("inputs", counts(&[("ore", 1.0)])),
+                ("outputs", counts(&[("ore", 1.0)])),
+            ],
+        );
+        put(
+            "recipe",
+            "burst",
+            &[
+                ("time", DataValue::Number(0.03125)),
+                ("outputs", counts(&[("ore", 2.0), ("slag", 1.0)])),
+            ],
+        );
+        put(
+            "machine",
+            "miner",
+            &[
+                ("speed", DataValue::Number(2.0)),
+                ("power", DataValue::Number(10.0)),
+            ],
+        );
+        put(
+            "machine",
+            "smelter",
+            &[
+                ("speed", DataValue::Number(2.0)),
+                ("power", DataValue::Number(20.0)),
+                (
+                    "recipes",
+                    DataValue::List(vec![
+                        DataValue::Text("plate".to_owned()),
+                        DataValue::Text("recycle".to_owned()),
+                    ]),
+                ),
+            ],
+        );
+        Data::freeze(kinds)
+    }
+
+    /// Builds a seeded world of 640 machines (`>= PARALLEL_MIN`) covering independent loops,
+    /// shared input belts, shared output belts, 0/1-item/length-0 belts, self-loops, `spacing == 0`
+    /// multi-output recipes, `spacing > 0` multi-output recipes, and mixed valid/unknown machines.
+    fn stress_world() -> World {
+        let mut world = World::seeded(42);
+        world
+            .register_all::<(Machine, Belt, Asleep, Power, PowerNetwork)>()
+            .and_then(|()| world.register::<Transform>())
+            .expect("registered");
+
+        // Shared power network with partial satisfaction so `share` exercises power math.
+        world.spawn((
+            Transform::IDENTITY,
+            Power {
+                produce: 2000,
+                ..Power::default()
+            },
+        ));
+
+        // 1. 280 independent miner -> belt -> smelter pairs (560 machines; miners craft every
+        //    tick so every tick stays above `PARALLEL_MIN = 512`).
+        for i in 0..280u32 {
+            let belt_out = world.spawn(Belt {
+                length: 256,
+                speed: 64,
+                spacing: 64,
+                ..Belt::default()
+            });
+            let smelter = world.spawn((
+                Transform::IDENTITY,
+                Power {
+                    consume: 0,
+                    ..Power::default()
+                },
+                Machine {
+                    kind: "smelter".to_owned(),
+                    recipe: "plate".to_owned(),
+                    output: Some(belt_out),
+                    ..Machine::default()
+                },
+            ));
+            let belt_in = world.spawn(Belt {
+                length: 256,
+                speed: 64,
+                spacing: 64,
+                wakes: (i % 2 == 0).then_some(smelter),
+                ..Belt::default()
+            });
+            world.get_mut::<Machine>(smelter).expect("alive").input = Some(belt_in);
+            world.spawn((
+                Transform::IDENTITY,
+                Power {
+                    consume: 0,
+                    ..Power::default()
+                },
+                Machine {
+                    kind: "miner".to_owned(),
+                    recipe: "ore".to_owned(),
+                    output: Some(belt_in),
+                    ..Machine::default()
+                },
+            ));
+        }
+
+        // 2. 60 machines on shared input belts (15 belts x 4 smelters), mixing empty, 1-item
+        //    short (`length < spacing`), and normal belts, fed by miners every tick.
+        for g in 0..15u32 {
+            let mut belt = Belt {
+                length: if g % 3 == 0 { 32 } else { 256 },
+                speed: 64,
+                spacing: 64,
+                ..Belt::default()
+            };
+            if g % 3 != 1 {
+                belt.insert(belt.length, 0);
+            }
+            let shared_in = world.spawn(belt);
+            world.spawn(Machine {
+                kind: "miner".to_owned(),
+                recipe: "ore".to_owned(),
+                output: Some(shared_in),
+                ..Machine::default()
+            });
+            for _ in 0..4 {
+                world.spawn(Machine {
+                    kind: "smelter".to_owned(),
+                    recipe: "plate".to_owned(),
+                    input: Some(shared_in),
+                    ..Machine::default()
+                });
+            }
+        }
+
+        // 3. 120 machines on shared output belts (30 groups: 3 miners -> shared belt -> 1 smelter),
+        //    including `length == 0` belts where insertion immediately exposes `front()`.
+        for g in 0..30u32 {
+            let shared_out = world.spawn(Belt {
+                length: if g % 2 == 0 { 0 } else { 128 },
+                speed: 64,
+                spacing: 64,
+                ..Belt::default()
+            });
+            for _ in 0..3 {
+                world.spawn(Machine {
+                    kind: "miner".to_owned(),
+                    recipe: "ore".to_owned(),
+                    output: Some(shared_out),
+                    ..Machine::default()
+                });
+            }
+            world.spawn(Machine {
+                kind: "smelter".to_owned(),
+                recipe: "plate".to_owned(),
+                input: Some(shared_out),
+                ..Machine::default()
+            });
+        }
+
+        // 4. 40 self-loop machines (`input == output`) across 0-length, short 1-item, and normal.
+        for s in 0..40u32 {
+            let mut belt = Belt {
+                length: match s % 3 {
+                    0 => 0,
+                    1 => 32,
+                    _ => 128,
+                },
+                speed: 64,
+                spacing: 64,
+                ..Belt::default()
+            };
+            belt.insert(belt.length, 0);
+            let loop_belt = world.spawn(belt);
+            world.spawn(Machine {
+                kind: "smelter".to_owned(),
+                recipe: "recycle".to_owned(),
+                input: Some(loop_belt),
+                output: Some(loop_belt),
+                ..Machine::default()
+            });
+        }
+
+        // 5. 40 `spacing == 0` multi-output machines (`outcome.fallback = true` path).
+        for _ in 0..40 {
+            let zero_space = world.spawn(Belt {
+                length: 128,
+                speed: 32,
+                spacing: 0,
+                ..Belt::default()
+            });
+            world.spawn(Machine {
+                kind: "miner".to_owned(),
+                recipe: "burst".to_owned(),
+                output: Some(zero_space),
+                ..Machine::default()
+            });
+        }
+
+        // 6. 20 `spacing > 0` multi-output machines (fast path with 1 output per tick).
+        for _ in 0..20 {
+            let spaced = world.spawn(Belt {
+                length: 256,
+                speed: 64,
+                spacing: 64,
+                ..Belt::default()
+            });
+            world.spawn(Machine {
+                kind: "miner".to_owned(),
+                recipe: "burst".to_owned(),
+                output: Some(spaced),
+                ..Machine::default()
+            });
+        }
+
+        // 7. 20 mixed valid & unknown machines (bad kind, bad recipe, disallowed recipe).
+        for u in 0..20u32 {
+            let (kind, recipe) = match u % 4 {
+                0 => ("ghost", "ore"),
+                1 => ("miner", "missing"),
+                2 => ("smelter", "ore"),
+                _ => ("miner", "ore"),
+            };
+            world.spawn(Machine {
+                kind: kind.to_owned(),
+                recipe: recipe.to_owned(),
+                ..Machine::default()
+            });
+        }
+
+        // 8. 160 sink miners crafting every tick so steady-state due count stays > `PARALLEL_MIN`.
+        for _ in 0..160 {
+            world.spawn(Machine {
+                kind: "miner".to_owned(),
+                recipe: "ore".to_owned(),
+                ..Machine::default()
+            });
+        }
+
+        assert!(world.query::<&Machine>().count() >= 600);
+        world
+    }
+
+    /// Parallel machine stepping (`>= 600` machines) produces bit-identical `World::hash` and
+    /// craft counts across 1 thread, 4 threads, and the pure sequential oracle for every topology.
+    #[test]
+    fn parallel_machines_match_sequential_bit_for_bit() {
+        let data = stress_data(0.0625);
+        let mut seq = stress_world();
+        let mut one = seq.clone();
+        let mut four = seq.clone();
+        assert_eq!(one.hash(), seq.hash());
+        assert_eq!(four.hash(), seq.hash());
+
+        let mut total_crafts = 0usize;
+        let mut parallel_ticks = 0usize;
+        for number in 0..84u64 {
+            let tick = Tick { number };
+            let f_seq = step_machines_sequential(&mut seq, tick, &data);
+            step_belts(&mut seq);
+            step_networks(&mut seq);
+
+            let f_one = crate::jobs::on_threads(1, || step_machines(&mut one, tick, &data));
+            if one
+                .resource::<Busy>()
+                .is_some_and(|busy| busy.visits.len() >= PARALLEL_MIN)
+            {
+                parallel_ticks += 1;
+            }
+            step_belts(&mut one);
+            step_networks(&mut one);
+
+            let f_four = crate::jobs::on_threads(4, || step_machines(&mut four, tick, &data));
+            step_belts(&mut four);
+            step_networks(&mut four);
+
+            assert_eq!(f_one, f_seq, "tick {number}: 1-thread finished count");
+            assert_eq!(f_four, f_seq, "tick {number}: 4-thread finished count");
+            assert_eq!(one.hash(), seq.hash(), "tick {number}: 1-thread hash");
+            assert_eq!(four.hash(), seq.hash(), "tick {number}: 4-thread hash");
+            total_crafts += f_seq;
+        }
+        assert!(total_crafts > 500, "exercised crafts: {total_crafts}");
+        assert!(
+            parallel_ticks >= 10,
+            "exercised steady-state parallel path: {parallel_ticks} ticks"
+        );
+    }
+
+    /// Persistent `Plans` invalidates when `Data::digest()` changes and picks up updated times.
+    #[test]
+    fn plans_cache_invalidates_on_data_digest_change() {
+        let fast = stress_data(0.03125);
+        let slow = stress_data(1.0);
+        assert_ne!(fast.digest(), slow.digest());
+
+        let mut world = World::seeded(99);
+        let mut belt = Belt {
+            length: 256,
+            speed: 64,
+            spacing: 64,
+            ..Belt::default()
+        };
+        assert!(belt.insert(256, 0));
+        assert!(belt.insert(192, 0));
+        let line = world.spawn(belt);
+        let smelter = world.spawn(Machine {
+            kind: "smelter".to_owned(),
+            recipe: "plate".to_owned(),
+            input: Some(line),
+            ..Machine::default()
+        });
+        // Prime with `fast`: craft takes 1 tick (0.03125 s / (1/64 * 2)).
+        step_machines(&mut world, Tick { number: 0 }, &fast);
+        assert_eq!(
+            world.get::<Machine>(smelter).expect("alive").done_at,
+            Some(1)
+        );
+        step_belts(&mut world);
+        // Switch `Data` to `slow` (1.0 s / (1/64 * 2) = 32 ticks).
+        step_machines(&mut world, Tick { number: 1 }, &slow);
+        assert_eq!(
+            world.get::<Machine>(smelter).expect("alive").done_at,
+            Some(33),
+            "new Data digest must invalidate cached plan"
+        );
+    }
+
+    /// Shortened non-empty belts whose second item sits past `length` open start room on
+    /// `take_front`; parallel `step_machines` must mark `start_dirty` and match sequential
+    /// bit-for-bit on both the fast commit and `visit_with_marks` paths.
+    #[test]
+    fn shortened_non_empty_belt_parallel_matches_sequential_bit_for_bit() {
+        use crate::BeltItem;
+
+        let data = stress_data(0.0625);
+        let mut seq = World::seeded(123);
+        seq.register_all::<(Machine, Belt, Asleep, Power, PowerNetwork)>()
+            .expect("registered");
+
+        let make_shortened_belt = || Belt {
+            length: 10,
+            speed: 0,
+            spacing: 15,
+            items: vec![BeltItem { gap: 0, kind: 0 }, BeltItem { gap: 30, kind: 1 }].into(),
+            ..Belt::default()
+        };
+
+        // Fast-path consumer (`input != output`) and higher-ID producer sharing a shortened belt.
+        let belt1 = seq.spawn(make_shortened_belt());
+        assert!(
+            !seq.get::<Belt>(belt1).expect("alive").room_at_start(),
+            "shortened belt starts blocked before take_front"
+        );
+        let mut pair1 = [seq.spawn(()), seq.spawn(())];
+        pair1.sort_by_key(|&e| seq.id(e).expect("alive"));
+        let [consumer1, producer1] = pair1;
+        seq.insert(
+            consumer1,
+            Machine {
+                kind: "smelter".to_owned(),
+                recipe: "plate".to_owned(),
+                input: Some(belt1),
+                ..Machine::default()
+            },
+        )
+        .expect("alive");
+        seq.insert(
+            producer1,
+            Machine {
+                kind: "miner".to_owned(),
+                recipe: "ore".to_owned(),
+                output: Some(belt1),
+                done_at: Some(0),
+                ..Machine::default()
+            },
+        )
+        .expect("alive");
+
+        // Fallback consumer (`input == output`, takes via `visit_with_marks`) + higher-ID producer.
+        let belt2 = seq.spawn(make_shortened_belt());
+        let mut pair2 = [seq.spawn(()), seq.spawn(())];
+        pair2.sort_by_key(|&e| seq.id(e).expect("alive"));
+        let [consumer2, producer2] = pair2;
+        seq.insert(
+            consumer2,
+            Machine {
+                kind: "smelter".to_owned(),
+                recipe: "recycle".to_owned(),
+                input: Some(belt2),
+                output: Some(belt2),
+                ..Machine::default()
+            },
+        )
+        .expect("alive");
+        seq.insert(
+            producer2,
+            Machine {
+                kind: "miner".to_owned(),
+                recipe: "ore".to_owned(),
+                output: Some(belt2),
+                done_at: Some(0),
+                ..Machine::default()
+            },
+        )
+        .expect("alive");
+
+        // Pad above `PARALLEL_MIN` so `step_machines` runs the parallel Phase 2/3 path.
+        for _ in 0..PARALLEL_MIN {
+            seq.spawn(Machine {
+                kind: "miner".to_owned(),
+                recipe: "ore".to_owned(),
+                ..Machine::default()
+            });
+        }
+
+        let mut one = seq.clone();
+        let mut four = seq.clone();
+        let tick = Tick { number: 0 };
+
+        let f_seq = step_machines_sequential(&mut seq, tick, &data);
+        let f_one = crate::jobs::on_threads(1, || step_machines(&mut one, tick, &data));
+        let f_four = crate::jobs::on_threads(4, || step_machines(&mut four, tick, &data));
+
+        assert!(
+            one.resource::<Busy>()
+                .is_some_and(|busy| busy.visits.len() >= PARALLEL_MIN),
+            "must exercise parallel step_machines path"
+        );
+        assert_eq!(f_one, f_seq, "1-thread finished count matches sequential");
+        assert_eq!(f_four, f_seq, "4-thread finished count matches sequential");
+        assert_eq!(one.hash(), seq.hash(), "1-thread hash matches sequential");
+        assert_eq!(four.hash(), seq.hash(), "4-thread hash matches sequential");
+
+        let expected_items = [BeltItem { gap: 10, kind: 0 }, BeltItem { gap: 20, kind: 1 }];
+        for (world, label) in [(&seq, "seq"), (&one, "1-thread"), (&four, "4-thread")] {
+            assert_eq!(
+                world.get::<Machine>(producer1).expect("alive").made,
+                1,
+                "{label}: fast-path producer inserted into opened shortened belt"
+            );
+            assert_eq!(
+                world.get::<Machine>(producer2).expect("alive").made,
+                1,
+                "{label}: fallback-path producer inserted into opened shortened belt"
+            );
+            assert_eq!(
+                world.get::<Belt>(belt1).expect("alive").items.as_slice(),
+                expected_items,
+                "{label}: belt1 items"
+            );
+            assert_eq!(
+                world.get::<Belt>(belt2).expect("alive").items.as_slice(),
+                expected_items,
+                "{label}: belt2 items"
+            );
+        }
     }
 }

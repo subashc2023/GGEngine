@@ -32,7 +32,7 @@ pub(crate) use cull::SPIRV as CULL_SPIRV;
 pub(crate) use cull::{COUNTS, CullBase, CullPlan, CullView, Culling, FIRST, counts};
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
-pub(crate) use draw::{Casting, FrameData, LodView, Part, Push, Runs, Uploaded, Way};
+pub(crate) use draw::{Casting, FrameData, LodView, Part, Push, Runs, Uploaded, Way, draws_bytes};
 use pipelines::Early;
 pub(crate) use pipelines::{Variant, VariantMask, VariantRequest, make_variant};
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
@@ -45,6 +45,197 @@ use streaming::{
 #[cfg(test)]
 pub(crate) use visibility::SPIRV as VISIBILITY_SPIRV;
 pub(crate) use visibility::{Motion, Normals, Shaded};
+
+/// How many consecutive committed frames a GPU table stays at or below half capacity before
+/// opportunistically shrinking on the next prepare.
+pub(crate) const TABLE_SHRINK_WINDOW: u32 = 128;
+
+/// A GPU table buffer with transactional growth, skip-run retention, and windowed shrinking.
+///
+/// Pre-acquire growth and shrinking allocate into `staged` while keeping `active` intact so
+/// skipped frames never discard the last begun frame's table. Committing after upload promotes
+/// `staged` into `active`. After [`TABLE_SHRINK_WINDOW`] consecutive frames whose peak usage stays
+/// at or below half of `active`'s capacity, the next [`StagedTable::prepare`] stages a smaller
+/// buffer, swallowing out-of-memory errors so shrinking never skips a frame.
+pub(crate) struct StagedTable<B = GpuBuffer> {
+    active: Option<(B, usize)>,
+    staged: Option<(B, usize)>,
+    peak_used: usize,
+    window_frames: u32,
+    shrink_to: Option<usize>,
+    min_slots: usize,
+    stride: usize,
+}
+
+impl<B> StagedTable<B> {
+    /// Creates an empty table with minimum slot count `min_slots` and byte `stride` per slot.
+    pub(crate) fn new(min_slots: usize, stride: usize) -> Self {
+        assert!(min_slots > 0 && stride > 0);
+        Self {
+            active: None,
+            staged: None,
+            peak_used: 0,
+            window_frames: 0,
+            shrink_to: None,
+            min_slots,
+            stride,
+        }
+    }
+
+    /// Prepares the table for `needed` slots using `alloc`, returning whether a `staged` buffer is
+    /// ready to replace `active`.
+    ///
+    /// - When `active` fits `needed`, drops any obsolete `staged` buffer and opportunistically
+    ///   allocates a pending `shrink_to` target (swallowing out-of-memory errors).
+    /// - When `active` does not fit `needed`, reuses `staged` if it fits within `2x` of the
+    ///   power-of-two target, or drops `staged` before allocating so at most two buffers live at
+    ///   once during a skip run.
+    pub(crate) fn prepare_with(
+        &mut self,
+        needed: usize,
+        mut alloc: impl FnMut(u64) -> Result<B>,
+    ) -> Result<bool> {
+        if needed == 0 && self.active.is_none() {
+            self.staged = None;
+            self.shrink_to = None;
+            return Ok(false);
+        }
+        let want = needed.max(self.min_slots).next_power_of_two();
+        if let Some((_, active_room)) = self.active
+            && active_room >= needed
+        {
+            if let Some(target) = self.shrink_to {
+                if needed > target {
+                    self.shrink_to = None;
+                    self.staged = None;
+                } else if self.staged.as_ref().is_none_or(|&(_, room)| room != target) {
+                    self.staged = None;
+                    let bytes = (target as u64)
+                        .checked_mul(self.stride as u64)
+                        .expect("table size fits u64");
+                    match alloc(bytes) {
+                        Ok(buffer) => self.staged = Some((buffer, target)),
+                        Err(error) if error.code() == gg_gpu::codes::GPU_OUT_OF_MEMORY => {
+                            self.shrink_to = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            } else {
+                self.staged = None;
+            }
+            return Ok(self.staged.is_some());
+        }
+        self.shrink_to = None;
+        if self
+            .staged
+            .as_ref()
+            .is_some_and(|&(_, room)| room >= needed && room <= want.saturating_mul(2))
+        {
+            return Ok(true);
+        }
+        // Drop any smaller staged buffer before allocating so at most two tables exist at once.
+        self.staged = None;
+        let bytes = (want as u64)
+            .checked_mul(self.stride as u64)
+            .expect("table size fits u64");
+        let buffer = alloc(bytes)?;
+        self.staged = Some((buffer, want));
+        Ok(true)
+    }
+
+    /// Drops any `staged` buffer without touching `active`.
+    pub(crate) fn discard_staged(&mut self) {
+        self.staged = None;
+    }
+
+    /// Commits a frame that used `used` slots, promoting `staged` to `active` or advancing the
+    /// shrink window. Returns whether `active` was replaced.
+    pub(crate) fn commit(&mut self, used: usize) -> bool {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            self.peak_used = 0;
+            self.window_frames = 0;
+            self.shrink_to = None;
+            return true;
+        }
+        if let Some((_, active_room)) = self.active {
+            let needed_pow2 = used.max(self.min_slots).next_power_of_two();
+            if needed_pow2 > active_room / 2 || needed_pow2 >= active_room {
+                self.peak_used = 0;
+                self.window_frames = 0;
+                self.shrink_to = None;
+            } else {
+                self.peak_used = self.peak_used.max(used);
+                self.window_frames += 1;
+                if self.window_frames >= TABLE_SHRINK_WINDOW {
+                    let target = self.peak_used.max(self.min_slots).next_power_of_two();
+                    if target <= active_room / 2 && target < active_room {
+                        self.shrink_to = Some(target);
+                    }
+                    self.peak_used = 0;
+                    self.window_frames = 0;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether a replacement buffer is staged for the next write.
+    pub(crate) fn has_staged(&self) -> bool {
+        self.staged.is_some()
+    }
+
+    /// Whether the active buffer has been allocated.
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Slot capacity of `active`, or 0 if not yet allocated.
+    pub(crate) fn active_room(&self) -> usize {
+        self.active.as_ref().map_or(0, |&(_, room)| room)
+    }
+
+    /// Slot capacity of `staged`, or 0 if nothing is staged.
+    pub(crate) fn staged_room(&self) -> usize {
+        self.staged.as_ref().map_or(0, |&(_, room)| room)
+    }
+
+    /// Whether writing for `needed` slots requires rewriting the whole table.
+    pub(crate) fn needs_rewrite(&self, needed: usize) -> bool {
+        self.staged.is_some() || (needed > 0 && self.active_room() < needed)
+    }
+
+    /// Borrows the active buffer and its slot capacity.
+    pub(crate) fn active(&self) -> Option<&(B, usize)> {
+        self.active.as_ref()
+    }
+
+    /// Borrows the buffer to write into this frame: `staged` if present, otherwise `active`.
+    pub(crate) fn target_mut(&mut self) -> Option<(&mut B, usize)> {
+        self.staged
+            .as_mut()
+            .or(self.active.as_mut())
+            .map(|(buffer, room)| (buffer, *room))
+    }
+}
+
+impl StagedTable<GpuBuffer> {
+    /// Prepares a GPU buffer for `needed` slots, naming any new allocation `name`.
+    pub(crate) fn prepare(
+        &mut self,
+        device: &Arc<Device>,
+        needed: usize,
+        name: &'static str,
+    ) -> Result<bool> {
+        self.prepare_with(needed, |bytes| GpuBuffer::new(device, bytes, name))
+    }
+
+    /// Device address of the active buffer, or 0 if none is allocated.
+    pub(crate) fn address(&self) -> u64 {
+        self.active.as_ref().map_or(0, |(table, _)| table.address())
+    }
+}
 
 /// Draws meshes with their shaders into the game's view ([`Format::HDR`]), writing IDs and testing
 /// depth.
@@ -62,6 +253,14 @@ pub(crate) struct MeshPass {
     textures: Vec<TextureSlot>,
     /// Freed placed GPU textures ready to reuse. Dropped before `stand_ins`.
     free_gpu_textures: Vec<GpuTexture>,
+    /// Pre-allocated `Change::Written` textures staged before `Frames::begin`. Dropped before
+    /// `stand_ins`.
+    staged_written: Vec<(u32, GpuTexture)>,
+    /// Retired placed bindless slots `(retired_at_frame, slot)` waiting for GPU completion before
+    /// reuse.
+    pending_placed_slots: VecDeque<(u64, u32)>,
+    /// Reclaimed placed bindless slots ready for pre-acquire `GpuTexture::placed_with_image`.
+    reusable_placed_slots: Vec<u32>,
     /// Next unused placed bindless slot (`0..PLACED_TEXTURES`), used when `free_gpu_textures` is
     /// empty.
     next_placed_slot: u32,
@@ -107,6 +306,9 @@ pub(crate) struct MeshPass {
     /// Whether the last frame's uploads changed what's drawn: a mesh, texture or material came,
     /// changed or went.
     uploaded: bool,
+    /// Whether CPU-side uploads or canvas-only texture changes ran since the last full `upload`
+    /// consumed them.
+    cpu_uploaded: bool,
     /// How many frames' uploads or shader changes have changed what's drawn
     /// ([`changes`](Self::changes)).
     changes: u64,
@@ -123,6 +325,9 @@ pub(crate) struct MeshPass {
     pub(super) removed_materials: Vec<u32>,
     /// Whether a run that doesn't fit was warned of ([`drawable`]). Only the first is.
     misfit_warned: AtomicBool,
+    /// Whether mid-frame streaming already warned `renderer.streaming_paused` during this OOM
+    /// episode; reset once any queued asset becomes drawable.
+    streaming_paused_warned: bool,
     /// Whether unskinned model meshes keep what the path tracer builds their hierarchies from.
     keeps_sources: bool,
 }
@@ -472,6 +677,9 @@ impl MeshPass {
             meshes: Vec::new(),
             textures: Vec::new(),
             free_gpu_textures: Vec::new(),
+            staged_written: Vec::new(),
+            pending_placed_slots: VecDeque::new(),
+            reusable_placed_slots: Vec::new(),
             next_placed_slot: 0,
             texture_slots: TextureSlotTable::new(),
             stand_ins: StandIns::new(device)?,
@@ -490,12 +698,14 @@ impl MeshPass {
             skinned: Vec::new(),
             skinned_set: Vec::new(),
             uploaded: false,
+            cpu_uploaded: false,
             changes: 0,
             scene_changes: 0,
             regions: Vec::new(),
             params_scratch: Vec::new(),
             removed_materials: Vec::new(),
             misfit_warned: AtomicBool::new(false),
+            streaming_paused_warned: false,
             keeps_sources,
         })
     }
@@ -936,6 +1146,10 @@ impl MeshPass {
             }
         }
     }
+    /// Number of retained scene slots currently tracked (up to the last live slot).
+    pub(crate) fn scene_slots(&self) -> usize {
+        self.scene.slot_count()
+    }
 }
 
 /// What the path tracer reads of a drawable model mesh: its buffers, its level 0's indices, its
@@ -969,3 +1183,165 @@ pub(crate) struct TracedInstance {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod staged_table_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gg_core::Error;
+
+    use super::{StagedTable, TABLE_SHRINK_WINDOW};
+
+    struct FakeBuf {
+        bytes: u64,
+        live: Rc<Cell<usize>>,
+    }
+
+    impl Drop for FakeBuf {
+        fn drop(&mut self) {
+            self.live.set(self.live.get() - 1);
+        }
+    }
+
+    fn oom() -> Error {
+        Error::new(gg_gpu::codes::GPU_OUT_OF_MEMORY, "simulated oom")
+    }
+
+    fn make_buf(live: &Rc<Cell<usize>>, peak: &Cell<usize>, bytes: u64) -> FakeBuf {
+        let now = live.get() + 1;
+        live.set(now);
+        peak.set(peak.get().max(now));
+        FakeBuf {
+            bytes,
+            live: Rc::clone(live),
+        }
+    }
+
+    /// Growing across a run of skipped frames drops the older staged buffer before allocating a
+    /// larger one so at most two buffers exist at once.
+    #[test]
+    fn skip_run_growth_never_holds_three_buffers() {
+        let live = Rc::new(Cell::new(0));
+        let peak = Cell::new(0);
+        let mut table = StagedTable::<FakeBuf>::new(64, 16);
+
+        // Initial active buffer of 64 slots.
+        assert!(
+            table
+                .prepare_with(32, |b| Ok(make_buf(&live, &peak, b)))
+                .unwrap()
+        );
+        assert!(table.commit(32));
+        assert_eq!(table.active_room(), 64);
+        assert_eq!(live.get(), 1);
+
+        // Skipped frame 1 asks for 100 slots -> stages 128.
+        assert!(
+            table
+                .prepare_with(100, |b| Ok(make_buf(&live, &peak, b)))
+                .unwrap()
+        );
+        assert_eq!(table.staged_room(), 128);
+        assert_eq!(live.get(), 2);
+
+        // Skipped frame 2 asks for 120 slots -> reuses staged 128 without allocating.
+        let mut allocs = 0;
+        assert!(
+            table
+                .prepare_with(120, |b| {
+                    allocs += 1;
+                    Ok(make_buf(&live, &peak, b))
+                })
+                .unwrap()
+        );
+        assert_eq!(allocs, 0);
+        assert_eq!(live.get(), 2);
+
+        // Skipped frame 3 asks for 500 slots -> drops 128 BEFORE allocating 512 so peak <= 2.
+        assert!(
+            table
+                .prepare_with(500, |b| Ok(make_buf(&live, &peak, b)))
+                .unwrap()
+        );
+        assert_eq!(table.staged_room(), 512);
+        assert_eq!(live.get(), 2);
+        assert_eq!(peak.get(), 2);
+
+        // Frame 4 drops back to 40 slots (fits active 64) -> drops obsolete staged buffer.
+        assert!(
+            !table
+                .prepare_with(40, |b| Ok(make_buf(&live, &peak, b)))
+                .unwrap()
+        );
+        assert!(!table.has_staged());
+        assert!(!table.needs_rewrite(40));
+        assert_eq!(live.get(), 1);
+    }
+
+    /// Sustained low usage over `TABLE_SHRINK_WINDOW` frames arms shrinking, and OOM while
+    /// allocating the smaller buffer clears the shrink request without failing the frame.
+    #[test]
+    fn shrink_window_arms_and_swallows_oom() {
+        let live = Rc::new(Cell::new(0));
+        let peak = Cell::new(0);
+        let mut table = StagedTable::<FakeBuf>::new(64, 16);
+
+        table
+            .prepare_with(500, |b| Ok(make_buf(&live, &peak, b)))
+            .unwrap();
+        table.commit(500);
+        assert_eq!(table.active_room(), 512);
+
+        // 127 frames at 10 slots do not arm shrink yet.
+        for _ in 0..TABLE_SHRINK_WINDOW - 1 {
+            assert!(
+                !table
+                    .prepare_with(10, |b| Ok(make_buf(&live, &peak, b)))
+                    .unwrap()
+            );
+            assert!(!table.commit(10));
+        }
+        // Frame 128 arms shrink_to = Some(64).
+        assert!(!table.commit(10));
+
+        // OOM during shrink prepare returns Ok(false) and keeps active intact.
+        assert!(!table.prepare_with(10, |_| Err(oom())).unwrap());
+        assert!(!table.has_staged());
+        assert_eq!(table.active_room(), 512);
+
+        // Another full window arms shrink again; succeeding shrinks active to 64.
+        for _ in 0..TABLE_SHRINK_WINDOW {
+            assert!(!table.commit(10));
+        }
+        assert!(
+            table
+                .prepare_with(10, |b| Ok(make_buf(&live, &peak, b)))
+                .unwrap()
+        );
+        assert_eq!(table.staged_room(), 64);
+        assert_eq!(table.staged.as_ref().unwrap().0.bytes, 64 * 16);
+        assert!(table.commit(10));
+        assert_eq!(table.active_room(), 64);
+        assert_eq!(live.get(), 1);
+    }
+
+    /// `discard_staged` drops a staged buffer without disturbing `active`.
+    #[test]
+    fn discard_staged_leaves_active_untouched() {
+        let live = Rc::new(Cell::new(0));
+        let peak = Cell::new(0);
+        let mut table = StagedTable::<FakeBuf>::new(64, 16);
+        table
+            .prepare_with(10, |b| Ok(make_buf(&live, &peak, b)))
+            .unwrap();
+        table.commit(10);
+        table
+            .prepare_with(200, |b| Ok(make_buf(&live, &peak, b)))
+            .unwrap();
+        assert_eq!(live.get(), 2);
+        table.discard_staged();
+        assert_eq!(live.get(), 1);
+        assert_eq!(table.active_room(), 64);
+    }
+}

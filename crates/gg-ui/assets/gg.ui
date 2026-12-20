@@ -411,7 +411,7 @@ component SettingRow(label, shape, text = "", fraction = 0, on = false, enabled 
 // every color below white, so the mark is a plain dark color. It shrinks to the room there is.
 component BrightnessMark() {
     row { style: fade; width: fill; align: center center
-        image { width: fill; max_width: 9em; source: "gg:mark"; mask: true; tint: #0e0e0e }
+        image { width: fill; max_width: 9em; source: "gg:mark_small"; mask: true; tint: #0e0e0e }
     }
 }
 
@@ -419,10 +419,10 @@ component BrightnessMark() {
 // nits, up to the display's peak. In SDR all four are one white.
 component HdrPicture(a, b, c) {
     row { style: fade; width: fill; gap: $space.l; align: center center
-        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff }
-        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {a} }
-        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {b} }
-        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {c} }
+        image { width: fill; max_width: 4.5em; source: "gg:mark_small"; mask: true; tint: #ffffff }
+        image { width: fill; max_width: 4.5em; source: "gg:mark_small"; mask: true; tint: #ffffff; light: {a} }
+        image { width: fill; max_width: 4.5em; source: "gg:mark_small"; mask: true; tint: #ffffff; light: {b} }
+        image { width: fill; max_width: 4.5em; source: "gg:mark_small"; mask: true; tint: #ffffff; light: {c} }
     }
 }
 
@@ -433,7 +433,7 @@ component PeakTest(peak) {
     stack { style: fade; width: fill; height: fill; align: center center
         stack { width: fill; max_width: 8em; height: fill; max_height: 8em; align: center center
             fill: #ffffff; light: 10000
-            image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {peak} }
+            image { width: fill; max_width: 4.5em; source: "gg:mark_small"; mask: true; tint: #ffffff; light: {peak} }
         }
     }
 }
@@ -444,10 +444,10 @@ component WhitePicture(peak) {
     row { style: fade; width: fill; height: fill; gap: $space.l; align: center center
         stack { width: fill; max_width: 8em; height: fill; max_height: 8em; align: center center
             fill: #ffffff
-            image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #000000 }
+            image { width: fill; max_width: 4.5em; source: "gg:mark_small"; mask: true; tint: #000000 }
         }
         stack { width: fill; max_width: 8em; height: fill; max_height: 8em; align: center center
-            image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {peak} }
+            image { width: fill; max_width: 4.5em; source: "gg:mark_small"; mask: true; tint: #ffffff; light: {peak} }
         }
     }
 }

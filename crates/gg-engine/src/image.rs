@@ -119,7 +119,9 @@ impl Compressed {
             | Texels::CompressedMap {
                 map: Map::MetallicRoughness,
                 ..
-            } => Self::Bc7Unorm,
+            }
+            | Texels::Mask
+            | Texels::MaskLevels => Self::Bc7Unorm,
             Texels::Map(Map::Normal)
             | Texels::MapLevels(Map::Normal)
             | Texels::CompressedMap {
@@ -590,6 +592,38 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<Image, String> {
         pixels,
         format: Format::Rgba8,
     })
+}
+
+/// Decodes a PNG's alpha channel to single-channel R8 bytes, one byte per pixel.
+///
+/// Handles both 8-bit RGBA (offset 3) and 8-bit GrayscaleAlpha (offset 1) as expanded by
+/// [`png_decoder`].
+pub(crate) fn decode_alpha8(bytes: &[u8]) -> Result<([u32; 2], Vec<u8>), String> {
+    let png = |error: png::DecodingError| error.to_string();
+    let mut decoder = png_decoder(bytes);
+    let header = decoder.read_header_info().map_err(png)?;
+    check_size(header.width, header.height)?;
+    let mut reader = decoder.read_info().map_err(png)?;
+    let size =
+        (reader.output_buffer_size()).ok_or_else(|| png(png::DecodingError::LimitsExceeded))?;
+    let mut decoded = try_zeros(size)?;
+    let info = reader.next_frame(&mut decoded).map_err(png)?;
+    decoded.truncate(info.buffer_size());
+    let alpha = match (info.color_type, info.bit_depth) {
+        (png::ColorType::Rgba, png::BitDepth::Eight) => decoded
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[_, _, _, a]| a)
+            .collect(),
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => {
+            decoded.as_chunks::<2>().0.iter().map(|&[_, a]| a).collect()
+        }
+        other => {
+            unreachable!("png expands every image to 8-bit RGBA or gray with alpha: {other:?}")
+        }
+    };
+    Ok(([info.width, info.height], alpha))
 }
 
 /// A JPEG decoder to `colorspace`.
@@ -1338,5 +1372,30 @@ pub(crate) mod tests {
         assert!(!reaches_its_end(&[
             0xff, 0xd8, 0xff, 0xe0, 0x00, 0x01, 0xff, 0xd9
         ]));
+    }
+
+    #[test]
+    fn decode_alpha8_extracts_alpha_from_rgba_and_grayscale_alpha() {
+        let rgba_png = png(
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            2,
+            &[10, 20, 30, 40, 50, 60, 70, 200],
+            None,
+        );
+        let (size, alpha) = decode_alpha8(&rgba_png).expect("RGBA PNG decodes to alpha8");
+        assert_eq!(size, [2, 1]);
+        assert_eq!(alpha, [40, 200]);
+
+        let ga_png = png(
+            png::ColorType::GrayscaleAlpha,
+            png::BitDepth::Eight,
+            2,
+            &[15, 77, 255, 188],
+            None,
+        );
+        let (size, alpha) = decode_alpha8(&ga_png).expect("GrayscaleAlpha PNG decodes to alpha8");
+        assert_eq!(size, [2, 1]);
+        assert_eq!(alpha, [77, 188]);
     }
 }

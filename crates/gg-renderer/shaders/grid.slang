@@ -210,6 +210,7 @@ struct MarkedTargets {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
     float4 motion : SV_Target2;
+    float4 lit : SV_Target3;
 };
 
 MarkedTargets marked(float4 color, uint2 id) {
@@ -217,6 +218,7 @@ MarkedTargets marked(float4 color, uint2 id) {
     out.color = color;
     out.id = id;
     out.motion = float4(0.0, 0.0, 0.0, saturate(color.a));
+    out.lit = float4(0.0, 0.0, 0.0, saturate(color.a));
     return out;
 }
 

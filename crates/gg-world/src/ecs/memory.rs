@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::PoisonError;
 
 use super::declared::Column;
 use super::measure::{COLUMN_BYTES, TABLE_BYTES};
@@ -193,7 +194,14 @@ impl World {
             + self.entity_ids.capacity() * size_of::<Option<EntityId>>()
             + self.resets.capacity() * size_of::<u64>()
             + self.free.capacity() * size_of::<u32>();
-        [slots, map_bytes(&self.by_id) + map_bytes(&self.kept)]
+        let cache = self
+            .query_cache
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .room_bytes();
+        let ids =
+            map_bytes(&self.by_id) + map_bytes(&self.kept) + self.non_empty.room_bytes() + cache;
+        [slots, ids]
     }
 
     /// The bytes a copy of it allocates for its tables beside their rows, past what the world's

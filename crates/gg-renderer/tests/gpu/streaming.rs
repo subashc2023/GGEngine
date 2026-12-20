@@ -17,11 +17,11 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, AmbientOcclusion, Antialiasing, Births, Blend, Bursts, DrawCounts, Draws, Emission,
-    EmitterShape, Lod, Lods, Map, Material, Mesh, MeshDraw, Mipmaps, ModelMesh, ModelVertex,
-    Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Sampler,
-    Settings, Shader, SkyImage, Sprite, SpriteSheet, Texels, Texture, UploadPath, Viewpoint,
-    Viewport, Wrap, codes,
+    AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, Births, Blend, Bursts, DrawCounts,
+    Draws, Emission, EmitterShape, KeptSprite, KeptSprites, Lod, Lods, Map, Material, Mesh,
+    MeshDraw, Mipmaps, ModelMesh, ModelVertex, Particles, Pixels, Pose, Projection, Reflections,
+    RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Sampler, Settings, Shader,
+    SkyImage, Sprite, SpriteSheet, Texels, Texture, UploadPath, Viewpoint, Viewport, Wrap, codes,
 };
 
 use crate::support::*;
@@ -3095,4 +3095,489 @@ pub(crate) fn removed_textures_reuse_bindless_slots_and_keep_kind_stand_ins() {
         "same-frame reused written texture drew {:?}, expected cyan",
         pixel_at(&frame, WIDTH, [64, 32])
     );
+}
+
+/// Carried image resize OOM (TAA, AO, reflections), sky prefilter OOM, and `RenderData::pixels`
+/// resize OOM all route through the pre-acquire skip boundary without ending the renderer, and
+/// resume cleanly once room returns while preserving previously committed textures.
+pub(super) fn carried_images_sky_and_pixels_oom_skip_without_ending_run() {
+    // 1. Carried images (TAA + AO + reflections) resize OOM skips cleanly and preserves prior size.
+    {
+        let mut renderer = renderer(256, 256);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let square = square(&mut stores.meshes);
+        let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+        let mut draws = Draws::default();
+        draws.push(
+            square,
+            flat,
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0)),
+            gray,
+        );
+        let viewpoint = Viewpoint {
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+            ..Viewpoint::default()
+        };
+        stores.atmosphere = Some(Atmosphere::EARTH);
+        stores.ambient_occlusion = Some(AmbientOcclusion::default());
+        stores.reflections = Some(Reflections::default());
+        let frame = |renderer: &mut Renderer, stores: &mut Stores, side: u32| {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(filling([side; 2]), viewpoint, &draws)
+            };
+            rendered(renderer, data)
+        };
+        for i in 0..4 {
+            assert!(frame(&mut renderer, &mut stores, 32), "settled frame {i}");
+        }
+        renderer.limit_memory(64 << 10);
+        assert!(
+            !frame(&mut renderer, &mut stores, 256),
+            "256x256 carried resize should skip under 64 KiB limit"
+        );
+        assert!(
+            frame(&mut renderer, &mut stores, 32),
+            "prior 32x32 carried history stays intact and draws immediately"
+        );
+        renderer.limit_memory(u64::MAX);
+        assert!(
+            frame(&mut renderer, &mut stores, 256),
+            "256x256 draws once memory frees"
+        );
+        shut_down(renderer);
+    }
+
+    // 2. Sky prefilter + atmosphere table allocation OOM skips cleanly and resumes when memory frees.
+    {
+        let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+        let mut stores = Stores::default();
+        let (draws, _) = settled_square(&mut renderer, &mut stores, MISFIT_SIDE);
+        let viewport = filling([MISFIT_SIDE; 2]);
+        let viewpoint = Viewpoint {
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+            ..Viewpoint::default()
+        };
+        for _ in 0..4 {
+            render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        }
+        renderer.limit_memory(64 << 10);
+        stores.atmosphere = Some(Atmosphere::EARTH);
+        assert!(
+            !rendered(&mut renderer, stores.data(viewport, viewpoint, &draws)),
+            "atmosphere/sky prefilter allocation should skip under 64 KiB limit"
+        );
+        renderer.limit_memory(u64::MAX);
+        assert!(
+            rendered(&mut renderer, stores.data(viewport, viewpoint, &draws)),
+            "atmosphere/sky prefilter draws once memory frees"
+        );
+        shut_down(renderer);
+    }
+
+    // 3. `RenderData::pixels` resize OOM skips cleanly and keeps the previous written pixels texture.
+    {
+        let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+        let mut stores = Stores::default();
+        let draws = Draws::default();
+        let viewport = filling([MISFIT_SIDE; 2]);
+        let viewpoint = Viewpoint::default();
+        let red = [220u8, 40, 40, 255];
+        let green = [40u8, 220, 60, 255];
+        let small_px = red.repeat(16 * 16);
+        let big_px = green.repeat(512 * 512);
+        let medium_px = green.repeat((MISFIT_SIDE * MISFIT_SIDE) as usize);
+
+        for _ in 0..4 {
+            let data = RenderData {
+                pixels: Some(Pixels {
+                    size: [16, 16],
+                    bytes: Some(&small_px),
+                    at: [0, 0],
+                    shown: [16, 16],
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            assert!(rendered(&mut renderer, data), "settled 16x16 pixels");
+        }
+        let frame = frame_pixels(&mut renderer);
+        assert!(close(pixel_at(&frame, MISFIT_SIDE, [8, 8]), red));
+
+        renderer.limit_memory(64 << 10);
+        let oom_resize = RenderData {
+            pixels: Some(Pixels {
+                size: [512, 512],
+                bytes: Some(&big_px),
+                at: [0, 0],
+                shown: [MISFIT_SIDE; 2],
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        assert!(
+            !rendered(&mut renderer, oom_resize),
+            "512x512 pixels texture resize should skip under 64 KiB limit"
+        );
+        // Re-showing the 16x16 pixels without new bytes still works because `self.pixels` survived.
+        let keep_old = RenderData {
+            pixels: Some(Pixels {
+                size: [16, 16],
+                bytes: None,
+                at: [0, 0],
+                shown: [16, 16],
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        assert!(
+            rendered(&mut renderer, keep_old),
+            "previously committed pixels texture survived skipped resize"
+        );
+        let frame = frame_pixels(&mut renderer);
+        assert!(close(pixel_at(&frame, MISFIT_SIDE, [8, 8]), red));
+
+        renderer.limit_memory(u64::MAX);
+        let resumed = RenderData {
+            pixels: Some(Pixels {
+                size: [MISFIT_SIDE; 2],
+                bytes: Some(&medium_px),
+                at: [0, 0],
+                shown: [MISFIT_SIDE; 2],
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        assert!(rendered(&mut renderer, resumed), "resized pixels draws");
+        let frame = frame_pixels(&mut renderer);
+        assert!(close(pixel_at(&frame, MISFIT_SIDE, [8, 8]), green));
+        shut_down(renderer);
+    }
+}
+
+/// Scene and kept-sprite tables shrink back toward minimum capacity after staying under half full
+/// for `TABLE_SHRINK_WINDOW` (128) consecutive frames, freeing GPU memory while keeping rendering
+/// pixel-identical and supporting later re-growth.
+pub(super) fn scene_and_sprite_tables_shrink_after_window_half_empty() {
+    const HIGH_SLOT: u32 = 1 << 14;
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let gray = MeshDraw::new(square, flat, Vec4::new(0.5, 0.5, 0.5, 1.0));
+    let left = Mat4::from_translation(Vec3::new(-0.5, 0.0, 0.0));
+    let far = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+
+    let sprite = Sprite {
+        color: Vec4::new(0.2, 0.7, 0.3, 1.0),
+        ..Sprite::default()
+    };
+    let visible_pose = Pose {
+        translation: Vec3::new(0.5, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::splat(0.6),
+    };
+    let far_pose = Pose {
+        translation: Vec3::new(1000.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    let mut kept = KeptSprites::default();
+    assert!(kept.set(0, KeptSprite::new(visible_pose, visible_pose, &sprite, 10)));
+    assert!(kept.set(HIGH_SLOT, KeptSprite::new(far_pose, far_pose, &sprite, 11)));
+
+    stores.scene.set(0, left, &gray, 1);
+    stores.scene.set(HIGH_SLOT, far, &gray, 2);
+
+    let mut big_draws = Draws::default();
+    big_draws.draw_scene();
+    big_draws.extend_kept_sprites(&mut stores.shaders, [0, HIGH_SLOT].into_iter());
+
+    let mut small_draws = Draws::default();
+    small_draws.draw_scene();
+    small_draws.extend_kept_sprites(&mut stores.shaders, [0].into_iter());
+
+    let viewport = filling([MISFIT_SIDE; 2]);
+    let viewpoint = Viewpoint::default();
+    for _ in 0..6 {
+        stores.uploads.take_kept_sprites(&mut kept);
+        let data = stores.data(viewport, viewpoint, &big_draws);
+        render_without_ui(&mut renderer, data);
+    }
+    let peak_allocated = renderer.memory_budget().allocated;
+    let expected = frame_pixels(&mut renderer);
+
+    // Drop high slots from both tables and hold steady past the 128-frame shrink window.
+    stores.scene.remove(HIGH_SLOT);
+    for _ in 0..140 {
+        stores.uploads.take_kept_sprites(&mut kept);
+        let data = stores.data(viewport, viewpoint, &small_draws);
+        render_without_ui(&mut renderer, data);
+    }
+    let shrunk_allocated = renderer.memory_budget().allocated;
+    assert!(
+        shrunk_allocated + (4 << 20) < peak_allocated,
+        "expected scene + kept-sprite tables to shrink by > 4 MiB: peak={peak_allocated}, \
+         shrunk={shrunk_allocated}"
+    );
+    assert!(
+        frame_pixels(&mut renderer) == expected,
+        "output must remain pixel-identical after table shrinking"
+    );
+
+    // Re-drawing `HIGH_SLOT` re-grows the kept-sprites table from its CPU mirror cleanly.
+    for _ in 0..3 {
+        stores.uploads.take_kept_sprites(&mut kept);
+        let data = stores.data(viewport, viewpoint, &big_draws);
+        render_without_ui(&mut renderer, data);
+    }
+    assert!(frame_pixels(&mut renderer) == expected);
+    shut_down(renderer);
+}
+
+/// Mid-frame streaming GPU OOM pauses asset streaming with stand-ins intact instead of failing
+/// the frame, and resumes streaming cleanly once memory frees.
+pub(super) fn streaming_oom_defers_assets_and_resumes_when_memory_frees() {
+    const SIDE: u32 = 32;
+    const RED: [u8; 4] = [200, 40, 40, 255];
+    const GREEN: [u8; 4] = [40, 200, 60, 255];
+    let mut renderer = renderer(SIDE, SIDE);
+    let mut stores = Stores::default();
+    let textured = (stores.shaders)
+        .add::<[f32; 5], Sampling>("textured", &shader("textured.slang"), Blend::Opaque)
+        .expect("a shader");
+    let corners = [
+        [-1.0, -1.0, 0.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0, 0.0, 0.0],
+    ];
+    let quad = (stores.meshes)
+        .add("quad", &corners, &[0, 1, 2, 2, 3, 0])
+        .expect("a mesh");
+    let small_tex = (stores.textures)
+        .add("small", [2, 2], RED.repeat(4), Mipmaps::None)
+        .expect("a texture");
+    let nearest = Sampler::NearestClamp.index();
+    let mut warm_draws = Draws::default();
+    warm_draws.push(
+        quad,
+        textured,
+        Mat4::IDENTITY,
+        Sampling {
+            texture: small_tex,
+            sampler: nearest,
+        },
+    );
+    let viewport = filling([SIDE; 2]);
+    let viewpoint = Viewpoint::default();
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &warm_draws);
+    for _ in 0..4 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &warm_draws));
+    }
+
+    // Tighten memory so a 2048x2048 texture (16 MiB) cannot allocate while frames still render.
+    renderer.limit_memory(256 << 10);
+    let big_tex = (stores.textures)
+        .add(
+            "big",
+            [2048, 2048],
+            GREEN.repeat(2048 * 2048),
+            Mipmaps::None,
+        )
+        .expect("a large texture");
+    let mut draws = Draws::default();
+    draws.push(
+        quad,
+        textured,
+        Mat4::IDENTITY,
+        Sampling {
+            texture: big_tex,
+            sampler: nearest,
+        },
+    );
+    for i in 0..4 {
+        assert!(
+            rendered(&mut renderer, stores.data(viewport, viewpoint, &draws)),
+            "frame {i} should render with stand-in while streaming pauses on OOM"
+        );
+    }
+    assert!(
+        renderer.streaming().assets >= 1,
+        "large texture should remain queued during streaming pause"
+    );
+    // Lift the synthetic memory cap before reading back the already-rendered offscreen image so
+    // the test helper's 4 KiB readback buffer can allocate (no frame renders during readback).
+    renderer.limit_memory(u64::MAX);
+    let frame = frame_pixels(&mut renderer);
+    assert!(
+        close(pixel_at(&frame, SIDE, [SIDE / 2, SIDE / 2]), [255; 4]),
+        "paused texture should show white stand-in, got {:?}",
+        pixel_at(&frame, SIDE, [SIDE / 2, SIDE / 2])
+    );
+
+    // With the memory limit lifted, streaming resumes and draws the real green texture.
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    assert!(renderer.streaming().is_empty());
+    let frame = frame_pixels(&mut renderer);
+    assert!(
+        close(pixel_at(&frame, SIDE, [SIDE / 2, SIDE / 2]), GREEN),
+        "resumed texture should draw green, got {:?}",
+        pixel_at(&frame, SIDE, [SIDE / 2, SIDE / 2])
+    );
+    shut_down(renderer);
+}
+
+/// When the world OOMs while a canvas is present, the renderer draws the canvas over black without
+/// sleeping, then immediately retries and restores the world when world demand eases.
+pub(super) fn world_oom_draws_canvas_without_world_and_retries_when_world_shrinks() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let blue = Vec4::new(0.1, 0.2, 0.85, 1.0);
+    let red = Vec4::new(0.85, 0.1, 0.1, 1.0);
+    let blue_draw = MeshDraw::new(square, flat, blue);
+    // World blue square covers the left half (x in [-1, 0]).
+    let left_world = Mat4::from_translation(Vec3::new(-0.5, 0.0, 0.0));
+    let far = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+    stores.scene.set(0, left_world, &blue_draw, 1);
+    let mut draws = Draws::default();
+    draws.draw_scene();
+
+    // Canvas red sprite covers the right half (x in [32, 64], y in [0, 64] in canvas pixels).
+    let mut canvas = Draws::default();
+    let right_canvas = Mat4::from_translation(Vec3::new(48.0, 32.0, 0.0))
+        * Mat4::from_scale(Vec3::new(32.0, 64.0, 1.0));
+    canvas.push_sprite(
+        right_canvas,
+        Sprite {
+            color: red,
+            ..Sprite::default()
+        },
+    );
+
+    let viewport = filling([MISFIT_SIDE; 2]);
+    let viewpoint = Viewpoint::default();
+    let render_both = |renderer: &mut Renderer, stores: &mut Stores| {
+        let data = RenderData {
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        rendered(renderer, data)
+    };
+    for _ in 0..6 {
+        assert!(render_both(&mut renderer, &mut stores), "warm frame");
+    }
+    let blue_px = [encoded(blue.x), encoded(blue.y), encoded(blue.z), 255];
+    let red_px = [encoded(red.x), encoded(red.y), encoded(red.z), 255];
+    let black_px = [0, 0, 0, 255];
+    let warm = frame_pixels(&mut renderer);
+    assert!(close(pixel_at(&warm, MISFIT_SIDE, [16, 32]), blue_px));
+    assert!(close(pixel_at(&warm, MISFIT_SIDE, [48, 32]), red_px));
+
+    // Spike scene slots past the 8 MiB limit: world OOMs while canvas fallback fits.
+    renderer.limit_memory(8 << 20);
+    stores.scene.set(1 << 17, far, &blue_draw, 2);
+    for i in 0..3 {
+        assert!(
+            render_both(&mut renderer, &mut stores),
+            "fallback frame {i} should render canvas without world"
+        );
+        let frame = frame_pixels(&mut renderer);
+        assert!(
+            close(pixel_at(&frame, MISFIT_SIDE, [16, 32]), black_px),
+            "world half should be black during fallback, got {:?}",
+            pixel_at(&frame, MISFIT_SIDE, [16, 32])
+        );
+        assert!(
+            close(pixel_at(&frame, MISFIT_SIDE, [48, 32]), red_px),
+            "canvas half should still draw red during fallback, got {:?}",
+            pixel_at(&frame, MISFIT_SIDE, [48, 32])
+        );
+    }
+
+    // Removing the scene spike reduces `scene_slots` -> immediate retry restores world + canvas.
+    stores.scene.remove(1 << 17);
+    assert!(
+        render_both(&mut renderer, &mut stores),
+        "world should immediately resume once scene demand eases"
+    );
+    let recovered = frame_pixels(&mut renderer);
+    assert!(
+        close(pixel_at(&recovered, MISFIT_SIDE, [16, 32]), blue_px),
+        "world half should draw blue again, got {:?}",
+        pixel_at(&recovered, MISFIT_SIDE, [16, 32])
+    );
+    assert!(
+        close(pixel_at(&recovered, MISFIT_SIDE, [48, 32]), red_px),
+        "canvas half should still draw red, got {:?}",
+        pixel_at(&recovered, MISFIT_SIDE, [48, 32])
+    );
+    shut_down(renderer);
+}
+
+/// When neither the world nor its canvas fallback fits in GPU memory, consecutive skips still
+/// honor [`Settings::most_skipped`] and end the renderer with `gpu.out_of_memory`.
+pub(super) fn world_oom_still_ends_when_canvas_fallback_cannot_fit() {
+    const MOST: u32 = 3;
+    let settings = Settings {
+        most_skipped: Some(MOST),
+        ..settings(None)
+    };
+    let instance = harness::instance();
+    let mut renderer =
+        Renderer::headless_on(&instance, &settings, MISFIT_SIDE, MISFIT_SIDE).expect("a renderer");
+    let mut stores = Stores::default();
+    let (draws, gray) = settled_square(&mut renderer, &mut stores, MISFIT_SIDE);
+    let mut small_canvas = Draws::default();
+    small_canvas.push_sprite(
+        Mat4::from_translation(Vec3::new(32.0, 32.0, 0.0)) * Mat4::from_scale(Vec3::splat(16.0)),
+        Sprite::default(),
+    );
+    let viewport = filling([MISFIT_SIDE; 2]);
+    let viewpoint = Viewpoint::default();
+    for _ in 0..4 {
+        let data = RenderData {
+            canvas: &small_canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        assert!(rendered(&mut renderer, data), "warm frame");
+    }
+
+    // Build a huge canvas (> 32 MiB of transforms/ids/params) plus a huge scene spike under a 4 MiB
+    // limit so both the world and the canvas fallback OOM.
+    let mut huge_canvas = Draws::default();
+    for i in 0..1 << 19 {
+        huge_canvas.push_sprite(
+            Mat4::from_translation(Vec3::new(1000.0 + i as f32, 0.0, 0.0)),
+            Sprite::default(),
+        );
+    }
+    renderer.limit_memory(4 << 20);
+    let far = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+    stores.scene.set(1 << 17, far, &gray, 2);
+
+    for i in 0..MOST {
+        let data = RenderData {
+            canvas: &huge_canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        assert!(
+            !rendered(&mut renderer, data),
+            "unfit fallback frame {i} should skip"
+        );
+    }
+    for code in [gg_gpu::codes::GPU_OUT_OF_MEMORY, codes::RENDERER_FAILED] {
+        let data = RenderData {
+            canvas: &huge_canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        let error = renderer.render(data).expect_err(code.as_str());
+        assert_eq!(error.code(), code, "{error:#}");
+    }
+    shut_down(renderer);
 }

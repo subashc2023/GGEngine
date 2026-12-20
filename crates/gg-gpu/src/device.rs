@@ -51,6 +51,10 @@ pub(crate) enum Retired {
     Micromap(vk::MicromapEXT),
 }
 
+/// Frames an unfenced swapchain present semaphore waits before the device drains the graphics
+/// queue and destroys it.
+const PRESENT_RETIRE_FRAMES: u64 = 4;
+
 /// Retired resources and how far frames and copies have got.
 ///
 /// Each resource comes with the last frame and the last submission of copies that may use it.
@@ -72,6 +76,9 @@ struct Retirement {
     transfers_finished: u64,
     /// The resources, each with the last frame and the last submission of copies that may use it.
     resources: Vec<(u64, u64, Retired)>,
+    /// Swapchain render semaphores retired after unfenced presents, paired with the frame number
+    /// after which the graphics queue can be drained to destroy them.
+    present_semaphores: Vec<(vk::Semaphore, u64)>,
 }
 
 impl Retirement {
@@ -203,6 +210,11 @@ pub struct Device {
     /// Destroyed by hand, after the bindless sets.
     texture_slots_stand_in: Option<(vk::Buffer, Allocation)>,
     retirement: Mutex<Retirement>,
+    /// Last frame known finished on the GPU, mirroring `Retirement::finished` for fast-path checks.
+    frames_finished: AtomicU64,
+    /// Last transfer submission known finished on the GPU, mirroring
+    /// `Retirement::transfers_finished`.
+    transfers_finished: AtomicU64,
     /// Set once a wait for the GPU's work passed its deadline ([`Device::hung`]).
     hung: AtomicBool,
     debug_utils: Option<ext::debug_utils::Device>,
@@ -617,6 +629,8 @@ impl Device {
             stand_in: None,
             texture_slots_stand_in: None,
             retirement: Mutex::default(),
+            frames_finished: AtomicU64::new(0),
+            transfers_finished: AtomicU64::new(0),
             hung: AtomicBool::new(false),
             raw,
         };
@@ -989,16 +1003,17 @@ impl Device {
     /// Waits through `wait` in slices, as `watch` says, for the Vulkan call `call`.
     ///
     /// `wait` is as [`wait::sliced`] takes it. A wait still waiting after a slice warns
-    /// `gpu.slow_wait`. Past the deadline it fails with `gpu.hang` and marks the device hung
-    /// ([`Device::hung`]). A wait for the GPU's work on a hung device fails at once.
+    /// `gpu.slow_wait`. Past the deadline a work watch fails with `gpu.hang` and marks the device
+    /// hung ([`Device::hung`]), while a shown display watch fails with `gpu.display_timeout`
+    /// without hanging the device. A work wait on a hung device fails at once.
     pub(crate) fn wait(
         &self,
-        watch: Watch,
+        watch: Watch<'_>,
         call: &str,
         subject: impl fmt::Display,
         wait: impl FnMut(u64) -> std::result::Result<bool, vk::Result>,
     ) -> Result<()> {
-        if watch.fails() && self.hung() {
+        if watch.fails_device() && self.hung() {
             return Err(Error::new(
                 codes::GPU_HANG,
                 format!(
@@ -1020,22 +1035,33 @@ impl Device {
             Waited::Done => Ok(()),
             Waited::Failed(result) => Err(vk_error(call, &subject, result)),
             Waited::Hung(waited) => {
-                self.hung.store(true, Ordering::Relaxed);
-                Err(Error::new(
-                    codes::GPU_HANG,
-                    format!(
-                        "{call} waited {} s for {subject}, past the deadline: device {:?} hung \
-                         without a watchdog to lose it, so what it may still use is leaked",
-                        waited.as_secs(),
-                        self.name
-                    ),
-                ))
+                if watch.hangs_device {
+                    self.hung.store(true, Ordering::Relaxed);
+                    Err(Error::new(
+                        codes::GPU_HANG,
+                        format!(
+                            "{call} waited {} s for {subject}, past the deadline: device {:?} hung \
+                             without a watchdog to lose it, so what it may still use is leaked",
+                            waited.as_secs(),
+                            self.name
+                        ),
+                    ))
+                } else {
+                    Err(Error::new(
+                        codes::GPU_DISPLAY_TIMEOUT,
+                        format!(
+                            "{call} waited {} s for {subject}, past the deadline while the window \
+                             is shown",
+                            waited.as_secs()
+                        ),
+                    ))
+                }
             }
         }
     }
 
     /// Waits as `watch` says for a timeline signal that never comes, for tests of hangs.
-    pub(crate) fn miss_a_signal(&self, watch: Watch) -> Result<()> {
+    pub(crate) fn miss_a_signal(&self, watch: Watch<'_>) -> Result<()> {
         let mut timeline = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)
             .initial_value(0);
@@ -1107,12 +1133,21 @@ impl Device {
     /// Destroys `resource` once the GPU has finished every frame and every submission of copies
     /// that may use it. If none is running, destroys it at once.
     pub(crate) fn retire(&self, resource: Retired) {
-        let mut retirement = self.lock_retirement();
         let retiring_buffer = match &resource {
             Retired::Buffer(buffer, _) => Some(*buffer),
             _ => None,
         };
-        if let Some(resource) = retirement.retire(resource) {
+        let immediate = {
+            let mut retirement = self.lock_retirement();
+            retirement.finished = retirement
+                .finished
+                .max(self.frames_finished.load(Ordering::Acquire));
+            retirement.transfers_finished = retirement
+                .transfers_finished
+                .max(self.transfers_finished.load(Ordering::Acquire));
+            retirement.retire(resource)
+        };
+        if let Some(resource) = immediate {
             // SAFETY: every frame that began and every submission of copies has finished. A
             // resource dropped now can't be used in the frames and submissions after them.
             unsafe { self.destroy(resource) };
@@ -1121,6 +1156,38 @@ impl Device {
         {
             self.bindless.retire_texture_slots_if(buffer, stand_in, 4);
         }
+    }
+
+    /// Retires a swapchain render semaphore whose unfenced present may still wait on it.
+    ///
+    /// It is destroyed once [`PRESENT_RETIRE_FRAMES`] later frames finish (or as the device drops),
+    /// after draining the graphics queue.
+    pub(crate) fn retire_present_semaphore(&self, semaphore: vk::Semaphore) {
+        let mut retirement = self.lock_retirement();
+        let due = retirement.begun.saturating_add(PRESENT_RETIRE_FRAMES);
+        retirement.present_semaphores.push((semaphore, due));
+    }
+
+    /// Creates a live semaphore and retires it as an unfenced present semaphore, for GPU tests.
+    #[doc(hidden)]
+    pub fn retire_test_present_semaphore(&self) -> Result<()> {
+        let name = "test retired present semaphore";
+        // SAFETY: the device is live.
+        let semaphore = unsafe {
+            self.raw
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+        }
+        .map_err(vk_failed("vkCreateSemaphore", format_args!("{name:?}")))?;
+        // SAFETY: the semaphore is live.
+        unsafe { self.set_name(semaphore, name) };
+        self.retire_present_semaphore(semaphore);
+        Ok(())
+    }
+
+    /// Returns how many retired present semaphores are waiting to be destroyed, for GPU tests.
+    #[doc(hidden)]
+    pub fn retired_present_semaphores(&self) -> usize {
+        self.lock_retirement().present_semaphores.len()
     }
 
     /// Notes that a [`Frames`](crate::Frames) numbers the device's frames, from 1.
@@ -1170,9 +1237,91 @@ impl Device {
     /// Notes that the GPU has finished `frame` and the frames before it. Destroys the resources
     /// those frames were the last to use, if the resources' copies have finished too.
     pub(crate) fn frames_finished(&self, frame: u64) {
-        let mut retirement = self.lock_retirement();
-        retirement.finished = frame;
-        self.sweep(&mut retirement);
+        let due_semaphores = {
+            let mut retirement = self.lock_retirement();
+            retirement.finished = retirement.finished.max(frame);
+            self.frames_finished
+                .store(retirement.finished, Ordering::Release);
+            self.sweep(&mut retirement);
+            let finished = retirement.finished;
+            if retirement.present_semaphores.is_empty()
+                || !retirement
+                    .present_semaphores
+                    .iter()
+                    .any(|&(_, due)| due <= finished)
+            {
+                return;
+            }
+            retirement
+                .present_semaphores
+                .extract_if(.., |&mut (_, due)| due <= finished)
+                .map(|(semaphore, _)| semaphore)
+                .collect::<Vec<_>>()
+        };
+        self.destroy_present_semaphores(&due_semaphores);
+    }
+
+    /// Drains the graphics queue and destroys retired present semaphores, or leaks them with a
+    /// warning if the wait fails.
+    ///
+    /// Waits on the graphics queue's idle timeline under [`Watch::WORK`] before entering
+    /// `vkQueueWaitIdle` so a wedged GPU obeys the anti-hang deadline instead of hanging forever.
+    /// Callers must drop `self.retirement` before calling this, because it locks `self.graphics`.
+    fn destroy_present_semaphores(&self, semaphores: &[vk::Semaphore]) {
+        if semaphores.is_empty() || self.hung() {
+            return;
+        }
+        let waited = loop {
+            let target = if self.graphics.idle != vk::Semaphore::null() {
+                self.graphics.lock().value
+            } else {
+                0
+            };
+            if target > 0 {
+                let subject = format_args!("device {:?}'s graphics queue to idle", self.name);
+                if let Err(error) = self.wait_semaphores(&[self.graphics.idle], &[target], subject)
+                {
+                    warn!(
+                        code = codes::GPU_SEMAPHORES_LEAKED.as_str(),
+                        gpu = self.name,
+                        count = semaphores.len(),
+                        "{error:#}; retired present semaphores are left undestroyed"
+                    );
+                    return;
+                }
+            }
+            let queue = self.graphics.lock();
+            if self.graphics.idle != vk::Semaphore::null() && queue.value != target {
+                continue;
+            }
+            // SAFETY: the device and graphics queue are live, the queue lock is held, and every
+            // submission up to `queue.value` has already completed under `Watch::WORK`.
+            // `vkQueueWaitIdle` waits for presents submitted to the graphics queue, unlike the
+            // timeline semaphore wait in `wait_idle`.
+            break unsafe { self.raw.queue_wait_idle(queue.raw) };
+        };
+        match waited {
+            Ok(()) => {
+                for &semaphore in semaphores {
+                    // SAFETY: `vkQueueWaitIdle` succeeded on the graphics queue, so every present
+                    // submitted to it that waited on `semaphore` has finished.
+                    unsafe { self.raw.destroy_semaphore(semaphore, None) };
+                }
+            }
+            Err(result) => {
+                let error = vk_error(
+                    "vkQueueWaitIdle",
+                    format_args!("device {:?}'s graphics queue", self.name),
+                    result,
+                );
+                warn!(
+                    code = codes::GPU_SEMAPHORES_LEAKED.as_str(),
+                    gpu = self.name,
+                    count = semaphores.len(),
+                    "{error:#}; retired present semaphores are left undestroyed"
+                );
+            }
+        }
     }
 
     /// Notes that submission `transfer` of copies on the transfer queue began recording, so
@@ -1196,7 +1345,9 @@ impl Device {
     /// have finished too.
     pub(crate) fn transfers_finished(&self, transfer: u64) {
         let mut retirement = self.lock_retirement();
-        retirement.transfers_finished = transfer;
+        retirement.transfers_finished = retirement.transfers_finished.max(transfer);
+        self.transfers_finished
+            .store(retirement.transfers_finished, Ordering::Release);
         self.sweep(&mut retirement);
     }
 
@@ -1383,6 +1534,14 @@ impl Device {
                 .place_texture_slots(&self.raw, slots_buffer, 4);
         }
         Ok(())
+    }
+
+    /// Whether placed bindless texture slot `slot` is free to be reserved again.
+    ///
+    /// A retired placed slot returns to the bindless pool only after both its last graphics frame
+    /// and any in-flight transfer-queue submission have finished.
+    pub fn is_placed_slot_free(&self, slot: u32) -> bool {
+        self.bindless.is_placed_slot_free(slot)
     }
 
     pub(crate) fn bindless(&self) -> &Bindless {
@@ -1668,14 +1827,28 @@ impl Device {
 
     /// Names a Vulkan object, for validation messages and for capture tools such as RenderDoc.
     ///
+    /// Uses a stack buffer for names shorter than 128 bytes so naming steady-state or shrinking
+    /// objects allocates nothing.
+    ///
     /// # Safety
     ///
     /// `handle` must be a live object of this device or its instance.
     pub(crate) unsafe fn set_name(&self, handle: impl vk::Handle, name: &str) {
         if self.debug_utils.is_some() {
-            let name = sanitized_c_name(name);
-            // SAFETY: the caller guarantees the handle.
-            unsafe { self.set_c_name(handle, &name) };
+            if name.len() < 128 {
+                let mut buf = [0u8; 128];
+                for (dst, src) in buf.iter_mut().zip(name.bytes()) {
+                    *dst = if src == 0 { b'?' } else { src };
+                }
+                let c_name = CStr::from_bytes_with_nul(&buf[..=name.len()])
+                    .expect("NUL bytes were replaced with '?' and terminated with NUL");
+                // SAFETY: the caller guarantees the handle.
+                unsafe { self.set_c_name(handle, c_name) };
+            } else {
+                let name = sanitized_c_name(name);
+                // SAFETY: the caller guarantees the handle.
+                unsafe { self.set_c_name(handle, &name) };
+            }
         }
     }
 
@@ -1756,6 +1929,15 @@ impl Drop for Device {
         if let Err(error) = waited {
             gg_core::log_debug!(error);
         }
+        let present_semaphores: Vec<vk::Semaphore> = {
+            let mut retirement = self.lock_retirement();
+            retirement
+                .present_semaphores
+                .drain(..)
+                .map(|(semaphore, _)| semaphore)
+                .collect()
+        };
+        self.destroy_present_semaphores(&present_semaphores);
         // SAFETY: everything made from the device holds an Arc to it. So only the device, its
         // allocator, its pipeline cache, its bindless set, the queues' idle timelines and retired
         // resources are left. The wait let the GPU finish, unless the device was lost. The set
@@ -2020,5 +2202,35 @@ mod tests {
         );
         assert_eq!(sanitized_c_name("a\0b").as_c_str(), c"a?b");
         assert_eq!(sanitized_c_name("\0a\0\0b\0").as_c_str(), c"?a??b?");
+    }
+
+    #[test]
+    fn present_semaphores_retire_after_present_retire_frames() {
+        let mut retirement = Retirement {
+            begun: 3,
+            finished: 3,
+            ..Retirement::default()
+        };
+        let sem = vk::Semaphore::from_raw(42);
+        let due = retirement.begun.saturating_add(PRESENT_RETIRE_FRAMES);
+        retirement.present_semaphores.push((sem, due));
+        assert_eq!(due, 3 + PRESENT_RETIRE_FRAMES);
+        // Before `due`, nothing is ready to drain.
+        for finished in 3..due {
+            assert!(
+                !retirement
+                    .present_semaphores
+                    .iter()
+                    .any(|&(_, target)| target <= finished)
+            );
+        }
+        // Once `due` finishes, the semaphore drains cleanly.
+        let drained: Vec<_> = retirement
+            .present_semaphores
+            .extract_if(.., |&mut (_, target)| target <= due)
+            .map(|(semaphore, _)| semaphore)
+            .collect();
+        assert_eq!(drained, [sem]);
+        assert!(retirement.present_semaphores.is_empty());
     }
 }

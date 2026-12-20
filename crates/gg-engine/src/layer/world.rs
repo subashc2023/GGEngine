@@ -725,6 +725,7 @@ impl Context {
                 self.scene.authors.clear(&mut self.world);
                 self.world.renew();
                 crate::rewind::forget(&mut self.world);
+                self.world.remove_resource::<crate::Navigation>();
                 crate::physics::rebuild(&mut self.world, &crate::ecs::Budget::default(), None)
                     .expect("an unbounded rebuild charges nothing, so it isn't refused");
                 self.scene.scenes.open.forget_released(&self.world, &kept);

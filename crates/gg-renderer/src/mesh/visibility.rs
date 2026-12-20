@@ -25,6 +25,10 @@ const GROUP: u32 = 8;
 /// `shaders/visibility.slang`. Storage slots start at 0, so 0 cannot mean none.
 const NO_MOTION: u32 = u32::MAX;
 
+/// Sentinel for `ShadePush::lit` when the pass writes no lit-pixel mask: `NO_LIT` in
+/// `shaders/visibility.slang`. Storage slots start at 0, so 0 cannot mean none.
+const NO_LIT: u32 = u32::MAX;
+
 /// What the shading reads of the view and its culling: `Shading` in `shaders/visibility.slang`,
 /// field for field.
 #[repr(C)]
@@ -69,7 +73,7 @@ struct ShadePush {
     visibility: u32,
     target: u32,
     motion: u32,
-    unused: u32,
+    lit: u32,
 }
 
 const _: () = {
@@ -82,7 +86,7 @@ const _: () = {
     assert!(offset_of!(ShadePush, visibility) == 48);
     assert!(offset_of!(ShadePush, target) == 52);
     assert!(offset_of!(ShadePush, motion) == 56);
-    assert!(offset_of!(ShadePush, unused) == 60);
+    assert!(offset_of!(ShadePush, lit) == 60);
     assert!(size_of::<ShadePush>() == 64);
     assert!(size_of::<ShadePush>() <= 128);
 };
@@ -97,11 +101,13 @@ pub(crate) struct Shaded {
     pub(crate) size: [u32; 2],
     /// What its textures' derivatives are scaled by ([`mip_scale`](crate::upscale::mip_scale)).
     pub(crate) mip_scale: f32,
-    /// Its visibility buffer, which the pass samples. The next fields are its HDR colors, which
-    /// the pass overwrites, and its motion, overwritten unless an earlier pass already wrote it.
+    /// Its visibility buffer, which the pass samples. The next fields are its HDR colors, its
+    /// motion (overwritten unless an earlier pass already wrote it), and its lit-pixel mask, which
+    /// the pass overwrites.
     pub(crate) visibility: ImageId,
     pub(crate) colors: ImageId,
     pub(crate) motion: Option<ImageId>,
+    pub(crate) lit: ImageId,
     /// The address of the frame's [`FrameData`](super::FrameData), as the view's draws read it.
     pub(crate) frame: u64,
 }
@@ -192,7 +198,11 @@ impl MeshPass {
         let motion = view
             .motion
             .map_or(NO_MOTION, |motion| pass.storage(motion, 0));
-        let targets = [pass.storage(view.colors, 0), motion];
+        let targets = [
+            pass.storage(view.colors, 0),
+            motion,
+            pass.storage(view.lit, 0),
+        ];
         let pipeline = self
             .shading
             .as_ref()
@@ -220,7 +230,11 @@ impl MeshPass {
             visibility: view.visibility,
             frame: view.frame,
         };
-        let targets = [pass.storage(view.normals, 0), pass.storage(view.motion, 0)];
+        let targets = [
+            pass.storage(view.normals, 0),
+            pass.storage(view.motion, 0),
+            NO_LIT,
+        ];
         let pipeline = self
             .normals
             .as_ref()
@@ -247,7 +261,7 @@ impl MeshPass {
             visibility: view.visibility,
             frame: view.frame,
         };
-        let targets = [0, pass.storage(view.motion, 0)];
+        let targets = [0, pass.storage(view.motion, 0), NO_LIT];
         let pipeline = self
             .motion
             .as_ref()
@@ -257,15 +271,15 @@ impl MeshPass {
 
     /// Records `pipeline` over `seen`, a pixel per thread, into `pass`.
     ///
-    /// It reads what `plan` kept, and writes the storage images at `targets`: target and motion, as
-    /// `ShadePush` names them.
+    /// It reads what `plan` kept, and writes the storage images at `targets`: target, motion and
+    /// lit mask, as `ShadePush` names them.
     fn over_visibility(
         &self,
         pass: &mut Compute<'_, '_>,
         plan: &CullPlan,
         pipeline: &ComputePipeline,
         seen: &Seen,
-        [target, motion]: [u32; 2],
+        [target, motion, lit]: [u32; 3],
     ) -> Result<()> {
         let kept = self.kept(plan, pass);
         let shading = Shading {
@@ -290,7 +304,7 @@ impl MeshPass {
             visibility: pass.sampled(seen.visibility),
             target,
             motion,
-            unused: 0,
+            lit,
         };
         pass.set_pipeline(pipeline);
         pass.push_constants(bytemuck::bytes_of(&push));

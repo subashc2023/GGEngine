@@ -120,6 +120,7 @@ impl World {
             }
         }
         let row = at_row as u32;
+        self.non_empty.set(table as usize);
         self.meta[entity.index as usize].location = Some(Location { table, row });
         self.note_slot_life(entity.index);
         self.version += 1;

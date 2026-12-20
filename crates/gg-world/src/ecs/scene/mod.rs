@@ -673,6 +673,7 @@ impl World {
                     batch.last_id,
                     tick,
                 );
+                self.non_empty.set(t_idx);
             }
         }
         self.lives += n as u64;

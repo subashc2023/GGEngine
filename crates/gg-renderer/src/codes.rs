@@ -7,6 +7,10 @@ gg_diag::codes! {
     RENDERER_FAILED = "renderer.failed";
     /// A frame doesn't fit in GPU memory, so it's skipped and the window keeps its last image.
     RENDERER_FRAME_SKIPPED = "renderer.frame_skipped";
+    /// The world doesn't fit in GPU memory, so the frame draws the canvas and UI without it.
+    RENDERER_WORLD_SKIPPED = "renderer.world_skipped";
+    /// Mid-frame streaming or ray-tracing work paused on GPU memory pressure; stand-ins stay until room frees.
+    RENDERER_STREAMING_PAUSED = "renderer.streaming_paused";
     /// The view shows an image that the frame doesn't make, so it shows black.
     RENDERER_NO_IMAGE = "renderer.no_image";
     /// The view shows paths traced, but the renderer traces nothing, so it shows black.
@@ -51,6 +55,6 @@ gg_diag::codes! {
     RENDERER_NO_SLANGC = "renderer.no_slangc";
     /// An image sky's sun, which lights as a light, or that the sky has none.
     RENDERER_SKY_SUN = "renderer.sky_sun";
-    /// Directional lights give way to an image sky's sun, the brightest's angle from it named.
+    /// Disagreeing or extra directional lights give way to an image sky's sun.
     RENDERER_SKY_SUN_REPLACES = "renderer.sky_sun_replaces";
 }

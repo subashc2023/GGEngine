@@ -242,30 +242,44 @@ struct HistoryImages {
     seen: Vec<StorageImage>,
 }
 
+/// Staged replacement for [`History`] kept beside `active` until `Frames::begin` succeeds.
+enum StagedHistory {
+    /// Full replacement when `view_size` changed or `active` was `None`.
+    Full(Box<HistoryImages>),
+    /// Partial replacement of `prev_depth` and/or `seen` when `view_size` matched `active`.
+    Partial {
+        prev_depth: Option<DepthImage>,
+        seen: Option<Vec<StorageImage>>,
+    },
+}
+
 /// The images the view resolves into and against.
 ///
-/// They are made again as the view's size, drawn size, or offset tier changes, as the
-/// [module](self) says. Each frame writes the colors and flicker test's images that the frame
-/// before didn't write, copies drawn depth into `prev_depth`, and updates the `seen` images in
-/// place. Frames take all of them as targets, apart from [`TaaPass`], while recording the resolve.
+/// They are made again transactionally into `staged` as the view's size, drawn size, or offset
+/// tier changes, keeping `active` intact until `Frames::begin` succeeds so skipped frames never
+/// destroy committed history.
 #[derive(Default)]
 pub(crate) struct History {
-    images: Option<HistoryImages>,
+    active: Option<HistoryImages>,
+    staged: Option<StagedHistory>,
 }
 
 impl History {
-    /// Ensures images match `drawn_size`, `view_size`, and their offset tier.
+    /// Ensures images match `drawn_size`, `view_size`, and their offset tier, allocating any
+    /// replacements into `staged` without disturbing `active`.
     ///
-    /// Returns whether any image was created or replaced. When `true`, the caller calls
-    /// [`TaaPass::forget`] so the next frame resolves with no history (`held = 0`).
+    /// Returns whether any image was staged (`fresh = true`), in which case the caller plans
+    /// [`TaaPass::plan`] with `fresh = true` so the frame resolves without old history while
+    /// keeping `TaaPass::last` intact if the frame skips.
     pub(crate) fn prepare(
         &mut self,
         device: &Arc<Device>,
         drawn_size: [u32; 2],
         view_size: [u32; 2],
     ) -> Result<bool> {
+        self.staged = None;
         let seen_count = offsets_for(drawn_size, view_size) / 8;
-        if let Some(images) = &mut self.images
+        if let Some(images) = &self.active
             && images.ping_pong[0].size() == view_size
         {
             let depth_changed = images.prev_depth.size() != drawn_size;
@@ -273,33 +287,29 @@ impl History {
             if !depth_changed && !seen_changed {
                 return Ok(false);
             }
-            let updated: Result<()> = (|| {
-                if depth_changed {
-                    images.prev_depth = DepthImage::new(device, "taa prev depth", drawn_size)?;
+            let prev_depth = if depth_changed {
+                Some(DepthImage::new(device, "taa prev depth", drawn_size)?)
+            } else {
+                None
+            };
+            let seen = if seen_changed {
+                let mut list = Vec::with_capacity(seen_count);
+                for i in 0..seen_count {
+                    list.push(StorageImage::with_format(
+                        device,
+                        view_size,
+                        1,
+                        StorageFormat::Rgba32ui,
+                        &format!("taa seen {i}"),
+                    )?);
                 }
-                if seen_changed {
-                    images.seen.clear();
-                    images.seen.reserve(seen_count);
-                    for i in 0..seen_count {
-                        images.seen.push(StorageImage::with_format(
-                            device,
-                            view_size,
-                            1,
-                            StorageFormat::Rgba32ui,
-                            &format!("taa seen {i}"),
-                        )?);
-                    }
-                }
-                Ok(())
-            })();
-            if let Err(error) = updated {
-                self.images = None;
-                return Err(error);
-            }
+                Some(list)
+            } else {
+                None
+            };
+            self.staged = Some(StagedHistory::Partial { prev_depth, seen });
             return Ok(true);
         }
-        // Existing images retire until the GPU is done with them.
-        self.images = None;
         let image = |name| StorageImage::new(device, view_size, 1, false, name);
         let ping_pong = [
             image("taa history 0")?,
@@ -318,12 +328,42 @@ impl History {
                 &format!("taa seen {i}"),
             )?);
         }
-        self.images = Some(HistoryImages {
+        self.staged = Some(StagedHistory::Full(Box::new(HistoryImages {
             ping_pong,
             prev_depth,
             seen,
-        });
+        })));
         Ok(true)
+    }
+
+    /// Promotes any staged images into `active` after `Frames::begin` succeeds. Returns whether
+    /// `active` was replaced.
+    pub(crate) fn commit(&mut self) -> bool {
+        match self.staged.take() {
+            Some(StagedHistory::Full(images)) => {
+                self.active = Some(*images);
+                true
+            }
+            Some(StagedHistory::Partial { prev_depth, seen }) => {
+                let active = self
+                    .active
+                    .as_mut()
+                    .expect("partial staged TAA history requires active images");
+                if let Some(prev_depth) = prev_depth {
+                    active.prev_depth = prev_depth;
+                }
+                if let Some(seen) = seen {
+                    active.seen = seen;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Drops any staged replacement images without touching `active`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
     }
 
     /// Lets its images go so a view that stopped antialiasing releases its GPU memory.
@@ -331,14 +371,22 @@ impl History {
     /// They retire until the GPU is done with them. The next resolving frame makes them again, so
     /// it resolves against none.
     pub(crate) fn release(&mut self) {
-        self.images = None;
+        self.active = None;
+        self.staged = None;
     }
 
     /// How many frame targets this history currently holds (`0` when unprepared or released).
     pub(crate) fn target_count(&self) -> usize {
-        self.images
-            .as_ref()
-            .map_or(0, |images| FIXED_TARGETS + images.seen.len())
+        match &self.staged {
+            Some(StagedHistory::Full(images)) => FIXED_TARGETS + images.seen.len(),
+            Some(StagedHistory::Partial {
+                seen: Some(seen), ..
+            }) => FIXED_TARGETS + seen.len(),
+            Some(StagedHistory::Partial { seen: None, .. }) | None => self
+                .active
+                .as_ref()
+                .map_or(0, |images| FIXED_TARGETS + images.seen.len()),
+        }
     }
 
     /// Its images as a frame's targets, in [`TaaPass::plan`]'s order.
@@ -347,13 +395,24 @@ impl History {
     ///
     /// - [`prepare`](Self::prepare) hasn't made them.
     pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
-        let images =
-            (self.images.as_mut()).expect("a frame binds TAA's history once it's prepared");
-        let HistoryImages {
-            ping_pong,
-            prev_depth,
-            seen,
-        } = images;
+        let (ping_pong, prev_depth, seen) = match (&mut self.staged, &mut self.active) {
+            (Some(StagedHistory::Full(images)), _) => (
+                &mut images.ping_pong,
+                &mut images.prev_depth,
+                &mut images.seen,
+            ),
+            (Some(StagedHistory::Partial { prev_depth, seen }), Some(active)) => (
+                &mut active.ping_pong,
+                prev_depth.as_mut().unwrap_or(&mut active.prev_depth),
+                seen.as_mut().unwrap_or(&mut active.seen),
+            ),
+            (None, Some(active)) => (
+                &mut active.ping_pong,
+                &mut active.prev_depth,
+                &mut active.seen,
+            ),
+            _ => panic!("a frame binds TAA's history once it's prepared"),
+        };
         ping_pong
             .each_mut()
             .map(Target::Storage)
@@ -509,6 +568,7 @@ impl TaaPass {
         size: [u32; 2],
         drawn: [ImageId; 3],
         apart: bool,
+        fresh: bool,
     ) -> Plan {
         let images = [graph.target(first), graph.target(first + 1)];
         let states = [graph.target(first + 2), graph.target(first + 3)];
@@ -521,7 +581,10 @@ impl TaaPass {
         let (into, against) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
         let (target, flickers) = (images[into], states[into]);
         let sizes = [drawn_size, size];
-        let taken = (self.last).filter(|last| last.frame + 1 == frame && last.sizes == sizes);
+        let taken = (!fresh)
+            .then_some(self.last)
+            .flatten()
+            .filter(|last| last.frame + 1 == frame && last.sizes == sizes);
         let history = taken.map(|_| images[against]);
         let flicker = taken.map(|_| states[against]);
         let prev_depth = taken.map(|_| prev_depth_target);

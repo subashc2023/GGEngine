@@ -1198,7 +1198,7 @@ impl ParticlePass {
                     "particles",
                     SPIRV,
                     c"fragment_main",
-                    Format::HDR.with_ids().with_motion().with_depth(),
+                    Format::HDR.with_ids().with_motion().with_lit().with_depth(),
                     Blend::PremultipliedAlpha,
                 )
             },

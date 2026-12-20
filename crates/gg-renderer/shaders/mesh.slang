@@ -130,6 +130,14 @@ struct Shadows {
     float4 passing_at[2];
 };
 
+// World-space light grid (`16 × 8 × 16 = 2048` cells, 4-word header) appended after the view
+// clusters in the same buffer for off-frustum RT reflection hits (`clusters.slang`, `trace.slang`).
+static const uint WORLD_GRID_X = 16;
+static const uint WORLD_GRID_Y = 8;
+static const uint WORLD_GRID_Z = 16;
+static const uint WORLD_GRID_CELLS = WORLD_GRID_X * WORLD_GRID_Y * WORLD_GRID_Z;
+static const uint WORLD_GRID_HEADER = 4;
+
 // The view's clusters for the frame's lights, binned by clusters.slang and found by shading.slang's
 // `cluster`: `across` by `down` tiles, each cut into `slices` by depth.
 struct Clusters {
@@ -159,7 +167,10 @@ struct Clusters {
     uint across;
     uint down;
     uint slices;
-    uint unused;
+    // Word offset from `(uint*)lights` to the world-space light grid's 4-word header
+    // (`grid_origin.xyz`, `inv_cell_size`), followed by `WORLD_GRID_CELLS` counts and index lists;
+    // 0 when no world-space light grid is built.
+    uint world_offset;
 };
 
 // The view's height fog (fog.slang): densest low down, thinning exponentially with height, lit
@@ -200,7 +211,9 @@ struct Fog {
     // The share of the light reaching it that it scatters toward the eye, exposed: its color
     // times the exposure. The volume's lamps are lit by it.
     float3 scattered;
-    uint unused;
+    // The temporally blended sky-visibility share at the volume's far slice, a bindless 2D
+    // `Texture2D` read past `reach`, or 0 for open sky (1.0).
+    uint far_sky;
 };
 
 // The atmosphere's aerial perspective, as aerial.slang reads it.
@@ -481,14 +494,16 @@ struct MarkedTargets {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
     float4 motion : SV_Target2;
+    float4 lit : SV_Target3;
 };
 
-// `color` and `id`, marked as covering by `color`'s alpha.
+// `color` and `id`, marked as covering by `color`'s alpha, and unlit for auto-exposure metering.
 MarkedTargets marked(float4 color, uint2 id) {
     MarkedTargets out;
     out.color = color;
     out.id = id;
     out.motion = float4(0.0, 0.0, 0.0, saturate(color.a));
+    out.lit = float4(0.0, 0.0, 0.0, saturate(color.a));
     return out;
 }
 

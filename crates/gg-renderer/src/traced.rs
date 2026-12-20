@@ -49,14 +49,14 @@ use std::time::{Duration, Instant};
 use bytemuck::{NoUninit, Pod, Zeroable};
 use gg_bvh::{Placed, Scene as Parts, Top};
 use gg_core::math::{DMat4, DVec3, Mat4, Vec3};
-use gg_core::{Result, label};
+use gg_core::{Error, Result, label};
 use gg_gpu::{
     Blas, BufferId, ComputePipeline, Device, DynamicBlas, Frame, GpuBuffer, Graph, GraphTriangles,
     Opacity, PassId, Tlas, TlasInstance, Triangles,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 
-use crate::mesh::{MeshPass, TracedInstance, TracedMesh};
+use crate::mesh::{MeshPass, StagedTable, TracedInstance, TracedMesh};
 use crate::packed::HEADER_VERTICES;
 use crate::skin::Skinning;
 use crate::trace::{QUERIED, TracePush, WALKED};
@@ -836,6 +836,24 @@ struct GatherOutcome {
     has_active_skinned: bool,
 }
 
+/// Whether an acceleration-structure or hierarchy allocation failed for want of GPU memory.
+fn out_of_memory(error: &Error) -> bool {
+    error.code() == gg_gpu::codes::GPU_OUT_OF_MEMORY
+}
+
+/// Logs `renderer.streaming_paused` once per mid-frame ray-tracing OOM pause episode.
+fn warn_streaming_paused(warned: &mut bool, work: &str, error: &Error) {
+    if !*warned {
+        warn!(
+            code = codes::RENDERER_STREAMING_PAUSED.as_str(),
+            work,
+            "Ray-tracing {work} paused for want of GPU memory: {error:#}; existing stand-ins \
+             stay until room frees"
+        );
+        *warned = true;
+    }
+}
+
 /// What rays find hits in through ray queries.
 struct Queried {
     tlas: Tlas,
@@ -847,8 +865,8 @@ struct Queried {
     /// The TLAS's instances as last committed, and the next frame's candidates.
     instances: Vec<TlasInstance>,
     next: Vec<TlasInstance>,
-    /// Their table, and how many rows it holds.
-    table: Option<(GpuBuffer, usize)>,
+    /// Their table with transactional staging and shrink window.
+    table: StagedTable,
     /// What this frame's build pass records for `tlas`, and consecutive refits since a full build.
     tlas_action: TlasAction,
     tlas_updates: u32,
@@ -1076,6 +1094,7 @@ impl Queried {
         traced: &mut Vec<Traced>,
         geometry: &mut Vec<GeometryKey>,
         emitters: &mut Vec<[u32; 2]>,
+        warned: &mut bool,
     ) -> Result<GatherOutcome> {
         let _zone = gg_core::zone!("traced queried gather");
         let GatherInputs {
@@ -1299,7 +1318,18 @@ impl Queried {
                 .as_ref()
                 .is_none_or(|built| built.opaque != opaque)
             {
-                let blas = frame.build_blas(&triangles_of(&mesh, opaque), "traced mesh")?;
+                let blas = match frame.build_blas(&triangles_of(&mesh, opaque), "traced mesh") {
+                    Ok(blas) => {
+                        *warned = false;
+                        blas
+                    }
+                    Err(error) if out_of_memory(&error) => {
+                        warn_streaming_paused(warned, "BLAS build", &error);
+                        waiting = true;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let generation = next_gen(&mut self.compaction_gen);
                 self.blases[index] = Some(StaticBlas {
                     built_from: mesh.vertices.address(),
@@ -1383,7 +1413,15 @@ impl Queried {
     }
 
     fn needs_initial_write(&self) -> bool {
-        self.table.is_none() || self.tlas.address() == 0
+        !self.table.is_active() || self.tlas.address() == 0
+    }
+
+    fn has_staged_tables(&self) -> bool {
+        self.table.has_staged()
+    }
+
+    fn tick_tables(&mut self) {
+        self.table.commit(self.instances.len().max(1));
     }
 
     /// Uploads candidate instances without swapping committed host state.
@@ -1444,10 +1482,11 @@ struct Walked {
     placed: Vec<(u32, u32, DMat4)>,
     /// The 4-wide hierarchy over the instances as last written.
     scene: Parts,
-    /// The instances' table, the scene's nodes' and its parts', and how many rows each holds.
-    instance_table: Option<(GpuBuffer, usize)>,
-    node_table: Option<(GpuBuffer, usize)>,
-    part_table: Option<(GpuBuffer, usize)>,
+    /// The instances' table, the scene's nodes' and its parts', with transactional staging and
+    /// shrink windows.
+    instance_table: StagedTable,
+    node_table: StagedTable,
+    part_table: StagedTable,
     /// Scratch list of unique unbuilt meshes `(mesh_index, vertices_address)` for the frame.
     to_build: Vec<(u32, u64)>,
     /// Per-mesh deduplication bitmap for `to_build`, reused across frames.
@@ -1475,6 +1514,7 @@ impl Walked {
         traced: &mut Vec<Traced>,
         geometry: &mut Vec<GeometryKey>,
         emitters: &mut Vec<[u32; 2]>,
+        warned: &mut bool,
     ) -> Result<bool> {
         let _zone = gg_core::zone!("traced walked gather");
         // A mesh gone, skinned, or streamed anew has another hierarchy built when next traced.
@@ -1517,7 +1557,7 @@ impl Walked {
         for &(mesh_index, _) in &self.to_build {
             self.queued_build[mesh_index as usize] = false;
         }
-        self.build_missing(device, meshes)?;
+        self.build_missing(device, meshes, warned)?;
 
         self.next.clear();
         self.placed.clear();
@@ -1525,6 +1565,7 @@ impl Walked {
         let budget = if throttled { 0 } else { meshes.upload_budget() };
         let mut spent = 0u64;
         let mut waiting = false;
+        let mut upload_paused = false;
         for found in found {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
@@ -1538,13 +1579,31 @@ impl Walked {
             let hits = Traced::new(found, &mesh);
             let index = found.mesh as usize;
             let Some(hierarchy) = self.hierarchies.get_mut(index).and_then(Option::as_mut) else {
-                // Deferred by `BUILD_TIME` (or source unavailable); keep waiting if source exists.
+                // Deferred by `BUILD_TIME`, OOM, or source unavailable; keep waiting if source exists.
                 if meshes.traced_source(found.mesh).is_some() {
                     waiting = true;
                 }
                 continue;
             };
-            if !hierarchy.ready(frame, budget, throttled, &mut spent)? {
+            let ready = if upload_paused && hierarchy.copying.is_some() {
+                false
+            } else {
+                match hierarchy.ready(frame, budget, throttled, &mut spent) {
+                    Ok(ready) => {
+                        if ready && !hierarchy.source_dropped {
+                            *warned = false;
+                        }
+                        ready
+                    }
+                    Err(error) if out_of_memory(&error) => {
+                        warn_streaming_paused(warned, "hierarchy upload", &error);
+                        upload_paused = true;
+                        false
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            if !ready {
                 waiting = true;
                 continue;
             }
@@ -1586,19 +1645,33 @@ impl Walked {
         Ok(waiting)
     }
 
-    /// Builds hierarchies listed in `to_build` within [`BUILD_TIME`].
+    /// Builds hierarchies listed in `to_build` within [`BUILD_TIME`], deferring on GPU OOM so
+    /// remaining meshes retry on later frames once memory frees.
     ///
     /// Runs inline with zero threads and zero allocations when at most one mesh needs building,
     /// and fans out across worker threads via `std::thread::scope` when multiple meshes do.
-    fn build_missing(&mut self, device: &Arc<Device>, meshes: &MeshPass) -> Result<()> {
+    fn build_missing(
+        &mut self,
+        device: &Arc<Device>,
+        meshes: &MeshPass,
+        warned: &mut bool,
+    ) -> Result<()> {
         match self.to_build.len() {
             0 => Ok(()),
             1 => {
                 let (mesh_index, vertices) = self.to_build[0];
                 if let Some(source) = meshes.traced_source(mesh_index) {
                     let mesh = build_mesh(mesh_index, source);
-                    let hierarchy = Hierarchy::from_mesh(device, vertices, mesh)?;
-                    self.hierarchies[mesh_index as usize] = Some(hierarchy);
+                    match Hierarchy::from_mesh(device, vertices, mesh) {
+                        Ok(hierarchy) => {
+                            *warned = false;
+                            self.hierarchies[mesh_index as usize] = Some(hierarchy);
+                        }
+                        Err(error) if out_of_memory(&error) => {
+                            warn_streaming_paused(warned, "hierarchy build", &error);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Ok(())
             }
@@ -1620,8 +1693,17 @@ impl Walked {
                             break;
                         }
                         let mesh = build_mesh(mesh_index, source);
-                        let hierarchy = Hierarchy::from_mesh(device, vertices, mesh)?;
-                        self.hierarchies[mesh_index as usize] = Some(hierarchy);
+                        match Hierarchy::from_mesh(device, vertices, mesh) {
+                            Ok(hierarchy) => {
+                                *warned = false;
+                                self.hierarchies[mesh_index as usize] = Some(hierarchy);
+                            }
+                            Err(error) if out_of_memory(&error) => {
+                                warn_streaming_paused(warned, "hierarchy build", &error);
+                                break;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                     return Ok(());
                 }
@@ -1665,8 +1747,17 @@ impl Walked {
                 built.sort_unstable_by_key(|&(slot, _)| slot);
                 for (slot, mesh) in built {
                     let (mesh_index, vertices, _) = items[slot];
-                    let hierarchy = Hierarchy::from_mesh(device, vertices, mesh)?;
-                    self.hierarchies[mesh_index as usize] = Some(hierarchy);
+                    match Hierarchy::from_mesh(device, vertices, mesh) {
+                        Ok(hierarchy) => {
+                            *warned = false;
+                            self.hierarchies[mesh_index as usize] = Some(hierarchy);
+                        }
+                        Err(error) if out_of_memory(&error) => {
+                            warn_streaming_paused(warned, "hierarchy build", &error);
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Ok(())
             }
@@ -1674,7 +1765,21 @@ impl Walked {
     }
 
     fn needs_initial_write(&self) -> bool {
-        self.instance_table.is_none() || self.node_table.is_none() || self.part_table.is_none()
+        !self.instance_table.is_active()
+            || !self.node_table.is_active()
+            || !self.part_table.is_active()
+    }
+
+    fn has_staged_tables(&self) -> bool {
+        self.instance_table.has_staged()
+            || self.node_table.has_staged()
+            || self.part_table.has_staged()
+    }
+
+    fn tick_tables(&mut self) {
+        self.instance_table.commit(self.instances.len().max(1));
+        self.node_table.commit(self.scene.nodes.len().max(1));
+        self.part_table.commit(self.scene.parts.len().max(1));
     }
 
     /// Builds the scene hierarchy and writes candidate tables without swapping committed state.
@@ -1837,8 +1942,9 @@ fn bake_opacity(
 /// Records the unified acceleration-structure build pass.
 ///
 /// Runs BLAS compactions, skinned dynamic BLAS builds/updates/rebuilds, newly baked micromap
-/// BLASes (plus their compaction queries), and the TLAS build or refit in order. Returns whether
-/// any micromap BLAS was installed during this pass.
+/// BLASes (plus their compaction queries), and the TLAS build or refit in order. Returns
+/// `(built_micromaps, oom_deferred)`. Mid-frame GPU out-of-memory pauses the affected build with
+/// `renderer.streaming_paused` and keeps existing acceleration structures intact.
 fn record_accel_build(
     queried: &mut Queried,
     frame: &mut Frame<'_>,
@@ -1846,9 +1952,11 @@ fn record_accel_build(
     accel_build: PassId,
     opacity: Option<BufferId>,
     skin_buffer: Option<BufferId>,
-) -> Result<bool> {
+    warned: &mut bool,
+) -> Result<(bool, bool)> {
     let frame_number = frame.number();
     let mut build = frame.build(accel_build);
+    let mut oom_deferred = false;
     // 1. Compact BLASes whose two-frame-delayed size queries arrived.
     while let Some(&compact) = queried.pending_compacts.last() {
         match compact {
@@ -1862,12 +1970,20 @@ fn record_accel_build(
                     && entry.compaction == Compaction::PendingCopy
                 {
                     let old_addr = entry.blas.address();
-                    let compacted =
-                        build.compact_blas(&entry.blas, compacted_size, "traced mesh")?;
-                    let new_addr = compacted.address();
-                    entry.blas = compacted;
-                    entry.compaction = Compaction::Done;
-                    queried.compacted_swaps.push((old_addr, new_addr));
+                    match build.compact_blas(&entry.blas, compacted_size, "traced mesh") {
+                        Ok(compacted) => {
+                            *warned = false;
+                            let new_addr = compacted.address();
+                            entry.blas = compacted;
+                            entry.compaction = Compaction::Done;
+                            queried.compacted_swaps.push((old_addr, new_addr));
+                        }
+                        Err(error) if out_of_memory(&error) => {
+                            warn_streaming_paused(warned, "BLAS compaction", &error);
+                            entry.compaction = Compaction::Done;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
             }
             PendingCompact::Micromap {
@@ -1881,14 +1997,23 @@ fn record_accel_build(
                     && entry.compaction == Compaction::PendingCopy
                 {
                     let old_addr = entry.blas.address();
-                    let compacted =
-                        build.compact_blas(&entry.blas, compacted_size, "traced masked mesh")?;
-                    let new_addr = compacted.address();
                     let tag_id = entry.tag_id;
-                    entry.blas = compacted;
-                    entry.compaction = Compaction::Done;
-                    micromaps.tag_keys.remove(&tag_id);
-                    queried.compacted_swaps.push((old_addr, new_addr));
+                    match build.compact_blas(&entry.blas, compacted_size, "traced masked mesh") {
+                        Ok(compacted) => {
+                            *warned = false;
+                            let new_addr = compacted.address();
+                            entry.blas = compacted;
+                            entry.compaction = Compaction::Done;
+                            micromaps.tag_keys.remove(&tag_id);
+                            queried.compacted_swaps.push((old_addr, new_addr));
+                        }
+                        Err(error) if out_of_memory(&error) => {
+                            warn_streaming_paused(warned, "masked BLAS compaction", &error);
+                            entry.compaction = Compaction::Done;
+                            micromaps.tag_keys.remove(&tag_id);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }
@@ -1915,7 +2040,18 @@ fn record_accel_build(
             let index = task.mesh as usize;
             match task.work {
                 SkinnedWork::Build => {
-                    let blas = build.build_dynamic_blas(tris, "traced skinned mesh")?;
+                    let blas = match build.build_dynamic_blas(tris, "traced skinned mesh") {
+                        Ok(blas) => {
+                            *warned = false;
+                            blas
+                        }
+                        Err(error) if out_of_memory(&error) => {
+                            warn_streaming_paused(warned, "skinned BLAS build", &error);
+                            oom_deferred = true;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let joints = &queried.staged_joints[task.joints.expect("build stages joints")];
                     let slot = &mut queried.skinned_blases[index];
                     let mut last_joints = slot.take().map_or_else(Vec::new, |old| old.last_joints);
@@ -1963,7 +2099,15 @@ fn record_accel_build(
     if let (Some(opacity), Some(micromaps)) = (opacity, &mut queried.micromaps) {
         let level = micromaps.level;
         let queued_start = queried.compaction_queue.len();
+        let mut paused_micromaps = false;
         for bake in micromaps.baking.drain(..) {
+            let key = (bake.mesh, bake.material);
+            if paused_micromaps {
+                if !micromaps.queued.contains(&key) {
+                    micromaps.queued.push(key);
+                }
+                continue;
+            }
             let mesh = meshes
                 .traced_mesh(bake.mesh)
                 .filter(|mesh| mesh.triangles == bake.triangles)
@@ -1974,8 +2118,22 @@ fn record_accel_build(
                 triangles: mesh.triangles,
                 level,
             };
-            let blas = build.blas(&triangles_of(&mesh, false), &over, "traced masked mesh")?;
-            let key = (bake.mesh, bake.material);
+            let blas = match build.blas(&triangles_of(&mesh, false), &over, "traced masked mesh") {
+                Ok(blas) => {
+                    *warned = false;
+                    blas
+                }
+                Err(error) if out_of_memory(&error) => {
+                    warn_streaming_paused(warned, "micromap BLAS build", &error);
+                    if !micromaps.queued.contains(&key) {
+                        micromaps.queued.push(key);
+                    }
+                    paused_micromaps = true;
+                    oom_deferred = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let generation = next_gen(&mut queried.compaction_gen);
             let tag_id = next_tag_id(&mut micromaps.next_tag_id);
             if let Some(old) = micromaps.built.insert(
@@ -2027,20 +2185,38 @@ fn record_accel_build(
     match queried.tlas_action {
         TlasAction::None => {}
         TlasAction::Build => {
-            let (table, _) = queried.table.as_ref().expect("written as the frame began");
-            build.build_tlas(&mut queried.tlas, table, 0, queried.instances.len() as u32)?;
-            queried.tlas_action = TlasAction::None;
-            queried.tlas_updates = 0;
-            queried.force_tlas_build = false;
+            let (table, _) = queried.table.active().expect("written as the frame began");
+            match build.build_tlas(&mut queried.tlas, table, 0, queried.instances.len() as u32) {
+                Ok(()) => {
+                    *warned = false;
+                    queried.tlas_action = TlasAction::None;
+                    queried.tlas_updates = 0;
+                    queried.force_tlas_build = false;
+                }
+                Err(error) if out_of_memory(&error) => {
+                    warn_streaming_paused(warned, "TLAS build", &error);
+                    oom_deferred = true;
+                }
+                Err(error) => return Err(error),
+            }
         }
         TlasAction::Update => {
-            let (table, _) = queried.table.as_ref().expect("written as the frame began");
-            build.update_tlas(&mut queried.tlas, table, 0, queried.instances.len() as u32)?;
-            queried.tlas_action = TlasAction::None;
-            queried.tlas_updates = queried.tlas_updates.saturating_add(1);
+            let (table, _) = queried.table.active().expect("written as the frame began");
+            match build.update_tlas(&mut queried.tlas, table, 0, queried.instances.len() as u32) {
+                Ok(()) => {
+                    *warned = false;
+                    queried.tlas_action = TlasAction::None;
+                    queried.tlas_updates = queried.tlas_updates.saturating_add(1);
+                }
+                Err(error) if out_of_memory(&error) => {
+                    warn_streaming_paused(warned, "TLAS refit", &error);
+                    oom_deferred = true;
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
-    Ok(built_micromaps)
+    Ok((built_micromaps, oom_deferred))
 }
 
 /// Writes `rows` (or a single zeroed row if empty) into `buffer`.
@@ -2052,31 +2228,29 @@ fn write_rows<T: Pod>(frame: &mut Frame<'_>, buffer: &mut GpuBuffer, rows: &[T])
     }
 }
 
-/// Writes `rows` into `table` and returns its buffer.
+/// Writes `rows` into `table`, committing any staged replacement only after the upload succeeds.
 ///
-/// Allocates a larger buffer when `rows` outgrow `table`, installing it only after the write
-/// succeeds so `table` never holds an unwritten buffer. Always writes at least one zeroed row.
-fn write_table<'a, T: Pod>(
+/// Always writes at least one zeroed row.
+fn write_table<T: Pod>(
     device: &Arc<Device>,
     frame: &mut Frame<'_>,
-    table: &'a mut Option<(GpuBuffer, usize)>,
+    table: &mut StagedTable,
     rows: &[T],
-    name: &str,
-) -> Result<&'a GpuBuffer> {
+    name: &'static str,
+) -> Result<()> {
     let count = rows.len().max(1);
-    let needs_new = table.as_ref().is_none_or(|&(_, room)| room < count);
-    if needs_new {
-        let room = count.next_power_of_two();
-        let mut buffer = GpuBuffer::new(device, (room * size_of::<T>()) as u64, name)?;
-        write_rows(frame, &mut buffer, rows)?;
-        let (buffer, _) = table.insert((buffer, room));
-        Ok(buffer)
-    } else if let Some((buffer, _)) = table.as_mut() {
-        write_rows(frame, buffer, rows)?;
-        Ok(buffer)
+    let ready = if table.has_staged() {
+        table.staged_room() >= count
     } else {
-        unreachable!("needs_new handles None")
+        table.active_room() >= count
+    };
+    if !ready {
+        table.prepare(device, count, name)?;
     }
+    let (buffer, _) = table.target_mut().expect("prepared above");
+    write_rows(frame, buffer, rows)?;
+    table.commit(count);
+    Ok(())
 }
 
 /// What rays find hits in, by whether the device has ray queries.
@@ -2090,6 +2264,20 @@ impl Scene {
         match self {
             Self::Queried(queried) => queried.needs_initial_write(),
             Self::Walked(walked) => walked.needs_initial_write(),
+        }
+    }
+
+    fn has_staged_tables(&self) -> bool {
+        match self {
+            Self::Queried(queried) => queried.has_staged_tables(),
+            Self::Walked(walked) => walked.has_staged_tables(),
+        }
+    }
+
+    fn tick_tables(&mut self) {
+        match self {
+            Self::Queried(queried) => queried.tick_tables(),
+            Self::Walked(walked) => walked.tick_tables(),
         }
     }
 }
@@ -2261,13 +2449,13 @@ pub(crate) struct TracedScene {
     /// Per-instance geometry keys as last committed, and the next frame's candidates.
     geometry: Vec<GeometryKey>,
     next_geometry: Vec<GeometryKey>,
-    /// Hit table buffer and row capacity.
-    traced_table: Option<(GpuBuffer, usize)>,
+    /// Hit table buffer with transactional staging and shrink window.
+    traced_table: StagedTable,
     /// Emitting triangles `[instance_row, triangle_index]`, committed and candidates.
     emitters: Vec<[u32; 2]>,
     next_emitters: Vec<[u32; 2]>,
-    /// Emitter table buffer and row capacity.
-    emitter_table: Option<(GpuBuffer, usize)>,
+    /// Emitter table buffer with transactional staging and shrink window.
+    emitter_table: StagedTable,
     /// Emitter tree capacity planned for the next frame, at least one, power of two.
     emitter_room: u32,
     /// Emitters picked from the tree in the current frame (0 while tree room is too small).
@@ -2280,6 +2468,8 @@ pub(crate) struct TracedScene {
     /// Latched while GPU tables are being rewritten so a partial write failure forces a full rewrite
     /// on retry even if scene state reverts to the last committed host vectors.
     gpu_dirty: bool,
+    /// Whether mid-frame RT OOM already warned `renderer.streaming_paused` during this episode.
+    streaming_paused_warned: bool,
 }
 
 impl TracedScene {
@@ -2298,7 +2488,7 @@ impl TracedScene {
                     .transpose()?,
                 instances: Vec::new(),
                 next: Vec::new(),
-                table: None,
+                table: StagedTable::new(64, size_of::<TlasInstance>()),
                 tlas_action: TlasAction::None,
                 tlas_updates: 0,
                 force_tlas_build: false,
@@ -2322,9 +2512,9 @@ impl TracedScene {
                 next: Vec::new(),
                 placed: Vec::new(),
                 scene: Parts::default(),
-                instance_table: None,
-                node_table: None,
-                part_table: None,
+                instance_table: StagedTable::new(64, size_of::<Instance>()),
+                node_table: StagedTable::new(256, size_of::<[u32; 16]>()),
+                part_table: StagedTable::new(128, size_of::<[u32; 2]>()),
                 to_build: Vec::new(),
                 queued_build: Vec::new(),
             })
@@ -2344,16 +2534,17 @@ impl TracedScene {
             next_traced: Vec::new(),
             geometry: Vec::new(),
             next_geometry: Vec::new(),
-            traced_table: None,
+            traced_table: StagedTable::new(64, size_of::<Traced>()),
             emitters: Vec::new(),
             next_emitters: Vec::new(),
-            emitter_table: None,
+            emitter_table: StagedTable::new(64, size_of::<[u32; 2]>()),
             emitter_room: 1,
             emitter_picked: 0,
             emitter_building: false,
             emitter_refitting: false,
             emitter_frame: 0,
             gpu_dirty: false,
+            streaming_paused_warned: false,
         })
     }
 
@@ -2402,11 +2593,98 @@ impl TracedScene {
         self.emitter_picked
     }
 
-    /// Upper-bounds frame arena staging bytes needed by [`gather`](Self::gather) this frame.
+    /// Pre-allocates all 5 traced tables before `Frames::begin` so out-of-memory errors route
+    /// through the pre-acquire skip boundary. Discards staged buffers on partial failure.
+    pub(crate) fn prepare_tables(&mut self, meshes: &MeshPass, draws: &Draws) -> Result<()> {
+        let counts = [meshes.changes(), meshes.scene_changes()];
+        let steady = !self.since.is_stale(counts)
+            && !self.gpu_dirty
+            && !self.scene.needs_initial_write()
+            && self.traced_table.is_active()
+            && self.emitter_table.is_active();
+        let (rows, emitters) = if steady {
+            (self.traced.len().max(1), self.emitters.len().max(1))
+        } else {
+            let rows = meshes.traced_instance_bound(draws).max(1);
+            let scene_emitters = if !self.since.pending && self.since.counts == Some(counts) {
+                self.scene_emitters
+            } else {
+                meshes.traced_scene_emitters()
+            };
+            let emitters = (scene_emitters + meshes.traced_frame_emitters(draws)).max(1) as usize;
+            (rows, emitters)
+        };
+        let device = &self.device;
+        let prepared = (|| -> Result<()> {
+            self.traced_table.prepare(device, rows, "traced hits")?;
+            self.emitter_table
+                .prepare(device, emitters, "traced emitters")?;
+            match &mut self.scene {
+                Scene::Queried(queried) => {
+                    let count = if steady {
+                        queried.instances.len().max(1)
+                    } else {
+                        rows
+                    };
+                    queried.table.prepare(device, count, "traced instances")?;
+                }
+                Scene::Walked(walked) => {
+                    let (insts, nodes, parts) = if steady {
+                        (
+                            walked.instances.len().max(1),
+                            walked.scene.nodes.len().max(1),
+                            walked.scene.parts.len().max(1),
+                        )
+                    } else {
+                        let parts = most_parts(rows).max(rows).max(1);
+                        let nodes = parts.saturating_mul(2).max(1);
+                        (rows, nodes, parts)
+                    };
+                    walked
+                        .instance_table
+                        .prepare(device, insts, "traced instances")?;
+                    walked
+                        .node_table
+                        .prepare(device, nodes, "traced scene's nodes")?;
+                    walked
+                        .part_table
+                        .prepare(device, parts, "traced scene's parts")?;
+                }
+            }
+            Ok(())
+        })();
+        if prepared.is_err() {
+            self.discard_staged();
+        }
+        prepared
+    }
+
+    /// Discards any staged buffers on all traced tables without disturbing active tables.
+    pub(crate) fn discard_staged(&mut self) {
+        self.traced_table.discard_staged();
+        self.emitter_table.discard_staged();
+        match &mut self.scene {
+            Scene::Queried(queried) => queried.table.discard_staged(),
+            Scene::Walked(walked) => {
+                walked.instance_table.discard_staged();
+                walked.node_table.discard_staged();
+                walked.part_table.discard_staged();
+            }
+        }
+    }
+
+    fn has_staged_tables(&self) -> bool {
+        self.traced_table.has_staged()
+            || self.emitter_table.has_staged()
+            || self.scene.has_staged_tables()
+    }
+
+    /// Upper-bounds frame arena staging bytes `(total, largest)` needed by [`gather`](Self::gather)
+    /// this frame.
     ///
     /// Covers `traced_table`, `emitter_table`, backend instance/node/part tables, and any active
     /// walked BVH streaming budget. Allocates nothing.
-    pub(crate) fn upload_bytes(&self, meshes: &MeshPass, draws: &Draws) -> u64 {
+    pub(crate) fn upload_bytes(&self, meshes: &MeshPass, draws: &Draws) -> (u64, u64) {
         let aligned = |bytes: u64| bytes.next_multiple_of(16);
         let rows = meshes.traced_instance_bound(draws).max(1) as u64;
         let counts = [meshes.changes(), meshes.scene_changes()];
@@ -2416,23 +2694,35 @@ impl TracedScene {
             meshes.traced_scene_emitters()
         };
         let emitters = (scene_emitters + meshes.traced_frame_emitters(draws)).max(1);
-        let mut bytes = aligned(rows.saturating_mul(size_of::<Traced>() as u64))
-            + aligned(emitters.saturating_mul(size_of::<[u32; 2]>() as u64));
+        let traced_bytes = aligned(rows.saturating_mul(size_of::<Traced>() as u64));
+        let emitter_bytes = aligned(emitters.saturating_mul(size_of::<[u32; 2]>() as u64));
+        let mut total = traced_bytes.saturating_add(emitter_bytes);
+        let mut largest = traced_bytes.max(emitter_bytes);
         match &self.scene {
             Scene::Queried(_) => {
-                bytes += aligned(rows.saturating_mul(size_of::<TlasInstance>() as u64));
+                let inst_bytes = aligned(rows.saturating_mul(size_of::<TlasInstance>() as u64));
+                total = total.saturating_add(inst_bytes);
+                largest = largest.max(inst_bytes);
             }
             Scene::Walked(walked) => {
                 let parts = most_parts(rows as usize).max(rows as usize) as u64;
-                bytes += aligned(rows.saturating_mul(size_of::<Instance>() as u64))
-                    + aligned((parts.saturating_mul(2)).max(1) * size_of::<[u32; 16]>() as u64)
-                    + aligned(parts.max(1) * size_of::<[u32; 2]>() as u64);
+                let inst_bytes = aligned(rows.saturating_mul(size_of::<Instance>() as u64));
+                let node_bytes =
+                    aligned((parts.saturating_mul(2)).max(1) * size_of::<[u32; 16]>() as u64);
+                let part_bytes = aligned(parts.max(1) * size_of::<[u32; 2]>() as u64);
+                total = total
+                    .saturating_add(inst_bytes)
+                    .saturating_add(node_bytes)
+                    .saturating_add(part_bytes);
+                largest = largest.max(inst_bytes).max(node_bytes).max(part_bytes);
                 if walked.needs_streaming(meshes, draws) {
-                    bytes += meshes.upload_budget().saturating_add(16);
+                    let stream_bytes = meshes.upload_budget().saturating_add(16);
+                    total = total.saturating_add(stream_bytes);
+                    largest = largest.max(stream_bytes);
                 }
             }
         }
-        bytes
+        (total, largest)
     }
 
     /// Gathers traced instances from `meshes`, `skinning`, and `draws` and updates GPU tables.
@@ -2477,9 +2767,13 @@ impl TracedScene {
             && !force_tlas_build
             && !self.gpu_dirty
             && !self.scene.needs_initial_write()
-            && self.traced_table.is_some()
-            && self.emitter_table.is_some();
+            && !self.has_staged_tables()
+            && self.traced_table.is_active()
+            && self.emitter_table.is_active();
         if can_fast_path {
+            self.traced_table.commit(self.traced.len().max(1));
+            self.emitter_table.commit(self.emitters.len().max(1));
+            self.scene.tick_tables();
             if let Scene::Queried(queried) = &mut self.scene {
                 queried.submit_compaction_queries(frame)?;
                 if queried.pending_compaction_sync {
@@ -2542,50 +2836,59 @@ impl TracedScene {
         traced.clear();
         geometry.clear();
         emitters.clear();
-        let (waiting, skinned_pose_changed, settling_tlas, has_active_skinned) =
-            match &mut self.scene {
-                Scene::Queried(queried) => {
-                    let inputs = GatherInputs {
-                        meshes,
-                        skinning,
-                        skin_buffer,
-                        draws,
-                        uploaded,
-                        found,
-                    };
-                    let outcome = queried.gather(frame, &inputs, traced, geometry, emitters)?;
-                    queried.submit_compaction_queries(frame)?;
-                    (
-                        outcome.waiting,
-                        outcome.skinned_pose_changed,
-                        outcome.settling_tlas,
-                        outcome.has_active_skinned,
-                    )
-                }
-                Scene::Walked(walked) => {
-                    let waiting =
-                        walked.gather(device, frame, meshes, found, traced, geometry, emitters)?;
-                    (waiting, false, false, false)
-                }
-            };
+        let warned = &mut self.streaming_paused_warned;
+        let (waiting, skinned_pose_changed, settling_tlas, has_active_skinned) = match &mut self
+            .scene
+        {
+            Scene::Queried(queried) => {
+                let inputs = GatherInputs {
+                    meshes,
+                    skinning,
+                    skin_buffer,
+                    draws,
+                    uploaded,
+                    found,
+                };
+                let outcome = queried.gather(frame, &inputs, traced, geometry, emitters, warned)?;
+                queried.submit_compaction_queries(frame)?;
+                (
+                    outcome.waiting,
+                    outcome.skinned_pose_changed,
+                    outcome.settling_tlas,
+                    outcome.has_active_skinned,
+                )
+            }
+            Scene::Walked(walked) => {
+                let waiting = walked.gather(
+                    device, frame, meshes, found, traced, geometry, emitters, warned,
+                )?;
+                (waiting, false, false, false)
+            }
+        };
         let was_gpu_dirty = self.gpu_dirty;
         let needs_initial = self.scene.needs_initial_write();
+        let walked_staged = matches!(&self.scene, Scene::Walked(w) if w.has_staged_tables());
         let geometry_changed = was_gpu_dirty
             || self.next_geometry != self.geometry
             || skinned_pose_changed
-            || needs_initial;
+            || needs_initial
+            || walked_staged;
         let table_changed = was_gpu_dirty
             || bytemuck::cast_slice::<Traced, u8>(&self.next_traced)
                 != bytemuck::cast_slice::<Traced, u8>(&self.traced)
-            || self.traced_table.is_none();
-        let emitters_changed =
-            was_gpu_dirty || self.next_emitters != self.emitters || self.emitter_table.is_none();
+            || !self.traced_table.is_active()
+            || self.traced_table.has_staged();
+        let emitters_changed = was_gpu_dirty
+            || self.next_emitters != self.emitters
+            || !self.emitter_table.is_active()
+            || self.emitter_table.has_staged();
         let (instances_changed, write_queried_table, desired_tlas_action) = match &self.scene {
             Scene::Queried(queried) => {
                 let instances_changed = queried.instances_changed();
                 let write_queried_table = instances_changed
                     || queried.pending_compaction_sync
-                    || queried.table.is_none()
+                    || !queried.table.is_active()
+                    || queried.table.has_staged()
                     || was_gpu_dirty;
                 let needs_tlas = geometry_changed
                     || queried.pending_compaction_sync
@@ -2683,6 +2986,8 @@ impl TracedScene {
         if table_changed {
             let table = &mut self.traced_table;
             write_table(device, frame, table, &self.next_traced, "traced hits")?;
+        } else {
+            self.traced_table.commit(self.traced.len().max(1));
         }
         match &mut self.scene {
             Scene::Queried(queried) if write_queried_table => {
@@ -2691,11 +2996,14 @@ impl TracedScene {
             Scene::Walked(walked) if geometry_changed => {
                 walked.write(device, frame)?;
             }
-            Scene::Queried(_) | Scene::Walked(_) => {}
+            Scene::Queried(queried) => queried.tick_tables(),
+            Scene::Walked(walked) => walked.tick_tables(),
         }
         if emitters_changed {
             let table = &mut self.emitter_table;
             write_table(device, frame, table, &self.next_emitters, "traced emitters")?;
+        } else {
+            self.emitter_table.commit(self.emitters.len().max(1));
         }
         Ok(())
     }
@@ -2766,9 +3074,21 @@ impl TracedScene {
                 panic!("only a device with ray queries records an accel build pass");
             };
             let opacity = plan.opacity.map(|(_, buffer)| buffer);
-            if record_accel_build(queried, frame, meshes, accel_build, opacity, skin_buffer)? {
-                // The next gather takes the BLASes built over the newly baked micromaps.
+            let (built_micromaps, oom_deferred) = record_accel_build(
+                queried,
+                frame,
+                meshes,
+                accel_build,
+                opacity,
+                skin_buffer,
+                &mut self.streaming_paused_warned,
+            )?;
+            if built_micromaps || oom_deferred {
+                // Retry next frame for newly baked micromaps or OOM-deferred builds.
                 self.since.pending = true;
+            }
+            if oom_deferred {
+                self.since.left_out = true;
             }
         }
         let Some(emitters) = plan.emitters else {
@@ -2950,8 +3270,8 @@ impl TracedScene {
 }
 
 /// Returns the GPU address of a written table, or 0 before its first successful write.
-fn table_address(table: &Option<(GpuBuffer, usize)>) -> u64 {
-    table.as_ref().map_or(0, |(buffer, _)| buffer.address())
+fn table_address(table: &StagedTable) -> u64 {
+    table.address()
 }
 
 #[cfg(test)]
@@ -3123,7 +3443,8 @@ mod tests {
     /// Table address helper returns 0 before any successful write instead of panicking.
     #[test]
     fn unwritten_table_address_is_zero() {
-        assert_eq!(table_address(&None), 0);
+        let table = StagedTable::new(1, 16);
+        assert_eq!(table_address(&table), 0);
     }
 
     /// `tree_bytes` strictly bounds the shader's `parts_of` layout for every count up to `room`.

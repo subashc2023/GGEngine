@@ -7,6 +7,7 @@
 
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -47,6 +48,11 @@ pub struct Swapchain {
     hdr: Option<HdrLight>,
     /// As last asked ([`Swapchain::set_vsync`]).
     vsync: bool,
+    /// Whether the swapchain's window is currently shown on screen ([`Swapchain::set_visible`]).
+    ///
+    /// Shared atomically so the window event thread can clear it on minimize or occlusion while
+    /// the render thread is blocked inside a paced acquire wait.
+    visible: Arc<AtomicBool>,
     present_mode: vk::PresentModeKHR,
     /// The surface's present modes, which `present_mode` is chosen from.
     present_modes: Vec<vk::PresentModeKHR>,
@@ -85,6 +91,9 @@ pub struct Swapchain {
     /// semaphore when the next frame starts. Acquiring the image again shows the wait is over
     /// (<https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html>).
     rendered: Vec<vk::Semaphore>,
+    /// Parallel to `rendered`: whether the image's last enqueued present had no present fence, so
+    /// its semaphore cannot be proven idle by [`Swapchain::wait_presents`] alone.
+    unfenced_presents: Vec<bool>,
     /// By image index: the fence its last present signals once done with its semaphore, and
     /// whether that present may be pending. Empty on a device without present fences
     /// ([`Device::present_fences`]). The semaphores are destroyed only once every present is done.
@@ -179,6 +188,7 @@ impl Swapchain {
             light: DisplayLight::default(),
             hdr: None,
             vsync,
+            visible: Arc::new(AtomicBool::new(false)),
             present_mode,
             present_modes,
             available,
@@ -191,6 +201,7 @@ impl Swapchain {
             images: Vec::new(),
             views: Vec::new(),
             rendered: Vec::new(),
+            unfenced_presents: Vec::new(),
             presents: Vec::new(),
             stale: true,
             surface_lost: false,
@@ -390,6 +401,28 @@ impl Swapchain {
         choose_present_mode(&self.present_modes, false) == vk::PresentModeKHR::FIFO
     }
 
+    /// Shared atomic flag controlling whether paced acquires enforce the shown-window deadline.
+    ///
+    /// Storing `false` from the window event thread immediately pauses and resets any in-flight
+    /// display wait on the render thread.
+    pub fn visibility(&self) -> Arc<AtomicBool> {
+        self.visible.clone()
+    }
+
+    /// Sets whether the swapchain's window is currently shown on screen.
+    ///
+    /// Paced acquires bound their display waits by a deadline only while the window is shown.
+    /// Hidden, covered or minimized windows wait without a deadline so FIFO compositors do not
+    /// trigger false timeouts.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible.store(visible, Ordering::Relaxed);
+    }
+
+    /// Whether the swapchain's window is currently marked shown ([`Swapchain::set_visible`]).
+    pub fn visible(&self) -> bool {
+        self.visible.load(Ordering::Relaxed)
+    }
+
     /// Acquires the next image and signals `acquired` for the GPU to wait on.
     ///
     /// With `pace`, it waits until the display has let go of the image. Without, it takes an image
@@ -524,10 +557,15 @@ impl Swapchain {
         let fence = format_args!("fence \"{name} swapchain image available\"");
         let waited = self
             .device
-            .wait(Watch::DISPLAY, "vkWaitForFences", fence, |timeout| {
-                // SAFETY: an acquire signaled the fence, or will, and nothing else uses it.
-                wait::timed_out(unsafe { raw.wait_for_fences(&fences, true, timeout) })
-            })
+            .wait(
+                Watch::display(&self.visible),
+                "vkWaitForFences",
+                fence,
+                |timeout| {
+                    // SAFETY: an acquire signaled the fence, or will, and nothing else uses it.
+                    wait::timed_out(unsafe { raw.wait_for_fences(&fences, true, timeout) })
+                },
+            )
             .and_then(|()| {
                 // SAFETY: the fence is signaled, and nothing else uses it.
                 unsafe { raw.reset_fences(&fences) }.map_err(vk_failed("vkResetFences", fence))
@@ -623,21 +661,25 @@ impl Swapchain {
             // acquires nothing, and signals neither.
             unsafe { swapchain_fn.acquire_next_image(self.raw, timeout, acquired, fence) }
         };
-        // Paced, it waits for the display in slices, warning while the display holds every image.
+        // Paced, it waits for the display in slices, warning while the display holds every image,
+        // and failing past the deadline while the window is shown.
         let acquired = if pace {
             let mut outcome = None;
             let name = self.surface.name();
             let subject = format_args!("an image of swapchain \"{name} swapchain\"");
             let call = "vkAcquireNextImageKHR";
-            self.device.wait(Watch::DISPLAY, call, subject, |timeout| {
-                match acquire(timeout) {
+            self.device.wait(
+                Watch::display(&self.visible),
+                call,
+                subject,
+                |timeout| match acquire(timeout) {
                     Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(false),
                     acquired => {
                         outcome = Some(acquired);
                         Ok(true)
                     }
-                }
-            })?;
+                },
+            )?;
             outcome.expect("a finished wait kept the acquire's outcome")
         } else {
             acquire(0)
@@ -653,12 +695,23 @@ impl Swapchain {
                 // then 7 ms. The display still showed one per refresh. The image is acquired and
                 // its semaphore signaled whether or not the wait succeeds. A failure leaves the
                 // wait to the next paced acquire, and the image is still given, to present.
-                if pace && let Err(error) = self.wait_available() {
-                    gg_core::log_warn!(
-                        error,
-                        swapchain = self.surface.name(),
-                        "{error:#}; the frame goes unpaced"
-                    );
+                if pace {
+                    match self.wait_available() {
+                        Ok(()) => {
+                            // Once the acquire fence signals, the display has released this image,
+                            // so any earlier unfenced present's wait on its render semaphore ended.
+                            if let Some(unfenced) = self.unfenced_presents.get_mut(image as usize) {
+                                *unfenced = false;
+                            }
+                        }
+                        Err(error) => {
+                            gg_core::log_warn!(
+                                error,
+                                swapchain = self.surface.name(),
+                                "{error:#}; the frame goes unpaced"
+                            );
+                        }
+                    }
                 }
                 Some(image)
             }
@@ -757,8 +810,18 @@ impl Swapchain {
                 | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
                 | vk::Result::ERROR_DEVICE_LOST
         );
-        if fenced && let Some(present) = self.presents.get_mut(image as usize) {
-            present.1 = enqueued;
+        let index = image as usize;
+        if enqueued {
+            if fenced && let Some(present) = self.presents.get_mut(index) {
+                present.1 = true;
+                if let Some(unfenced) = self.unfenced_presents.get_mut(index) {
+                    *unfenced = false;
+                }
+            } else if let Some(unfenced) = self.unfenced_presents.get_mut(index) {
+                *unfenced = true;
+            }
+        } else if fenced && let Some(present) = self.presents.get_mut(index) {
+            present.1 = false;
         }
         let presented = self.present_result(result);
         if let Err(error) = &presented {
@@ -990,6 +1053,7 @@ impl Swapchain {
                         format_args!("semaphore \"{name} swapchain image {i} rendered\""),
                     ))?;
                 self.rendered.push(rendered);
+                self.unfenced_presents.push(false);
                 device.set_name(image, &image_name);
                 device.set_name(rendered, &format!("{image_name} rendered"));
             }
@@ -1044,10 +1108,12 @@ impl Swapchain {
         true
     }
 
-    /// Destroys the views, and the semaphores once every present is done with them.
+    /// Destroys the views, and destroys or retires the semaphores once every present is accounted
+    /// for.
     ///
-    /// A present not done within a second, or one that never signals its fence, leaves the
-    /// semaphores undestroyed: a leak beats destroying a semaphore a present waits on.
+    /// A fenced present not done within a second leaves the semaphores undestroyed: a leak beats
+    /// destroying a semaphore a present waits on. Semaphores whose last present had no fence retire
+    /// to the device until later frames finish and the graphics queue idles.
     ///
     /// # Safety
     ///
@@ -1055,15 +1121,20 @@ impl Swapchain {
     unsafe fn destroy_views_and_semaphores(&mut self) {
         let presented = self.wait_presents();
         let raw = self.device.raw();
-        // SAFETY: the caller guarantees the GPU is done with the views, and the presents are done
-        // with the semaphores.
+        // SAFETY: the caller guarantees the GPU is done with the views, and every fenced present is
+        // done with its semaphore when `presented` is true. Any semaphore marked unfenced retires
+        // to the device instead of being destroyed immediately.
         unsafe {
             for view in self.views.drain(..) {
                 raw.destroy_image_view(view, None);
             }
             if presented {
-                for semaphore in self.rendered.drain(..) {
-                    raw.destroy_semaphore(semaphore, None);
+                for (i, semaphore) in self.rendered.drain(..).enumerate() {
+                    if self.unfenced_presents.get(i).copied().unwrap_or(true) {
+                        self.device.retire_present_semaphore(semaphore);
+                    } else {
+                        raw.destroy_semaphore(semaphore, None);
+                    }
                 }
             } else if !self.rendered.is_empty() {
                 warn!(
@@ -1073,6 +1144,7 @@ impl Swapchain {
                 );
                 self.rendered.clear();
             }
+            self.unfenced_presents.clear();
         }
     }
 }
@@ -1429,6 +1501,11 @@ mod tests {
         assert_eq!(failed(vk::Result::ERROR_DEVICE_LOST), Failure::Device);
         let in_use = failed(vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR);
         assert_eq!(in_use, Failure::Lost);
+        let timeout = failure(&Error::new(
+            codes::GPU_DISPLAY_TIMEOUT,
+            "display timed out while shown",
+        ));
+        assert_eq!(timeout, Failure::Lost);
     }
 
     /// A lagging swapchain is rebuilt once the window's size has held 100 ms, or after 500 ms. Its

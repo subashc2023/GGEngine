@@ -134,7 +134,7 @@ impl ColorImage {
             size,
             vk::BufferUsageFlags::TRANSFER_DST,
             Memory::Readback,
-            &name,
+            name.clone(),
         )?;
         let raw = self.device.raw();
         let to_source = vk::ImageMemoryBarrier2::default()
@@ -448,10 +448,33 @@ pub(crate) fn image_view(
     range: vk::ImageSubresourceRange,
     name: &str,
 ) -> Result<vk::ImageView> {
+    image_view_swizzled(
+        device,
+        image,
+        shape,
+        format,
+        range,
+        vk::ComponentMapping::default(),
+        name,
+    )
+}
+
+/// Makes a view `name` of `range` of `image`, shaped as `shape`, in `format` with channel mapping
+/// `components`.
+pub(crate) fn image_view_swizzled(
+    device: &Device,
+    image: vk::Image,
+    shape: vk::ImageViewType,
+    format: vk::Format,
+    range: vk::ImageSubresourceRange,
+    components: vk::ComponentMapping,
+    name: &str,
+) -> Result<vk::ImageView> {
     let view_info = vk::ImageViewCreateInfo::default()
         .image(image)
         .view_type(shape)
         .format(format)
+        .components(components)
         .subresource_range(range);
     // SAFETY: the image is live and bound to memory.
     let view = unsafe { device.raw().create_image_view(&view_info, None) }.map_err(vk_failed(

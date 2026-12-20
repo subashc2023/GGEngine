@@ -12,6 +12,7 @@ use gg_core::{Error, Result};
 use gg_gpu::{MAX_TEXTURE_SIZE, PLACED_TEXTURES, TextureFormat, mip_sizes};
 
 use crate::codes;
+use crate::sky::{SkySunData, find_sky_sun};
 
 /// A handle [`Textures::add`] handed out, or the engine's white texture. In shader parameters it's
 /// a `uint` handle, mapped to its physical bindless slot when sampled.
@@ -76,6 +77,12 @@ pub enum Texels {
     /// (the engine's loader, off the main thread). A frame makes none.
     ColorLevels,
     Data,
+    /// Single-channel alpha mask, 1 byte a texel, read in shaders as `(1, 1, 1, alpha)`.
+    ///
+    /// A frame makes the rest of the mip chain by area-averaging ([`add_mask_mipmaps`]).
+    Mask,
+    /// Single-channel alpha mask like [`Mask`](Self::Mask)'s, with its full mip chain made already.
+    MaskLevels,
     /// [`Color`](Self::Color)'s colors as BC7: 4 by 4 blocks of 16 bytes, rows top first, per
     /// level, largest first.
     ///
@@ -155,7 +162,7 @@ impl Texels {
             Self::Color(_) | Self::ColorLevels | Self::Bc7 { .. } | Self::Hdr | Self::Bc6h => {
                 Kind::Color
             }
-            Self::Data => Kind::Data,
+            Self::Data | Self::Mask | Self::MaskLevels => Kind::Data,
             Self::Map(map) | Self::MapLevels(map) | Self::CompressedMap { map, .. } => {
                 Kind::Map(map)
             }
@@ -169,6 +176,7 @@ impl Texels {
         match self {
             Self::Color(mipmaps) if mipmaps != Mipmaps::None => Self::ColorLevels,
             Self::Map(map) => Self::MapLevels(map),
+            Self::Mask => Self::MaskLevels,
             texels => texels,
         }
     }
@@ -177,7 +185,11 @@ impl Texels {
     pub(crate) fn mipmapped(self) -> bool {
         match self {
             Self::Color(mipmaps) => mipmaps != Mipmaps::None,
-            Self::ColorLevels | Self::Map(_) | Self::MapLevels(_) => true,
+            Self::ColorLevels
+            | Self::Map(_)
+            | Self::MapLevels(_)
+            | Self::Mask
+            | Self::MaskLevels => true,
             Self::Data | Self::Hdr | Self::Bc6h => false,
             Self::Bc7 { mipmapped } | Self::CompressedMap { mipmapped, .. } => mipmapped,
         }
@@ -188,6 +200,7 @@ impl Texels {
         match self {
             Self::Color(_) | Self::ColorLevels => TextureFormat::Rgba8Srgb,
             Self::Data | Self::Map(_) | Self::MapLevels(_) => TextureFormat::Rgba8Unorm,
+            Self::Mask | Self::MaskLevels => TextureFormat::R8Unorm,
             Self::Bc7 { .. } => TextureFormat::Bc7Srgb,
             Self::CompressedMap { bc5: false, .. } => TextureFormat::Bc7Unorm,
             Self::CompressedMap { bc5: true, .. } => TextureFormat::Bc5Unorm,
@@ -202,9 +215,12 @@ impl Texels {
     /// that come with their levels, compressed or HDR, it's every level's.
     fn bytes(self, size: [u32; 2]) -> u64 {
         match self {
-            Self::Color(_) | Self::Data | Self::Map(_) => self.format().bytes(size, false),
+            Self::Color(_) | Self::Data | Self::Map(_) | Self::Mask => {
+                self.format().bytes(size, false)
+            }
             Self::ColorLevels
             | Self::MapLevels(_)
+            | Self::MaskLevels
             | Self::Bc7 { .. }
             | Self::CompressedMap { .. }
             | Self::Hdr
@@ -288,6 +304,8 @@ pub(crate) struct Added {
     pub(crate) size: [u32; 2],
     pub(crate) pixels: Vec<u8>,
     pub(crate) texels: Texels,
+    /// CPU-detected sun for HDR/BC6H skies, or `None` for other formats or sunless skies.
+    pub(crate) sun: Option<SkySunData>,
 }
 
 impl Change {
@@ -394,6 +412,38 @@ impl Textures {
     /// - If it wasn't reserved, or is filled. Another image goes through
     ///   [`replace`](Self::replace).
     pub fn fill<'a>(&mut self, texture: Texture, pixels: impl Into<Cow<'a, [u8]>>) -> Result<()> {
+        self.fill_inner(texture, pixels, None)
+    }
+
+    /// Fills `texture`, from [`reserve`](Self::reserve), with `pixels` and a precomputed sky sun.
+    ///
+    /// Behaves like [`fill`](Self::fill), using `sun` (from [`find_sky_sun`])
+    /// instead of scanning HDR or BC6H pixels on the calling thread.
+    ///
+    /// # Errors
+    ///
+    /// - `renderer.bad_texture` if `pixels` doesn't fill the reserved size and texels exactly.
+    ///
+    /// # Panics
+    ///
+    /// - If `texture` isn't one of these textures (another `Textures`' handles can be past them).
+    /// - If it wasn't reserved, or is filled. Another image goes through
+    ///   [`replace`](Self::replace).
+    pub fn fill_with_sun<'a>(
+        &mut self,
+        texture: Texture,
+        pixels: impl Into<Cow<'a, [u8]>>,
+        sun: Option<SkySunData>,
+    ) -> Result<()> {
+        self.fill_inner(texture, pixels, Some(sun))
+    }
+
+    fn fill_inner<'a>(
+        &mut self,
+        texture: Texture,
+        pixels: impl Into<Cow<'a, [u8]>>,
+        sun: Option<Option<SkySunData>>,
+    ) -> Result<()> {
         let Some(entry) = self.entries.get_mut(texture.index as usize) else {
             panic!("texture {} is one of another `Textures`", texture.index);
         };
@@ -410,12 +460,17 @@ impl Textures {
         let pixels = pixels.into();
         check_pixels(name, *size, &pixels, *texels)?;
         let (name, size, texels) = entry.reserved.take().expect("just there");
+        let sun = match sun {
+            Some(precomputed) => precomputed,
+            None => find_sky_sun(size, &pixels, texels),
+        };
         self.changes.push(Change::Image(Added {
             index: texture.index,
             name,
             size,
             pixels: pixels.into_owned(),
             texels,
+            sun,
         }));
         Ok(())
     }
@@ -461,6 +516,7 @@ impl Textures {
             return Ok(());
         }
         entry.reserved = None;
+        let sun = find_sky_sun(size, &pixels, texels);
         let pixels = pixels.into_owned();
         let waiting = (self.changes.iter_mut()).find_map(|change| match change {
             Change::Image(added) if added.index == texture.index => Some(added),
@@ -471,6 +527,7 @@ impl Textures {
                 waiting.size = size;
                 waiting.pixels = pixels;
                 waiting.texels = texels;
+                waiting.sun = sun;
             }
             None => self.changes.push(Change::Image(Added {
                 index: texture.index,
@@ -478,6 +535,7 @@ impl Textures {
                 size,
                 pixels,
                 texels,
+                sun,
             })),
         }
         Ok(())
@@ -510,6 +568,7 @@ impl Textures {
             size,
             pixels: pixels.to_vec(),
             texels,
+            sun: None,
         }));
         Ok(Texture { index })
     }
@@ -674,6 +733,8 @@ fn check_pixels(name: &str, size: [u32; 2], pixels: &[u8], texels: Texels) -> Re
         let of = match texels {
             Texels::Color(_) | Texels::Data | Texels::Map(_) => "RGBA8",
             Texels::ColorLevels | Texels::MapLevels(_) => "RGBA8 in its levels",
+            Texels::Mask => "R8",
+            Texels::MaskLevels => "R8 in its levels",
             Texels::Bc7 { mipmapped: false }
             | Texels::CompressedMap {
                 bc5: false,
@@ -804,6 +865,64 @@ pub fn add_map_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2]) {
         append(pixels, &level);
         from = to;
     }
+}
+
+/// Appends to `pixels` the rest of a `size` single-channel mask's mip chain, smallest last.
+///
+/// Each level area-averages the last's alpha values as stored, keeping floats between levels so
+/// rounding never compounds across the chain.
+#[doc(hidden)]
+pub fn add_mask_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2]) {
+    let _zone = gg_core::zone!();
+    let append = |pixels: &mut Vec<u8>, level: &[f32]| {
+        for &value in level {
+            pixels.push((value * 255.0).round() as u8);
+        }
+    };
+    let mut sizes = mip_sizes(size[0], size[1]);
+    let first_size = sizes.next().expect("a chain has its first level");
+    let Some(mut from) = sizes.next() else {
+        return;
+    };
+    let rest: usize = mip_sizes(from[0], from[1])
+        .map(|[width, height]| width as usize * height as usize)
+        .sum();
+    pixels.reserve_exact(rest);
+    let mut level = shrink_mask(|i| f32::from(pixels[i]) / 255.0, first_size, from);
+    append(pixels, &level);
+    for to in sizes {
+        level = shrink_mask(|i| level[i], from, to);
+        append(pixels, &level);
+        from = to;
+    }
+}
+
+/// Halves a `size` single-channel mask `pixels` via area-averaging until its width is at most
+/// `max_width`.
+#[doc(hidden)]
+pub fn downsample_mask(pixels: &[u8], size: [u32; 2], max_width: u32) -> ([u32; 2], Vec<u8>) {
+    let _zone = gg_core::zone!();
+    if size[0] <= max_width {
+        return (size, pixels.to_vec());
+    }
+    let mut sizes = mip_sizes(size[0], size[1]);
+    let first_size = sizes.next().expect("a chain has its first level");
+    let Some(mut from) = sizes.next() else {
+        return (size, pixels.to_vec());
+    };
+    let mut level = shrink_mask(|i| f32::from(pixels[i]) / 255.0, first_size, from);
+    while from[0] > max_width {
+        let Some(to) = sizes.next() else {
+            break;
+        };
+        level = shrink_mask(|i| level[i], from, to);
+        from = to;
+    }
+    let bytes = level
+        .into_iter()
+        .map(|value| (value * 255.0).round() as u8)
+        .collect();
+    (from, bytes)
 }
 
 /// Widens the roughness (green) of `pixels` by the spread of the normals under each texel.
@@ -946,8 +1065,10 @@ pub fn add_levels(pixels: &mut Vec<u8>, size: [u32; 2], texels: Texels) {
     match texels {
         Texels::Color(mipmaps) => add_mipmaps(pixels, size, mipmaps),
         Texels::Map(_) => add_map_mipmaps(pixels, size),
+        Texels::Mask => add_mask_mipmaps(pixels, size),
         Texels::ColorLevels
         | Texels::Data
+        | Texels::MaskLevels
         | Texels::Bc7 { .. }
         | Texels::MapLevels(_)
         | Texels::CompressedMap { .. }
@@ -996,6 +1117,31 @@ fn shrink(
                 plain
             };
             level.push([r, g, b, alpha]);
+        }
+    }
+    level
+}
+
+/// The next mip level, `to` texels, of a `from`-texel single-channel mask whose `i`th texel is
+/// `texel(i)`.
+fn shrink_mask(
+    texel: impl Fn(usize) -> f32,
+    [width, height]: [u32; 2],
+    [to_width, to_height]: [u32; 2],
+) -> Vec<f32> {
+    let columns: Vec<_> = (0..to_width).map(|x| taps(width, x)).collect();
+    let mut level = Vec::with_capacity(to_width as usize * to_height as usize);
+    for y in 0..to_height {
+        let (rows, row_count) = taps(height, y);
+        for &(columns, column_count) in &columns {
+            let mut sum = 0.0_f32;
+            for &(row, below) in &rows[..row_count] {
+                let row = row * width as usize;
+                for &(column, across) in &columns[..column_count] {
+                    sum += below * across * texel(row + column);
+                }
+            }
+            level.push(sum);
         }
     }
     level
@@ -1677,5 +1823,54 @@ mod tests {
         // A flat color stays itself, level after level.
         assert!(levels.iter().all(|&byte| byte == 200), "{levels:?}");
         assert!(self::levels(&pixels, [211, 5], Mipmaps::None).is_empty());
+    }
+
+    #[test]
+    fn mask_mipmaps_average_single_channel_and_downsample() {
+        assert_eq!(Texels::Mask.kind(), Kind::Data);
+        assert_eq!(Texels::Mask.with_levels(), Texels::MaskLevels);
+        assert!(Texels::Mask.mipmapped());
+        assert!(Texels::MaskLevels.mipmapped());
+        assert_eq!(Texels::Mask.format(), TextureFormat::R8Unorm);
+        assert_eq!(Texels::MaskLevels.format(), TextureFormat::R8Unorm);
+        assert_eq!(Texels::Mask.bytes([4, 2]), 8);
+        assert_eq!(Texels::MaskLevels.bytes([4, 2]), 8 + 2 + 1);
+
+        // Even 2x2 checker averages to 128 in 1 byte.
+        let mut checker = vec![0, 255, 255, 0];
+        add_levels(&mut checker, [2, 2], Texels::Mask);
+        assert_eq!(checker, [0, 255, 255, 0, 128]);
+        // MaskLevels adds no more bytes.
+        let mut kept = checker.clone();
+        add_levels(&mut kept, [2, 2], Texels::MaskLevels);
+        assert_eq!(kept, checker);
+
+        // Odd 3x1 row averages by 1/3 each.
+        let mut odd = vec![255, 0, 0];
+        add_mask_mipmaps(&mut odd, [3, 1]);
+        assert_eq!(odd, [255, 0, 0, 85]);
+
+        // Downsampling halves via `mip_sizes` until width <= max_width, matching the mip chain.
+        let size = [13, 5];
+        let src: Vec<u8> = (0..13 * 5).map(|i| ((i * 37) % 256) as u8).collect();
+        let (unchanged_size, unchanged) = downsample_mask(&src, size, 16);
+        assert_eq!((unchanged_size, unchanged), (size, src.clone()));
+        let (small_size, small) = downsample_mask(&src, size, 4);
+        assert_eq!(small_size, [3, 1]);
+        let mut full = src.clone();
+        add_mask_mipmaps(&mut full, size);
+        // Level 0 is 13x5 (65), level 1 is 6x2 (12), level 2 is 3x1 (3) starting at offset 77.
+        assert_eq!(small, &full[65 + 12..65 + 12 + 3]);
+
+        // 16x8 mask downsampled to max_width=4 yields 4x2 of 4x4 block averages.
+        let mut stripes = vec![0u8; 16 * 8];
+        for y in 0..8 {
+            for x in 0..16 {
+                stripes[y * 16 + x] = if x < 8 { 255 } else { 0 };
+            }
+        }
+        let (down_size, down) = downsample_mask(&stripes, [16, 8], 4);
+        assert_eq!(down_size, [4, 2]);
+        assert_eq!(down, [255, 255, 0, 0, 255, 255, 0, 0]);
     }
 }

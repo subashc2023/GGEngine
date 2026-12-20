@@ -1,4 +1,4 @@
-// flat_color.slang returning a float3 color, a float3 motion, and writing a fourth target the view
+// flat_color.slang returning a float3 color, a float3 motion, and writing a fifth target the view
 // doesn't have, all of which the contract refuses.
 
 struct Vertex {
@@ -38,7 +38,8 @@ struct Targets {
     float3 color : SV_Target0;
     uint2 id : SV_Target1;
     float3 motion : SV_Target2;
-    float4 glow : SV_Target3;
+    float4 lit : SV_Target3;
+    float4 glow : SV_Target4;
 };
 
 [shader("fragment")]
@@ -48,6 +49,7 @@ Targets fragment_main(Varyings input) {
     out.color = color.rgb;
     out.id = input.id;
     out.motion = float3(0.0);
+    out.lit = float4(0.0);
     out.glow = color;
     return out;
 }

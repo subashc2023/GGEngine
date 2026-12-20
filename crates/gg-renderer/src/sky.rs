@@ -11,22 +11,23 @@
 //! lights once, as [`SkyImage`] says. The [`atmosphere`]'s sky is prefiltered the same way, from a
 //! cube its sky table makes without the sun's disk.
 
+use std::f32::consts::PI;
 use std::mem::offset_of;
 use std::sync::Arc;
 use std::thread;
 
 use bytemuck::NoUninit;
-use gg_core::math::{Mat4, Quat, Vec2, Vec3, libm, to_degrees};
+use gg_core::math::{Mat4, Quat, Vec2, Vec3, from_half, libm, to_degrees};
 use gg_core::{Result, label};
 use gg_gpu::{
-    Blend, BufferId, ComputePipeline, Device, Format, Frame, Graph, GraphicsDesc, ImageId, Pass,
-    PassId, Pipeline, StorageImage, Target,
+    Blend, ComputePipeline, Device, Format, Frame, Graph, GraphicsDesc, ImageId, Pass, PassId,
+    Pipeline, StorageImage, Target,
 };
 use tracing::{info, warn};
 
 use crate::atmosphere::{self, Lit};
 use crate::light::{LUMINANCE, LightSummary};
-use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, codes, parallel, taa};
+use crate::{RenderLight, RenderLightKind, Texels, Texture, Viewpoint, codes, parallel, taa};
 
 pub(crate) static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sky.spv"));
@@ -66,12 +67,29 @@ const TABLE_SAMPLES: u32 = 512;
 /// Threads across and down per workgroup: `prefilter.slang`'s `numthreads`.
 const GROUP: u32 = 8;
 
-/// Threads per workgroup of the sun's search, the most scan workgroups dispatched, and bytes per
-/// workgroup partial (`[most_bits, most_at, whole_bits, 0]`): `SUN_GROUP` in
-/// `shaders/prefilter.slang`.
-const SUN_GROUP: u64 = 256;
-const SUN_SCAN_GROUPS: u64 = 256;
-const SUN_PARTIAL_BYTES: u64 = 16;
+/// Largest finite IEEE-754 half-float value: `BRIGHTEST` in `shaders/common.slang`.
+const BRIGHTEST: f32 = 65_504.0;
+
+/// Sun detection thresholds, matching the sky prefiltering contract:
+/// - a sun texel must exceed `CONTRAST` times the median luminance of the 6°..12° ring round it;
+/// - excess light within `SUN_REACH` (4°) of that texel must hold at least `SUN_SHARE` (10%) of
+///   the sky's total light.
+const CONTRAST: f32 = 100.0;
+const SUN_SHARE: f32 = 0.1;
+const SUN_REACH: f32 = 4.0 * PI / 180.0;
+const RING_NEAR: f32 = 6.0 * PI / 180.0;
+const RING_FAR: f32 = 12.0 * PI / 180.0;
+
+/// Histogram parameters for the 6°..12° ring log2-luminance median: 8 bins per stop from 2^-16 to
+/// past `BRIGHTEST`, with bin 0 holding anything darker.
+const BINS: usize = 256;
+const RING_LOWEST: f32 = -16.0;
+const RING_PER_STOP: f32 = 8.0;
+
+/// Tolerances for deciding whether a scene's single directional light agrees with an image sky's
+/// detected sun (suppressing `renderer.sky_sun_replaces`).
+const AGREE_ANGLE_DEG: f32 = 5.0;
+const AGREE_CHROMA_DEG: f32 = 15.0;
 
 /// Cosine and sine of `rotation` about +Y, for turning world directions into the unturned sky cube.
 pub(crate) fn turn_vec(rotation: f32) -> [f32; 2] {
@@ -82,12 +100,382 @@ pub(crate) fn turn_vec(rotation: f32) -> [f32; 2] {
     }
 }
 
-/// The buffer an image sky's prefiltering finds its sun into, and its size: 12 32-bit words in
-/// `shaders/prefilter.slang`.
-const SUN: &str = "sky sun";
-const SUN_BYTES: u64 = 48;
+/// An image sky's sun detected on the CPU at texture load.
+///
+/// Carried alongside HDR and BC6H textures so the sky's sun lights on its first showing frame and
+/// prefiltering clamps the sun out of the sky cube without GPU scan or readback passes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkySunData {
+    /// Unit direction toward the brightest texel, round which prefiltering clamps the sun out.
+    pub(crate) peak: Vec3,
+    /// Median luminance of the sky 6° to 12° round `peak`, in sky units.
+    pub(crate) median: f32,
+    /// Unit direction toward the sun, weighted by texel excess over `median`.
+    pub(crate) way: Vec3,
+    /// Sun illuminance facing `way`, in sky units (lux over sky luminance).
+    pub(crate) color: Vec3,
+}
 
-/// An image sky's sun as its prefiltering found it: what it adds over the sky round it.
+impl SkySunData {
+    /// The sun as a [`Found`] light, unturned.
+    pub(crate) fn found(self) -> Found {
+        Found {
+            way: self.way,
+            color: self.color,
+        }
+    }
+}
+
+/// Clamps a channel to `[0.0, BRIGHTEST]`, mapping non-finite values to `0.0`.
+#[inline]
+fn finite_channel(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, BRIGHTEST)
+    } else {
+        0.0
+    }
+}
+
+/// Decodes one `RGBA16F` texel (`8` native-endian bytes) into clamped finite linear RGB.
+#[inline]
+fn decode_hdr_texel(bytes: [u8; 8]) -> Vec3 {
+    let r = finite_channel(from_half(u16::from_ne_bytes([bytes[0], bytes[1]])));
+    let g = finite_channel(from_half(u16::from_ne_bytes([bytes[2], bytes[3]])));
+    let b = finite_channel(from_half(u16::from_ne_bytes([bytes[4], bytes[5]])));
+    Vec3::new(r, g, b)
+}
+
+/// Unit direction for equirectangular texel `(x, y)` center, matching `equirect.slang`.
+#[inline]
+fn texel_way(x: u32, y: u32, width: u32, height: u32) -> Vec3 {
+    let across = 2.0 * PI * ((x as f32 + 0.5) / width as f32 - 0.5);
+    let down = PI * (y as f32 + 0.5) / height as f32;
+    let sin_down = libm::sinf(down);
+    Vec3::new(
+        sin_down * libm::cosf(across),
+        libm::cosf(down),
+        sin_down * libm::sinf(across),
+    )
+}
+
+/// Rows `[first, last)` of an equirectangular image of `height` rows within `reach` radians of
+/// `way`.
+fn rows_near(way: Vec3, reach: f32, height: u32) -> (u32, u32) {
+    let down = libm::acosf(way.y.clamp(-1.0, 1.0));
+    let h = height as f32;
+    let first = libm::floorf((down - reach) / PI * h).clamp(0.0, h) as u32;
+    let last = libm::ceilf((down + reach) / PI * h).clamp(0.0, h) as u32;
+    (first, last)
+}
+
+/// Columns `(start, count)` wrapping modulo `width` that can lie within `reach` radians of `way`,
+/// with a 1-texel margin on each side. Falls back to `(0, width)` near either pole or when the
+/// span covers the full image.
+fn cols_near(way: Vec3, reach: f32, width: u32) -> (u32, u32) {
+    let sin_down = libm::sqrtf(way.x * way.x + way.z * way.z);
+    let sin_reach = libm::sinf(reach);
+    if sin_down <= sin_reach || width <= 2 {
+        return (0, width);
+    }
+    let ratio = sin_reach / sin_down;
+    if ratio >= 0.999 {
+        return (0, width);
+    }
+    let dphi = libm::asinf(ratio);
+    let phi = libm::atan2f(way.z, way.x);
+    let w_f = width as f32;
+    let center_col = (phi / (2.0 * PI) + 0.5) * w_f;
+    let half_cols = dphi / (2.0 * PI) * w_f;
+    let first = libm::floorf(center_col - half_cols) as i64 - 1;
+    let last = libm::ceilf(center_col + half_cols) as i64 + 1;
+    let span = last - first;
+    let w = i64::from(width);
+    if span >= w {
+        return (0, width);
+    }
+    let start = first.rem_euclid(w) as u32;
+    (start, span as u32)
+}
+
+/// Random-access sampler for level 0 of an HDR or BC6H image, caching the last decoded BC6H block.
+enum SkySampler<'a> {
+    Hdr {
+        pixels: &'a [u8],
+        width: usize,
+    },
+    Bc6h {
+        pixels: &'a [u8],
+        blocks_x: u32,
+        cached_bx: u32,
+        cached_by: u32,
+        block: [f32; 48],
+    },
+}
+
+impl SkySampler<'_> {
+    #[inline]
+    fn sample(&mut self, x: u32, y: u32) -> Vec3 {
+        match self {
+            Self::Hdr { pixels, width } => {
+                let offset = (y as usize * *width + x as usize) * 8;
+                let bytes = <[u8; 8]>::try_from(&pixels[offset..offset + 8])
+                    .expect("bounds checked in find_sky_sun");
+                decode_hdr_texel(bytes)
+            }
+            Self::Bc6h {
+                pixels,
+                blocks_x,
+                cached_bx,
+                cached_by,
+                block,
+            } => {
+                let (bx, by) = (x / 4, y / 4);
+                if bx != *cached_bx || by != *cached_by {
+                    let offset = (by as usize * *blocks_x as usize + bx as usize) * 16;
+                    bcdec_rs::bc6h_float(&pixels[offset..offset + 16], block, 12, false);
+                    *cached_bx = bx;
+                    *cached_by = by;
+                }
+                let base = ((y & 3) as usize * 4 + (x & 3) as usize) * 3;
+                Vec3::new(
+                    finite_channel(block[base]),
+                    finite_channel(block[base + 1]),
+                    finite_channel(block[base + 2]),
+                )
+            }
+        }
+    }
+}
+
+/// Finds the sun of an equirectangular HDR or BC6H sky image on the CPU.
+///
+/// Returns `None` immediately for any format other than [`Texels::Hdr`] or [`Texels::Bc6h`], for
+/// empty or truncated images, or when no texel satisfies the sun contrast and light-share rules
+/// described on [`SkyImage`].
+pub fn find_sky_sun(size: [u32; 2], pixels: &[u8], texels: Texels) -> Option<SkySunData> {
+    if !matches!(texels, Texels::Hdr | Texels::Bc6h) {
+        return None;
+    }
+    let [w, h] = size;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let required = match texels {
+        Texels::Hdr => u64::from(w).checked_mul(u64::from(h))?.checked_mul(8)?,
+        Texels::Bc6h => u64::from(w.div_ceil(4))
+            .checked_mul(u64::from(h.div_ceil(4)))?
+            .checked_mul(16)?,
+        _ => return None,
+    };
+    if (pixels.len() as u64) < required {
+        return None;
+    }
+    let _zone = gg_core::zone!();
+
+    let per_sine =
+        (2.0 * std::f64::consts::PI * std::f64::consts::PI / (f64::from(w) * f64::from(h))) as f32;
+    let h_f = h as f32;
+    let w_f = w as f32;
+    let w64 = u64::from(w);
+
+    // Pass 1: find the brightest texel (first in row-major order on tie) and integrate total sky
+    // light over the sphere.
+    let mut most = -1.0_f32;
+    let mut peak_x = 0_u32;
+    let mut peak_y = 0_u32;
+    let mut whole = 0.0_f64;
+
+    match texels {
+        Texels::Hdr => {
+            let row_bytes_len = w as usize * 8;
+            for y in 0..h {
+                let row_omega = f64::from(per_sine * libm::sinf(PI * (y as f32 + 0.5) / h_f));
+                let row_start = y as usize * row_bytes_len;
+                let (row_texels, _) = pixels[row_start..row_start + row_bytes_len].as_chunks::<8>();
+                for (x, &bytes) in row_texels.iter().enumerate() {
+                    let bright = decode_hdr_texel(bytes).dot(LUMINANCE);
+                    whole += f64::from(bright) * row_omega;
+                    if bright > most {
+                        most = bright;
+                        peak_x = x as u32;
+                        peak_y = y;
+                    }
+                }
+            }
+        }
+        Texels::Bc6h => {
+            let blocks_x = w.div_ceil(4);
+            let blocks_y = h.div_ceil(4);
+            let mut block_buf = [0.0_f32; 48];
+            for by in 0..blocks_y {
+                let y0 = by * 4;
+                let max_ly = (h - y0).min(4);
+                let mut row_omegas = [0.0_f64; 4];
+                for (ly, omega) in row_omegas[..max_ly as usize].iter_mut().enumerate() {
+                    let y = y0 + ly as u32;
+                    *omega = f64::from(per_sine * libm::sinf(PI * (y as f32 + 0.5) / h_f));
+                }
+                for bx in 0..blocks_x {
+                    let x0 = bx * 4;
+                    let max_lx = (w - x0).min(4);
+                    let offset = (by as usize * blocks_x as usize + bx as usize) * 16;
+                    bcdec_rs::bc6h_float(&pixels[offset..offset + 16], &mut block_buf, 12, false);
+                    for (ly, &omega) in row_omegas[..max_ly as usize].iter().enumerate() {
+                        let y = y0 + ly as u32;
+                        for lx in 0..max_lx {
+                            let x = x0 + lx;
+                            let base = (ly * 4 + lx as usize) * 3;
+                            let rgb = Vec3::new(
+                                finite_channel(block_buf[base]),
+                                finite_channel(block_buf[base + 1]),
+                                finite_channel(block_buf[base + 2]),
+                            );
+                            let bright = rgb.dot(LUMINANCE);
+                            whole += f64::from(bright) * omega;
+                            if bright > most || (bright == most && (y, x) < (peak_y, peak_x)) {
+                                most = bright;
+                                peak_x = x;
+                                peak_y = y;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    let whole = whole as f32;
+    if most <= 0.0 || whole <= 0.0 || !whole.is_finite() {
+        return None;
+    }
+
+    let peak = texel_way(peak_x, peak_y, w, h);
+    let mut sampler = match texels {
+        Texels::Hdr => SkySampler::Hdr {
+            pixels,
+            width: w as usize,
+        },
+        Texels::Bc6h => SkySampler::Bc6h {
+            pixels,
+            blocks_x: w.div_ceil(4),
+            cached_bx: u32::MAX,
+            cached_by: u32::MAX,
+            block: [0.0; 48],
+        },
+        _ => return None,
+    };
+
+    // Pass 2: build the 6°..12° ring luminance histogram around `peak` and find its median.
+    let cos_ring_near = libm::cosf(RING_NEAR);
+    let cos_ring_far = libm::cosf(RING_FAR);
+    let (r0, r1) = rows_near(peak, RING_FAR, h);
+    let (c0, c_count) = cols_near(peak, RING_FAR, w);
+    let mut ring = [0u32; BINS];
+    let mut ring_count = 0u32;
+    for y in r0..r1 {
+        let down = PI * (y as f32 + 0.5) / h_f;
+        let sin_down = libm::sinf(down);
+        let cos_down = libm::cosf(down);
+        for k in 0..c_count {
+            let sum = u64::from(c0) + u64::from(k);
+            let x = if sum < w64 { sum } else { sum - w64 } as u32;
+            let across = 2.0 * PI * ((x as f32 + 0.5) / w_f - 0.5);
+            let way = Vec3::new(
+                sin_down * libm::cosf(across),
+                cos_down,
+                sin_down * libm::sinf(across),
+            );
+            let cosine = way.dot(peak);
+            if (cos_ring_far..=cos_ring_near).contains(&cosine) {
+                let bright = sampler.sample(x, y).dot(LUMINANCE);
+                let bin = if bright > 0.0 {
+                    let stops = libm::log2f(bright) - RING_LOWEST;
+                    (stops * RING_PER_STOP).clamp(0.0, (BINS - 1) as f32) as usize
+                } else {
+                    0
+                };
+                ring[bin] += 1;
+                ring_count += 1;
+            }
+        }
+    }
+    if ring_count == 0 {
+        return None;
+    }
+    let middle = ring_count / 2;
+    let mut running = 0u32;
+    let mut median = 0.0_f32;
+    for (b, &count) in ring.iter().enumerate() {
+        running += count;
+        if running > middle {
+            median = if b == 0 {
+                0.0
+            } else {
+                libm::exp2f(RING_LOWEST + (b as f32 + 0.5) / RING_PER_STOP)
+            };
+            break;
+        }
+    }
+    if most < CONTRAST * median {
+        return None;
+    }
+
+    // Pass 3: integrate sun illuminance excess and excess-weighted direction within 4° of `peak`.
+    let cos_sun_reach = libm::cosf(SUN_REACH);
+    let (r0, r1) = rows_near(peak, SUN_REACH, h);
+    let (c0, c_count) = cols_near(peak, SUN_REACH, w);
+    let mut added = [0.0_f64; 3];
+    let mut weighted = [0.0_f64; 3];
+    for y in r0..r1 {
+        let down = PI * (y as f32 + 0.5) / h_f;
+        let sin_down = libm::sinf(down);
+        let cos_down = libm::cosf(down);
+        let omega = per_sine * sin_down;
+        for k in 0..c_count {
+            let sum = u64::from(c0) + u64::from(k);
+            let x = if sum < w64 { sum } else { sum - w64 } as u32;
+            let across = 2.0 * PI * ((x as f32 + 0.5) / w_f - 0.5);
+            let way = Vec3::new(
+                sin_down * libm::cosf(across),
+                cos_down,
+                sin_down * libm::sinf(across),
+            );
+            if way.dot(peak) >= cos_sun_reach {
+                let rgb = sampler.sample(x, y);
+                let bright = rgb.dot(LUMINANCE);
+                if bright > median {
+                    let excess_scale = f64::from((bright - median) / bright) * f64::from(omega);
+                    added[0] += f64::from(rgb.x) * excess_scale;
+                    added[1] += f64::from(rgb.y) * excess_scale;
+                    added[2] += f64::from(rgb.z) * excess_scale;
+                    let weight = f64::from(bright - median) * f64::from(omega);
+                    weighted[0] += f64::from(way.x) * weight;
+                    weighted[1] += f64::from(way.y) * weight;
+                    weighted[2] += f64::from(way.z) * weight;
+                }
+            }
+        }
+    }
+
+    let color = Vec3::new(added[0] as f32, added[1] as f32, added[2] as f32);
+    let weighted = Vec3::new(weighted[0] as f32, weighted[1] as f32, weighted[2] as f32);
+    if color.dot(LUMINANCE) < SUN_SHARE * whole
+        || !color.is_finite()
+        || !color.cmpgt(Vec3::ZERO).any()
+    {
+        return None;
+    }
+    let way = weighted.try_normalize()?;
+    Some(SkySunData {
+        peak,
+        median,
+        way,
+        color,
+    })
+}
+
+/// An image sky's sun as found by [`find_sky_sun`]: what it adds over the sky round it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Found {
     /// A unit vector toward it.
@@ -109,40 +497,52 @@ impl Found {
             shadow_distance,
         }
     }
+}
 
-    /// The sun as `source` shows it: turned by an image sky's rotation.
-    fn turned(self, source: &Source) -> Found {
-        let Source::Image { sky, .. } = source else {
-            return self;
-        };
-        let way = Quat::from_rotation_y(sky.rotation) * self.way;
-        Found { way, ..self }
+/// Whether the scene's directional lights agree with an image sky's detected `sun` at `luminance`.
+///
+/// Returns `true` when no directional light is shining, or when a single directional light matches
+/// the sky sun within 5° in direction, within 0.5×..=2.0× in illuminance, and within 15° in RGB
+/// chromaticity (such as a shadow-proxy directional light paired with the sky). Returns `false`
+/// when multiple directional lights are shining or the single light disagrees.
+pub(crate) fn light_agrees_with_sun(lights: &LightSummary, sun: Found, luminance: f32) -> bool {
+    if lights.shining_directional_count == 0 {
+        return true;
     }
+    if lights.shining_directional_count != 1 {
+        return false;
+    }
+    let Some(brightest) = lights.brightest_directional else {
+        return true;
+    };
+    let off_deg = to_degrees(libm::acosf(
+        (-brightest.direction).dot(sun.way).clamp(-1.0, 1.0),
+    ));
+    if off_deg > AGREE_ANGLE_DEG {
+        return false;
+    }
+    let sky_lux = sun.color.dot(LUMINANCE) * luminance;
+    if !(sky_lux > 0.0
+        && sky_lux.is_finite()
+        && (0.5 * sky_lux..=2.0 * sky_lux).contains(&brightest.luminance))
+    {
+        return false;
+    }
+    let Some(a) = brightest.color.try_normalize() else {
+        return false;
+    };
+    let Some(b) = (sun.color * luminance).try_normalize() else {
+        return false;
+    };
+    let chroma_deg = to_degrees(libm::acosf(a.dot(b).clamp(-1.0, 1.0)));
+    chroma_deg <= AGREE_CHROMA_DEG
 }
 
-/// A readback of an image sky's sun, `Sun` in `shaders/prefilter.slang`.
+/// Logs an image sky's sun under a sky whose texel of 1 stands for `luminance`.
 ///
-/// `Some(None)` for a sky without a sun, or a sun of no light or not finite. `None` for no
-/// readback.
-fn found(read: &[u8]) -> Option<Option<Found>> {
-    let (words, _) = read.as_chunks::<4>();
-    let words: &[[u8; 4]; 12] = words.first_chunk()?;
-    let float = |i: usize| f32::from_ne_bytes(words[i]);
-    let vector = |i: usize| Vec3::new(float(i), float(i + 1), float(i + 2));
-    let found = u32::from_ne_bytes(words[3]) != 0;
-    let (way, color) = (vector(4).try_normalize(), vector(8));
-    let lights = color.is_finite() && color.cmpgt(Vec3::ZERO).any();
-    Some(
-        way.filter(|_| found && lights)
-            .map(|way| Found { way, color }),
-    )
-}
-
-/// Logs an image sky's sun as read back, under a sky whose texel of 1 stands for `luminance`.
-///
-/// It logs the sun's illuminance and how high it is, or that the sky has none. It warns of the
-/// directional lights among `lights` the sun lights in place of, by the brightest's angle from the
-/// sun and its illuminance.
+/// Always logs `renderer.sky_sun` once per showing with the sun's illuminance and elevation, or
+/// that the sky has none. Warns `renderer.sky_sun_replaces` only when shining directional lights
+/// disagree with the detected sun or extra directional lights are present.
 pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) {
     let Some(sun) = sun else {
         info!(
@@ -161,7 +561,10 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) 
         elevation,
         "the image sky's sun lights as a light"
     );
-    if let Some(brightest) = lights.brightest_directional {
+    if lights.shining_directional_count > 0
+        && !light_agrees_with_sun(lights, sun, luminance)
+        && let Some(brightest) = lights.brightest_directional
+    {
         let toward = -brightest.direction;
         let off = to_degrees(libm::acosf(toward.dot(sun.way).clamp(-1.0, 1.0)));
         warn!(
@@ -181,19 +584,18 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) 
 /// its brightest texel, within 4° of that texel. There's a sun if that texel is at least 100 times
 /// the median, and what's past it is at least a tenth of the sky's light. So the brightest star of
 /// a starry sky isn't one, nor a lamp in a bright room. The sky's light leaves the sun out. The sun
-/// lights in place of the frame's directional lights, casting shadows as far as the brightest of
-/// them would. It does so from the fourth frame showing the image, and until then the directional
-/// lights light. A sky without a sun, such as an overcast one, lights by all of itself. Paths
-/// traced take the sun from the image with the rest of the sky instead, as Cycles does, and leave
-/// the light out.
+/// lights in place of the frame's directional lights from the first frame showing the image,
+/// casting shadows as far as the brightest of them would. A sky without a sun, such as an overcast
+/// one, lights by all of itself. Paths traced take the sun from the image with the rest of the sky
+/// instead, as Cycles does, and leave the light out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyImage {
     /// Its equirectangular image of the world around.
     ///
     /// The center column is toward +X, a quarter across toward -Z, three quarters toward +Z, and
     /// the top row straight up. Khronos's glTF Sample Renderer and three.js map one the same way.
-    /// It's a color texture, of high dynamic range if [`Texels::Hdr`](crate::Texels::Hdr) or
-    /// [`Texels::Bc6h`](crate::Texels::Bc6h). The view shows and lights by it as its slot shows it,
+    /// It's a color texture, of high dynamic range if [`Texels::Hdr`] or
+    /// [`Texels::Bc6h`]. The view shows and lights by it as its slot shows it,
     /// not while the slot shows a stand-in.
     pub texture: Texture,
     /// The luminance in cd/m² a texel of 1 stands for. The image's colors are multiplied by it
@@ -218,11 +620,13 @@ impl SkyImage {
 /// What a frame prefilters the sky's light from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Source {
-    /// An image sky, with its texture shown for the `shown`th time, `size` texels across and down.
+    /// An image sky, with its texture shown for the `shown`th time, `size` texels across and down,
+    /// and its CPU-detected sun, if any.
     Image {
         sky: SkyImage,
         size: [u32; 2],
         shown: u64,
+        sun: Option<SkySunData>,
     },
     /// The atmosphere, as the frame lights and sees it.
     Atmosphere(Lit),
@@ -239,13 +643,28 @@ impl Source {
         }
     }
 
-    /// An image sky's texture and how many times its slot has changed image. Its sun is found from
-    /// these, at any turn. `None` for the atmosphere.
+    /// An image sky's texture and how many times its slot has changed image. `None` for the
+    /// atmosphere.
     fn showing(&self) -> Option<(u32, u64)> {
         match self {
             Source::Image { sky, shown, .. } => Some((sky.texture.index, *shown)),
             Source::Atmosphere(_) => None,
         }
+    }
+
+    /// An image sky's detected sun turned by [`SkyImage::rotation`], or `None` if it has none or
+    /// is an atmosphere.
+    pub(crate) fn sun(&self) -> Option<Found> {
+        let Source::Image { sky, sun, .. } = self else {
+            return None;
+        };
+        let sun = (*sun)?.found();
+        let way = if sky.rotation == 0.0 {
+            sun.way
+        } else {
+            Quat::from_rotation_y(sky.rotation) * sun.way
+        };
+        Some(Found { way, ..sun })
     }
 
     /// How far the sky is turned about +Y: an image sky's [`SkyImage::rotation`], 0 for the
@@ -317,29 +736,29 @@ impl Default for SkyLit {
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct PrefilterPush {
-    sun: u64,
-    partials: u64,
+    sun_peak: [f32; 3],
+    sun_median: f32,
     source_size: [u32; 2],
     source: u32,
     target: u32,
     size: u32,
     roughness: f32,
     samples: u32,
-    groups: u32,
+    sun_leaves: u32,
 }
 
 const _: () = {
     assert!(size_of::<PrefilterPush>() <= 128);
     assert!(size_of::<PrefilterPush>() == 48);
-    assert!(offset_of!(PrefilterPush, sun) == 0);
-    assert!(offset_of!(PrefilterPush, partials) == 8);
+    assert!(offset_of!(PrefilterPush, sun_peak) == 0);
+    assert!(offset_of!(PrefilterPush, sun_median) == 12);
     assert!(offset_of!(PrefilterPush, source_size) == 16);
     assert!(offset_of!(PrefilterPush, source) == 24);
     assert!(offset_of!(PrefilterPush, target) == 28);
     assert!(offset_of!(PrefilterPush, size) == 32);
     assert!(offset_of!(PrefilterPush, roughness) == 36);
     assert!(offset_of!(PrefilterPush, samples) == 40);
-    assert!(offset_of!(PrefilterPush, groups) == 44);
+    assert!(offset_of!(PrefilterPush, sun_leaves) == 44);
 };
 
 /// `Push` in `shaders/sky.slang`, field for field.
@@ -361,8 +780,6 @@ const _: () = {
 
 /// The pipelines that prefilter the sky and draw it behind the world.
 pub(crate) struct SkyPass {
-    sun_scan: ComputePipeline,
-    sun_reduce: ComputePipeline,
     cube: ComputePipeline,
     downsample: ComputePipeline,
     irradiance: ComputePipeline,
@@ -381,8 +798,6 @@ impl SkyPass {
                     ComputePipeline::new(device, name, PREFILTER, entry)
                 })
             };
-            let sun_scan = compute("sky sun scan", c"sun_scan_main");
-            let sun_reduce = compute("sky sun reduce", c"sun_reduce_main");
             let cube = compute("sky cube", c"cube_main");
             let downsample = compute("sky levels", c"downsample_main");
             let irradiance = compute("sky irradiance", c"irradiance_main");
@@ -399,15 +814,13 @@ impl SkyPass {
                             "sky",
                             SPIRV,
                             c"fragment_main",
-                            Format::HDR.with_ids().with_motion().with_depth(),
+                            Format::HDR.with_ids().with_motion().with_lit().with_depth(),
                             Blend::Opaque,
                         )
                     },
                 )
             });
             Ok(Self {
-                sun_scan: sun_scan.made()?,
-                sun_reduce: sun_reduce.made()?,
                 cube: cube.made()?,
                 downsample: downsample.made()?,
                 irradiance: irradiance.made()?,
@@ -418,70 +831,36 @@ impl SkyPass {
         })
     }
 
-    /// Records `plan`'s passes that find an image sky's sun, read it back, and turn the sky into
-    /// the cube's first level. They're the next passes of `frame`'s graph.
-    ///
-    /// # Errors
-    ///
-    /// - The frames' readback buffer can't be made, as [`Frame::read_back`] says.
+    /// Records `plan`'s pass that turns an image sky into the cube's first level, clamping out any
+    /// CPU-detected sun. It's the next pass of `frame`'s graph.
     ///
     /// # Panics
     ///
     /// - The plan's sky isn't an image.
-    pub(crate) fn image_to_cube(&self, frame: &mut Frame<'_>, plan: &Plan) -> Result<()> {
-        let (Source::Image { sky, .. }, Some(sun)) = (plan.source, plan.sun) else {
+    pub(crate) fn image_to_cube(&self, frame: &mut Frame<'_>, plan: &Plan) {
+        let Source::Image { sky, sun, .. } = plan.source else {
             panic!("an image sky is turned into a cube, and the plan's isn't one");
         };
-        let mut pass = frame.compute(sun.scan);
-        pass.set_pipeline(&self.sun_scan);
-        let push = PrefilterPush {
-            sun: 0,
-            partials: pass.address(sun.partials),
-            source_size: [0; 2],
-            source: sky.texture.index,
-            target: 0,
-            size: 0,
-            roughness: 0.0,
-            samples: 0,
-            groups: sun.groups,
+        let (sun_peak, sun_median, sun_leaves) = match sun {
+            Some(sun) => (sun.peak.to_array(), sun.median, 1),
+            None => ([0.0; 3], 0.0, 0),
         };
-        pass.push_constants(bytemuck::bytes_of(&push));
-        pass.dispatch([sun.groups, 1, 1]);
-        drop(pass);
-        let mut pass = frame.compute(sun.reduce);
-        pass.set_pipeline(&self.sun_reduce);
-        let push = PrefilterPush {
-            sun: pass.address(sun.sun),
-            partials: pass.address(sun.partials),
-            source_size: [0; 2],
-            source: sky.texture.index,
-            target: 0,
-            size: 0,
-            roughness: 0.0,
-            samples: 0,
-            groups: sun.groups,
-        };
-        pass.push_constants(bytemuck::bytes_of(&push));
-        pass.dispatch([1, 1, 1]);
-        drop(pass);
-        frame.read_back(sun.read)?;
         let face = plan.cube_face;
         let mut pass = frame.compute(plan.to_cube);
         pass.set_pipeline(&self.cube);
         let push = PrefilterPush {
-            sun: pass.address(sun.sun),
-            partials: 0,
+            sun_peak,
+            sun_median,
             source_size: [0; 2],
             source: sky.texture.index,
             target: pass.storage(plan.images[0], 0),
             size: face,
             roughness: 0.0,
             samples: 0,
-            groups: 0,
+            sun_leaves,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch([face.div_ceil(GROUP), face.div_ceil(GROUP), 6]);
-        Ok(())
     }
 
     /// Records `plan`'s passes after the cube's first level, which prefilter the cube into the
@@ -495,15 +874,15 @@ impl SkyPass {
             pass.set_pipeline(&self.downsample);
             let size = face >> level;
             let push = PrefilterPush {
-                sun: 0,
-                partials: 0,
+                sun_peak: [0.0; 3],
+                sun_median: 0.0,
                 source_size: [face; 2],
                 source: pass.storage(cube, level - 1),
                 target: pass.storage(cube, level),
                 size,
                 roughness: 0.0,
                 samples: 0,
-                groups: 0,
+                sun_leaves: 0,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(groups(size, 6));
@@ -521,30 +900,30 @@ impl SkyPass {
                 level as f32 / last as f32
             };
             let push = PrefilterPush {
-                sun: 0,
-                partials: 0,
+                sun_peak: [0.0; 3],
+                sun_median: 0.0,
                 source_size: [face; 2],
                 source: sampled,
                 target: pass.storage(specular, level),
                 size,
                 roughness,
                 samples: plan.samples,
-                groups: 0,
+                sun_leaves: 0,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(groups(size, 6));
         }
         pass.set_pipeline(&self.irradiance);
         let push = PrefilterPush {
-            sun: 0,
-            partials: 0,
+            sun_peak: [0.0; 3],
+            sun_median: 0.0,
             source_size: [face; 2],
             source: sampled,
             target: pass.storage(irradiance, 0),
             size: IRRADIANCE,
             roughness: 0.0,
             samples: 0,
-            groups: 0,
+            sun_leaves: 0,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(groups(IRRADIANCE, 6));
@@ -553,15 +932,15 @@ impl SkyPass {
             let mut pass = frame.compute(written);
             pass.set_pipeline(&self.table);
             let push = PrefilterPush {
-                sun: 0,
-                partials: 0,
+                sun_peak: [0.0; 3],
+                sun_median: 0.0,
                 source_size: [0; 2],
                 source: 0,
                 target: pass.storage(table, 0),
                 size: TABLE,
                 roughness: 0.0,
                 samples: TABLE_SAMPLES,
-                groups: 0,
+                sun_leaves: 0,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(groups(TABLE, 1));
@@ -603,17 +982,6 @@ impl SkyPass {
     }
 }
 
-/// Buffers and passes that find an image sky's sun in two compute stages and read it back.
-#[derive(Clone, Copy)]
-struct SunPlan {
-    partials: BufferId,
-    sun: BufferId,
-    scan: PassId,
-    reduce: PassId,
-    read: PassId,
-    groups: u32,
-}
-
 /// What a frame that prefilters the sky runs, as [`SkyLight::plan`] adds it to the graph.
 pub(crate) struct Plan {
     source: Source,
@@ -624,8 +992,6 @@ pub(crate) struct Plan {
     specular_levels: u32,
     /// The cube, the specular light, the diffuse light and the table, among the frame's targets.
     images: [ImageId; 4],
-    /// For an image sky, the scan/reduce sun search and readback.
-    sun: Option<SunPlan>,
     to_cube: PassId,
     /// A pass per level after the cube's first, as many as the cube has. So a frame that
     /// prefilters again, as the atmosphere's sun turns, allocates nothing.
@@ -678,9 +1044,13 @@ pub(crate) const TARGETS: usize = 4;
 #[derive(Default)]
 pub(crate) struct SkyLight {
     cube: Option<StorageImage>,
+    staged_cube: Option<StorageImage>,
     specular: Option<StorageImage>,
+    staged_specular: Option<StorageImage>,
     irradiance: Option<StorageImage>,
+    staged_irradiance: Option<StorageImage>,
     table: Option<StorageImage>,
+    staged_table: Option<StorageImage>,
     tabled: bool,
     /// What the light was prefiltered from, once a frame has prefiltered it.
     from: Option<Source>,
@@ -691,9 +1061,39 @@ impl SkyLight {
     /// sum table.
     pub(crate) fn forget(&mut self) {
         self.cube = None;
+        self.staged_cube = None;
         self.specular = None;
+        self.staged_specular = None;
         self.irradiance = None;
+        self.staged_irradiance = None;
+        self.staged_table = None;
         self.from = None;
+    }
+
+    /// Promotes staged sky images into active slots after `Frames::begin` succeeds.
+    pub(crate) fn commit(&mut self) {
+        if let Some(cube) = self.staged_cube.take() {
+            self.cube = Some(cube);
+        }
+        if let Some(specular) = self.staged_specular.take() {
+            self.specular = Some(specular);
+            self.from = None;
+        }
+        if let Some(irradiance) = self.staged_irradiance.take() {
+            self.irradiance = Some(irradiance);
+        }
+        if let Some(table) = self.staged_table.take() {
+            self.table = Some(table);
+            self.tabled = false;
+        }
+    }
+
+    /// Drops staged sky images without disturbing active images or `from`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged_cube = None;
+        self.staged_specular = None;
+        self.staged_irradiance = None;
+        self.staged_table = None;
     }
 
     /// Whether the light holds what `source` stands for, as [`Source::held_by`] says.
@@ -728,9 +1128,7 @@ impl SkyLight {
 
     /// Makes what a frame needs to prefilter `source`, and adds the passes to `graph`.
     ///
-    /// For an image sky, the first passes find its sun into a buffer the cube's first level reads,
-    /// and its readback comes next. The passes' images are the frame's targets from `first` on, in
-    /// [`SkyLight::targets`]' order:
+    /// The passes' images are the frame's targets from `first` on, in [`SkyLight::targets`]' order:
     ///
     /// - the cube, sized as [`MOST_CUBE`] says, or [`atmosphere::CUBE`] for the atmosphere, with
     ///   its full chain of levels. Its first level's pass samples `sampled`, if given: the
@@ -762,61 +1160,55 @@ impl SkyLight {
         let specular_face = face.clamp(MIN_SPECULAR, MOST_SPECULAR);
         let specular_levels = (specular_face / LEAST_SPECULAR.min(specular_face)).ilog2() + 1;
         let sides = |image: &Option<StorageImage>| image.as_ref().map(StorageImage::size);
-        if sides(&self.cube) != Some([face; 2]) {
-            let cube = StorageImage::new(device, [face; 2], cube_levels, true, "sky cube")?;
-            self.cube = Some(cube);
-        }
-        if sides(&self.specular) != Some([specular_face; 2]) {
-            let specular = [specular_face; 2];
-            let made = StorageImage::new(device, specular, specular_levels, true, "sky specular")?;
-            self.specular = Some(made);
-            self.from = None;
-        }
-        if self.irradiance.is_none() {
-            let made = StorageImage::new(device, [IRRADIANCE; 2], 1, true, "sky irradiance")?;
-            self.irradiance = Some(made);
-        }
-        if self.table.is_none() {
-            let made = StorageImage::new(device, [TABLE; 2], 1, false, "split sum")?;
-            self.table = Some(made);
+        self.rollback();
+        let staged = (|| -> Result<()> {
+            if sides(&self.cube) != Some([face; 2]) {
+                self.staged_cube = Some(StorageImage::new(
+                    device,
+                    [face; 2],
+                    cube_levels,
+                    true,
+                    "sky cube",
+                )?);
+            }
+            if sides(&self.specular) != Some([specular_face; 2]) {
+                self.staged_specular = Some(StorageImage::new(
+                    device,
+                    [specular_face; 2],
+                    specular_levels,
+                    true,
+                    "sky specular",
+                )?);
+            }
+            if self.irradiance.is_none() {
+                self.staged_irradiance = Some(StorageImage::new(
+                    device,
+                    [IRRADIANCE; 2],
+                    1,
+                    true,
+                    "sky irradiance",
+                )?);
+            }
+            if self.table.is_none() {
+                self.staged_table = Some(StorageImage::new(
+                    device,
+                    [TABLE; 2],
+                    1,
+                    false,
+                    "split sum",
+                )?);
+            }
+            Ok(())
+        })();
+        if let Err(error) = staged {
+            self.rollback();
+            return Err(error);
         }
         let images = [0, 1, 2, 3].map(|i| graph.target(first + i));
         let [cube, specular, irradiance, table] = images;
-        let sun = match source {
-            Source::Image { size, .. } => {
-                let texels = u64::from(size[0]) * u64::from(size[1]);
-                let groups = texels.div_ceil(SUN_GROUP).clamp(1, SUN_SCAN_GROUPS) as u32;
-                let partials =
-                    graph.buffer("sky sun partials", u64::from(groups) * SUN_PARTIAL_BYTES);
-                let sun = graph.buffer(SUN, SUN_BYTES);
-                let scan = graph
-                    .compute(label!("sky sun scan"))
-                    .write_buffer(partials)
-                    .add();
-                let reduce = graph
-                    .compute(label!("sky sun reduce"))
-                    .read_buffer(partials)
-                    .write_buffer(sun)
-                    .add();
-                let read = graph.read_back(label!("read sky sun"), sun);
-                Some(SunPlan {
-                    partials,
-                    sun,
-                    scan,
-                    reduce,
-                    read,
-                    groups,
-                })
-            }
-            Source::Atmosphere(_) => None,
-        };
         let to_cube = graph.compute(label!("sky cube")).write(cube);
         let to_cube = match sampled {
             Some(image) => to_cube.sample(image),
-            None => to_cube,
-        };
-        let to_cube = match sun {
-            Some(SunPlan { sun, .. }) => to_cube.read_buffer(sun),
             None => to_cube,
         }
         .add();
@@ -829,7 +1221,8 @@ impl SkyLight {
             .write(specular)
             .write(irradiance)
             .add();
-        let table = (!self.tabled).then(|| graph.compute(label!("split sum")).write(table).add());
+        let table = (!self.tabled || self.staged_table.is_some())
+            .then(|| graph.compute(label!("split sum")).write(table).add());
         Ok(Plan {
             source,
             cube_face: face,
@@ -837,7 +1230,6 @@ impl SkyLight {
             specular_face,
             specular_levels,
             images,
-            sun,
             to_cube,
             levels,
             light,
@@ -854,10 +1246,22 @@ impl SkyLight {
     pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
         let made = "a plan makes the sky's images";
         [
-            self.cube.as_mut().expect(made),
-            self.specular.as_mut().expect(made),
-            self.irradiance.as_mut().expect(made),
-            self.table.as_mut().expect(made),
+            self.staged_cube
+                .as_mut()
+                .or(self.cube.as_mut())
+                .expect(made),
+            self.staged_specular
+                .as_mut()
+                .or(self.specular.as_mut())
+                .expect(made),
+            self.staged_irradiance
+                .as_mut()
+                .or(self.irradiance.as_mut())
+                .expect(made),
+            self.staged_table
+                .as_mut()
+                .or(self.table.as_mut())
+                .expect(made),
         ]
         .map(Target::Storage)
     }
@@ -873,139 +1277,369 @@ impl SkyLight {
     }
 }
 
-/// An image sky's sun, as frames that prefilter the sky find it and read it back two frames later.
-///
-/// It's kept apart from [`SkyLight`], because a frame holds that struct's images as targets while
-/// the readback comes.
+/// Tracks which image sky showing has already logged its sun report.
 #[derive(Default)]
 pub(crate) struct SkySun {
-    /// The first frame that searched an image sky's showing for its sun, and that sky, until that
-    /// frame's readback or a later one's comes.
-    finding: Option<(u64, Source)>,
-    /// The image sky whose sun last read back, and that sun, if it has one, unturned.
-    found: Option<(Source, Option<Found>)>,
+    /// `(texture.index, shown)` of the last image sky showing reported.
+    reported: Option<(u32, u64)>,
 }
 
 impl SkySun {
-    /// The sun of `source`, an image sky, turned as the sky is, once its readback has come and if
-    /// it has one. A turn relights at once by the sun held without searching again.
-    pub(crate) fn of(&self, source: &Source) -> Option<Found> {
-        let (held, sun) = self.found.as_ref()?;
-        let shown = source.showing().is_some() && source.showing() == held.showing();
-        Some(sun.filter(|_| shown)?.turned(source))
-    }
-
-    /// Notes that frame `number` has prefiltered by `plan`, finding an image sky's sun.
-    pub(crate) fn prefiltered(&mut self, plan: &Plan, number: u64) {
-        self.searched(plan.source, number);
-    }
-
-    /// Notes that frame `number` searched `source` for its sun, if it's an image sky.
-    ///
-    /// A search of the same showing still to read back stays. The search is of the image unturned,
-    /// so every frame since found the same sun. A sky turned every frame then reads its sun back
-    /// two frames after it first shows, as a sky held still does.
-    fn searched(&mut self, source: Source, number: u64) {
-        let showing = source.showing();
-        if showing.is_some() && self.finding.is_none_or(|(_, was)| was.showing() != showing) {
-            self.finding = Some((number, source));
+    /// Logs an image sky's sun once per `(texture.index, shown)` showing, ignoring rotation
+    /// changes. Does nothing for an atmosphere.
+    pub(crate) fn report_once(&mut self, source: &Source, luminance: f32, lights: &LightSummary) {
+        let Some(showing) = source.showing() else {
+            return;
+        };
+        if self.reported == Some(showing) {
+            return;
         }
-    }
-
-    /// Takes the sun the frame two before `frame` found and read back, turned as the sky was when
-    /// its search began.
-    ///
-    /// It gives the sun only if that frame found and read it back, as the search or after it, and
-    /// that showing of its image hadn't found it already. `Some(None)` for a sky without a sun. A
-    /// turned sky searches again, and finds the same sun.
-    pub(crate) fn read(&mut self, frame: &Frame<'_>) -> Option<Option<Found>> {
-        let (read, bytes) = frame.buffer_read(SUN);
-        self.take(read, bytes)
-    }
-
-    /// [`SkySun::read`], of what frame `read` read back: `bytes`, none if it didn't search.
-    fn take(&mut self, read: u64, bytes: &[u8]) -> Option<Option<Found>> {
-        let (number, source) = self.finding?;
-        // A frame before the search may have searched another showing. One since searched the
-        // same, or `searched` would have begun the search anew.
-        if read < number {
-            return None;
-        }
-        let sun = found(bytes)?;
-        self.finding = None;
-        let again = (self.found)
-            .is_some_and(|(held, was)| held.showing() == source.showing() && was == sun);
-        self.found = Some((source, sun));
-        (!again).then_some(sun.map(|sun| sun.turned(&source)))
+        self.reported = Some(showing);
+        report(source.sun(), luminance, lights);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use gg_core::math::to_half;
+
     use super::*;
 
-    /// A sun's readback as `sun_main` writes it: whether it was found, its way and its color.
-    fn bytes(found: u32, way: [f32; 3], color: [f32; 3]) -> Vec<u8> {
-        let mut words = [0u32; 12];
-        words[3] = found;
-        for i in 0..3 {
-            words[4 + i] = way[i].to_bits();
-            words[8 + i] = color[i].to_bits();
+    fn hdr_pixels(size: [u32; 2], texel: impl Fn(u32, u32) -> [f32; 3]) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(size[0] as usize * size[1] as usize * 8);
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                let [r, g, b] = texel(x, y);
+                for channel in [r, g, b, 1.0] {
+                    pixels.extend(to_half(channel).to_ne_bytes());
+                }
+            }
         }
-        words.map(u32::to_ne_bytes).concat()
+        pixels
     }
 
-    /// As `sun_main` writes it: a found sun's way, made a unit vector, and its color. None if not
-    /// found, of no light, or of no way.
+    /// Packs a constant-color unsigned BC6H mode-11 block from 10-bit endpoints `[r, g, b]`.
+    fn bc6h_solid(endpoints: [u16; 3]) -> [u8; 16] {
+        let [r, g, b] = endpoints.map(u128::from);
+        (3 | r << 5 | g << 15 | b << 25 | r << 35 | g << 45 | b << 55).to_le_bytes()
+    }
+
     #[test]
-    fn a_found_sun_reads_back_as_its_way_and_color() {
-        let sun = found(&bytes(1, [0.0, 2.0, 0.0], [0.5, 0.4, 0.3]));
-        let up = Found {
-            way: Vec3::Y,
-            color: Vec3::new(0.5, 0.4, 0.3),
+    fn cpu_find_sky_sun_matches_analytic_sun_hdr_and_bc6h() {
+        // Non-HDR/BC6H formats, zero sizes, and truncated slices return None immediately.
+        assert_eq!(find_sky_sun([4, 4], &[0; 64], Texels::Data), None);
+        assert_eq!(find_sky_sun([0, 4], &[], Texels::Hdr), None);
+        assert_eq!(find_sky_sun([4, 0], &[], Texels::Bc6h), None);
+        assert_eq!(find_sky_sun([4, 4], &[0; 16], Texels::Hdr), None);
+        assert_eq!(find_sky_sun([8, 4], &[0; 16], Texels::Bc6h), None);
+
+        // 1. Analytic sunny HDR sky (single sun texel at [256, 40]).
+        let size = [512, 256];
+        let sun_xy = [256_u32, 40_u32];
+        let sun_rgb = Vec3::new(6260.0, 5600.0, 4800.0);
+        let bg = [0.1_f32; 3];
+        let hdr = hdr_pixels(size, |x, y| {
+            if [x, y] == sun_xy {
+                sun_rgb.to_array()
+            } else {
+                bg
+            }
+        });
+        let found = find_sky_sun(size, &hdr, Texels::Hdr).expect("sunny HDR sky has a sun");
+        let expected_way = texel_way(sun_xy[0], sun_xy[1], size[0], size[1]);
+        let angle_deg = to_degrees(libm::acosf(found.way.dot(expected_way).clamp(-1.0, 1.0)));
+        assert!(angle_deg < 0.01, "direction differed by {angle_deg}°");
+        assert!(
+            found.peak.distance(expected_way) < 1e-5,
+            "peak {:?} != {:?}",
+            found.peak,
+            expected_way
+        );
+        let down = PI * (sun_xy[1] as f32 + 0.5) / size[1] as f32;
+        let omega = 2.0 * PI * PI / (size[0] * size[1]) as f32 * libm::sinf(down);
+        let expected_bin = ((libm::log2f(0.1) - RING_LOWEST) * RING_PER_STOP) as usize;
+        let expected_median =
+            libm::exp2f(RING_LOWEST + (expected_bin as f32 + 0.5) / RING_PER_STOP);
+        assert!(
+            (found.median - expected_median).abs() <= 1e-6,
+            "median {} != {expected_median}",
+            found.median
+        );
+        let sun_lum = sun_rgb.dot(LUMINANCE);
+        let expected_color = sun_rgb * ((sun_lum - expected_median) / sun_lum) * omega;
+        for c in 0..3 {
+            let rel = (found.color[c] - expected_color[c]).abs() / expected_color[c];
+            assert!(
+                rel < 1e-3,
+                "channel {c}: got {}, expected {}",
+                found.color[c],
+                expected_color[c]
+            );
+        }
+
+        // 2. Seam (x = 0) and near-pole (y = 4) suns wrap and fall back cleanly.
+        for (label, xy, val) in [
+            ("seam", [0_u32, 32_u32], 8192.0_f32),
+            ("pole", [256_u32, 4_u32], 49_152.0_f32),
+        ] {
+            let sky = hdr_pixels(size, |x, y| if [x, y] == xy { [val; 3] } else { bg });
+            let sun = find_sky_sun(size, &sky, Texels::Hdr).expect(label);
+            let want = texel_way(xy[0], xy[1], size[0], size[1]);
+            let off = to_degrees(libm::acosf(sun.way.dot(want).clamp(-1.0, 1.0)));
+            assert!(off < 0.1, "{label}: off by {off}°");
+        }
+
+        // 3. Overcast / bright cloud (20x contrast < 100x) -> None.
+        let cloud = hdr_pixels(size, |x, y| {
+            if (248..264).contains(&x) && (56..72).contains(&y) {
+                if [x, y] == [256, 64] {
+                    [2.0; 3]
+                } else {
+                    [1.9; 3]
+                }
+            } else {
+                bg
+            }
+        });
+        assert_eq!(find_sky_sun(size, &cloud, Texels::Hdr), None);
+
+        // 4. Starry sky (< 10% total light share per star) -> None.
+        let starry = hdr_pixels(size, |x, y| {
+            if x.is_multiple_of(32) && y.is_multiple_of(32) && (32..=224).contains(&y) {
+                [0.1; 3]
+            } else {
+                [0.0; 3]
+            }
+        });
+        assert_eq!(find_sky_sun(size, &starry, Texels::Hdr), None);
+
+        // 5. NaN / +Inf / -Inf texels never produce a bogus sun or poison a valid sun.
+        let mut corrupt = hdr_pixels(size, |_, _| bg);
+        let write_raw = |buf: &mut [u8], x: u32, y: u32, rgb: [f32; 3]| {
+            let offset = (y as usize * size[0] as usize + x as usize) * 8;
+            for (i, channel) in [rgb[0], rgb[1], rgb[2], 1.0].into_iter().enumerate() {
+                buf[offset + i * 2..offset + i * 2 + 2]
+                    .copy_from_slice(&to_half(channel).to_ne_bytes());
+            }
         };
-        assert_eq!(sun, Some(Some(up)));
-        let light = up.light(1000.0, Some(50.0));
-        assert_eq!(light.direction, Vec3::NEG_Y);
-        assert_eq!(light.color, Vec3::new(500.0, 400.0, 300.0));
-        assert_eq!(found(&bytes(0, [0.0, 1.0, 0.0], [1.0; 3])), Some(None));
-        assert_eq!(found(&bytes(1, [0.0, 1.0, 0.0], [0.0; 3])), Some(None));
-        assert_eq!(found(&bytes(1, [0.0; 3], [1.0; 3])), Some(None));
-        assert_eq!(found(&bytes(1, [0.0, 1.0, 0.0], [f32::NAN; 3])), Some(None));
-        assert_eq!(found(&[]), None);
+        write_raw(&mut corrupt, 10, 10, [f32::NAN; 3]);
+        write_raw(&mut corrupt, 20, 10, [f32::INFINITY; 3]);
+        write_raw(&mut corrupt, 30, 10, [f32::NEG_INFINITY; 3]);
+        assert_eq!(find_sky_sun(size, &corrupt, Texels::Hdr), None);
+
+        let mut sunny_with_nan = hdr.clone();
+        write_raw(&mut sunny_with_nan, 10, 10, [f32::NAN; 3]);
+        write_raw(&mut sunny_with_nan, 20, 10, [f32::INFINITY; 3]);
+        let clean = find_sky_sun(size, &sunny_with_nan, Texels::Hdr).expect("true sun survives");
+        assert!(clean.way.is_finite() && clean.color.is_finite());
+        assert!(to_degrees(libm::acosf(clean.way.dot(expected_way).clamp(-1.0, 1.0))) < 0.01);
+
+        // 6. BC6H block image: 512x256 (128x64 blocks) with one bright 4x4 sun block at (64, 10).
+        let sky_ep = [383_u16, 383, 383];
+        let sun_ep = [892_u16, 880, 860];
+        let sky_block = bc6h_solid(sky_ep);
+        let sun_block = bc6h_solid(sun_ep);
+        let (bx_count, by_count) = (size[0].div_ceil(4), size[1].div_ceil(4));
+        let (sun_bx, sun_by) = (64_u32, 10_u32);
+        let mut bc6h = Vec::with_capacity((bx_count * by_count * 16) as usize);
+        for by in 0..by_count {
+            for bx in 0..bx_count {
+                if bx == sun_bx && by == sun_by {
+                    bc6h.extend_from_slice(&sun_block);
+                } else {
+                    bc6h.extend_from_slice(&sky_block);
+                }
+            }
+        }
+        let bc6h_sun = find_sky_sun(size, &bc6h, Texels::Bc6h).expect("sunny BC6H sky has a sun");
+
+        // Analytic reference from the exact 10-bit unsigned mode-11 decoded colors.
+        let decode_ep = |ep: [u16; 3]| Vec3::from_array(ep.map(|e| from_half(31 * e + 15)));
+        let bg_rgb = decode_ep(sky_ep);
+        let blk_rgb = decode_ep(sun_ep);
+        let bg_bin = ((libm::log2f(bg_rgb.dot(LUMINANCE)) - RING_LOWEST) * RING_PER_STOP) as usize;
+        let ref_median = libm::exp2f(RING_LOWEST + (bg_bin as f32 + 0.5) / RING_PER_STOP);
+        let blk_lum = blk_rgb.dot(LUMINANCE);
+        let mut ref_color = Vec3::ZERO;
+        let mut ref_way = Vec3::ZERO;
+        for ly in 0..4_u32 {
+            let y = sun_by * 4 + ly;
+            let down = PI * (y as f32 + 0.5) / size[1] as f32;
+            let omega = 2.0 * PI * PI / (size[0] * size[1]) as f32 * libm::sinf(down);
+            for lx in 0..4_u32 {
+                let x = sun_bx * 4 + lx;
+                let way = texel_way(x, y, size[0], size[1]);
+                ref_color += blk_rgb * ((blk_lum - ref_median) / blk_lum) * omega;
+                ref_way += way * ((blk_lum - ref_median) * omega);
+            }
+        }
+        let ref_way = ref_way.normalize();
+        let bc6h_off = to_degrees(libm::acosf(bc6h_sun.way.dot(ref_way).clamp(-1.0, 1.0)));
+        assert!(bc6h_off < 0.5, "BC6H sun direction off by {bc6h_off}°");
+        assert!(
+            (bc6h_sun.median - ref_median).abs() <= 1e-3,
+            "BC6H median {} != {ref_median}",
+            bc6h_sun.median
+        );
+        for c in 0..3 {
+            let rel = (bc6h_sun.color[c] - ref_color[c]).abs() / ref_color[c];
+            assert!(
+                rel < 0.02,
+                "BC6H channel {c}: got {}, expected {}",
+                bc6h_sun.color[c],
+                ref_color[c]
+            );
+        }
     }
 
-    /// A sky turned every frame from its first showing reads its sun back from its first search,
-    /// two frames later, and reports it once. The sun then lights turned as the sky is.
+    #[derive(Default)]
+    struct CodeVisit {
+        code: String,
+    }
+
+    impl tracing::field::Visit for CodeVisit {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "code" {
+                value.clone_into(&mut self.code);
+            }
+        }
+
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+    }
+
+    struct CodeCounts {
+        sky_sun: AtomicUsize,
+        replaces: AtomicUsize,
+    }
+
+    impl tracing::Subscriber for CodeCounts {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut visit = CodeVisit::default();
+            event.record(&mut visit);
+            if visit.code == codes::RENDERER_SKY_SUN.as_str() {
+                self.sky_sun.fetch_add(1, Ordering::Relaxed);
+            } else if visit.code == codes::RENDERER_SKY_SUN_REPLACES.as_str() {
+                self.replaces.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
     #[test]
-    fn a_sky_turned_every_frame_finds_its_sun() {
-        let sky = |rotation: f32| Source::Image {
+    fn sky_sun_agreement_warns_only_on_disagreement() {
+        let luminance = 100_000.0_f32;
+        let sun = Found {
+            way: Vec3::new(0.6, 0.8, 0.0).normalize(),
+            color: Vec3::new(1.0, 0.95, 0.85),
+        };
+        let sky_color = sun.color * luminance;
+        let sky_lux = sky_color.dot(LUMINANCE);
+        let dir_light = |direction: Vec3, color: Vec3, shadow_distance| RenderLight {
+            kind: RenderLightKind::Directional,
+            position: Vec3::ZERO,
+            direction,
+            color,
+            range: None,
+            shadow_distance,
+        };
+
+        // 1. 0 directional lights -> agrees.
+        let point = RenderLight {
+            kind: RenderLightKind::Point,
+            position: Vec3::Y,
+            direction: Vec3::NEG_Y,
+            color: Vec3::splat(50.0),
+            range: Some(10.0),
+            shadow_distance: None,
+        };
+        let zero = LightSummary::scan(&[point]);
+        assert!(light_agrees_with_sun(&zero, sun, luminance));
+
+        // 2. 1 agreeing directional light (e.g. shadow proxy with shadow_distance: Some(100.0)).
+        let agreeing_light = dir_light(-sun.way, sky_color, Some(100.0));
+        let agreeing = LightSummary::scan(&[agreeing_light]);
+        assert!(light_agrees_with_sun(&agreeing, sun, luminance));
+        let slight_offset = Quat::from_rotation_z(gg_core::math::to_radians(4.0)) * (-sun.way);
+        let near_agreeing =
+            LightSummary::scan(&[dir_light(slight_offset, sky_color * 1.9, Some(100.0))]);
+        assert!(light_agrees_with_sun(&near_agreeing, sun, luminance));
+
+        // 3. 1 directional light off by 10° -> disagrees.
+        let off_dir = Quat::from_rotation_z(gg_core::math::to_radians(10.0)) * (-sun.way);
+        let off_angle = LightSummary::scan(&[dir_light(off_dir, sky_color, Some(100.0))]);
+        assert!(!light_agrees_with_sun(&off_angle, sun, luminance));
+
+        // 4. 1 directional light 3x brighter or 0.25x dimmer -> disagrees.
+        let too_bright = LightSummary::scan(&[dir_light(-sun.way, sky_color * 3.0, Some(100.0))]);
+        assert!(!light_agrees_with_sun(&too_bright, sun, luminance));
+        let too_dim = LightSummary::scan(&[dir_light(-sun.way, sky_color * 0.25, Some(100.0))]);
+        assert!(!light_agrees_with_sun(&too_dim, sun, luminance));
+
+        // 5. 1 directional light with wrong chromaticity (blue vs warm white) at matching lux -> disagrees.
+        let blue = Vec3::new(0.2, 0.3, 1.0);
+        let blue_matched = blue * (sky_lux / blue.dot(LUMINANCE));
+        let wrong_color = LightSummary::scan(&[dir_light(-sun.way, blue_matched, Some(100.0))]);
+        assert!(!light_agrees_with_sun(&wrong_color, sun, luminance));
+
+        // 6. 2 directional lights even when the brightest agrees -> disagrees.
+        let second = dir_light(Vec3::NEG_Y, sky_color * 0.1, None);
+        let two_lights = LightSummary::scan(&[agreeing_light, second]);
+        assert!(!light_agrees_with_sun(&two_lights, sun, luminance));
+
+        // Verify `report` and `SkySun::report_once` emit `renderer.sky_sun` once per showing
+        // (ignoring rotation) and `renderer.sky_sun_replaces` only on disagreement.
+        let counts = Arc::new(CodeCounts {
+            sky_sun: AtomicUsize::new(0),
+            replaces: AtomicUsize::new(0),
+        });
+        let _other = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::new());
+        let _counts = tracing::subscriber::set_default(Arc::clone(&counts));
+
+        let data = SkySunData {
+            peak: sun.way,
+            median: 0.1,
+            way: sun.way,
+            color: sun.color,
+        };
+        let make_source = |shown: u64, rotation: f32| Source::Image {
             sky: SkyImage {
                 texture: Texture { index: 1 },
-                luminance: 1.0,
+                luminance,
                 rotation,
             },
-            size: [64, 32],
-            shown: 1,
+            size: [512, 256],
+            shown,
+            sun: Some(data),
         };
-        let readback = bytes(1, [1.0, 0.0, 0.0], [0.5; 3]);
-        let mut sun = SkySun::default();
-        let mut reported = Vec::new();
-        // Each frame takes what the frame two before read back, then searches the sky turned on.
-        for number in 1..=6_u64 {
-            let read = number.saturating_sub(2);
-            let bytes: &[u8] = if read > 0 { &readback } else { &[] };
-            if let Some(found) = sun.take(read, bytes) {
-                reported.push((number, found));
-            }
-            sun.searched(sky(0.1 * number as f32), number);
-        }
-        let unturned = Found {
-            way: Vec3::X,
-            color: Vec3::splat(0.5),
-        };
-        assert_eq!(reported, [(3, Some(unturned.turned(&sky(0.1))))]);
-        assert_eq!(sun.of(&sky(0.7)), Some(unturned.turned(&sky(0.7))));
+        let mut reporter = SkySun::default();
+        // Showing 1 with agreeing light: 1 sky_sun info, 0 replaces warnings.
+        reporter.report_once(&make_source(1, 0.0), luminance, &agreeing);
+        // Rotating same showing logs nothing again.
+        reporter.report_once(&make_source(1, 0.7), luminance, &off_angle);
+        assert_eq!(counts.sky_sun.load(Ordering::Relaxed), 1);
+        assert_eq!(counts.replaces.load(Ordering::Relaxed), 0);
+
+        // Showing 2 with disagreeing light: 1 more sky_sun info, 1 replaces warning.
+        reporter.report_once(&make_source(2, 0.0), luminance, &off_angle);
+        assert_eq!(counts.sky_sun.load(Ordering::Relaxed), 2);
+        assert_eq!(counts.replaces.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -1018,6 +1652,7 @@ mod tests {
             },
             size: [128, 64],
             shown,
+            sun: None,
         };
         let base = make(1, 1, 0.0);
         assert!(make(1, 1, 1.25).held_by(&base));
@@ -1041,14 +1676,12 @@ mod tests {
             },
             size: [64, 32],
             shown: 1,
+            sun: None,
         };
         let mut light = SkyLight {
-            cube: None,
-            specular: None,
-            irradiance: None,
-            table: None,
             tabled: true,
             from: Some(source),
+            ..SkyLight::default()
         };
         assert!(light.holds(&source));
         light.forget();

@@ -20,6 +20,7 @@
 //!
 //! [`Frames::begin`]: crate::Frames::begin
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::slice;
 use std::sync::Arc;
@@ -1188,7 +1189,7 @@ pub(super) struct Arena {
     usage: vk::BufferUsageFlags,
     memory: Memory,
     /// Its buffers' debug name.
-    name: String,
+    name: Cow<'static, str>,
     /// The least a new buffer holds.
     least: u64,
     /// Uploads fill the buffer at `current`, then those after it, which are empty.
@@ -1198,11 +1199,14 @@ pub(super) struct Arena {
     used: u64,
     /// What the uploads since it was last emptied took, each from a multiple of the alignment.
     taken: u64,
+    /// Largest single upload since it was last emptied.
+    largest: u64,
     /// The most `taken` has been.
     peak: u64,
-    /// The most `taken` has been in the current window of [`WINDOW`](Self::WINDOW) resets, and
-    /// the resets in it so far.
+    /// The most `taken` (or reserved) has been in the current window of [`WINDOW`](Self::WINDOW)
+    /// resets, the largest single upload in that window, and the resets in it so far.
     recent: u64,
+    recent_largest: u64,
     resets: u32,
 }
 
@@ -1223,12 +1227,12 @@ impl Arena {
             | vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
             | vk::BufferUsageFlags::TRANSFER_SRC;
-        Self::new(
-            usage,
-            Memory::Upload,
-            format!("frame {slot} arena"),
-            1 << 20,
-        )
+        let name = match slot {
+            0 => Cow::Borrowed("frame 0 arena"),
+            1 => Cow::Borrowed("frame 1 arena"),
+            _ => Cow::Owned(format!("frame {slot} arena")),
+        };
+        Self::new(usage, Memory::Upload, name, 1 << 20)
     }
 
     /// Staging, whose buffers hold at least 16 MiB.
@@ -1239,12 +1243,17 @@ impl Arena {
         Self::new(
             usage,
             Memory::Staging,
-            "upload staging".to_owned(),
+            Cow::Borrowed("upload staging"),
             16 << 20,
         )
     }
 
-    fn new(usage: vk::BufferUsageFlags, memory: Memory, name: String, least: u64) -> Self {
+    fn new(
+        usage: vk::BufferUsageFlags,
+        memory: Memory,
+        name: Cow<'static, str>,
+        least: u64,
+    ) -> Self {
         Self {
             usage,
             memory,
@@ -1254,48 +1263,74 @@ impl Arena {
             current: 0,
             used: 0,
             taken: 0,
+            largest: 0,
             peak: 0,
             recent: 0,
+            recent_largest: 0,
             resets: 0,
         }
     }
 
     /// Empties the arena, once the GPU has finished the frame that last used it, and makes room
-    /// for the `reserve` bytes its next uses will take.
+    /// for the `reserve` bytes its next uses will take, whose largest single upload is `largest`.
     ///
     /// An arena that grew past one buffer merges into one with [`room`](Self::room) for the most
-    /// its window's uses took or reserved. So it holds about a quarter more than its uses take, not
-    /// the sum of its doublings. At the end of a window, an arena holding more than twice that room
-    /// shrinks to it. A reserve past the device's buffer limit takes buffers of the limit, one more
-    /// than it fills, for what uploads leave at each buffer's end. Such buffers past what the
-    /// reserve takes are kept until the window's end.
+    /// its window's uses took or reserved when `reserve <= limit`. A reserve past the device's
+    /// buffer limit takes `full` buffers of `limit` at `0..full` and an optional smaller `spare`
+    /// buffer last at index `full`, planned by [`arena_plan`]. At the end of a window, an arena
+    /// holding more than twice its target total shrinks to it, ignoring OOM on shrink.
     ///
-    /// The new buffers are made before the old ones go, and the old ones retire until the GPU has
-    /// finished what used them. If memory has no room for a buffer of that room, it tries one of
-    /// exactly the reserve. If that fails too, it keeps the old buffers, and goes on with them if
-    /// they [take](Self::takes) the reserve. Otherwise it fails, keeping no record of the reserve.
-    pub(super) fn reset(&mut self, device: &Arc<Device>, reserve: u64) -> Result<()> {
+    /// New buffers are built into a temporary list before committing so an allocation failure rolls
+    /// back cleanly without leaking temporary buffers. If existing buffers already [take](Self::takes)
+    /// the reserve, it keeps them and goes on. Otherwise it fails, keeping no record of the reserve.
+    pub(super) fn reset(&mut self, device: &Arc<Device>, reserve: u64, largest: u64) -> Result<()> {
         self.recent = self.recent.max(self.taken);
+        self.recent_largest = self.recent_largest.max(self.largest);
         self.resets += 1;
-        (self.current, self.used, self.taken) = (0, 0, 0);
+        (self.current, self.used, self.taken, self.largest) = (0, 0, 0, 0);
         let limit = device.buffer_limit();
         let window = self.resets >= Self::WINDOW;
+        let effective_largest = if reserve == 0 {
+            0
+        } else if largest == 0 {
+            reserve.min(limit)
+        } else {
+            largest.min(limit)
+        };
         let remade = if reserve > limit {
-            let len = self.buffers.len() as u64;
-            let count = reserve.div_ceil(limit) + 1;
-            if self.takes(reserve, limit) && !(window && len > count) {
+            let (need_full, need_spare) = arena_plan(reserve, largest, limit);
+            if !self.takes_plan(need_full, need_spare, limit) {
+                self.remake_plan(device, need_full, need_spare, limit)
+            } else if window {
+                let peak = self.recent.max(reserve);
+                let peak_largest = self.recent_largest.max(effective_largest);
+                let (target_full, target_spare) = arena_plan(peak, peak_largest, limit);
+                let target_total = (target_full as u64)
+                    .saturating_mul(limit)
+                    .saturating_add(target_spare);
+                if self.held() > target_total.saturating_mul(2) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "shrinking is best-effort; on OOM the arena keeps its existing buffers"
+                    )]
+                    let _ = self.remake_plan(device, target_full, target_spare, limit);
+                }
                 Ok(())
             } else {
-                self.remake(device, limit, count)
+                Ok(())
             }
         } else {
             let room = self.room(self.recent.max(reserve), limit);
             if self.buffers.len() > 1 || self.held() < reserve || (window && self.held() > 2 * room)
             {
-                let exact = reserve.max(self.least);
-                self.remake(device, room, 1).or_else(|error| {
-                    if exact < room && !self.takes(reserve, limit) {
-                        self.remake(device, exact, 1)
+                let exact = reserve.max(self.least).min(limit);
+                let remake_one = |this: &mut Self, bytes: u64| {
+                    let (full, spare) = if bytes == limit { (1, 0) } else { (0, bytes) };
+                    this.remake_plan(device, full, spare, limit)
+                };
+                remake_one(self, room).or_else(|error| {
+                    if exact < room && !self.takes(reserve, largest, limit) {
+                        remake_one(self, exact)
                     } else {
                         Err(error)
                     }
@@ -1304,41 +1339,106 @@ impl Arena {
                 Ok(())
             }
         };
-        if remade.is_err() && !self.takes(reserve, limit) {
+        if remade.is_err() && !self.takes(reserve, largest, limit) {
             return remade;
         }
         self.recent = self.recent.max(reserve);
+        self.recent_largest = self.recent_largest.max(effective_largest);
         if window {
-            (self.recent, self.resets) = (0, 0);
+            (self.recent, self.recent_largest, self.resets) = (0, 0, 0);
         }
         Ok(())
     }
 
-    /// Replaces its buffers with `count` new ones of `size` bytes. If any fails to be made, it
-    /// keeps the buffers it had, and the new ones made go.
-    fn remake(&mut self, device: &Arc<Device>, size: u64, count: u64) -> Result<()> {
-        let (usage, memory, name) = (self.usage, self.memory, &self.name);
-        let mut made = Vec::new();
-        for _ in 0..count {
-            made.push(Buffer::new(device, size, usage, memory, name)?);
-        }
-        self.buffers = made;
-        Ok(())
-    }
-
-    /// Whether its buffers take `reserve` bytes of uploads however a frame splits them, as
-    /// [`upload`](Self::upload) places them.
+    /// Rebuilds the arena to `full` buffers of `limit` bytes at `0..full` followed by an optional
+    /// `spare`-byte buffer at index `full`.
     ///
-    /// An upload that doesn't fit at the end of one buffer moves to the next, leaving the end
-    /// unused. So up to `limit`, the device's buffer limit, one buffer must hold the whole reserve.
-    /// Past it, the reserve takes as many buffers of the limit as [`reset`](Self::reset) makes.
-    fn takes(&self, reserve: u64, limit: u64) -> bool {
+    /// Reuses existing leading `limit`-sized buffers (and an exact-sized trailing spare) where
+    /// possible, building any newly allocated buffers into a temporary list before committing so
+    /// an allocation failure leaves `self.buffers` untouched and destroys the temporary buffers
+    /// immediately.
+    fn remake_plan(
+        &mut self,
+        device: &Arc<Device>,
+        full: usize,
+        spare: u64,
+        limit: u64,
+    ) -> Result<()> {
+        let held_full = self
+            .buffers
+            .iter()
+            .take_while(|buffer| buffer.size() == limit)
+            .count();
+        let reuse_full = held_full.min(full);
+        let reuse_spare = spare > 0
+            && reuse_full == full
+            && self
+                .buffers
+                .get(full)
+                .is_some_and(|buffer| buffer.size() == spare);
+        let need_full = full - reuse_full;
+        let need_spare = spare > 0 && !reuse_spare;
+        let mut added = Vec::with_capacity(need_full + usize::from(need_spare));
+        let (usage, memory, name) = (self.usage, self.memory, &self.name);
+        let make = |added: &mut Vec<Buffer>, bytes: u64| -> Result<()> {
+            match Buffer::new(device, bytes, usage, memory, name.clone()) {
+                Ok(buffer) => {
+                    added.push(buffer);
+                    Ok(())
+                }
+                Err(error) => {
+                    for buffer in added.drain(..) {
+                        // SAFETY: these buffers were created inside this `remake_plan` call and
+                        // have never been referenced by any GPU command.
+                        unsafe { buffer.destroy_immediately() };
+                    }
+                    Err(error)
+                }
+            }
+        };
+        for _ in 0..need_full {
+            make(&mut added, limit)?;
+        }
+        if need_spare {
+            make(&mut added, spare)?;
+        }
+        let keep = reuse_full + usize::from(reuse_spare);
+        self.buffers.truncate(keep);
+        self.buffers.extend(added);
+        Ok(())
+    }
+
+    /// Whether its buffers take `reserve` bytes of uploads (each at most `largest`) however a
+    /// frame splits them, as [`upload`](Self::upload) places them.
+    fn takes(&self, reserve: u64, largest: u64, limit: u64) -> bool {
         if reserve > limit {
-            let count = reserve.div_ceil(limit) + 1;
-            self.buffers.len() as u64 >= count
-                && self.buffers.iter().all(|buffer| buffer.size() == limit)
+            let (full, spare) = arena_plan(reserve, largest, limit);
+            self.takes_plan(full, spare, limit)
         } else {
             reserve == 0 || self.buffers.iter().any(|buffer| buffer.size() >= reserve)
+        }
+    }
+
+    /// Whether its buffers satisfy `(full, spare)` with `full` leading `limit`-sized buffers and
+    /// an optional trailing buffer of at least `spare` bytes.
+    fn takes_plan(&self, full: usize, spare: u64, limit: u64) -> bool {
+        if full == 0 {
+            return spare == 0 || self.buffers.iter().any(|buffer| buffer.size() >= spare);
+        }
+        let held_full = self
+            .buffers
+            .iter()
+            .take_while(|buffer| buffer.size() == limit)
+            .count();
+        if spare == 0 {
+            held_full >= full
+        } else {
+            held_full > full
+                || (held_full == full
+                    && self
+                        .buffers
+                        .get(full)
+                        .is_some_and(|buffer| buffer.size() >= spare))
         }
     }
 
@@ -1369,6 +1469,7 @@ impl Arena {
         self.current = 0;
         self.used = 0;
         self.taken = 0;
+        self.largest = 0;
     }
 
     /// The bytes of its buffers.
@@ -1404,6 +1505,7 @@ impl Arena {
         buffer.write(offset, bytes);
         self.used = offset + size;
         self.taken += size.next_multiple_of(Self::ALIGNMENT);
+        self.largest = self.largest.max(size);
         self.peak = self.peak.max(self.taken);
         Ok(Upload {
             buffer: buffer.raw(),
@@ -1417,7 +1519,7 @@ impl Arena {
 
     /// Adds a buffer of `size` bytes, which uploads fill next.
     fn grow(&mut self, device: &Arc<Device>, size: u64) -> Result<()> {
-        let buffer = Buffer::new(device, size, self.usage, self.memory, &self.name)?;
+        let buffer = Buffer::new(device, size, self.usage, self.memory, self.name.clone())?;
         self.buffers.push(buffer);
         self.current = self.buffers.len() - 1;
         self.used = 0;
@@ -1430,6 +1532,66 @@ impl Arena {
             buffer.flush()?;
         }
         Ok(())
+    }
+}
+
+/// Rounds a non-zero arena buffer size up to 64 KiB, capped at `limit`.
+fn arena_buffer_size(bytes: u64, limit: u64) -> u64 {
+    if bytes == 0 {
+        return 0;
+    }
+    bytes
+        .checked_next_multiple_of(64 << 10)
+        .unwrap_or(u64::MAX)
+        .min(limit)
+}
+
+/// Plans `(full, spare)` buffers for an arena reserving `reserve` bytes whose largest single
+/// upload is `largest`, under per-buffer limit `limit`.
+///
+/// Full buffers are `limit` bytes each at `0..full`, followed by an optional smaller `spare`
+/// buffer at index `full` (`0` for none). Guarantees worst-case Next-Fit packing never overflows
+/// into an unallocated buffer.
+pub(super) fn arena_plan(reserve: u64, largest: u64, limit: u64) -> (usize, u64) {
+    if reserve == 0 || limit == 0 {
+        return (0, 0);
+    }
+    if reserve <= limit {
+        let size = arena_buffer_size(reserve, limit);
+        return if size == limit { (1, 0) } else { (0, size) };
+    }
+    let m = if largest == 0 {
+        reserve.min(limit)
+    } else {
+        largest.clamp(Arena::ALIGNMENT.min(limit), limit)
+    };
+    let (k, guaranteed) = if m <= limit / 2 {
+        let step = limit - m;
+        let k = (reserve - limit).div_ceil(step);
+        let guaranteed = u128::from(k) * u128::from(step);
+        (k, guaranteed)
+    } else {
+        let guaranteed_at = |k: u64| -> u128 {
+            u128::from(k / 2) * u128::from(limit) + u128::from(k % 2) * u128::from(limit - m)
+        };
+        let target = u128::from(reserve - limit);
+        let mut k = 2 * ((reserve - limit) / limit);
+        while guaranteed_at(k) < target {
+            k += 1;
+        }
+        (k, guaranteed_at(k))
+    };
+    let rem = u128::from(reserve).saturating_sub(guaranteed) as u64;
+    let spare = if rem == 0 {
+        0
+    } else {
+        arena_buffer_size(rem, limit)
+    };
+    let k = usize::try_from(k).expect("arena buffer count fits in usize");
+    if spare == limit {
+        (k + 1, 0)
+    } else {
+        (k, spare)
     }
 }
 
@@ -1537,5 +1699,137 @@ mod tests {
         assert_eq!(buffer_part(0, 100, 3), 16);
         assert_eq!(buffer_part(0, 12, 3), 12);
         assert_eq!(buffer_part(0, 100, 1 << 20), 100);
+    }
+
+    /// Simulates [`Arena::upload`]'s Next-Fit placement across `(full, spare)` buffers of `limit`,
+    /// returning whether every upload fit without growing.
+    fn fits_plan(full: usize, spare: u64, limit: u64, uploads: &[u64]) -> bool {
+        let mut caps = vec![limit; full];
+        if spare > 0 {
+            caps.push(spare);
+        }
+        let (mut current, mut used) = (0usize, 0u64);
+        for &size in uploads {
+            let offset = used.next_multiple_of(Arena::ALIGNMENT);
+            if caps.get(current).is_none_or(|&cap| offset + size > cap) {
+                let Some(next) = (current + 1..caps.len()).find(|&i| size <= caps[i]) else {
+                    return false;
+                };
+                current = next;
+                used = size;
+            } else {
+                used = offset + size;
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn arena_plan_sizes_spare_by_largest_upload_and_satisfies_worst_case_packing() {
+        const MIB: u64 = 1 << 20;
+        const KIB: u64 = 1 << 10;
+        let limit = 3 * MIB;
+
+        // Zero and single-buffer reserves.
+        assert_eq!(arena_plan(0, 0, limit), (0, 0));
+        assert_eq!(arena_plan(100, 100, limit), (0, 64 * KIB));
+        assert_eq!(arena_plan(2 * MIB, 2 * MIB, limit), (0, 2 * MIB));
+        assert_eq!(arena_plan(limit, limit, limit), (1, 0));
+        assert_eq!(arena_plan(limit - 1, 64 * KIB, limit), (1, 0));
+
+        // m <= limit / 2: spare is strictly smaller than `limit`.
+        assert_eq!(arena_plan(4 * MIB, 256 * KIB, limit), (1, 1280 * KIB));
+        assert_eq!(arena_plan(4 * MIB, MIB, limit), (1, 2 * MIB));
+        // Spare rounding to `limit` normalizes to `(k + 1, 0)`.
+        assert_eq!(arena_plan(5 * MIB, MIB, limit), (2, 0));
+
+        // m > limit / 2 and largest == 0 (conservative fallback to limit).
+        assert_eq!(arena_plan(4 * MIB, 0, limit), (2, MIB));
+        assert_eq!(arena_plan(4 * MIB, 4 * MIB, limit), (2, MIB));
+        assert_eq!(arena_plan(6 * MIB, 0, limit), (3, 0));
+        assert_eq!(arena_plan(7 * MIB, 0, limit), (4, MIB));
+        assert_eq!(arena_plan(7 * MIB, 2 * MIB, limit), (4, 0));
+        assert_eq!(arena_plan(3584 * KIB, 2 * MIB, limit), (1, 2560 * KIB));
+
+        // Adversarial worst-case packing check across both regimes.
+        for &(reserve, largest) in &[
+            (4 * MIB, 64 * KIB),
+            (4 * MIB, 256 * KIB),
+            (4 * MIB, MIB),
+            (4 * MIB, 2 * MIB),
+            (4 * MIB, 3 * MIB),
+            (7 * MIB, 256 * KIB),
+            (7 * MIB, 2 * MIB),
+            (7 * MIB, 3 * MIB),
+            (10 * MIB, 512 * KIB),
+            (10 * MIB, 2 * MIB),
+            (10 * MIB, 0),
+        ] {
+            let (full, spare) = arena_plan(reserve, largest, limit);
+            let max_item = if largest == 0 {
+                reserve.min(limit)
+            } else {
+                largest.clamp(Arena::ALIGNMENT, limit)
+            };
+
+            // Pattern 1: uniform `max_item` chunks + remainder.
+            let mut uniform = Vec::new();
+            let mut left = reserve;
+            while left > 0 {
+                let chunk = left.min(max_item);
+                uniform.push(chunk);
+                left -= chunk.next_multiple_of(Arena::ALIGNMENT).min(left);
+            }
+            assert!(
+                fits_plan(full, spare, limit, &uniform),
+                "uniform failed for reserve={reserve}, largest={largest}, plan=({full}, {spare})"
+            );
+
+            // Pattern 2: alternating tiny (16 B) + `max_item` to trigger worst-case Next-Fit spills.
+            let mut alternating = Vec::new();
+            let mut left = reserve;
+            let mut tiny = true;
+            while left > 0 {
+                let chunk = if tiny {
+                    left.min(Arena::ALIGNMENT)
+                } else {
+                    left.min(max_item)
+                };
+                alternating.push(chunk);
+                left -= chunk.next_multiple_of(Arena::ALIGNMENT).min(left);
+                tiny = !tiny;
+            }
+            assert!(
+                fits_plan(full, spare, limit, &alternating),
+                "alternating failed for reserve={reserve}, largest={largest}, plan=({full}, {spare})"
+            );
+
+            // Pattern 3: fill just past `limit - max_item` then emit `max_item` to waste `max_item - 16`
+            // bytes at the tail of every full buffer.
+            let mut tail_waste = Vec::new();
+            let mut left = reserve;
+            let filler = (limit - max_item + Arena::ALIGNMENT).min(max_item);
+            let mut in_buf = 0u64;
+            while left > 0 {
+                let want = if in_buf + max_item <= limit {
+                    filler
+                } else {
+                    max_item
+                };
+                let chunk = left.min(want);
+                tail_waste.push(chunk);
+                let step = chunk.next_multiple_of(Arena::ALIGNMENT);
+                if in_buf + step > limit {
+                    in_buf = step;
+                } else {
+                    in_buf += step;
+                }
+                left -= step.min(left);
+            }
+            assert!(
+                fits_plan(full, spare, limit, &tail_waste),
+                "tail_waste failed for reserve={reserve}, largest={largest}, plan=({full}, {spare})"
+            );
+        }
     }
 }

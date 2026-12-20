@@ -44,6 +44,20 @@ impl UiPass {
         match ui.0 {}
     }
 
+    pub(crate) fn prepare_textures(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    pub(crate) fn rollback_textures(&mut self) {}
+
+    pub(crate) fn texture_upload_bytes(&self) -> (u64, u64) {
+        (0, 0)
+    }
+
+    pub(crate) fn frame_upload_bytes(ui: &EguiFrame<'_>) -> (u64, u64) {
+        match ui.0 {}
+    }
+
     pub(crate) fn write_textures(&mut self, _: &mut Frame<'_>) -> Result<()> {
         Ok(())
     }

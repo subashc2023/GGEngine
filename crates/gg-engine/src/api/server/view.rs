@@ -591,7 +591,7 @@ fn frame_image(image: &gg_renderer::FrameImage) -> gg_api::FrameImage {
     gg_api::FrameImage {
         name: image.name.to_owned(),
         kind: match image.kind {
-            ImageKind::Color => Api::Color,
+            ImageKind::Color | ImageKind::Lit => Api::Color,
             ImageKind::Hdr => Api::Hdr,
             ImageKind::Ids => Api::Ids,
             ImageKind::Motion => Api::Motion,

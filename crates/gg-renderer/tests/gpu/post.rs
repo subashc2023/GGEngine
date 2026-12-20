@@ -4607,3 +4607,165 @@ pub(crate) fn lenses_vignette_fringe_and_grain_the_view() {
     let together = render(&squares, 0.3, all, 1).remove(0);
     compare("lens", WIDTH, HEIGHT, &together);
 }
+
+/// Auto-exposure meters only lit pixels (`ImageKind::Lit`, `SV_Target3`).
+///
+/// 1. A 100% unlit view (bright unlit sprites, unlit model, bright clear color) produces zero
+///    exposure drift from its starting `EV100 = 12.0` across 30 frames.
+/// 2. A mostly-unlit view (85% bright unlit sprites and emissive-only model over a 15% lit patch
+///    at `EV100 = 10.0`) settles within 0.15 stops of the lit patch's exposure, matching the
+///    overlay-free control at both native resolution and `render_scale = 0.75` under TAA.
+pub(crate) fn auto_exposure_meters_only_lit_pixels() {
+    const SIZE: u32 = 128;
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = Viewpoint::default();
+    let quad = |cx: f32, cy: f32, w: f32, h: f32, z: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(w, h, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(cx, cy, z),
+        )
+    };
+    let auto_exposure = AutoExposure {
+        min: 0.0,
+        max: 18.0,
+        compensation: 0.0,
+        speed_up: 100.0,
+        speed_down: 100.0,
+        low_percentile: 0.1,
+        high_percentile: 0.9,
+    };
+
+    // 1. 100% unlit scene: bright unlit sprite + bright unlit model + bright clear color.
+    {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let unlit_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(20.0, 20.0, 20.0, 1.0),
+            unlit: true,
+            ..Material::default()
+        });
+        let unlit_model =
+            MeshDraw::with_material(square, unlit_mat, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_sprite(
+            quad(-0.65, 0.0, 0.7, 2.0, 0.0),
+            Sprite {
+                color: Vec4::new(50.0, 50.0, 50.0, 1.0),
+                ..Sprite::default()
+            },
+        );
+        draws.push_draw(quad(0.05, 0.0, 0.7, 2.0, -0.2), &unlit_model, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let starting_scale = gg_renderer::light_scale(12.0);
+        let mut first = None;
+        let mut time = 0.0;
+        for frame in 0..30 {
+            time += 0.1;
+            let data = RenderData {
+                clear_color: [0.8, 0.8, 0.8, 1.0],
+                exposure: starting_scale,
+                auto_exposure: Some(auto_exposure),
+                time,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            let got = renderer.exposure();
+            let anchor = *first.get_or_insert(got);
+            assert!(
+                (got - starting_scale).abs() <= starting_scale * 1e-5,
+                "frame {frame}: unlit scene exposure {got} drifted from starting {starting_scale}"
+            );
+            assert_eq!(
+                got, anchor,
+                "frame {frame}: unlit scene exposure drifted from {anchor} to {got}"
+            );
+        }
+        shut_down(renderer);
+    }
+
+    // 2. Mostly-unlit view: 15.2% lit patch at EV100 = 10.0 (128 cd/m^2) + 84.8% bright unlit
+    // sprites and emissive-only model, verified against an overlay-free control and at 0.75x TAA.
+    let settle_ev = |with_overlays: bool, antialiasing: Antialiasing, render_scale: f32| -> f32 {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                color: Vec3::splat(128.0 * PI),
+                ..sun(Vec3::NEG_Z, None)
+            }],
+            ..Stores::default()
+        };
+        let square = model_square(&mut stores.meshes);
+        let lit_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let lit_patch =
+            MeshDraw::with_material(square, lit_mat, &stores.materials, &mut stores.shaders);
+        let emissive_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            emissive: Vec3::splat(200.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let emissive_model =
+            MeshDraw::with_material(square, emissive_mat, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        // 15.2% lit patch: x in [-1.0, -0.22], y in [-1.0, -0.22].
+        draws.push_draw(quad(-0.61, -0.61, 0.78, 0.78, -0.5), &lit_patch, 0);
+        if with_overlays {
+            // 61.0% bright unlit sprite: x in [-0.22, 1.0], y in [-1.0, 1.0].
+            draws.push_sprite(
+                quad(0.39, 0.0, 1.22, 2.0, 0.0),
+                Sprite {
+                    color: Vec4::new(200.0, 200.0, 200.0, 1.0),
+                    ..Sprite::default()
+                },
+            );
+            // 23.8% bright emissive-only surface: x in [-1.0, -0.22], y in [-0.22, 1.0].
+            draws.push_draw(quad(-0.61, 0.39, 0.78, 1.22, -0.2), &emissive_model, 0);
+        }
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+        let mut time = 0.0;
+        for _ in 0..16 {
+            time += 0.1;
+            let data = RenderData {
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                exposure: gg_renderer::light_scale(14.0),
+                auto_exposure: Some(auto_exposure),
+                antialiasing,
+                render_scale,
+                time,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let ev100 = -math::libm::log2f(1.2 * renderer.exposure());
+        shut_down(renderer);
+        ev100
+    };
+
+    let control_ev = settle_ev(false, Antialiasing::None, 1.0);
+    let overlay_ev = settle_ev(true, Antialiasing::None, 1.0);
+    let scaled_taa_ev = settle_ev(true, Antialiasing::Taa, 0.75);
+    assert!(
+        (control_ev - 10.0).abs() < 0.05,
+        "lit patch control settled at EV100 {control_ev}, not 10.0"
+    );
+    assert!(
+        (overlay_ev - 10.0).abs() < 0.15 && (overlay_ev - control_ev).abs() < 0.15,
+        "mostly-unlit view settled at EV100 {overlay_ev}, expected within 0.15 stops of 10.0 / \
+         control {control_ev}"
+    );
+    assert!(
+        (scaled_taa_ev - 10.0).abs() < 0.15 && (scaled_taa_ev - control_ev).abs() < 0.15,
+        "mostly-unlit 0.75x TAA view settled at EV100 {scaled_taa_ev}, expected within 0.15 stops \
+         of 10.0 / control {control_ev}"
+    );
+}

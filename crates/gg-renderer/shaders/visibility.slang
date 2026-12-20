@@ -26,6 +26,7 @@
 
 [[vk::binding(0, 0)]] Texture2D<uint2> visibilities[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
+[[vk::binding(2, 0)]] [format("rgba8")] RWTexture2DArray<float4> lit_images[];
 
 // What the shading reads of the view and its culling.
 struct Shading {
@@ -61,13 +62,13 @@ struct ShadePush {
     // the material's index, then the tint, then the emissive.
     float4x4* transforms;
     uint* params;
-    // The visibility buffer, bindless, and the view's colors (or normals) and motion, storage
-    // images. `motion` is `NO_MOTION` when `shade_main` skips writing motion already written
-    // earlier.
+    // The visibility buffer, bindless, and the view's colors (or normals), motion and lit-pixel
+    // mask, storage images. `motion` is `NO_MOTION` when `shade_main` skips writing motion already
+    // written earlier; `lit` is `NO_LIT` in `normal_main` and `motion_main`.
     uint visibility;
     uint target;
     uint motion;
-    uint unused;
+    uint lit;
 };
 [[vk::push_constant]] ConstantBuffer<ShadePush> push;
 
@@ -76,6 +77,8 @@ static const uint GROUP = 8;
 // Sentinel for `ShadePush::motion` when no motion is written: `NO_MOTION` in
 // src/mesh/visibility.rs. Storage slots start at 0, so 0 cannot mean none.
 static const uint NO_MOTION = 0xFFFFFFFF;
+// Sentinel for `ShadePush::lit` when no lit mask is written: `NO_LIT` in src/mesh/visibility.rs.
+static const uint NO_LIT = 0xFFFFFFFF;
 
 // A corner of the triangle a pixel shows, as the draw placed it.
 struct Placed {
@@ -278,6 +281,9 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
         if (push.motion != NO_MOTION) {
             storage[push.motion][at] = float4(0.0);
         }
+        if (push.lit != NO_LIT) {
+            lit_images[push.lit][at] = float4(0.0);
+        }
         return;
     }
     // Loaded whole for its addresses, as model.slang's `shadow_main` says why; the rest read
@@ -307,10 +313,15 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
                                          shown.normal_down);
     float verified_sky;
     float4 reflected = reflection(frame, pixel.xy, roughness, verified_sky);
+    bool is_lit;
     storage[push.target][at] =
         lit(frame, whole.lights, whole.coat, material, shown.world, shown.geometric, shown.normal,
             shown.tangent, shown.front, color, surface, roughness, mapped, occlusion, emission,
-            reflected, pixel.xy, true, true, mat_occlusion, verified_sky);
+            reflected, pixel.xy, true, true, mat_occlusion, verified_sky, is_lit);
+    if (push.lit != NO_LIT) {
+        float v = is_lit ? 1.0 : 0.0;
+        lit_images[push.lit][at] = float4(v, v, v, 1.0);
+    }
 }
 
 // Each pixel's unit normal in the world, as shading turns it, with its normal map's bumps, in RGB,

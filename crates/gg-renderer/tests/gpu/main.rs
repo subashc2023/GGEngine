@@ -79,6 +79,7 @@ fn main() -> ExitCode {
         canvas_ui::circles_match_their_reference,
         canvas_ui::panels_match_their_reference,
         canvas_ui::a_panel_shows_through_its_mask_once_that_has_streamed,
+        canvas_ui::r8_mask_texture_renders_with_mipmaps_and_quarter_memory,
         canvas_ui::text_matches_its_reference,
         canvas_ui::text_effects_match_their_reference,
         canvas_ui::the_canvas_matches_its_reference,
@@ -111,6 +112,7 @@ fn main() -> ExitCode {
         post::a_moving_pixel_art_cut_sprite_glides_without_flicker_under_taa,
         post::auto_exposed_frames_match_their_reference,
         post::auto_exposure_does_not_cycle_on_a_histogram_bin_boundary,
+        post::auto_exposure_meters_only_lit_pixels,
         post::depth_of_field_blurs_what_is_off_its_focus,
         post::tilt_shift_blurs_the_rows_past_its_band,
         post::depth_of_field_spreads_bright_points_into_even_discs,
@@ -184,6 +186,7 @@ fn main() -> ExitCode {
         bounce_light::bounce_light_skyless_rough_metal_receives_specular_bounce,
         lighting_sky::specular_glossiness_shades_as_its_metallic_roughness_equal,
         lighting_sky::a_skys_sun_lights_once,
+        lighting_sky::image_sky_sun_lights_on_its_first_showing_frame,
         lighting_sky::a_skys_bright_cloud_isnt_its_sun,
         lighting_sky::a_starry_sky_has_no_sun,
         lighting_sky::a_turned_sky_shows_and_lights_as_its_image_turned,
@@ -233,6 +236,8 @@ fn main() -> ExitCode {
         occlusion_reflections::rt_reflections_zero_misses_clean_sync_validation,
         occlusion_reflections::rt_reflections_mirror_floor_has_no_ao_contact_halo,
         occlusion_reflections::reflections_in_fog_are_not_double_fogged_and_match_rt,
+        occlusion_reflections::rt_reflections_use_ray_cone_mip_lod_and_regularize_hit_roughness,
+        occlusion_reflections::rt_reflections_shade_more_than_256_off_frustum_point_lights,
         lighting_sky::views_show_parts_of_shading_and_images_in_place_of_light,
         lighting_sky::a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials,
         lighting_sky::the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect,
@@ -244,6 +249,7 @@ fn main() -> ExitCode {
         fog_glass::fogged_scenes_match_their_reference,
         fog_glass::fog_takes_the_suns_shadows,
         fog_glass::fog_under_a_roof_takes_none_of_the_skys_light,
+        fog_glass::far_fog_past_volume_reach_carries_covered_sky_share,
         fog_glass::a_slot_lets_in_less_of_the_sky_than_the_open,
         fog_glass::volumetric_fog_settles_in_a_still_view,
         fog_glass::volumetric_fog_holds_a_shadows_edge_in_a_still_view,
@@ -413,6 +419,8 @@ fn main() -> ExitCode {
         occlusion_reflections::rt_reflections_zero_misses_clean_sync_validation,
         occlusion_reflections::rt_reflections_mirror_floor_has_no_ao_contact_halo,
         occlusion_reflections::reflections_in_fog_are_not_double_fogged_and_match_rt,
+        occlusion_reflections::rt_reflections_use_ray_cone_mip_lod_and_regularize_hit_roughness,
+        occlusion_reflections::rt_reflections_shade_more_than_256_off_frustum_point_lights,
     );
     support::WALKED.store(false, Ordering::Relaxed);
     run!(
@@ -452,6 +460,11 @@ fn main() -> ExitCode {
         streaming::a_scene_whose_tables_grow_halfway_holds_nothing_it_made,
         streaming::a_scene_that_empties_its_last_slot_draws_again,
         streaming::records_of_emptied_slots_hold_no_room,
+        streaming::carried_images_sky_and_pixels_oom_skip_without_ending_run,
+        streaming::scene_and_sprite_tables_shrink_after_window_half_empty,
+        streaming::streaming_oom_defers_assets_and_resumes_when_memory_frees,
+        streaming::world_oom_draws_canvas_without_world_and_retries_when_world_shrinks,
+        streaming::world_oom_still_ends_when_canvas_fallback_cannot_fit,
     );
     // Models' shading again, by meshlets through the visibility buffer, against the same
     // references.
@@ -469,6 +482,7 @@ fn main() -> ExitCode {
         lighting_sky::coarse_smooth_spheres_pass_the_white_furnace,
         lighting_sky::specular_glossiness_shades_as_its_metallic_roughness_equal,
         lighting_sky::a_skys_sun_lights_once,
+        lighting_sky::image_sky_sun_lights_on_its_first_showing_frame,
         lighting_sky::atmospheres_match_their_references,
         occlusion_reflections::ambient_occlusion_darkens_the_skys_light_near_what_hides_it,
         occlusion_reflections::ambient_occlusion_leaves_the_lights_alone,
@@ -488,6 +502,8 @@ fn main() -> ExitCode {
         occlusion_reflections::rt_reflections_zero_misses_clean_sync_validation,
         occlusion_reflections::rt_reflections_mirror_floor_has_no_ao_contact_halo,
         occlusion_reflections::reflections_in_fog_are_not_double_fogged_and_match_rt,
+        occlusion_reflections::rt_reflections_use_ray_cone_mip_lod_and_regularize_hit_roughness,
+        occlusion_reflections::rt_reflections_shade_more_than_256_off_frustum_point_lights,
         lighting_sky::views_show_parts_of_shading_and_images_in_place_of_light,
         lighting_sky::the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect,
         lighting_sky::a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel,

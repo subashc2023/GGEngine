@@ -1344,6 +1344,7 @@ version = "0.1.0"
 dependencies = [
  "ahash",
  "arrayvec",
+ "bcdec_rs",
  "bitflags 2.13.2",
  "bytemuck",
  "egui",

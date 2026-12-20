@@ -3591,3 +3591,127 @@ pub(crate) fn behind_glass_mip_pyramid_builds_only_for_rough_glass() {
 
     shut_down(renderer);
 }
+
+/// Far closed-form fog past `fog.volume` carries the final slice's temporally blended sky share.
+///
+/// Inside a long dark covered hall (roof spanning 0..45 m along `-Z`) under a bright ambient sky
+/// with volumetric fog reaching 15 m, both a near covered wall (12 m) and the far back wall
+/// (35 m, past `fog.reach`) stay dark (< 0.25x the uncovered far wall's linear luminance), while
+/// the uncovered control's far wall receives full sky fog.
+pub(crate) fn far_fog_past_volume_reach_carries_covered_sky_share() {
+    const SIZE: [u32; 2] = [96, 64];
+    let fog = Fog {
+        density: 0.05,
+        falloff: 0.0,
+        start: 0.0,
+        luminance: 1.0,
+        anisotropy: 0.0,
+        sun: 0.0,
+        volume: 15.0,
+        ..Fog::default()
+    };
+    let render_hall = |roofed: bool| -> Vec<u8> {
+        let mut renderer = renderer(SIZE[0], SIZE[1]);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [32, 16], |_, _| [1.0; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let square = model_square(&mut stores.meshes);
+        let black = stores.materials.add(&Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            unlit: true,
+            ..Material::default()
+        });
+        let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        // Floor spanning the full hall depth.
+        draws.push_draw(facing_up(100.0, Vec3::new(0.0, 0.0, -20.0)), &model, 0);
+        // Back wall at 35 m, far past `fog.volume` (15 m).
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(60.0, 20.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 5.0, -35.0),
+            ),
+            &model,
+            0,
+        );
+        // Near left wall at 12 m, inside `fog.volume`, visible at pixel `[20, 32]`.
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(9.0, 12.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(-5.5, 5.0, -12.0),
+            ),
+            &model,
+            0,
+        );
+        if roofed {
+            // Solid roof at y = 13 m covering z in [-45, +5] (facing +Y for the top-down cover).
+            draws.push_draw(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(60.0, 50.0, 1.0),
+                    Quat::from_rotation_x(-FRAC_PI_2),
+                    Vec3::new(0.0, 13.0, -20.0),
+                ),
+                &model,
+                0,
+            );
+        }
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 4.0, 0.0),
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+            ..Viewpoint::default()
+        };
+        settle(&mut renderer, &mut stores, filling(SIZE), viewpoint, &draws);
+        let none = Draws::default();
+        let mut frame = Vec::new();
+        for _ in 0..16 {
+            frame = fogged_frame(
+                &mut renderer,
+                &mut stores,
+                SIZE,
+                viewpoint,
+                &draws,
+                &none,
+                fog,
+                Antialiasing::None,
+            );
+        }
+        shut_down(renderer);
+        frame
+    };
+
+    let covered = render_hall(true);
+    let uncovered = render_hall(false);
+    // `[20, 32]` hits the near wall (12 m); `[48, 32]` hits the far back wall (35 m).
+    let near_px = [20, 32];
+    let far_px = [48, 32];
+    let covered_near = decoded(pixel_at(&covered, SIZE[0], near_px)[0]);
+    let covered_far = decoded(pixel_at(&covered, SIZE[0], far_px)[0]);
+    let uncovered_near = decoded(pixel_at(&uncovered, SIZE[0], near_px)[0]);
+    let uncovered_far = decoded(pixel_at(&uncovered, SIZE[0], far_px)[0]);
+    assert!(
+        uncovered_far > 0.5,
+        "uncovered far wall should receive full sky fog, got {uncovered_far}"
+    );
+    assert!(
+        uncovered_near > 0.25,
+        "uncovered near wall should receive sky fog, got {uncovered_near}"
+    );
+    assert!(
+        covered_near < 0.25 * uncovered_near,
+        "covered near wall {covered_near} should stay dark against uncovered {uncovered_near}"
+    );
+    assert!(
+        covered_far < 0.25 * uncovered_far,
+        "covered far wall past fog.reach {covered_far} should stay dark (< 0.25x uncovered \
+         {uncovered_far})"
+    );
+}

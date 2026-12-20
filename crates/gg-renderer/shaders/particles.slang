@@ -152,6 +152,7 @@ struct Drawn {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
     float4 motion : SV_Target2;
+    float4 lit : SV_Target3;
 };
 
 [shader("fragment")]
@@ -189,6 +190,7 @@ Drawn fragment_main(Varyings input) {
     out.color = fogged_premultiplied(input.fog, color_out);
     out.id = input.id;
     out.motion = float4(0.0, 0.0, 0.0, saturate(shown));
+    out.lit = float4(0.0, 0.0, 0.0, out.color.a);
     return out;
 }
 

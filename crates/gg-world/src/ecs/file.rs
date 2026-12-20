@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use gg_core::math::Quat;
 use gg_core::{Error, Result};
@@ -42,6 +42,7 @@ use super::budget::{Budget, OPAQUE_LOAD, Tally};
 use super::hierarchy::Links;
 use super::id::IdStream;
 use super::packed::{Columns, Schema};
+use super::query_cache::NonEmptyTables;
 use super::scene::NO_HINTS;
 use super::table::{AnyColumn, ComponentId};
 use super::{Component, Deferred, Entity, EntityId, Location, Meta, Parent, World, next_serial};
@@ -1144,6 +1145,8 @@ impl World {
             tables: Vec::new(),
             by_signature: HashMap::default(),
             by_component: Vec::new(),
+            non_empty: NonEmptyTables::default(),
+            query_cache: RwLock::default(),
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -1542,6 +1545,7 @@ impl World {
         let table_ref = &mut self.tables[target_table as usize];
         let row_at = table_ref.entities().len() as u32;
         table_ref.push_entity(entity, id, tick);
+        self.non_empty.set(target_table as usize);
         self.meta[entity.index as usize].location = Some(Location {
             table: target_table,
             row: row_at,

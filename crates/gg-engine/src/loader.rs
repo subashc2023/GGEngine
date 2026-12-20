@@ -20,11 +20,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use gg_core::{Error, Result};
-use gg_renderer::{Texels, Texture, Textures, add_levels, widen_by_normals};
+use gg_renderer::{
+    SkySunData, Texels, Texture, Textures, add_levels, find_sky_sun, widen_by_normals,
+};
 use tracing::debug;
 
 use crate::codes;
-use crate::image::{self, Format, Image};
+use crate::image::{self, Compressed, Format, Image};
 use crate::perf;
 
 /// The most threads that decode images.
@@ -84,12 +86,13 @@ struct Job {
     normals: Option<(Image, f32)>,
 }
 
-/// `texture`'s pixels (levels included) decoded, or why they didn't.
+/// `texture`'s pixels (levels included) and optional sky sun decoded, or why they didn't.
 struct Done {
     texture: Texture,
     name: String,
     path: PathBuf,
     pixels: Result<Vec<u8>>,
+    sun: Option<SkySunData>,
 }
 
 impl Loader {
@@ -320,6 +323,7 @@ fn decode(job: Job) -> Done {
     } = job;
     let size = image.size;
     let mut leveled = None;
+    let mut sun = None;
     let pixels = image::decode_texture(&name, &path, image).map(|image| {
         let mut pixels = image.pixels;
         if let Some(texels) = levels
@@ -343,6 +347,17 @@ fn decode(job: Job) -> Done {
             }
             leveled = Some(leveling.elapsed());
         }
+        let sun_texels = match image.format {
+            Format::Rgba16f => Some(Texels::Hdr),
+            Format::Bc {
+                compressed: Compressed::Bc6h,
+                ..
+            } => Some(Texels::Bc6h),
+            _ => None,
+        };
+        if let Some(texels) = sun_texels {
+            sun = find_sky_sun(image.size, &pixels, texels);
+        }
         pixels
     });
     if pixels.is_ok() {
@@ -361,6 +376,7 @@ fn decode(job: Job) -> Done {
         name,
         path,
         pixels,
+        sun,
     }
 }
 
@@ -372,8 +388,9 @@ fn fill(textures: &mut Textures, done: Done) {
         name,
         path,
         pixels,
+        sun,
     } = done;
-    if let Err(error) = pixels.and_then(|pixels| textures.fill(texture, pixels)) {
+    if let Err(error) = pixels.and_then(|pixels| textures.fill_with_sun(texture, pixels, sun)) {
         gg_core::log_warn!(
             error,
             texture = &*name,

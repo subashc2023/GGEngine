@@ -80,6 +80,7 @@ const IMAGE_LABELS: &[(&str, &str)] = &[
     ("shadow cascade 2", "Shadow cascade 2"),
     ("shadow cascade 3", "Shadow cascade 3"),
     ("view colors", "Before tonemapping"),
+    ("view lit", "Lit mask"),
 ];
 
 fn image_label(name: &str) -> &str {

@@ -27,11 +27,12 @@ use gg_core::math::srgb_to_linear;
 use gg_gpu::codes;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
-    Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace, ComputePipeline, CopyRegion,
-    DepthImage, Device, DynamicBlas, Format, Frame, Frames, GpuBuffer, GpuChoice, Graph,
-    GraphTriangles, GraphicsDesc, ImageId, Instance, InstanceDesc, MAX_READS, Opacity,
-    PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler, StorageImage, Target, Texture, TextureFormat,
-    Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES, UploadPath, mip_sizes,
+    Arenas, BUFFER_SHRINK_WINDOW, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace,
+    ComputePipeline, CopyRegion, DepthImage, Device, DynamicBlas, Format, Frame, Frames, GpuBuffer,
+    GpuChoice, Graph, GraphTriangles, GraphicsDesc, ImageId, Instance, InstanceDesc, MAX_READS,
+    Opacity, PLACED_TEXTURES, Pass, PassId, Pipeline, SKIP_EVICT_FRAMES, Sampler, StorageImage,
+    Target, Texture, TextureFormat, Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES, UploadPath,
+    mip_sizes,
 };
 
 /// Runs each test through `tests` by its name, with the arguments written after it, if any.
@@ -109,8 +110,14 @@ fn main() -> ExitCode {
         a_frame_finds_its_reserve_before_it_begins,
         a_frame_that_doesnt_fit_holds_nothing_it_made,
         an_arena_goes_on_only_with_buffers_that_take_its_reserve,
+        an_arena_sizes_its_spare_by_the_largest_upload,
         what_the_gpu_finished_goes_as_the_next_frame_begins,
         skipped_frames_let_go_of_nothing_the_frames_before_had,
+        graph_buffers_shrink_after_a_window_half_empty,
+        skipped_run_keeps_only_last_begun_and_newest_graph_buffer,
+        consecutive_skips_of_the_same_graph_evict_undeclared_transients,
+        consecutive_skips_evict_undersized_begun_buffers_of_declared_names,
+        retired_present_semaphores_destroy_after_later_frames_and_on_drop,
         forgotten_frames_and_passes_are_caught(&log),
         another_devices_objects_are_refused,
         frames_that_began_none_leave_the_device_to_another,
@@ -5056,14 +5063,16 @@ fn what_the_gpu_finished_goes_as_the_next_frame_begins() {
     assert!(allocated + (1 << 20) <= held, "{allocated} of {held} bytes");
 }
 
-/// Runs of frames skipped for want of memory let go of nothing the frames before them had. So a
-/// graph that fit before begins again with no more memory, after two different spikes.
+/// Short runs of frames skipped for want of memory (fewer than [`SKIP_EVICT_FRAMES`] of the same
+/// graph in a row) let go of nothing the frames before them had. So a graph that fit before begins
+/// again with no more memory, after two different short spikes.
 ///
 /// A graph writes a buffer of 1 MiB and samples an image of 2 MiB. Memory then has no room for
 /// more, and each frame reserves 16 MiB, so it's skipped.
 ///
-/// - Frames of a graph that declares neither are skipped [`UNDECLARED_FRAMES`] times and more.
-/// - Frames of another, with a buffer of 1 MiB under another name, are skipped too.
+/// - Frames of a graph that declares neither are skipped `SKIP_EVICT_FRAMES - 1` times.
+/// - Frames of another, with a buffer of 1 MiB under another name, are skipped
+///   `SKIP_EVICT_FRAMES - 1` times too.
 ///
 /// Had the first run let go of the buffer or the image, the second's buffer would take that room,
 /// and the first graph would find none.
@@ -5112,7 +5121,10 @@ fn skipped_frames_let_go_of_nothing_the_frames_before_had() {
         render(&mut frames, &mut image, &fit).expect("a frame");
     }
     harness::limit_memory(&device, 0);
-    let runs = [(&first, UNDECLARED_FRAMES + 2), (&second, 4)];
+    let runs = [
+        (&first, SKIP_EVICT_FRAMES - 1),
+        (&second, SKIP_EVICT_FRAMES - 1),
+    ];
     for (graph, skips) in runs {
         for _ in 0..skips {
             frames.reserve(16 << 20);
@@ -5125,6 +5137,304 @@ fn skipped_frames_let_go_of_nothing_the_frames_before_had() {
         rendered.unwrap_or_else(|error| panic!("frame {i} after the spikes: {error:#}"));
     }
     assert!(!frames.failed());
+}
+
+/// An arena reserving past the buffer limit sizes its trailing spare by `largest`, fitting
+/// worst-case splits without allocating a full limit-sized spare.
+fn an_arena_sizes_its_spare_by_the_largest_upload() {
+    const LIMIT: u64 = 3 << 20;
+    const KIB: u64 = 1 << 10;
+    let device = device();
+    harness::limit_buffers(&device, LIMIT);
+    let mut image = ColorImage::new(&device, 1, 1, "spare target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+
+    // Slot 0: 4 MiB reserve with 256 KiB largest -> 1 full (3 MiB) + 1.25 MiB spare = 4.25 MiB.
+    frames.reserve_sized(4 << 20, 256 * KIB);
+    let mut frame = frames
+        .begin([Target::Image(&mut image)], &graph)
+        .expect("a frame")
+        .expect("an offscreen image");
+    // Drop the frame lock momentarily only via checking after submit, or upload first under 0 headroom.
+    harness::limit_memory(&device, 0);
+    let chunk = vec![1u8; (256 * KIB) as usize];
+    for _ in 0..11 {
+        frame.upload(&chunk).expect("fits in full buffer");
+    }
+    // 16 B leaves 256 KiB - 16 B in buffer 0, forcing the next 256 KiB chunk into the spare.
+    frame.upload(&[1u8; 16]).expect("fills past limit - m");
+    for _ in 0..4 {
+        frame.upload(&chunk).expect("fits in sized spare");
+    }
+    frame
+        .upload(&vec![1u8; (256 * KIB - 16) as usize])
+        .expect("final chunk fits in sized spare");
+    drop(frame.render(passes[0]));
+    frame.submit().expect("the frame's submission");
+    let slot0_held = LIMIT + 1280 * KIB;
+    assert_eq!(frames.arenas().held, slot0_held);
+
+    // Slot 1: conservative `reserve(4 MiB)` -> 2 full (6 MiB) + 1 MiB spare = 7 MiB.
+    harness::limit_memory(&device, u64::MAX);
+    frames.reserve(4 << 20);
+    let mut frame = frames
+        .begin([Target::Image(&mut image)], &graph)
+        .expect("a frame")
+        .expect("an offscreen image");
+    harness::limit_memory(&device, 0);
+    for size in [512 * KIB, 2600 * KIB, 984 * KIB] {
+        frame
+            .upload(&vec![1u8; size as usize])
+            .expect("fits in conservative plan");
+    }
+    drop(frame.render(passes[0]));
+    frame.submit().expect("the frame's submission");
+    assert_eq!(frames.arenas().held, slot0_held + 2 * LIMIT + (1 << 20));
+    assert!(!frames.failed());
+}
+
+/// Graph buffers shrink after [`BUFFER_SHRINK_WINDOW`] half-empty frames, and ignore OOM when a
+/// shrink allocation cannot fit.
+fn graph_buffers_shrink_after_a_window_half_empty() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "shrink target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let graph_of = |size: u64| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let buffer = graph.buffer("growable", size);
+        let write = graph.compute(label!("write")).write_buffer(buffer).add();
+        let clear = graph.render(label!("clear")).clear(target, [0.0; 4]).add();
+        (graph, write, clear)
+    };
+    let render = |frames: &mut Frames, image: &mut ColorImage, shape: &(Graph, PassId, PassId)| {
+        let (graph, write, clear) = shape;
+        let mut frame = frames
+            .begin([Target::Image(image)], graph)?
+            .expect("an offscreen image");
+        drop(frame.compute(*write));
+        drop(frame.render(*clear));
+        frame.submit()
+    };
+    let large = graph_of(4 << 20);
+    let small = graph_of(1 << 20);
+    render(&mut frames, &mut image, &large).expect("spike frame");
+    assert_eq!(frames.transient_bytes(), 4 << 20);
+    for _ in 0..BUFFER_SHRINK_WINDOW - 1 {
+        render(&mut frames, &mut image, &small).expect("small frame");
+        assert_eq!(frames.transient_bytes(), 4 << 20);
+    }
+    // Completes the window and arms `shrink_to = Some(1 MiB)`.
+    render(&mut frames, &mut image, &small).expect("window end frame");
+    assert_eq!(frames.transient_bytes(), 4 << 20);
+    // Under zero headroom, shrinking fails cleanly and reuses the existing 4 MiB buffer.
+    harness::limit_memory(&device, 0);
+    render(&mut frames, &mut image, &small).expect("OOM on shrink reuses buffer");
+    assert_eq!(frames.transient_bytes(), 4 << 20);
+    // With headroom restored, the next full window shrinks down to 1 MiB.
+    harness::limit_memory(&device, u64::MAX);
+    for _ in 0..BUFFER_SHRINK_WINDOW {
+        render(&mut frames, &mut image, &small).expect("post-oom small frame");
+    }
+    frames.settle().expect("settle");
+    assert_eq!(frames.transient_bytes(), 1 << 20);
+    assert!(!frames.failed());
+}
+
+/// Across a run of skipped frames where a graph buffer keeps growing, at most the last begun
+/// buffer and the newest unbegun buffer stay held.
+fn skipped_run_keeps_only_last_begun_and_newest_graph_buffer() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "skip-run target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let graph_of = |size: u64| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let buffer = graph.buffer("growing", size);
+        let write = graph.compute(label!("write")).write_buffer(buffer).add();
+        let clear = graph.render(label!("clear")).clear(target, [0.0; 4]).add();
+        (graph, write, clear)
+    };
+    let render = |frames: &mut Frames, image: &mut ColorImage, shape: &(Graph, PassId, PassId)| {
+        let (graph, write, clear) = shape;
+        let mut frame = frames
+            .begin([Target::Image(image)], graph)?
+            .expect("an offscreen image");
+        drop(frame.compute(*write));
+        drop(frame.render(*clear));
+        frame.submit()
+    };
+    let base = graph_of(1 << 20);
+    for _ in 0..2 {
+        render(&mut frames, &mut image, &base).expect("base frame");
+    }
+    assert_eq!(frames.transient_bytes(), 1 << 20);
+    // Headroom holds 8 MiB (enough for the newest buffer) but not 2 + 4 + 8 = 14 MiB.
+    harness::limit_memory(&device, (8 << 20) + (1 << 19));
+    for size in [2 << 20, 4 << 20, 8 << 20] {
+        let grown = graph_of(size);
+        frames.reserve(64 << 20);
+        let error = render(&mut frames, &mut image, &grown).expect_err("arena OOM skips frame");
+        assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
+        assert_eq!(frames.transient_bytes(), (1 << 20) + size);
+    }
+    // Reverting to the last begun size succeeds with zero extra memory and destroys the unbegun
+    // 8 MiB buffer immediately.
+    harness::limit_memory(&device, 0);
+    render(&mut frames, &mut image, &base).expect("reverts to last begun buffer");
+    assert_eq!(frames.transient_bytes(), 1 << 20);
+    assert!(!frames.failed());
+}
+
+/// Skipping the same graph shape [`SKIP_EVICT_FRAMES`] frames in a row evicts undeclared
+/// transients so the new graph fits under tight memory.
+fn consecutive_skips_of_the_same_graph_evict_undeclared_transients() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "evict target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let graph_of = |buffer: Option<(&'static str, u64)>, sampled: bool| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let written = buffer.map(|(name, size)| {
+            let buffer = graph.buffer(name, size);
+            graph.compute(label!("write")).write_buffer(buffer).add()
+        });
+        let sampled = sampled.then(|| graph.color("sampled", [1024, 512]));
+        let cleared = sampled.map(|sampled| {
+            (graph.render(label!("clear")))
+                .clear(sampled, [1.0; 4])
+                .add()
+        });
+        let mut last = graph.render(label!("sample")).clear(target, [0.0; 4]);
+        if let Some(sampled) = sampled {
+            last = last.sample(sampled);
+        }
+        let last = last.add();
+        (graph, written, cleared, last)
+    };
+    type Shape = (Graph, Option<PassId>, Option<PassId>, PassId);
+    let render = |frames: &mut Frames, image: &mut ColorImage, graph: &Shape| {
+        let (graph, written, cleared, last) = graph;
+        let mut frame = frames
+            .begin([Target::Image(image)], graph)?
+            .expect("an offscreen image");
+        if let Some(pass) = written {
+            drop(frame.compute(*pass));
+        }
+        if let Some(pass) = cleared {
+            drop(frame.render(*pass));
+        }
+        drop(frame.render(*last));
+        frame.submit()
+    };
+    let old = graph_of(Some(("old_buf", 1 << 20)), true);
+    for _ in 0..2 {
+        render(&mut frames, &mut image, &old).expect("old graph frame");
+    }
+    let old_bytes = frames.transient_bytes();
+    assert!(old_bytes >= 3 << 20, "expected >= 3 MiB, got {old_bytes}");
+    harness::limit_memory(&device, 0);
+    // Buffer sizes grow across the consecutive skips, verifying the skip signature ignores sizes.
+    for skip in 0..SKIP_EVICT_FRAMES {
+        let next = graph_of(
+            Some(("new_buf", (1 << 20) + u64::from(skip) * (64 << 10))),
+            false,
+        );
+        let error = render(&mut frames, &mut image, &next).expect_err("OOM before eviction");
+        assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
+        if skip + 1 < SKIP_EVICT_FRAMES {
+            assert_eq!(frames.transient_bytes(), old_bytes);
+        }
+    }
+    assert_eq!(frames.transient_bytes(), 0);
+    let next = graph_of(Some(("new_buf", 1 << 20)), false);
+    render(&mut frames, &mut image, &next).expect("fits after undeclared eviction");
+    assert_eq!(frames.transient_bytes(), 1 << 20);
+    assert!(!frames.failed());
+}
+
+/// Skipping a growing-buffer graph [`SKIP_EVICT_FRAMES`] frames in a row evicts the undersized
+/// old `begun` buffer of the same declared name so the larger buffer can fit.
+fn consecutive_skips_evict_undersized_begun_buffers_of_declared_names() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "grow evict target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let graph_of = |size: u64| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let buffer = graph.buffer("growing", size);
+        let write = graph.compute(label!("write")).write_buffer(buffer).add();
+        let clear = graph.render(label!("clear")).clear(target, [0.0; 4]).add();
+        (graph, write, clear)
+    };
+    let render = |frames: &mut Frames,
+                  image: &mut ColorImage,
+                  (graph, write, clear): &(Graph, PassId, PassId)| {
+        let mut frame = frames
+            .begin([Target::Image(image)], graph)?
+            .expect("an offscreen image");
+        drop(frame.compute(*write));
+        drop(frame.render(*clear));
+        frame.submit()
+    };
+    let small = graph_of(2 << 20);
+    for _ in 0..2 {
+        render(&mut frames, &mut image, &small).expect("initial small buffer frame");
+    }
+    assert_eq!(frames.transient_bytes(), 2 << 20);
+    // Allow 2.5 MiB headroom: 4 MiB fails while the old 2 MiB `begun` buffer is held, and fits
+    // once the 4th skip evicts and settles the undersized 2 MiB buffer.
+    harness::limit_memory(&device, (2 << 20) + (512 << 10));
+    let large = graph_of(4 << 20);
+    for skip in 0..SKIP_EVICT_FRAMES {
+        let error = render(&mut frames, &mut image, &large).expect_err("OOM before eviction");
+        assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
+        if skip + 1 < SKIP_EVICT_FRAMES {
+            assert_eq!(frames.transient_bytes(), 2 << 20);
+        }
+    }
+    assert_eq!(frames.transient_bytes(), 0);
+    render(&mut frames, &mut image, &large).expect("larger buffer fits after undersized eviction");
+    assert_eq!(frames.transient_bytes(), 4 << 20);
+    assert!(!frames.failed());
+}
+
+/// Retired unfenced present semaphores stay queued until later frames finish, then drain and
+/// destroy cleanly, and any remaining semaphores destroy cleanly when the device drops.
+fn retired_present_semaphores_destroy_after_later_frames_and_on_drop() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "present retire target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+    let mut render = |frames: &mut Frames| {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image");
+        drop(frame.render(passes[0]));
+        frame.submit().expect("the frame's submission");
+    };
+    render(&mut frames);
+    device
+        .retire_test_present_semaphore()
+        .expect("retire semaphore");
+    assert_eq!(device.retired_present_semaphores(), 1);
+    for _ in 0..3 {
+        render(&mut frames);
+    }
+    frames.settle().expect("settle");
+    assert_eq!(device.retired_present_semaphores(), 1);
+    render(&mut frames);
+    frames.settle().expect("settle");
+    assert_eq!(device.retired_present_semaphores(), 0);
+
+    // A second semaphore retired right before dropping is drained and destroyed by `Device::drop`.
+    device
+        .retire_test_present_semaphore()
+        .expect("retire semaphore before drop");
+    assert_eq!(device.retired_present_semaphores(), 1);
+    drop((frames, image, device));
 }
 
 /// Forgotten frames and passes are caught.

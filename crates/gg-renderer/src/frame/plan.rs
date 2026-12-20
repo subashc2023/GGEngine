@@ -5,9 +5,9 @@ use gg_core::label;
 use gg_gpu::{ComputePass, Graph, ImageId, ImageKind, PassId, RenderPass};
 
 use super::{
-    Before, Blended, Canvas, Drawn, EarlyPasses, Finish, FullRaster, Glass, IdsRaster, KeptPasses,
-    MovingDraw, Opaque, Post, ShadowDraw, ShadowPasses, Shadowed, Upscale, ViewPasses, ViewRaster,
-    Viewing, show_missing,
+    Before, Blended, Canvas, CanvasOnlyPasses, Drawn, EarlyPasses, Finish, FullRaster, Glass,
+    IdsRaster, KeptPasses, MovingDraw, Opaque, Post, ShadowDraw, ShadowPasses, Shadowed, Upscale,
+    ViewPasses, ViewRaster, Viewing, show_missing,
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
@@ -33,8 +33,8 @@ use crate::view::OutlinePass;
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
-    FrameImage, MotionBlur, Outline, RenderData, atmosphere, behind, bloom, depth_of_field, fog,
-    lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
+    FrameImage, MotionBlur, Outline, RenderData, Tonemapper, atmosphere, behind, bloom,
+    depth_of_field, fog, lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
 };
 
 /// `pass`, taking what `cull` keeps, if the frame culls.
@@ -289,11 +289,13 @@ impl Planner<'_> {
         let hdr = graph.hdr("view colors", size);
         let ids = view_ids(graph, size, false);
         let motion = graph.motion("view motion", size);
+        let lit = graph.lit("view lit", size);
         let depth = graph.depth("view depth", size);
         let first = culled(cull.as_ref(), skinned(skin, graph.render(label!("view"))))
             .clear(hdr, data.clear_color)
             .ids(ids)
             .motion(motion)
+            .lit(lit)
             .depth(depth)
             .add();
         let second = cull.as_mut().map(|cull| {
@@ -302,6 +304,7 @@ impl Planner<'_> {
                 .keep(hdr)
                 .keep(ids)
                 .keep(motion)
+                .keep(lit)
                 .keep(depth)
                 .add()
         });
@@ -547,7 +550,9 @@ impl Planner<'_> {
             smaa,
             reflected,
             resolved,
+            taa_fresh,
             dof_coc,
+            dof_coc_fresh,
             dof_coc_first,
             reflections_first,
             read_light,
@@ -557,6 +562,7 @@ impl Planner<'_> {
             hdr,
             ids,
             motion,
+            lit,
             depth,
             ..
         } = *drawn;
@@ -586,6 +592,7 @@ impl Planner<'_> {
                 view_size,
                 drawn,
                 routing.taa_apart,
+                taa_fresh,
             )
         });
         let coc = taa
@@ -603,6 +610,7 @@ impl Planner<'_> {
                     depth,
                     motion,
                     taa_plan.prev_depth(),
+                    dof_coc_fresh,
                 )
             });
         debug_assert_eq!(
@@ -627,7 +635,8 @@ impl Planner<'_> {
         // lens's vignette and grain shouldn't move the exposure.
         let from_viewport = data.from_viewport;
         let metered = data.auto_exposure.is_some() && data.view_mode.is_none();
-        let exposure = metered.then(|| ExposurePass::plan(graph, shown, post_size, from_viewport));
+        let exposure =
+            metered.then(|| ExposurePass::plan(graph, shown, lit, post_size, from_viewport));
         let focus = circle.map(|circle| {
             DepthOfFieldPass::plan(
                 graph,
@@ -703,22 +712,24 @@ impl Planner<'_> {
 
 /// Plans the frame's own passes into `graph`, and returns the first.
 ///
-/// The first draws into `output`, cleared to `clear`: the view, sampling what `finish` shows, then
-/// the UI. Then come `windows` more, one into each other window that draws UI, in their order, as
+/// The first draws into `output`, cleared to `clear`: the view, sampling `view_shows`, then the
+/// UI. Then come `windows` more, one into each other window that draws UI, in their order, as
 /// `window_passes` lists them.
 pub(super) fn plan_frame(
     graph: &mut Graph,
     output: ImageId,
     clear: [f32; 4],
-    finish: Option<&Finish>,
+    view_shows: impl IntoIterator<Item = ImageId>,
     windows: usize,
     window_passes: &mut Vec<PassId>,
 ) -> PassId {
-    let mut pass = graph.render(label!("frame")).clear(output, clear);
-    if let Some(finish) = finish {
-        pass = finish.shows().fold(pass, RenderPass::sample);
-    }
-    let pass = pass.add();
+    let pass = view_shows
+        .into_iter()
+        .fold(
+            graph.render(label!("frame")).clear(output, clear),
+            RenderPass::sample,
+        )
+        .add();
     window_passes.clear();
     let black = [0.0, 0.0, 0.0, 1.0];
     // After the output's target, the windows' in their order.
@@ -727,6 +738,65 @@ pub(super) fn plan_frame(
         window_passes.push(graph.render(label!("window")).clear(target, black).add());
     }
     pass
+}
+
+/// Plans a fallback view drawing only the canvas over black when the world didn't fit in GPU
+/// memory.
+pub(super) fn plan_canvas_only(
+    graph: &mut Graph,
+    data: &RenderData<'_>,
+    view_size: [u32; 2],
+    sdr_kept: bool,
+    hdr_kept: bool,
+    hdr_output: bool,
+) -> CanvasOnlyPasses {
+    let colors = graph.hdr("canvas colors", view_size);
+    let ids = view_ids(graph, view_size, false);
+    let pass = graph
+        .render(label!("canvas"))
+        .clear(colors, [0.0, 0.0, 0.0, 1.0])
+        .ids(ids)
+        .add();
+    let canvas = Canvas { pass, colors };
+    let look = Look {
+        tonemapper: Tonemapper::None,
+        blurred: false,
+        display: data.display,
+        sharpness: 0.0,
+        grading: 0,
+    };
+    let tonemapped = |graph: &mut Graph, label, image| {
+        let tonemap = graph
+            .render(label)
+            .clear(image, [0.0, 0.0, 0.0, 1.0])
+            .sample(colors);
+        (image, tonemap.add())
+    };
+    let sdr = sdr_kept.then(|| {
+        let image = graph.color("view", view_size);
+        tonemapped(graph, label!("tonemap"), image)
+    });
+    let hdr = hdr_kept.then(|| {
+        let image = graph.hdr("view hdr", view_size);
+        tonemapped(graph, label!("tonemap hdr"), image)
+    });
+    let read_view = data.read_view.then(|| {
+        let image = sdr.expect("kept to be read back").0;
+        graph.read_image(label!("read view"), image)
+    });
+    let kept = if hdr_output {
+        hdr.map(|(image, _)| image)
+    } else {
+        sdr.map(|(image, _)| image)
+    };
+    CanvasOnlyPasses {
+        canvas,
+        look,
+        sdr,
+        hdr,
+        kept,
+        read_view,
+    }
 }
 
 /// The name of the blurred view's colors at its own size, in the graph of a frame that draws it,
@@ -854,12 +924,18 @@ fn plan_draws(
     // Motion is drawn every frame, antialiased or not, like the IDs, so one pipeline draws each
     // shader. ARCHITECTURE.md's Rendering says why.
     let motion = graph.motion("view motion", size);
+    let lit = graph.lit("view lit", size);
     let depth = graph.depth("view depth", size);
     // Adds a view pass named `label` that draws over those before it and shades as it draws.
     let shading =
         |graph: &mut Graph, label, kept: Option<&CullPlan>, early: [Option<ImageId>; 4]| {
             let pass = reads.shading(graph.render(label), kept, early);
-            pass.keep(hdr).keep(ids).keep(motion).keep(depth).add()
+            pass.keep(hdr)
+                .keep(ids)
+                .keep(motion)
+                .keep(lit)
+                .keep(depth)
+                .add()
         };
     let visibility = (cull.as_ref())
         .filter(|cull| visibility_buffer && cull.by_meshlets())
@@ -888,6 +964,7 @@ fn plan_draws(
                 .clear(hdr, data.clear_color)
                 .ids(ids)
                 .motion(motion)
+                .lit(lit)
                 .depth(depth)
         }
     };
@@ -1024,13 +1101,18 @@ fn plan_draws(
         };
         // The back faces are drawn whenever the view traces reflections.
         let reflections = back.map(|(_, back)| {
-            let prev_fog_sums = traced
-                .filter(|(_, prev)| prev.fog_volumed && viewing.fog_volume.is_some())
-                .map(|_| graph.target(viewing.fog_first + 2));
+            let prev_fog = traced
+                .filter(|(_, prev)| prev.fog_volumed)
+                .and(viewing.fog_volume)
+                .map(|volumed| {
+                    let (sums, far_sky) = volumed.prev_targets();
+                    debug_assert_eq!(sums, viewing.fog_first + 2);
+                    (graph.target(sums), graph.target(far_sky))
+                });
             let sky_irradiance = viewing.plan.as_ref().map(|plan| plan.sampled()[1]);
             let aerial = viewing.tables.as_ref().map(atmosphere::Plan::aerial);
             let medium = MediumPlanInputs {
-                prev_fog_sums,
+                prev_fog,
                 sky_irradiance,
                 aerial,
             };
@@ -1078,7 +1160,7 @@ fn plan_draws(
                 Some(clusters) => shade.read_buffer(clusters.buffer),
                 None => shade,
             };
-            let shade = cull.shaded(shade).overwrite(hdr);
+            let shade = cull.shaded(shade).overwrite(hdr).overwrite(lit);
             let early_motion = early.as_ref().is_some_and(|early| early.early_motion);
             let shade = if early_motion {
                 shade
@@ -1098,7 +1180,11 @@ fn plan_draws(
         }
         (None, Some(second), Some(early)) => {
             let view = reads.shading(graph.render(label!("view")), cull, sampled_early);
-            let view = view.clear(hdr, data.clear_color).ids(ids).motion(motion);
+            let view = view
+                .clear(hdr, data.clear_color)
+                .ids(ids)
+                .motion(motion)
+                .lit(lit);
             let view = view.keep(depth).add();
             Opaque::DepthFirst {
                 first,
@@ -1127,7 +1213,7 @@ fn plan_draws(
         let volume = (viewing.fog_volume).map(|volumed| (volumed, reads.lit(), clusters, covered));
         FogPass::plan(graph, size, depth, hdr, sky_light, volume)
     });
-    let sums = fog.as_ref().and_then(fog::Plan::sums);
+    let volume_images = fog.as_ref().and_then(fog::Plan::volume_images);
     // Where what blends splits at glass, it draws apart, after the nearest glass's depth: what's
     // behind the glass before the copy of what's behind it, and the rest with the glass.
     let blended = (fog.is_some() || distances.is_some() || splits).then(|| {
@@ -1137,14 +1223,20 @@ fn plan_draws(
             (draw.depth(image).add(), image)
         });
         let pass = reads.shading(graph.render(label!("view blended")), cull, sampled_early);
-        let sampled = (sums.into_iter())
+        let sampled = (volume_images.into_iter().flat_map(|(s, f)| [s, f]))
             .chain(distances.map(|(_, image)| image))
             .chain(glass_depth.map(|(_, image)| image));
         let pass = sampling(sampled, pass);
         Blended {
             distances,
             glass_depth,
-            pass: pass.keep(hdr).keep(ids).keep(motion).keep(depth).add(),
+            pass: pass
+                .keep(hdr)
+                .keep(ids)
+                .keep(motion)
+                .keep(lit)
+                .keep(depth)
+                .add(),
         }
     });
     // Glass reads the view as drawn before it: what it reflects, and what glass that bends light
@@ -1169,19 +1261,26 @@ fn plan_draws(
         let fading = blended.as_ref().and_then(|blended| blended.distances);
         let glass_depth = blended.as_ref().and_then(|blended| blended.glass_depth);
         let sampled = (behind.sampled())
-            .chain(sums)
+            .chain(volume_images.into_iter().flat_map(|(s, f)| [s, f]))
             .chain(fading.map(|(_, image)| image))
             .chain(glass_depth.map(|(_, image)| image));
         let pass = sampling(sampled, pass);
         Glass {
             behind,
-            pass: pass.keep(hdr).keep(ids).keep(motion).keep(depth).add(),
+            pass: pass
+                .keep(hdr)
+                .keep(ids)
+                .keep(motion)
+                .keep(lit)
+                .keep(depth)
+                .add(),
         }
     });
     Drawn {
         hdr,
         ids,
         motion,
+        lit,
         depth,
         opaque,
         focus,
@@ -1498,7 +1597,9 @@ mod tests {
             traced: None,
             rt_reflections: false,
             resolved: 0,
+            taa_fresh: false,
             dof_coc: false,
+            dof_coc_fresh: false,
             dof_coc_first: 0,
             reflections_first: 0,
             occlusion_first: 0,

@@ -3,15 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 
+use gg_gpu::Blend;
+
 use super::{
     ARRAY_STRIDE, BINDING, BLOCK, DESCRIPTOR_SET, DIM_2D, FRAGMENT, LOCATION, MOST_BOUND,
-    NON_UNIFORM, NON_WRITABLE, OFFSET, OP_ACCESS_CHAIN, OP_ARRAY_LENGTH, OP_BITCAST, OP_CONSTANT,
+    NON_UNIFORM, NON_WRITABLE, OFFSET, OP_ACCESS_CHAIN, OP_ARRAY_LENGTH, OP_BITCAST,
+    OP_COMPOSITE_CONSTRUCT, OP_COMPOSITE_EXTRACT, OP_CONSTANT, OP_CONSTANT_COMPOSITE,
     OP_CONSTANT_NULL, OP_DECORATE, OP_ENTRY_POINT, OP_FUNCTION, OP_FUNCTION_END,
     OP_IN_BOUNDS_ACCESS_CHAIN, OP_IN_BOUNDS_PTR_ACCESS_CHAIN, OP_LOAD, OP_MEMBER_DECORATE,
     OP_PTR_ACCESS_CHAIN, OP_RETURN, OP_SAMPLED_IMAGE, OP_SELECT, OP_SPEC_CONSTANT,
-    OP_SPEC_CONSTANT_OP, OP_STORE, OP_TYPE_BOOL, OP_TYPE_IMAGE, OP_TYPE_INT, OP_TYPE_POINTER,
-    OP_TYPE_RUNTIME_ARRAY, OP_TYPE_SAMPLER, OP_TYPE_STRUCT, OP_U_LESS_THAN, OP_UNDEF, OP_VARIABLE,
-    OUTPUT, STORAGE_BUFFER, UNIFORM_CONSTANT, instructions, string, words,
+    OP_SPEC_CONSTANT_OP, OP_STORE, OP_TYPE_BOOL, OP_TYPE_FLOAT, OP_TYPE_IMAGE, OP_TYPE_INT,
+    OP_TYPE_POINTER, OP_TYPE_RUNTIME_ARRAY, OP_TYPE_SAMPLER, OP_TYPE_STRUCT, OP_TYPE_VECTOR,
+    OP_U_LESS_THAN, OP_UNDEF, OP_VARIABLE, OUTPUT, STORAGE_BUFFER, UNIFORM_CONSTANT, instructions,
+    string, words,
 };
 
 /// The instructions outside functions that can make a 32-bit integer: `OpUndef`, `OpConstant`,
@@ -752,9 +756,312 @@ pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
     patched.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
+/// `spirv` with `fragment_main` returning an unlit mask at location 3 if it returns nothing there.
+///
+/// Custom game shaders write color at location 0, ID at location 1 and optionally motion at
+/// location 2, leaving location 3 to this patcher so auto-exposure treats them as unlit:
+///
+/// - [`Blend::Opaque`] and [`Blend::Summed`]: constant `float4(0, 0, 0, 0)`.
+/// - [`Blend::Multiply`]: constant `float4(1, 1, 1, 1)`.
+/// - [`Blend::Alpha`], [`Blend::PremultipliedAlpha`] and [`Blend::Through`]:
+///   `float4(0, 0, 0, color.w)` via `OpCompositeExtract` and `OpCompositeConstruct` beside each
+///   `OpStore` to location 0, or constant zeros if none is found.
+///
+/// SPIR-V stays as it is if it can't be read, if `fragment_main` already returns something at
+/// location 3 or nothing at location 0, or if adding the new IDs would exceed [`MOST_BOUND`] or
+/// push `OpEntryPoint` past SPIR-V's 16-bit instruction length.
+pub(in crate::shader) fn return_unlit(spirv: Vec<u8>, blend: Blend) -> Vec<u8> {
+    let Some(words) = words(&spirv) else {
+        return spirv;
+    };
+    let mut entry = None;
+    let mut locations = HashMap::new();
+    let (mut outputs, mut pointees) = (HashMap::new(), HashMap::new());
+    let (mut float32s, mut vec4_components) = (HashSet::new(), HashMap::new());
+    let mut first_function = None;
+    let (mut returns, mut stores, mut in_entry) = (Vec::new(), Vec::new(), false);
+    for instruction in instructions(&words) {
+        let Some((at, opcode, operands)) = instruction else {
+            return spirv;
+        };
+        match (opcode, operands) {
+            (OP_ENTRY_POINT, &[FRAGMENT, function, ref named @ ..]) => {
+                let Some((name, taken)) = string(named) else {
+                    return spirv;
+                };
+                if name == "fragment_main" {
+                    entry = Some((at, function, named[taken..].to_vec()));
+                }
+            }
+            (OP_DECORATE, &[id, LOCATION, location]) => {
+                locations.insert(id, (location, at + 1 + operands.len()));
+            }
+            (OP_TYPE_FLOAT, &[id, 32]) => {
+                float32s.insert(id);
+            }
+            (OP_TYPE_VECTOR, &[id, component, 4]) => {
+                vec4_components.insert(id, component);
+            }
+            (OP_TYPE_POINTER, &[id, OUTPUT, pointee]) => {
+                pointees.insert(id, pointee);
+            }
+            (OP_VARIABLE, &[ty, id, OUTPUT, ..]) => {
+                outputs.insert(id, ty);
+            }
+            (OP_FUNCTION, &[_, id, ..]) => {
+                first_function.get_or_insert(at);
+                in_entry = entry
+                    .as_ref()
+                    .is_some_and(|&(_, function, _)| function == id);
+            }
+            (OP_FUNCTION_END, _) => in_entry = false,
+            (OP_RETURN, _) if in_entry => returns.push(at),
+            (OP_STORE, &[ptr, val, ..]) if in_entry => stores.push((at, ptr, val)),
+            _ => {}
+        }
+    }
+    let (Some((entry_at, _, interface)), Some(first_function)) = (entry, first_function) else {
+        return spirv;
+    };
+    let output = |location| {
+        let at = |id: &&u32| locations.get(*id).map(|&(at, _)| at) == Some(location);
+        (interface.iter())
+            .filter(|id| outputs.contains_key(*id))
+            .find(at)
+            .copied()
+    };
+    let Some(color) = output(0).filter(|_| output(3).is_none()) else {
+        return spirv;
+    };
+    let pointer = outputs[&color];
+    let Some(&float4) = pointees.get(&pointer) else {
+        return spirv;
+    };
+    let (_, decorated) = locations[&color];
+    let float_ty = || {
+        vec4_components
+            .get(&float4)
+            .copied()
+            .filter(|ty| float32s.contains(ty))
+    };
+
+    enum UnlitMode {
+        Zero {
+            zeros: u32,
+            lit: u32,
+        },
+        One {
+            float_ty: u32,
+            one: u32,
+            ones: u32,
+            lit: u32,
+        },
+        ColorAlpha {
+            float_ty: u32,
+            zero_f: u32,
+            lit: u32,
+            stores: Vec<(usize, u32, u32, u32)>,
+        },
+    }
+
+    let base = words[3];
+    let (mode, end_bound) = match blend {
+        Blend::Opaque | Blend::Summed => {
+            let Some(end_bound) = base.checked_add(2) else {
+                return spirv;
+            };
+            (
+                UnlitMode::Zero {
+                    zeros: base,
+                    lit: base + 1,
+                },
+                end_bound,
+            )
+        }
+        Blend::Multiply => {
+            let Some(float_ty) = float_ty() else {
+                return spirv;
+            };
+            let Some(end_bound) = base.checked_add(3) else {
+                return spirv;
+            };
+            (
+                UnlitMode::One {
+                    float_ty,
+                    one: base,
+                    ones: base + 1,
+                    lit: base + 2,
+                },
+                end_bound,
+            )
+        }
+        Blend::Alpha | Blend::PremultipliedAlpha | Blend::Through => {
+            let color_stores: Vec<(usize, u32)> = stores
+                .into_iter()
+                .filter(|&(_, ptr, _)| ptr == color)
+                .map(|(at, _, val)| (at, val))
+                .collect();
+            if color_stores.is_empty() {
+                let Some(end_bound) = base.checked_add(2) else {
+                    return spirv;
+                };
+                (
+                    UnlitMode::Zero {
+                        zeros: base,
+                        lit: base + 1,
+                    },
+                    end_bound,
+                )
+            } else {
+                let Some(float_ty) = float_ty() else {
+                    return spirv;
+                };
+                let Some(needed) = color_stores
+                    .len()
+                    .checked_mul(2)
+                    .and_then(|n| n.checked_add(2))
+                    .and_then(|n| u32::try_from(n).ok())
+                else {
+                    return spirv;
+                };
+                let Some(end_bound) = base.checked_add(needed) else {
+                    return spirv;
+                };
+                let zero_f = base;
+                let lit = base + 1;
+                let mut next = base + 2;
+                let mapped = color_stores
+                    .into_iter()
+                    .map(|(at, val)| {
+                        let alpha = next;
+                        let unlit = next + 1;
+                        next += 2;
+                        (at, val, alpha, unlit)
+                    })
+                    .collect();
+                (
+                    UnlitMode::ColorAlpha {
+                        float_ty,
+                        zero_f,
+                        lit,
+                        stores: mapped,
+                    },
+                    end_bound,
+                )
+            }
+        }
+    };
+    let entry_words = (words[entry_at] >> 16) as usize;
+    if end_bound > MOST_BOUND || entry_words + 1 > usize::from(u16::MAX) {
+        return spirv;
+    }
+    let lit = match &mode {
+        UnlitMode::Zero { lit, .. }
+        | UnlitMode::One { lit, .. }
+        | UnlitMode::ColorAlpha { lit, .. } => *lit,
+    };
+    let extra_words = match &mode {
+        UnlitMode::Zero { .. } => 16 + 3 * returns.len(),
+        UnlitMode::One { .. } => 24 + 3 * returns.len(),
+        UnlitMode::ColorAlpha { stores, .. } => 16 + 15 * stores.len(),
+    };
+    let mut patched = Vec::with_capacity(words.len() + extra_words);
+    patched.extend_from_slice(&words[..5]);
+    patched[3] = end_bound;
+    let mut alpha_stores = match &mode {
+        UnlitMode::ColorAlpha { stores, .. } => stores.as_slice(),
+        _ => &[],
+    }
+    .iter()
+    .peekable();
+    for instruction in instructions(&words) {
+        let (at, opcode, operands) = instruction.expect("read once already");
+        let end = at + 1 + operands.len();
+        if at == first_function {
+            match mode {
+                UnlitMode::Zero { zeros, lit } => {
+                    patched.extend([(3 << 16) | OP_CONSTANT_NULL, float4, zeros]);
+                    patched.extend([(4 << 16) | OP_VARIABLE, pointer, lit, OUTPUT]);
+                }
+                UnlitMode::One {
+                    float_ty,
+                    one,
+                    ones,
+                    lit,
+                } => {
+                    patched.extend([(4 << 16) | OP_CONSTANT, float_ty, one, 1.0_f32.to_bits()]);
+                    patched.extend([
+                        (7 << 16) | OP_CONSTANT_COMPOSITE,
+                        float4,
+                        ones,
+                        one,
+                        one,
+                        one,
+                        one,
+                    ]);
+                    patched.extend([(4 << 16) | OP_VARIABLE, pointer, lit, OUTPUT]);
+                }
+                UnlitMode::ColorAlpha {
+                    float_ty,
+                    zero_f,
+                    lit,
+                    ..
+                } => {
+                    patched.extend([(4 << 16) | OP_CONSTANT, float_ty, zero_f, 0.0_f32.to_bits()]);
+                    patched.extend([(4 << 16) | OP_VARIABLE, pointer, lit, OUTPUT]);
+                }
+            }
+        }
+        if returns.contains(&at) {
+            match mode {
+                UnlitMode::Zero { zeros, lit } => {
+                    patched.extend([(3 << 16) | OP_STORE, lit, zeros]);
+                }
+                UnlitMode::One { ones, lit, .. } => {
+                    patched.extend([(3 << 16) | OP_STORE, lit, ones]);
+                }
+                UnlitMode::ColorAlpha { .. } => {}
+            }
+        }
+        if at == entry_at {
+            let count = u16::try_from(end - at + 1).expect("entry point length checked");
+            patched.push((u32::from(count) << 16) | opcode);
+            patched.extend_from_slice(operands);
+            patched.push(lit);
+        } else {
+            patched.extend_from_slice(&words[at..end]);
+        }
+        if let UnlitMode::ColorAlpha {
+            float_ty,
+            zero_f,
+            lit,
+            ..
+        } = mode
+            && let Some(&(_, val, alpha, unlit)) =
+                alpha_stores.next_if(|&&(store_at, ..)| store_at == at)
+        {
+            patched.extend([(5 << 16) | OP_COMPOSITE_EXTRACT, float_ty, alpha, val, 3]);
+            patched.extend([
+                (7 << 16) | OP_COMPOSITE_CONSTRUCT,
+                float4,
+                unlit,
+                zero_f,
+                zero_f,
+                zero_f,
+                alpha,
+            ]);
+            patched.extend([(3 << 16) | OP_STORE, lit, unlit]);
+        }
+        if end == decorated {
+            patched.extend([(4 << 16) | OP_DECORATE, lit, LOCATION, 3]);
+        }
+    }
+    patched.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::{MAGIC, OP_TYPE_FLOAT, OP_TYPE_VECTOR, fragment_locations};
+    use super::super::{MAGIC, fragment_locations};
     use super::*;
 
     fn assemble(bound: u32, body: &[Vec<u32>]) -> Vec<u8> {
@@ -924,5 +1231,112 @@ mod tests {
                 "version {version:#x}: entry point interface {ep_interface:?}"
             );
         }
+    }
+
+    /// `return_unlit` injects location 3 with constant zeros for `Opaque`/`Summed`, constant ones
+    /// for `Multiply`, and `float4(0, 0, 0, color.w)` via `OpCompositeExtract` +
+    /// `OpCompositeConstruct` for `Alpha`/`PremultipliedAlpha`/`Through`, while guarding
+    /// `MOST_BOUND`, `OpEntryPoint` word count, and existing location-3 outputs.
+    #[test]
+    fn return_unlit_patches_location_3_for_opaque_and_alpha_blends() {
+        let module_with_store = |bound: u32, extra_interface: usize| {
+            let mut entry = vec![
+                OP_ENTRY_POINT,
+                FRAGMENT,
+                10,
+                u32::from_le_bytes(*b"frag"),
+                u32::from_le_bytes(*b"ment"),
+                u32::from_le_bytes(*b"_mai"),
+                u32::from_le_bytes(*b"n\0\0\0"),
+                5,
+            ];
+            entry.resize(entry.len() + extra_interface, 99);
+            assemble(
+                bound,
+                &[
+                    entry,
+                    vec![OP_DECORATE, 5, LOCATION, 0],
+                    vec![OP_TYPE_FLOAT, 1, 32],
+                    vec![OP_TYPE_VECTOR, 2, 1, 4],
+                    vec![OP_TYPE_POINTER, 3, OUTPUT, 2],
+                    vec![OP_CONSTANT_NULL, 2, 4],
+                    vec![OP_VARIABLE, 3, 5, OUTPUT],
+                    vec![OP_FUNCTION, 6, 10, 0, 7],
+                    vec![OP_STORE, 5, 4],
+                    vec![OP_RETURN],
+                    vec![OP_FUNCTION_END],
+                ],
+            )
+        };
+
+        // Opaque and Summed inject OpConstantNull stored before OpReturn.
+        for blend in [Blend::Opaque, Blend::Summed] {
+            let patched = return_unlit(module_with_store(20, 0), blend);
+            assert_eq!(fragment_locations(&patched), [0, 3], "{blend:?}");
+            let patched_words = words(&patched).expect("valid SPIR-V");
+            assert_eq!(patched_words[3], 22);
+            let ops: Vec<u32> = instructions(&patched_words)
+                .map(|inst| inst.expect("valid").1)
+                .collect();
+            assert!(!ops.contains(&OP_COMPOSITE_EXTRACT), "{blend:?}");
+            assert!(!ops.contains(&OP_CONSTANT_COMPOSITE), "{blend:?}");
+            // Idempotent when location 3 already exists.
+            assert_eq!(return_unlit(patched.clone(), blend), patched);
+        }
+
+        // Multiply injects OpConstant(1.0) + OpConstantComposite(1,1,1,1) stored before OpReturn.
+        let mul = return_unlit(module_with_store(20, 0), Blend::Multiply);
+        assert_eq!(fragment_locations(&mul), [0, 3]);
+        let mul_words = words(&mul).expect("valid SPIR-V");
+        assert_eq!(mul_words[3], 23);
+        let has_one_composite = instructions(&mul_words).any(|inst| {
+            let (_, op, ops) = inst.expect("valid");
+            op == OP_CONSTANT_COMPOSITE && ops == [2, 21, 20, 20, 20, 20]
+        });
+        assert!(has_one_composite, "Multiply must build float4(1, 1, 1, 1)");
+
+        // Alpha, PremultipliedAlpha, and Through extract color.w and construct float4(0,0,0,w).
+        for blend in [Blend::Alpha, Blend::PremultipliedAlpha, Blend::Through] {
+            let patched = return_unlit(module_with_store(20, 0), blend);
+            assert_eq!(fragment_locations(&patched), [0, 3], "{blend:?}");
+            let patched_words = words(&patched).expect("valid SPIR-V");
+            assert_eq!(patched_words[3], 24);
+            let mut extracted = false;
+            let mut constructed = false;
+            let mut stored_lit = false;
+            for inst in instructions(&patched_words) {
+                let (_, op, ops) = inst.expect("valid");
+                if op == OP_COMPOSITE_EXTRACT && ops == [1, 22, 4, 3] {
+                    extracted = true;
+                }
+                if op == OP_COMPOSITE_CONSTRUCT && ops == [2, 23, 20, 20, 20, 22] {
+                    constructed = true;
+                }
+                if op == OP_STORE && ops == [21, 23] {
+                    stored_lit = true;
+                }
+            }
+            assert!(
+                extracted && constructed && stored_lit,
+                "{blend:?}: expected extract/construct/store sequence"
+            );
+        }
+
+        // Guards MOST_BOUND and OpEntryPoint 16-bit word-count overflow.
+        let alpha_overflow = module_with_store(MOST_BOUND - 3, 0);
+        assert_eq!(
+            return_unlit(alpha_overflow.clone(), Blend::Alpha),
+            alpha_overflow
+        );
+        let alpha_fits = return_unlit(module_with_store(MOST_BOUND - 4, 0), Blend::Alpha);
+        assert_eq!(fragment_locations(&alpha_fits), [0, 3]);
+        assert_eq!(words(&alpha_fits).expect("valid")[3], MOST_BOUND);
+
+        let base_words = 8;
+        let ep_overflow = module_with_store(100, usize::from(u16::MAX) - base_words);
+        assert_eq!(
+            return_unlit(ep_overflow.clone(), Blend::Opaque),
+            ep_overflow
+        );
     }
 }

@@ -76,7 +76,7 @@ use crate::reflect::Reflect;
 use crate::{Context, Event, Input};
 
 pub(crate) use files::{Checked, check, is_engines, read, refused};
-pub(crate) use host::{BOLD, IMAGES, Lent, device};
+pub(crate) use host::{BOLD, IMAGES, Lent, OwnImage, device};
 pub(crate) use scripted::{Sets, WorldUi};
 pub(crate) use uis::Uis;
 
@@ -506,5 +506,23 @@ impl GameUi {
     /// left has the same units, +Y up.
     pub fn rect(self, cx: &mut impl UiHost, name: &str) -> Option<UiRect> {
         cx.parts().uis.state(self).ui.rect(name)
+    }
+}
+
+impl Uis {
+    /// Whether any loaded UI other than `except` references image asset `asset` (such as
+    /// `"gg:mark"`).
+    pub(crate) fn image_used_by_other(&self, asset: &str, except: GameUi) -> bool {
+        self.names
+            .ui_files
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| index != except.0 as usize)
+            .filter_map(|(_, &file)| self.names.file_ids.get(file).copied())
+            .any(|id| {
+                self.assets_of(id)
+                    .into_iter()
+                    .any(|(kind, name)| kind == gg_ui::AssetKind::Image && *name == *asset)
+            })
     }
 }

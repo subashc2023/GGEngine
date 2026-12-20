@@ -442,6 +442,11 @@ impl Slots {
             self.free.push(slot);
         }
     }
+
+    /// Whether placed slot `slot` is free to be reserved.
+    fn is_placed_free(&self, slot: u32) -> bool {
+        slot < PLACED_TEXTURES && !self.placed.contains(&slot)
+    }
 }
 
 impl Bindless {
@@ -690,6 +695,11 @@ impl Bindless {
     /// If `slot` isn't placed, or is in use.
     pub(crate) fn reserve(&self, slot: Option<u32>, name: &str) -> Result<u32> {
         self.lock().slots.take(slot, name)
+    }
+
+    /// Whether placed texture slot `slot` is currently free to be reserved.
+    pub(crate) fn is_placed_slot_free(&self, slot: u32) -> bool {
+        self.lock().slots.is_placed_free(slot)
     }
 
     /// Puts `view` in texture slot `index` in every set at once.
@@ -1074,10 +1084,14 @@ mod tests {
     #[test]
     fn placed_slots_come_back_once_released_and_the_rest_are_given_out_past_them() {
         let mut slots = Slots::new();
+        assert!(slots.is_placed_free(7));
+        assert!(!slots.is_placed_free(PLACED_TEXTURES));
         assert_eq!(slots.take(Some(7), "a").ok(), Some(7));
+        assert!(!slots.is_placed_free(7));
         assert_eq!(slots.take(None, "b").ok(), Some(PLACED_TEXTURES));
         assert_eq!(slots.take(None, "c").ok(), Some(PLACED_TEXTURES + 1));
         slots.release(7);
+        assert!(slots.is_placed_free(7));
         slots.release(PLACED_TEXTURES);
         assert_eq!(slots.take(Some(7), "d").ok(), Some(7));
         assert_eq!(slots.take(None, "e").ok(), Some(PLACED_TEXTURES));

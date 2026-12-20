@@ -1,6 +1,7 @@
 //! Time rewound, tested: what's kept, playing back, holding still, the present kept, and the ring.
 
 use gg_core::math::{DVec3, Vec2};
+use gg_world::WorldInternal;
 
 use super::*;
 use crate::codes;
@@ -430,11 +431,12 @@ fn mark(world: &mut World, entity: Entity, bit: u32, on: bool) {
 }
 
 /// A slot whose room is far more than the copy it's to take is copied afresh. So rows that move to
-/// a table of their own each tick, leaving the last empty, leave each copy's room within 5 times
-/// its bytes: 4 times for the room the slot kept, and once for the copy. Copied into its memory,
+/// a table of their own each tick, leaving the last empty, leave each copy's room within 3 times
+/// its bytes: 2 times for the room the slot kept, and once for the copy. Copied into its memory,
 /// each slot of 4 would keep the room of every table it held, 64 in 256 ticks.
 #[test]
 fn the_ring_lets_go_of_the_room_rows_left() {
+    assert_eq!(LARGER, 2);
     let (mut world, mover) = rewinding(4);
     let rows: Vec<Entity> = (0..1024)
         .map(|_| world.spawn((Transform::IDENTITY,)))
@@ -455,4 +457,660 @@ fn the_ring_lets_go_of_the_room_rows_left() {
             );
         }
     }
+}
+
+/// Touching 2D and 3D physics bodies (plus sensor overlaps) contribute deterministic
+/// `Physics2D::state_bytes` and `Physics3D::state_bytes` to `Rewind`'s `copy_bytes`.
+#[test]
+fn touching_bodies_count_physics_state_bytes() {
+    use gg_core::math::Vec3;
+
+    let build = |touching: bool| {
+        let mut world = World::seeded(11);
+        world.spawn((Rewind::default(),));
+        let gap = if touching { 0.5 } else { 50.0 };
+        // 2D static floor, touching dynamic box, and overlapping sensor.
+        world.spawn((
+            Transform::IDENTITY,
+            crate::RigidBody2D {
+                body_type: crate::BodyType::Static,
+                ..crate::RigidBody2D::default()
+            },
+            crate::BoxCollider2D {
+                size: Vec2::splat(2.0),
+                ..crate::BoxCollider2D::default()
+            },
+        ));
+        world.spawn((
+            Transform::from_translation(DVec3::new(0.0, gap, 0.0)),
+            crate::RigidBody2D::default(),
+            crate::BoxCollider2D {
+                size: Vec2::splat(2.0),
+                ..crate::BoxCollider2D::default()
+            },
+        ));
+        world.spawn((
+            Transform::from_translation(DVec3::new(0.0, 0.5, 0.0)),
+            crate::RigidBody2D {
+                body_type: crate::BodyType::Static,
+                ..crate::RigidBody2D::default()
+            },
+            crate::BoxCollider2D {
+                size: Vec2::splat(2.0),
+                sensor: true,
+                ..crate::BoxCollider2D::default()
+            },
+        ));
+        // 3D static floor and touching dynamic box.
+        world.spawn((
+            Transform::IDENTITY,
+            crate::RigidBody3D {
+                body_type: crate::BodyType::Static,
+                ..crate::RigidBody3D::default()
+            },
+            crate::BoxCollider3D {
+                size: Vec3::splat(2.0),
+                ..crate::BoxCollider3D::default()
+            },
+        ));
+        world.spawn((
+            Transform::from_translation(DVec3::new(0.0, gap, 0.0)),
+            crate::RigidBody3D::default(),
+            crate::BoxCollider3D {
+                size: Vec3::splat(2.0),
+                ..crate::BoxCollider3D::default()
+            },
+        ));
+        for _ in 0..3 {
+            crate::step_physics(&mut world);
+        }
+        world
+    };
+
+    let apart = build(false);
+    let touching = build(true);
+    let twin = build(true);
+    let p2_apart = apart
+        .resource::<crate::Physics2D>()
+        .expect("stepped")
+        .state_bytes();
+    let p2_touch = touching
+        .resource::<crate::Physics2D>()
+        .expect("stepped")
+        .state_bytes();
+    let p3_apart = apart
+        .resource::<crate::Physics3D>()
+        .expect("stepped")
+        .state_bytes();
+    let p3_touch = touching
+        .resource::<crate::Physics3D>()
+        .expect("stepped")
+        .state_bytes();
+    assert!(
+        p2_touch > p2_apart,
+        "2D contacts/overlaps: {p2_touch} vs {p2_apart}"
+    );
+    assert!(p3_touch > p3_apart, "3D contacts: {p3_touch} vs {p3_apart}");
+    assert!(
+        bytes_of(&touching) > bytes_of(&apart),
+        "copy_bytes includes physics dynamic state"
+    );
+    assert_eq!(
+        bytes_of(&touching),
+        bytes_of(&twin),
+        "physics accounting is deterministic across identical worlds"
+    );
+}
+
+/// Static navmeshes shared with the live world charge 0 extra ring bytes, distinct unshared
+/// navmeshes charge once each (even across `F1 -> F2 -> F1` geometry round-trips), and per-tick
+/// rebakes evict old navmeshes cleanly under the ring byte budget.
+#[test]
+fn static_shared_vs_rebaked_navmesh_accounting_and_f1_f2_f1() {
+    let mut world = World::seeded(13);
+    world.spawn((Rewind {
+        seconds: 16.0 * Tick::SECONDS,
+        ..Rewind::default()
+    },));
+    world.spawn((
+        Transform::IDENTITY,
+        crate::NavMeshVolume2D {
+            size: Vec2::new(12.0, 12.0),
+            agent_radius: 0.25,
+            cell_size: 0.5,
+        },
+    ));
+    let wall = world.spawn((
+        Transform::from_translation(DVec3::new(0.0, 0.0, 0.0)),
+        crate::RigidBody2D {
+            body_type: crate::BodyType::Static,
+            ..crate::RigidBody2D::default()
+        },
+        crate::BoxCollider2D {
+            size: Vec2::new(2.0, 2.0),
+            ..crate::BoxCollider2D::default()
+        },
+    ));
+
+    // Initial bake (`F1`).
+    crate::step_navigation(&mut world);
+    let (id1, b1) = world
+        .resource::<crate::Navigation>()
+        .and_then(crate::Navigation::mesh_summary)
+        .expect("baked");
+    assert_ne!(id1, 0);
+    assert!(b1 > 0);
+
+    // Static navmesh shared across 5 ticks costs 0 extra bytes in `held`.
+    let base_copy = bytes_of(&world);
+    for _ in 0..5 {
+        assert!(!step_rewind(&mut world));
+        crate::step_navigation(&mut world);
+    }
+    assert_eq!(
+        held(&world),
+        (5, 5 * base_copy),
+        "static navmesh shared with live world adds 0 unshared bytes"
+    );
+
+    // Move wall to `F2` -> rebakes new `Arc<NavMesh>` (`id2`).
+    world.advance();
+    world
+        .get_mut::<Transform>(wall)
+        .expect("alive")
+        .translation
+        .x = 2.0;
+    crate::step_navigation(&mut world);
+    let (id2, b2) = world
+        .resource::<crate::Navigation>()
+        .and_then(crate::Navigation::mesh_summary)
+        .expect("rebaked F2");
+    assert_ne!(id2, id1);
+    assert!(b2 > 0);
+    // Ring holds 5 snapshots with `id1` (counted once as unshared) while live holds `id2`.
+    assert_eq!(held(&world), (5, 5 * base_copy + b1));
+    assert!(!step_rewind(&mut world));
+    // Now ring holds 5x `id1` + 1x `id2` (shared with live): still only `b1` unshared.
+    assert_eq!(held(&world), (6, 6 * base_copy + b1));
+
+    // Move wall BACK to `F1` -> rebakes a THIRD distinct `Arc<NavMesh>` (`id3`).
+    world.advance();
+    world
+        .get_mut::<Transform>(wall)
+        .expect("alive")
+        .translation
+        .x = 0.0;
+    crate::step_navigation(&mut world);
+    let (id3, b3) = world
+        .resource::<crate::Navigation>()
+        .and_then(crate::Navigation::mesh_summary)
+        .expect("rebaked F1 again");
+    assert_ne!(id3, id1);
+    assert_ne!(id3, id2);
+    assert_eq!(b3, b1, "same geometry measures the same bytes");
+    assert!(!step_rewind(&mut world));
+    // Ring now holds 5x `id1`, 1x `id2`, 1x `id3` (live): BOTH `id1` and `id2` are unshared!
+    assert_eq!(
+        held(&world),
+        (7, 7 * base_copy + b1 + b2),
+        "F1 -> F2 -> F1 must keep the first navmesh distinct from the third"
+    );
+
+    // Tight budget holding at most ~1 unshared navmesh forces eviction on per-tick rebakes.
+    let tight = 3 * base_copy + b1;
+    limit(&mut world, tight);
+    for step in 1..=6u32 {
+        world.advance();
+        world
+            .get_mut::<Transform>(wall)
+            .expect("alive")
+            .translation
+            .x = f64::from(step) * 0.5;
+        crate::step_navigation(&mut world);
+        assert!(!step_rewind(&mut world));
+        let (ticks, bytes) = held(&world);
+        assert!(
+            (1..=3).contains(&ticks) && bytes <= tight,
+            "step {step}: {ticks} ticks of {bytes} bytes within {tight}"
+        );
+    }
+}
+
+/// Shared rollback rings recycle uniquely-owned `Arc<World>` buffers through `RecyclePool` with
+/// exact pointer reuse and zero steady-state allocations, then drain idle spares once sharing ends.
+#[test]
+fn shared_rollback_reuses_arc_world_pointers_and_drains_idle_pool() {
+    use std::collections::{HashSet, VecDeque};
+
+    let (mut world, mover) = rewinding(4);
+    for _ in 0..4 {
+        tick(&mut world, mover, None);
+    }
+
+    // Maintain a 2-tick rollback window of predicted snapshots that share the ring.
+    let mut predicted: VecDeque<World> = VecDeque::new();
+    for _ in 0..8 {
+        predicted.push_back(world.clone());
+        tick(&mut world, mover, None);
+        if predicted.len() > 2
+            && let Some(mut confirmed) = predicted.pop_front()
+        {
+            release(&mut confirmed);
+        }
+    }
+    assert!(shared(&world) > 0);
+
+    // Warm up using the exact steady-state `clone_from` rollback loop before measuring allocations.
+    let mut pred = predicted.pop_front().expect("predicted");
+    release(&mut pred);
+    for _ in 0..8 {
+        pred.clone_from(&world);
+        predicted.push_back(pred);
+        tick(&mut world, mover, None);
+        pred = predicted.pop_front().expect("predicted");
+        release(&mut pred);
+    }
+
+    // Record the warmed set of `Arc<World>` pointers circulating through the ring and pool.
+    let mut known_ptrs: HashSet<usize> = copies(&world)
+        .map(|w| std::ptr::from_ref(w) as usize)
+        .collect();
+    for _ in 0..8 {
+        pred.clone_from(&world);
+        predicted.push_back(pred);
+        tick(&mut world, mover, None);
+        pred = predicted.pop_front().expect("predicted");
+        release(&mut pred);
+        known_ptrs.extend(copies(&world).map(|w| std::ptr::from_ref(w) as usize));
+    }
+
+    // Steady-state rollback allocates zero bytes and reuses the exact same `Arc<World>` pointers.
+    for step in 0..16 {
+        let (allocs, next_pred) = crate::allocations::counted(|| {
+            pred.clone_from(&world);
+            predicted.push_back(pred);
+            tick(&mut world, mover, None);
+            let mut confirmed = predicted.pop_front().expect("predicted");
+            release(&mut confirmed);
+            confirmed
+        });
+        pred = next_pred;
+        assert_eq!(allocs, 0, "step {step}: steady shared rollback allocates 0");
+        for copy in copies(&world) {
+            let ptr = std::ptr::from_ref(copy) as usize;
+            assert!(
+                known_ptrs.contains(&ptr),
+                "step {step}: expected recycled Arc<World> pointer"
+            );
+        }
+    }
+
+    // Release all remaining predicted snapshots: spares accumulate in the pool, then drain on the
+    // very next unshared tick once `shared == 0 && worlds.len() >= most`.
+    for mut pred in predicted.drain(..) {
+        release(&mut pred);
+    }
+    assert_eq!(shared(&world), 0);
+    assert!(recycled(&world) > 0, "released clones returned spares");
+    tick(&mut world, mover, None);
+    assert_eq!(
+        recycled(&world),
+        0,
+        "idle pool drains once ring is full and unshared"
+    );
+}
+
+#[derive(Clone, Copy, crate::Component)]
+struct Big([u64; 128]);
+
+/// `take_or_clone` drops recycled spares whose `room_bytes()` exceeds `LARGER * bytes` instead of
+/// keeping oversized allocations in circulation.
+#[test]
+fn oversized_spares_are_shed_by_recycle_pool() {
+    let (mut world, mover) = rewinding(2);
+    let big: Vec<Entity> = (0..1024).map(|_| world.spawn(Big([0; 128]))).collect();
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    let mut clone = world.clone();
+    for entity in big {
+        world.despawn(entity).expect("alive");
+    }
+    let small_bytes = bytes_of(&world);
+    for copy in copies(&clone) {
+        assert!(
+            copy.room_bytes() > LARGER * small_bytes,
+            "cloned spares start oversized: {} vs {}",
+            copy.room_bytes(),
+            LARGER * small_bytes
+        );
+    }
+
+    // Replace both shared slots on `world` with small snapshots, then release `clone` so the 2
+    // oversized `Arc<World>`s enter the recycle pool.
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    release(&mut clone);
+    assert_eq!(recycled(&world), 2);
+
+    // Hold a share so the next tick calls `take_or_clone`, which must shed both oversized spares.
+    let _hold = world.clone();
+    tick(&mut world, mover, None);
+    assert_eq!(recycled(&world), 0, "oversized spares were shed");
+    for copy in kept(&world) {
+        assert!(
+            copy.room_bytes() <= LARGER * small_bytes,
+            "kept copy fits within LARGER * bytes"
+        );
+    }
+}
+
+/// Despawning `Rewind` frees both ring slots and recycled spares immediately, whether or not
+/// external world clones still exist.
+#[test]
+fn despawning_rewind_cleans_ring_and_pool_with_and_without_clones() {
+    for keep_clone in [false, true] {
+        let (mut world, mover) = rewinding(4);
+        for _ in 0..4 {
+            tick(&mut world, mover, None);
+        }
+        let mut temp_clone = world.clone();
+        tick(&mut world, mover, None);
+        tick(&mut world, mover, None);
+        let held_clone = keep_clone.then(|| world.clone());
+        release(&mut temp_clone);
+        assert!(recycled(&world) > 0, "pool populated before despawn");
+
+        let rewinds: Vec<Entity> = world.query::<(Entity, &Rewind)>().map(|(e, _)| e).collect();
+        for entity in rewinds {
+            world.despawn(entity).expect("alive");
+        }
+        tick(&mut world, mover, None);
+        assert_eq!(copies(&world).count(), 0);
+        assert_eq!(recycled(&world), 0);
+        assert_eq!(held(&world), (0, 0));
+        if let Some(clone) = held_clone {
+            assert_eq!(
+                recycled(&clone),
+                0,
+                "pool spares cleared immediately even with outstanding clone"
+            );
+            drop(clone);
+        }
+    }
+}
+
+/// A byte-capped ring (`slots < most`) drains idle spares from `RecyclePool` on the next unshared
+/// tick once no clone shares the ring.
+#[test]
+fn byte_capped_ring_drains_idle_spares_once_unshared() {
+    let (mut world, mover) = rewinding(640);
+    for _ in 0..64 {
+        world.spawn(Big([0; 128]));
+    }
+    let copy = bytes_of(&world);
+    let budget = 5 * copy;
+    limit(&mut world, budget);
+
+    for _ in 0..8 {
+        tick(&mut world, mover, None);
+    }
+    assert_eq!(held(&world), (5, budget));
+    assert_eq!(copies(&world).count(), 5);
+
+    // Share the ring with a clone, overwrite 2 slots so `clone` uniquely owns 2 old snapshots,
+    // then release `clone` so those 2 spares enter `RecyclePool`.
+    let mut clone = world.clone();
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    release(&mut clone);
+    assert_eq!(shared(&world), 0);
+    assert_eq!(recycled(&world), 2, "spares entered the recycle pool");
+    assert!(recycled_bytes(&world) > 0 && recycled_bytes(&world) <= budget);
+
+    // Next unshared tick reaches the byte cap (`worlds.len() == slots == 5 < most == 640`) and
+    // must drain the idle pool instead of leaking spares forever.
+    tick(&mut world, mover, None);
+    assert_eq!(
+        recycled(&world),
+        0,
+        "byte-capped ring drains idle spares once unshared"
+    );
+    assert_eq!(recycled_bytes(&world), 0);
+}
+
+/// `RecyclePool` rejects spares that would push pooled `room_bytes()` past `kept.most`, even well
+/// below `MAX_RECYCLED`, and updates recorded bytes cleanly as `take_or_clone` pops spares.
+#[test]
+fn recycle_pool_enforces_ring_byte_budget() {
+    let (mut world, mover) = rewinding(16);
+    for _ in 0..512 {
+        world.spawn(Big([0; 128]));
+    }
+    let copy = bytes_of(&world);
+    let budget = 2 * copy;
+    limit(&mut world, budget);
+
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    assert_eq!(held(&world), (2, budget));
+    let spare_room = copies(&world).next().expect("slot").room_bytes();
+
+    // Produce 6 distinct uniquely-owned snapshots across 3 clones (< `MAX_RECYCLED = 16`).
+    let mut c1 = world.clone();
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    let mut c2 = world.clone();
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    let mut c3 = world.clone();
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+
+    // Keep one live share so releasing `c1..c3` attempts to recycle into the shared pool.
+    let mut holds = vec![world.clone()];
+    release(&mut c1);
+    release(&mut c2);
+    release(&mut c3);
+
+    let pooled = recycled(&world);
+    let pooled_bytes = recycled_bytes(&world);
+    assert!(
+        (1..6).contains(&pooled),
+        "expected byte budget to cap pooled spares below 6, got {pooled}"
+    );
+    assert!(
+        pooled_bytes > 0 && pooled_bytes <= budget,
+        "pooled bytes {pooled_bytes} must stay within budget {budget}"
+    );
+    assert!(
+        pooled_bytes.saturating_add(spare_room) > budget,
+        "pool stopped accepting spares once another ({spare_room}) would exceed {budget}"
+    );
+
+    // Pop every pooled spare via `take_or_clone` while keeping slots shared, verifying `bytes`
+    // returns cleanly to 0.
+    for _ in 0..pooled {
+        holds.push(world.clone());
+        tick(&mut world, mover, None);
+    }
+    assert_eq!(recycled(&world), 0);
+    assert_eq!(recycled_bytes(&world), 0);
+    drop(holds);
+}
+
+/// Removing and rebuilding `Navigation` (as `Edit::Renew` does) while pre-renew kept or spare
+/// slots exist must keep the new `Arc<NavMesh>` distinct from old ones even at identical size.
+#[test]
+fn navmesh_accounting_across_remove_resource_and_spares() {
+    let mut world = World::seeded(19);
+    world.spawn((Rewind {
+        seconds: 16.0 * Tick::SECONDS,
+        ..Rewind::default()
+    },));
+    world.spawn((
+        Transform::IDENTITY,
+        crate::NavMeshVolume2D {
+            size: Vec2::new(12.0, 12.0),
+            agent_radius: 0.25,
+            cell_size: 0.5,
+        },
+    ));
+    world.spawn((
+        Transform::IDENTITY,
+        crate::RigidBody2D {
+            body_type: crate::BodyType::Static,
+            ..crate::RigidBody2D::default()
+        },
+        crate::BoxCollider2D {
+            size: Vec2::new(2.0, 2.0),
+            ..crate::BoxCollider2D::default()
+        },
+    ));
+
+    crate::step_navigation(&mut world);
+    let (id1, b1) = live_mesh(&world).expect("baked");
+    assert!(b1 > 0);
+    let base_copy = bytes_of(&world);
+
+    for _ in 0..3 {
+        assert!(!step_rewind(&mut world));
+    }
+    assert_eq!(held(&world), (3, 3 * base_copy));
+
+    // Remove `Navigation` and rebake identical geometry while 3 kept slots hold `id1`.
+    assert!(world.remove_resource::<crate::Navigation>().is_some());
+    crate::step_navigation(&mut world);
+    let (id2, b2) = live_mesh(&world).expect("rebaked after remove");
+    assert_ne!(id2, id1, "rebaked Arc<NavMesh> has a distinct pointer");
+    assert_eq!(b2, b1, "identical geometry measures identical bytes");
+    assert_eq!(
+        held(&world),
+        (3, 3 * base_copy + b1),
+        "pre-renew kept navmesh is no longer shared with live"
+    );
+    assert!(!step_rewind(&mut world));
+    assert_eq!(held(&world), (4, 4 * base_copy + b1));
+    assert_eq!(
+        world.resource::<Kept>().expect("kept").mesh_slotted,
+        b1 + b2
+    );
+
+    // Forget kept snapshots (leaving 3 spares with `id1` and 1 spare with `id2`), remove
+    // `Navigation` again, and rebake a third identical-size mesh `id3`.
+    forget(&mut world);
+    assert!(world.remove_resource::<crate::Navigation>().is_some());
+    crate::step_navigation(&mut world);
+    let (id3, b3) = live_mesh(&world).expect("third bake");
+    assert_ne!(id3, id1);
+    assert_ne!(id3, id2);
+    assert_eq!(b3, b1);
+    let live = live_mesh(&world);
+    assert_eq!(
+        world
+            .resource::<Kept>()
+            .expect("kept")
+            .unshared_slotted_mesh(live),
+        b1 + b2,
+        "pre-renew spares hold two distinct unshared navmeshes"
+    );
+    assert!(!step_rewind(&mut world));
+    let kept_res = world.resource::<Kept>().expect("kept");
+    assert_eq!(kept_res.mesh_slotted, b1 + b2 + b3);
+    assert_eq!(kept_res.unshared_slotted_mesh(live_mesh(&world)), b1 + b2);
+}
+
+/// Rewinding across a navmesh rebake and then rebaking a distinct identical-size navmesh must not
+/// collide with the pre-rewind navmesh sitting in a spare slot.
+#[test]
+fn navmesh_accounting_across_rewind_and_diverging_rebake() {
+    let mut world = World::seeded(23);
+    world.spawn((Rewind {
+        seconds: 16.0 * Tick::SECONDS,
+        ..Rewind::default()
+    },));
+    world.spawn((
+        Transform::IDENTITY,
+        crate::NavMeshVolume2D {
+            size: Vec2::new(12.0, 12.0),
+            agent_radius: 0.25,
+            cell_size: 0.5,
+        },
+    ));
+    let wall = world.spawn((
+        Transform::IDENTITY,
+        crate::RigidBody2D {
+            body_type: crate::BodyType::Static,
+            ..crate::RigidBody2D::default()
+        },
+        crate::BoxCollider2D {
+            size: Vec2::new(2.0, 2.0),
+            ..crate::BoxCollider2D::default()
+        },
+    ));
+
+    let set_held = |world: &mut World, held: bool| {
+        let mut input = vec![PlayerInput::Action {
+            player: 0,
+            action: "Rewind".into(),
+            value: if held { Vec2::X } else { Vec2::ZERO },
+        }];
+        world.take_player_input(&mut input);
+    };
+
+    // Initial bake `id1` at x = 0.0, kept in slots 0 and 1.
+    crate::step_navigation(&mut world);
+    let (id1, b1) = live_mesh(&world).expect("baked");
+    assert!(b1 > 0);
+    let base_copy = bytes_of(&world);
+    assert!(!step_rewind(&mut world));
+    assert!(!step_rewind(&mut world));
+
+    // Move wall to x = 2.0, rebake `id2`, and keep in slot 2.
+    world.advance();
+    world
+        .get_mut::<Transform>(wall)
+        .expect("alive")
+        .translation
+        .x = 2.0;
+    crate::step_navigation(&mut world);
+    let (id2, b2) = live_mesh(&world).expect("rebaked at x = 2.0");
+    assert_ne!(id2, id1);
+    assert!(b2 > 0);
+    assert!(!step_rewind(&mut world));
+    assert_eq!(held(&world), (3, 3 * base_copy + b1));
+
+    // Rewind 2 ticks back to slot 1 (`id1`, x = 0.0), leaving slot 1 (`id1`) and slot 2 (`id2`)
+    // as spare slots while slot 0 (`id1`) stays kept.
+    set_held(&mut world, true);
+    assert!(step_rewind(&mut world));
+    world.clear_player_input();
+    assert!(step_rewind(&mut world));
+    world.clear_player_input();
+    assert_eq!(live_mesh(&world), Some((id1, b1)));
+    assert_eq!(held(&world), (1, base_copy));
+
+    // Release rewind, move wall to x = 2.0 again (identical geometry -> identical size `b3 == b2`),
+    // and rebake a new `Arc<NavMesh>` (`id3`) while `id2` still sits in spare slot 2.
+    set_held(&mut world, false);
+    world.advance();
+    world
+        .get_mut::<Transform>(wall)
+        .expect("alive")
+        .translation
+        .x = 2.0;
+    crate::step_navigation(&mut world);
+    let (id3, b3) = live_mesh(&world).expect("rebaked at x = 2.0 again");
+    assert_ne!(id3, id1);
+    assert_ne!(id3, id2, "diverged rebake must not collide with spare slot");
+    assert_eq!(b3, b2, "identical geometry measures identical bytes");
+
+    // Step forward: overwrites spare slot 1 (`id1`) with `id3`, leaving slot 0 (`id1`, kept),
+    // slot 1 (`id3`, kept/live), and slot 2 (`id2`, spare).
+    assert!(!step_rewind(&mut world));
+    world.clear_player_input();
+    assert_eq!(held(&world), (2, 2 * base_copy + b1));
+    let kept_res = world.resource::<Kept>().expect("kept");
+    assert_eq!(kept_res.worlds.len(), 3);
+    assert_eq!(kept_res.mesh_slotted, b1 + b2 + b3);
+    assert_eq!(kept_res.unshared_slotted_mesh(live_mesh(&world)), b1 + b2);
 }

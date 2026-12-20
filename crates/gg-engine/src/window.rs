@@ -9,6 +9,7 @@ use std::ops::ControlFlow;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "dev")]
@@ -160,6 +161,7 @@ pub(crate) fn run(
         focused: false,
         covered: false,
         shown: false,
+        visible: None,
         grab: Grab::default(),
         awake: Awake::default(),
         pointer: WindowPointer::default(),
@@ -246,6 +248,8 @@ struct Handler<'a> {
     covered: bool,
     /// Whether the window has shown, once the layers loaded. It opens hidden.
     shown: bool,
+    /// Shared visibility flag read by the main swapchain's paced acquire wait on the render thread.
+    visible: Option<Arc<AtomicBool>>,
     /// The cursor's grab, as [`hold_cursor`](Self::hold_cursor) last left it.
     grab: Grab,
     awake: Awake,
@@ -417,6 +421,7 @@ impl Handler<'_> {
         let vulkan = (self.vulkan.take()).expect("the window opens once");
         let PhysicalSize { width, height } = size;
         let renderer = Renderer::windowed(vulkan, &settings, window.clone(), width, height)?;
+        self.visible = renderer.visibility();
         self.render = Some(RenderThread::start(renderer)?);
         #[cfg(feature = "dev")]
         self.start_egui(event_loop, &window);
@@ -447,6 +452,7 @@ impl Handler<'_> {
             window.set_visible(true);
             fill(cfg!(target_os = "macos"));
             self.shown = true;
+            self.sync_visible();
             self.focused = window.has_focus();
         }
         Ok(())
@@ -595,6 +601,7 @@ impl Handler<'_> {
         // The old renderer's cache holds the file's pipelines and this run's. Without it, the file
         // starts the new cache. Either way the new renderer's pipelines save to the file at exit.
         let mut publish = None;
+        self.visible = None;
         let cache = (self.render.take())
             .and_then(|render| {
                 let (renderer, kept) = stop_for_restart(render);
@@ -620,6 +627,8 @@ impl Handler<'_> {
                 let PhysicalSize { width, height } = window.inner_size();
                 let renderer =
                     Renderer::windowed(vulkan, &settings, window.clone(), width, height)?;
+                self.visible = renderer.visibility();
+                self.sync_visible();
                 self.render = Some(start_restarted(renderer, publish.take())?);
                 self.opens = self.app.opens(self.args, true);
                 self.start_context();
@@ -816,6 +825,7 @@ impl Handler<'_> {
                 renderer.resize(size.width, size.height);
             }
             renderer.set_vsync(self.cx.vsync());
+            renderer.set_visible(self.shown && !self.covered && !self.minimized);
             if mem::take(&mut self.display_moved) {
                 renderer.check_display();
             }
@@ -1101,6 +1111,17 @@ impl Handler<'_> {
         }
     }
 
+    /// Publishes the main window's current visibility immediately so an in-flight display wait on
+    /// the render thread sees minimize or occlusion transitions before `take_back` blocks.
+    fn sync_visible(&self) {
+        if let Some(visible) = &self.visible {
+            visible.store(
+                self.shown && !self.covered && !self.minimized,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
     /// Tells the layers the window lost or regained its area, pausing or resuming rendering.
     ///
     /// The clock restarts at both, so no frame counts the pause. That holds even for the last
@@ -1110,6 +1131,7 @@ impl Handler<'_> {
             return;
         }
         self.minimized = minimized;
+        self.sync_visible();
         self.waiting = minimized.then(|| api::waiting(Waiting::Minimized));
         self.clock.resume();
         if minimized {
@@ -1440,6 +1462,7 @@ impl ApplicationHandler for Handler<'_> {
                 {
                     self.set_minimized(minimized);
                 }
+                self.sync_visible();
             }
             WindowEvent::RedrawRequested => {
                 // A redraw asked for before minimizing still comes, and Windows sends one on
@@ -1676,6 +1699,7 @@ impl ApplicationHandler for Handler<'_> {
         {
             self.dev.egui_winit = None;
         }
+        self.visible = None;
         self.window = None;
         // Waits for its last write, because a Mac that shuts down ends the process from here.
         self.placements = None;
@@ -1842,8 +1866,6 @@ mod tests {
     #[cfg(feature = "dev")]
     #[test]
     fn a_windowed_restart_keeps_the_published_view_stream_across_renderer_recreation() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         use crate::render_thread::{Extracted, Rendered};
 
         struct Fake(Arc<AtomicBool>);

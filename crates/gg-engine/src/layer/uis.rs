@@ -70,13 +70,19 @@ impl Context {
                 let started = Instant::now();
                 let text = game_ui::read(&path, &self.project.files)?;
                 let loaded = self.load_ui(name, &named, &text, started);
-                let added = loaded.map(|id| self.ui.uis.add_file(asset, named, id, file));
+                let added = loaded.map(|id| {
+                    let index = self.ui.uis.add_file(asset, named, id, file);
+                    self.ui.uis.names.record_file(index, id);
+                    index
+                });
                 #[cfg(feature = "dev")]
                 self.watch_uis(started);
                 added?
             }
         };
-        Ok(self.ui.uis.add(found, name))
+        let ui = self.ui.uis.add(found, name);
+        self.ui.uis.names.record_ui(ui, found);
+        Ok(ui)
     }
 
     /// Adds a UI of `text`, a `.ui` file built into the executable, as with `include_str!`.
@@ -114,13 +120,19 @@ impl Context {
                     self.ui.uis.refuse_file(path, &theirs);
                 }
                 let path: Arc<str> = path.into();
-                let added = loaded.map(|id| self.ui.uis.add_file(path.clone(), path, id, None));
+                let added = loaded.map(|id| {
+                    let index = self.ui.uis.add_file(path.clone(), path, id, None);
+                    self.ui.uis.names.record_file(index, id);
+                    index
+                });
                 #[cfg(feature = "dev")]
                 self.watch_uis(started);
                 added?
             }
         };
-        Ok(self.ui.uis.add(found, name))
+        let ui = self.ui.uis.add(found, name);
+        self.ui.uis.names.record_ui(ui, found);
+        Ok(ui)
     }
 
     /// Restyles every UI by the `.theme` file at `path`, from the asset root, over the engine's
@@ -329,11 +341,16 @@ impl Context {
     /// Loads the engine's own image `name`, which starts `gg:`, once a run.
     ///
     /// Fails with `asset.no_texture`, saying which there are, or as
-    /// [`add_embedded`](Self::add_embedded) does.
+    /// [`add_embedded_mask`](Self::add_embedded_mask) does.
     fn load_own_image(&mut self, name: &str) -> Result<()> {
-        let own = game_ui::IMAGES.iter().find(|(own, _)| name[3..] == **own);
-        let Some(&(own, png)) = own else {
-            let names = game_ui::IMAGES.map(|(own, _)| format!("`gg:{own}`"));
+        let own = game_ui::IMAGES.iter().find(|own| name[3..] == *own.name);
+        let Some(&game_ui::OwnImage {
+            name: own,
+            png,
+            max_width,
+        }) = own
+        else {
+            let names = game_ui::IMAGES.map(|own| format!("`gg:{}`", own.name));
             let message = format!(
                 "the engine has no image `{name}`: it has {}",
                 names.join(", ")
@@ -341,11 +358,29 @@ impl Context {
             return Err(Error::new(gg_world::codes::ASSET_NO_TEXTURE, message));
         };
         if self.ui.uis.names.own_image(own).is_none() {
-            let (texture, [x, y]) = self.add_embedded(name, png)?;
+            let (texture, [x, y]) = self.add_embedded_mask(name, png, max_width)?;
             let size = Vec2::new(x as f32, y as f32);
             self.ui.uis.names.own(own, texture, size);
         }
         Ok(())
+    }
+
+    /// Releases the engine's own image `name` (without the `gg:` prefix) unless another UI besides
+    /// `except` references `gg:<name>`.
+    pub(crate) fn release_own_image(&mut self, name: &str, except: GameUi) {
+        let asset = format!("gg:{name}");
+        if self.ui.uis.image_used_by_other(&asset, except) {
+            return;
+        }
+        if let Some(texture) = self.ui.uis.names.remove_own(name) {
+            self.gpu.textures.remove(texture);
+        }
+    }
+
+    /// Cached pixel dimensions of the engine's own image `name` (without `gg:`), if loaded.
+    #[cfg(test)]
+    pub(crate) fn own_image_size(&self, name: &str) -> Option<Vec2> {
+        self.ui.uis.names.own_image_size(name)
     }
 
     /// Where the sound `name` is that a style or a theme names by path.

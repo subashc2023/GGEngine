@@ -71,8 +71,8 @@ pub(crate) fn rescale(now: f32, then: f32) -> f32 {
 /// meter takes the mean log2 luminance of the pixels between two percentiles. A reflected-light
 /// meter of ISO 100 and K = 12.5 calls for an exposure value of log2(luminance × 100 / 12.5). The
 /// exposure moves toward that, less the compensation and kept between `min` and `max`, at its own
-/// speeds up and down. Unlit things (sprites, text, unlit materials) show their colors at any
-/// exposure, and are metered as though lit.
+/// speeds up and down. Unlit things (sprites, text, unlit or emissive-dominated materials,
+/// particles, clear color) show their colors at any exposure and are excluded from metering.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoExposure {
     /// The lowest EV100 it adapts to. What calls for lower shows darker. 0 by default, about a
@@ -171,6 +171,8 @@ struct ExposurePush {
     unexposed: f32,
     low: f32,
     high: f32,
+    lit: u32,
+    unused: u32,
 }
 
 const _: () = {
@@ -181,7 +183,9 @@ const _: () = {
     assert!(offset_of!(ExposurePush, unexposed) == 28);
     assert!(offset_of!(ExposurePush, low) == 32);
     assert!(offset_of!(ExposurePush, high) == 36);
-    assert!(size_of::<ExposurePush>() == 40);
+    assert!(offset_of!(ExposurePush, lit) == 40);
+    assert!(offset_of!(ExposurePush, unused) == 44);
+    assert!(size_of::<ExposurePush>() == 48);
     assert!(size_of::<ExposurePush>() <= 128);
 };
 
@@ -194,10 +198,11 @@ pub(crate) struct ExposurePass {
 
 /// A frame's metering in its graph.
 ///
-/// It holds the view's colors and size, the histogram and result buffers, and the passes. The
-/// passes clear the histogram, count pixels into it, average it and read that back.
+/// It holds the view's colors, lit-pixel mask and size, the histogram and result buffers, and the
+/// passes. The passes clear the histogram, count lit pixels into it, average it and read that back.
 pub(crate) struct Plan {
     colors: ImageId,
+    lit: ImageId,
     size: [u32; 2],
     bins: BufferId,
     metered: BufferId,
@@ -217,14 +222,14 @@ impl ExposurePass {
         })
     }
 
-    /// Declares in `graph` the metering of `colors`, an HDR image an earlier pass wrote, and the
-    /// readback.
+    /// Declares in `graph` the metering of `colors` gated by `lit`, and the readback.
     ///
     /// [`Frame::buffer_read`] gives the readback by [`METERED`]'s name for the game's view, or for
     /// a tool's viewport if `from_viewport`.
     pub(crate) fn plan(
         graph: &mut Graph,
         colors: ImageId,
+        lit: ImageId,
         size: [u32; 2],
         from_viewport: bool,
     ) -> Plan {
@@ -234,6 +239,7 @@ impl ExposurePass {
         let clear = (graph.compute(label!("exposure clear")).write_buffer(bins)).add();
         let histogram = (graph.compute(label!("exposure histogram")))
             .sample(colors)
+            .sample(lit)
             .write_buffer(bins)
             .add();
         let average = (graph.compute(label!("exposure average")))
@@ -243,6 +249,7 @@ impl ExposurePass {
         let read = graph.read_back(label!("read exposure"), metered);
         Plan {
             colors,
+            lit,
             size,
             bins,
             metered,
@@ -263,7 +270,7 @@ impl ExposurePass {
         auto_exposure: &AutoExposure,
     ) -> Result<()> {
         let auto_exposure = auto_exposure.bounded();
-        let push = |pass: &gg_gpu::Compute<'_, '_>, colors| ExposurePush {
+        let push = |pass: &gg_gpu::Compute<'_, '_>, colors, lit| ExposurePush {
             bins: pass.address(plan.bins),
             metered: 0,
             size: plan.size,
@@ -271,23 +278,26 @@ impl ExposurePass {
             unexposed: 1.0 / scale,
             low: auto_exposure.low_percentile,
             high: auto_exposure.high_percentile,
+            lit,
+            unused: 0,
         };
         let mut pass = frame.compute(plan.clear);
         pass.set_pipeline(&self.clear);
-        pass.push_constants(bytemuck::bytes_of(&push(&pass, 0)));
+        pass.push_constants(bytemuck::bytes_of(&push(&pass, 0, 0)));
         pass.dispatch([1, 1, 1]);
         drop(pass);
         let mut pass = frame.compute(plan.histogram);
         let colors = pass.sampled(plan.colors);
+        let lit = pass.sampled(plan.lit);
         pass.set_pipeline(&self.histogram);
-        pass.push_constants(bytemuck::bytes_of(&push(&pass, colors)));
+        pass.push_constants(bytemuck::bytes_of(&push(&pass, colors, lit)));
         let [width, height] = plan.size;
         pass.dispatch([width.div_ceil(GROUP), height.div_ceil(GROUP), 1]);
         drop(pass);
         let mut pass = frame.compute(plan.average);
         let averaged = ExposurePush {
             metered: pass.address(plan.metered),
-            ..push(&pass, 0)
+            ..push(&pass, 0, 0)
         };
         pass.set_pipeline(&self.average);
         pass.push_constants(bytemuck::bytes_of(&averaged));

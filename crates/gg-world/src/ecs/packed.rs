@@ -389,6 +389,9 @@ impl World {
             self.meta[slot as usize].location = Some(at);
         }
         rows.finish_bulk_push(first, total, batch_sorted, first_id, last_id, tick);
+        if total > 0 {
+            self.non_empty.set(into as usize);
+        }
         self.lives += total as u64;
         self.version += 1;
         Ok(())

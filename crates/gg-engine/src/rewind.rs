@@ -1,7 +1,7 @@
 //! Time rewound: the world's past ticks kept, so holding an action plays the game backwards.
 
 use std::mem;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::ecs::Measured;
 use crate::net::MAX_WORLD;
@@ -35,9 +35,9 @@ mod tests;
 /// ([`step_rewind`]). The copies count within 1 GiB together. Spare slots, left by a join's
 /// forget, a playback or an author's edit, keep their old copies until reused, and count within
 /// that 1 GiB with the copies kept: past it, they go. Beside what docs/DEFECTS.md lists, the ring's
-/// memory, spare slots and all, stays within about 5 times that, as a slot reused keeps its room.
+/// memory, spare slots and all, stays within about 3 times that, as a slot reused keeps its room.
 /// Copies share the world's component types. A mod's room counts the world once, not each copy.
-#[derive(Clone, Debug, PartialEq, Component)]
+#[derive(Debug, PartialEq, Component)]
 pub struct Rewind {
     /// How far back it keeps, in seconds.
     #[reflect(min = 0.0, default = 10.0)]
@@ -49,6 +49,31 @@ pub struct Rewind {
     pub rewinding: bool,
     /// The seconds kept as the latest tick ended. [`step_rewind`] sets it.
     pub kept: f32,
+}
+
+impl Clone for Rewind {
+    fn clone(&self) -> Self {
+        Self {
+            seconds: self.seconds,
+            action: self.action.clone(),
+            rewinding: self.rewinding,
+            kept: self.kept,
+        }
+    }
+
+    /// Copies into its own `action` string's memory so snapshots into kept worlds allocate nothing.
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            seconds,
+            action,
+            rewinding,
+            kept,
+        } = source;
+        self.seconds = *seconds;
+        self.action.clone_from(action);
+        self.rewinding = *rewinding;
+        self.kept = *kept;
+    }
 }
 
 impl Default for Rewind {
@@ -72,7 +97,64 @@ pub(crate) const RING_BYTES: u64 = MAX_WORLD as u64;
 /// How many times a new copy's bytes a slot's room may take for the copy to go into it
 /// ([`World::room_bytes`]). A slot of more room is copied afresh, so a ring of small copies lets go
 /// of the room large ones took, and of tables' room their rows left.
-const LARGER: u64 = 4;
+const LARGER: u64 = 2;
+
+/// Maximum uniquely-owned `Arc<World>` snapshots kept in a shared [`RecyclePool`] so rollback and
+/// SyncTest rings reuse allocations instead of cloning whole worlds afresh.
+const MAX_RECYCLED: usize = 16;
+
+/// Pool of uniquely-owned `Arc<World>` buffers returned when shared ring clones drop or release.
+struct RecyclePool {
+    spares: Vec<(Arc<World>, u64)>,
+    bytes: u64,
+}
+
+impl RecyclePool {
+    fn new() -> Self {
+        Self {
+            spares: Vec::with_capacity(MAX_RECYCLED),
+            bytes: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.spares.clear();
+        self.bytes = 0;
+    }
+
+    fn try_push(&mut self, mut world: Arc<World>, budget: u64) {
+        if self.spares.len() >= MAX_RECYCLED || Arc::get_mut(&mut world).is_none() {
+            return;
+        }
+        let room = world.room_bytes();
+        let next = self.bytes.saturating_add(room);
+        if next <= budget {
+            self.bytes = next;
+            self.spares.push((world, room));
+        }
+    }
+
+    fn pop(&mut self) -> Option<(Arc<World>, u64)> {
+        let (world, room) = self.spares.pop()?;
+        self.bytes = self.bytes.saturating_sub(room);
+        debug_assert_eq!(
+            self.bytes,
+            self.spares
+                .iter()
+                .fold(0u64, |acc, &(_, bytes)| acc.saturating_add(bytes))
+        );
+        Some((world, room))
+    }
+}
+
+/// Reference counts of one distinct baked navmesh across the ring's kept and slotted snapshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MeshRef {
+    id: usize,
+    bytes: u64,
+    kept: u32,
+    slotted: u32,
+}
 
 /// Bytes each copy counts for what its measure leaves out of the world it holds: the world's own
 /// fields, its resources' places, and physics' own state beside its bodies'.
@@ -100,14 +182,23 @@ struct Kept {
     worlds: Vec<Arc<World>>,
     /// Each slot's copy's bytes, as [`copy_bytes`] counted them.
     sizes: Vec<u64>,
+    /// Each slot's baked navmesh `(id, bytes)`, if any, parallel to `worlds`.
+    meshes: Vec<Option<(usize, u64)>>,
+    /// Distinct navmeshes currently referenced by kept and/or slotted copies in `worlds`.
+    ring_meshes: Vec<MeshRef>,
     start: usize,
     len: usize,
-    /// The bytes of the `len` copies kept, together. Drops read only it, never spare slots or
-    /// memory, so every peer drops alike, though a joiner's ring starts with no spares.
+    /// The bytes of the `len` copies kept, together (excluding navmeshes, tracked by `mesh_held`).
+    /// Drops read only it and `unshared_kept_mesh(live)`, never spare slots or memory, so every
+    /// peer drops alike, though a joiner's ring starts with no spares.
     held: u64,
     /// The bytes of every slot's copy together, spare ones too, as `sizes` holds them. It steers
     /// only which spare slots go ([`keep`]), never which copies are kept.
     slotted: u64,
+    /// Sum of `bytes` across distinct `ring_meshes` entries with `kept > 0`.
+    mesh_held: u64,
+    /// Sum of `bytes` across distinct `ring_meshes` entries with `slotted > 0`.
+    mesh_slotted: u64,
     /// What the ring's measures keep, so each walks only the rows changed since. A copy of the
     /// ring measures afresh.
     measured: Measured,
@@ -115,6 +206,8 @@ struct Kept {
     most: u64,
     /// Monotonic count of frames restored by [`step_rewind`], for cell asset resync.
     rewound: u64,
+    /// Shared pool of recycled `Arc<World>` snapshots returned by clones on drop/release.
+    pool: Option<Arc<Mutex<RecyclePool>>>,
 }
 
 impl Default for Kept {
@@ -122,13 +215,18 @@ impl Default for Kept {
         Self {
             worlds: Vec::new(),
             sizes: Vec::new(),
+            meshes: Vec::new(),
+            ring_meshes: Vec::new(),
             start: 0,
             len: 0,
             held: 0,
             slotted: 0,
+            mesh_held: 0,
+            mesh_slotted: 0,
             measured: Measured::content(),
             most: RING_BYTES,
             rewound: 0,
+            pool: None,
         }
     }
 }
@@ -144,13 +242,18 @@ impl Clone for Kept {
         Self {
             worlds: self.worlds.clone(),
             sizes: self.sizes.clone(),
+            meshes: self.meshes.clone(),
+            ring_meshes: self.ring_meshes.clone(),
             start: self.start,
             len: self.len,
             held: self.held,
             slotted: self.slotted,
+            mesh_held: self.mesh_held,
+            mesh_slotted: self.mesh_slotted,
             measured: Measured::content(),
             most: self.most,
             rewound: self.rewound,
+            pool: self.pool.clone(),
         }
     }
 
@@ -160,13 +263,26 @@ impl Clone for Kept {
     fn clone_from(&mut self, source: &Self) {
         #[cfg(test)]
         COPIES.with(|copies| copies.set(copies.get() + 1));
-        self.worlds.clone_from(&source.worlds);
+        let budget = match (&self.pool, &source.pool) {
+            (Some(ours), Some(theirs)) if Arc::ptr_eq(ours, theirs) => self.most.min(source.most),
+            _ => self.most,
+        };
+        Self::recycle_worlds(&mut self.worlds, &self.pool, budget);
+        self.worlds.extend(source.worlds.iter().cloned());
         self.sizes.clone_from(&source.sizes);
+        self.meshes.clone_from(&source.meshes);
+        self.ring_meshes.clone_from(&source.ring_meshes);
+        match (&mut self.pool, &source.pool) {
+            (Some(ours), Some(theirs)) if Arc::ptr_eq(ours, theirs) => {}
+            (ours, theirs) => *ours = theirs.clone(),
+        }
         (
             self.start,
             self.len,
             self.held,
             self.slotted,
+            self.mesh_held,
+            self.mesh_slotted,
             self.most,
             self.rewound,
         ) = (
@@ -174,13 +290,87 @@ impl Clone for Kept {
             source.len,
             source.held,
             source.slotted,
+            source.mesh_held,
+            source.mesh_slotted,
             source.most,
             source.rewound,
         );
     }
 }
 
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.drop_ring();
+    }
+}
+
 impl Kept {
+    /// Lazily allocates the shared recycle pool on the first keep.
+    fn ensure_pool(&mut self) {
+        if self.pool.is_none() {
+            self.pool = Some(Arc::new(Mutex::new(RecyclePool::new())));
+        }
+    }
+
+    /// Returns every uniquely-owned `Arc<World>` in `worlds` to the shared [`RecyclePool`] if
+    /// another ring still shares the pool and it fits within [`MAX_RECYCLED`] and `budget`,
+    /// retaining `worlds`'s capacity.
+    fn recycle_worlds(
+        worlds: &mut Vec<Arc<World>>,
+        pool: &Option<Arc<Mutex<RecyclePool>>>,
+        budget: u64,
+    ) {
+        let Some(pool) = pool else {
+            worlds.clear();
+            return;
+        };
+        if Arc::strong_count(pool) <= 1 {
+            worlds.clear();
+            return;
+        }
+        let mut guard = pool.lock().unwrap_or_else(PoisonError::into_inner);
+        for world in worlds.drain(..) {
+            guard.try_push(world, budget);
+        }
+    }
+
+    /// Empties this ring, recycling uniquely-owned copies into a shared pool and detaching from
+    /// it, while retaining the vector allocations for future copies into this world.
+    fn drop_ring(&mut self) {
+        Self::recycle_worlds(&mut self.worlds, &self.pool, self.most);
+        self.sizes.clear();
+        self.meshes.clear();
+        self.ring_meshes.clear();
+        (
+            self.start,
+            self.len,
+            self.held,
+            self.slotted,
+            self.mesh_held,
+            self.mesh_slotted,
+        ) = (0, 0, 0, 0, 0, 0);
+        self.pool = None;
+    }
+
+    /// Clears this ring and empties its pool without recycling, for when [`Rewind`] is removed.
+    fn discard_ring(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            pool.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        }
+        self.worlds.clear();
+        self.sizes.clear();
+        self.meshes.clear();
+        self.ring_meshes.clear();
+        (
+            self.start,
+            self.len,
+            self.held,
+            self.slotted,
+            self.mesh_held,
+            self.mesh_slotted,
+        ) = (0, 0, 0, 0, 0, 0);
+    }
+
     /// The slot of the newest copy, if any.
     fn newest_slot(&self) -> Option<usize> {
         Some((self.start + self.len.checked_sub(1)?) % self.worlds.len())
@@ -191,16 +381,157 @@ impl Kept {
         Some(&self.worlds[self.newest_slot()?])
     }
 
+    /// Increments `kept` and/or `slotted` reference counts for `mesh` in `ring_meshes`.
+    fn add_mesh(&mut self, mesh: Option<(usize, u64)>, kept: bool, slotted: bool) {
+        let Some((id, bytes)) = mesh else {
+            return;
+        };
+        if let Some(entry) = self
+            .ring_meshes
+            .iter_mut()
+            .find(|entry| entry.id == id && entry.bytes == bytes)
+        {
+            if kept {
+                if entry.kept == 0 {
+                    self.mesh_held = self.mesh_held.saturating_add(bytes);
+                }
+                entry.kept += 1;
+            }
+            if slotted {
+                if entry.slotted == 0 {
+                    self.mesh_slotted = self.mesh_slotted.saturating_add(bytes);
+                }
+                entry.slotted += 1;
+            }
+        } else {
+            let k = u32::from(kept);
+            let s = u32::from(slotted);
+            if k > 0 {
+                self.mesh_held = self.mesh_held.saturating_add(bytes);
+            }
+            if s > 0 {
+                self.mesh_slotted = self.mesh_slotted.saturating_add(bytes);
+            }
+            if k > 0 || s > 0 {
+                self.ring_meshes.push(MeshRef {
+                    id,
+                    bytes,
+                    kept: k,
+                    slotted: s,
+                });
+            }
+        }
+    }
+
+    /// Decrements `kept` and/or `slotted` reference counts for `mesh` in `ring_meshes`.
+    fn remove_mesh(&mut self, mesh: Option<(usize, u64)>, kept: bool, slotted: bool) {
+        let Some((id, bytes)) = mesh else {
+            return;
+        };
+        let Some(pos) = self
+            .ring_meshes
+            .iter()
+            .position(|entry| entry.id == id && entry.bytes == bytes)
+        else {
+            debug_assert!(false, "tracked mesh entry missing from ring_meshes");
+            return;
+        };
+        let entry = &mut self.ring_meshes[pos];
+        if kept {
+            entry.kept -= 1;
+            if entry.kept == 0 {
+                self.mesh_held = self.mesh_held.saturating_sub(bytes);
+            }
+        }
+        if slotted {
+            entry.slotted -= 1;
+            if entry.slotted == 0 {
+                self.mesh_slotted = self.mesh_slotted.saturating_sub(bytes);
+            }
+        }
+        if entry.kept == 0 && entry.slotted == 0 {
+            self.ring_meshes.swap_remove(pos);
+        }
+    }
+
+    /// Bytes of distinct kept navmeshes not currently shared with the live world's `live` navmesh.
+    fn unshared_kept_mesh(&self, live: Option<(usize, u64)>) -> u64 {
+        let shared = live.map_or(0, |(id, bytes)| {
+            self.ring_meshes
+                .iter()
+                .find(|entry| entry.id == id && entry.bytes == bytes && entry.kept > 0)
+                .map_or(0, |entry| entry.bytes)
+        });
+        self.mesh_held.saturating_sub(shared)
+    }
+
+    /// Bytes of distinct slotted navmeshes not currently shared with `live`.
+    fn unshared_slotted_mesh(&self, live: Option<(usize, u64)>) -> u64 {
+        let shared = live.map_or(0, |(id, bytes)| {
+            self.ring_meshes
+                .iter()
+                .find(|entry| entry.id == id && entry.bytes == bytes && entry.slotted > 0)
+                .map_or(0, |entry| entry.bytes)
+        });
+        self.mesh_slotted.saturating_sub(shared)
+    }
+
+    /// Like [`unshared_slotted_mesh`](Self::unshared_slotted_mesh), excluding a mesh held solely
+    /// by the next spare slot about to be overwritten.
+    fn unshared_slotted_mesh_without(
+        &self,
+        live: Option<(usize, u64)>,
+        next_mesh: Option<(usize, u64)>,
+    ) -> u64 {
+        let freed = next_mesh
+            .filter(|&mesh| Some(mesh) != live)
+            .and_then(|(id, bytes)| {
+                self.ring_meshes
+                    .iter()
+                    .find(|entry| entry.id == id && entry.bytes == bytes && entry.slotted == 1)
+                    .map(|entry| entry.bytes)
+            })
+            .unwrap_or(0);
+        self.unshared_slotted_mesh(live).saturating_sub(freed)
+    }
+
     /// Drops the oldest copy, leaving its slot spare.
     fn drop_oldest(&mut self) {
-        self.held -= self.sizes[self.start];
-        self.start = (self.start + 1) % self.worlds.len();
+        let slot = self.start;
+        self.held -= self.sizes[slot];
+        self.remove_mesh(self.meshes[slot], true, false);
+        self.start = (slot + 1) % self.worlds.len();
         self.len -= 1;
     }
 
     /// Drops every copy, leaving their slots spare.
     fn drop_all(&mut self) {
-        (self.len, self.held) = (0, 0);
+        (self.len, self.held, self.mesh_held) = (0, 0, 0);
+        for entry in &mut self.ring_meshes {
+            entry.kept = 0;
+        }
+        self.ring_meshes.retain(|entry| entry.slotted > 0);
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_mesh_accounting(&self) {
+        assert_eq!(self.meshes.len(), self.worlds.len());
+        assert_eq!(self.sizes.len(), self.worlds.len());
+        for (world, &mesh) in self.worlds.iter().zip(&self.meshes) {
+            assert_eq!(live_mesh(world), mesh);
+        }
+        let expected_held: u64 = self
+            .ring_meshes
+            .iter()
+            .filter(|e| e.kept > 0)
+            .fold(0, |acc, e| acc.saturating_add(e.bytes));
+        let expected_slotted: u64 = self
+            .ring_meshes
+            .iter()
+            .filter(|e| e.slotted > 0)
+            .fold(0, |acc, e| acc.saturating_add(e.bytes));
+        assert_eq!(self.mesh_held, expected_held);
+        assert_eq!(self.mesh_slotted, expected_slotted);
     }
 }
 
@@ -215,7 +546,8 @@ impl Kept {
 /// than the world's own changes. Under rollback or a SyncTest, the world's copies that run its
 /// ticks again share the ring:
 ///
-/// - While one shares the oldest copy, a tick copies the whole world afresh instead.
+/// - While one shares the oldest copy, a tick reuses a recycled buffer from the shared pool once a
+///   copy drops or releases, or copies the whole world afresh otherwise.
 /// - The copies it replaced stay alive while those copies do: a copy for each tick predicted, up to
 ///   rollback's 16, and one under a SyncTest.
 pub fn step_rewind(world: &mut World) -> bool {
@@ -223,7 +555,13 @@ pub fn step_rewind(world: &mut World) -> bool {
     let Some((seconds, held)) =
         found.map(|rewind| (rewind.seconds, world.action_held_by_any(&rewind.action)))
     else {
-        release(world);
+        if world
+            .resource::<Kept>()
+            .is_some_and(|kept| !kept.worlds.is_empty() || kept.pool.is_some())
+            && let Some(kept) = world.resource_mut::<Kept>()
+        {
+            kept.discard_ring();
+        }
         return false;
     };
     let _zone = gg_core::zone!();
@@ -244,6 +582,7 @@ pub fn step_rewind(world: &mut World) -> bool {
         let newest = kept.newest_slot().expect("one kept");
         world.rewind(&kept.worlds[newest]);
         kept.held -= kept.sizes[newest];
+        kept.remove_mesh(kept.meshes[newest], true, false);
         kept.len -= 1;
         kept.rewound = kept.rewound.wrapping_add(1);
         put(world, acting);
@@ -296,15 +635,14 @@ pub(crate) fn forget(world: &mut World) {
 pub(crate) fn release(world: &mut World) -> bool {
     if world
         .resource::<Kept>()
-        .is_none_or(|kept| kept.worlds.is_empty())
+        .is_none_or(|kept| kept.worlds.is_empty() && kept.pool.is_none())
     {
         return false;
     }
     if let Some(kept) = world.resource_mut::<Kept>() {
-        kept.worlds.clear();
-        kept.sizes.clear();
-        (kept.start, kept.len, kept.held, kept.slotted) = (0, 0, 0, 0);
-        return true;
+        let had_worlds = !kept.worlds.is_empty();
+        kept.drop_ring();
+        return had_worlds;
     }
     false
 }
@@ -318,27 +656,69 @@ pub(crate) fn release(world: &mut World) -> bool {
 pub(crate) fn copy_without_ring(to: &mut World, from: &mut World, drawn: Option<u64>) -> u64 {
     let taken = if from
         .resource::<Kept>()
-        .is_some_and(|kept| !kept.worlds.is_empty())
+        .is_some_and(|kept| !kept.worlds.is_empty() || kept.pool.is_some())
     {
         from.resource_mut::<Kept>().map(|kept| {
             let worlds = mem::take(&mut kept.worlds);
             let sizes = mem::take(&mut kept.sizes);
-            let meta = (kept.start, kept.len, kept.held, kept.slotted);
-            (kept.start, kept.len, kept.held, kept.slotted) = (0, 0, 0, 0);
-            (worlds, sizes, meta)
+            let meshes = mem::take(&mut kept.meshes);
+            let ring_meshes = mem::take(&mut kept.ring_meshes);
+            let pool = kept.pool.take();
+            let meta = (
+                kept.start,
+                kept.len,
+                kept.held,
+                kept.slotted,
+                kept.mesh_held,
+                kept.mesh_slotted,
+            );
+            (
+                kept.start,
+                kept.len,
+                kept.held,
+                kept.slotted,
+                kept.mesh_held,
+                kept.mesh_slotted,
+            ) = (0, 0, 0, 0, 0, 0);
+            (worlds, sizes, meshes, ring_meshes, pool, meta)
         })
     } else {
         None
     };
     let tick = to.copy_to_draw(from, drawn);
-    if let Some((worlds, sizes, (start, len, held, slotted))) = taken
+    if let Some((
+        worlds,
+        sizes,
+        meshes,
+        ring_meshes,
+        pool,
+        (start, len, held, slotted, mesh_held, mesh_slotted),
+    )) = taken
         && let Some(kept) = from.resource_mut::<Kept>()
     {
         kept.worlds = worlds;
         kept.sizes = sizes;
-        (kept.start, kept.len, kept.held, kept.slotted) = (start, len, held, slotted);
+        kept.meshes = meshes;
+        kept.ring_meshes = ring_meshes;
+        kept.pool = pool;
+        (
+            kept.start,
+            kept.len,
+            kept.held,
+            kept.slotted,
+            kept.mesh_held,
+            kept.mesh_slotted,
+        ) = (start, len, held, slotted, mesh_held, mesh_slotted);
     }
     tick
+}
+
+/// Allocation identity and measured bytes `(id, bytes)` of `world`'s currently held navmesh, if
+/// any.
+fn live_mesh(world: &World) -> Option<(usize, u64)> {
+    world
+        .resource::<crate::Navigation>()
+        .and_then(crate::Navigation::mesh_summary)
 }
 
 /// What a copy of `world` holds, as a [`Rewind`]'s ring counts it, alike on every peer:
@@ -346,6 +726,8 @@ pub(crate) fn copy_without_ring(to: &mut World, from: &mut World, drawn: Option<
 /// - The world's measure of its content, without what the engine may make later, and with the
 ///   slots no entity holds ([`Measured::content`]).
 /// - What the world holds beside it ([`luau::beside`](crate::luau::beside)), such as its saves.
+/// - Dynamic 2D and 3D physics state ([`Physics2D::state_bytes`](crate::Physics2D::state_bytes),
+///   [`Physics3D::state_bytes`](crate::Physics3D::state_bytes)).
 /// - [`COPY_BYTES`], and the record of the last refused scene change at its most
 ///   ([`REFUSED_MOST`](crate::scene_change::REFUSED_MOST)), whether the world holds one or not. The
 ///   record isn't saved, so a joiner lacks its host's, and its message may hold one machine's
@@ -353,8 +735,41 @@ pub(crate) fn copy_without_ring(to: &mut World, from: &mut World, drawn: Option<
 fn copy_bytes(world: &World, measured: &mut Measured) -> u64 {
     let content = world.measure(measured);
     let beside = crate::luau::beside(world);
+    let physics2d = world
+        .resource::<crate::Physics2D>()
+        .map_or(0, crate::Physics2D::state_bytes);
+    let physics3d = world
+        .resource::<crate::Physics3D>()
+        .map_or(0, crate::Physics3D::state_bytes);
     let rest = COPY_BYTES + crate::scene_change::REFUSED_MOST;
-    content.saturating_add(beside).saturating_add(rest)
+    content
+        .saturating_add(beside)
+        .saturating_add(physics2d)
+        .saturating_add(physics3d)
+        .saturating_add(rest)
+}
+
+/// Pops a recycled `Arc<World>` whose room fits within [`LARGER`] × `bytes` and copies `world`
+/// into it, shedding oversized spares, or clones `world` afresh when none fits.
+fn take_or_clone(kept: &Kept, world: &World, bytes: u64) -> Arc<World> {
+    let limit = bytes.saturating_mul(LARGER);
+    if let Some(pool) = &kept.pool {
+        loop {
+            let popped = pool.lock().unwrap_or_else(PoisonError::into_inner).pop();
+            let Some((mut spare, room)) = popped else {
+                break;
+            };
+            if let Some(inner) = Arc::get_mut(&mut spare) {
+                debug_assert_eq!(inner.room_bytes(), room);
+                if room <= limit {
+                    inner.clone_from(world);
+                    return spare;
+                }
+            }
+            // Oversized spare (`> LARGER * bytes`): dropped outside the mutex.
+        }
+    }
+    Arc::new(world.clone())
 }
 
 /// Keeps a copy of `world` as the newest of `kept`, dropping the oldest past `most` ticks or past
@@ -369,50 +784,76 @@ fn copy_bytes(world: &World, measured: &mut Measured) -> u64 {
 ///   those that forgets left in slots a shorter ring never reached. Spare slots never change what's
 ///   kept, so peers keep alike though their spares differ.
 /// - It copies into the memory of the slot it reuses, unless a copy of the world shares the slot,
-///   or the slot's room is more than [`LARGER`] times the new copy's bytes: then it copies the
-///   world afresh. A slot's room reads capacities, which differ between peers, so it steers only
-///   memory, never what's kept.
+///   or the slot's room is more than [`LARGER`] times the new copy's bytes: then it takes a
+///   fitting spare from the shared [`RecyclePool`] or copies the world afresh. A slot's room reads
+///   capacities, which differ between peers, so it steers only memory, never what's kept.
 /// - Where `most` fell, it drops the slots past it, spare ones too, and keeps the newest copies.
 fn keep(kept: &mut Kept, world: &World, most: usize) {
     let bytes = copy_bytes(world, &mut kept.measured);
+    let live = live_mesh(world);
     while kept.len >= most {
         kept.drop_oldest();
     }
     let mut slots = most;
-    while kept.len > 0 && kept.held.saturating_add(bytes) > kept.most {
+    while kept.len > 0
+        && kept
+            .held
+            .saturating_add(kept.unshared_kept_mesh(live))
+            .saturating_add(bytes)
+            > kept.most
+    {
         kept.drop_oldest();
         // A slot for each copy kept, and one for the new copy.
         slots = most.min(kept.len + 1);
     }
     // The spare slots' bytes, but the next one's, which the new copy takes.
-    let next = if kept.len < kept.worlds.len() {
-        kept.sizes[(kept.start + kept.len) % kept.worlds.len()]
+    let (next, next_mesh) = if kept.len < kept.worlds.len() {
+        let slot = (kept.start + kept.len) % kept.worlds.len();
+        (kept.sizes[slot], kept.meshes[slot])
     } else {
-        0
+        (0, None)
     };
     let spare = (kept.slotted.saturating_sub(kept.held)).saturating_sub(next);
-    if (kept.held.saturating_add(bytes)).saturating_add(spare) > kept.most {
+    let mesh_spare = kept.unshared_slotted_mesh_without(live, next_mesh);
+    if kept
+        .held
+        .saturating_add(bytes)
+        .saturating_add(spare)
+        .saturating_add(mesh_spare)
+        > kept.most
+    {
         slots = slots.min(kept.len + 1);
     }
     if kept.worlds.len() > slots {
         // The copies kept go first, oldest to newest; the spare slots after, which go but one.
         kept.worlds.rotate_left(kept.start);
         kept.sizes.rotate_left(kept.start);
+        kept.meshes.rotate_left(kept.start);
         kept.start = 0;
+        while kept.meshes.len() > slots {
+            if let Some(dropped) = kept.meshes.pop() {
+                kept.remove_mesh(dropped, false, true);
+            }
+        }
         kept.worlds.truncate(slots);
         kept.sizes.truncate(slots);
         kept.slotted = (kept.sizes.iter()).fold(0, |slotted, &size| slotted.saturating_add(size));
     }
+    kept.ensure_pool();
     if kept.worlds.len() < most && kept.len == kept.worlds.len() {
         // Room to grow: the new copy goes after the newest, which is the last slot while the ring
         // hasn't wrapped.
         if kept.start != 0 {
             kept.worlds.rotate_left(kept.start);
             kept.sizes.rotate_left(kept.start);
+            kept.meshes.rotate_left(kept.start);
             kept.start = 0;
         }
-        kept.worlds.push(Arc::new(world.clone()));
+        let copy = take_or_clone(kept, world, bytes);
+        kept.worlds.push(copy);
         kept.sizes.push(bytes);
+        kept.meshes.push(live);
+        kept.add_mesh(live, true, true);
         kept.slotted = kept.slotted.saturating_add(bytes);
     } else {
         let slot = (kept.start + kept.len) % kept.worlds.len();
@@ -421,13 +862,27 @@ fn keep(kept: &mut Kept, world: &World, most: usize) {
             Some(copy) => copy.clone_from(world),
             // A copy of the world, rollback's or a SyncTest's, still holds it, or its room is far
             // more than the copy needs.
-            None => kept.worlds[slot] = Arc::new(world.clone()),
+            None => kept.worlds[slot] = take_or_clone(kept, world, bytes),
         }
         let was = mem::replace(&mut kept.sizes[slot], bytes);
         kept.slotted = kept.slotted.saturating_sub(was).saturating_add(bytes);
+        let was_mesh = mem::replace(&mut kept.meshes[slot], live);
+        kept.remove_mesh(was_mesh, false, true);
+        kept.add_mesh(live, true, true);
     }
     kept.len += 1;
     kept.held = kept.held.saturating_add(bytes);
+    // Once no other copy shares the ring and it is already full, release idle recycled spares.
+    if kept.worlds.len() >= slots
+        && let Some(pool) = kept.pool.as_mut().and_then(Arc::get_mut)
+        && kept.worlds.iter().all(|w| Arc::strong_count(w) == 1)
+    {
+        pool.get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+    #[cfg(debug_assertions)]
+    kept.assert_mesh_accounting();
 }
 
 /// Puts `resource` back into `world`, if there was one.
@@ -465,12 +920,42 @@ pub(crate) fn bytes_of(world: &World) -> u64 {
     copy_bytes(world, &mut Measured::content())
 }
 
-/// The ticks `world`'s ring keeps, and what their copies hold together as it counted them.
+/// The ticks `world`'s ring keeps, and what their copies hold together as it counted them
+/// (including distinct unshared baked navmeshes).
 #[cfg(test)]
 pub(crate) fn held(world: &World) -> (usize, u64) {
+    let live = live_mesh(world);
+    world.resource::<Kept>().map_or((0, 0), |kept| {
+        (
+            kept.len,
+            kept.held.saturating_add(kept.unshared_kept_mesh(live)),
+        )
+    })
+}
+
+/// How many recycled `Arc<World>` spares sit in `world`'s [`RecyclePool`].
+#[cfg(test)]
+pub(crate) fn recycled(world: &World) -> usize {
     world
         .resource::<Kept>()
-        .map_or((0, 0), |kept| (kept.len, kept.held))
+        .and_then(|kept| kept.pool.as_ref())
+        .map_or(0, |pool| {
+            pool.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .spares
+                .len()
+        })
+}
+
+/// Total recorded `room_bytes()` of recycled spares sitting in `world`'s [`RecyclePool`].
+#[cfg(test)]
+pub(crate) fn recycled_bytes(world: &World) -> u64 {
+    world
+        .resource::<Kept>()
+        .and_then(|kept| kept.pool.as_ref())
+        .map_or(0, |pool| {
+            pool.lock().unwrap_or_else(PoisonError::into_inner).bytes
+        })
 }
 
 /// The copies in `world`'s ring, spare ones included.

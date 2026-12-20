@@ -374,6 +374,24 @@ impl Belt {
         self.room(0).is_some()
     }
 
+    /// Whether an item put at its start would go on.
+    pub(crate) fn has_room_at_start(&self) -> bool {
+        self.room_at_start()
+    }
+
+    /// Minimum spacing in steps between consecutive items on this belt.
+    pub(crate) fn spacing(&self) -> u32 {
+        self.spacing
+    }
+
+    /// Whether the frontmost item sits past `length`, so taking the front item can open start room
+    /// even while the belt stays non-empty.
+    pub(crate) fn first_gap_exceeds_length(&self) -> bool {
+        self.items
+            .first()
+            .is_some_and(|item| item.gap > self.length)
+    }
+
     /// Puts an item of `kind` at `at` steps from its start, if it's at most `length` and the items
     /// either side are `spacing` or more away. Returns whether it went on.
     pub fn insert(&mut self, at: u32, kind: u32) -> bool {

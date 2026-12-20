@@ -24,6 +24,7 @@
 
 [[vk::binding(0, 0)]] Texture2D<float> depths[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture3D<float4> written[];
+[[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> written_2d[];
 
 // Ways a frame that blends into the last looks across its pair (half at each point), and a frame
 // without history.
@@ -74,6 +75,10 @@ struct VolumePush {
     uint sums;
     // Lighting: the light the frame before lit, a texture slot, or 0 for none to blend into.
     uint history;
+    // Lighting: the far-slice sky-visibility 2D storage slot.
+    uint far_sky;
+    // Lighting: the frame before's far-slice sky-visibility 2D texture slot, or 0 for none.
+    uint far_sky_history;
     uint unused;
 };
 [[vk::push_constant]] ConstantBuffer<VolumePush> push;
@@ -232,6 +237,7 @@ void light_main(uint3 froxel: SV_DispatchThreadID) {
                      + sky_seen(volume.cover, q, WAYS / 2, frac(looks.x + 0.5), 1.0 - looks.y));
     }
     float4 lit = float4(fog_light(*frame, way, sunlit, sky) + lamps(frame, p, way), density);
+    float far_sky = sky;
     if (push.history != 0) {
         // Where the froxel's middle was among the frame before's froxels, so a still view reads
         // its own texel without mixing neighbors in.
@@ -244,9 +250,16 @@ void light_main(uint3 froxel: SV_DispatchThreadID) {
             SamplerState clamp_ = samplers[LINEAR_CLAMP];
             float4 last = volumes[push.history].SampleLevel(clamp_, then, 0.0);
             lit = lerp(last, lit, volume.blend);
+            if (froxel.z == uint(FOG_SLICES) - 1 && push.far_sky_history != 0) {
+                float last_sky = textures[push.far_sky_history].SampleLevel(clamp_, then.xy, 0.0).r;
+                far_sky = lerp(last_sky, far_sky, volume.blend);
+            }
         }
     }
     written[push.light][froxel] = lit;
+    if (froxel.z == uint(FOG_SLICES) - 1) {
+        written_2d[push.far_sky][uint3(froxel.xy, 0)] = float4(far_sky, 0.0, 0.0, 1.0);
+    }
 }
 
 [shader("compute")]

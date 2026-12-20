@@ -1904,3 +1904,145 @@ pub(crate) fn batches_match_their_reference() {
     assert_eq!(drawn, drew, "each run is one instanced draw");
     check(renderer, "batches", WIDTH, HEIGHT);
 }
+
+/// Single-channel `R8Unorm` mask textures upload at 1/4 the memory of RGBA8, keep valid mip tails
+/// on odd sizes, swizzle to `(1, 1, 1, R)`, and minify smoothly through their mip chain.
+pub(crate) fn r8_mask_texture_renders_with_mipmaps_and_quarter_memory() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 80;
+    const BUDGET: u64 = 16 << 10;
+
+    let mask_bytes = gg_gpu::TextureFormat::R8Unorm.bytes([512, 341], true);
+    let rgba_bytes = gg_gpu::TextureFormat::Rgba8Srgb.bytes([512, 341], true);
+    assert_eq!(
+        mask_bytes * 4,
+        rgba_bytes,
+        "R8Unorm mip chain must be exactly 1/4 the byte size of RGBA8"
+    );
+
+    let mut renderer = renderer_within(WIDTH, HEIGHT, None, BUDGET);
+    let mut stores = Stores::default();
+    let viewport = filling([WIDTH, HEIGHT]);
+    let viewpoint = pixel_viewpoint(HEIGHT);
+    let empty = Draws::default();
+
+    // Upload odd-sized [13, 5] and [512, 341] R8Unorm masks under validation and measure queued
+    // streaming bytes against an identical-size RGBA8 mipmapped texture.
+    let _odd_mask = stores
+        .textures
+        .add("odd mask", [13, 5], vec![200u8; 13 * 5], Texels::Mask)
+        .expect("odd R8 mask texture");
+    let _big_mask = stores
+        .textures
+        .add("big mask", [512, 341], vec![128u8; 512 * 341], Texels::Mask)
+        .expect("512x341 R8 mask texture");
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &empty));
+    let mask_remaining = renderer.streaming().bytes;
+    assert!(
+        mask_remaining > 0,
+        "512x341 R8 mask should exceed the 16 KiB single-frame budget"
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &empty);
+
+    let _big_rgba = stores
+        .textures
+        .add(
+            "big rgba",
+            [512, 341],
+            vec![128u8; 512 * 341 * 4],
+            Mipmaps::AlphaWeighted,
+        )
+        .expect("512x341 RGBA8 texture");
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &empty));
+    let rgba_remaining = renderer.streaming().bytes;
+    assert!(
+        rgba_remaining > mask_remaining * 3,
+        "expected RGBA8 streaming bytes ({rgba_remaining}) to be ~4x R8 mask ({mask_remaining})"
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &empty);
+
+    // Half-opaque [64, 64] mask (left half 255, right half 0) and 1-texel checkerboard [64, 64]
+    // mask to verify `(1, 1, 1, R)` swizzle on both panels and sprites plus mipmap minification.
+    let mut half_pixels = Vec::with_capacity(64 * 64);
+    let mut checker_pixels = Vec::with_capacity(64 * 64);
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            half_pixels.push(if x < 32 { 255 } else { 0 });
+            checker_pixels.push(if (x + y).is_multiple_of(2) { 255 } else { 0 });
+        }
+    }
+    let half_mask = stores
+        .textures
+        .add("half mask", [64, 64], half_pixels, Texels::Mask)
+        .expect("half R8 mask");
+    let checker_mask = stores
+        .textures
+        .add("checker mask", [64, 64], checker_pixels, Texels::Mask)
+        .expect("checker R8 mask");
+
+    let mut draws = Draws::default();
+    let green_panel = Panel {
+        mask: Some(half_mask),
+        ..Panel::plain(Vec2::splat(48.0), Vec4::new(0.2, 0.8, 0.3, 1.0))
+    };
+    draws.push_panel(
+        &mut stores.shaders,
+        Mat4::from_translation(Vec3::new(-48.0, 0.0, 0.0)),
+        &green_panel,
+    );
+    draws.push_sprite(
+        Mat4::from_scale(Vec3::new(48.0, 48.0, 1.0)),
+        Sprite {
+            color: Vec4::new(0.9, 0.2, 0.1, 1.0),
+            texture: Some(half_mask),
+            ..Sprite::default()
+        },
+    );
+    let minified_checker = Panel {
+        mask: Some(checker_mask),
+        ..Panel::plain(Vec2::splat(8.0), Vec4::ONE)
+    };
+    draws.push_panel(
+        &mut stores.shaders,
+        Mat4::from_translation(Vec3::new(48.0, 0.0, 0.0)),
+        &minified_checker,
+    );
+
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let frame = frame_pixels(&mut renderer);
+    shut_down(renderer);
+
+    // Panel left half covered in green, right half clear.
+    let panel_left = pixel_at(&frame, WIDTH, [20, 40]);
+    let panel_right = pixel_at(&frame, WIDTH, [44, 40]);
+    assert!(
+        panel_left[1] > 200 && panel_left[0] < 140 && panel_left[2] < 160,
+        "panel masked left half should be green, got {panel_left:?}"
+    );
+    assert!(
+        close(panel_right, CLEARED),
+        "panel masked right half should be clear, got {panel_right:?}"
+    );
+
+    // Sprite left half tinted red (proving RGB swizzles to 1 and alpha to R), right half clear.
+    let sprite_left = pixel_at(&frame, WIDTH, [68, 40]);
+    let sprite_right = pixel_at(&frame, WIDTH, [92, 40]);
+    assert!(
+        sprite_left[0] > 220 && sprite_left[1] < 140 && sprite_left[2] < 110,
+        "sprite left half with R8 mask should tint red via (1,1,1,R) swizzle, got {sprite_left:?}"
+    );
+    assert!(
+        close(sprite_right, CLEARED),
+        "sprite right half with R8 mask should be clear, got {sprite_right:?}"
+    );
+
+    // 64x64 checkerboard minified to 8x8 averages via mipmaps to ~50% white over CLEAR.
+    let checker_mean = linear_mean(&frame, WIDTH, [128, 40], 1);
+    assert!(
+        (0.40..=0.62).contains(&checker_mean.x)
+            && (0.40..=0.62).contains(&checker_mean.y)
+            && (0.40..=0.62).contains(&checker_mean.z),
+        "minified checkerboard mask should average to ~50% coverage, got linear mean {checker_mean:?}"
+    );
+}

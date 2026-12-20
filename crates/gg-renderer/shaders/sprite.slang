@@ -531,6 +531,7 @@ MarkedTargets shown(Varyings input) {
 #if defined(CUT)
         // Unfogged: the fog's pass fogs what's opaque.
         out.color = unlit_in_mode(push.frame.view_mode, color);
+        out.lit = float4(0.0, 0.0, 0.0, 1.0);
         return out;
 #else
         // Marked by its alpha, so TAA follows what it shows as it moves or animates.
@@ -608,14 +609,19 @@ MarkedTargets shown(Varyings input) {
     float base_roughness = roughness_of(material, surface);
     float base_alpha = base_roughness * base_roughness;
     float roughness = sqrt(sqrt(saturate(base_alpha * base_alpha + normal_spread)));
+    bool is_lit;
     float4 shaded = lit(push.frame, whole.lights, whole.coat, material, input.world, geometric,
                         input.normal, input.tangent, true, color, surface, roughness, mapped,
-                        occlusion, float3(0.0), float4(0.0), pixel, taps, false);
+                        occlusion, float3(0.0), float4(0.0), pixel, taps, false, is_lit);
+    float v = is_lit ? 1.0 : 0.0;
 #if defined(CUT)
     out.color = shaded;
+    out.lit = float4(v, v, v, 1.0);
     return out;
 #else
-    return marked(fogged(input.fog, shaded), input.id);
+    MarkedTargets out = marked(fogged(input.fog, shaded), input.id);
+    out.lit = float4(v, v, v, saturate(out.color.a));
+    return out;
 #endif
 }
 

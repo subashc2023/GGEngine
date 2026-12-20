@@ -1,5 +1,6 @@
 //! Buffers in memory that VMA allocates.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use ash::vk;
@@ -20,7 +21,7 @@ pub(crate) struct Buffer {
     /// The buffer's address for shaders if its usage includes `SHADER_DEVICE_ADDRESS`, or 0.
     address: vk::DeviceAddress,
     /// The buffer's debug name. Its errors use it.
-    name: String,
+    name: Cow<'static, str>,
 }
 
 impl Buffer {
@@ -37,8 +38,9 @@ impl Buffer {
         size: u64,
         usage: vk::BufferUsageFlags,
         memory: Memory,
-        name: &str,
+        name: impl Into<Cow<'static, str>>,
     ) -> Result<Self> {
+        let name = name.into();
         let limit = device.buffer_limit();
         if size > limit {
             let message = format!(
@@ -64,7 +66,7 @@ impl Buffer {
             1
         };
         let (raw, allocation) =
-            (device.allocator()).create_buffer(&info, memory, alignment, name)?;
+            (device.allocator()).create_buffer(&info, memory, alignment, &name)?;
         let address = if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
             let info = vk::BufferDeviceAddressInfo::default().buffer(raw);
             // SAFETY: the buffer is live, bound to memory, and made for device addresses.
@@ -73,14 +75,14 @@ impl Buffer {
             0
         };
         // SAFETY: the buffer is live.
-        unsafe { device.set_name(raw, name) };
+        unsafe { device.set_name(raw, &name) };
         Ok(Self {
             device: device.clone(),
             raw,
             allocation: Some(allocation),
             size,
             address,
-            name: name.to_owned(),
+            name,
         })
     }
 
@@ -168,6 +170,21 @@ impl Buffer {
         }
         Ok(())
     }
+
+    /// Destroys the buffer and frees its memory immediately without retiring them.
+    ///
+    /// # Safety
+    ///
+    /// No submitted or recording GPU work, nor any descriptor set, may reference this buffer.
+    pub(crate) unsafe fn destroy_immediately(mut self) {
+        if let Some(allocation) = self.allocation.take() {
+            let raw = std::mem::replace(&mut self.raw, vk::Buffer::null());
+            // SAFETY: the caller guarantees no GPU work or descriptor set references `raw`, and
+            // `raw` and `allocation` came from `create_buffer` together. Clearing `self.allocation`
+            // and `self.raw` makes `Drop` a no-op.
+            unsafe { self.device.allocator().destroy_buffer(raw, allocation) };
+        }
+    }
 }
 
 impl Drop for Buffer {
@@ -214,7 +231,11 @@ impl GpuBuffer {
     /// # Panics
     ///
     /// If `size` is 0, because Vulkan doesn't allow it.
-    pub fn new(device: &Arc<Device>, size: u64, name: &str) -> Result<Self> {
+    pub fn new(
+        device: &Arc<Device>,
+        size: u64,
+        name: impl Into<Cow<'static, str>>,
+    ) -> Result<Self> {
         assert!(size > 0, "a buffer holds at least a byte");
         let mut usage = vk::BufferUsageFlags::INDEX_BUFFER
             | vk::BufferUsageFlags::STORAGE_BUFFER

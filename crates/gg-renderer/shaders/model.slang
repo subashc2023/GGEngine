@@ -185,6 +185,7 @@ struct Shaded {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
     float4 motion : SV_Target2;
+    float4 lit : SV_Target3;
 };
 
 [shader("fragment")]
@@ -263,9 +264,10 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     reflected = glass_reflection(frame, material, input, geometric, shows_front, surface, mapped,
                                  glass_roughness(material, surface));
 #endif
+    bool is_lit;
     out.color = lit(frame, whole.lights, whole.coat, material, input.world, geometric, input.normal,
                     input.tangent, shows_front, color, surface, roughness, mapped, occlusion,
-                    emission, reflected, pixel, taps, true, mat_occlusion, verified_sky);
+                    emission, reflected, pixel, taps, true, mat_occlusion, verified_sky, is_lit);
     out.motion = float4(input.moved, 0.0);
 #if defined(REFRACTING)
     // Its light where it covers, `a`, over what it lets through of the view as drawn before it.
@@ -299,6 +301,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // Refracting glass writes depth and overwrites motion, so mark TAA reactive wherever refracted
     // or background pixels show through.
     out.motion.w = saturate(max(1.0 - out.color.a, material.transmission));
+    float v = is_lit ? a : 0.0;
+    out.lit = float4(v, v, v, a);
 #elif defined(GLASS)
     // Its light where it covers, `a`, added to what `through_main` left of what's behind, which is
     // hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T).
@@ -316,9 +320,17 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // transmission coverage so TAA does not ghost moving reflections or panes.
     float opaque_share = 1.0 - min(passed.r, min(passed.g, passed.b));
     out.motion.w = saturate(a * max(opaque_share, 0.5 * material.transmission));
+    float hide = a * (1.0 - max(passed.r, max(passed.g, passed.b)));
+    float v = is_lit ? hide : 0.0;
+    out.lit = float4(v, v, v, 0.0);
 #elif !defined(OPAQUE) && !defined(MASKED)
     out.color = fogged(fog_at(*frame, input.world), out.color);
     out.motion.w = saturate(out.color.a);
+    float v = is_lit ? 1.0 : 0.0;
+    out.lit = float4(v, v, v, saturate(out.color.a));
+#else
+    float v = is_lit ? 1.0 : 0.0;
+    out.lit = float4(v, v, v, 1.0);
 #endif
     return out;
 }
@@ -397,6 +409,9 @@ Shaded through_main(Varyings input, bool front: SV_IsFrontFace) {
     out.color = float4(1.0 - a * (1.0 - passed), 1.0);
     out.id = input.id;
     out.motion = float4(input.moved, 0.0);
+    float hide = a * (1.0 - max(passed.r, max(passed.g, passed.b)));
+    float keep = saturate(1.0 - hide);
+    out.lit = float4(keep, keep, keep, 1.0);
     return out;
 }
 

@@ -56,9 +56,9 @@ const SLICES: u32 = 64;
 /// at 64 slices to 64 units.
 const NEAR: f32 = 1.0;
 
-/// Frame targets [`Volume`] takes: the froxels' light in two images that take turns, then their
-/// sums.
-pub(crate) const TARGETS: usize = 3;
+/// Frame targets [`Volume`] takes: the froxels' light in two images that take turns, their sums,
+/// and the far-slice sky-visibility share in two 2D images that take turns.
+pub(crate) const TARGETS: usize = 5;
 
 /// How many places in a froxel the volume's light cycles through, by Halton's bases 2, 3 and 5,
 /// and turns of the ways it looks for the sky, by base 7.
@@ -200,7 +200,8 @@ pub(crate) struct FogData {
     near: f32,
     depth_scale: f32,
     scattered: Vec3,
-    unused: u32,
+    /// The far-slice sky-visibility 2D texture slot, set beside `sums` by [`FogData::summed`].
+    far_sky: u32,
 }
 
 const _: () = {
@@ -211,7 +212,7 @@ const _: () = {
     assert!(offset_of!(FogData, clip_from_world) == 64);
     assert!(offset_of!(FogData, sums) == 128);
     assert!(offset_of!(FogData, scattered) == 144);
-    assert!(offset_of!(FogData, unused) == 156);
+    assert!(offset_of!(FogData, far_sky) == 156);
     assert!(size_of::<FogData>() == 160);
 };
 
@@ -256,13 +257,18 @@ impl FogData {
                 0.0
             },
             scattered,
-            unused: 0,
+            far_sky: 0,
         }
     }
 
-    /// The data with the volume's sums at texture slot `sums`, for a pass that samples them.
-    pub(crate) fn summed(self, sums: u32) -> Self {
-        Self { sums, ..self }
+    /// The data with the volume's `sums` and `far_sky` texture slots, for a pass that samples
+    /// them.
+    pub(crate) fn summed(self, sums: u32, far_sky: u32) -> Self {
+        Self {
+            sums,
+            far_sky,
+            ..self
+        }
     }
 }
 
@@ -320,6 +326,8 @@ struct VolumePush {
     light: u32,
     sums: u32,
     history: u32,
+    far_sky: u32,
+    far_sky_history: u32,
     unused: u32,
 }
 
@@ -330,8 +338,10 @@ const _: () = {
     assert!(offset_of!(VolumePush, light) == 24);
     assert!(offset_of!(VolumePush, sums) == 28);
     assert!(offset_of!(VolumePush, history) == 32);
-    assert!(offset_of!(VolumePush, unused) == 36);
-    assert!(size_of::<VolumePush>() == 40);
+    assert!(offset_of!(VolumePush, far_sky) == 36);
+    assert!(offset_of!(VolumePush, far_sky_history) == 40);
+    assert!(offset_of!(VolumePush, unused) == 44);
+    assert!(size_of::<VolumePush>() == 48);
     assert!(size_of::<VolumePush>() <= 128);
 };
 
@@ -365,7 +375,8 @@ const _: () = {
 /// targets while recording.
 #[derive(Default)]
 pub(crate) struct Volume {
-    images: Option<[StorageImage; TARGETS]>,
+    active: Option<[StorageImage; TARGETS]>,
+    staged: Option<[StorageImage; TARGETS]>,
     last: Option<Lit>,
     /// Frames lit. The count picks each frame's place in its froxels and its light image.
     lit: u64,
@@ -407,31 +418,53 @@ impl Volumed {
     pub(crate) fn cover(&self) -> Option<Cover> {
         self.cover
     }
+
+    /// Frame target indices `(sums, prev_far_sky)` written by the previous volumed frame, still
+    /// intact during early passes before this frame's [`FogPass`] runs.
+    pub(crate) fn prev_targets(&self) -> (usize, usize) {
+        (self.first + 2, self.first + 3 + 1 - self.turn)
+    }
 }
 
 impl Volume {
-    /// Makes its images for a view drawn at `size`, if there are none or they're another size.
-    /// Images made again hold nothing to blend into.
+    /// Stages new images for a view drawn at `size` if none exist or their size differs, keeping
+    /// `active` and `last` intact until `Frames::begin` succeeds.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<()> {
+        self.staged = None;
         let froxels = froxels(size);
         let made = |image: &StorageImage| image.size() == [froxels[0], froxels[1]];
-        if (self.images.as_ref()).is_some_and(|images| made(&images[0])) {
+        if (self.active.as_ref()).is_some_and(|images| made(&images[0])) {
             return Ok(());
         }
-        // The old ones retire once the GPU is done with them.
-        self.forget();
-        let image = |name| StorageImage::volume(device, froxels, name);
-        self.images = Some([
-            image("fog volume light 0")?,
-            image("fog volume light 1")?,
-            image("fog volume sums")?,
+        let volume = |name| StorageImage::volume(device, froxels, name);
+        let sky = |name| StorageImage::new(device, [froxels[0], froxels[1]], 1, false, name);
+        self.staged = Some([
+            volume("fog volume light 0")?,
+            volume("fog volume light 1")?,
+            volume("fog volume sums")?,
+            sky("fog volume sky 0")?,
+            sky("fog volume sky 1")?,
         ]);
         Ok(())
     }
 
+    /// Promotes staged images into `active` after `Frames::begin` succeeds.
+    pub(crate) fn commit(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            self.active = Some(staged);
+            self.last = None;
+        }
+    }
+
+    /// Drops staged images without disturbing `active` or `last`.
+    pub(crate) fn rollback(&mut self) {
+        self.staged = None;
+    }
+
     /// Drops its images and what they hold, like a frame fogging without a volume does.
     pub(crate) fn forget(&mut self) {
-        self.images = None;
+        self.active = None;
+        self.staged = None;
         self.last = None;
     }
 
@@ -462,7 +495,8 @@ impl Volume {
         let [across, down, _] = froxels(size);
         let history = (self.last)
             .filter(|last| {
-                !cut && last.frame + 1 == frame
+                !cut && self.staged.is_none()
+                    && last.frame + 1 == frame
                     && last.size == [across, down]
                     && last.reach == reach
             })
@@ -506,7 +540,11 @@ impl Volume {
     ///
     /// - [`Volume::prepare`] hasn't made them.
     pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
-        let images = (self.images.as_mut()).expect("a frame binds the volume it prepared");
+        let images = self
+            .staged
+            .as_mut()
+            .or(self.active.as_mut())
+            .expect("a frame binds the volume it prepared");
         images.each_mut().map(Target::Storage)
     }
 }
@@ -546,6 +584,10 @@ struct VolumePlan {
     /// The light the frame before lit, if the frame blends into it.
     last: Option<ImageId>,
     sums: ImageId,
+    /// The far-slice sky-visibility share written this frame.
+    far_sky: ImageId,
+    /// The far-slice sky-visibility share from the frame before, if blending history.
+    far_sky_last: Option<ImageId>,
     /// What covers the fog, as [`Volumed::cover`] fits it, if something may.
     cover: Option<ImageId>,
     froxels: [u32; 3],
@@ -553,10 +595,12 @@ struct VolumePlan {
 }
 
 impl Plan {
-    /// The volume's sums, which the passes that draw what blends sample, if the frame has a
-    /// volume.
-    pub(crate) fn sums(&self) -> Option<ImageId> {
-        self.volume.as_ref().map(|volume| volume.sums)
+    /// The volume's `(sums, far_sky)` images sampled by passes that draw what blends, if the frame
+    /// has a volume.
+    pub(crate) fn volume_images(&self) -> Option<(ImageId, ImageId)> {
+        self.volume
+            .as_ref()
+            .map(|volume| (volume.sums, volume.far_sky))
     }
 }
 
@@ -629,7 +673,9 @@ impl FogPass {
             let light = graph.target(first + turn);
             let last = volumed.history.map(|_| graph.target(first + 1 - turn));
             let sums = graph.target(first + 2);
-            let light_pass = sampled.chain(last).chain(cover).fold(
+            let far_sky = graph.target(first + 3 + turn);
+            let far_sky_last = volumed.history.map(|_| graph.target(first + 3 + 1 - turn));
+            let light_pass = sampled.chain(last).chain(far_sky_last).chain(cover).fold(
                 graph.compute(label!("fog volume light")),
                 ComputePass::sample,
             );
@@ -638,7 +684,7 @@ impl FogPass {
                 None => light_pass,
             };
             VolumePlan {
-                light_pass: light_pass.overwrite(light).add(),
+                light_pass: light_pass.overwrite(light).overwrite(far_sky).add(),
                 sum_pass: (graph.compute(label!("fog volume sums")))
                     .sample(light)
                     .overwrite(sums)
@@ -646,6 +692,8 @@ impl FogPass {
                 light,
                 last,
                 sums,
+                far_sky,
+                far_sky_last,
                 cover,
                 froxels: froxels(size),
                 volumed,
@@ -656,7 +704,7 @@ impl FogPass {
             ComputePass::sample,
         );
         let pass = match &volume {
-            Some(volume) => pass.sample(volume.sums),
+            Some(volume) => pass.sample(volume.sums).sample(volume.far_sky),
             None => pass,
         };
         Plan {
@@ -717,6 +765,8 @@ impl FogPass {
                 light: pass.storage(volume.light, 0),
                 sums: 0,
                 history: volume.last.map_or(0, |last| pass.sampled(last)),
+                far_sky: pass.storage(volume.far_sky, 0),
+                far_sky_history: volume.far_sky_last.map_or(0, |last| pass.sampled(last)),
                 unused: 0,
             };
             pass.set_pipeline(&pipelines.volume_light);
@@ -728,6 +778,8 @@ impl FogPass {
             let push = VolumePush {
                 light: pass.sampled(volume.light),
                 sums: pass.storage(volume.sums, 0),
+                far_sky: 0,
+                far_sky_history: 0,
                 ..push
             };
             pass.set_pipeline(&pipelines.volume_sums);
@@ -738,7 +790,9 @@ impl FogPass {
         let fogged = match &plan.volume {
             Some(volume) => {
                 let summed = FrameData {
-                    fog: data.fog.summed(pass.sampled(volume.sums)),
+                    fog: data
+                        .fog
+                        .summed(pass.sampled(volume.sums), pass.sampled(volume.far_sky)),
                     ..*data
                 };
                 pass.upload(bytemuck::bytes_of(&summed))?.address()
@@ -854,7 +908,8 @@ mod tests {
         // The last slice's far side is the reach: `volume_distance` of 1 in `shaders/fog.slang`.
         let far = data.near * libm::exp2f(1.0 / data.depth_scale) - data.near;
         assert!((far - 64.0).abs() < 1e-3, "{far}");
-        assert_eq!(data.summed(7).sums, 7);
+        let summed = data.summed(7, 11);
+        assert_eq!((summed.sums, summed.far_sky), (7, 11));
         let closed = FogData::new(Some(fog), None, None, 1.0, None);
         assert_eq!((closed.reach, closed.depth_scale), (0.0, 0.0));
     }
@@ -980,5 +1035,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn prev_targets_tracks_previous_frames_sums_and_far_sky_parity() {
+        let mut volume = Volume::default();
+        let size = [96, 64];
+        let first = 10;
+        let f0 = volume.volumed(first, 1, size, 64.0, false, None);
+        let written_f0 = first + 3 + f0.turn;
+        volume.lit(1, size, 64.0, Mat4::IDENTITY, Vec3::ZERO);
+        let f1 = volume.volumed(first, 2, size, 64.0, false, None);
+        assert_eq!(f1.prev_targets(), (first + 2, written_f0));
+        let written_f1 = first + 3 + f1.turn;
+        assert_ne!(written_f0, written_f1);
+        volume.lit(2, size, 64.0, Mat4::IDENTITY, Vec3::ZERO);
+        let f2 = volume.volumed(first, 3, size, 64.0, false, None);
+        assert_eq!(f2.prev_targets(), (first + 2, written_f1));
     }
 }

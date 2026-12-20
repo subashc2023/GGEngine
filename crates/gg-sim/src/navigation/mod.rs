@@ -38,14 +38,13 @@ use gg_world::WorldInternal;
 use tracing::{info, warn};
 
 use crate::codes;
-use crate::ecs::ComponentId;
-use crate::ecs::mix64;
+use crate::ecs::{Budget, ComponentId, Hooks, Writable, mix64};
 use crate::models::{Model, ModelRoot, Surface};
 use crate::sealed::Sealed;
 use crate::{
     BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CircleCollider2D, Component, Entity,
-    EntityId, MeshCollider3D, RigidBody2D, RigidBody3D, SphereCollider3D, TileMap, Transform,
-    World,
+    EntityId, MeshCollider3D, Reflect, RigidBody2D, RigidBody3D, SphereCollider3D, TileMap,
+    Transform, World,
 };
 use agents::Crowd;
 use bake::{Footprint, Settings, Shape, bounds};
@@ -73,7 +72,8 @@ use path::Search;
 /// A volume of more than 4,194,304 columns or 65,533 levels isn't baked (`navigation.too_large`).
 /// Neither is one without a size (`navigation.bad_volume`). The world bakes one navmesh, from the
 /// volume of the least ID, and warns of the others (`navigation.volumes`).
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct NavMeshVolume {
     /// Width, height and depth of its box.
     #[reflect(min = 0.0, default = Vec3::new(20.0, 8.0, 20.0))]
@@ -112,6 +112,14 @@ impl Default for NavMeshVolume {
     }
 }
 
+impl Component for NavMeshVolume {
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
+}
+
+impl Writable for NavMeshVolume {}
+
 /// What a 2D world's navmesh is baked from, for what size of agent: the static 2D colliders inside
 /// a rectangle around its entity's origin, in the XY plane.
 ///
@@ -128,7 +136,8 @@ impl Default for NavMeshVolume {
 /// The world bakes one navmesh, from the volume of the least ID, 2D or 3D
 /// (`navigation.volumes`). With a 2D volume, [`NavAgent`]s walk the XY plane, and paths and
 /// destinations are points in it: their z is 0, and an agent's own z is kept.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct NavMeshVolume2D {
     /// Width and height of its rectangle.
     #[reflect(min = 0.0, default = Vec2::new(20.0, 20.0))]
@@ -150,6 +159,14 @@ impl Default for NavMeshVolume2D {
         }
     }
 }
+
+impl Component for NavMeshVolume2D {
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
+}
+
+impl Writable for NavMeshVolume2D {}
 
 /// An agent that walks the world's navmesh to its `destination`, as [`step_navigation`] steps it.
 ///
@@ -200,7 +217,8 @@ impl Default for NavMeshVolume2D {
 /// they follow from the navmesh and destinations alone. The steps write `corners`, `corner`,
 /// `planned`, `arrived` and `velocity`. Code, scripts and tools read them, and
 /// steer the agent by setting its destination, speed and the rest.
-#[derive(Debug, PartialEq, Component)]
+#[derive(Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct NavAgent {
     /// Where it's going, a point on or near the navmesh. None stands it where it is.
     pub destination: Option<Vec3>,
@@ -269,6 +287,34 @@ impl Clone for NavAgent {
         *self = Self { corners, ..*source };
         self.corners.clone_from(&source.corners);
     }
+}
+
+impl Component for NavAgent {
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
+}
+
+impl Writable for NavAgent {}
+
+/// Resets stale pre-join [`Navigation`] when loading another run's world so host (`Edit::Renew`)
+/// and joiner start from the same empty navmesh state.
+static HOOKS: Hooks = Hooks {
+    name: "navigation",
+    saved: None,
+    rebuild: Some(rebuild_loaded),
+    cleared: None,
+};
+
+fn rebuild_loaded(
+    world: &mut World,
+    _budget: &Budget,
+    before: Option<&World>,
+) -> gg_core::Result<()> {
+    if before.is_some_and(|had| had.resource::<Navigation>().is_some()) {
+        world.insert_resource(Navigation::default());
+    }
+    Ok(())
 }
 
 /// The world's navigation, a [`Resource`](crate::Resource) [`step_navigation`] adds at a first
@@ -562,6 +608,17 @@ impl Navigation {
     /// last step.
     pub fn flow_fields(&self) -> usize {
         self.fields.fields.len()
+    }
+
+    /// Allocation identity and measured bytes of the held baked navmesh, or `None` when unbaked.
+    ///
+    /// Uses [`Arc::as_ptr`] for equality only (never hashed, ordered, or serialized), so distinct
+    /// live bakes remain distinct across rewinds and [`Navigation`] resets while shared clones
+    /// match.
+    #[doc(hidden)]
+    pub fn mesh_summary(&self) -> Option<(usize, u64)> {
+        let mesh = self.mesh.as_ref()?;
+        Some((Arc::as_ptr(mesh) as usize, mesh.measured_bytes()))
     }
 
     /// Bakes again where what the navmesh is baked from changed.

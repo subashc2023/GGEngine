@@ -27,6 +27,20 @@ pub(crate) struct Uploaded {
     pub(super) slots: u64,
 }
 
+/// Arena bytes `(total, largest)` that [`MeshPass::upload_draws`] writes for `draws`.
+pub(crate) fn draws_bytes(draws: &Draws) -> (u64, u64) {
+    let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
+    let parts = [
+        aligned(draws.transforms.len() * size_of::<Mat4>()),
+        aligned(draws.ids.len() * size_of::<[u32; 2]>()),
+        aligned(draws.params.len()),
+        aligned(draws.slots.len() * size_of::<u32>()),
+    ];
+    let total = parts.into_iter().fold(0u64, u64::saturating_add);
+    let largest = parts.into_iter().max().unwrap_or(0);
+    (total, largest)
+}
+
 impl MeshPass {
     /// Copies `draws`' transforms, IDs and parameters into the frame.
     ///

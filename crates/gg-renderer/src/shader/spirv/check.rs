@@ -748,6 +748,13 @@ impl Module {
                         ));
                     }
                 }
+                (None, Some(3)) => {
+                    if !float4(ty) {
+                        breaches.push(format!(
+                            "its fragment stage returns its lit mask{named} as what isn't a float4"
+                        ));
+                    }
+                }
                 (None, Some(1)) => {
                     id = true;
                     match ty.and_then(|ty| self.signed_int2(ty)) {
@@ -765,9 +772,9 @@ impl Module {
                     let what = name.unwrap_or_else(|| "its color".to_owned());
                     let at = location.map_or_else(String::new, |at| format!(" at location {at}"));
                     breaches.push(format!(
-                        "its fragment stage writes {what}{at}, where the engine draws into three \
-                         targets: the color at location 0, the ID at location 1, and the motion \
-                         at location 2"
+                        "its fragment stage writes {what}{at}, where the engine draws into four \
+                         targets: the color at location 0, the ID at location 1, the motion at \
+                         location 2, and the lit mask at location 3"
                     ));
                 }
                 (Some(FRAG_DEPTH), _) => breaches.push(

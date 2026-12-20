@@ -4,7 +4,7 @@
 //! ([`rewind`](World::rewind)) and SyncTest restore a snapshot. A snapshot taken into a kept copy
 //! reuses that copy's memory. It allocates as [`World`] describes.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use super::table::{copy_stale_tables, copy_tables};
 use super::{Deferred, World, next_serial};
@@ -42,6 +42,8 @@ impl Clone for World {
             tables,
             by_signature,
             by_component,
+            non_empty,
+            query_cache: _,
             components,
             scratch: _,
             lists: _,
@@ -78,6 +80,8 @@ impl Clone for World {
             tables: tables.clone(),
             by_signature: by_signature.clone(),
             by_component: by_component.clone(),
+            non_empty: non_empty.clone(),
+            query_cache: RwLock::default(),
             components: components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -128,6 +132,8 @@ impl World {
             tables,
             by_signature,
             by_component,
+            non_empty,
+            query_cache: _,
             components,
             scratch: _,
             lists: _,
@@ -144,6 +150,10 @@ impl World {
             self.tables.clear();
             self.by_signature.clear();
             self.by_component.clear();
+            self.query_cache
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
         } else if !self.components.same_hooks(components) {
             // The same types, with other modules' hooks, such as a resource's that a script's
             // first run added: the tables stay.
@@ -168,7 +178,12 @@ impl World {
                     self.tables.clone_from(tables);
                     self.by_signature.clone_from(by_signature);
                     self.by_component.clone_from(by_component);
+                    self.query_cache
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear();
                 }
+                self.non_empty.clone_from(non_empty);
             },
             || {
                 jobs::join(
@@ -323,6 +338,8 @@ mod tests {
         for world in [world, twin] {
             check_ids(world);
             check_links(world);
+            #[cfg(debug_assertions)]
+            world.assert_query_index_consistent();
         }
         assert_eq!(world.meta, twin.meta, "{case}: the slots");
         assert_eq!(world.free, twin.free, "{case}: the free slots");

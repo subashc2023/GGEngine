@@ -5,8 +5,8 @@ use gg_core::{Error, Result};
 use gg_gpu::{BufferId, CopyRegion, Frame, ImageId, Pass};
 
 use super::{
-    Before, EarlyPasses, Finish, FullRaster, IdsRaster, KeptPasses, MovingDraw, Opaque, Post,
-    Recorder, ShadowDraw, ViewPasses, ViewRaster, Viewing, canvas_projection,
+    Before, CanvasOnlyPasses, EarlyPasses, Finish, FullRaster, IdsRaster, KeptPasses, MovingDraw,
+    Opaque, Post, Recorder, ShadowDraw, Shown, ViewPasses, ViewRaster, Viewing, canvas_projection,
 };
 use crate::atmosphere::AerialData;
 use crate::behind::{BehindData, SplitData};
@@ -283,6 +283,60 @@ impl Recorder<'_> {
             grading,
         )?;
         Ok(counts)
+    }
+
+    /// Records a `ViewPlan::CanvasOnly` fallback frame into `frame`: draws the canvas over black,
+    /// tonemaps kept SDR/HDR view images if requested, and queues any view readback.
+    pub(super) fn record_canvas_only(
+        self,
+        frame: &mut Frame<'_>,
+        canvas_only: &CanvasOnlyPasses,
+        data: &RenderData<'_>,
+        view_size: [u32; 2],
+        light: OutputLight,
+    ) -> Result<(DrawCounts, Shown)> {
+        let _zone = gg_core::zone!("record canvas only");
+        let on_canvas = self.passes.meshes.upload_draws(frame, data.canvas)?;
+        let mut shared = self.frame_data(data, 1.0, 0, 0);
+        shared.alpha = data.canvas.kept_alpha();
+        let canvas_data = frame.upload(bytemuck::bytes_of(&shared))?.address();
+        let mut pass = (frame.render(canvas_only.canvas.pass))
+            .expect("the graph's own images are always there");
+        let counts = draw_canvas(
+            &self.passes.meshes,
+            &mut pass,
+            data,
+            view_size,
+            canvas_data,
+            on_canvas,
+        )?;
+        drop(pass);
+        if data.read_picks {
+            self.picks.take(frame.number(), None);
+        }
+        let kept = [
+            (canvas_only.sdr, OutputLight::SDR),
+            (canvas_only.hdr, light.held()),
+        ];
+        for (kept, out_light) in kept {
+            let Some((_, tonemap)) = kept else {
+                continue;
+            };
+            let mut pass =
+                (frame.render(tonemap)).expect("the graph's own images are always there");
+            (self.passes.tonemap).draw(
+                &mut pass,
+                None,
+                canvas_only.sources(),
+                canvas_only.look,
+                out_light,
+            );
+        }
+        if let Some(read) = canvas_only.read_view {
+            *self.view_read = frame.number();
+            frame.read_image(read)?;
+        }
+        Ok((counts, canvas_only.shown()))
     }
 
     /// The frame's data, except what only the view samples: `count` lights at address `lights`.
@@ -1037,6 +1091,7 @@ impl Recorder<'_> {
                     visibility,
                     colors: drawn.hdr,
                     motion: (!early_motion).then_some(drawn.motion),
+                    lit: drawn.lit,
                     frame: shared,
                 };
                 meshes.shade(&mut shade, plan, &seen)?;
@@ -1209,8 +1264,10 @@ impl Recorder<'_> {
                 &mut pass, at, fogged, biased, size, draws, uploaded, rest, way, born, None,
             )?;
             if let Some((_, glass_depth)) = blended.glass_depth {
-                let fog = match drawn.fog.as_ref().and_then(fog::Plan::sums) {
-                    Some(sums) => frame_data.fog.summed(pass.sampled(sums)),
+                let fog = match drawn.fog.as_ref().and_then(fog::Plan::volume_images) {
+                    Some((sums, far_sky)) => frame_data
+                        .fog
+                        .summed(pass.sampled(sums), pass.sampled(far_sky)),
                     None => frame_data.fog,
                 };
                 let behind_data = FrameData {
@@ -1257,8 +1314,10 @@ impl Recorder<'_> {
                 .map_or(Reflections::default().thickness, |reflections| {
                     reflections.thickness
                 });
-            let fog = match drawn.fog.as_ref().and_then(fog::Plan::sums) {
-                Some(sums) => frame_data.fog.summed(pass.sampled(sums)),
+            let fog = match drawn.fog.as_ref().and_then(fog::Plan::volume_images) {
+                Some((sums, far_sky)) => frame_data
+                    .fog
+                    .summed(pass.sampled(sums), pass.sampled(far_sky)),
                 None => frame_data.fog,
             };
             let glass_depth = drawn
