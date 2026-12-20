@@ -378,6 +378,8 @@ impl Recorder<'_> {
             probes: ProbesData::default(),
             reflection_planes: ReflectionPlanesData::default(),
             sky_turn: [1.0, 0.0],
+            camera_moved: 0,
+            _pad: 0,
         }
     }
 
@@ -854,6 +856,9 @@ impl Recorder<'_> {
                     .map(|plan| plan.planes_data(sampled, ao::Unprojection::new(clip_from_view)))
                     .unwrap_or_default(),
                 sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
+                camera_moved: u32::from(
+                    viewing.antialiased && self.passes.taa.camera_moved(viewing.unjittered),
+                ),
                 ..shared
             };
             (shared, lit)

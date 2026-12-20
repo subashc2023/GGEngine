@@ -408,6 +408,10 @@ struct Frame {
     // Cosine and sine of an image sky's rotation about +Y (`(1, 0)` when unturned or under an
     // atmosphere), for turning world directions into the unturned sky cube (`sky_way`).
     float2 sky_turn;
+    // 1 under TAA when the unjittered camera moved from the last resolved frame (or has none yet),
+    // 0 otherwise. Static tracked glass omits TAA reactive coverage while 0.
+    uint camera_moved;
+    uint _pad;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

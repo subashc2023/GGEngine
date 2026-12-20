@@ -525,16 +525,19 @@ impl TaaPass {
         (self.resolved % offsets as u64) as u32
     }
 
+    /// Whether the unjittered camera moved since the last TAA-resolved frame (or has none yet).
+    pub(crate) fn camera_moved(&self, unjittered: Mat4) -> bool {
+        self.last
+            .is_none_or(|last| last.clip_from_world != unjittered)
+    }
+
     /// The `Frame::sky_noise` frame index (`1..=64`) for the next TAA-resolved frame: locks to the
     /// `offsets` jitter cycle while still so glossy thin edges repeat cleanly, and steps through
     /// all 64 frames of `noise_at` as the view moves, independent of ambient occlusion.
     pub(crate) fn sky_noise(&self, offsets: usize, unjittered: Mat4) -> u32 {
         debug_assert!((1..=MAX_OFFSETS).contains(&offsets));
         let phase = self.phase(offsets);
-        let moved = u64::from(
-            self.last
-                .is_none_or(|last| last.clip_from_world != unjittered),
-        );
+        let moved = u64::from(self.camera_moved(unjittered));
         let offsets = offsets as u64;
         let cycles = 64 / offsets;
         let cycle = (((self.moving + moved) / offsets) % cycles) as u32;

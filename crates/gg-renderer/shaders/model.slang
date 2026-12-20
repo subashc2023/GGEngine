@@ -298,9 +298,14 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
         shown = a * (own_color + through.inner + passed * through.light);
     }
     out.color = float4(min(shown, BRIGHTEST), a);
+    // Tracked static glass (`push.previous != 0`) matches its background's zero screen velocity
+    // when neither the camera nor the mesh moved, so it omits reactive coverage on still frames
+    // and lets TAA settle immediately. Moving cameras, moving meshes, and untracked draws
+    // (`push.previous == 0`) keep full reactive coverage.
+    bool reactive = push.previous == 0u || any(input.moved != 0.0) || frame.camera_moved != 0u;
     // Refracting glass writes depth and overwrites motion, so mark TAA reactive wherever refracted
     // or background pixels show through.
-    out.motion.w = saturate(max(1.0 - out.color.a, material.transmission));
+    out.motion.w = reactive ? saturate(max(1.0 - out.color.a, material.transmission)) : 0.0;
     float v = is_lit ? a : 0.0;
     out.lit = float4(v, v, v, a);
 #elif defined(GLASS)
@@ -317,9 +322,10 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     float4 fog = fog_at(*frame, input.world);
     out.color = float4(min(own * fog.a + fog.rgb * (a * (1.0 - passed)), BRIGHTEST), 0.0);
     // Thin glass writes no depth (`motion.w` blends by MAX); mark reactive by opacity or glass
-    // transmission coverage so TAA does not ghost moving reflections or panes.
+    // transmission coverage while moving or untracked so TAA does not ghost parallax or panes.
+    bool reactive = push.previous == 0u || any(input.moved != 0.0) || frame.camera_moved != 0u;
     float opaque_share = 1.0 - min(passed.r, min(passed.g, passed.b));
-    out.motion.w = saturate(a * max(opaque_share, 0.5 * material.transmission));
+    out.motion.w = reactive ? saturate(a * max(opaque_share, 0.5 * material.transmission)) : 0.0;
     float hide = a * (1.0 - max(passed.r, max(passed.g, passed.b)));
     float v = is_lit ? hide : 0.0;
     out.lit = float4(v, v, v, 0.0);

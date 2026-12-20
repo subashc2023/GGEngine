@@ -3626,3 +3626,235 @@ pub(crate) fn antialiasing_steadies_still_glass_and_blended_detail() {
         );
     }
 }
+
+/// After a camera move stops, static scene glass and dark edges beside bright highlights settle
+/// smoothly without strobing until `repeats` locks, while moving scene glass keeps full reactive
+/// coverage.
+pub(crate) fn antialiasing_settles_smoothly_after_camera_stops_on_scene_glass_and_highlights() {
+    const SIZE: u32 = 64;
+    let viewport = filling([SIZE, SIZE]);
+
+    // Case 1: Tracked static scene thin glass over thin dark bars after a camera pan stops.
+    // On still frames, tracked static glass omits reactive `motion.w`, so Cycle 2 (`s = 8..=14`,
+    // before `repeats` locks at `s = 15`) settles without reactive strobing or a lock-in cliff.
+    {
+        const MOVES: usize = 10;
+        const STOPPED: usize = 16;
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Directional,
+                position: Vec3::ZERO,
+                direction: Vec3::new(0.0, -0.5, -1.0).normalize(),
+                color: Vec3::splat(1.0),
+                range: None,
+                shadow_distance: None,
+            }],
+            ..Stores::default()
+        };
+        let mut draws = thin_bars(&mut stores);
+        draws.draw_scene();
+        let pane_mesh = model_square(&mut stores.meshes);
+        let glass_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.95, 0.95, 0.95, 1.0),
+            workflow: metallic(0.0, 0.0),
+            double_sided: true,
+            transmission: 0.9,
+            ..Material::default()
+        });
+        let glass_draw =
+            MeshDraw::with_material(pane_mesh, glass_mat, &stores.materials, &mut stores.shaders);
+        let pane_at =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.2)) * Mat4::from_scale(Vec3::splat(3.5));
+        stores.scene.set(0, pane_at, &glass_draw, 1);
+
+        let step = 0.4 / pixels_a_unit(SIZE);
+        let view_at = |frame: usize| {
+            let moved = frame.min(MOVES) as f32 - MOVES as f32;
+            seeing_from(Vec3::new(step * moved, 0.0, 0.0))
+        };
+        settle(&mut renderer, &mut stores, viewport, view_at(0), &draws);
+        let mut frames = Vec::with_capacity(MOVES + STOPPED + 1);
+        for frame in 0..=MOVES + STOPPED {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, view_at(frame), &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            frames.push(frame_pixels(&mut renderer));
+        }
+        shut_down(renderer);
+
+        // `frames[MOVES]` is the final moving frame (`s = 0`); `frames[MOVES + s]` is still `s`.
+        // Without `camera_moved` gating on tracked static glass, Cycle 2 (`s = 8..=14`) strobes
+        // at ~480 pixel-frames > 10 (worst ~60); with it, Cycle 2 stays around 16 (worst ~29).
+        let mut worst_pre_lock = 0u8;
+        let mut jumping_pre_lock = 0usize;
+        for s in 8..=14 {
+            let prev = &frames[MOVES + s - 1];
+            let cur = &frames[MOVES + s];
+            for (a, b) in prev
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(cur.as_chunks::<4>().0.iter())
+            {
+                let diff = a[0]
+                    .abs_diff(b[0])
+                    .max(a[1].abs_diff(b[1]))
+                    .max(a[2].abs_diff(b[2]));
+                worst_pre_lock = worst_pre_lock.max(diff);
+                if diff > 10 {
+                    jumping_pre_lock += 1;
+                }
+            }
+        }
+        assert!(
+            worst_pre_lock <= 35 && jumping_pre_lock <= 40,
+            "static scene thin glass strobed during Cycle 2 before repeats locked: worst \
+             frame-to-frame jump {worst_pre_lock}, {jumping_pre_lock} pixel-frames > 10"
+        );
+    }
+
+    // Case 2: A tracked moving `Scene` refracting-glass model on a still camera stays reactive via
+    // `any(input.moved != 0.0)`, showing crisply and leaving no trail.
+    {
+        const STILL: usize = 24;
+        const MOVES: usize = 16;
+        const SPEED: f32 = 2.5;
+        const HALF: f32 = 0.15;
+        let unit = SIZE as f32 / (2.0 * 3.9 * math::libm::tanf(PI / 8.0));
+        let viewpoint = seeing_from(Vec3::ZERO);
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Directional,
+                position: Vec3::ZERO,
+                direction: Vec3::new(0.0, -0.5, -1.0).normalize(),
+                color: Vec3::splat(1.0),
+                range: None,
+                shadow_distance: None,
+            }],
+            ..Stores::default()
+        };
+        let flat = flat_shader(&mut stores.shaders);
+        let bg_square = square(&mut stores.meshes);
+        let model = model_square(&mut stores.meshes);
+        let tinted_glass = stores.materials.add(&Material {
+            base_color: Vec4::new(0.05, 0.1, 0.8, 1.0),
+            workflow: metallic(0.0, 0.05),
+            double_sided: true,
+            transmission: 0.4,
+            ..Material::default()
+        });
+        let draw =
+            MeshDraw::with_material(model, tinted_glass, &stores.materials, &mut stores.shaders);
+        let x_at = |frame: usize| -1.1 + SPEED * frame as f32 / unit;
+        let placed = |frame: usize| {
+            Mat4::from_translation(Vec3::new(x_at(frame), 0.0, 0.1))
+                * Mat4::from_scale(Vec3::splat(2.0 * HALF))
+        };
+        let mut draws = Draws::default();
+        bright_plate(&mut draws, bg_square, flat);
+        draws.draw_scene();
+        stores.scene.set(0, placed(0), &draw, 1);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for frame in (0..STILL).map(|_| 0).chain(0..=MOVES) {
+            stores.scene.set(0, placed(frame), &draw, 1);
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        let center_x = SIZE as f32 / 2.0 + x_at(MOVES) * unit;
+        let center = pixel_at(&pixels, SIZE, [center_x.round() as u32, SIZE / 2]);
+        assert!(
+            center[1] + 40 < PLATE[1],
+            "moving scene glass model barely showed at center ({center:?} over plate {PLATE:?})"
+        );
+        let reach = HALF * unit + 3.5;
+        let trailing: Vec<[u32; 2]> = (0..SIZE * SIZE)
+            .map(|i| [i % SIZE, i / SIZE])
+            .filter(|&[x, y]| {
+                (x as f32 + 0.5 - center_x).abs() > reach
+                    && !close(pixel_at(&pixels, SIZE, [x, y]), PLATE)
+            })
+            .collect();
+        assert!(
+            trailing.is_empty(),
+            "moving scene glass model at x={center_x:.1} trailed at {trailing:?}"
+        );
+    }
+
+    // Case 3: Dark tinted pixels adjacent to a bright neutral HDR highlight stay calm after a
+    // camera stop instead of flashing upward to the YCoCg box midpoint on narrow chroma clips.
+    {
+        const MOVES: usize = 8;
+        const STOPPED: usize = 16;
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let flat = flat_shader(&mut stores.shaders);
+        let quad = square(&mut stores.meshes);
+        let unit = pixels_a_unit(SIZE);
+        let mut draws = Draws::default();
+        // Dark neutral backdrop, a bright neutral HDR block on the left (`x <= 0`), and a
+        // sub-pixel dark warm trim (`0.5 px` wide, spanning `+0.55..+1.05 px` to the right of the
+        // bright edge). Pixel column `x = SIZE / 2` sits next to the bright block: half the
+        // Halton offsets hit the dark warm trim and give history warm chroma; the other half miss
+        // it, leaving a purely neutral `[0.008, 4.0]` 3x3 box whose midpoint is bright.
+        let bg =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -0.02)) * Mat4::from_scale(Vec3::splat(8.0));
+        draws.push(quad, flat, bg, Vec4::new(0.008, 0.008, 0.008, 1.0));
+        let bright = Mat4::from_translation(Vec3::new(-2.0, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(4.0, 8.0, 1.0));
+        draws.push(quad, flat, bright, Vec4::new(4.0, 4.0, 4.0, 1.0));
+        let warm_trim = Mat4::from_translation(Vec3::new(0.8 / unit, 0.0, -0.01))
+            * Mat4::from_scale(Vec3::new(0.5 / unit, 8.0, 1.0));
+        draws.push(quad, flat, warm_trim, Vec4::new(0.05, 0.01, 0.002, 1.0));
+        let step = 0.4 / unit;
+        let view_at = |frame: usize| {
+            let moved = frame.min(MOVES) as f32 - MOVES as f32;
+            seeing_from(Vec3::new(0.0, step * moved, 0.0))
+        };
+        settle(&mut renderer, &mut stores, viewport, view_at(0), &draws);
+        let mut frames = Vec::with_capacity(MOVES + STOPPED + 1);
+        for frame in 0..=MOVES + STOPPED {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, view_at(frame), &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            frames.push(frame_pixels(&mut renderer));
+        }
+        shut_down(renderer);
+
+        // On `s = 1..=14` (before `repeats` locks at `s = 15`), pixels in column `x = SIZE / 2`
+        // (adjacent to the bright edge) must stay dark instead of flashing upward toward the
+        // bright YCoCg box midpoint.
+        let col = SIZE / 2;
+        let mut peak_dark = 0u8;
+        let mut worst_jump = 0u8;
+        for s in 1..=14 {
+            let prev = &frames[MOVES + s - 1];
+            let cur = &frames[MOVES + s];
+            for y in 4..SIZE - 4 {
+                let a = pixel_at(prev, SIZE, [col, y]);
+                let b = pixel_at(cur, SIZE, [col, y]);
+                peak_dark = peak_dark.max(b[0]).max(b[1]).max(b[2]);
+                let diff = a[0]
+                    .abs_diff(b[0])
+                    .max(a[1].abs_diff(b[1]))
+                    .max(a[2].abs_diff(b[2]));
+                worst_jump = worst_jump.max(diff);
+            }
+        }
+        assert!(
+            peak_dark <= 110 && worst_jump <= 20,
+            "dark tinted pixels beside bright neutral highlight flashed before repeats locked: \
+             peak channel {peak_dark}, worst frame-to-frame jump {worst_jump}"
+        );
+    }
+}

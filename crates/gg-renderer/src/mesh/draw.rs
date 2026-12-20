@@ -970,6 +970,10 @@ pub(crate) struct FrameData {
     /// Cosine and sine of an image sky's rotation about +Y (`[1.0, 0.0]` when unturned or under an
     /// atmosphere), for turning world directions into the unturned sky cube.
     pub(crate) sky_turn: [f32; 2],
+    /// 1 under TAA when the unjittered camera moved from the last resolved frame (or has none yet),
+    /// 0 otherwise. Static tracked glass omits TAA reactive coverage while 0.
+    pub(crate) camera_moved: u32,
+    pub(crate) _pad: u32,
 }
 
 const _: () = {
@@ -989,7 +993,8 @@ const _: () = {
     assert!(offset_of!(FrameData, probes) == 872);
     assert!(offset_of!(FrameData, reflection_planes) == 984);
     assert!(offset_of!(FrameData, sky_turn) == 1008);
-    assert!(size_of::<FrameData>() == 1016);
+    assert!(offset_of!(FrameData, camera_moved) == 1016);
+    assert!(size_of::<FrameData>() == 1024);
 };
 
 #[cfg(test)]
