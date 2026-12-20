@@ -142,17 +142,22 @@ pub(crate) fn compress(
     }
 }
 
-/// Texture `name`'s `pixels`, rows of `size` sRGB-encoded RGBA8 texels, kept exact in KTX2: one
-/// level of RGBA8, supercompressed by zstd.
+/// Texture `name`'s `pixels`, rows of `size` RGBA8 texels, kept exact in KTX2: one level of
+/// RGBA8 (UNORM when `unorm`, else sRGB), supercompressed by zstd.
 ///
 /// Fails with `cook.uncompressed` if ctt can't write them.
-pub(crate) fn exact(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn exact(name: &str, size: [u32; 2], pixels: &[u8], unorm: bool) -> Result<Vec<u8>> {
     let [width, height] = size;
     assert_eq!(
         pixels.len(),
         width as usize * height as usize * 4,
         "the pixels fill texture {name:?}"
     );
+    let (format, color_space) = if unorm {
+        (Format::R8G8B8A8_UNORM, ColorSpace::Linear)
+    } else {
+        (Format::R8G8B8A8_SRGB, ColorSpace::Srgb)
+    };
     let image = ImageRef {
         surfaces: vec![vec![SurfaceRef {
             data: pixels,
@@ -164,14 +169,14 @@ pub(crate) fn exact(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>
         }]],
         kind: TextureKind::Texture2D,
         desc: FormatDesc {
-            format: Format::R8G8B8A8_SRGB,
-            color_space: ColorSpace::Srgb,
+            format,
+            color_space,
             // As in `compress`: texels reach the container as they are.
             alpha: AlphaMode::Opaque,
         },
     };
     let settings = ConvertSettings {
-        format: Some(TargetFormat::Uncompressed(Format::R8G8B8A8_SRGB)),
+        format: Some(TargetFormat::Uncompressed(format)),
         container: Container::ktx2_zstd(ZSTD_LEVEL),
         mipmap: false,
         ..ConvertSettings::default()
@@ -346,7 +351,7 @@ mod tests {
             [99, 98, 97, 128],
         ];
         let pixels: Vec<u8> = (0..6 * 5).flat_map(|at| colors[at * 7 % 4]).collect();
-        let ktx2 = exact("t.png", [6, 5], &pixels).expect("written");
+        let ktx2 = exact("t.png", [6, 5], &pixels, false).expect("written");
         let image = decode_ktx2(&ktx2).expect("reads");
         assert_eq!(image.size, [6, 5]);
         assert_eq!(image.format, ImageFormat::Rgba8);
@@ -363,7 +368,10 @@ mod tests {
         let pixels: Vec<u8> = (0..6 * 5 * 4).map(|at| at as u8).collect();
         let (size, bc7) = ([6, 5], Compressed::Bc7Srgb);
         let compressed = compress("t.png", size, &pixels, false, bc7).expect("compressed");
-        for ktx2 in [compressed, exact("t.png", size, &pixels).expect("written")] {
+        for ktx2 in [
+            compressed,
+            exact("t.png", size, &pixels, false).expect("written"),
+        ] {
             let whole = decode_ktx2(&ktx2).expect("reads");
             for len in 0..ktx2.len() {
                 assert!(

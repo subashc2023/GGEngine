@@ -78,12 +78,12 @@ pub struct Sprite {
     /// has the texture's size, as a baked sheet's maps do.
     ///
     /// Only red and green count, as a model's normal map's: blue is what makes the normal a unit
-    /// long. A texture loads as sRGB colors, so the sprite encodes each sample back to the file's
-    /// byte.
+    /// long. Loaded as UNORM values ([`Texels::Map(Map::Normal)`](crate::Texels::Map)), read as
+    /// stored.
     pub normal_map: Option<Texture>,
     /// A lit sprite's surface, as a glTF model's occlusion and metallic-roughness maps hold it: red
-    /// its occlusion, green its roughness, blue its metalness, each 0 to 1. Sampled and encoded as
-    /// the normal map is.
+    /// its occlusion, green its roughness, blue its metalness, each 0 to 1. Loaded as UNORM values
+    /// ([`Texels::Map(Map::MetallicRoughness)`](crate::Texels::Map)), read as stored.
     pub surface_map: Option<Texture>,
     /// The alpha, 0 to 1, below which it shows nothing and at which it shows its color whole, as
     /// a masked material's cutoff. `None` (the default) blends by its alpha.

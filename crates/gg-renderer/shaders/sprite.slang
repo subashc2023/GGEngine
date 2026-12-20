@@ -13,8 +13,9 @@
 //
 // A lit sprite shades by shading.slang's `lit`, as a blending model's surface: its color, facing
 // along its transform's +Z, bent by its normal map, with its surface map's occlusion, roughness and
-// metalness. Its maps load as sRGB colors, as every sprite texture does, so their samples are
-// encoded back to the bytes the files hold.
+// metalness. Its normal and surface maps load as UNORM values (`Texels::Map`), read as stored. For
+// linear-filtered sprites, normal-map samples average over the pixel's 4 corners and fold their
+// normal spread into roughness (Toksvig / vMF) so sub-texel bevels stay steady as the view moves.
 //
 // An unlit sprite of `CORNER_LIGHT` holds its corners' light in its maps' places, as
 // src/sprite.rs's `params_in` packs it: RGB 5, 6 and 5 bits of each channel's square root, bottom
@@ -378,14 +379,27 @@ SharpCoord sharp_coord(float2 uv, float4 inside, float2 size, uint sampler_index
     return c;
 }
 
+// Isotropic mip level for `size`-texel sprite sampling from gradients `across` and `down`.
+// Sub-rectangles of a sheet clamp to mip 1 so `gutter >= 2` baked sheets never bleed across
+// cells at any zoom on any GPU, while whole-texture and tiled sprites use the full chain.
+float sprite_lod(float2 top_left, float2 bottom_right, float2 size, float2 across, float2 down) {
+    float2 dpx = across * size;
+    float2 dpy = down * size;
+    float lod = 0.5 * log2(max(max(dot(dpx, dpx), dot(dpy, dpy)), 1.0));
+    float2 least = min(top_left, bottom_right);
+    float2 most = max(top_left, bottom_right);
+    bool sub_rect = all(least >= 0.0) && all(most <= 1.0) && any((most - least) < 1.0 - 1.0e-5);
+    return sub_rect ? min(lod, 1.0) : lod;
+}
+
 // Samples `texture` at `c.uv` with the linear sampler matching `sampler_index`'s wrap mode
 // (`sampler_index & ~1u`: Linear/Nearest pairs in gg-gpu's bindless.rs). On magnified nearest
 // silhouette edges (`0 < alpha < 1`), re-blends the 4 bracketing mip-0 texels in premultiplied
 // alpha so transparent neighbors never bleed dark or garbage RGB into the rim.
 float4 sample_sprite(Texture2D texture, uint sampler_index, SharpCoord c, float4 inside,
-                     float2 size, float2 across, float2 down) {
+                     float2 size, float lod) {
     SamplerState linear_sampler = samplers[NonUniformResourceIndex(sampler_index & ~1u)];
-    float4 color = texture.SampleGrad(linear_sampler, c.uv, across, down);
+    float4 color = texture.SampleLevel(linear_sampler, c.uv, lod);
     if (c.magnified && color.a > 0.0 && color.a < 1.0) {
         SamplerState nearest_sampler = samplers[NonUniformResourceIndex(sampler_index)];
         float2 uv00 = clamp((c.base + 0.5) / size, inside.xy, inside.zw);
@@ -418,13 +432,35 @@ float changed(Sprite sprite, Varyings input, SharpCoord before_c, float4 shown, 
         return 0.0;
     }
     Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.before_texture))];
+    float before_lod = sprite_lod(sprite.before_top_left, sprite.before_bottom_right,
+                                  input.before_tex_size, across, down);
     float4 was = sample_sprite(texture, sprite.sampler, before_c, input.before_inside,
-                               input.before_tex_size, across, down)
+                               input.before_tex_size, before_lod)
         * sprite.color;
     bool same = was.a >= cutoff_of(sprite) && all(abs(was.rgb - shown.rgb) <= 1.0 / 1024.0);
     return same ? 0.0 : 1.0;
 }
 #endif
+
+// Unit tangent-space normal from a UNORM normal map's XY at `uv` and mip `lod`.
+float3 sample_unit_normal(Texture2D normals, SamplerState map_sampler, float2 uv, float lod) {
+    float2 xy = normals.SampleLevel(map_sampler, uv, lod).xy * 2.0 - 1.0;
+    float z = sqrt(saturate(1.0 - dot(xy, xy)));
+    return normalize(float3(xy, z));
+}
+
+// Toksvig vMF variance 2 / κ added to GGX alpha squared for a mean of unit normals of squared
+// length `r2` (matching gg-renderer's `widen_roughness`).
+float toksvig_spread(float r2) {
+    r2 = min(r2, 1.0);
+    if (1.0 - r2 < 1.0e-6) {
+        return 0.0;
+    }
+    if (r2 <= 0.0) {
+        return 1.0;
+    }
+    return 2.0 * (1.0 - r2) / (sqrt(r2) * (3.0 - r2));
+}
 
 MarkedTargets shown(Varyings input) {
     Sprite sprite = sprite_at(input.instance);
@@ -435,13 +471,13 @@ MarkedTargets shown(Varyings input) {
     float bias = push.frame.mip_bias;
     float2 across = ddx(input.uv) * exp2(bias);
     float2 down = ddy(input.uv) * exp2(bias);
+    float lod = sprite_lod(sprite.top_left, sprite.bottom_right, input.tex_size, across, down);
     SharpCoord c = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
 #if defined(CUT)
     SharpCoord before_c =
         sharp_coord(input.before_uv, input.before_inside, input.before_tex_size, sprite.sampler);
 #endif
-    float4 texel = sample_sprite(texture, sprite.sampler, c, input.inside, input.tex_size, across,
-                                 down);
+    float4 texel = sample_sprite(texture, sprite.sampler, c, input.inside, input.tex_size, lod);
     float raw_alpha = texel.a;
     float4 color = texel * sprite.color;
 #if defined(CUT)
@@ -500,20 +536,39 @@ MarkedTargets shown(Varyings input) {
         samplers[NonUniformResourceIndex(rim ? sprite.sampler : (sprite.sampler & ~1u))];
     float2 map_uv = rim ? clamp(input.uv, input.inside.xy, input.inside.zw) : c.uv;
     float2 mapped = float2(0.0);
+    float normal_spread = 0.0;
     if ((sprite.flags & NORMAL_MAP) != 0) {
         Texture2D normals = textures[NonUniformResourceIndex(texture_slot(sprite.normal_map))];
-        mapped = linear_to_srgb(saturate(normals.SampleGrad(map_sampler, map_uv, across, down).rgb))
-                     .xy
-            * 2.0
-            - 1.0;
+        if (c.magnified) {
+            mapped = normals.SampleLevel(map_sampler, map_uv, lod).xy * 2.0 - 1.0;
+        } else {
+            // Equal-weight quincunx (center + 4 pixel-footprint corners) Toksvig filtering:
+            // shift-invariant across sub-pixel motion and never drops variance to zero on a
+            // centered 1-texel ridge (unlike 4 corners alone or quad-aligned ddx/ddy).
+            float2 hx = 0.5 * across;
+            float2 hy = 0.5 * down;
+            float2 uv00 = clamp(map_uv - hx - hy, input.inside.xy, input.inside.zw);
+            float2 uv10 = clamp(map_uv + hx - hy, input.inside.xy, input.inside.zw);
+            float2 uv01 = clamp(map_uv - hx + hy, input.inside.xy, input.inside.zw);
+            float2 uv11 = clamp(map_uv + hx + hy, input.inside.xy, input.inside.zw);
+            float3 mean = 0.2
+                * (sample_unit_normal(normals, map_sampler, map_uv, lod)
+                   + sample_unit_normal(normals, map_sampler, uv00, lod)
+                   + sample_unit_normal(normals, map_sampler, uv10, lod)
+                   + sample_unit_normal(normals, map_sampler, uv01, lod)
+                   + sample_unit_normal(normals, map_sampler, uv11, lod));
+            float r2 = dot(mean, mean);
+            normal_spread = toksvig_spread(r2);
+            float3 unit = r2 > 1.0e-12 ? mean * rsqrt(r2) : float3(0.0, 0.0, 1.0);
+            mapped = unit.xy;
+        }
         material.flags = NORMAL_MAPPED;
     }
     // Rough, not metallic and unoccluded without a map.
     float4 surface = float4(1.0, 1.0, 0.0, 1.0);
     if ((sprite.flags & SURFACE_MAP) != 0) {
         Texture2D surfaces = textures[NonUniformResourceIndex(texture_slot(sprite.surface_map))];
-        surface.rgb =
-            linear_to_srgb(saturate(surfaces.SampleGrad(map_sampler, map_uv, across, down).rgb));
+        surface.rgb = surfaces.SampleLevel(map_sampler, map_uv, lod).rgb;
     }
     // Loaded whole for its addresses, as model.slang's fragments load it.
     Frame whole = loadAligned<8>(push.frame);
@@ -528,10 +583,12 @@ MarkedTargets shown(Varyings input) {
 #endif
     float3 view = normalize(push.frame.eye.xyz - input.world * push.frame.eye.w);
     float3 geometric = geometric_normal(input.normal, view, input.normal);
+    float base_roughness = roughness_of(material, surface);
+    float base_alpha = base_roughness * base_roughness;
+    float roughness = sqrt(sqrt(saturate(base_alpha * base_alpha + normal_spread)));
     float4 shaded = lit(push.frame, whole.lights, whole.coat, material, input.world, geometric,
-                        input.normal, input.tangent, true, color, surface,
-                        roughness_of(material, surface), mapped, occlusion, float3(0.0),
-                        float4(0.0), pixel, taps, false);
+                        input.normal, input.tangent, true, color, surface, roughness, mapped,
+                        occlusion, float3(0.0), float4(0.0), pixel, taps, false);
 #if defined(CUT)
     out.color = shaded;
     return out;
@@ -559,10 +616,11 @@ void shadow_main(Varyings input) {
     float bias = push.frame.mip_bias;
     float2 across = ddx(input.uv) * exp2(bias);
     float2 down = ddy(input.uv) * exp2(bias);
+    float lod = sprite_lod(sprite.top_left, sprite.bottom_right, input.tex_size, across, down);
     SharpCoord c = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
     SamplerState linear_sampler = samplers[NonUniformResourceIndex(sprite.sampler & ~1u)];
     // Biased as `shown` is, for the depth drawn before it shades to have its holes.
-    float alpha = texture.SampleGrad(linear_sampler, c.uv, across, down).a * sprite.color.a;
+    float alpha = texture.SampleLevel(linear_sampler, c.uv, lod).a * sprite.color.a;
     if (alpha < cutoff_of(sprite)) {
         discard;
     }

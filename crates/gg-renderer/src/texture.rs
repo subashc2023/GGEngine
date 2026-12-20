@@ -895,20 +895,32 @@ pub fn widen_by_normals(
     true
 }
 
-/// `roughness`, a byte, widened by the spread of normals whose mean is `mean`
+/// Widens linear `roughness` (0 to 1) by the spread of unit normals whose mean is `mean`
 /// ([`widen_by_normals`]).
-fn widened(roughness: u8, [x, y, z, _]: [f32; 4]) -> u8 {
+///
+/// The spread is Toksvig's von Mises-Fisher lobe of κ = (3r - r³) / (1 - r²), adding 2 / κ to
+/// GGX's alpha squared. A mean of unit length leaves `roughness` unchanged; normals that cancel
+/// yield 1.
+#[doc(hidden)]
+pub fn widen_roughness(roughness: f32, [x, y, z]: [f32; 3]) -> f32 {
     let r2 = (x * x + y * y + z * z).min(1.0);
     // 2 / κ, infinite where the normals cancel. There's none for 1 - r² under 1e-6. That's
     // rounding's error for normals all alike, well under the 1.5e-5 of two normals a byte apart.
     let spread = if 1.0 - r2 < 1e-6 {
         0.0
+    } else if r2 <= 0.0 {
+        1.0
     } else {
         2.0 * (1.0 - r2) / (r2.sqrt() * (3.0 - r2))
     };
-    let g = f32::from(roughness) / 255.0;
-    let alpha2 = g * g * g * g + spread;
-    (alpha2.sqrt().sqrt().min(1.0) * 255.0).round() as u8
+    let g = roughness.clamp(0.0, 1.0);
+    (g * g * g * g + spread).sqrt().sqrt().min(1.0)
+}
+
+/// `roughness`, a byte, widened by the spread of normals whose mean is `mean`
+/// ([`widen_by_normals`]).
+fn widened(roughness: u8, [x, y, z, _]: [f32; 4]) -> u8 {
+    (widen_roughness(f32::from(roughness) / 255.0, [x, y, z]) * 255.0).round() as u8
 }
 
 /// Reserves `pixels`' RGBA8 for every level from one of `from` texels on, at once.

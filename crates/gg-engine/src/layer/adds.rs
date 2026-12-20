@@ -12,7 +12,8 @@ use gg_core::{Error, Result};
 #[cfg(feature = "dev")]
 use gg_renderer::Meshes;
 use gg_renderer::{
-    Blend, Mesh, Mipmaps, ModelParams, ModelVertex, Shader, SpriteSheet, Texels, Texture, Textures,
+    Blend, Map, Mesh, Mipmaps, ModelParams, ModelVertex, Shader, SpriteSheet, Texels, Texture,
+    Textures,
 };
 use gg_world::WorldInternal;
 use tracing::{debug, info, warn};
@@ -223,8 +224,9 @@ impl Context {
                 let read_at = SystemTime::now();
                 let image = image::load_image(name, path, &self.project.files)?;
                 let size = image.size;
+                let (texels, normals) = self.texture_texels(path);
                 let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
-                let texture = loader.load(textures, name, path, image, Mipmaps::None)?;
+                let texture = loader.load_paired(textures, name, path, image, texels, normals)?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
                 #[cfg(feature = "dev")]
                 self.watch_texture(texture, name, path, read_at, &id);
@@ -242,6 +244,51 @@ impl Context {
         self.added("texture", &named);
         self.pin_texture_if_not_cell(texture);
         Ok(texture)
+    }
+
+    /// What texels a texture loaded from `path` holds, and its sibling normal map when it's a
+    /// surface map whose mip levels widen by the normals' spread.
+    ///
+    /// - `<name>.normal.<ext>` loads as UNORM [`Map::Normal`] with its mip chain.
+    /// - `<name>.surface.<ext>` loads as UNORM [`Map::MetallicRoughness`] with its mip chain,
+    ///   paired with `<name>.normal.<ext>` when present.
+    /// - A baked sheet (`<name>.sheet` beside `<name>.png`) loads as [`Mipmaps::AlphaWeighted`].
+    /// - Any other texture loads as [`Mipmaps::None`].
+    pub(super) fn texture_texels(&self, path: &Path) -> (Texels, Option<(Image, f32)>) {
+        if let Some(map) = sheet::map_kind(path) {
+            let normals = if map == Map::MetallicRoughness {
+                sheet::normal_beside(path)
+                    .and_then(|file| {
+                        image::load_image("normal map", &file, &self.project.files).ok()
+                    })
+                    .map(|image| (image, 1.0))
+            } else {
+                None
+            };
+            return (Texels::Map(map), normals);
+        }
+        let mipmaps = if self.has_sheet(path) {
+            Mipmaps::AlphaWeighted
+        } else {
+            Mipmaps::None
+        };
+        (Texels::Color(mipmaps), None)
+    }
+
+    /// Whether a baked sheet description (`<name>.sheet`) sits beside the colors at `path`.
+    fn has_sheet(&self, path: &Path) -> bool {
+        let file = sheet::beside(path);
+        if self.reads_package() {
+            return (self.project.files)
+                .read_as(&file, package::Kind::Sheet, MOST_SHEET)
+                .is_ok();
+        }
+        #[cfg(feature = "dev")]
+        {
+            file.is_file()
+        }
+        #[cfg(not(feature = "dev"))]
+        false
     }
 
     /// Reads the description of the baked sheet whose colors `texture` loaded from `path`, if a

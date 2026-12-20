@@ -1278,7 +1278,9 @@ impl Cell {
                     let unit = |bytes: &[u8]| {
                         Vec3::new(bytes[0].into(), bytes[1].into(), bytes[2].into()) / 255.0
                     };
-                    normal += (unit(seen) * 2.0 - Vec3::ONE) * weight;
+                    // Normalize each quantized 8-bit normal sample so a flat tilted face has unit
+                    // mean length and only genuine sub-texel normal spread widens roughness.
+                    normal += (unit(seen) * 2.0 - Vec3::ONE).normalize_or(Vec3::Z) * weight;
                     surface += Vec3::new(
                         f32::from(occlusion[at]),
                         f32::from(roughness[at]),
@@ -1298,9 +1300,11 @@ impl Cell {
                     byte(linear_to_srgb(color.z)),
                     byte(covered / all),
                 ]);
-                let normal = normal.normalize_or(Vec3::Z) * 0.5 + Vec3::splat(0.5);
+                let mean_normal = normal / covered;
+                let normal = mean_normal.normalize_or(Vec3::Z) * 0.5 + Vec3::splat(0.5);
                 self.normals[at..at + 3].copy_from_slice(&normal.to_array().map(byte));
-                let surface = surface / covered;
+                let mut surface = surface / covered;
+                surface.y = gg_renderer::widen_roughness(surface.y, mean_normal.to_array());
                 self.surfaces[at..at + 3].copy_from_slice(&surface.to_array().map(byte));
                 self.covered[pixel] = true;
             }
@@ -1640,5 +1644,43 @@ mod tests {
         let err =
             frame_viewpoint(tiny_ppm, [384, 24], 1.0).expect_err("overflowing span/right refused");
         assert_eq!(err.code(), codes::BAKE_TOO_BIG);
+    }
+
+    /// Supersampled baking widens roughness by sub-texel normal spread (Toksvig) on curved/beveled
+    /// pixels while keeping flat tilted faces at their exact roughness.
+    #[test]
+    fn average_widens_roughness_by_supersampled_normal_spread() {
+        let sampler = Sampler::new([2, 1], 8, 1.0);
+        let mut normals = vec![0u8; 8 * 4 * 4];
+        let colors = [200, 200, 200, 255].repeat(8 * 4);
+        let occlusion = [255, 255, 255, 255].repeat(8 * 4);
+        let roughness = [51, 51, 51, 255].repeat(8 * 4);
+        let metalness = [255, 255, 255, 255].repeat(8 * 4);
+        // Left output texel (x in 0..4): uniform 45° tilted flat face ([38, 128, 218]).
+        // Right output texel (x in 4..8): half -30° ([64, 128, 238]), half +30° ([191, 128, 238]).
+        for y in 0..4 {
+            for x in 0..8 {
+                let at = (y * 8 + x) * 4;
+                let n = if x < 4 {
+                    [38, 128, 218, 255]
+                } else if x < 6 {
+                    [64, 128, 238, 255]
+                } else {
+                    [191, 128, 238, 255]
+                };
+                normals[at..at + 4].copy_from_slice(&n);
+            }
+        }
+        let mut cell = Cell::new([2, 1]);
+        cell.average(
+            &[normals, colors, occlusion, roughness, metalness],
+            &sampler,
+        );
+        assert_eq!(cell.surfaces[1], 51, "flat tilted face keeps its roughness");
+        assert!(
+            cell.surfaces[5].abs_diff(181) <= 3,
+            "±30° bevel pixel widens roughness from 51 to ~181, got {}",
+            cell.surfaces[5]
+        );
     }
 }

@@ -12,8 +12,8 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_renderer::{
     Circle, DrawCounts, Draws, EguiFrame, Glyph, Grid, GridLines, KeptSprite, KeptSprites, Line,
-    Mipmaps, Outline, Panel, PixelPick, Pose, Projection, RenderData, RenderLight, RenderLightKind,
-    Renderer, Sampler, Sprite, Texels, Texture, Tonemapper, Viewpoint, Viewport,
+    Map, Mipmaps, Outline, Panel, PixelPick, Pose, Projection, RenderData, RenderLight,
+    RenderLightKind, Renderer, Sampler, Sprite, Texels, Texture, Tonemapper, Viewpoint, Viewport,
 };
 
 use crate::support::*;
@@ -264,12 +264,15 @@ pub(crate) fn lit_sprites_shade_by_their_normals_and_surfaces() {
     let normals: Vec<u8> = [-0.6, 0.0, 0.6].into_iter().flat_map(tilt).collect();
     let normals = stores
         .textures
-        .add("normals", [3, 1], &normals, Mipmaps::None);
+        .add("normals", [3, 1], &normals, Texels::Map(Map::Normal));
     let normals = normals.expect("a texture");
     // Unoccluded, half rough, wholly metallic.
-    let metal = stores
-        .textures
-        .add("metal", [1, 1], &[255, 128, 255, 255], Mipmaps::None);
+    let metal = stores.textures.add(
+        "metal",
+        [1, 1],
+        &[255, 128, 255, 255],
+        Texels::Map(Map::MetallicRoughness),
+    );
     let metal = metal.expect("a texture");
     // White, the normal map's size: the maps are sampled where the texture's texels are.
     let white = stores
@@ -295,7 +298,7 @@ pub(crate) fn lit_sprites_shade_by_their_normals_and_surfaces() {
     // At the top left, the left tilt alone, on a sprite a unit wide.
     let leftward = stores
         .textures
-        .add("leftward", [1, 1], &tilt(-0.6), Mipmaps::None);
+        .add("leftward", [1, 1], &tilt(-0.6), Texels::Map(Map::Normal));
     let leftward = Sprite {
         normal_map: Some(leftward.expect("a texture")),
         ..lit
@@ -374,6 +377,165 @@ pub(crate) fn lit_sprites_shade_by_their_normals_and_surfaces() {
         )
     };
     assert_eq!(at(-2.5, -1.0), at(1.5, -1.0), "unlit without lights");
+    shut_down(renderer);
+}
+
+/// Lit sprites filter normal-map specular peaks across sub-pixel camera motion, and mipmapped
+/// sub-rectangles with a 2-pixel gutter stay free of neighbor-cell bleed when heavily minified.
+pub(crate) fn lit_sprite_bevels_stay_steady_and_subrects_do_not_bleed() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+
+    // 16x16 glossy iron sprite with a 1-texel vertical bevel at x = 8 pointing along the halfway
+    // vector of a directional light from (-0.9, 0, 0.435): H = (-0.531, 0, 0.847).
+    let base = stores
+        .textures
+        .add(
+            "iron",
+            [16, 16],
+            [180, 180, 190, 255].repeat(256),
+            Mipmaps::None,
+        )
+        .expect("a texture");
+    let mut normal_pixels = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..16 {
+            let at = (y * 16 + x) * 4;
+            let texel = if x == 8 {
+                [60, 128, 234, 255]
+            } else {
+                [128, 128, 255, 255]
+            };
+            normal_pixels[at..at + 4].copy_from_slice(&texel);
+        }
+    }
+    let normals = stores
+        .textures
+        .add("bevel", [16, 16], &normal_pixels, Texels::Map(Map::Normal))
+        .expect("a texture");
+    let surface = stores
+        .textures
+        .add(
+            "glossy",
+            [16, 16],
+            [255, 77, 242, 255].repeat(256),
+            Texels::Map(Map::MetallicRoughness),
+        )
+        .expect("a texture");
+    let mut draws = Draws::default();
+    draws.push_sprite(
+        Mat4::IDENTITY,
+        Sprite {
+            texture: Some(base),
+            lit: true,
+            normal_map: Some(normals),
+            surface_map: Some(surface),
+            ..Sprite::default()
+        },
+    );
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.9, 0.0, -0.435).normalize(),
+        color: Vec3::new(1.0, 0.56, 0.16) * 2.4,
+        range: None,
+        shadow_distance: None,
+    }];
+    let viewport = filling([SIZE, SIZE]);
+    let mut min_peak = u8::MAX;
+    let mut max_peak = 0u8;
+    // Ortho height 4.0 at 64 px -> 16 px/unit (1:1 with the 16x16 texture). Shift across 1 pixel.
+    let pixel_world = 4.0 / SIZE as f64;
+    for step in 0..8 {
+        let viewpoint = Viewpoint {
+            position: DVec3::new(step as f64 / 8.0 * pixel_world, 0.0, 2.0),
+            projection: Projection::Orthographic {
+                height: 4.0,
+                near: 0.1,
+                far: 10.0,
+            },
+            ..Viewpoint::default()
+        };
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let pixels = renderer
+            .read_back()
+            .expect("the frame's pixels")
+            .expect("headless readback");
+        let peak = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0])
+            .max()
+            .unwrap_or(0);
+        min_peak = min_peak.min(peak);
+        max_peak = max_peak.max(peak);
+    }
+    let swing = max_peak - min_peak;
+    assert!(
+        swing <= 30,
+        "1-texel metallic bevel flickered across sub-pixel camera shifts: red peak {min_peak}..{max_peak} (swing {swing})"
+    );
+
+    // Part B: 2-cell mipmapped sheet (68x34, two 30x30 cells with 2-px gutters): green left, red
+    // right. Minifying the left cell to 4x4 screen pixels must not bleed red from the right cell.
+    let mut sheet = vec![0u8; 68 * 34 * 4];
+    for y in 0..34 {
+        for x in 0..68 {
+            let at = (y * 68 + x) * 4;
+            let color = if x < 34 {
+                [0, 220, 0, 255]
+            } else {
+                [220, 0, 0, 255]
+            };
+            sheet[at..at + 4].copy_from_slice(&color);
+        }
+    }
+    let atlas = stores
+        .textures
+        .add("atlas", [68, 34], &sheet, Mipmaps::AlphaWeighted)
+        .expect("a texture");
+    let mut draws = Draws::default();
+    draws.push_sprite(
+        Mat4::from_scale(Vec3::new(0.25, 0.25, 1.0)),
+        Sprite {
+            texture: Some(atlas),
+            rect: [
+                Vec2::new(2.0 / 68.0, 2.0 / 34.0),
+                Vec2::new(32.0 / 68.0, 32.0 / 34.0),
+            ],
+            ..Sprite::default()
+        },
+    );
+    stores.lights.clear();
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 2.0),
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 0.1,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let pixels = renderer
+        .read_back()
+        .expect("the frame's pixels")
+        .expect("headless readback");
+    let mut max_red = 0u8;
+    let mut max_green = 0u8;
+    for y in 30..34 {
+        for x in 30..34 {
+            let p = pixel_at(&pixels, SIZE, [x, y]);
+            max_red = max_red.max(p[0]);
+            max_green = max_green.max(p[1]);
+        }
+    }
+    assert!(
+        max_red == 0 && max_green > 150,
+        "minified sub-rect bled across gutter: max_red={max_red}, max_green={max_green}"
+    );
     shut_down(renderer);
 }
 

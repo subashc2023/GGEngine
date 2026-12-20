@@ -459,20 +459,54 @@ fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>
         Take::File => Made::Entry(Kind::File, read(file)),
         Take::Texture => {
             let ktx2 = cook::read_image(path, file).and_then(|image| {
-                // A Radiance HDR's as BC6H; others' as BC7, or as they are where kept exact.
-                match image.format {
-                    cook::Format::Rgba16f => {
-                        texture::compress(path, image.size, &image.pixels, false, Compressed::Bc6h)
-                    }
-                    _ if exact => texture::exact(path, image.size, &image.pixels),
-                    _ => texture::compress(
+                // A Radiance HDR's as BC6H; sprite maps as mipmapped BC5 / Toksvig-widened BC7
+                // UNORM; baked `.sheet` colors as mipmapped BC7 sRGB; plain textures as 1-level
+                // BC7 sRGB (or uncompressed RGBA8 where kept `exact`).
+                if image.format == cook::Format::Rgba16f {
+                    return texture::compress(
                         path,
                         image.size,
                         &image.pixels,
                         false,
-                        Compressed::Bc7Srgb,
-                    ),
+                        Compressed::Bc6h,
+                    );
                 }
+                if let Some(map) = cook::sheet_map_kind(file) {
+                    if exact {
+                        return texture::exact(path, image.size, &image.pixels, true);
+                    }
+                    let mut pixels = image.pixels;
+                    cook::add_map_mipmaps(&mut pixels, image.size);
+                    if map == cook::Map::MetallicRoughness
+                        && let Some(normal_file) = cook::sheet_normal_beside(file)
+                        && normal_file.is_file()
+                        && let Ok(normals) = cook::read_image(path, &normal_file)
+                        && normals.format == cook::Format::Rgba8
+                    {
+                        cook::widen_by_normals(
+                            &mut pixels,
+                            image.size,
+                            &normals.pixels,
+                            normals.size,
+                            1.0,
+                        );
+                    }
+                    let compressed = Compressed::of(Texels::Map(map));
+                    return texture::compress(path, image.size, &pixels, true, compressed);
+                }
+                if exact {
+                    return texture::exact(path, image.size, &image.pixels, false);
+                }
+                if cook::sheet_beside(file).is_file() {
+                    let mut pixels = image.pixels;
+                    cook::add_levels(
+                        &mut pixels,
+                        image.size,
+                        Texels::Color(cook::Mipmaps::AlphaWeighted),
+                    );
+                    return texture::compress(path, image.size, &pixels, true, Compressed::Bc7Srgb);
+                }
+                texture::compress(path, image.size, &image.pixels, false, Compressed::Bc7Srgb)
             });
             Made::Entry(Kind::Texture, ktx2)
         }
@@ -1021,6 +1055,112 @@ Targets fragment_main(Varyings input) {
             panic!("the bad sheet fails");
         };
         assert_eq!(error.code(), gg_engine::world_codes::ASSET_BAD_SHEET);
+    }
+
+    /// Baked `.sheet` colors cook as mipmapped BC7 sRGB, `.normal.png` as mipmapped BC5, and
+    /// `.surface.png` as mipmapped BC7 UNORM widened by its sibling normal map's spread.
+    #[test]
+    fn baked_sheet_colors_and_sprite_maps_cook_with_mipmaps_and_toksvig() {
+        let sheet = gg_api::Sheet {
+            look: Some("ortho".into()),
+            models: vec!["tile".into()],
+            maps: ["color", "normal", "surface"].map(String::from).to_vec(),
+            size: [2, 2],
+            cell: [2, 2],
+            gutter: 0,
+            columns: 1,
+            directions: 1,
+            tile: Some(1.0),
+            pixels_per_metre: 2.0,
+            y_scale: 1.0,
+            span: 1.0,
+            pivot: [0.0, 0.0],
+            camera: [0.0, 0.0, 0.0, 1.0],
+            glow: 0.0,
+        };
+        let files = [
+            ("project.ron", PROJECT),
+            ("textures/tile.sheet", &*sheet.text()),
+        ];
+        let fixture = Fixture::new("baked-maps", &files);
+        let encode = |pixels: &[[u8; 4]]| {
+            let mut encoded = Vec::new();
+            let mut writer = ::png::Encoder::new(&mut encoded, 2, 2);
+            writer.set_color(::png::ColorType::Rgba);
+            writer.set_depth(::png::BitDepth::Eight);
+            writer
+                .write_header()
+                .unwrap()
+                .write_image_data(pixels.as_flattened())
+                .unwrap();
+            encoded
+        };
+        fixture.write("textures/tile.png", &encode(&[[200, 180, 160, 255]; 4]));
+        let [left, right] = [[191, 128, 255, 255], [64, 128, 255, 255]];
+        fixture.write(
+            "textures/tile.normal.png",
+            &encode(&[left, right, right, left]),
+        );
+        fixture.write(
+            "textures/tile.surface.png",
+            &encode(&[[255, 51, 0, 255]; 4]),
+        );
+        fixture.write("textures/plain.png", &encode(&[[200, 180, 160, 255]; 4]));
+
+        let cook_tex = |path: &str| {
+            let found = Found {
+                file: fixture.0.join(path),
+                path: path.to_owned(),
+            };
+            let Made::Entry(Kind::Texture, Ok(ktx2)) =
+                make(&found, Take::Texture, false, &fixture.0, None)
+            else {
+                panic!("{path} cooks as a texture");
+            };
+            gg_engine::cook::decode_ktx2(&ktx2).expect("reads")
+        };
+
+        let color = cook_tex("textures/tile.png");
+        assert_eq!(
+            color.format,
+            gg_engine::cook::Format::Bc {
+                compressed: Compressed::Bc7Srgb,
+                mipmapped: true,
+            }
+        );
+        let plain = cook_tex("textures/plain.png");
+        assert_eq!(
+            plain.format,
+            gg_engine::cook::Format::Bc {
+                compressed: Compressed::Bc7Srgb,
+                mipmapped: false,
+            }
+        );
+        let normal = cook_tex("textures/tile.normal.png");
+        assert_eq!(
+            normal.format,
+            gg_engine::cook::Format::Bc {
+                compressed: Compressed::Bc5,
+                mipmapped: true,
+            }
+        );
+        let surface = cook_tex("textures/tile.surface.png");
+        assert_eq!(
+            surface.format,
+            gg_engine::cook::Format::Bc {
+                compressed: Compressed::Bc7Unorm,
+                mipmapped: true,
+            }
+        );
+        // Mip 1 (1x1 block starting at byte 16) has roughness widened from 51 (~0.2) to ~181 (~0.71)
+        // by the ±30° checker normal map.
+        let mut mip1 = [[0u8; 4]; 16];
+        bcdec_rs::bc7(&surface.pixels[16..32], mip1.as_flattened_mut(), 16);
+        assert!(
+            mip1[0][1].abs_diff(181) <= 3,
+            "surface mip 1 roughness should widen to ~181, got {}",
+            mip1[0][1]
+        );
     }
 
     /// A scene naming a built-in shape cooks as it is.

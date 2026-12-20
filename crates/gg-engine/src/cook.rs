@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use gg_core::Result;
-pub use gg_renderer::{Map, Mipmaps, ModelMesh, Texels, mip_sizes};
+pub use gg_renderer::{
+    Map, Mipmaps, ModelMesh, Texels, add_levels, add_map_mipmaps, mip_sizes, widen_by_normals,
+};
 
 pub use crate::bake::{Bake, Baked, Frame, bake, png};
 use crate::game_ui;
@@ -19,7 +21,10 @@ pub use crate::image::{Compressed, Format, Image, decode_ktx2};
 pub use crate::jobs::in_order;
 use crate::package::Files;
 pub use crate::package::{Kind, Writer};
-pub use crate::sheet::SheetCells;
+pub use crate::sheet::{
+    SheetCells, beside as sheet_beside, map_kind as sheet_map_kind,
+    normal_beside as sheet_normal_beside,
+};
 
 /// Font `name`'s file at `path`, checked as [`Context::add_font`](crate::Context::add_font) reads
 /// it.

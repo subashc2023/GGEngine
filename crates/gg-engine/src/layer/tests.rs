@@ -4560,6 +4560,91 @@ fn a_baked_sheets_description_loads_with_its_colors() {
     }
 }
 
+/// Baked sheets load with alpha-weighted mipmaps, `.normal.png` and `.surface.png` load as UNORM
+/// maps (with the surface map paired to its sibling normal map), and hot-reloading either keeps its
+/// map kind without panicking.
+#[cfg(feature = "dev")]
+#[test]
+fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
+    let dir = crate::dirs::tests::Scratch::new("sprite-maps");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let rgba = (png::ColorType::Rgba, png::BitDepth::Eight);
+    let color = crate::image::tests::png(rgba.0, rgba.1, 4, &[200; 16], None);
+    let [left, right] = [[191, 128, 255, 255], [64, 128, 255, 255]];
+    let normal_bytes = [left, right, right, left].concat();
+    let normal_png = crate::image::tests::png(rgba.0, rgba.1, 4, &normal_bytes, None);
+    let surface_png =
+        crate::image::tests::png(rgba.0, rgba.1, 4, &[255, 51, 0, 255].repeat(4), None);
+    std::fs::write(dir.0.join("tile.png"), &color).unwrap();
+    std::fs::write(dir.0.join("tile.normal.png"), &normal_png).unwrap();
+    std::fs::write(dir.0.join("tile.surface.png"), &surface_png).unwrap();
+    std::fs::write(dir.0.join("plain.png"), &color).unwrap();
+    let sheet = gg_api::Sheet {
+        look: Some("ortho".to_owned()),
+        models: vec!["tile".to_owned()],
+        maps: ["color", "normal", "surface"].map(String::from).to_vec(),
+        size: [4, 1],
+        cell: [4, 1],
+        gutter: 0,
+        columns: 1,
+        directions: 1,
+        tile: Some(1.0),
+        pixels_per_metre: 4.0,
+        y_scale: 1.0,
+        span: 1.0,
+        pivot: [0.0, 0.0],
+        camera: [0.0, 0.0, 0.0, 1.0],
+        glow: 0.0,
+    };
+    std::fs::write(dir.0.join("tile.sheet"), sheet.text()).unwrap();
+
+    let mut cx = Context::seeded(1);
+    cx.project.root = Some(dir.0.clone());
+
+    assert_eq!(
+        cx.texture_texels(&dir.0.join("tile.png")).0,
+        gg_renderer::Texels::Color(gg_renderer::Mipmaps::AlphaWeighted)
+    );
+    assert_eq!(
+        cx.texture_texels(&dir.0.join("plain.png")).0,
+        gg_renderer::Texels::Color(gg_renderer::Mipmaps::None)
+    );
+    let (normal_texels, normal_pair) = cx.texture_texels(&dir.0.join("tile.normal.png"));
+    assert_eq!(
+        normal_texels,
+        gg_renderer::Texels::Map(gg_renderer::Map::Normal)
+    );
+    assert!(normal_pair.is_none());
+    let (surface_texels, surface_pair) = cx.texture_texels(&dir.0.join("tile.surface.png"));
+    assert_eq!(
+        surface_texels,
+        gg_renderer::Texels::Map(gg_renderer::Map::MetallicRoughness)
+    );
+    assert!(
+        surface_pair.is_some(),
+        "surface map pairs with sibling normal map"
+    );
+
+    let tile = cx.add_texture("tile", "tile.png").expect("loads");
+    let described = cx.project.assets.sheet(tile).expect("described");
+    let normal = described.normal.expect("normal map");
+    let surface = described.surface.expect("surface map");
+
+    // Hot-reloading both maps keeps their UNORM map kind and doesn't panic in `Textures::replace`.
+    let decoded_normal = crate::image::Image {
+        size: [4, 1],
+        pixels: normal_bytes,
+        format: crate::image::Format::Rgba8,
+    };
+    let decoded_surface = crate::image::Image {
+        size: [4, 1],
+        pixels: [255, 51, 0, 255].repeat(4),
+        format: crate::image::Format::Rgba8,
+    };
+    cx.reload_texture(normal, &dir.0.join("tile.normal.png"), decoded_normal);
+    cx.reload_texture(surface, &dir.0.join("tile.surface.png"), decoded_surface);
+}
+
 #[test]
 fn package_shader_exceeding_cap_is_refused() {
     let dir = crate::dirs::tests::Scratch::new("shader-cap");

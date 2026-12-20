@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use gg_api::asset::AssetId;
 use gg_core::math::Vec2;
-use gg_renderer::{Mipmaps, Texels, Texture};
+use gg_renderer::{Texels, Texture, add_levels, widen_by_normals};
 use tracing::{info, warn};
 
 use super::Context;
@@ -17,7 +17,7 @@ use crate::audio::{Music, Sound};
 use crate::codes;
 use crate::font::{self, Font};
 use crate::hot_reload::{Asset as HotAsset, HotReload, Reloaded, Source};
-use crate::image::Image;
+use crate::image::{Format, Image};
 use crate::model;
 use crate::{Prefab, gltf};
 
@@ -165,8 +165,13 @@ impl Context {
             return;
         }
         let named = assets::name_of(self.project.root.as_deref(), path);
-        let texels = image.texels(Texels::Color(Mipmaps::None));
-        let Image { size, pixels, .. } = image;
+        let (base_texels, normals) = self.texture_texels(path);
+        let mut texels = image.texels(base_texels);
+        let Image {
+            size,
+            mut pixels,
+            format,
+        } = image;
         let loaded = self.project.loaded.textures.values();
         let was = loaded.copied().find(|&(loaded, _)| loaded == texture);
         // Only a stand-in was loaded from no file.
@@ -176,6 +181,25 @@ impl Context {
             let consequence = "the stand-in keeps its place";
             gg_core::log_warn!(error, texture = &*named, "{error:#}; {consequence}");
             return;
+        }
+        // A pathless stand-in (loaded by ID before its file existed) was reserved as `Kind::Color`.
+        // If its file turns out to be a sprite map, keep the replacement's kind matching.
+        let pathless_stand_in =
+            was.is_none() && self.project.assets.path(texture).is_some_and(assets::is_id);
+        if pathless_stand_in && matches!(texels, Texels::Map(_) | Texels::MapLevels(_)) {
+            texels = Texels::Color(gg_renderer::Mipmaps::None);
+        }
+        if format == Format::Rgba8
+            && let Some((normals, scale)) = normals
+            && matches!(texels, Texels::Map(_))
+        {
+            add_levels(&mut pixels, size, texels);
+            if let Ok(normals) = normals.decoded()
+                && normals.format == Format::Rgba8
+            {
+                widen_by_normals(&mut pixels, size, &normals.pixels, normals.size, scale);
+            }
+            texels = texels.with_levels();
         }
         if let Some((_, was)) = was
             && was != size

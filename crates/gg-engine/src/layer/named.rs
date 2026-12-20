@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
 use gg_diag::About;
-use gg_renderer::{Mipmaps, Texture};
+use gg_renderer::{Map, Mipmaps, Texels, Texture};
 use tracing::{debug, warn};
 
 use super::Context;
@@ -25,6 +25,7 @@ use crate::codes;
 use crate::font::Font;
 use crate::model::{Made, Nodes};
 use crate::recording::text::Text;
+use crate::sheet;
 #[cfg(doc)]
 use crate::snapshot::Snapshot;
 use crate::snapshot::{self, Again};
@@ -583,14 +584,32 @@ impl Context {
     /// once the file loads, as after a checkout. Else the image of the asset whose ID `name` is
     /// replaces it, once an asset has that ID.
     fn stand_in(&mut self, name: &str, path: Option<&str>, why: &Error) {
-        // 8 pixels across and down, in squares of 4.
-        let pixels: Vec<u8> = (0..64)
-            .flat_map(|i| match (i % 8 / 4 + i / 8 / 4) % 2 {
-                0 => [255, 0, 255, 255],
-                _ => [0, 0, 0, 255],
-            })
-            .collect();
-        let texture = match self.gpu.textures.add(name, [8, 8], pixels, Mipmaps::None) {
+        let map = path.and_then(|p| sheet::map_kind(Path::new(p)));
+        let added = match map {
+            Some(Map::Normal) => self.gpu.textures.add(
+                name,
+                [1, 1],
+                &[128, 128, 255, 255][..],
+                Texels::Map(Map::Normal),
+            ),
+            Some(Map::MetallicRoughness) => self.gpu.textures.add(
+                name,
+                [1, 1],
+                &[255, 255, 0, 255][..],
+                Texels::Map(Map::MetallicRoughness),
+            ),
+            None => {
+                // 8 pixels across and down, in squares of 4.
+                let pixels: Vec<u8> = (0..64)
+                    .flat_map(|i| match (i % 8 / 4 + i / 8 / 4) % 2 {
+                        0 => [255, 0, 255, 255],
+                        _ => [0, 0, 0, 255],
+                    })
+                    .collect();
+                self.gpu.textures.add(name, [8, 8], pixels, Mipmaps::None)
+            }
+        };
+        let texture = match added {
             Ok(texture) => texture,
             Err(error) => {
                 gg_core::log_warn!(

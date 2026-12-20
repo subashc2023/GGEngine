@@ -73,6 +73,7 @@ fn main() -> ExitCode {
         canvas_ui::sprites_match_their_reference,
         canvas_ui::kept_sprites_draw_as_sprites_between_ticks,
         canvas_ui::lit_sprites_shade_by_their_normals_and_surfaces,
+        canvas_ui::lit_sprite_bevels_stay_steady_and_subrects_do_not_bleed,
         canvas_ui::cut_sprites_write_depth_and_cut_out,
         canvas_ui::batches_match_their_reference,
         canvas_ui::circles_match_their_reference,

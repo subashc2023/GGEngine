@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::codes;
 use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_core::{Error, Result};
-use gg_renderer::Texture;
+use gg_renderer::{Map, Texture};
 use serde::{Deserialize, Serialize};
 
 /// The extension of a sheet's description.
@@ -286,6 +286,36 @@ pub fn map_of(path: &Path, map: &str) -> PathBuf {
     path.with_extension(format!("{map}.{extension}"))
 }
 
+/// The map kind a sprite map file holds from its name: `<name>.normal.<ext>` or
+/// `<name>.surface.<ext>`, case-insensitively, with a non-empty `<name>` and `<ext>`.
+pub fn map_kind(path: &Path) -> Option<Map> {
+    let _ext = path.extension()?;
+    let stem = path.file_stem()?.to_str()?;
+    let (base, suffix) = stem.rsplit_once('.')?;
+    if base.is_empty() {
+        return None;
+    }
+    if suffix.eq_ignore_ascii_case("normal") {
+        Some(Map::Normal)
+    } else if suffix.eq_ignore_ascii_case("surface") {
+        Some(Map::MetallicRoughness)
+    } else {
+        None
+    }
+}
+
+/// The normal map file beside surface map `path`: `<name>.normal.<ext>` for
+/// `<name>.surface.<ext>`, or `None` if `path` isn't a surface map.
+pub fn normal_beside(path: &Path) -> Option<PathBuf> {
+    if map_kind(path) != Some(Map::MetallicRoughness) {
+        return None;
+    }
+    let ext = path.extension()?.to_str()?;
+    let stem = path.file_stem()?.to_str()?;
+    let (base, _) = stem.rsplit_once('.')?;
+    Some(path.with_file_name(format!("{base}.normal.{ext}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +376,34 @@ mod tests {
         let path = Path::new("art/cliffs.png");
         assert_eq!(beside(path), Path::new("art/cliffs.sheet"));
         assert_eq!(map_of(path, "normal"), Path::new("art/cliffs.normal.png"));
+        assert_eq!(
+            map_kind(Path::new("art/cliffs.normal.png")),
+            Some(Map::Normal)
+        );
+        assert_eq!(
+            map_kind(Path::new("art/cliffs.NORMAL.PNG")),
+            Some(Map::Normal)
+        );
+        assert_eq!(
+            map_kind(Path::new("art/a.b.surface.jpg")),
+            Some(Map::MetallicRoughness)
+        );
+        assert_eq!(
+            normal_beside(Path::new("art/a.b.surface.jpg")),
+            Some(PathBuf::from("art/a.b.normal.jpg"))
+        );
+        assert_eq!(normal_beside(Path::new("art/cliffs.normal.png")), None);
+        for plain in [
+            "art/cliffs.png",
+            "art/normal.png",
+            "art/.normal.png",
+            "art/normal/cliffs.png",
+            "art/cliffs.normal",
+            "art/cliffs.normal.png.meta",
+        ] {
+            assert_eq!(map_kind(Path::new(plain)), None, "{plain}");
+            assert_eq!(normal_beside(Path::new(plain)), None, "{plain}");
+        }
     }
 
     #[test]

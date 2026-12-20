@@ -194,7 +194,7 @@
                 exposure: 15.0,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
-                antialiasing: r#None,
+                antialiasing: Smaa,
                 sky: ClearColor,
                 sky_luminance: 30000.0,
                 sky_rotation: 0.0,

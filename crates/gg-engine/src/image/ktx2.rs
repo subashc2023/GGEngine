@@ -25,7 +25,8 @@ const IDENTIFIER: &[u8; 12] = b"\xabKTX 20\xbb\r\n\x1a\n";
 const HEADER: usize = 80;
 const LEVEL: usize = 24;
 
-/// Vulkan's number for sRGB-encoded RGBA8.
+/// Vulkan's numbers for UNORM and sRGB-encoded RGBA8.
+const RGBA8_UNORM: u32 = 37;
 const RGBA8_SRGB: u32 = 43;
 
 impl Compressed {
@@ -65,10 +66,10 @@ impl<'a> Ktx2<'a> {
         let word = |at: usize| u32::from_le_bytes(words[at]);
         let (format, size, count) = (word(0), [word(2), word(3)], word(7));
         let compressed = (Compressed::ALL.into_iter()).find(|known| known.vulkan() == format);
-        if compressed.is_none() && format != RGBA8_SRGB {
+        if compressed.is_none() && !matches!(format, RGBA8_UNORM | RGBA8_SRGB) {
             return Err(format!(
                 "it holds Vulkan's format {format}, not BC7 of sRGB or of values, BC5, BC6H or \
-                 sRGB RGBA8"
+                 RGBA8"
             ));
         }
         // The depth, layers and faces.
