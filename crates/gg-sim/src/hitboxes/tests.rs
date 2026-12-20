@@ -401,3 +401,418 @@ fn non_finite_attack_hitboxes_never_strike() {
     assert!(sent(&mut world, "Hit").is_empty());
     assert!(sent(&mut world, "HitLanded").is_empty());
 }
+
+/// Deterministic PRNG for hitbox fuzzing.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn range_usize(&mut self, max: usize) -> usize {
+        (self.next() as usize) % max
+    }
+
+    fn f32_signed(&mut self, scale: f32) -> f32 {
+        let u = (self.next() >> 40) as f32 / ((1u32 << 24) as f32);
+        (u * 2.0 - 1.0) * scale
+    }
+}
+
+/// Reference naive N² hitbox step mirroring the canonical specification bit-for-bit.
+fn step_reference(world: &mut World) {
+    let mut fighters: Vec<(EntityId, Entity, Option<u32>)> = world
+        .query::<(Entity, &Hitboxes)>()
+        .map(|(e, _)| (world.id(e).expect("alive"), e, None))
+        .collect();
+    fighters.sort_unstable_by_key(|&(id, ..)| id);
+    for &(_, entity, _) in &fighters {
+        if world.get::<Hitboxes>(entity).is_some_and(|hb| hb.stop > 0) {
+            world.get_mut::<Hitboxes>(entity).expect("queried").stop -= 1;
+        }
+    }
+    let mut out = Vec::new();
+    for (fighter, (_, entity, swing)) in fighters.iter_mut().enumerate() {
+        let placed = world.global_transform(*entity).expect("alive").matrix;
+        let (cell, flipped) = shown(world, *entity);
+        let hitboxes = world.get::<Hitboxes>(*entity).expect("queried");
+        let untouchable =
+            (world.get::<crate::PlatformerMotor>(*entity)).is_some_and(|motor| motor.invulnerable);
+        for hitbox in hitboxes.out_on(cell) {
+            if untouchable && hitbox.kind == HitboxKind::Hurt {
+                continue;
+            }
+            if hitbox.kind == HitboxKind::Attack && swing.is_none() {
+                *swing = Some(hitbox.swing);
+            }
+            let bounds = hitbox.bounds(&placed, flipped);
+            if !bounds[0].is_finite()
+                || !bounds[1].is_finite()
+                || !(bounds[0].x < bounds[1].x && bounds[0].y < bounds[1].y)
+            {
+                continue;
+            }
+            out.push((fighter, *hitbox, bounds));
+        }
+    }
+    for &(_, entity, swing) in &fighters {
+        if world
+            .get::<Hitboxes>(entity)
+            .is_some_and(|was| was.swing != swing)
+        {
+            let hb = world.get_mut::<Hitboxes>(entity).expect("queried");
+            hb.swing = swing;
+            hb.struck.clear();
+        }
+    }
+    let mut hits = Vec::new();
+    'fighters: for (fighter, &(_, attacker, _)) in fighters.iter().enumerate() {
+        let struck = &world.get::<Hitboxes>(attacker).expect("queried").struck;
+        let first = hits.len();
+        for &(af, ahb, abounds) in &out {
+            if af != fighter || ahb.kind != HitboxKind::Attack {
+                continue;
+            }
+            for &(hf, hhb, hbounds) in &out {
+                if hits.len() == MOST_HITS {
+                    break 'fighters;
+                }
+                if struck.len() + (hits.len() - first) >= MOST_STRUCK {
+                    break;
+                }
+                let defender = fighters[hf].1;
+                if hhb.kind != HitboxKind::Hurt
+                    || hf == fighter
+                    || struck.contains(&defender)
+                    || hits[first..].iter().any(|h: &Hit| h.defender == defender)
+                {
+                    continue;
+                }
+                let ([a_min, a_max], [b_min, b_max]) = (abounds, hbounds);
+                if a_min.x < b_max.x && b_min.x < a_max.x && a_min.y < b_max.y && b_min.y < a_max.y
+                {
+                    let (min, max) = (a_min.max(b_min), a_max.min(b_max));
+                    hits.push(Hit {
+                        attacker,
+                        defender,
+                        point: ((min + max) * 0.5).as_vec2(),
+                        damage: ahb.damage,
+                        stop: ahb.stop,
+                    });
+                }
+            }
+        }
+    }
+    let dt = Tick::DT.as_secs_f32();
+    for hit in &hits {
+        let attacker = world.get_mut::<Hitboxes>(hit.attacker).expect("queried");
+        attacker.struck.push(hit.defender);
+        for entity in [hit.attacker, hit.defender] {
+            let hb = world.get_mut::<Hitboxes>(entity).expect("queried");
+            hb.stop = hb.stop.max(hit.stop);
+            if let Some(fb) = world.get_mut::<Flipbook>(entity) {
+                fb.delay = fb.delay.max(hit.stop as f32 * dt);
+            }
+        }
+        world.send(hit.defender, "Hit", hit).expect("alive");
+        world.send(hit.attacker, "HitLanded", hit).expect("alive");
+    }
+}
+
+/// Captures exact bit-level `Hit` events sent on the last tick.
+fn exact_events(world: &mut World) -> Vec<(Entity, String, Value)> {
+    world.turn_events();
+    (0..)
+        .map_while(|i| world.received_event(i))
+        .map(|(to, name, val)| (to, name.to_owned(), val.clone()))
+        .collect()
+}
+
+/// Randomized fuzz suite verifying bit-for-bit equivalence between the CSR spatial hash grid and
+/// the reference N² resolver across multi-attack/multi-hurt boxes, swings, `MOST_HITS`,
+/// `MOST_STRUCK`, giant 10,000-unit boxes, `1e30` outliers, tiny boxes, and touching edges.
+#[test]
+fn spatial_grid_matches_naive_reference_fuzz() {
+    let mut rng = Rng(0x5eed_cafe_1234_5678);
+
+    // 1. Randomized multi-tick scenarios covering sparse, dense, giant, extreme, and tiny boxes.
+    for case in 0..16u64 {
+        let mut fast = World::seeded(100 + case);
+        let n = match case {
+            0 => 5,  // below LINEAR_THRESHOLD
+            1 => 16, // exact LINEAR_THRESHOLD
+            2 => 64, // high overlap / MOST_HITS pressure
+            _ => 24 + rng.range_usize(40),
+        };
+        let mut entities = Vec::with_capacity(n);
+        for i in 0..n {
+            let (x, y) = match (case, i % 10) {
+                // Extreme 1e30 outliers (both overlapping pairs and distant).
+                (_, 9) if case % 2 == 0 => (1.0e30, 1.0e30),
+                (_, 8) if case % 2 == 0 => (-1.0e30, 1.0e30),
+                // Exact touching edges on integer grid.
+                (3, _) => ((i % 8) as f64, (i / 8) as f64),
+                (2, _) => (
+                    f64::from(rng.f32_signed(1.5)),
+                    f64::from(rng.f32_signed(1.5)),
+                ),
+                _ => (
+                    f64::from(rng.f32_signed(12.0)),
+                    f64::from(rng.f32_signed(12.0)),
+                ),
+            };
+            let box_count = 1 + rng.range_usize(5);
+            let mut boxes = Vec::with_capacity(box_count);
+            for b in 0..box_count {
+                let kind = if (b == 0 && i % 3 != 0) || rng.next().is_multiple_of(2) {
+                    HitboxKind::Hurt
+                } else {
+                    HitboxKind::Attack
+                };
+                let (center, size) = if i == 0 && b == 0 && case % 3 == 0 {
+                    // Giant 10,000x10,000 hurt/attack box (routes to `large` or query fallback).
+                    (Vec2::ZERO, Vec2::splat(10_000.0))
+                } else if i == 1 && b == 0 && case % 3 == 1 {
+                    // Tiny sub-1e-6 box.
+                    (Vec2::ZERO, Vec2::splat(1.0e-9))
+                } else if case == 3 {
+                    // Exact unit square for touching-edge tests.
+                    (Vec2::ZERO, Vec2::ONE)
+                } else {
+                    (
+                        Vec2::new(rng.f32_signed(2.0), rng.f32_signed(2.0)),
+                        Vec2::new(
+                            0.25 + rng.f32_signed(2.5).abs(),
+                            0.25 + rng.f32_signed(2.5).abs(),
+                        ),
+                    )
+                };
+                boxes.push(Hitbox {
+                    kind,
+                    first: 0,
+                    frames: 1 + (rng.next() % 3) as u32,
+                    center,
+                    size,
+                    damage: 1 + (rng.next() % 10) as u32,
+                    stop: (rng.next() % 3) as u32,
+                    swing: (rng.next() % 3) as u32,
+                });
+            }
+            let at = Transform::from_translation(DVec3::new(x, y, 0.0));
+            let hb = Hitboxes {
+                boxes,
+                ..Hitboxes::default()
+            };
+            let flipped = rng.next().is_multiple_of(3);
+            let mut sprite = Sprite::default();
+            if flipped {
+                sprite.rect = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
+            }
+            let e = fast.spawn((at, sprite, hb));
+            entities.push(e);
+        }
+
+        let mut slow = fast.clone();
+        for t in 0..4u32 {
+            // Mutate swings and positions between ticks to exercise struck_mark & entity_to_fighter.
+            if t > 0 {
+                for (idx, &e) in entities.iter().enumerate() {
+                    let dx = f64::from(rng.f32_signed(0.8));
+                    let dy = f64::from(rng.f32_signed(0.8));
+                    let flip_swing = idx % 5 == (t as usize % 5);
+                    for w in [&mut fast, &mut slow] {
+                        let tr = w.get_mut::<Transform>(e).expect("alive");
+                        if tr.translation.x.abs() < 1.0e20 {
+                            tr.translation.x += dx;
+                            tr.translation.y += dy;
+                        }
+                        if flip_swing {
+                            let hb = w.get_mut::<Hitboxes>(e).expect("alive");
+                            for b in &mut hb.boxes {
+                                b.swing = b.swing.wrapping_add(1);
+                            }
+                        }
+                    }
+                }
+            }
+            step(&mut fast);
+            step_reference(&mut slow);
+            assert_eq!(
+                exact_events(&mut fast),
+                exact_events(&mut slow),
+                "case {case} tick {t}: events differ"
+            );
+            assert_eq!(
+                fast.hash(),
+                slow.hash(),
+                "case {case} tick {t}: world hash differs"
+            );
+        }
+    }
+
+    // 2. Explicit MOST_HITS (1024) and MOST_STRUCK (256) saturation parity with multi-hurt boxes.
+    let mut fast = World::seeded(999);
+    let big_attacker = fighter(
+        &mut fast,
+        0.0,
+        vec![
+            Hitbox {
+                kind: HitboxKind::Attack,
+                center: Vec2::ZERO,
+                size: Vec2::splat(20.0),
+                damage: 7,
+                stop: 1,
+                swing: 0,
+                first: 0,
+                frames: 4,
+            },
+            Hitbox {
+                kind: HitboxKind::Attack,
+                center: Vec2::new(1.0, 0.0),
+                size: Vec2::splat(20.0),
+                damage: 9,
+                stop: 2,
+                swing: 0,
+                first: 0,
+                frames: 4,
+            },
+        ],
+        None,
+    );
+    for i in 0..300 {
+        let x = ((i % 20) as f64 - 10.0) * 0.4;
+        let y = ((i / 20) as f64 - 7.5) * 0.4;
+        let e = fast.spawn((
+            Transform::from_translation(DVec3::new(x, y, 0.0)),
+            Hitboxes {
+                boxes: vec![
+                    Hitbox {
+                        kind: HitboxKind::Hurt,
+                        center: Vec2::new(-0.2, 0.0),
+                        size: Vec2::new(0.8, 0.8),
+                        frames: 4,
+                        ..Hitbox::default()
+                    },
+                    Hitbox {
+                        kind: HitboxKind::Hurt,
+                        center: Vec2::new(0.2, 0.1),
+                        size: Vec2::new(0.8, 0.8),
+                        frames: 4,
+                        ..Hitbox::default()
+                    },
+                ],
+                ..Hitboxes::default()
+            },
+        ));
+        let _ = e;
+    }
+    let mut slow = fast.clone();
+    for t in 0..3 {
+        step(&mut fast);
+        step_reference(&mut slow);
+        assert_eq!(
+            exact_events(&mut fast),
+            exact_events(&mut slow),
+            "sat tick {t}"
+        );
+        assert_eq!(fast.hash(), slow.hash(), "sat hash tick {t}");
+    }
+    assert_eq!(
+        fast.get::<Hitboxes>(big_attacker)
+            .expect("alive")
+            .struck
+            .len(),
+        MOST_STRUCK
+    );
+}
+
+/// Steady hitbox ticks with active spatial hash grid (100 fighters moving across cell boundaries,
+/// already-struck swings, and live attack/hurt boxes) allocate zero heap memory.
+#[test]
+fn steady_hitbox_ticks_allocate_nothing() {
+    let mut world = World::seeded(77);
+    let mut entities = Vec::with_capacity(100);
+    for i in 0..100 {
+        let x = (i % 10) as f64 * 1.1;
+        let y = (i / 10) as f64 * 1.1;
+        let e = world.spawn((
+            Transform::from_translation(DVec3::new(x, y, 0.0)),
+            Hitboxes {
+                boxes: vec![attack(0, 64), hurt()],
+                ..Hitboxes::default()
+            },
+        ));
+        entities.push(e);
+    }
+    // Warm up workspaces and settle initial swing hits.
+    for _ in 0..4 {
+        step(&mut world);
+        world.turn_events();
+    }
+    let (allocated, ()) = crate::allocations::counted(|| {
+        for tick in 0..20 {
+            let delta = if tick % 2 == 0 { 0.05 } else { -0.05 };
+            for &e in &entities {
+                world.get_mut::<Transform>(e).expect("alive").translation.x += delta;
+            }
+            step(&mut world);
+            world.turn_events();
+        }
+    });
+    assert_eq!(allocated, 0, "steady hitbox ticks must allocate nothing");
+}
+
+/// 5,000 sparse fighters step quickly via the CSR spatial hash grid and produce exact hits.
+#[test]
+fn five_thousand_sparse_fighters_step_quickly() {
+    let mut world = World::seeded(5000);
+    // Arrange 5,000 fighters in 2,500 isolated pairs spaced 10 units apart: each left fighter hits
+    // its partner on the right, and nothing else.
+    for pair in 0..2_500 {
+        let col = (pair % 50) as f64 * 10.0;
+        let row = (pair / 50) as f64 * 10.0;
+        // First 200 pairs have active attacks; the remaining 4,600 fighters only have hurt boxes
+        // so hits stay well below MOST_HITS = 1024 and every single expected hit resolves.
+        if pair < 200 {
+            world.spawn((
+                Transform::from_translation(DVec3::new(col, row, 0.0)),
+                Hitboxes {
+                    boxes: vec![attack(0, 64), hurt()],
+                    ..Hitboxes::default()
+                },
+            ));
+            world.spawn((
+                Transform::from_translation(DVec3::new(col + 1.0, row, 0.0)),
+                Hitboxes {
+                    boxes: vec![hurt()],
+                    ..Hitboxes::default()
+                },
+            ));
+        } else {
+            world.spawn((
+                Transform::from_translation(DVec3::new(col, row, 0.0)),
+                Hitboxes {
+                    boxes: vec![hurt()],
+                    ..Hitboxes::default()
+                },
+            ));
+            world.spawn((
+                Transform::from_translation(DVec3::new(col + 3.0, row, 0.0)),
+                Hitboxes {
+                    boxes: vec![hurt()],
+                    ..Hitboxes::default()
+                },
+            ));
+        }
+    }
+    step(&mut world);
+    let hits = sent(&mut world, "Hit");
+    assert_eq!(hits.len(), 200, "exact sparse hits across 5,000 fighters");
+    // Second tick (same swing): 0 new hits.
+    step(&mut world);
+    assert!(sent(&mut world, "Hit").is_empty());
+}

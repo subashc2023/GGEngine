@@ -228,6 +228,9 @@ impl Physics2D {
             return;
         }
         let _zone = gg_core::zone!();
+        if !self.rapier.rebuilding {
+            crate::footprint::sync(world);
+        }
         added(world);
         world.resource_scope(|world, chunks: &mut TileChunks| self.stream_with(world, chunks));
     }
@@ -309,18 +312,22 @@ impl Physics2D {
             near.keys.sort_unstable();
             near.keys.dedup();
             let made = chunks.of_mut(linked.entity, generator);
-            let footprints = &mut linked.world_tiles.footprints;
-            let digest = crate::footprint::digest_on(world, linked.entity);
-            if footprints.0 != digest {
-                // A rebuild charges the tiles the footprints block before it finds them, and finds
-                // none past its budget.
-                let mut bytes = crate::footprint::blocked_bytes(world, linked.entity);
-                if !bytes.all(|bytes| rapier.charge(bytes)) {
-                    return;
+            let footprints = if rapier.rebuilding {
+                let footprints = &mut linked.world_tiles.footprints;
+                let digest = crate::footprint::digest_on(world, linked.entity);
+                if footprints.0 != digest {
+                    // A rebuild charges the tiles the footprints block before it finds them, and
+                    // finds none past its budget.
+                    let mut bytes = crate::footprint::blocked_bytes(world, linked.entity);
+                    if !bytes.all(|bytes| rapier.charge(bytes)) {
+                        return;
+                    }
+                    *footprints = (digest, crate::footprint::blocked(world, linked.entity));
                 }
-                *footprints = (digest, crate::footprint::blocked(world, linked.entity));
-            }
-            let footprints = footprints.1.clone();
+                footprints.1.clone()
+            } else {
+                crate::footprint::blocked_of(world, linked.entity)
+            };
             (linked.world_tiles).take(
                 rapier,
                 (tiles, generator, &footprints),

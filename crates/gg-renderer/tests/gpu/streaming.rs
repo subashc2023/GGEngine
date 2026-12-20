@@ -17,10 +17,11 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Births, Blend, Bursts, DrawCounts, Draws, Emission,
-    EmitterShape, Lod, Lods, Material, Mesh, MeshDraw, Mipmaps, ModelVertex, Particles, Projection,
-    RenderData, RenderLight, RenderLightKind, Renderer, Sampler, Settings, Shader, SkyImage,
-    Sprite, SpriteSheet, Texels, Texture, UploadPath, Viewpoint, Viewport, Wrap, codes,
+    AlphaMode, AmbientOcclusion, Antialiasing, Births, Blend, Bursts, DrawCounts, Draws, Emission,
+    EmitterShape, Lod, Lods, Map, Material, Mesh, MeshDraw, Mipmaps, ModelMesh, ModelVertex,
+    Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Sampler,
+    Settings, Shader, SkyImage, Sprite, SpriteSheet, Texels, Texture, UploadPath, Viewpoint,
+    Viewport, Wrap, codes,
 };
 
 use crate::support::*;
@@ -2634,4 +2635,464 @@ pub(crate) fn what_blends_goes_over_what_is_opaque_behind_it_in_any_order() {
     let opaque = [encoded(0.8), encoded(0.1), encoded(0.1), 255];
     let found = pixel_at(&frame, SIZE, [48, 32]);
     assert!(close(found, opaque), "the square behind is {found:?}");
+}
+
+/// Removing a material remaps retained scene draws and per-frame blended draws to row 0 (the
+/// default white material) in the same frame and reuses the freed GPU rows once in-flight frames
+/// finish without corrupting stale draws.
+pub(crate) fn removed_materials_fall_back_to_default_and_reuse_rows() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    // 16 pixels a unit, seeing from -2 to +2 along X and Y.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -2.0,
+            far: 2.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let solid = |r: f32, g: f32, b: f32, alpha: AlphaMode| Material {
+        base_color: Vec4::new(r, g, b, 1.0),
+        alpha,
+        unlit: true,
+        ..Material::default()
+    };
+    let red_id = stores
+        .materials
+        .add(&solid(0.8, 0.1, 0.1, AlphaMode::Opaque));
+    let blue_id = stores
+        .materials
+        .add(&solid(0.1, 0.2, 0.8, AlphaMode::Opaque));
+    let blend_red_id = stores
+        .materials
+        .add(&solid(0.8, 0.1, 0.1, AlphaMode::Blend));
+    let blend_blue_id = stores
+        .materials
+        .add(&solid(0.1, 0.2, 0.8, AlphaMode::Blend));
+    let red_draw = MeshDraw::with_material(square, red_id, &stores.materials, &mut stores.shaders);
+    let blue_draw =
+        MeshDraw::with_material(square, blue_id, &stores.materials, &mut stores.shaders);
+    let blend_red_draw =
+        MeshDraw::with_material(square, blend_red_id, &stores.materials, &mut stores.shaders);
+    let blend_blue_draw = MeshDraw::with_material(
+        square,
+        blend_blue_id,
+        &stores.materials,
+        &mut stores.shaders,
+    );
+    let top_left = Mat4::from_translation(Vec3::new(-1.0, 1.0, 0.0));
+    let top_right = Mat4::from_translation(Vec3::new(1.0, 1.0, 0.0));
+    let bot_left = Mat4::from_translation(Vec3::new(-1.0, -1.0, 0.0));
+    let bot_right = Mat4::from_translation(Vec3::new(1.0, -1.0, 0.0));
+    stores.scene.set(0, top_left, &red_draw, 1);
+    stores.scene.set(1, top_right, &blue_draw, 2);
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    draws.push_draw(bot_left, &blend_red_draw, 3);
+    draws.push_draw(bot_right, &blend_blue_draw, 4);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = frame_pixels(&mut renderer);
+    let red_px = [encoded(0.8), encoded(0.1), encoded(0.1), 255];
+    let blue_px = [encoded(0.1), encoded(0.2), encoded(0.8), 255];
+    assert!(close(pixel_at(&frame, SIZE, [16, 16]), red_px));
+    assert!(close(pixel_at(&frame, SIZE, [48, 16]), blue_px));
+    assert!(close(pixel_at(&frame, SIZE, [16, 48]), red_px));
+    assert!(close(pixel_at(&frame, SIZE, [48, 48]), blue_px));
+
+    // Remove both red materials without touching scene slot 0 or the blended `Draws` entry: both
+    // fall back to default white (row 0).
+    stores.materials.remove(red_id);
+    stores.materials.remove(blend_red_id);
+    for _ in 0..3 {
+        let data = stores.data(viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+    }
+    let frame = frame_pixels(&mut renderer);
+    let white_px = [255, 255, 255, 255];
+    let found = pixel_at(&frame, SIZE, [16, 16]);
+    assert!(
+        close(found, white_px),
+        "removed scene material fell back to {found:?}, expected white"
+    );
+    let found_blend = pixel_at(&frame, SIZE, [16, 48]);
+    assert!(
+        close(found_blend, white_px),
+        "removed blended material fell back to {found_blend:?}, expected white"
+    );
+    assert!(close(pixel_at(&frame, SIZE, [48, 16]), blue_px));
+    assert!(close(pixel_at(&frame, SIZE, [48, 48]), blue_px));
+
+    // Add green (opaque) and yellow (blended) after in-flight frames finished so both reuse the
+    // freed rows; stale scene and blended draws stay white while the new materials draw cleanly.
+    let green_id = stores
+        .materials
+        .add(&solid(0.1, 0.8, 0.2, AlphaMode::Opaque));
+    let yellow_id = stores
+        .materials
+        .add(&solid(0.9, 0.8, 0.1, AlphaMode::Blend));
+    let green_draw =
+        MeshDraw::with_material(square, green_id, &stores.materials, &mut stores.shaders);
+    let yellow_draw =
+        MeshDraw::with_material(square, yellow_id, &stores.materials, &mut stores.shaders);
+    stores.scene.set(1, top_right, &green_draw, 2);
+    let mut reused_draws = Draws::default();
+    reused_draws.draw_scene();
+    reused_draws.push_draw(bot_left, &blend_red_draw, 3);
+    reused_draws.push_draw(bot_right, &yellow_draw, 4);
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &reused_draws,
+    );
+    let frame = frame_pixels(&mut renderer);
+    shut_down(renderer);
+    let green_px = [encoded(0.1), encoded(0.8), encoded(0.2), 255];
+    let yellow_px = [encoded(0.9), encoded(0.8), encoded(0.1), 255];
+    let stale_scene = pixel_at(&frame, SIZE, [16, 16]);
+    let reused_scene = pixel_at(&frame, SIZE, [48, 16]);
+    let stale_blend = pixel_at(&frame, SIZE, [16, 48]);
+    let reused_blend = pixel_at(&frame, SIZE, [48, 48]);
+    assert!(
+        close(stale_scene, white_px),
+        "stale scene slot must stay white after row reuse, got {stale_scene:?}"
+    );
+    assert!(
+        close(reused_scene, green_px),
+        "new opaque material on reused row drew {reused_scene:?}"
+    );
+    assert!(
+        close(stale_blend, white_px),
+        "stale blended draw must stay white after row reuse, got {stale_blend:?}"
+    );
+    assert!(
+        close(reused_blend, yellow_px),
+        "new blended material on reused row drew {reused_blend:?}"
+    );
+}
+
+/// Removing and replacing meshlet-bearing model meshes retires and reuses `MeshletTable` ranges
+/// cleanly across frames without validation errors or visual corruption.
+pub(crate) fn removed_and_replaced_meshlet_meshes_reuse_table_slots() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -2.0,
+            far: 2.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+    let pack_square = |name: &str, scale: f32| {
+        let corner = |[x, y]: [f32; 2], uv: [f32; 2]| ModelVertex {
+            position: Vec3::new(x * scale, y * scale, 0.0),
+            uv: Vec2::from(uv),
+            color: Vec4::ONE,
+            normal: Vec3::Z,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        };
+        let corners = [
+            corner([-0.5, -0.5], [0.0, 1.0]),
+            corner([0.5, -0.5], [1.0, 1.0]),
+            corner([0.5, 0.5], [1.0, 0.0]),
+            corner([-0.5, 0.5], [0.0, 0.0]),
+        ];
+        let mut packed =
+            ModelMesh::pack(name, &corners, vec![0, 1, 2, 2, 3, 0], Vec::new()).expect("packed");
+        cut_meshlets(&mut packed);
+        packed
+    };
+    let solid = |r: f32, g: f32, b: f32| Material {
+        base_color: Vec4::new(r, g, b, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let red_id = stores.materials.add(&solid(0.8, 0.1, 0.1));
+    let green_id = stores.materials.add(&solid(0.1, 0.8, 0.2));
+    let mesh_a = stores
+        .meshes
+        .add_model("a", &pack_square("a", 1.0))
+        .expect("mesh a");
+    let mesh_b = stores
+        .meshes
+        .add_model("b", &pack_square("b", 1.0))
+        .expect("mesh b");
+    let draw_a = MeshDraw::with_material(mesh_a, red_id, &stores.materials, &mut stores.shaders);
+    let draw_b = MeshDraw::with_material(mesh_b, green_id, &stores.materials, &mut stores.shaders);
+    stores.scene.set(
+        0,
+        Mat4::from_translation(Vec3::new(-1.0, 0.0, 0.0)),
+        &draw_a,
+        1,
+    );
+    stores.scene.set(
+        1,
+        Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+        &draw_b,
+        2,
+    );
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+
+    // Replace mesh A and remove mesh B, then advance past in-flight frames so their old meshlet
+    // ranges are reclaimed, and add fresh mesh C reusing the table.
+    stores
+        .meshes
+        .replace_model("a", mesh_a, &pack_square("a2", 1.2))
+        .expect("replaced a");
+    stores.meshes.remove(mesh_b);
+    for _ in 0..4 {
+        let data = stores.data(viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+    }
+    let mesh_c = stores
+        .meshes
+        .add_model("c", &pack_square("c", 1.0))
+        .expect("mesh c");
+    let draw_c = MeshDraw::with_material(mesh_c, green_id, &stores.materials, &mut stores.shaders);
+    stores.scene.set(
+        1,
+        Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+        &draw_c,
+        3,
+    );
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = frame_pixels(&mut renderer);
+    shut_down(renderer);
+    let red_px = [encoded(0.8), encoded(0.1), encoded(0.1), 255];
+    let green_px = [encoded(0.1), encoded(0.8), encoded(0.2), 255];
+    assert!(close(pixel_at(&frame, SIZE, [16, 32]), red_px));
+    assert!(close(pixel_at(&frame, SIZE, [48, 32]), green_px));
+}
+
+/// Cycling add + draw + remove textures reuses physical bindless slots across streamed, written,
+/// and reserved-written textures while growing the binding-3 slot table cleanly, drawing new
+/// textures across `Sprite`, `Material`, and custom game shaders, and keeping stale handles on
+/// their kind-specific stand-ins (`white`, `zeros`, `flat`).
+pub(crate) fn removed_textures_reuse_bindless_slots_and_keep_kind_stand_ins() {
+    const WIDTH: u32 = 96;
+    const HEIGHT: u32 = 64;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 16 pixels a unit: X in [-3, +3], Y in [-2, +2].
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -2.0,
+            far: 2.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    let textured = (stores.shaders)
+        .add::<[f32; 5], Sampling>("textured", &shader("textured.slang"), Blend::Opaque)
+        .expect("a shader");
+    let corners = [
+        [-0.5, -0.5, 0.0, 0.0, 1.0],
+        [0.5, -0.5, 0.0, 1.0, 1.0],
+        [0.5, 0.5, 0.0, 1.0, 0.0],
+        [-0.5, 0.5, 0.0, 0.0, 0.0],
+    ];
+    let quad = (stores.meshes)
+        .add("textured quad", &corners, &[0, 1, 2, 2, 3, 0])
+        .expect("a mesh");
+    let model_quad = model_square(&mut stores.meshes);
+    let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    let sample = |texture| Sampling {
+        texture,
+        sampler: Sampler::NearestClamp.index(),
+    };
+
+    // Three initial textures of all three kinds: Color, Data, Normal map.
+    let red = [255, 0, 0, 255];
+    let tilted_normal = [255, 128, 255, 255];
+    let stale_color = (stores.textures)
+        .add("stale color", [2, 2], red.repeat(4), Mipmaps::None)
+        .expect("color texture");
+    let stale_data = (stores.textures)
+        .add("stale data", [2, 2], &[255u8; 16], Texels::Data)
+        .expect("data texture");
+    let stale_normal = (stores.textures)
+        .add(
+            "stale normal",
+            [2, 2],
+            tilted_normal.repeat(4),
+            Texels::Map(Map::Normal),
+        )
+        .expect("normal texture");
+
+    let mut initial = Draws::default();
+    initial.push(quad, textured, at(-2.0, -1.0), sample(stale_color));
+    initial.push(quad, textured, at(0.0, -1.0), sample(stale_data));
+    initial.push(quad, textured, at(2.0, -1.0), sample(stale_normal));
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &initial);
+    let frame = frame_pixels(&mut renderer);
+    let white_px = [255, 255, 255, 255];
+    let mid_byte = encoded(128.0 / 255.0);
+    let tilted_px = [255, mid_byte, 255, 255];
+    assert!(close(pixel_at(&frame, WIDTH, [16, 48]), red));
+    assert!(close(pixel_at(&frame, WIDTH, [48, 48]), white_px));
+    assert!(close(pixel_at(&frame, WIDTH, [80, 48]), tilted_px));
+
+    // Remove all three so their placed physical slots enter the free list.
+    stores.textures.remove(stale_color);
+    stores.textures.remove(stale_data);
+    stores.textures.remove(stale_normal);
+    assert_eq!(stores.textures.room(), gg_gpu::PLACED_TEXTURES - 1);
+
+    // Churn 70 textures (streamed, written, and reserved-written) across frames so cumulative
+    // handles pass `TextureSlotTable::LEAST` (64), growing the binding-3 buffer while earlier
+    // frames are in flight and continuously reusing physical slots.
+    let empty_draws = Draws::default();
+    for round in 0..70u32 {
+        let px = [(round * 3) as u8, 128, 200, 255];
+        let tex = match round % 3 {
+            0 => stores
+                .textures
+                .add("churn streamed", [2, 2], px.repeat(4), Mipmaps::None)
+                .expect("streamed"),
+            1 => stores
+                .textures
+                .add_written("churn written", [2, 2], &px.repeat(4))
+                .expect("written"),
+            _ => {
+                let t = stores
+                    .textures
+                    .reserve_written("churn reserved", [2, 2], Texels::Color(Mipmaps::None))
+                    .expect("reserved written");
+                stores.textures.write(t, [0, 0], [2, 2], &px.repeat(4));
+                t
+            }
+        };
+        let mut d = Draws::default();
+        d.push(quad, textured, at(0.0, 0.0), sample(tex));
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &d));
+        stores.textures.remove(tex);
+        if round % 10 == 0 {
+            render_without_ui(
+                &mut renderer,
+                stores.data(viewport, viewpoint, &empty_draws),
+            );
+        }
+    }
+    assert!(
+        stores.textures.count() > 64,
+        "handle count {} should exceed initial slot table capacity",
+        stores.textures.count()
+    );
+    assert_eq!(stores.textures.room(), gg_gpu::PLACED_TEXTURES - 1);
+
+    // Allocate 3 fresh textures on the reused physical slots: streamed green (Sprite), written blue
+    // (Material), and streamed yellow (custom game shader).
+    let green = [25, 220, 50, 255];
+    let blue = [30, 60, 230, 255];
+    let yellow = [235, 215, 30, 255];
+    let live_green = stores
+        .textures
+        .add("live green", [2, 2], green.repeat(4), Mipmaps::None)
+        .expect("green");
+    let live_blue = stores
+        .textures
+        .add_written("live blue", [2, 2], &blue.repeat(4))
+        .expect("blue");
+    let live_yellow = stores
+        .textures
+        .add("live yellow", [2, 2], yellow.repeat(4), Mipmaps::None)
+        .expect("yellow");
+
+    let mat_blue = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        base_color_texture: Sampled::of(live_blue),
+        unlit: true,
+        ..Material::default()
+    });
+    let blue_draw =
+        MeshDraw::with_material(model_quad, mat_blue, &stores.materials, &mut stores.shaders);
+    stores.scene.set(0, at(0.0, 1.0), &blue_draw, 1);
+
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    // Top row: Sprite (green), Material (blue via scene), Custom shader (yellow).
+    draws.push_sprite(
+        at(-2.0, 1.0),
+        Sprite {
+            texture: Some(live_green),
+            sampler: Sampler::NearestClamp,
+            ..Sprite::default()
+        },
+    );
+    draws.push(quad, textured, at(2.0, 1.0), sample(live_yellow));
+    // Bottom row: all three stale removed handles must stay on their kind-specific stand-ins.
+    draws.push(quad, textured, at(-2.0, -1.0), sample(stale_color));
+    draws.push(quad, textured, at(0.0, -1.0), sample(stale_data));
+    draws.push(quad, textured, at(2.0, -1.0), sample(stale_normal));
+
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = frame_pixels(&mut renderer);
+    let flat_px = [mid_byte, mid_byte, 255, 255];
+    assert!(
+        close(pixel_at(&frame, WIDTH, [16, 16]), green),
+        "reused Sprite slot drew {:?}",
+        pixel_at(&frame, WIDTH, [16, 16])
+    );
+    assert!(
+        close(pixel_at(&frame, WIDTH, [48, 16]), blue),
+        "reused Material written slot drew {:?}",
+        pixel_at(&frame, WIDTH, [48, 16])
+    );
+    assert!(
+        close(pixel_at(&frame, WIDTH, [80, 16]), yellow),
+        "reused custom shader slot drew {:?}",
+        pixel_at(&frame, WIDTH, [80, 16])
+    );
+    assert!(
+        close(pixel_at(&frame, WIDTH, [16, 48]), white_px),
+        "stale color handle drew {:?}, expected white stand-in",
+        pixel_at(&frame, WIDTH, [16, 48])
+    );
+    assert!(
+        close(pixel_at(&frame, WIDTH, [48, 48]), CLEARED),
+        "stale data handle drew {:?}, expected transparent-zero stand-in discard",
+        pixel_at(&frame, WIDTH, [48, 48])
+    );
+    assert!(
+        close(pixel_at(&frame, WIDTH, [80, 48]), flat_px),
+        "stale normal handle drew {:?}, expected flat-normal stand-in {flat_px:?}",
+        pixel_at(&frame, WIDTH, [80, 48])
+    );
+
+    // Same-frame remove + add_written reuse while earlier frames are in flight.
+    let cyan = [20, 220, 230, 255];
+    stores.textures.remove(live_blue);
+    let live_cyan = stores
+        .textures
+        .add_written("live cyan", [2, 2], &cyan.repeat(4))
+        .expect("cyan");
+    let mut same_frame = Draws::default();
+    same_frame.push(quad, textured, at(-1.0, 0.0), sample(live_blue));
+    same_frame.push(quad, textured, at(1.0, 0.0), sample(live_cyan));
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &same_frame));
+    }
+    let frame = frame_pixels(&mut renderer);
+    shut_down(renderer);
+    assert!(
+        close(pixel_at(&frame, WIDTH, [32, 32]), white_px),
+        "same-frame removed handle drew {:?}, expected white stand-in",
+        pixel_at(&frame, WIDTH, [32, 32])
+    );
+    assert!(
+        close(pixel_at(&frame, WIDTH, [64, 32]), cyan),
+        "same-frame reused written texture drew {:?}, expected cyan",
+        pixel_at(&frame, WIDTH, [64, 32])
+    );
 }

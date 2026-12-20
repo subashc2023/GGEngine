@@ -308,6 +308,107 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
+    /// Gives `texture` a new image of `size` pixels in `format`, one level, filled with `pixels`,
+    /// replacing whatever its slot showed.
+    ///
+    /// The image reaches the frame's bindless set at once, and each other set as its next frame
+    /// begins. Any image previously shown or streaming into `texture` retires safely.
+    ///
+    /// # Panics
+    ///
+    /// - A forgotten pass is open, or a pass has begun in the frame.
+    /// - Another device made the texture.
+    /// - A side is 0 or more than [`MAX_TEXTURE_SIZE`](crate::MAX_TEXTURE_SIZE), `format` is
+    ///   compressed, or `pixels` doesn't fill the image.
+    pub fn replace_written(
+        &mut self,
+        texture: &mut Texture,
+        size: [u32; 2],
+        format: TextureFormat,
+        pixels: &[u8],
+    ) -> Result<()> {
+        let commands = self.before_passes();
+        self.frames
+            .device
+            .check_made("the texture replaced", texture.device());
+        assert!(
+            !format.compressed(),
+            "a compressed texture is streamed, not written, as its blocks of 4x4 pixels can't be \
+             written a pixel at a time"
+        );
+        let [width, height] = size;
+        let bytes = u64::from(width) * u64::from(height) * format.block_bytes();
+        assert_eq!(
+            pixels.len() as u64,
+            bytes,
+            "the pixels don't fill a {width}x{height} texture"
+        );
+        let mut image = texture.new_image(size, format)?;
+        let staged = self.upload(pixels)?;
+        let region = [copy_region(staged.offset, [0, 0], size, 0)];
+        let to_copy = to_copy(image.raw)
+            .src_stage_mask(vk::PipelineStageFlags2::NONE)
+            .old_layout(vk::ImageLayout::UNDEFINED);
+        let device = &self.frames.device;
+        // SAFETY: the commands are recording outside a pass, the region fills the fresh image, and
+        // the staged pixels and image live until this frame has finished.
+        unsafe {
+            device.begin_label(commands, c"replace written texture");
+            device.raw().cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(slice::from_ref(&to_copy)),
+            );
+            copy_to_image(device, commands, staged.buffer, image.raw, &region);
+            device.raw().cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(slice::from_ref(&to_read(image.raw))),
+            );
+            device.end_label(commands);
+        }
+        image.written = true;
+        // SAFETY: the view is of a live sampled image in shader-read-only layout before any pass of
+        // this frame, retires by frames, and `self.slot` is the recording frame's set.
+        unsafe {
+            device
+                .bindless()
+                .rewrite(device.raw(), image.view, texture.index(), self.slot)
+        };
+        if let Some(pending) = texture.take_pending() {
+            pending.image.retire();
+        }
+        if let Some(old) = texture.show(image) {
+            old.retire();
+        }
+        Ok(())
+    }
+
+    /// Binds `buffer` as the texture-slot indirection table (set 0, binding 3) from this frame on.
+    ///
+    /// Binding 3 updates in this frame's bindless set immediately and in each other set when that
+    /// set's next frame begins. Dropping `buffer` retires it until every frame that may read it has
+    /// finished and reverts any bindless set still referencing it back to the device's stand-in.
+    ///
+    /// # Panics
+    ///
+    /// - A forgotten pass is open, or a pass has begun in the frame.
+    /// - Another device made `buffer`.
+    pub fn set_texture_slots(&mut self, buffer: &GpuBuffer) {
+        let _ = self.before_passes();
+        let device = &self.frames.device;
+        device.check_made("the texture slots buffer", buffer.device());
+        // SAFETY: `buffer` is a live storage buffer of `device` that retires by frames on drop,
+        // and `self.slot` is the recording frame's set whose previous frame has finished.
+        unsafe {
+            device.bindless().rewrite_texture_slots(
+                device.raw(),
+                buffer.raw(),
+                buffer.size(),
+                self.slot,
+            );
+        }
+    }
+
     /// Writes `bytes` into `buffer` from byte `offset` on.
     ///
     /// The bytes go through the frame's arena and the graphics queue, after what earlier frames

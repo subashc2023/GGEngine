@@ -1,5 +1,7 @@
 //! Streaming meshes, textures and materials to the GPU, within a frame's budget.
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,19 +18,142 @@ use crate::{Streaming, Uploads, codes, model};
 
 /// A texture's slot.
 ///
-/// - Its texture.
+/// - Its live GPU texture (`None` once removed, when its placed bindless slot moves to the free
+///   list and the handle's slot-table entry points to its kind's stand-in).
 /// - Its kind, which picks its stand-in.
-/// - Whether removed. A removed slot shows the stand-in for good, because stale handles may sample
-///   it.
+/// - Whether removed. A removed handle shows its kind's stand-in for good, because stale handles
+///   may sample it.
 /// - How many times its pixels have changed: each image it switched to, and each frame's writes.
 /// - A written texture's size and format, until its first write gives it an image
 ///   ([`Textures::reserve_written`](crate::Textures::reserve_written)).
 pub(super) struct TextureSlot {
-    texture: GpuTexture,
+    texture: Option<GpuTexture>,
     kind: texture::Kind,
     removed: bool,
     shown: u64,
     unmade: Option<([u32; 2], TextureFormat)>,
+}
+
+/// Maps monotonic [`Texture`](crate::Texture) handles to physical bindless texture slots in GPU
+/// memory (set 0, binding 3).
+///
+/// Entries `[0..entries.len()]` hold each handle's current physical bindless slot (a placed slot
+/// while live, or its kind's stand-in slot once removed). Any unused tail entries up to the GPU
+/// buffer's capacity are zero-filled so out-of-range handles fall back to slot 0 (`WHITE`).
+pub(super) struct TextureSlotTable {
+    /// The GPU buffer and how many `u32` entries it holds.
+    table: Option<(GpuBuffer, usize)>,
+    /// CPU mirror indexed by monotonic handle.
+    entries: Vec<u32>,
+    /// Per-handle dirty flag deduplicating `dirty_handles`.
+    dirty: Vec<bool>,
+    /// Monotonic handles waiting to be written to the GPU buffer.
+    dirty_handles: Vec<u32>,
+    /// Reusable byte offsets for [`Frame::write_buffer_pieces`].
+    offsets: Vec<u64>,
+    /// Reusable packed bytes for [`Frame::write_buffer`] / [`Frame::write_buffer_pieces`].
+    bytes: Vec<u8>,
+    /// Whether the entire buffer must be written (before first write or after buffer growth).
+    write_all: bool,
+    /// Whether the current GPU buffer has been bound on set 0, binding 3.
+    bound: bool,
+}
+
+impl TextureSlotTable {
+    /// The fewest handle entries a table holds.
+    const LEAST: usize = 64;
+
+    /// Initializes the table with handle `0` (`Texture::WHITE`) mapped to slot `0`.
+    pub(super) fn new() -> Self {
+        Self {
+            table: None,
+            entries: vec![0],
+            dirty: vec![false],
+            dirty_handles: Vec::new(),
+            offsets: Vec::new(),
+            bytes: Vec::new(),
+            write_all: true,
+            bound: false,
+        }
+    }
+
+    /// Maps monotonic `handle` to physical bindless `slot`.
+    pub(super) fn set(&mut self, handle: u32, slot: u32) {
+        let at = handle as usize;
+        if self.entries.len() <= at {
+            let old_len = self.entries.len();
+            self.entries.resize(at + 1, 0);
+            self.dirty.resize(at + 1, false);
+            for gap in old_len..at {
+                self.dirty[gap] = true;
+                self.dirty_handles.push(gap as u32);
+            }
+            self.entries[at] = slot;
+            self.dirty[at] = true;
+            self.dirty_handles.push(handle);
+            return;
+        }
+        if self.entries[at] != slot {
+            self.entries[at] = slot;
+            if !self.dirty[at] {
+                self.dirty[at] = true;
+                self.dirty_handles.push(handle);
+            }
+        }
+    }
+
+    /// Writes dirty handle entries (or the whole zero-padded table after creation/growth) and
+    /// updates binding 3 when the underlying buffer changes.
+    pub(super) fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+        if self.dirty_handles.is_empty() && !self.write_all && self.bound {
+            return Ok(());
+        }
+        let size = size_of::<u32>();
+        let len = self.entries.len().max(1);
+        if self.table.as_ref().is_none_or(|&(_, room)| room < len) {
+            let room = len.next_power_of_two().max(Self::LEAST);
+            let mut table = GpuBuffer::new(device, (room * size) as u64, "texture slots")?;
+            self.bytes.clear();
+            self.bytes
+                .extend_from_slice(bytemuck::cast_slice(&self.entries));
+            self.bytes.resize(room * size, 0);
+            frame.write_buffer(&mut table, 0, &self.bytes)?;
+            frame.set_texture_slots(&table);
+            // Replace only after upload and binding succeed so an upload failure keeps any
+            // previously bound buffer live and untouched. The old buffer retires until the GPU is
+            // done with the frames reading it.
+            self.table = Some((table, room));
+            self.bound = true;
+            self.write_all = false;
+        } else {
+            let (table, room) = self.table.as_mut().expect("exists with enough room");
+            if self.write_all {
+                self.bytes.clear();
+                self.bytes
+                    .extend_from_slice(bytemuck::cast_slice(&self.entries));
+                self.bytes.resize(*room * size, 0);
+                frame.write_buffer(table, 0, &self.bytes)?;
+            } else if !self.dirty_handles.is_empty() {
+                self.offsets.clear();
+                self.bytes.clear();
+                for &handle in &self.dirty_handles {
+                    self.offsets.push((handle as usize * size) as u64);
+                    self.bytes
+                        .extend_from_slice(&self.entries[handle as usize].to_ne_bytes());
+                }
+                frame.write_buffer_pieces(table, size as u64, &self.offsets, &self.bytes)?;
+            }
+            if !self.bound {
+                frame.set_texture_slots(table);
+                self.bound = true;
+            }
+            self.write_all = false;
+        }
+        for handle in self.dirty_handles.drain(..) {
+            self.dirty[handle as usize] = false;
+        }
+        Ok(())
+    }
 }
 
 /// Shown until images arrive.
@@ -79,50 +204,146 @@ impl StandIns {
     }
 }
 
-/// The materials table, by handle, in GPU memory.
+/// The materials table, mapped from monotonic handles to reusable rows in GPU memory.
 ///
-/// It is written in the frame's commands before its passes. It grows to twice the size from the
-/// CPU's copy. The old table retires until the GPU is done with it.
+/// Row 0 holds the immutable default material once any material exists, serving removed or missing
+/// handles. Live materials occupy rows `1..`; removed rows return to the free list once the GPU
+/// finishes the last frame that could read them.
+#[derive(Default)]
 pub(super) struct MaterialTable {
     /// The table, and how many materials it holds.
     pub(super) table: Option<(GpuBuffer, usize)>,
+    /// CPU mirror of GPU rows: row 0 is the default material once populated, live entries at `1..`.
     pub(super) entries: Vec<model::Entry>,
+    /// By monotonic material handle: its live GPU row (`>= 1`), or `None` if removed.
+    handle_to_row: Vec<Option<u32>>,
+    /// `(last_used_frame, row)` retired on removal until the GPU passes `last_used_frame`.
+    pending_free: VecDeque<(u64, u32)>,
+    /// Reusable GPU rows (`>= 1`) whose last-using frame has finished.
+    free: Vec<u32>,
+    /// Per-row dirty flag deduplicating `dirty_rows`.
+    dirty: Vec<bool>,
+    /// Rows waiting to be written to the GPU table.
+    dirty_rows: Vec<u32>,
+    /// Reusable byte offsets for [`Frame::write_buffer_pieces`].
+    offsets: Vec<u64>,
+    /// Reusable packed entry bytes for [`Frame::write_buffer_pieces`].
+    bytes: Vec<u8>,
+    /// Whether the entire table must be written (after buffer creation or growth).
+    write_all: bool,
 }
 
 impl MaterialTable {
     /// The fewest materials a table holds.
     const LEAST: usize = 64;
 
-    /// Writes `changes` (each a material's index and entry) into the table, making or growing it as
-    /// needed.
-    ///
-    /// It makes one copy from the first changed entry to the last, or one copy of all entries into
-    /// a grown table.
-    ///
-    /// # Panics
-    ///
-    /// - If a material's index skips past those before it, such as one from another `Materials`.
-    fn write(
-        &mut self,
-        device: &Arc<Device>,
-        frame: &mut Frame<'_>,
-        changes: &mut Vec<(u32, model::Entry)>,
-    ) -> Result<()> {
-        if changes.is_empty() {
-            return Ok(());
+    /// Returns the GPU table row for `handle`, or row 0 (the default material) if removed or
+    /// missing.
+    pub(super) fn row(&self, handle: u32) -> u32 {
+        self.handle_to_row
+            .get(handle as usize)
+            .and_then(|&row| row)
+            .unwrap_or(0)
+    }
+
+    /// Returns the live material entry for `handle`, or `None` if removed or missing.
+    pub(super) fn entry(&self, handle: u32) -> Option<&model::Entry> {
+        let row = (*self.handle_to_row.get(handle as usize)?)?;
+        self.entries.get(row as usize)
+    }
+
+    /// Moves retired rows whose last-using frame has finished (`<= finished`) onto the free list.
+    pub(super) fn reclaim(&mut self, finished: u64) {
+        while let Some(&(last_used, row)) = self.pending_free.front() {
+            if last_used > finished {
+                break;
+            }
+            self.pending_free.pop_front();
+            debug_assert!(row > 0, "row 0 is reserved for the default material");
+            self.free.push(row);
         }
-        // The first entry that changed, and the one past the last.
-        let (mut first, mut end) = (usize::MAX, 0);
-        for (index, entry) in changes.drain(..) {
-            let index = index as usize;
-            match index.cmp(&self.entries.len()) {
-                std::cmp::Ordering::Less => self.entries[index] = entry,
-                std::cmp::Ordering::Equal => self.entries.push(entry),
-                std::cmp::Ordering::Greater => {
-                    panic!("a renderer draws with the materials of one `Materials`")
+    }
+
+    fn mark_dirty(&mut self, row: u32) {
+        let at = row as usize;
+        if self.dirty.len() <= at {
+            self.dirty.resize(at + 1, false);
+        }
+        if !self.dirty[at] {
+            self.dirty[at] = true;
+            self.dirty_rows.push(row);
+        }
+    }
+
+    /// Applies `changes` for frame `frame_number`, recording removed live handles into
+    /// `removed_handles`.
+    pub(super) fn apply(
+        &mut self,
+        changes: &mut Vec<model::Change>,
+        frame_number: u64,
+        removed_handles: &mut Vec<u32>,
+    ) {
+        removed_handles.clear();
+        if changes.is_empty() {
+            return;
+        }
+        for change in changes.drain(..) {
+            match change {
+                model::Change::Set(index, entry) => {
+                    let at = index as usize;
+                    if self.handle_to_row.len() <= at {
+                        self.handle_to_row.resize(at + 1, None);
+                    }
+                    if let Some(row) = self.handle_to_row[at] {
+                        self.entries[row as usize] = entry;
+                        self.mark_dirty(row);
+                    } else {
+                        if self.entries.is_empty() {
+                            self.entries
+                                .push(model::Entry::new(&model::Material::default()));
+                            self.dirty.push(true);
+                            self.dirty_rows.push(0);
+                        }
+                        let row = if let Some(row) = self.free.pop() {
+                            self.entries[row as usize] = entry;
+                            row
+                        } else {
+                            let row = u32::try_from(self.entries.len())
+                                .expect("fewer than 2^32 materials");
+                            self.entries.push(entry);
+                            self.dirty.push(false);
+                            row
+                        };
+                        self.handle_to_row[at] = Some(row);
+                        self.mark_dirty(row);
+                    }
+                }
+                model::Change::Removed(index) => {
+                    let at = index as usize;
+                    if self.handle_to_row.len() <= at {
+                        self.handle_to_row.resize(at + 1, None);
+                    }
+                    if let Some(row) = self.handle_to_row[at].take() {
+                        debug_assert!(row > 0, "row 0 is reserved for the default material");
+                        self.pending_free
+                            .push_back((frame_number.saturating_sub(1), row));
+                        removed_handles.push(index);
+                    }
                 }
             }
-            (first, end) = (first.min(index), end.max(index + 1));
+        }
+    }
+
+    /// Writes dirty rows (or the whole table after growth) to the GPU, clearing dirty flags only
+    /// after the write succeeds.
+    pub(super) fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+        if self.dirty_rows.is_empty() && !self.write_all {
+            return Ok(());
+        }
+        if self.entries.is_empty() {
+            self.dirty_rows.clear();
+            self.write_all = false;
+            return Ok(());
         }
         let size = size_of::<model::Entry>();
         let len = self.entries.len();
@@ -131,11 +352,27 @@ impl MaterialTable {
             // The old table retires until the GPU is done with the frames reading it.
             let table = GpuBuffer::new(device, (room * size) as u64, "materials")?;
             self.table = Some((table, room));
-            (first, end) = (0, len);
+            self.write_all = true;
         }
         let (table, _) = self.table.as_mut().expect("just made");
-        let bytes = bytemuck::cast_slice(&self.entries[first..end]);
-        frame.write_buffer(table, (first * size) as u64, bytes)
+        if self.write_all {
+            let bytes = bytemuck::cast_slice(&self.entries);
+            frame.write_buffer(table, 0, bytes)?;
+        } else {
+            self.offsets.clear();
+            self.bytes.clear();
+            for &row in &self.dirty_rows {
+                self.offsets.push((row as usize * size) as u64);
+                self.bytes
+                    .extend_from_slice(bytemuck::bytes_of(&self.entries[row as usize]));
+            }
+            frame.write_buffer_pieces(table, size as u64, &self.offsets, &self.bytes)?;
+        }
+        for row in self.dirty_rows.drain(..) {
+            self.dirty[row as usize] = false;
+        }
+        self.write_all = false;
+        Ok(())
     }
 
     /// Shaders read the materials through it. 0 before any is added.
@@ -147,47 +384,169 @@ impl MaterialTable {
 /// Every mesh's meshlet bounds, as one GPU table at one address.
 ///
 /// It has one address because `shaders/meshlets.slang` takes addresses from push constants. It is
-/// written in the frame's commands before its passes. It grows to twice the size from the CPU's
-/// copy, and the old table retires. A removed or replaced mesh's run stays unused, like texture
-/// slots, so the table grows with every mesh. Reuse runs once a game streams levels in and out.
+/// written in the frame's commands before its passes. Removed or replaced meshes retire their
+/// ranges until the GPU finishes the last frame that could read them, after which ranges coalesce
+/// in a sorted free list and are reused by best-fit allocation (or truncated at the tail).
+#[derive(Default)]
 pub(super) struct MeshletTable {
     /// The table, and how many entries it has room for.
     pub(super) table: Option<(GpuBuffer, usize)>,
     pub(super) entries: Vec<MeshletBounds>,
-    /// How many of `entries` the table holds.
-    pub(super) written: usize,
+    /// `(last_used_frame, first, count)` retired ranges waiting for GPU completion.
+    pending_free: VecDeque<(u64, u32, u32)>,
+    /// Coalesced sorted non-touching `(first, count)` free ranges.
+    free: Vec<(u32, u32)>,
+    /// Dirty entry ranges waiting to be uploaded to the GPU buffer.
+    dirty: Vec<Range<usize>>,
+    /// Whether the entire table must be uploaded (after buffer creation or growth).
+    write_all: bool,
 }
 
 impl MeshletTable {
     /// The fewest entries a table holds.
     const LEAST: usize = 1024;
 
-    /// Adds a mesh's meshlets' `bounds`. Returns where they start.
-    fn add(&mut self, bounds: &[MeshletBounds]) -> u32 {
-        let first = self.entries.len();
-        self.entries.extend_from_slice(bounds);
-        u32::try_from(first).expect("fewer than 2^32 meshlets")
+    /// Reclaims retired ranges whose last-using frame has finished (`<= finished`), coalescing
+    /// neighbors and truncating any trailing free range off `entries`.
+    pub(super) fn reclaim(&mut self, finished: u64) {
+        while let Some(&(last_used, first, count)) = self.pending_free.front() {
+            if last_used > finished {
+                break;
+            }
+            self.pending_free.pop_front();
+            let end = first + count;
+            let pos = self.free.partition_point(|&(start, _)| start < first);
+            debug_assert!(pos == 0 || self.free[pos - 1].0 + self.free[pos - 1].1 <= first);
+            debug_assert!(pos == self.free.len() || end <= self.free[pos].0);
+            let merge_left = pos > 0 && self.free[pos - 1].0 + self.free[pos - 1].1 == first;
+            let merge_right = pos < self.free.len() && end == self.free[pos].0;
+            match (merge_left, merge_right) {
+                (true, true) => {
+                    let right_count = self.free.remove(pos).1;
+                    self.free[pos - 1].1 += count + right_count;
+                }
+                (true, false) => {
+                    self.free[pos - 1].1 += count;
+                }
+                (false, true) => {
+                    self.free[pos].0 = first;
+                    self.free[pos].1 += count;
+                }
+                (false, false) => {
+                    self.free.insert(pos, (first, count));
+                }
+            }
+        }
+        if let Some(&(first, count)) = self.free.last()
+            && first + count == self.entries.len() as u32
+        {
+            self.free.pop();
+            self.entries.truncate(first as usize);
+        }
     }
 
-    /// Writes the entries added since last time, making or growing the table as needed.
-    ///
-    /// It makes one copy of the new entries, or one copy of all entries into a grown table.
-    fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+    /// Defers freeing `[first, first + count)` until the GPU finishes frame `frame - 1`.
+    pub(super) fn retire(&mut self, first: u32, count: u32, frame: u64) {
+        if count > 0 {
+            self.pending_free
+                .push_back((frame.saturating_sub(1), first, count));
+        }
+    }
+
+    /// Adds a mesh's meshlets' `bounds` using best-fit free-range reuse or append. Returns where
+    /// they start.
+    fn add(&mut self, bounds: &[MeshletBounds]) -> u32 {
+        if bounds.is_empty() {
+            return 0;
+        }
+        let need = u32::try_from(bounds.len()).expect("fewer than 2^32 meshlets");
+        let best = self
+            .free
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(_, count))| count >= need)
+            .min_by_key(|&(_, &(first, count))| (count, first))
+            .map(|(i, _)| i);
+        let first = if let Some(i) = best {
+            let (start, count) = self.free[i];
+            if count == need {
+                self.free.remove(i);
+            } else {
+                self.free[i] = (start + need, count - need);
+            }
+            let at = start as usize;
+            self.entries[at..at + bounds.len()].copy_from_slice(bounds);
+            start
+        } else {
+            let start = u32::try_from(self.entries.len()).expect("fewer than 2^32 meshlets");
+            self.entries.extend_from_slice(bounds);
+            let _ = u32::try_from(self.entries.len()).expect("fewer than 2^32 meshlets");
+            start
+        };
+        let start = first as usize;
+        self.dirty.push(start..start + bounds.len());
+        first
+    }
+
+    /// Clamps `dirty` ranges to `self.entries.len()`, sorts them, and merges overlapping or
+    /// adjacent ranges in place.
+    fn merge_dirty(&mut self) {
         let len = self.entries.len();
-        if self.written == len {
+        self.dirty.retain_mut(|range| {
+            range.start = range.start.min(len);
+            range.end = range.end.min(len);
+            range.start < range.end
+        });
+        if self.dirty.len() <= 1 {
+            return;
+        }
+        self.dirty.sort_unstable_by_key(|range| range.start);
+        let mut write = 0;
+        for read in 1..self.dirty.len() {
+            let next = self.dirty[read].clone();
+            if next.start <= self.dirty[write].end {
+                self.dirty[write].end = self.dirty[write].end.max(next.end);
+            } else {
+                write += 1;
+                self.dirty[write] = next;
+            }
+        }
+        self.dirty.truncate(write + 1);
+    }
+
+    /// Writes dirty ranges (or all entries after growth) into the table, clearing dirty state only
+    /// after all writes succeed.
+    fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+        if self.dirty.is_empty() && !self.write_all {
+            return Ok(());
+        }
+        if self.entries.is_empty() {
+            self.dirty.clear();
+            self.write_all = false;
             return Ok(());
         }
         let size = size_of::<MeshletBounds>();
+        let len = self.entries.len();
         if self.table.as_ref().is_none_or(|&(_, room)| room < len) {
             let room = len.next_power_of_two().max(Self::LEAST);
             let table = GpuBuffer::new(device, (room * size) as u64, "meshlet bounds")?;
             self.table = Some((table, room));
-            self.written = 0;
+            self.write_all = true;
         }
-        let (table, _) = self.table.as_mut().expect("just made");
-        let bytes = bytemuck::cast_slice(&self.entries[self.written..]);
-        frame.write_buffer(table, (self.written * size) as u64, bytes)?;
-        self.written = len;
+        if self.write_all {
+            let (table, _) = self.table.as_mut().expect("just made");
+            let bytes = bytemuck::cast_slice(&self.entries);
+            frame.write_buffer(table, 0, bytes)?;
+        } else {
+            self.merge_dirty();
+            let (table, _) = self.table.as_mut().expect("just made");
+            for range in &self.dirty {
+                let bytes = bytemuck::cast_slice(&self.entries[range.clone()]);
+                frame.write_buffer(table, (range.start * size) as u64, bytes)?;
+            }
+        }
+        self.dirty.clear();
+        self.write_all = false;
         Ok(())
     }
 
@@ -464,20 +823,67 @@ impl MeshPass {
     /// - If they come from another `Meshes` or `Textures` than earlier ones.
     pub(crate) fn upload(&mut self, frame: &mut Frame<'_>, uploads: &mut Uploads) -> Result<()> {
         let _zone = gg_core::zone!();
+        let finished = frame.finished();
+        let frame_number = frame.number();
+        self.meshlet_table.reclaim(finished);
+        self.materials.reclaim(finished);
         let changes = !(uploads.meshes.is_empty()
             && uploads.textures.is_empty()
             && uploads.materials.is_empty());
         self.stand_ins.write(frame)?;
         for change in uploads.meshes.drain(..) {
-            self.mesh_changed(change);
+            self.mesh_changed(change, frame_number);
         }
-        for change in uploads.textures.drain(..) {
-            self.texture_changed(frame, change)?;
+        let mut done = 0;
+        let mut texture_error = None;
+        for change in &mut uploads.textures {
+            if let Err(error) = self.texture_changed(frame, change) {
+                texture_error = Some(error);
+                break;
+            }
+            done += 1;
         }
+        uploads.textures.drain(..done);
+        if let Some(error) = texture_error {
+            return Err(error);
+        }
+        self.texture_slots.write(&self.device, frame)?;
         self.write_textures(frame, uploads)?;
-        (self.materials).write(&self.device, frame, &mut uploads.materials)?;
+        self.materials.apply(
+            &mut uploads.materials,
+            frame_number,
+            &mut self.removed_materials,
+        );
+        if !self.removed_materials.is_empty() {
+            self.removed_materials.sort_unstable();
+            let shaders = &self.shaders;
+            self.scene.remap_removed_materials(
+                |shader| {
+                    shaders
+                        .get(shader as usize)
+                        .and_then(|s| s.as_ref())
+                        .is_some_and(|s| s.model)
+                },
+                &self.removed_materials,
+            );
+        }
+        self.materials.write(&self.device, frame)?;
         self.coat.write(frame)?;
-        self.scene.write(&self.device, frame)?;
+        let shaders = &self.shaders;
+        let materials = &self.materials;
+        let is_model = |shader: u32| {
+            shaders
+                .get(shader as usize)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| s.model)
+        };
+        self.scene.write(&self.device, frame, |shader, word0| {
+            if is_model(shader) {
+                materials.row(word0)
+            } else {
+                word0
+            }
+        })?;
         self.kept_sprites.apply(&mut uploads.kept_sprites);
         self.kept_sprites.write(&self.device, frame)?;
         let queued = self.streaming.len();
@@ -514,14 +920,20 @@ impl MeshPass {
     }
 
     /// Queues what was added, or removes a mesh.
-    fn mesh_changed(&mut self, change: Change) {
+    fn mesh_changed(&mut self, change: Change, frame_number: u64) {
         let added = match change {
             Change::Added(added) => added,
             Change::Removed(index) => {
                 let held = self.meshes.get_mut(index as usize);
                 let held = held.expect("a renderer draws the meshes of one `Meshes`");
-                // The buffers retire until the GPU is done with the frames that draw them.
-                *held = Held::Removed;
+                // The buffers and meshlets retire until the GPU is done with the frames drawing
+                // them.
+                if let Held::Ready(old) = std::mem::replace(held, Held::Removed)
+                    && let Some(placed) = old.meshlets
+                {
+                    self.meshlet_table
+                        .retire(placed.first, old.meshlet_count, frame_number);
+                }
                 self.streaming.retain(|item| !item.is(Kind::Mesh, index));
                 return;
             }
@@ -600,16 +1012,20 @@ impl MeshPass {
             if slot.removed {
                 continue;
             }
+            let texture = slot
+                .texture
+                .as_mut()
+                .expect("live texture holds its GPU slot");
             // A written texture reserved gets its image with its first write, which counts it.
             if let Some((size, format)) = slot.unmade.take() {
-                frame.show_cleared(&mut slot.texture, size, format)?;
+                frame.show_cleared(texture, size, format)?;
             }
             self.regions.clear();
             (self.regions).extend(run.iter().map(|write| (write.origin, write.size)));
             // A run's pixels follow each other, as its `Textures` wrote them.
             let start = run[0].start;
             let pixels = &bytes[start..][..run.iter().map(texture::Write::bytes).sum::<usize>()];
-            frame.write_texture_regions(&mut slot.texture, &self.regions, pixels)?;
+            frame.write_texture_regions(texture, &self.regions, pixels)?;
             slot.shown += 1;
         }
         uploads.writes.clear();
@@ -618,10 +1034,21 @@ impl MeshPass {
     }
 
     /// Makes a slot's texture, queues an image, or removes a texture.
-    fn texture_changed(&mut self, frame: &mut Frame<'_>, change: texture::Change) -> Result<()> {
+    ///
+    /// Performs every fallible GPU operation before committing mutations to `self.textures`,
+    /// `self.texture_slots`, or `change` so a failure leaves the failed change intact for retry
+    /// and keeps `self.textures.len()` synchronized with `Textures`.
+    fn texture_changed(
+        &mut self,
+        frame: &mut Frame<'_>,
+        change: &mut texture::Change,
+    ) -> Result<()> {
         let Self {
             device,
             textures,
+            free_gpu_textures,
+            next_placed_slot,
+            texture_slots,
             stand_ins,
             streaming,
             ..
@@ -633,19 +1060,29 @@ impl MeshPass {
                 kind,
                 written,
             } => {
+                let (index, kind, written) = (*index, *kind, *written);
                 assert_eq!(
                     index as usize,
                     textures.len(),
                     "a renderer samples the textures of one `Textures`"
                 );
-                // In the slot of its handle's index. Shaders sample it by that index.
-                let texture = GpuTexture::placed(device, index, stand_ins.of(kind), &name)?;
+                let texture = if let Some(mut recycled) = free_gpu_textures.pop() {
+                    recycled.set_name(name);
+                    frame.hide_texture(&mut recycled, stand_ins.of(kind));
+                    recycled
+                } else {
+                    let placed =
+                        GpuTexture::placed(device, *next_placed_slot, stand_ins.of(kind), name)?;
+                    *next_placed_slot += 1;
+                    placed
+                };
+                texture_slots.set(index, texture.index());
                 let format = match kind {
                     texture::Kind::Data => Texels::Data,
                     _ => Texels::Color(texture::Mipmaps::None),
                 };
                 textures.push(TextureSlot {
-                    texture,
+                    texture: Some(texture),
                     kind,
                     removed: false,
                     shown: 0,
@@ -662,18 +1099,21 @@ impl MeshPass {
                 // It replaces any of the texture's image still queued. If made, that image retires
                 // with what was copied in.
                 streaming.retain(|item| !item.is(Kind::Texture, added.index));
-                slot.texture.discard();
+                slot.texture
+                    .as_mut()
+                    .expect("live texture holds its GPU slot")
+                    .discard();
                 let (format, mipmapped) = (added.texels.format(), added.texels.mipmapped());
                 streaming.push_back(Item {
                     index: added.index,
-                    name: added.name,
+                    name: std::mem::take(&mut added.name),
                     total: format.bytes(added.size, mipmapped),
                     warned: false,
                     queued: Instant::now(),
                     asset: Asset::Texture {
                         size: added.size,
                         texels: added.texels,
-                        pixels: added.pixels,
+                        pixels: std::mem::take(&mut added.pixels),
                         made: false,
                     },
                 });
@@ -685,29 +1125,62 @@ impl MeshPass {
                     "a renderer samples the textures of one `Textures`"
                 );
                 let format = added.texels.format();
-                let mut texture = GpuTexture::placed_with_image(
-                    device,
-                    added.index,
-                    added.size,
-                    format,
-                    &added.name,
-                )?;
-                // Before any pass samples it, so it's never seen undefined.
-                frame.write_texture(&mut texture, [0, 0], added.size, &added.pixels)?;
+                let kind = added.texels.kind();
+                let texture = if let Some(mut recycled) = free_gpu_textures.pop() {
+                    recycled.set_name(&added.name);
+                    if let Err(error) =
+                        frame.replace_written(&mut recycled, added.size, format, &added.pixels)
+                    {
+                        free_gpu_textures.push(recycled);
+                        return Err(error);
+                    }
+                    recycled
+                } else {
+                    let mut placed = GpuTexture::placed_with_image(
+                        device,
+                        *next_placed_slot,
+                        added.size,
+                        format,
+                        &added.name,
+                    )?;
+                    // Before any pass samples it, so it's never seen undefined.
+                    if let Err(error) =
+                        frame.write_texture(&mut placed, [0, 0], added.size, &added.pixels)
+                    {
+                        // The placed slot is already reserved in `Bindless`, so keep it hidden on
+                        // the free list and advance `*next_placed_slot` rather than retiring and
+                        // colliding on retry.
+                        *next_placed_slot += 1;
+                        frame.hide_texture(&mut placed, stand_ins.of(kind));
+                        free_gpu_textures.push(placed);
+                        return Err(error);
+                    }
+                    *next_placed_slot += 1;
+                    placed
+                };
+                texture_slots.set(added.index, texture.index());
                 textures.push(TextureSlot {
-                    texture,
-                    kind: added.texels.kind(),
+                    texture: Some(texture),
+                    kind,
                     removed: false,
                     shown: 1,
                     unmade: None,
                 });
             }
             texture::Change::Removed(index) => {
+                let index = *index;
                 let slot = textures.get_mut(index as usize);
                 let slot = slot.expect("a renderer samples the textures of one `Textures`");
                 debug_assert!(!slot.removed, "its `Textures` removes a texture once");
                 streaming.retain(|item| !item.is(Kind::Texture, index));
-                frame.hide_texture(&mut slot.texture, stand_ins.of(slot.kind));
+                let mut texture = slot
+                    .texture
+                    .take()
+                    .expect("live texture holds its GPU slot");
+                let stand_in = stand_ins.of(slot.kind);
+                frame.hide_texture(&mut texture, stand_in);
+                free_gpu_textures.push(texture);
+                texture_slots.set(index, stand_in.index());
                 slot.removed = true;
                 slot.shown += 1;
             }
@@ -827,6 +1300,9 @@ impl MeshPass {
                     return Ok(Advanced::Waits);
                 }
                 let (vertices, indices) = *buffers.take().expect("just there");
+                let meshlet_count = meshlets.as_ref().map_or(0, |parts| {
+                    u32::try_from(parts.bounds.len()).expect("fewer than 2^32 meshlets")
+                });
                 let mesh = GpuMesh {
                     vertices,
                     indices,
@@ -852,6 +1328,7 @@ impl MeshPass {
                             levels: parts.levels,
                         }
                     }),
+                    meshlet_count,
                     skinned: *skinned,
                     positions: positions.take().map(|positions| *positions),
                     source: source.take(),
@@ -867,8 +1344,13 @@ impl MeshPass {
                         item.name
                     );
                 }
-                // Old buffers retire until the GPU is done with the frames drawing them.
-                *held = Held::Ready(mesh);
+                // Old buffers and meshlets retire until the GPU is done with the frames drawing
+                // them.
+                if let Held::Ready(old) = std::mem::replace(held, Held::Ready(mesh))
+                    && let Some(placed) = old.meshlets
+                {
+                    meshlet_table.retire(placed.first, old.meshlet_count, frame.number());
+                }
                 Ok(Advanced::Drawable)
             }
             Asset::Texture {
@@ -878,7 +1360,7 @@ impl MeshPass {
                 made,
             } => {
                 let slot = &mut textures[item.index as usize];
-                let texture = &mut slot.texture;
+                let texture = slot.texture.as_mut().expect("queued texture is live");
                 if !*made {
                     if *spent >= budget
                         || waits_for_room(
@@ -932,7 +1414,7 @@ impl MeshPass {
     /// prefilters its light again. `None` for a texture that isn't the pass's.
     pub(crate) fn texture_shown(&self, texture: crate::Texture) -> Option<([u32; 2], u64)> {
         let slot = self.textures.get(texture.index as usize)?;
-        let size = slot.texture.size();
+        let size = slot.texture.as_ref()?.size();
         (size != [0, 0]).then_some((size, slot.shown))
     }
 
@@ -942,7 +1424,10 @@ impl MeshPass {
             Asset::Mesh { buffers, .. } => buffers
                 .as_ref()
                 .map_or(0, |buffers| buffers.0.streamed() + buffers.1.streamed()),
-            Asset::Texture { .. } => self.textures[item.index as usize].texture.streamed(),
+            Asset::Texture { .. } => self.textures[item.index as usize]
+                .texture
+                .as_ref()
+                .map_or(0, GpuTexture::streamed),
         }
     }
 
@@ -953,5 +1438,290 @@ impl MeshPass {
                 .map(|item| item.total - self.copied(item))
                 .sum(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_core::math::{Vec2, Vec3, Vec4};
+
+    use super::*;
+    use crate::model::{Change as MaterialChange, Entry, Material, ModelVertex};
+    use crate::packed::{Meshlet, Meshlets, ModelMesh};
+
+    fn bounds(tag: u32, count: usize) -> Vec<MeshletBounds> {
+        let corner = ModelVertex {
+            position: Vec3::ZERO,
+            uv: Vec2::ZERO,
+            color: Vec4::ONE,
+            normal: Vec3::Z,
+            tangent: Vec4::X,
+        };
+        let mut model = ModelMesh::pack("t", &[corner; 3], vec![0, 1, 2], Vec::new()).unwrap();
+        model.meshlets = Meshlets {
+            meshlets: (0..count)
+                .map(|i| Meshlet {
+                    vertices: 0,
+                    vertex_count: 3,
+                    triangles: 0,
+                    triangle_count: tag,
+                    center: Vec3::new(tag as f32, i as f32, 0.0),
+                    radius: 1.0,
+                    cone: [0, 0, 0, 127],
+                })
+                .collect(),
+            vertices: Vec::new(),
+            triangles: Vec::new(),
+            levels: Vec::new(),
+        };
+        model.meshlet_bounds()
+    }
+
+    fn material_entry(r: f32) -> Entry {
+        Entry::new(&Material {
+            base_color: Vec4::new(r, 0.0, 0.0, 1.0),
+            ..Material::default()
+        })
+    }
+
+    /// Reclaiming adjacent meshlet ranges coalesces left, right, and bridging neighbors, and pops
+    /// a trailing free range to truncate `entries`.
+    #[test]
+    fn meshlet_table_coalesces_left_right_both_and_truncates_tail() {
+        let mut table = MeshletTable::default();
+        // Five contiguous blocks of 4: [0..4], [4..8], [8..12], [12..16], [16..20].
+        let starts = [0, 1, 2, 3, 4].map(|tag| table.add(&bounds(tag, 4)));
+        assert_eq!(starts, [0, 4, 8, 12, 16]);
+        assert_eq!(table.entries.len(), 20);
+
+        // Retire block 0 [0..4] and block 2 [8..12] (non-adjacent).
+        table.retire(0, 4, 2);
+        table.retire(8, 4, 2);
+        table.reclaim(1);
+        assert_eq!(table.free, [(0, 4), (8, 4)]);
+        assert_eq!(table.entries.len(), 20);
+
+        // Retire block 3 [12..16]: coalesces left with [8..12] -> [8..16].
+        table.retire(12, 4, 3);
+        table.reclaim(2);
+        assert_eq!(table.free, [(0, 4), (8, 8)]);
+
+        // Retire block 1 [4..8]: bridges left [0..4] and right [8..16] -> [0..16].
+        table.retire(4, 4, 4);
+        table.reclaim(3);
+        assert_eq!(table.free, [(0, 16)]);
+
+        // Add block [0..4] back, then test right-only coalesce: free [4..16], retire [0..4] ->
+        // coalesces right with [4..16] -> [0..16].
+        let reused = table.add(&bounds(9, 4));
+        assert_eq!(reused, 0);
+        assert_eq!(table.free, [(4, 12)]);
+        table.retire(0, 4, 5);
+        table.reclaim(4);
+        assert_eq!(table.free, [(0, 16)]);
+
+        // Retire tail block 4 [16..20]: bridges with [0..16] -> [0..20] == entries.len(), truncates
+        // entire table back to 0!
+        table.retire(16, 4, 6);
+        table.reclaim(5);
+        assert!(table.free.is_empty());
+        assert!(table.entries.is_empty());
+    }
+
+    /// Best-fit chooses the smallest free range that fits, breaking ties by lowest offset, and
+    /// splits larger holes while appending when no hole fits.
+    #[test]
+    fn meshlet_table_best_fit_tie_breaks_by_lowest_offset() {
+        let mut table = MeshletTable::default();
+        // Layout: [A:6][guard:1][B:4][guard:1][C:4][guard:1][D:5][guard:1]
+        let a = table.add(&bounds(1, 6));
+        let _g0 = table.add(&bounds(0, 1));
+        let b = table.add(&bounds(2, 4));
+        let _g1 = table.add(&bounds(0, 1));
+        let c = table.add(&bounds(3, 4));
+        let _g2 = table.add(&bounds(0, 1));
+        let d = table.add(&bounds(4, 5));
+        let _g3 = table.add(&bounds(0, 1));
+
+        for (first, count) in [(a, 6), (b, 4), (c, 4), (d, 5)] {
+            table.retire(first, count, 2);
+        }
+        table.reclaim(1);
+        assert_eq!(table.free, [(a, 6), (b, 4), (c, 4), (d, 5)]);
+
+        // Request 4: tie between B (size 4, lower offset) and C (size 4) -> picks B.
+        let p1 = table.add(&bounds(10, 4));
+        assert_eq!(p1, b);
+        assert_eq!(table.free, [(a, 6), (c, 4), (d, 5)]);
+
+        // Request 3: smallest hole >= 3 is C (size 4) -> splits to [c + 3, 1].
+        let p2 = table.add(&bounds(11, 3));
+        assert_eq!(p2, c);
+        assert_eq!(table.free, [(a, 6), (c + 3, 1), (d, 5)]);
+        assert_eq!(table.entries[p2 as usize].triangles, 11);
+
+        // Request 5: D (size 5) beats A (size 6).
+        let p3 = table.add(&bounds(12, 5));
+        assert_eq!(p3, d);
+        assert_eq!(table.free, [(a, 6), (c + 3, 1)]);
+
+        // Request 7: no hole fits -> appends at end.
+        let end_before = table.entries.len() as u32;
+        let p4 = table.add(&bounds(13, 7));
+        assert_eq!(p4, end_before);
+
+        // Empty add returns 0 and leaves dirty unchanged.
+        let dirty_before = table.dirty.len();
+        assert_eq!(table.add(&[]), 0);
+        assert_eq!(table.dirty.len(), dirty_before);
+    }
+
+    /// Retired ranges stay pending until `finished >= frame - 1`, and replacing a mesh retires its
+    /// old range without corrupting in-flight frames.
+    #[test]
+    fn meshlet_table_defers_retirement_and_handles_replacement() {
+        let mut table = MeshletTable::default();
+        let old = table.add(&bounds(1, 5));
+        let guard = table.add(&bounds(2, 2));
+        assert_eq!((old, guard), (0, 5));
+
+        // Frame 4 replaces mesh 1: allocates new range first, then retires old range (last_used=3).
+        let replacement = table.add(&bounds(3, 5));
+        assert_eq!(replacement, 7, "cannot reuse old range in same frame");
+        table.retire(old, 5, 4);
+
+        // Frames 0..=2 finished: still pending.
+        table.reclaim(2);
+        assert!(table.free.is_empty());
+        assert_eq!(table.pending_free.len(), 1);
+
+        // Frame 3 finished: reclaimed and reusable on next add.
+        table.reclaim(3);
+        assert_eq!(table.free, [(0, 5)]);
+        assert!(table.pending_free.is_empty());
+        let reused = table.add(&bounds(4, 5));
+        assert_eq!(reused, 0);
+        assert_eq!(table.entries[0].triangles, 4);
+
+        // Dirty ranges merge adjacent/overlapping spans and clamp after tail truncation.
+        table.dirty = vec![10..15, 0..5, 4..8, 8..10];
+        table.entries.truncate(12);
+        table.merge_dirty();
+        assert_eq!(table.dirty, vec![0..12]);
+    }
+
+    /// Live materials occupy rows `1..`, removed/missing handles fall back to row 0, and freed
+    /// rows reuse only after their last-using frame finishes.
+    #[test]
+    fn material_table_reserves_row_zero_and_reuses_retired_rows_after_finished() {
+        let mut table = MaterialTable::default();
+        let mut removed = Vec::new();
+        assert_eq!(table.row(0), 0);
+        assert_eq!(table.entry(0), None);
+
+        // Frame 1: add handles 0 and 1 -> rows 1 and 2, with default material at row 0.
+        let red = material_entry(1.0);
+        let green = material_entry(0.5);
+        let blue = material_entry(0.25);
+        let mut changes = vec![MaterialChange::Set(0, red), MaterialChange::Set(1, green)];
+        table.apply(&mut changes, 1, &mut removed);
+        assert!(removed.is_empty());
+        assert_eq!(table.entries.len(), 3);
+        assert_eq!(table.entries[0], Entry::new(&Material::default()));
+        assert_eq!(table.row(0), 1);
+        assert_eq!(table.row(1), 2);
+        assert_eq!(table.entry(0), Some(&red));
+        assert_eq!(table.entry(1), Some(&green));
+
+        // Frame 2: replace handle 1 in place (no new row).
+        let mut changes = vec![MaterialChange::Set(1, blue)];
+        table.apply(&mut changes, 2, &mut removed);
+        assert_eq!(table.entries.len(), 3);
+        assert_eq!(table.row(1), 2);
+        assert_eq!(table.entry(1), Some(&blue));
+
+        // Frame 3: remove handle 0 -> maps to row 0, retires row 1 with last_used = 2.
+        let mut changes = vec![MaterialChange::Removed(0)];
+        table.apply(&mut changes, 3, &mut removed);
+        assert_eq!(removed, [0]);
+        assert_eq!(table.row(0), 0);
+        assert_eq!(table.entry(0), None);
+
+        // Not yet finished frame 2: new material handle 2 takes row 3, not row 1.
+        table.reclaim(1);
+        let mut changes = vec![MaterialChange::Set(2, red)];
+        table.apply(&mut changes, 3, &mut removed);
+        assert!(removed.is_empty());
+        assert_eq!(table.row(2), 3);
+
+        // Once frame 2 finishes, row 1 is reclaimed and reused by handle 3.
+        table.reclaim(2);
+        let mut changes = vec![MaterialChange::Set(3, green)];
+        table.apply(&mut changes, 4, &mut removed);
+        assert_eq!(table.row(3), 1);
+        assert_eq!(table.entry(3), Some(&green));
+        assert_eq!(table.entries.len(), 4, "reused row 1 without growing");
+        assert_eq!(table.row(0), 0, "removed handle stays on fallback row 0");
+        assert_eq!(table.entries[0], Entry::new(&Material::default()));
+    }
+
+    /// Same-frame add+remove (where `Materials::remove` strips `Set` leaving `Removed` alone or
+    /// after later `Set`s) handles sparse handle arrival without allocating or leaking rows.
+    #[test]
+    fn material_table_handles_same_frame_add_and_remove() {
+        let mut table = MaterialTable::default();
+        let mut removed = Vec::new();
+        let blue = material_entry(0.2);
+
+        // Handle 0 added and removed before upload: only `Removed(0)` arrives.
+        let mut changes = vec![MaterialChange::Removed(0)];
+        table.apply(&mut changes, 1, &mut removed);
+        assert!(table.entries.is_empty());
+        assert!(removed.is_empty());
+        assert_eq!(table.row(0), 0);
+
+        // Handle 1 added, handle 2 added, handle 1 removed in same batch: `[Set(2, blue), Removed(1)]`.
+        let mut changes = vec![MaterialChange::Set(2, blue), MaterialChange::Removed(1)];
+        table.apply(&mut changes, 2, &mut removed);
+        assert!(removed.is_empty());
+        assert_eq!(table.row(1), 0);
+        assert_eq!(table.row(2), 1);
+        assert_eq!(table.entry(2), Some(&blue));
+        assert_eq!(table.entries.len(), 2, "row 0 default + row 1 for handle 2");
+    }
+
+    /// `TextureSlotTable` initializes handle 0 to slot 0, deduplicates dirty handle writes, maps
+    /// removed handles to their stand-in slot, and allows later handles to reuse freed physical
+    /// slots cleanly.
+    #[test]
+    fn texture_slot_table_tracks_dirty_handles_stand_ins_and_reused_slots() {
+        let mut table = TextureSlotTable::new();
+        assert_eq!(table.entries, [0]);
+        assert!(table.write_all);
+        assert!(!table.bound);
+        assert!(table.dirty_handles.is_empty());
+
+        // Handle 1 -> physical slot 1, handle 2 -> physical slot 2.
+        table.set(1, 1);
+        table.set(2, 2);
+        assert_eq!(table.entries, [0, 1, 2]);
+        assert_eq!(table.dirty_handles, [1, 2]);
+
+        // Re-setting handle 1 to its current slot is a no-op; changing it to stand-in 61_440 does
+        // not duplicate handle 1 in `dirty_handles`.
+        table.set(1, 1);
+        table.set(1, 61_440);
+        assert_eq!(table.entries, [0, 61_440, 2]);
+        assert_eq!(table.dirty_handles, [1, 2]);
+
+        // New handle 3 reuses physical slot 1 while stale handle 1 stays on stand-in 61_440.
+        table.set(3, 1);
+        assert_eq!(table.entries, [0, 61_440, 2, 1]);
+        assert_eq!(table.dirty_handles, [1, 2, 3]);
+
+        // Sparse handle fills gaps with 0 (WHITE) and marks them dirty too.
+        table.set(5, 3);
+        assert_eq!(table.entries, [0, 61_440, 2, 1, 0, 3]);
+        assert_eq!(table.dirty_handles, [1, 2, 3, 4, 5]);
     }
 }

@@ -120,8 +120,6 @@ pub(crate) struct WorldsDrawn {
     flood: Vec<[i64; 2]>,
     /// Each world's rooms and their roof drawn lately, by ID, in ID order.
     roofs: Vec<(EntityId, Roofs, u64)>,
-    /// Monotonic counter passed to [`Roofs::new`] so recreated entities never collide `masks_gen`.
-    roof_epoch: u64,
     /// The doors walkers pass this frame, which draw open, in order of rows, then columns.
     passing: Vec<[i64; 2]>,
     /// Count of chunk rebuilds, for unit tests.
@@ -323,15 +321,13 @@ impl WorldsDrawn {
             Some(roof) => {
                 let at = self.roofs.binary_search_by_key(&id, |(it, ..)| *it);
                 let at = at.unwrap_or_else(|at| {
-                    self.roof_epoch += 1;
-                    let roofs = Roofs::new(entity, self.roof_epoch);
+                    let roofs = Roofs::new(entity);
                     (self.roofs).insert(at, (id, roofs, self.frame));
                     at
                 });
                 let (_, roofs, drawn) = &mut self.roofs[at];
                 if roofs.entity() != entity {
-                    self.roof_epoch += 1;
-                    *roofs = Roofs::new(entity, self.roof_epoch);
+                    *roofs = Roofs::new(entity);
                 }
                 *drawn = self.frame;
                 let viewers = self.stood.iter().filter(|standing| standing.peeks);
@@ -850,7 +846,14 @@ fn chunk_fingerprint(
     h.word(range_digest(looks.passing, corner));
     h.word(range_digest(lifted_sorted, corner));
     if let Some((roofs, ..)) = looks.room_roof {
-        h.word(roofs.masks_gen());
+        h.word(roofs.mask_digest(key));
+        for [dx, dy] in AROUND {
+            let digest = match (key[0].checked_add(dx), key[1].checked_add(dy)) {
+                (Some(nx), Some(ny)) => roofs.mask_digest([nx, ny]),
+                _ => 0,
+            };
+            h.word(digest);
+        }
         h.word(range_digest(roofs.lifted_sorted(), corner));
     }
     h.finish()
@@ -2169,7 +2172,7 @@ mod tests {
     fn a_room_s_roof_covers_its_walls_and_eaves_until_lifted() {
         let (mut world, entity) = walled();
         let roof = RoomRoof::new('R');
-        let mut roofs = Roofs::new(entity, 1);
+        let mut roofs = Roofs::new(entity);
         let frame = |world: &World, roofs: &mut Roofs, viewers: &[[i64; 2]]| {
             roofs.frame(world, &roof, &[[0, 0]], viewers.iter().copied());
         };
@@ -2217,7 +2220,7 @@ mod tests {
     fn a_room_s_roof_draws_raised_and_a_passed_door_open() {
         let (world, entity) = walled();
         let tiles = world.get::<TileWorld>(entity).expect("a tile world");
-        let mut roofs = Roofs::new(entity, 1);
+        let mut roofs = Roofs::new(entity);
         let roof = tiles.room_roof.clone().expect("a roof");
         roofs.frame(&world, &roof, &[[0, 0]], std::iter::empty());
         let base = Looks::new(tiles, None, Vec4::ONE, 0.0);
@@ -3026,7 +3029,8 @@ mod tests {
         );
         assert_eq!(drawn.rebuilds, 5);
 
-        // Breaking wall (2, 4) changes rooms and bumps `masks_gen`: all 3 chunks rebuild.
+        // Breaking wall (2, 4) invalidates room chunk (0, 0) and its neighbor (1, 0); distant
+        // chunk (2, 0) stays cached.
         world
             .get_mut::<TileWorld>(entity)
             .expect("tiles")
@@ -3041,7 +3045,10 @@ mod tests {
             0.0,
             Vec::new(),
         );
-        assert_eq!(drawn.rebuilds, 8, "room mask change invalidates all chunks");
+        assert_eq!(
+            drawn.rebuilds, 7,
+            "room mask change invalidates only affected chunk and neighbor"
+        );
         let fresh_opened = draw_frame(
             &mut WorldsDrawn::default(),
             &world,
@@ -3228,5 +3235,282 @@ mod tests {
         drawn.finish();
         assert!(drawn.cache.index.is_empty());
         assert_eq!(drawn.cache.free.len(), MOST_KEPT);
+    }
+
+    /// Room-scoped roof invalidation: a distant edit causes 0 rebuilds, multi-chunk room breaks
+    /// and wall seals match a fresh `WorldsDrawn`, lifted room shape edits refresh `lifted`, and
+    /// `PathGrid::room_most` edits invalidate all chunks.
+    #[test]
+    fn room_roof_scoped_invalidation_multichunk_lifted_and_room_most() {
+        let standing_at = |x: f64, y: f64, peeks: bool| Standing {
+            place: DAffine3::from_translation(DVec3::new(x + 0.5, -(y + 0.5), 0.0)),
+            sprite: Sprite::default(),
+            id: 77,
+            peeks,
+            cell: Mat4::IDENTITY,
+        };
+
+        // 1. Distant edit causes 0 rebuilds in visible chunks.
+        let (mut world, entity) = walled();
+        let mut drawn = WorldsDrawn::default();
+        let view = chunks_view(DVec3::ZERO, [0, 2], [0, 0]);
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        let baseline = drawn.rebuilds;
+        assert_eq!(baseline, 3);
+        world
+            .get_mut::<TileWorld>(entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [330, 5], '#');
+        let d_far = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(
+            drawn.rebuilds, baseline,
+            "distant edit in chunk (10, 0) causes 0 rebuilds in chunks (0..=2, 0)"
+        );
+        let fresh_far = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(d_far == fresh_far);
+
+        // 2. Multi-chunk room spanning chunks (0, 0), (1, 0), and (2, 0): break & seal in (2, 0).
+        let dual = |symbol: char, cell: u32| Tile::new(symbol, cell).joined(Joins::Dual, "", "");
+        let mut tiles = TileWorld {
+            columns: 16,
+            rows: 4,
+            legend: vec![
+                dual('g', 0),
+                dual('R', 32),
+                Tile::new('#', 63).solid(),
+                Tile::new('+', 62),
+            ]
+            .into(),
+            room_roof: Some(RoomRoof::new('R')),
+            ..TileWorld::default()
+        };
+        for col in 0..96i64 {
+            for row in 0..16i64 {
+                let wall = (col == 2 || col == 70) && (2..=8).contains(&row)
+                    || (row == 2 || row == 8) && (2..=70).contains(&col);
+                tiles.set(None::<&TileGen>, [col, row], if wall { '#' } else { 'g' });
+            }
+        }
+        let mut world = World::seeded(145);
+        let entity = world.spawn((
+            Transform::IDENTITY,
+            tiles,
+            PathGrid {
+                doors: "+".into(),
+                ..PathGrid::default()
+            },
+        ));
+        let mut drawn = WorldsDrawn::default();
+        let d_sealed0 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        let fresh_sealed0 = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(d_sealed0 == fresh_sealed0);
+        let steady_before = drawn.rebuilds;
+        let _ = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert_eq!(drawn.rebuilds, steady_before);
+
+        // Break wall at (70, 5) in chunk (2, 0): opens multi-chunk room including chunk (0, 0).
+        world
+            .get_mut::<TileWorld>(entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [70, 5], 'g');
+        let d_broken = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        let fresh_broken = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(
+            d_broken == fresh_broken,
+            "multi-chunk room break matches fresh draw"
+        );
+        assert!(
+            d_broken != d_sealed0,
+            "breaking wall removed roof across multi-chunk room"
+        );
+
+        // Re-seal wall at (70, 5) in chunk (2, 0): restores multi-chunk room roof in chunk (0, 0).
+        world
+            .get_mut::<TileWorld>(entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [70, 5], '#');
+        let d_resealed = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        let fresh_resealed = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(
+            d_resealed == fresh_resealed,
+            "multi-chunk room seal matches fresh draw"
+        );
+        assert!(d_resealed == d_sealed0);
+
+        // 3. Lifted room shape change (same RoomId) refreshes `lifted`.
+        let viewer = || vec![standing_at(5.0, 5.0, true)];
+        let d_lift0 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            viewer(),
+        );
+        let fresh_lift0 = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            viewer(),
+        );
+        assert!(d_lift0 == fresh_lift0);
+        // Add an alcove bump on the bottom wall inside chunk (0, 0) without changing least region.
+        world
+            .get_mut::<TileWorld>(entity)
+            .expect("tiles")
+            .set(None::<&TileGen>, [10, 7], '#');
+        let d_lift1 = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            viewer(),
+        );
+        let fresh_lift1 = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            viewer(),
+        );
+        assert!(
+            d_lift1 == fresh_lift1,
+            "lifted room shape change refreshes lifted set"
+        );
+
+        // 4. Editing `PathGrid::room_most` invalidates all chunks and matches fresh draw.
+        let before_most = drawn.rebuilds;
+        world
+            .get_mut::<PathGrid>(entity)
+            .expect("path grid")
+            .room_most = 20;
+        let d_most = draw_frame(
+            &mut drawn,
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        let fresh_most = draw_frame(
+            &mut WorldsDrawn::default(),
+            &world,
+            entity,
+            Vec4::ONE,
+            DVec3::ZERO,
+            view,
+            0.0,
+            Vec::new(),
+        );
+        assert!(d_most == fresh_most, "room_most edit matches fresh draw");
+        assert_eq!(
+            drawn.rebuilds,
+            before_most + 3,
+            "room_most edit invalidates all visible chunks"
+        );
     }
 }

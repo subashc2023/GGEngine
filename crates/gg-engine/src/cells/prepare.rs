@@ -103,6 +103,7 @@ pub(crate) struct Prepared {
 /// same cell.
 pub(crate) struct Prep {
     number: u64,
+    pub(crate) folder: String,
     pub(crate) started: Instant,
     pub(crate) main: Duration,
     pub(crate) stage: Stage,
@@ -194,12 +195,14 @@ impl Preparing {
         }
     }
 
-    /// Starts preparing `cell` at [`Stage::Reading`]. Returns the number its jobs carry.
-    pub(crate) fn begin(&mut self, cell: Cell) -> u64 {
+    /// Starts preparing `cell` of `folder` at [`Stage::Reading`]. Returns the number its jobs
+    /// carry.
+    pub(crate) fn begin(&mut self, cell: Cell, folder: String) -> u64 {
         let number = self.next;
         self.next += 1;
         let prep = Prep {
             number,
+            folder,
             started: Instant::now(),
             main: Duration::ZERO,
             stage: Stage::Reading,

@@ -214,6 +214,59 @@ struct State {
     /// The view free texture slots show, once [`Bindless::place_stand_in`] has placed it; null
     /// before.
     stand_in: vk::ImageView,
+    /// Per set, the `vk::Buffer` currently written to binding 3, or null before
+    /// [`Bindless::place_texture_slots`].
+    texture_slots_bound: [vk::Buffer; SETS],
+}
+
+impl State {
+    /// Redirects any queued binding 3 updates referencing retiring `buffer` (and any set bound to
+    /// `buffer` with no newer update queued) to `stand_in` so no future frame binds `buffer`.
+    fn retire_texture_slots_if(&mut self, buffer: vk::Buffer, stand_in: vk::Buffer, size: u64) {
+        for slot in 0..SETS {
+            if self.rewrites.texture_slots[slot].is_some_and(|(queued, _)| queued == buffer) {
+                self.rewrites.texture_slots[slot] = if self.texture_slots_bound[slot] == stand_in {
+                    None
+                } else {
+                    Some((stand_in, size))
+                };
+            } else if self.texture_slots_bound[slot] == buffer
+                && self.rewrites.texture_slots[slot].is_none()
+            {
+                self.rewrites.texture_slots[slot] = Some((stand_in, size));
+            }
+        }
+    }
+
+    /// Clears references to `buffer` being destroyed, returning the set slots whose binding 3
+    /// currently holds `buffer` and must be rewritten to `stand_in` immediately.
+    fn release_texture_slots_if(
+        &mut self,
+        buffer: vk::Buffer,
+        stand_in: vk::Buffer,
+        size: u64,
+    ) -> [bool; SETS] {
+        let mut rewrite = [false; SETS];
+        for (slot, needs_write) in rewrite.iter_mut().enumerate() {
+            if self.texture_slots_bound[slot] == buffer {
+                *needs_write = true;
+                self.texture_slots_bound[slot] = stand_in;
+                if self.rewrites.texture_slots[slot]
+                    .is_some_and(|(queued, _)| queued == buffer || queued == stand_in)
+                {
+                    self.rewrites.texture_slots[slot] = None;
+                }
+            } else if self.rewrites.texture_slots[slot].is_some_and(|(queued, _)| queued == buffer)
+            {
+                self.rewrites.texture_slots[slot] = if self.texture_slots_bound[slot] == stand_in {
+                    None
+                } else {
+                    Some((stand_in, size))
+                };
+            }
+        }
+        rewrite
+    }
 }
 
 /// Which storage image slots are in use.
@@ -248,19 +301,22 @@ impl StorageSlots {
     }
 }
 
-/// The views queued for texture slots in the sets of frames that may still be running.
+/// The views and buffer bindings queued for the sets of frames that may still be running.
 ///
-/// Each view is written into its set as that set's next frame begins.
+/// Each update is written into its set as that set's next frame begins.
 struct Rewrites {
-    /// Per set, the slots to write and their views. A slot is in a list at most once, with the
-    /// last view queued for it.
+    /// Per set, the texture slots to write and their views. A slot is in a list at most once, with
+    /// the last view queued for it.
     queued: Vec<Vec<(u32, vk::ImageView)>>,
+    /// Per set, the latest texture-slot table buffer queued for binding 3, if any.
+    texture_slots: Vec<Option<(vk::Buffer, u64)>>,
 }
 
 impl Rewrites {
     fn new() -> Self {
         Self {
             queued: (0..SETS).map(|_| Vec::new()).collect(),
+            texture_slots: vec![None; SETS],
         }
     }
 
@@ -285,6 +341,29 @@ impl Rewrites {
                 None => queued.push((index, view)),
             }
         }
+    }
+
+    /// Notes that binding 3 took `(buffer, size)` in set `written`, and queues it for every other
+    /// set.
+    fn queue_texture_slots(&mut self, written: usize, buffer: vk::Buffer, size: u64) {
+        // Clears any stand-in queued for `written` if an earlier buffer bound in this same frame
+        // was dropped before `buffer` replaced it.
+        self.texture_slots[written] = None;
+        for (set, queued) in self.texture_slots.iter_mut().enumerate() {
+            if set != written {
+                *queued = Some((buffer, size));
+            }
+        }
+    }
+
+    /// Forgets what's queued for binding 3 in every set, because it was written into them all.
+    fn clear_texture_slots(&mut self) {
+        self.texture_slots.fill(None);
+    }
+
+    /// Takes any binding 3 update queued for set `set`.
+    fn take_texture_slots(&mut self, set: usize) -> Option<(vk::Buffer, u64)> {
+        self.texture_slots[set].take()
     }
 
     /// Forgets what's queued for slot `index` in every set, because the slot was written into them
@@ -387,6 +466,7 @@ impl Bindless {
                 },
                 rewrites: Rewrites::new(),
                 stand_in: vk::ImageView::null(),
+                texture_slots_bound: [vk::Buffer::null(); SETS],
             }),
         };
         // SAFETY: the caller guarantees the device. On failure, what was made so far is
@@ -422,10 +502,13 @@ impl Bindless {
             let texture_flags = vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
                 | vk::DescriptorBindingFlags::UPDATE_UNUSED_WHILE_PENDING
                 | vk::DescriptorBindingFlags::PARTIALLY_BOUND;
+            let slot_table_flags = vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
+                | vk::DescriptorBindingFlags::UPDATE_UNUSED_WHILE_PENDING;
             let binding_flags = [
                 texture_flags,
                 vk::DescriptorBindingFlags::empty(),
                 texture_flags,
+                slot_table_flags,
             ];
             let bindings = [
                 vk::DescriptorSetLayoutBinding::default()
@@ -443,6 +526,11 @@ impl Bindless {
                     .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                     .descriptor_count(STORAGE_IMAGES)
                     .stage_flags(vk::ShaderStageFlags::ALL),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(3)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::ALL),
             ];
             let mut flags_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default()
                 .binding_flags(&binding_flags);
@@ -451,7 +539,8 @@ impl Bindless {
                 .bindings(&bindings)
                 .push_next(&mut flags_info);
             let contents = format_args!(
-                "{TEXTURES} textures, {SAMPLERS} samplers and {STORAGE_IMAGES} storage images"
+                "{TEXTURES} textures, {SAMPLERS} samplers, {STORAGE_IMAGES} storage images and 1 \
+                 texture slot table"
             );
             self.layout = device
                 .create_descriptor_set_layout(&layout_info, None)
@@ -472,6 +561,10 @@ impl Bindless {
                 vk::DescriptorPoolSize {
                     ty: vk::DescriptorType::STORAGE_IMAGE,
                     descriptor_count: STORAGE_IMAGES * SETS as u32,
+                },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::STORAGE_BUFFER,
+                    descriptor_count: SETS as u32,
                 },
             ];
             let pool_info = vk::DescriptorPoolCreateInfo::default()
@@ -650,7 +743,8 @@ impl Bindless {
         state.rewrites.queue(recording, index, view);
     }
 
-    /// Writes the views [`Bindless::rewrite`] queued for the set of slot `slot` into that set. It
+    /// Writes the views and texture-slot buffer [`Bindless::rewrite`] and
+    /// [`Bindless::rewrite_texture_slots`] queued for the set of slot `slot` into that set. It
     /// runs as the slot's next frame begins.
     ///
     /// # Safety
@@ -666,6 +760,97 @@ impl Bindless {
             // only for the set's last frame, and destroyed only what no later frame may use. So the
             // view is live.
             unsafe { write_slot(device, self.sets[slot], index, view) };
+        }
+        if let Some((buffer, size)) = state.rewrites.take_texture_slots(slot) {
+            // SAFETY: same as above; `retire_texture_slots_if` redirects any dropped buffer to the
+            // stand-in before a future frame can apply it, so `buffer` is live.
+            unsafe { write_texture_slots(device, self.sets[slot], buffer, size) };
+            state.texture_slots_bound[slot] = buffer;
+        }
+    }
+
+    /// Writes `buffer` (of `size` bytes) to binding 3 in every set at once, before any frame runs.
+    ///
+    /// # Safety
+    ///
+    /// - `device` must be the sets'. No submitted frame may be using the sets.
+    /// - `buffer` must be a live storage buffer of `device` with at least `size` bytes, and must
+    ///   outlive any frame using it.
+    pub(crate) unsafe fn place_texture_slots(
+        &self,
+        device: &ash::Device,
+        buffer: vk::Buffer,
+        size: u64,
+    ) {
+        let mut state = self.lock();
+        for &set in &self.sets {
+            // SAFETY: the caller guarantees the device and buffer, and that no frame uses the sets.
+            unsafe { write_texture_slots(device, set, buffer, size) };
+        }
+        state.texture_slots_bound.fill(buffer);
+        state.rewrites.clear_texture_slots();
+    }
+
+    /// Writes `buffer` (of `size` bytes) to binding 3 in set `recording` now and queues it for all
+    /// other sets when their next frames begin.
+    ///
+    /// # Safety
+    ///
+    /// - `device` must be the sets'.
+    /// - `buffer` must be a live storage buffer of `device` with at least `size` bytes, and must
+    ///   retire by frames so it outlives the recording frame and any other set that applies it.
+    /// - `recording` must be the slot of the frame being recorded, whose previous frame has
+    ///   finished.
+    pub(crate) unsafe fn rewrite_texture_slots(
+        &self,
+        device: &ash::Device,
+        buffer: vk::Buffer,
+        size: u64,
+        recording: usize,
+    ) {
+        let mut state = self.lock();
+        // SAFETY: the caller guarantees the device, buffer, and recording set. The lock is held.
+        unsafe { write_texture_slots(device, self.sets[recording], buffer, size) };
+        state.texture_slots_bound[recording] = buffer;
+        state.rewrites.queue_texture_slots(recording, buffer, size);
+    }
+
+    /// Redirects pending binding 3 updates for a retiring `buffer` to `stand_in` so no future
+    /// frame binds `buffer` while it waits to be destroyed.
+    pub(crate) fn retire_texture_slots_if(
+        &self,
+        buffer: vk::Buffer,
+        stand_in: vk::Buffer,
+        stand_in_size: u64,
+    ) {
+        self.lock()
+            .retire_texture_slots_if(buffer, stand_in, stand_in_size);
+    }
+
+    /// Reverts any bindless set still referencing `buffer` at binding 3 back to `stand_in` before
+    /// `buffer` is destroyed, and clears any stale queued rewrite referencing `buffer`.
+    ///
+    /// # Safety
+    ///
+    /// - `device` must be the sets'.
+    /// - `stand_in` must be a live storage buffer of `device` with at least `stand_in_size` bytes.
+    /// - Every submitted GPU frame that may use `buffer` must have finished.
+    pub(crate) unsafe fn release_texture_slots_if(
+        &self,
+        device: &ash::Device,
+        buffer: vk::Buffer,
+        stand_in: vk::Buffer,
+        stand_in_size: u64,
+    ) {
+        let mut state = self.lock();
+        let rewrite = state.release_texture_slots_if(buffer, stand_in, stand_in_size);
+        for (slot, needs_write) in rewrite.into_iter().enumerate() {
+            if needs_write {
+                // SAFETY: the caller guarantees `device` and `stand_in`, and that every frame
+                // using `buffer` has finished. No later frame on `slot` can hold `buffer`, because
+                // `retire_texture_slots_if` redirected `slot` before it began. The lock is held.
+                unsafe { write_texture_slots(device, self.sets[slot], stand_in, stand_in_size) };
+            }
         }
     }
 
@@ -781,6 +966,33 @@ impl Bindless {
     }
 }
 
+/// Puts `buffer` (of `size` bytes) in binding 3 of `set`.
+///
+/// # Safety
+///
+/// - `device` must be `set`'s.
+/// - `buffer` must be a live storage buffer of `device` with at least `size` bytes.
+/// - No submitted frame the GPU may still run may use the set.
+/// - The lock must be held.
+unsafe fn write_texture_slots(
+    device: &ash::Device,
+    set: vk::DescriptorSet,
+    buffer: vk::Buffer,
+    size: u64,
+) {
+    let buffer_info = [vk::DescriptorBufferInfo::default()
+        .buffer(buffer)
+        .offset(0)
+        .range(size)];
+    let write = vk::WriteDescriptorSet::default()
+        .dst_set(set)
+        .dst_binding(3)
+        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+        .buffer_info(&buffer_info);
+    // SAFETY: the caller guarantees it.
+    unsafe { device.update_descriptor_sets(&[write], &[]) };
+}
+
 /// Puts `view` in texture slot `index` of `set`.
 ///
 /// # Safety
@@ -846,6 +1058,17 @@ mod tests {
         rewrites.clear(7);
         assert!(rewrites.take(1).next().is_none());
         assert_eq!(rewrites.take(0).collect::<Vec<_>>(), [(8, view(5))]);
+
+        // Binding 3 (texture slot table) updates follow the same per-set queueing.
+        let buf = |n: u64| vk::Buffer::from_raw(n);
+        rewrites.queue_texture_slots(0, buf(10), 64);
+        rewrites.queue_texture_slots(0, buf(11), 128);
+        assert_eq!(rewrites.take_texture_slots(0), None);
+        assert_eq!(rewrites.take_texture_slots(1), Some((buf(11), 128)));
+        assert_eq!(rewrites.take_texture_slots(1), None);
+        rewrites.queue_texture_slots(1, buf(12), 256);
+        rewrites.clear_texture_slots();
+        assert_eq!(rewrites.take_texture_slots(0), None);
     }
 
     #[test]
@@ -898,5 +1121,69 @@ mod tests {
         assert_eq!(error.code(), codes::GPU_TOO_MANY_STORAGE_IMAGES);
         slots.free.push(7);
         assert_eq!(slots.take("again").ok(), Some(7));
+    }
+
+    /// Retiring or destroying a buffer bound or queued at binding 3 reverts stale slots to the
+    /// stand-in without clobbering newer queued buffers.
+    #[test]
+    fn releasing_texture_slots_reverts_bound_and_queued_state_without_clobbering_newer_buffers() {
+        let buf = |n: u64| vk::Buffer::from_raw(n);
+        let stand_in = buf(1);
+        let b1 = buf(10);
+        let b2 = buf(20);
+        let mut state = State {
+            slots: Slots::new(),
+            storage: StorageSlots {
+                free: Vec::new(),
+                next: 0,
+            },
+            rewrites: Rewrites::new(),
+            stand_in: vk::ImageView::null(),
+            texture_slots_bound: [stand_in; SETS],
+        };
+
+        // Frame 1 (slot 0) binds b1; slot 1 still holds stand_in with b1 queued.
+        state.texture_slots_bound[0] = b1;
+        state.rewrites.queue_texture_slots(0, b1, 64);
+        assert_eq!(state.rewrites.texture_slots, [None, Some((b1, 64))]);
+
+        // Destroying b1 while idle rewrites slot 0 to stand_in and clears slot 1's stale queue.
+        let rewrite = state.release_texture_slots_if(b1, stand_in, 4);
+        assert_eq!(rewrite, [true, false]);
+        assert_eq!(state.texture_slots_bound, [stand_in; SETS]);
+        assert_eq!(state.rewrites.texture_slots, [None, None]);
+
+        // Retiring b1 while frame 1 is in flight queues stand_in for slot 0 and clears slot 1.
+        state.texture_slots_bound = [b1, stand_in];
+        state.rewrites.queue_texture_slots(0, b1, 64);
+        state.retire_texture_slots_if(b1, stand_in, 4);
+        assert_eq!(state.rewrites.texture_slots, [Some((stand_in, 4)), None]);
+        // When b1 finishes and is released, slot 0 rewrites immediately and clears the redundant
+        // queued stand_in.
+        let rewrite = state.release_texture_slots_if(b1, stand_in, 4);
+        assert_eq!(rewrite, [true, false]);
+        assert_eq!(state.texture_slots_bound, [stand_in; SETS]);
+        assert_eq!(state.rewrites.texture_slots, [None, None]);
+
+        // Normal table growth: slot 0 holds b1 with newer b2 queued, slot 1 holds b2.
+        // Retiring and releasing b1 must NOT clobber b2 queued for slot 0.
+        state.texture_slots_bound = [b1, b2];
+        state.rewrites.queue_texture_slots(1, b2, 128);
+        state.retire_texture_slots_if(b1, stand_in, 4);
+        assert_eq!(state.rewrites.texture_slots, [Some((b2, 128)), None]);
+        let rewrite = state.release_texture_slots_if(b1, stand_in, 4);
+        assert_eq!(rewrite, [true, false]);
+        assert_eq!(state.texture_slots_bound, [stand_in, b2]);
+        assert_eq!(state.rewrites.texture_slots, [Some((b2, 128)), None]);
+
+        // Dropping b1 and binding b2 in the same recording frame clears the stand-in queued on the
+        // recording slot.
+        state.texture_slots_bound = [b1, stand_in];
+        state.rewrites.clear_texture_slots();
+        state.rewrites.queue_texture_slots(0, b1, 64);
+        state.retire_texture_slots_if(b1, stand_in, 4);
+        state.texture_slots_bound[0] = b2;
+        state.rewrites.queue_texture_slots(0, b2, 128);
+        assert_eq!(state.rewrites.texture_slots, [None, Some((b2, 128))]);
     }
 }

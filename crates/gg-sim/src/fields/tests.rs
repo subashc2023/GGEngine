@@ -1010,3 +1010,230 @@ fn fire_and_liquid_copies_restores_and_joiners_step_alike() {
     let burnt = tiles.tile(None::<&TileGen>, [side - 4, side - 2]);
     assert_eq!(burnt, ' ', "burnt to ground on the way");
 }
+
+/// Builds a sealed multi-chunk corridor from column `2` to `70`, rows `2..=5`, spanning chunks
+/// `(0, 0)`, `(1, 0)`, and `(2, 0)`.
+fn multichunk_room() -> (World, Entity) {
+    let sealed = TileFields {
+        matter: vec![sealed_walls()],
+        ..TileFields::default()
+    };
+    let mut world = World::seeded(29);
+    let mut tiles = TileWorld {
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)].into(),
+        ..TileWorld::default()
+    };
+    for col in 2..=70i64 {
+        tiles.set(None::<&TileGen>, [col, 2], '#');
+        tiles.set(None::<&TileGen>, [col, 5], '#');
+    }
+    for row in 2..=5i64 {
+        tiles.set(None::<&TileGen>, [2, row], '#');
+        tiles.set(None::<&TileGen>, [70, row], '#');
+    }
+    let grid = world.spawn((
+        Transform::IDENTITY,
+        tiles,
+        sealed,
+        PathGrid {
+            doors: "+".into(),
+            ..PathGrid::default()
+        },
+    ));
+    (world, grid)
+}
+
+/// An edit in a distant chunk does not wake held rooms in unrelated chunks, and steady ticks
+/// (including with a `PathGrid` and living `Footprint`s) allocate nothing.
+#[test]
+fn distant_room_edit_skips_unrelated_held_chunks_and_steady_allocates_nothing() {
+    let sealed = TileFields {
+        matter: vec![sealed_walls()],
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    // Add a second sealed room in chunk (4, 0) (columns 128..=135).
+    {
+        let tiles = world.get_mut::<TileWorld>(grid).expect("tiles");
+        for (row, text) in (0..).zip(SEALED) {
+            for (col, sym) in (0..).zip(text.chars()) {
+                if sym != '.' {
+                    tiles.set(None::<&TileGen>, [128 + col, row], sym);
+                }
+            }
+        }
+    }
+    // Add a solid footprint outside both rooms to exercise FootprintIndex steady path too.
+    let fp = world.spawn((
+        Transform::from_translation(TileWorld::middle([60, 10]).extend(0.0)),
+        crate::Footprint {
+            columns: 2,
+            rows: 2,
+            solid: true,
+        },
+    ));
+    world.set_parent(fp, Some(grid)).expect("alive");
+
+    world.add_tile_field(grid, FieldKind::Gas, [2, 2], 4.0);
+    world.add_tile_field(grid, FieldKind::Gas, [130, 2], 4.0);
+    let mut tick = 0;
+    // Let both sealed rooms even out and go to sleep.
+    run(&mut world, &mut tick, 1200);
+    assert_eq!(
+        world.get::<TileFields>(grid).expect("fields").cells.awake(),
+        0,
+        "both rooms settled and asleep"
+    );
+    let gas_before = total(&world, grid, FieldKind::Gas);
+
+    // Edit in distant chunk (10, 0): neither held room chunk (0, 0) nor (4, 0) is affected.
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    for w in [&mut world, &mut cloned] {
+        w.get_mut::<TileWorld>(grid)
+            .expect("tiles")
+            .set(None::<&TileGen>, [325, 5], '#');
+    }
+    run(&mut world, &mut tick, 1);
+    run(&mut cloned, &mut cloned_tick, 1);
+    assert_eq!(
+        world.get::<TileFields>(grid).expect("fields").cells.awake(),
+        0,
+        "distant edit does not wake unrelated rooms"
+    );
+    assert_eq!(total(&world, grid, FieldKind::Gas), gas_before);
+    assert_eq!(world.hash(), cloned.hash());
+
+    // Steady awake ticks with PathGrid + FootprintIndex allocate nothing.
+    world.add_tile_field(grid, FieldKind::Temperature, [2, 2], 80.0);
+    run(&mut world, &mut tick, 5);
+    assert!(world.get::<TileFields>(grid).expect("fields").cells.awake() > 0);
+    let data = Data::default();
+    let (allocated, ()) = crate::allocations::counted(|| {
+        for _ in 0..20 {
+            step_fields(&mut world, Tick { number: tick }, &data);
+            tick += 1;
+        }
+    });
+    assert_eq!(
+        allocated, 0,
+        "steady step_fields with PathGrid + Footprint allocates nothing"
+    );
+}
+
+/// Opening, re-sealing, changing `room_most`, and footprint-blocking a multi-chunk room in chunk
+/// `(2, 0)` invalidates held chunk `(0, 0)` identically on an incremental world and a fresh clone.
+#[test]
+fn multichunk_room_open_seal_and_room_most_match_cloned_world() {
+    let (mut world, grid) = multichunk_room();
+    world.add_tile_field(grid, FieldKind::Gas, [4, 3], 200.0);
+    world.add_tile_field(grid, FieldKind::Temperature, [4, 3], 100.0);
+    let mut tick = 0;
+    run(&mut world, &mut tick, 200);
+    let gas_sealed = total(&world, grid, FieldKind::Gas);
+    assert!(gas_sealed > 0);
+
+    // 1. Break far wall in chunk (2, 0): room spans (0, 0)..=(2, 0) so chunk (0, 0) vents.
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    for w in [&mut world, &mut cloned] {
+        w.get_mut::<TileWorld>(grid)
+            .expect("tiles")
+            .set(None::<&TileGen>, [70, 3], ' ');
+    }
+    for _ in 0..10 {
+        run(&mut world, &mut tick, 1);
+        run(&mut cloned, &mut cloned_tick, 1);
+        assert_eq!(world.hash(), cloned.hash(), "open parity at tick {tick}");
+    }
+    let gas_after_open = total(&world, grid, FieldKind::Gas);
+    assert!(
+        gas_after_open > 0 && gas_after_open < gas_sealed,
+        "chunk (0, 0) vented partially when wall in chunk (2, 0) broke: {gas_after_open} vs {gas_sealed}"
+    );
+
+    // 2. Re-seal far wall in chunk (2, 0) with a tile wall: room stops venting.
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    for w in [&mut world, &mut cloned] {
+        w.get_mut::<TileWorld>(grid)
+            .expect("tiles")
+            .set(None::<&TileGen>, [70, 3], '#');
+    }
+    for _ in 0..20 {
+        run(&mut world, &mut tick, 1);
+        run(&mut cloned, &mut cloned_tick, 1);
+        assert_eq!(
+            world.hash(),
+            cloned.hash(),
+            "wall seal parity at tick {tick}"
+        );
+    }
+    let gas_wall_sealed = total(&world, grid, FieldKind::Gas);
+    assert!(gas_wall_sealed > 0);
+    run(&mut world, &mut tick, 20);
+    assert_eq!(
+        total(&world, grid, FieldKind::Gas),
+        gas_wall_sealed,
+        "gas conserved once re-sealed by wall"
+    );
+
+    // 3. Re-open tile wall and seal with a solid footprint in chunk (2, 0).
+    world
+        .get_mut::<TileWorld>(grid)
+        .expect("tiles")
+        .set(None::<&TileGen>, [70, 3], ' ');
+    run(&mut world, &mut tick, 5);
+    let gas_before_fp_seal = total(&world, grid, FieldKind::Gas);
+    assert!(gas_before_fp_seal > 0 && gas_before_fp_seal < gas_wall_sealed);
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    for w in [&mut world, &mut cloned] {
+        let blocker = w.spawn((
+            Transform::from_translation(TileWorld::middle([70, 3]).extend(0.0)),
+            crate::Footprint {
+                columns: 1,
+                rows: 1,
+                solid: true,
+            },
+        ));
+        w.set_parent(blocker, Some(grid)).expect("alive");
+    }
+    for _ in 0..20 {
+        run(&mut world, &mut tick, 1);
+        run(&mut cloned, &mut cloned_tick, 1);
+        assert_eq!(
+            world.hash(),
+            cloned.hash(),
+            "footprint seal parity at tick {tick}"
+        );
+    }
+    let gas_fp_sealed = total(&world, grid, FieldKind::Gas);
+    assert!(gas_fp_sealed > 0);
+    run(&mut world, &mut tick, 20);
+    assert_eq!(
+        total(&world, grid, FieldKind::Gas),
+        gas_fp_sealed,
+        "gas conserved once sealed by footprint"
+    );
+
+    // 4. Lower `PathGrid::room_most` below room size: becomes outdoors and matches clone.
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    for w in [&mut world, &mut cloned] {
+        w.get_mut::<PathGrid>(grid).expect("grid").room_most = 20;
+    }
+    for _ in 0..20 {
+        run(&mut world, &mut tick, 1);
+        run(&mut cloned, &mut cloned_tick, 1);
+        assert_eq!(
+            world.hash(),
+            cloned.hash(),
+            "room_most parity at tick {tick}"
+        );
+    }
+    assert!(
+        total(&world, grid, FieldKind::Gas) < gas_fp_sealed,
+        "lowering room_most turned room outdoors"
+    );
+}

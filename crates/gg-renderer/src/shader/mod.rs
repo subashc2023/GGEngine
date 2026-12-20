@@ -359,9 +359,10 @@ impl Shaders {
     ///   Clusters clusters; uint ambient_occlusion; uint view_mode; Fog fog; Aerial aerial;
     ///   Reflected reflections; float mip_bias; float alpha; uint sky_noise; float4
     ///   shadow_places[4]; float* coat; uint radiance; uint radiance_size; Behind behind; Split
-    ///   split; Probes probes; }`. A shader may instead declare a struct of only its first fields, because the
-    ///   engine adds fields at its end. `shaders/mesh.slang` declares it and its structs, and says
-    ///   what each field holds and when it's 0. Beyond that:
+    ///   split; Probes probes; ReflectionPlanes reflection_planes; float2 sky_turn; }`, 1016
+    ///   bytes. A shader may instead declare a struct of only its first fields, because the engine
+    ///   adds fields at its end. `shaders/mesh.slang` declares it and its structs, and says what
+    ///   each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
     ///     lights and those without a range) first, then the rest, each in given order.
     ///   - `ambient_occlusion` is the view's [`AmbientOcclusion`](crate::AmbientOcclusion). Opaque
@@ -402,6 +403,15 @@ impl Shaders {
     ///   It indexes these arrays as `textures[i]` does, by one 32-bit integer, signed or not. The
     ///   engine bounds each index by its array's count, [`TEXTURES`] or [`SAMPLERS`]. An index at
     ///   or past it reads slot 0 instead: the white texture, or `LinearClamp`.
+    ///
+    ///   Plain custom shaders omit set 0, binding 3 and index `textures[handle]` directly with
+    ///   monotonic [`Texture`](crate::Texture) handles: the engine routes each 2D `textures[]`
+    ///   access through the bindless texture-slot table automatically. Shaders that read `Frame`
+    ///   past `eye` (where raw unplaced 2D slots such as `sky`, `brdf`, `shadows.maps`,
+    ///   `ambient_occlusion`, `reflections`, `aerial` and `probes` live) alongside 2D `textures[]`
+    ///   must bind `[[vk::binding(3, 0)]] StructuredBuffer<uint> texture_slots;` and resolve user
+    ///   texture handles explicitly (`texture_slots[handle]`, matching `shaders/mesh.slang`), so
+    ///   raw `Frame` 2D slots index `textures[]` directly without indirection.
     ///
     ///   It uses no other resources, and nothing else needing a feature the engine doesn't enable,
     ///   such as `double`, `half`, 64-bit integers or wave operations.
@@ -1445,8 +1455,6 @@ mod tests {
         let models = Types::of::<PackedVertex, model::Params>();
         let engines = [
             (sprite::SPIRV, Types::of::<Corner, Params>()),
-            (circle::SPIRV, Types::of::<Corner, circle::Params>()),
-            (line::SPIRV, Types::of::<Corner, line::Params>()),
             (grid::SPIRV, Types::of::<Vec2, grid::Params>()),
             (text::SPIRV, Types::of::<Corner, text::Params>()),
             (panel::SPIRV, Types::of::<Corner, panel::Params>()),
@@ -1456,6 +1464,18 @@ mod tests {
         ];
         for (spirv, types) in engines {
             assert!(spirv::breaches(spirv, &types).is_empty(), "{types:?}");
+        }
+        // `circle` and `line` are built-in engine shaders (never rewritten by `bound_indices`)
+        // whose only 2D `textures[]` access is `Frame::split.depth`, so slangc strips the unused
+        // `texture_slots` binding from their SPIR-V.
+        for (spirv, types) in [
+            (circle::SPIRV, Types::of::<Corner, circle::Params>()),
+            (line::SPIRV, Types::of::<Corner, line::Params>()),
+        ] {
+            assert!(
+                spirv::engine_breaches(spirv, &types).is_empty(),
+                "{types:?}"
+            );
         }
         let mut shaders = Shaders::default();
         keeps_to_it::<[f32; 3], [f32; 4]>(&mut shaders, "flat_color.slang");
@@ -1572,7 +1592,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 1028 bytes, past the 1008 the engine's take",
+                "its frame's data, Frame, take 1028 bytes, past the 1016 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );
@@ -1802,7 +1822,8 @@ mod tests {
     fn the_reduction_shaders_store_without_branching() {
         for (name, spirv, entry) in [
             ("exposure", crate::exposure::SPIRV, "average_main"),
-            ("sky sun", crate::sky::PREFILTER, "sun_main"),
+            ("sky sun scan", crate::sky::PREFILTER, "sun_scan_main"),
+            ("sky sun reduce", crate::sky::PREFILTER, "sun_reduce_main"),
         ] {
             let (stores, returning, returns) = spirv::buffer_stores_in_return_block(spirv, entry);
             assert_eq!((stores, returning, returns), (1, 1, 1), "{name}");

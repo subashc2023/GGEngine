@@ -118,6 +118,8 @@ pub(crate) enum Step {
     ConfirmScene,
     /// [`Context::enter_coming`].
     EnterComing,
+    /// [`Context::resync_cell_assets`].
+    ResyncCellAssets,
     /// [`Context::stream_cells`].
     StreamCells,
     /// [`Context::change_asked_scene`].
@@ -356,6 +358,17 @@ impl Here<'_> {
         }
     }
 
+    /// Rebuilds live cell asset refcounts after [`step_rewind`](crate::step_rewind) restored a
+    /// past world ([`Context::resync_cell_assets`]).
+    pub(crate) fn resync_cell_assets(&mut self) {
+        match self {
+            Here::Main(cx) => cx.resync_cell_assets(),
+            Here::Away(away, hop) => {
+                away.hop(*hop, Step::ResyncCellAssets);
+            }
+        }
+    }
+
     /// Has the world's cells come and go ([`Context::stream_cells`]).
     pub(crate) fn stream_cells(&mut self) {
         match self {
@@ -456,6 +469,7 @@ pub(crate) fn run_step(cx: &mut Context, step: Step, hopped: &mut Hopped) {
             cx.enter_coming();
             hopped.came.clone_from(&cx.scene.cells.came);
         }
+        Step::ResyncCellAssets => cx.resync_cell_assets(),
         Step::StreamCells => cx.stream_cells(),
         Step::ChangeAskedScene => cx.change_asked_scene(),
         Step::Fail => cx.end_failed(),

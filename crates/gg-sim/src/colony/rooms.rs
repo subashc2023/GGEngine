@@ -64,6 +64,11 @@ pub(crate) struct Rooms {
 }
 
 impl Rooms {
+    /// The most tiles its rooms were last flooded to, or `0` before the first flood.
+    pub(crate) fn most(&self) -> u32 {
+        self.most
+    }
+
     /// Forgets every room.
     pub(crate) fn clear(&mut self) {
         self.of.clear();
@@ -79,8 +84,10 @@ impl Rooms {
     }
 
     /// Forgets the rooms with a region in chunk `key` or a chunk beside it along an edge: those a
-    /// change of `key`'s tiles may have joined, split or bounded otherwise.
-    pub(crate) fn changed(&mut self, [x, y]: ChunkKey) {
+    /// change of `key`'s tiles may have joined, split or bounded otherwise. Appends `key` and
+    /// every chunk of every dropped group onto `affected`.
+    pub(crate) fn changed(&mut self, [x, y]: ChunkKey, affected: &mut Vec<ChunkKey>) {
+        affected.push([x, y]);
         let near = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
         for [dx, dy] in near {
             let (Some(x), Some(y)) = (x.checked_add(dx), y.checked_add(dy)) else {
@@ -90,14 +97,14 @@ impl Rooms {
                 continue;
             };
             for &(slot, generation) in &listed {
-                self.drop_group(slot, generation);
+                self.drop_group(slot, generation, affected);
             }
             listed.clear();
             self.by_chunk.insert([x, y], listed);
         }
     }
 
-    fn drop_group(&mut self, slot: u32, generation: u32) {
+    fn drop_group(&mut self, slot: u32, generation: u32, affected: &mut Vec<ChunkKey>) {
         let group = &mut self.groups[slot as usize];
         if !group.live || group.generation != generation {
             return;
@@ -106,6 +113,7 @@ impl Rooms {
         group.generation = group.generation.wrapping_add(1);
         for region in &group.regions {
             self.of.remove(region);
+            affected.push(region.chunk);
         }
         self.free.push(slot);
     }

@@ -1,6 +1,7 @@
 //! Textures shaders sample: games' textures and the engine's white one.
 //!
-//! A handle is its place in the bindless set, so shader parameters carry it as is.
+//! Handles are strictly monotonic; the renderer maps each handle to its physical bindless slot
+//! (or its kind's stand-in once removed) through the bindless texture-slot table.
 
 use std::array;
 use std::borrow::Cow;
@@ -13,7 +14,7 @@ use gg_gpu::{MAX_TEXTURE_SIZE, PLACED_TEXTURES, TextureFormat, mip_sizes};
 use crate::codes;
 
 /// A handle [`Textures::add`] handed out, or the engine's white texture. In shader parameters it's
-/// a `uint`, its bindless index, sampled as `textures[index]`.
+/// a `uint` handle, mapped to its physical bindless slot when sampled.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NoUninit)]
 pub struct Texture {
@@ -224,8 +225,10 @@ pub struct Textures {
     pub(crate) writes: Vec<Write>,
     /// The writes' pixels, each write's in turn.
     pub(crate) write_bytes: Vec<u8>,
-    /// By index.
+    /// By monotonic handle.
     entries: Vec<Entry>,
+    /// Live (non-removed) textures, including [`Texture::WHITE`]. Bounded by [`PLACED_TEXTURES`].
+    live: u32,
 }
 
 /// A write of a region of a written texture ([`Textures::write`]).
@@ -329,6 +332,21 @@ impl Textures {
         Ok(texture)
     }
 
+    /// Checks that another live texture fits within [`PLACED_TEXTURES`] and returns its monotonic
+    /// handle without mutating state.
+    fn check_room(&self, name: &str) -> Result<u32> {
+        if self.live == PLACED_TEXTURES || self.entries.len() == u32::MAX as usize {
+            return Err(Error::new(
+                codes::RENDERER_TOO_MANY_TEXTURES,
+                format!(
+                    "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
+                     the engine's white one among them"
+                ),
+            ));
+        }
+        Ok(self.count())
+    }
+
     /// Hands out a handle for a `size`-pixel texture of `texels` whose pixels come later through
     /// [`fill`](Self::fill).
     ///
@@ -345,18 +363,7 @@ impl Textures {
     ) -> Result<Texture> {
         let texels = texels.into();
         check_size(name, size)?;
-        // Its handle is its slot, so a renderer holds as many as the bindless sets have placed
-        // slots.
-        let index = self.count();
-        if index == PLACED_TEXTURES {
-            return Err(Error::new(
-                codes::RENDERER_TOO_MANY_TEXTURES,
-                format!(
-                    "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
-                     the engine's white one among them"
-                ),
-            ));
-        }
+        let index = self.check_room(name)?;
         let kind = texels.kind();
         self.entries.push(Entry {
             kind,
@@ -364,6 +371,7 @@ impl Textures {
             removed: false,
             written: None,
         });
+        self.live += 1;
         self.changes.push(Change::Reserved {
             index,
             name: name.to_owned(),
@@ -488,22 +496,14 @@ impl Textures {
     pub fn add_written(&mut self, name: &str, size: [u32; 2], pixels: &[u8]) -> Result<Texture> {
         let texels = Texels::Color(Mipmaps::None);
         check_pixels(name, size, pixels, texels)?;
-        let index = self.count();
-        if index == PLACED_TEXTURES {
-            return Err(Error::new(
-                codes::RENDERER_TOO_MANY_TEXTURES,
-                format!(
-                    "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
-                     the engine's white one among them"
-                ),
-            ));
-        }
+        let index = self.check_room(name)?;
         self.entries.push(Entry {
             kind: Kind::Color,
             reserved: None,
             removed: false,
             written: Some(size),
         });
+        self.live += 1;
         self.changes.push(Change::Written(Added {
             index,
             name: name.to_owned(),
@@ -539,16 +539,7 @@ impl Textures {
             "texture {name:?} is written, so its texels are data or colors without levels"
         );
         check_size(name, size)?;
-        let index = self.count();
-        if index == PLACED_TEXTURES {
-            return Err(Error::new(
-                codes::RENDERER_TOO_MANY_TEXTURES,
-                format!(
-                    "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
-                     the engine's white one among them"
-                ),
-            ));
-        }
+        let index = self.check_room(name)?;
         let kind = texels.kind();
         self.entries.push(Entry {
             kind,
@@ -556,6 +547,7 @@ impl Textures {
             removed: false,
             written: Some(size),
         });
+        self.live += 1;
         self.changes.push(Change::Reserved {
             index,
             name: name.to_owned(),
@@ -629,17 +621,18 @@ impl Textures {
         let Some(entry) = self.entries.get_mut(texture.index as usize) else {
             panic!("texture {} is one of another `Textures`", texture.index);
         };
-        if entry.removed {
+        if texture == Texture::WHITE || entry.removed {
             return;
         }
         entry.removed = true;
         entry.reserved = None;
+        self.live -= 1;
         self.changes.push(Change::Removed(texture.index));
     }
 
-    /// How many more textures it holds, so a caller adding several can check they fit first.
+    /// How many more live textures it holds, so a caller adding several can check they fit first.
     pub fn room(&self) -> u32 {
-        PLACED_TEXTURES - self.count()
+        PLACED_TEXTURES - self.live
     }
 
     /// How many it has handed out, the white texture among them: the next index.
@@ -1098,6 +1091,7 @@ impl Default for Textures {
             writes: Vec::new(),
             write_bytes: Vec::new(),
             entries: Vec::new(),
+            live: 0,
         };
         let white = textures
             .add("white", [1, 1], &[255; 4], Mipmaps::None)
@@ -1147,14 +1141,50 @@ mod tests {
         let mut textures = Textures::default();
         // The engine's white texture takes the first.
         assert_eq!(textures.room(), PLACED_TEXTURES - 1);
+        let mut handles = Vec::new();
         for _ in 1..PLACED_TEXTURES {
-            let added = textures.add("a", [1, 1], &[0; 4], Mipmaps::None);
-            added.expect("a slot for it");
+            let added = textures
+                .add("a", [1, 1], &[0; 4], Mipmaps::None)
+                .expect("a slot for it");
+            handles.push(added);
         }
         assert_eq!(textures.room(), 0);
         let error = textures
             .add("one more", [1, 1], &[0; 4], Mipmaps::None)
             .expect_err("no slot left");
+        assert_eq!(error.code(), codes::RENDERER_TOO_MANY_TEXTURES);
+
+        // Removing `Texture::WHITE` is a no-op.
+        textures.remove(Texture::WHITE);
+        assert_eq!(textures.room(), 0);
+
+        // Removing user textures restores room idempotently and lets cumulative handles exceed
+        // `PLACED_TEXTURES` while keeping live count bounded.
+        textures.remove(handles[0]);
+        textures.remove(handles[0]);
+        textures.remove(handles[1]);
+        textures.remove(handles[2]);
+        assert_eq!(textures.room(), 3);
+        assert_eq!(textures.count(), PLACED_TEXTURES);
+
+        let a = textures
+            .reserve("res", [1, 1], Mipmaps::None)
+            .expect("room restored");
+        let b = textures
+            .add_written("wr", [1, 1], &[0; 4])
+            .expect("room restored");
+        let c = textures
+            .reserve_written("rw", [1, 1], Texels::Data)
+            .expect("room restored");
+        assert_eq!(
+            [a.index(), b.index(), c.index()],
+            [PLACED_TEXTURES, PLACED_TEXTURES + 1, PLACED_TEXTURES + 2]
+        );
+        assert_eq!(textures.count(), PLACED_TEXTURES + 3);
+        assert_eq!(textures.room(), 0);
+        let error = textures
+            .reserve("full again", [1, 1], Mipmaps::None)
+            .expect_err("live cap reached again");
         assert_eq!(error.code(), codes::RENDERER_TOO_MANY_TEXTURES);
     }
 
@@ -1324,7 +1354,8 @@ mod tests {
             error.expect_err("too few pixels").code(),
             codes::RENDERER_BAD_TEXTURE
         );
-        assert_eq!(textures.room(), PLACED_TEXTURES - 4);
+        assert_eq!(textures.count(), 4);
+        assert_eq!(textures.room(), PLACED_TEXTURES - 3);
     }
 
     #[test]

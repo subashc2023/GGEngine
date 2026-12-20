@@ -86,12 +86,12 @@ float fog_phase(float g, float3 way, float3 to_light) {
 // The light `fog` scatters toward the eye, exposed, per unit of light it takes out, seen along
 // `way`: the ambient light times `sky` (modulated by sky `irradiance` when `specular_levels > 0`),
 // and the sun's times its phase and `sunlit`, a channel each.
-float3 fog_light_of(Fog fog, uint irradiance, uint specular_levels, float3 way, float3 sunlit,
-                    float sky) {
+float3 fog_light_of(Fog fog, uint irradiance, uint specular_levels, float2 sky_turn, float3 way,
+                    float3 sunlit, float sky) {
     float3 light = fog.ambient * sky;
     if (specular_levels > 0) {
         SamplerState clamp_ = samplers[LINEAR_CLAMP];
-        light *= cubes[irradiance].SampleLevel(clamp_, way, 0.0).rgb;
+        light *= cubes[irradiance].SampleLevel(clamp_, sky_way(sky_turn, way), 0.0).rgb;
     }
     return light + fog.sun * (sunlit * fog_phase(fog.anisotropy, way, fog.to_sun));
 }
@@ -100,7 +100,8 @@ float3 fog_light_of(Fog fog, uint irradiance, uint specular_levels, float3 way, 
 // `way`: the ambient light times `sky`, the share of the sky's light reaching the point, and the
 // sun's times its phase and `sunlit`, a channel each.
 float3 fog_light(Frame frame, float3 way, float3 sunlit, float sky) {
-    return fog_light_of(frame.fog, frame.irradiance, frame.specular_levels, way, sunlit, sky);
+    return fog_light_of(frame.fog, frame.irradiance, frame.specular_levels, frame.sky_turn, way,
+                        sunlit, sky);
 }
 
 // How deep among the volume's slices `distance` from the eye is: 0 at the eye, 1 at its reach. The
@@ -137,12 +138,13 @@ Fog fog_from(Fog fog, float3 camera, float3 origin) {
 // What `fog` does to light from `distance` along unit `way` from `origin`, or from infinitely far
 // if `endless`: rgb, the light it scatters toward the eye, exposed; a, the share it lets through.
 // Uses the volume's sums when `fog.sums != 0`, and closed-form height fog beyond or without it.
-float4 fog_along_with(Fog fog, uint irradiance, uint specular_levels, float3 origin, float3 way,
-                      float distance, bool endless) {
+float4 fog_along_with(Fog fog, uint irradiance, uint specular_levels, float2 sky_turn,
+                      float3 origin, float3 way, float distance, bool endless) {
     if (!(fog.density > 0.0)) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    float3 light = fog_light_of(fog, irradiance, specular_levels, way, float3(fog.sun_share), 1.0);
+    float3 light = fog_light_of(fog, irradiance, specular_levels, sky_turn, way,
+                                float3(fog.sun_share), 1.0);
     if (fog.sums == 0) {
         float through = max(transmittance(fog, origin, way, 0.0, distance, endless), fog.least);
         return float4(light * (1.0 - through), through);
@@ -162,18 +164,19 @@ float4 fog_along_with(Fog fog, uint irradiance, uint specular_levels, float3 ori
 
 // Closed-form analytic height fog (`sums == 0`) along a secondary ray from `origin` along unit
 // `way` for `distance` (or to infinity if `endless`).
-float4 fog_along_analytic(Fog fog, uint irradiance, uint specular_levels, float3 origin, float3 way,
-                          float distance, bool endless) {
+float4 fog_along_analytic(Fog fog, uint irradiance, uint specular_levels, float2 sky_turn,
+                          float3 origin, float3 way, float distance, bool endless) {
     fog.sums = 0;
-    return fog_along_with(fog, irradiance, specular_levels, origin, way, distance, endless);
+    return fog_along_with(fog, irradiance, specular_levels, sky_turn, origin, way, distance,
+                          endless);
 }
 
 // What the frame's fog does to light from `distance` along `way`, a unit vector, from `origin`, or
 // from infinitely far if `endless`: rgb, the light it scatters toward the eye, exposed; a, the
 // share it lets through.
 float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool endless) {
-    return fog_along_with(frame.fog, frame.irradiance, frame.specular_levels, origin, way, distance,
-                          endless);
+    return fog_along_with(frame.fog, frame.irradiance, frame.specular_levels, frame.sky_turn,
+                          origin, way, distance, endless);
 }
 
 // The ray the view sees a point along, and the point's distance on it.

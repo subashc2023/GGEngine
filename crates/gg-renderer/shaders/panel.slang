@@ -71,7 +71,7 @@ MarkedTargets shown(Varyings input) {
     // Before any branch, as they're the change across neighboring fragments.
     float2 uv_dx = ddx(uv), uv_dy = ddy(uv);
     if (panel->mask != WHITE) {
-        Texture2D mask = textures[NonUniformResourceIndex(panel->mask)];
+        Texture2D mask = textures[NonUniformResourceIndex(texture_slot(panel->mask))];
         // A mask still on its way has a pixel of white standing in, which would show the whole
         // panel.
         uint2 texels;

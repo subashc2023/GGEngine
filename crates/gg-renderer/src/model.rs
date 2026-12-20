@@ -368,16 +368,23 @@ impl MaterialId {
     }
 }
 
+/// A material registry change carried to the renderer by [`Uploads`](crate::Uploads).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Change {
+    Set(u32, Entry),
+    Removed(u32),
+}
+
 /// The materials models' draws index, in a GPU table.
 ///
 /// Each entry is written when added or replaced, not copied per draw per frame. Handles come at
-/// once. [`Uploads::take`](crate::Uploads::take) takes the writes, and the frame makes them before
-/// it draws. A renderer draws only one `Materials`' materials. Handles are never reused, so the
-/// table holds every material a run added.
+/// once and are never reused; removed materials free their GPU table rows once in-flight frames
+/// finish. [`Uploads::take`](crate::Uploads::take) takes the writes, and the frame makes them
+/// before it draws. A renderer draws only one `Materials`' materials.
 #[derive(Default)]
 pub struct Materials {
-    /// Written since last taken, in order: each material's index and entry.
-    pub(crate) changes: Vec<(u32, Entry)>,
+    /// Changes since last taken, in order.
+    pub(crate) changes: Vec<Change>,
     /// How each material draws. Its draws take their shader and faces from this.
     drawn: Vec<Drawn>,
 }
@@ -392,6 +399,7 @@ struct Drawn {
     /// glass that bends light ([`Shaders::refracting_glass`]).
     bends: bool,
     double_sided: bool,
+    removed: bool,
 }
 
 impl Drawn {
@@ -406,6 +414,7 @@ impl Drawn {
             glass,
             bends: glass && (material.volume.is_some() || rough),
             double_sided: material.double_sided,
+            removed: false,
         }
     }
 }
@@ -417,14 +426,15 @@ impl Materials {
     pub fn add(&mut self, material: &Material) -> MaterialId {
         let index = u32::try_from(self.drawn.len()).expect("fewer than 2^32 materials");
         self.drawn.push(Drawn::of(material));
-        self.changes.push((index, Entry::new(material)));
+        self.changes.push(Change::Set(index, Entry::new(material)));
         MaterialId { index }
     }
 
     /// Puts `material` in place of `id`'s, replacing any writes still waiting.
     ///
     /// Draws take it from the frame that writes it. Existing draws keep their shader and faces, so
-    /// a change of alpha mode or sidedness, or into or out of glass, needs them made again.
+    /// a change of alpha mode or sidedness, or into or out of glass, needs them made again. Does
+    /// nothing if `id` was removed.
     ///
     /// # Panics
     ///
@@ -433,16 +443,40 @@ impl Materials {
         let Some(drawn) = self.drawn.get_mut(id.index as usize) else {
             panic!("material {} is one of another `Materials`", id.index);
         };
+        if drawn.removed {
+            return;
+        }
         *drawn = Drawn::of(material);
         let entry = Entry::new(material);
-        match self
-            .changes
-            .iter_mut()
-            .find(|(index, _)| *index == id.index)
-        {
-            Some((_, waiting)) => *waiting = entry,
-            None => self.changes.push((id.index, entry)),
+        match self.changes.iter_mut().find_map(|change| match change {
+            Change::Set(index, waiting) if *index == id.index => Some(waiting),
+            _ => None,
+        }) {
+            Some(waiting) => *waiting = entry,
+            None => self.changes.push(Change::Set(id.index, entry)),
         }
+    }
+
+    /// Removes `id`, freeing its GPU table row once in-flight frames finish.
+    ///
+    /// Stale draws still naming `id` fall back to the default material. Calling it again on an
+    /// already removed handle does nothing. Its handle index is never reused, so [`count`](Self::count)
+    /// stays monotonic.
+    ///
+    /// # Panics
+    ///
+    /// - If `id` isn't one of these materials (another `Materials`' handles can be past them).
+    pub fn remove(&mut self, id: MaterialId) {
+        let Some(drawn) = self.drawn.get_mut(id.index as usize) else {
+            panic!("material {} is one of another `Materials`", id.index);
+        };
+        if drawn.removed {
+            return;
+        }
+        drawn.removed = true;
+        self.changes
+            .retain(|change| !matches!(change, Change::Set(index, _) if *index == id.index));
+        self.changes.push(Change::Removed(id.index));
     }
 
     /// How many it has handed out: the next index.
@@ -528,7 +562,7 @@ impl Entry {
         self.flags & UNLIT != 0 || self.emissive.max_element() > 0.0
     }
 
-    fn new(material: &Material) -> Self {
+    pub(crate) fn new(material: &Material) -> Self {
         let cutoff = match material.alpha {
             AlphaMode::Mask { cutoff } => cutoff,
             AlphaMode::Opaque | AlphaMode::Blend => 0.0,
@@ -1020,9 +1054,17 @@ mod tests {
         let second = materials.add(&mapped);
         assert_eq!([first.index(), second.index()], [0, 1]);
         materials.replace(first, &mapped);
-        let changed: Vec<u32> = materials.changes.iter().map(|&(index, _)| index).collect();
+        let changed: Vec<u32> = materials
+            .changes
+            .iter()
+            .map(|change| match *change {
+                Change::Set(index, _) | Change::Removed(index) => index,
+            })
+            .collect();
         assert_eq!(changed, [0, 1], "the replacement took the add's place");
-        let (_, entry) = materials.changes[0];
+        let Change::Set(_, entry) = materials.changes[0] else {
+            panic!("expected Change::Set");
+        };
         assert_eq!(entry, Entry::new(&mapped));
         assert_eq!(entry.flags, UNLIT | NORMAL_MAPPED);
         assert_eq!(entry.cutoff, 0.5);
@@ -1056,7 +1098,58 @@ mod tests {
         assert_eq!(surface, (0.0, 0.0, Vec3::splat(0.5), 0.25));
         materials.changes.clear();
         materials.replace(second, &Material::default());
-        assert_eq!(materials.changes, [(1, plain)]);
+        assert_eq!(materials.changes, [Change::Set(1, plain)]);
+    }
+
+    /// Removing a material strips pending writes, emits one `Removed` change, keeps `count`
+    /// monotonic, and makes later removes and replacements no-ops.
+    #[test]
+    fn removing_a_material_is_idempotent_and_drops_pending_writes() {
+        let mut materials = Materials::default();
+        let red = Material {
+            base_color: Vec4::new(1.0, 0.0, 0.0, 1.0),
+            ..Material::default()
+        };
+        let blue = Material {
+            base_color: Vec4::new(0.0, 0.0, 1.0, 1.0),
+            ..Material::default()
+        };
+        // Add and remove in the same frame: pending `Set` is stripped.
+        let a = materials.add(&red);
+        let b = materials.add(&blue);
+        materials.remove(a);
+        assert_eq!(
+            materials.changes,
+            [Change::Set(1, Entry::new(&blue)), Change::Removed(0)]
+        );
+        assert_eq!(materials.count(), 2, "count stays monotonic");
+
+        // Double remove is a no-op.
+        materials.changes.clear();
+        materials.remove(a);
+        assert!(materials.changes.is_empty());
+
+        // Replace after remove is a no-op.
+        materials.replace(a, &blue);
+        assert!(materials.changes.is_empty());
+
+        // Removing a previously uploaded material emits `Removed` and ignores later replaces.
+        materials.remove(b);
+        assert_eq!(materials.changes, [Change::Removed(1)]);
+        materials.changes.clear();
+        materials.replace(b, &red);
+        assert!(materials.changes.is_empty());
+
+        // New adds continue monotonically after removed handles.
+        let c = materials.add(&red);
+        assert_eq!(c.index(), 2);
+        assert_eq!(materials.count(), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "is one of another `Materials`")]
+    fn another_materials_material_cant_be_removed() {
+        Materials::default().remove(MaterialId { index: 0 });
     }
 
     #[test]

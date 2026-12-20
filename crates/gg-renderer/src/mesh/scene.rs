@@ -645,11 +645,49 @@ impl Kept {
         records.next_multiple_of(16) + (order as u64 * 4).next_multiple_of(16)
     }
 
+    /// Marks live model slots dirty when their material handle is in `removed`, so their GPU
+    /// records rewrite to row 0 in this frame before the freed material rows can be reused.
+    ///
+    /// `removed` must be sorted in ascending order.
+    pub(super) fn remap_removed_materials(
+        &mut self,
+        is_model: impl Fn(u32) -> bool,
+        removed: &[u32],
+    ) {
+        debug_assert!(
+            removed.windows(2).all(|w| w[0] <= w[1]),
+            "removed material handles must be sorted"
+        );
+        if removed.is_empty() {
+            return;
+        }
+        for (slot, held) in self.slots.iter().enumerate() {
+            let Some(member) = held else {
+                continue;
+            };
+            if !is_model(member.batch.shader) {
+                continue;
+            }
+            let handle = self.records[slot].params[0];
+            if removed.binary_search(&handle).is_ok() && !self.dirty[slot] {
+                self.dirty[slot] = true;
+                self.changed.push(slot as u32);
+            }
+        }
+    }
+
     /// Writes to its GPU tables what changed since last time, before the frame's passes read them.
     ///
-    /// It writes changed records at their slots, and the whole order if it changed. It first
-    /// makes tables that [`Kept::grow`] didn't, and takes those it made.
-    pub(crate) fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+    /// It writes changed records at their slots, passing each record's `(shader, params[0])`
+    /// through `remap` on a copy so model draws write their material table row while CPU records
+    /// keep their monotonic handles. It writes the whole order if it changed, first making tables
+    /// that [`Kept::grow`] didn't and taking those it made.
+    pub(crate) fn write(
+        &mut self,
+        device: &Arc<Device>,
+        frame: &mut Frame<'_>,
+        remap: impl Fn(u32, u32) -> u32,
+    ) -> Result<()> {
         self.grow(device)?;
         self.take_grown();
         if !self.changed.is_empty()
@@ -659,13 +697,18 @@ impl Kept {
             self.bytes.clear();
             self.offsets.clear();
             for &slot in &self.changed {
-                self.bytes
-                    .extend_from_slice(bytemuck::bytes_of(&self.records[slot as usize]));
+                let at = slot as usize;
+                let mut record = self.records[at];
+                if let Some(member) = self.slots[at] {
+                    record.params[0] = remap(member.batch.shader, record.params[0]);
+                }
+                self.bytes.extend_from_slice(bytemuck::bytes_of(&record));
                 self.offsets.push(u64::from(slot) * RECORD);
+            }
+            frame.write_buffer_pieces(table, RECORD, &self.offsets, &self.bytes)?;
+            for slot in self.changed.drain(..) {
                 self.dirty[slot as usize] = false;
             }
-            self.changed.clear();
-            frame.write_buffer_pieces(table, RECORD, &self.offsets, &self.bytes)?;
         }
         if self.reordered && !self.order.is_empty() {
             let (ordered, _) = self.ordered.as_mut().expect("made by `grow`, and taken");
@@ -967,6 +1010,41 @@ mod tests {
         assert!(
             !kept.apply(&mut scene.changes, 1 << 32 | 9, &mut |_| {}),
             "emptied"
+        );
+    }
+
+    /// Removing materials marks only live model slots referencing them dirty without altering
+    /// their stored monotonic handles.
+    #[test]
+    fn remap_removed_materials_marks_only_matching_live_model_slots_dirty() {
+        let model_draw = |material: u32| {
+            MeshDraw::from_parts(0, 1, true, false, &material.to_ne_bytes()).expect("four bytes")
+        };
+        let other_draw = |word0: u32| {
+            MeshDraw::from_parts(0, 2, true, false, &word0.to_ne_bytes()).expect("four bytes")
+        };
+        let mut scene = Scene::default();
+        let mut kept = Kept::default();
+        scene.set(0, Mat4::IDENTITY, &model_draw(5), 1);
+        scene.set(1, Mat4::IDENTITY, &model_draw(6), 2);
+        scene.set(2, Mat4::IDENTITY, &other_draw(5), 3);
+        scene.set(3, Mat4::IDENTITY, &model_draw(5), 4);
+        kept.apply(&mut scene.changes, 1, &mut |_| {});
+        // Pretend slots 0, 1, 2 were already uploaded; leave slot 3 dirty.
+        for slot in [0usize, 1, 2] {
+            kept.dirty[slot] = false;
+        }
+        kept.changed.retain(|&slot| slot == 3);
+
+        kept.remap_removed_materials(|shader| shader == 1, &[2, 5, 9]);
+        assert_eq!(kept.changed, [3, 0], "slot 0 marked once; slot 3 not duped");
+        assert!(kept.dirty[0]);
+        assert!(!kept.dirty[1], "different material handle");
+        assert!(!kept.dirty[2], "non-model shader");
+        assert!(kept.dirty[3]);
+        assert_eq!(
+            kept.records[0].params[0], 5,
+            "CPU record keeps monotonic handle"
         );
     }
 }

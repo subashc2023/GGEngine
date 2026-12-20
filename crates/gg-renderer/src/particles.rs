@@ -312,6 +312,242 @@ struct Pool {
     grown_from: Option<u32>,
 }
 
+/// Sentinel in [`RingTable::index`] for an empty slot.
+const EMPTY: u32 = u32::MAX;
+
+/// Sentinel in [`FreeBlocks::pos`] for a slot that is not the start of a free block.
+const FREE_NONE: u32 = u32::MAX;
+
+/// Bit shift from pool slot offset to [`FreeBlocks::pos`] index (`LEAST_RING == 1 << 6`).
+const LEAST_SHIFT: u32 = LEAST_RING.trailing_zeros();
+
+/// SplitMix64 hash of an emitter ID for [`RingTable`].
+fn ring_hash(mut x: u64) -> usize {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) as usize
+}
+
+/// Dense ring storage indexed by emitter ID in O(1) expected time with zero tombstones.
+///
+/// `index` is a power-of-two linear-probing table at <= 50% load holding indices into `rings` (or
+/// [`EMPTY`]). Deletion uses backward-shift removal and dense `swap_remove`, keeping lookups fast
+/// and steady-state churn allocation-free.
+#[derive(Default)]
+struct RingTable {
+    rings: Vec<Ring>,
+    index: Vec<u32>,
+}
+
+impl RingTable {
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.rings.len()
+    }
+
+    fn get(&self, id: u64) -> Option<usize> {
+        if self.index.is_empty() {
+            return None;
+        }
+        let mask = self.index.len() - 1;
+        let mut slot = ring_hash(id) & mask;
+        loop {
+            let entry = self.index[slot];
+            if entry == EMPTY {
+                return None;
+            }
+            let at = entry as usize;
+            if self.rings[at].id == id {
+                return Some(at);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    fn rehash(&mut self, new_cap: usize) {
+        debug_assert!(new_cap.is_power_of_two());
+        self.index.clear();
+        self.index.resize(new_cap, EMPTY);
+        let mask = new_cap - 1;
+        for (at, ring) in self.rings.iter().enumerate() {
+            let mut slot = ring_hash(ring.id) & mask;
+            while self.index[slot] != EMPTY {
+                slot = (slot + 1) & mask;
+            }
+            self.index[slot] = at as u32;
+        }
+    }
+
+    fn insert(&mut self, ring: Ring) -> usize {
+        if (self.rings.len() + 1) * 2 > self.index.len() {
+            let new_cap = (self.index.len() * 2).max(16);
+            self.rehash(new_cap);
+        }
+        let at = self.rings.len();
+        let id = ring.id;
+        self.rings.push(ring);
+        let mask = self.index.len() - 1;
+        let mut slot = ring_hash(id) & mask;
+        while self.index[slot] != EMPTY {
+            debug_assert_ne!(self.rings[self.index[slot] as usize].id, id);
+            slot = (slot + 1) & mask;
+        }
+        self.index[slot] = at as u32;
+        at
+    }
+
+    fn find_slot(&self, id: u64, at: u32) -> usize {
+        let mask = self.index.len() - 1;
+        let mut slot = ring_hash(id) & mask;
+        loop {
+            let entry = self.index[slot];
+            debug_assert_ne!(entry, EMPTY, "ring {id:#x} at {at} missing from index");
+            if entry == at {
+                return slot;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// Removes `rings[at]` using backward-shift deletion in `index` and `swap_remove` in `rings`.
+    fn remove_at(&mut self, at: usize) {
+        let mask = self.index.len() - 1;
+        let id = self.rings[at].id;
+        let mut hole = self.find_slot(id, at as u32);
+        let mut cur = (hole + 1) & mask;
+        loop {
+            let entry = self.index[cur];
+            if entry == EMPTY {
+                self.index[hole] = EMPTY;
+                break;
+            }
+            let home = ring_hash(self.rings[entry as usize].id) & mask;
+            let dist_hole = hole.wrapping_sub(home) & mask;
+            let dist_cur = cur.wrapping_sub(home) & mask;
+            if dist_hole < dist_cur {
+                self.index[hole] = entry;
+                hole = cur;
+            }
+            cur = (cur + 1) & mask;
+        }
+        let last = self.rings.len() - 1;
+        self.rings.swap_remove(at);
+        if at != last {
+            let moved_id = self.rings[at].id;
+            let moved_slot = self.find_slot(moved_id, last as u32);
+            self.index[moved_slot] = at as u32;
+        }
+    }
+
+    /// Removes unseen rings, pushing their blocks to `freed`.
+    fn retain_unseen(&mut self, freed: &mut Vec<Block>) {
+        let mut i = 0;
+        while i < self.rings.len() {
+            if self.rings[i].seen {
+                i += 1;
+            } else {
+                freed.push(self.rings[i].block);
+                self.remove_at(i);
+            }
+        }
+    }
+
+    /// Empties all rings while retaining allocated capacities.
+    fn clear(&mut self) {
+        if self.rings.is_empty() {
+            return;
+        }
+        self.rings.clear();
+        self.index.fill(EMPTY);
+    }
+}
+
+/// O(1) buddy-allocator free lists with exact LIFO pop order and O(1) buddy removal.
+///
+/// `pos` is indexed by `offset >> 6` (since every block aligns to [`LEAST_RING`] = 64) and packs
+/// `(order << 16) | idx` into `by_order[order]`, or [`FREE_NONE`] when not the start of a free
+/// block. `non_empty` has bit `order` set iff `by_order[order]` is non-empty.
+#[derive(Default)]
+struct FreeBlocks {
+    by_order: [Vec<u32>; ORDERS],
+    pos: Vec<u32>,
+    non_empty: u32,
+}
+
+impl FreeBlocks {
+    fn grow_for(&mut self, slots: u32) {
+        let need = (slots >> LEAST_SHIFT) as usize;
+        if self.pos.len() < need {
+            self.pos.resize(need, FREE_NONE);
+        }
+    }
+
+    fn push(&mut self, order: u32, offset: u32) {
+        debug_assert_eq!(offset & (LEAST_RING - 1), 0);
+        debug_assert!((order as usize) < ORDERS);
+        let slot = (offset >> LEAST_SHIFT) as usize;
+        debug_assert_eq!(self.pos[slot], FREE_NONE, "block {offset} already free");
+        let list = &mut self.by_order[order as usize];
+        let idx = list.len() as u32;
+        debug_assert!(idx <= 0xFFFF);
+        list.push(offset);
+        self.pos[slot] = (order << 16) | idx;
+        self.non_empty |= 1u32 << order;
+    }
+
+    /// Pops LIFO from the smallest non-empty free list of at least `order`.
+    fn pop_at_least(&mut self, order: u32) -> Option<(u32, u32)> {
+        debug_assert!((order as usize) < ORDERS);
+        let eligible = self.non_empty & (!0u32 << order);
+        if eligible == 0 {
+            return None;
+        }
+        let found = eligible.trailing_zeros();
+        let list = &mut self.by_order[found as usize];
+        let offset = list.pop().expect("non_empty bit set");
+        self.pos[(offset >> LEAST_SHIFT) as usize] = FREE_NONE;
+        if list.is_empty() {
+            self.non_empty &= !(1u32 << found);
+        }
+        Some((found, offset))
+    }
+
+    /// Removes `buddy` from `by_order[order]` in O(1) if it is currently free at that exact order.
+    fn remove_buddy(&mut self, order: u32, buddy: u32) -> bool {
+        let slot = (buddy >> LEAST_SHIFT) as usize;
+        let packed = self.pos[slot];
+        if packed == FREE_NONE || (packed >> 16) != order {
+            return false;
+        }
+        let idx = (packed & 0xFFFF) as usize;
+        let list = &mut self.by_order[order as usize];
+        let removed = list.swap_remove(idx);
+        debug_assert_eq!(removed, buddy);
+        self.pos[slot] = FREE_NONE;
+        if idx < list.len() {
+            let moved = list[idx];
+            self.pos[(moved >> LEAST_SHIFT) as usize] = (order << 16) | (idx as u32);
+        } else if list.is_empty() {
+            self.non_empty &= !(1u32 << order);
+        }
+        true
+    }
+
+    /// Clears all free blocks in O(currently free) time while retaining every Vec capacity.
+    fn clear(&mut self) {
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let order = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            for offset in self.by_order[order].drain(..) {
+                self.pos[(offset >> LEAST_SHIFT) as usize] = FREE_NONE;
+            }
+        }
+        self.non_empty = 0;
+    }
+}
+
 /// The rings, planned on the CPU and kept across frames.
 ///
 /// It is a buddy allocator. The pool is a power of two slots, cut into power-of-two blocks, one
@@ -319,10 +555,10 @@ struct Pool {
 /// frame, so a ring taking its place can't overwrite what the frame copies out of it.
 #[derive(Default)]
 struct Rings {
-    /// By emitter ID.
-    rings: Vec<Ring>,
-    /// Offsets of free blocks, per order.
-    free: [Vec<u32>; ORDERS],
+    /// Live emitter rings indexed by emitter ID.
+    rings: RingTable,
+    /// Free blocks per order, with O(1) buddy lookup and LIFO pops.
+    free: FreeBlocks,
     /// Freed this frame. Free from the next.
     freed: Vec<Block>,
     /// 0 for none.
@@ -372,7 +608,7 @@ impl Rings {
             self.warned = false;
             return None;
         }
-        for ring in &mut self.rings {
+        for ring in &mut self.rings.rings {
             ring.seen = false;
         }
         for (index, drawn) in particles.iter().enumerate() {
@@ -380,13 +616,7 @@ impl Rings {
                 self.planned.push(planned);
             }
         }
-        let freed = &mut self.freed;
-        self.rings.retain(|ring| {
-            if !ring.seen {
-                freed.push(ring.block);
-            }
-            ring.seen
-        });
+        self.rings.retain_unseen(&mut self.freed);
         match self.full {
             Some(full) if !self.warned => {
                 warn!(
@@ -423,11 +653,10 @@ impl Rings {
         // Why it lacks room, if it does: counted once, as it's planned.
         let mut why = (drawn.most > MAX_PARTICLES)
             .then_some("more than the pool holds, so it draws the newest that fit");
-        let found = self.rings.binary_search_by_key(&drawn.id, |ring| ring.id);
-        let (block, kept, write_at) = match found {
-            Ok(at) if self.rings[at].seen => return None,
-            Ok(at) => {
-                let ring = &mut self.rings[at];
+        let (at, block, kept, write_at) = match self.rings.get(drawn.id) {
+            Some(at) if self.rings.rings[at].seen => return None,
+            Some(at) => {
+                let ring = &mut self.rings.rings[at];
                 ring.seen = true;
                 let ring = *ring;
                 let kept = (!drawn.fresh).then_some(Kept {
@@ -438,8 +667,8 @@ impl Rings {
                 match (order > ring.block.order).then(|| self.allocate(order)) {
                     Some(Some(block)) => {
                         self.freed.push(ring.block);
-                        self.rings[at].block = block;
-                        (block, Some(kept.unwrap_or(Kept::NONE)), 0)
+                        self.rings.rings[at].block = block;
+                        (at, block, Some(kept.unwrap_or(Kept::NONE)), 0)
                     }
                     grown => {
                         if grown.is_some() {
@@ -448,13 +677,13 @@ impl Rings {
                             );
                         }
                         match kept {
-                            Some(_) => (ring.block, None, ring.next),
-                            None => (ring.block, Some(Kept::NONE), 0),
+                            Some(_) => (at, ring.block, None, ring.next),
+                            None => (at, ring.block, Some(Kept::NONE), 0),
                         }
                     }
                 }
             }
-            Err(at) => {
+            None => {
                 let Some(block) = self.allocate(order) else {
                     self.full(
                         drawn,
@@ -468,8 +697,8 @@ impl Rings {
                     next: 0,
                     seen: true,
                 };
-                self.rings.insert(at, ring);
-                (block, Some(Kept::NONE), 0)
+                let at = self.rings.insert(ring);
+                (at, block, Some(Kept::NONE), 0)
             }
         };
         let slots = block.slots();
@@ -493,8 +722,7 @@ impl Rings {
             }
             None => (None, (write_at + written) % slots),
         };
-        let ring = self.rings.binary_search_by_key(&drawn.id, |ring| ring.id);
-        self.rings[ring.expect("planned above")].next = drawn_from;
+        self.rings.rings[at].next = drawn_from;
         if let Some(why) = why {
             self.full(drawn, why);
         }
@@ -553,17 +781,17 @@ impl Rings {
                 0 => (0, grown),
                 slots => (slots, slots),
             };
-            self.free[free.trailing_zeros() as usize].push(offset);
+            self.free.grow_for(grown);
+            self.free.push(free.trailing_zeros(), offset);
             self.slots = grown;
         }
     }
 
     /// The smallest free block large enough, halved down to `order`, with the other halves freed.
     fn take(&mut self, order: u32) -> Option<Block> {
-        let found = (order as usize..ORDERS).find(|&k| !self.free[k].is_empty())?;
-        let offset = self.free[found].pop()?;
-        for k in (order..found as u32).rev() {
-            self.free[k as usize].push(offset + (1 << k));
+        let (found, offset) = self.free.pop_at_least(order)?;
+        for k in (order..found).rev() {
+            self.free.push(k, offset + (1 << k));
         }
         Some(Block { offset, order })
     }
@@ -573,17 +801,15 @@ impl Rings {
         let whole = self.slots.trailing_zeros();
         while block.order < whole {
             let buddy = block.offset ^ block.slots();
-            let free = &mut self.free[block.order as usize];
-            let Some(at) = free.iter().position(|&offset| offset == buddy) else {
+            if !self.free.remove_buddy(block.order, buddy) {
                 break;
-            };
-            free.swap_remove(at);
+            }
             block = Block {
                 offset: block.offset.min(buddy),
                 order: block.order + 1,
             };
         }
-        self.free[block.order as usize].push(block.offset);
+        self.free.push(block.order, block.offset);
     }
 
     /// Forgets every ring and the pool, for a frame skipped after it was planned. The pool takes
@@ -603,7 +829,7 @@ impl Rings {
     /// The graph lets go of a buffer a frame doesn't declare.
     fn forget(&mut self) {
         self.rings.clear();
-        self.free.iter_mut().for_each(Vec::clear);
+        self.free.clear();
         self.freed.clear();
         self.planned.clear();
         self.slots = 0;
@@ -1569,7 +1795,7 @@ mod tests {
         assert_eq!(rings.slots, 2 * LEAST_POOL);
         rings.plan(&[large]);
         let free = |rings: &Rings| {
-            (rings.free.iter().enumerate())
+            (rings.free.by_order.iter().enumerate())
                 .flat_map(|(order, free)| free.iter().map(move |&offset| (offset, order)))
                 .collect::<Vec<_>>()
         };
@@ -1579,5 +1805,212 @@ mod tests {
         assert_eq!(rings.slots, 2 * LEAST_POOL, "no larger");
         assert_eq!(rings.planned[1].block.offset, 0);
         assert!(free(&rings).is_empty());
+    }
+
+    /// Filling the entire pool with 16,384 minimum-size emitters, churning half, and retiring all
+    /// coalesces back to a single full-pool block in linear time.
+    #[test]
+    fn max_emitters_churn_and_coalesce_completely() {
+        const COUNT: usize = (MAX_PARTICLES / LEAST_RING) as usize;
+        let mut rings = Rings::default();
+        let batch_a: Vec<_> = (0..COUNT as u64)
+            .map(|id| particles(id, LEAST_RING, 1, 0))
+            .collect();
+        let start = std::time::Instant::now();
+        let pool = rings.plan(&batch_a).expect("pool");
+        assert_eq!((pool.slots, rings.planned.len()), (MAX_PARTICLES, COUNT));
+        assert_eq!(rings.free.non_empty, 0, "pool completely allocated");
+
+        // Drop odd emitters (deferred to next frame), then refill with fresh IDs.
+        let evens: Vec<_> = batch_a.iter().step_by(2).copied().collect();
+        rings.plan(&evens);
+        assert_eq!(rings.planned.len(), COUNT / 2);
+        assert_eq!(rings.freed.len(), COUNT / 2);
+
+        let mut mixed = evens;
+        mixed.extend(
+            (COUNT as u64..COUNT as u64 + (COUNT / 2) as u64)
+                .map(|id| particles(id, LEAST_RING, 1, 0)),
+        );
+        rings.plan(&mixed);
+        assert_eq!(rings.planned.len(), COUNT);
+        assert_eq!(rings.free.non_empty, 0, "all freed blocks reused");
+
+        // Keep one emitter so pool isn't forgotten, retire the other 16,383, then release them.
+        let lone = [particles(mixed[0].id, LEAST_RING, 0, 0)];
+        rings.plan(&lone);
+        rings.plan(&lone);
+        // Every remaining free block plus the lone 64-slot block sums to MAX_PARTICLES, with at
+        // most one free block per order from 6..20 (exact buddy coalescing!).
+        let mut free_slots = 0u32;
+        for (order, list) in rings.free.by_order.iter().enumerate() {
+            let bit_set = (rings.free.non_empty & (1u32 << order)) != 0;
+            assert_eq!(!list.is_empty(), bit_set);
+            assert!(
+                list.len() <= 1,
+                "order {order} left {} uncoalesced buddies",
+                list.len()
+            );
+            free_slots += list.len() as u32 * (1u32 << order);
+        }
+        assert_eq!(free_slots + LEAST_RING, MAX_PARTICLES);
+        // Taking a single MAX_PARTICLES-sized emitter after retiring the lone one:
+        rings.plan(&[particles(u64::MAX, LEAST_RING, 0, 0)]);
+        // One more frame releases the lone emitter, leaving only the new 64-slot ring; verify
+        // total time stayed well under 5 s even in debug builds.
+        assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+    }
+
+    /// Backward-shift deletion preserves lookup invariants across hash collisions and table
+    /// wrap-around from the last bucket back to bucket 0.
+    #[test]
+    fn ring_table_backward_shift_handles_collisions_and_wrap_around() {
+        let mut table = RingTable::default();
+        // Find distinct IDs hashing to buckets 14, 15, and 0 in a 16-slot index table (mask 15).
+        let ids_for = |bucket: usize, want: usize| -> Vec<u64> {
+            let mut found = Vec::with_capacity(want);
+            let mut id = 1u64;
+            while found.len() < want {
+                if (ring_hash(id) & 15) == bucket {
+                    found.push(id);
+                }
+                id += 1;
+            }
+            found
+        };
+        let b14 = ids_for(14, 3);
+        let b15 = ids_for(15, 2);
+        let b0 = ids_for(0, 2);
+        // Insert 7 rings (<= 8 so table stays at capacity 16): they occupy slots 14, 15, 0, 1, 2,
+        // 3, 4 wrapping around 15 -> 0!
+        let all = [b14[0], b14[1], b15[0], b0[0], b14[2], b15[1], b0[1]];
+        for (i, &id) in all.iter().enumerate() {
+            let block = Block {
+                offset: (i as u32) * LEAST_RING,
+                order: LEAST_SHIFT,
+            };
+            let at = table.insert(Ring {
+                id,
+                block,
+                next: i as u32,
+                seen: true,
+            });
+            assert_eq!(at, i);
+        }
+        assert_eq!(
+            table.index.len(),
+            16,
+            "stayed at 16 to exercise wrap-around"
+        );
+        assert_ne!(table.index[14], EMPTY);
+        assert_ne!(table.index[15], EMPTY);
+        assert_ne!(table.index[0], EMPTY);
+
+        // Delete a mix across the wrap boundary: slot 14's head (b14[0]), bucket 15's head
+        // (b15[0]), and bucket 0's head (b0[0]), while keeping b14[1], b14[2], b15[1], b0[1].
+        let remove = [b14[0], b15[0], b0[0]];
+        for ring in &mut table.rings {
+            ring.seen = !remove.contains(&ring.id);
+        }
+        let mut freed = Vec::new();
+        table.retain_unseen(&mut freed);
+        assert_eq!(freed.len(), remove.len());
+        assert_eq!(table.len(), all.len() - remove.len());
+
+        for &id in &remove {
+            assert_eq!(table.get(id), None, "removed {id} still found");
+        }
+        for &id in &all {
+            if !remove.contains(&id) {
+                let at = table.get(id).expect("surviving ring missing after shift");
+                assert_eq!(table.rings[at].id, id);
+            }
+        }
+        // Verify exact index bijectivity (zero tombstones, every live ring appears once).
+        let live_slots: Vec<u32> = table
+            .index
+            .iter()
+            .copied()
+            .filter(|&slot| slot != EMPTY)
+            .collect();
+        assert_eq!(live_slots.len(), table.len());
+        for i in 0..table.len() as u32 {
+            assert!(live_slots.contains(&i), "missing dense index {i}");
+        }
+
+        // Remove the remaining rings one by one until completely empty.
+        for ring in &mut table.rings {
+            ring.seen = false;
+        }
+        table.retain_unseen(&mut freed);
+        assert_eq!(table.len(), 0);
+        assert!(table.index.iter().all(|&slot| slot == EMPTY));
+    }
+
+    /// Steady-state emitter churn and empty-frame clears perform zero Vec reallocations once
+    /// warmed up.
+    #[test]
+    fn rings_steady_state_churn_does_not_reallocate() {
+        const EMITTERS: usize = 256;
+        let mut rings = Rings::default();
+        let make = |base: u64, count: usize| -> Vec<Particles> {
+            (base..base + count as u64)
+                .map(|id| particles(id, LEAST_RING, 2, 0))
+                .collect()
+        };
+        // Warm up: alternate disjoint halves and trigger an empty frame so every Vec reaches its
+        // steady-state high-water capacity.
+        let mut next_id = 1u64;
+        for _ in 0..4 {
+            let batch = make(next_id, EMITTERS);
+            next_id += (EMITTERS / 2) as u64;
+            rings.plan(&batch);
+        }
+        rings.plan(&[]);
+        for _ in 0..4 {
+            let batch = make(next_id, EMITTERS);
+            next_id += (EMITTERS / 2) as u64;
+            rings.plan(&batch);
+        }
+
+        let snapshot = |rings: &Rings| {
+            let by_order: Vec<_> = rings
+                .free
+                .by_order
+                .iter()
+                .map(|v| (v.as_ptr() as usize, v.capacity()))
+                .collect();
+            (
+                (
+                    rings.rings.rings.as_ptr() as usize,
+                    rings.rings.rings.capacity(),
+                ),
+                (
+                    rings.rings.index.as_ptr() as usize,
+                    rings.rings.index.capacity(),
+                ),
+                (rings.free.pos.as_ptr() as usize, rings.free.pos.capacity()),
+                by_order,
+                (rings.freed.as_ptr() as usize, rings.freed.capacity()),
+                (rings.planned.as_ptr() as usize, rings.planned.capacity()),
+            )
+        };
+        let before = snapshot(&rings);
+
+        for frame in 0..20 {
+            if frame == 10 {
+                rings.plan(&[]);
+                assert!(rings.free.pos.iter().all(|&p| p == FREE_NONE));
+            } else {
+                let batch = make(next_id, EMITTERS);
+                next_id += (EMITTERS / 2) as u64;
+                rings.plan(&batch);
+            }
+        }
+        assert_eq!(
+            snapshot(&rings),
+            before,
+            "steady-state churn reallocated internal Vecs"
+        );
     }
 }

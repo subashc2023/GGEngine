@@ -951,10 +951,14 @@ lines.
     IDs ([scene_change.rs](crates/gg-world/src/scene_change.rs)).
 - **Worlds of cells.** A world too large to hold at once is a scene whose `Cells` cuts space into
   cubes.
-  - Each cell is a scene file or is made by code.
+  - Each cell is a scene file or is made by code. Listed cell files sit in a chunked spatial index
+    (`CellIndex`) queried only within streaming sources' reach, and verified against the kept
+    listing instead of re-reading directories per cell.
   - Cells come in near a `StreamingSource`. The world alone decides this, as each tick ends. So
     replays, rollback and peers stream the same way.
-  - A cell that changed goes out as kept text and comes back from that text.
+  - A cell that changed goes out as kept text and comes back from that text. Clean leaving cells
+    evict their cached texts and decrement cell-only texture and model refcounts once their tick is
+    settled and past `Rewind`, unloading assets at zero when nothing pinned or live references them.
   - Threads of their own prepare cells, and a tick waits for them
     ([cells.rs](crates/gg-engine/src/cells.rs)).
   - While stopped, as the editor edits, cells come in around the viewport's viewpoint and are edited
@@ -2518,7 +2522,7 @@ layer's tick runs after the colony's and the machines'.
   fields. Each chunk beside one awake, for the sides and flames along their edge. A chunk's
   matter, made once from its tiles until they change: a generator's chunk is made again. A look at
   the doors walkers pass and at the sources. A settled world pays those looks and nothing a chunk.
-  A tile changed finds outdoors again in every chunk held, a room's lookup for each region.
+  A tile changed finds outdoors again only in the held chunks of the rooms the change reached.
 
 ## Rendering
 
@@ -2528,8 +2532,12 @@ the ECS or game code. So the render thread renders one frame while the main thre
 Three choices shape it:
 
 - **Bindless.** Nothing is bound per draw.
-  - One descriptor set per frame in flight holds every texture, sampler and storage image
-    ([`bindless.rs`](crates/gg-gpu/src/bindless.rs)).
+  - One descriptor set per frame in flight holds every texture, sampler, storage image and the
+    handle-to-slot table at binding 3 ([`bindless.rs`](crates/gg-gpu/src/bindless.rs)).
+  - Public texture, material and mesh handles stay monotonic while freed physical bindless slots,
+    material table rows and meshlet bounds ranges recycle through deferred free lists once in-flight
+    frames finish. Removed handles keep resolving to their kind's stand-in or default material row
+    0.
   - Shaders pick textures by index and read buffers through device addresses.
   - So a texture change is only a parameter change.
   - A texture slot that no texture holds shows a stand-in of transparent black, from the start and
@@ -3179,10 +3187,14 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     - The maps are drawn afresh each frame glass casts, after the shadow maps, from one culling
       view of the glass in all four cascades.
 - A sky is an image or an atmosphere, prefiltered on the GPU only when it changes.
+  - Image skies prefilter unturned (with specular faces at least 128 texels wide and 5 levels), and
+    shaders turn their cube lookups by `sky_turn` so turning a sky costs no prefilter or allocation.
+    Frames that render a view without a sky release the sky's cube and filtered light.
   - A sky and its sun are one.
   - The atmosphere is made from the brightest shining directional light.
-  - An image's sun is found by its contrast with the sky around it. It lights as a directional
-    light in place of the frame's, and shadows as far as the brightest directional light would.
+  - An image's sun is found across workgroups (`sun_scan_main`, then `sun_reduce_main`) by its
+    contrast with the sky around it. It lights as a directional light in place of the frame's, and
+    shadows as far as the brightest directional light would.
   - Swapping an image, or turning it about up, relights the world with no light to aim.
   - Either sky's light leaves its sun out, except to the path tracer, which takes an image's sun
     from the image ([Reference path tracer](#reference-path-tracer)).
@@ -3525,8 +3537,9 @@ a mode games ship with.
     contract.
 - Games' shaders index the bindless set only within it. A draw's parameters can come from another
   run, and Vulkan leaves a read past the set undefined.
-  - The engine patches each index in a game's SPIR-V. An index past its array reads slot 0: the
-    white texture, or `LinearClamp`.
+  - The engine patches each index in a game's SPIR-V. For 2D images, it resolves monotonic texture
+    handles through set 0 binding 3 (`texture_slots`), falling back to slot 0 (`WHITE`) out of
+    bounds; other arrays clamp past their end to slot 0 (`WHITE` or `LinearClamp`).
   - Why not robustness features: none bounds an index into an array of descriptors.
   - The engine's own shaders stay as built. It checks what a world's draws name for them
     (`renderer.bad_draw`).

@@ -194,9 +194,9 @@ impl Recorder<'_> {
             exposure,
             ..
         } = *inputs;
-        let uploaded = MeshPass::upload_draws(frame, data.draws)?;
+        let uploaded = self.passes.meshes.upload_draws(frame, data.draws)?;
         let on_canvas = if ids.canvas.is_some() {
-            MeshPass::upload_draws(frame, data.canvas)?
+            self.passes.meshes.upload_draws(frame, data.canvas)?
         } else {
             Uploaded::default()
         };
@@ -263,7 +263,7 @@ impl Recorder<'_> {
         let shared = self.frame_data(data, exposure, 0, 0);
         let mut counts = DrawCounts::default();
         if let Some(canvas) = &kept.canvas {
-            let on_canvas = MeshPass::upload_draws(frame, data.canvas)?;
+            let on_canvas = self.passes.meshes.upload_draws(frame, data.canvas)?;
             let canvas_data = frame.upload(bytemuck::bytes_of(&shared))?.address();
             let mut pass =
                 (frame.render(canvas.pass)).expect("the graph's own images are always there");
@@ -322,6 +322,7 @@ impl Recorder<'_> {
             split: SplitData::default(),
             probes: ProbesData::default(),
             reflection_planes: ReflectionPlanesData::default(),
+            sky_turn: [1.0, 0.0],
         }
     }
 
@@ -344,8 +345,8 @@ impl Recorder<'_> {
             .map(|plan| self.passes.particles.record(frame, plan, data.draws))
             .transpose()?;
         // Every pass's instances, copied once, culled for the view and the cascades.
-        let uploaded = MeshPass::upload_draws(frame, data.draws)?;
-        let on_canvas = MeshPass::upload_draws(frame, data.canvas)?;
+        let uploaded = self.passes.meshes.upload_draws(frame, data.draws)?;
+        let on_canvas = self.passes.meshes.upload_draws(frame, data.canvas)?;
         let cover = before.cover.map(|(pass, _)| {
             let fitted = viewing.fog_volume.and_then(|volumed| volumed.cover());
             (pass, fitted.expect("a frame plans the cover it fits"))
@@ -503,6 +504,7 @@ impl Recorder<'_> {
                     radiance,
                     radiance_size,
                     probes: plan.data(sampled),
+                    sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
                     ..shared
                 }
             };
@@ -796,6 +798,7 @@ impl Recorder<'_> {
                 reflection_planes: reflections
                     .map(|plan| plan.planes_data(sampled, ao::Unprojection::new(clip_from_view)))
                     .unwrap_or_default(),
+                sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
                 ..shared
             };
             (shared, lit)
@@ -833,6 +836,7 @@ impl Recorder<'_> {
             .as_ref()
             .filter(|_| tables.is_some())
             .map_or(0.0, atmosphere::Seen::illuminance);
+        let curr_sky_rotation = viewing.sky.map_or(0.0, |(source, _)| source.turn());
         let reflections_seen = traced.map(|(settings, kept)| reflections::Seen {
             clip_from_view,
             world_from_view,
@@ -845,6 +849,7 @@ impl Recorder<'_> {
             curr_aerial_luminance,
             held_irradiance,
             curr_has_sky,
+            curr_sky_rotation,
             settings,
             rays: matches!(
                 data.view_mode,
@@ -883,6 +888,7 @@ impl Recorder<'_> {
                     .flatten()
                     .map(|plan| plan.data(sampled))
                     .unwrap_or_default(),
+                sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
                 ..shared
             }
         };
@@ -1460,13 +1466,15 @@ impl Recorder<'_> {
             // Those start past an image sky's sun, the first of them, which paths take from the
             // sky's image.
             let skipped = u32::from(viewing.image_sun).min(shared.light_count);
-            let traced_data = |sampled: &dyn Fn(ImageId) -> u32| FrameData {
-                sky: sky_data(viewing, sampled)
-                    .map(|sky| sky.data)
-                    .unwrap_or_default(),
-                lights: shared.lights + u64::from(skipped) * size_of::<GpuLight>() as u64,
-                light_count: shared.light_count - skipped,
-                ..*shared
+            let traced_data = |sampled: &dyn Fn(ImageId) -> u32| {
+                let lit = sky_data(viewing, sampled);
+                FrameData {
+                    sky: lit.map(|sky| sky.data).unwrap_or_default(),
+                    sky_turn: lit.map_or([1.0, 0.0], |sky| sky.turn),
+                    lights: shared.lights + u64::from(skipped) * size_of::<GpuLight>() as u64,
+                    light_count: shared.light_count - skipped,
+                    ..*shared
+                }
             };
             // The opacity bake and the emitter tree passes read only the materials of `shared`.
             let partial = frame.upload(bytemuck::bytes_of(shared))?.address();

@@ -101,6 +101,7 @@ fn main() -> ExitCode {
         textures_come_to_show_images_before_the_frames_passes,
         stand_ins_live_while_slots_show_them,
         free_slots_sample_the_stand_in,
+        dropped_texture_slots_buffers_revert_to_the_stand_in,
         pipelines_specialize_their_shaders_by_their_constants,
         missed_signals_end_waits_with_a_code(&log),
         images_past_the_devices_most_are_refused,
@@ -4593,6 +4594,85 @@ fn free_slots_sample_the_stand_in() {
             assert_eq!(*pixel, expected, "frame {i}: slot {slot}");
         }
     }
+}
+
+/// Dropping a buffer bound at set 0, binding 3 (`Frame::set_texture_slots`) reverts bound and
+/// queued bindless sets back to the stand-in cleanly, whether dropped while a frame is in flight
+/// or after the GPU is idle.
+fn dropped_texture_slots_buffers_revert_to_the_stand_in() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "texture slots target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.25; 4]);
+    let run =
+        |frames: &mut Frames, image: &mut ColorImage, setup: &mut dyn FnMut(&mut Frame<'_>)| {
+            let mut frame = frames
+                .begin([Target::Image(image)], &graph)
+                .expect("a frame")
+                .expect("an offscreen image can always be rendered into");
+            setup(&mut frame);
+            let pass = frame
+                .render(passes[0])
+                .expect("an offscreen image is always there");
+            drop(pass);
+            frame.submit().expect("the frame's submission");
+        };
+
+    // Case 1: bind in frame 0 (slot 0), drop while frame 0 may still be in flight, then run
+    // frames on slots 1 and 0 so `Bindless::apply` never touches the retiring/destroyed buffer.
+    let mut a = GpuBuffer::new(&device, 16, "slots a").expect("buffer a");
+    run(&mut frames, &mut image, &mut |frame| {
+        frame.write_buffer(&mut a, 0, &[0; 16]).expect("write a");
+        frame.set_texture_slots(&a);
+    });
+    drop(a);
+    for _ in 0..3 {
+        run(&mut frames, &mut image, &mut |_| {});
+    }
+
+    // Case 2: bind in a frame, wait for idle so `drop` destroys the buffer immediately while
+    // bound in one set and queued in the other, then run more frames.
+    let mut b = GpuBuffer::new(&device, 16, "slots b").expect("buffer b");
+    run(&mut frames, &mut image, &mut |frame| {
+        frame.write_buffer(&mut b, 0, &[0; 16]).expect("write b");
+        frame.set_texture_slots(&b);
+    });
+    frames.settle().expect("settled");
+    drop(b);
+    for _ in 0..3 {
+        run(&mut frames, &mut image, &mut |_| {});
+    }
+
+    // Case 3: bind across both sets, then drop while frames are in flight and continue rendering.
+    let mut c = GpuBuffer::new(&device, 16, "slots c").expect("buffer c");
+    run(&mut frames, &mut image, &mut |frame| {
+        frame.write_buffer(&mut c, 0, &[0; 16]).expect("write c");
+        frame.set_texture_slots(&c);
+    });
+    run(&mut frames, &mut image, &mut |_| {});
+    drop(c);
+    for _ in 0..3 {
+        run(&mut frames, &mut image, &mut |_| {});
+    }
+
+    // Case 4: bind `d`, drop `d` during the same recording frame, then bind `e` before submit.
+    let mut d = Some(GpuBuffer::new(&device, 16, "slots d").expect("buffer d"));
+    let mut e = GpuBuffer::new(&device, 32, "slots e").expect("buffer e");
+    run(&mut frames, &mut image, &mut |frame| {
+        let mut first = d.take().expect("buffer d");
+        frame
+            .write_buffer(&mut first, 0, &[0; 16])
+            .expect("write d");
+        frame.set_texture_slots(&first);
+        drop(first);
+        frame.write_buffer(&mut e, 0, &[0; 32]).expect("write e");
+        frame.set_texture_slots(&e);
+    });
+    for _ in 0..3 {
+        run(&mut frames, &mut image, &mut |_| {});
+    }
+    drop(e);
+    frames.settle().expect("settled");
 }
 
 /// A pipeline's constants specialize its shaders: `sample.slang` specialized to invert draws what it

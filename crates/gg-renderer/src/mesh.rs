@@ -10,7 +10,7 @@ use gg_core::Result;
 use gg_core::math::{Mat4, Vec3, Vec4};
 #[cfg(doc)]
 use gg_gpu::Format;
-use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline};
+use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline, Texture as GpuTexture};
 use tracing::warn;
 
 use crate::ggx_coat::CoatTables;
@@ -38,7 +38,9 @@ pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};
 pub(crate) use scene::Change as SceneChange;
 pub use scene::Scene;
-use streaming::{Item, MaterialTable, MeshletTable, PlacedMeshlets, StandIns, TextureSlot};
+use streaming::{
+    Item, MaterialTable, MeshletTable, PlacedMeshlets, StandIns, TextureSlot, TextureSlotTable,
+};
 #[cfg(test)]
 pub(crate) use visibility::SPIRV as VISIBILITY_SPIRV;
 pub(crate) use visibility::{Motion, Normals, Shaded};
@@ -55,9 +57,17 @@ pub(crate) struct MeshPass {
     early: Early,
     /// By handle, once drawable.
     meshes: Vec<Held<GpuMesh>>,
-    /// By handle. The handle is also the texture's slot in the bindless sets.
+    /// By monotonic handle.
     textures: Vec<TextureSlot>,
-    /// What slots show until their images arrive. Dropped after `textures`, whose slots show them.
+    /// Freed placed GPU textures ready to reuse. Dropped before `stand_ins`.
+    free_gpu_textures: Vec<GpuTexture>,
+    /// Next unused placed bindless slot (`0..PLACED_TEXTURES`), used when `free_gpu_textures` is
+    /// empty.
+    next_placed_slot: u32,
+    /// Maps monotonic texture handles to physical bindless texture slots (set 0, binding 3).
+    texture_slots: TextureSlotTable,
+    /// What slots show until their images arrive. Dropped after `textures` and
+    /// `free_gpu_textures`, whose slots show them.
     stand_ins: StandIns,
     /// What's streaming, in the order added, each until it's drawable or removed. The queue keeps
     /// its memory, so a frame with nothing to stream allocates nothing.
@@ -105,6 +115,11 @@ pub(crate) struct MeshPass {
     /// The regions of a written texture's writes this frame, kept so writes allocate nothing once
     /// grown.
     regions: Vec<([u32; 2], [u32; 2])>,
+    /// Scratch buffer for remapping model draw material handles to table rows before uploading
+    /// per-frame `Draws::params`.
+    pub(super) params_scratch: Vec<u8>,
+    /// Material handles removed in the current frame, reused across frames to avoid allocations.
+    pub(super) removed_materials: Vec<u32>,
     /// Whether a run that doesn't fit was warned of ([`drawable`]). Only the first is.
     misfit_warned: AtomicBool,
     /// Whether unskinned model meshes keep what the path tracer builds their hierarchies from.
@@ -374,6 +389,8 @@ struct GpuMesh {
     vertex_size: usize,
     /// Where its meshlets are in the table, for a model's mesh that has them.
     meshlets: Option<PlacedMeshlets>,
+    /// Total meshlets allocated for this mesh in [`MeshletTable`], or 0 if it has none.
+    meshlet_count: u32,
     /// For a skinned model's mesh, its vertex count, which the skin pass moves.
     skinned: Option<u32>,
     /// For a model's mesh, its positions, which the path tracer reads in place.
@@ -420,12 +437,12 @@ impl MeshPass {
             early,
             meshes: Vec::new(),
             textures: Vec::new(),
+            free_gpu_textures: Vec::new(),
+            next_placed_slot: 0,
+            texture_slots: TextureSlotTable::new(),
             stand_ins: StandIns::new(device)?,
             streaming: VecDeque::new(),
-            materials: MaterialTable {
-                table: None,
-                entries: Vec::new(),
-            },
+            materials: MaterialTable::default(),
             coat: CoatTables::new(device)?,
             budget,
             culling: cull::Culling::new(),
@@ -435,17 +452,15 @@ impl MeshPass {
             scene: scene::Kept::default(),
             casters: casters::Casters::default(),
             kept_sprites: crate::kept_sprites::Table::default(),
-            meshlet_table: MeshletTable {
-                table: None,
-                entries: Vec::new(),
-                written: 0,
-            },
+            meshlet_table: MeshletTable::default(),
             skinned: Vec::new(),
             skinned_set: Vec::new(),
             uploaded: false,
             changes: 0,
             scene_changes: 0,
             regions: Vec::new(),
+            params_scratch: Vec::new(),
+            removed_materials: Vec::new(),
             misfit_warned: AtomicBool::new(false),
             keeps_sources,
         })
@@ -666,10 +681,61 @@ impl MeshPass {
         total
     }
 
+    /// Remaps model runs' material handles in `draws.params` to their GPU table rows.
+    ///
+    /// Returns `&draws.params` without copying when no run uses a model shader. Otherwise copies
+    /// into [`params_scratch`](Self::params_scratch) and patches bytes `0..4` of each model
+    /// instance's parameters with its resolved material table row.
+    pub(super) fn remap_draw_params<'a>(&'a mut self, draws: &'a Draws) -> &'a [u8] {
+        let has_model = draws.runs.iter().any(|run| {
+            run.particles.is_none()
+                && self
+                    .shaders
+                    .get(run.shader as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|s| s.model)
+        });
+        if !has_model {
+            return &draws.params;
+        }
+        self.params_scratch.clear();
+        self.params_scratch.extend_from_slice(&draws.params);
+        for run in &draws.runs {
+            if run.particles.is_some() {
+                continue;
+            }
+            let Some(shader) = self
+                .shaders
+                .get(run.shader as usize)
+                .and_then(Option::as_ref)
+                .filter(|s| s.model)
+            else {
+                continue;
+            };
+            let stride = shader.params_size;
+            let count = run.instances.len();
+            if stride < 4 || run.params.len() != stride * count {
+                continue;
+            }
+            let slice = &mut self.params_scratch[run.params.clone()];
+            for i in 0..count {
+                let at = i * stride;
+                let handle = u32::from_ne_bytes(
+                    slice[at..at + 4]
+                        .try_into()
+                        .expect("model params hold a 4-byte material handle"),
+                );
+                let row = self.materials.row(handle);
+                slice[at..at + 4].copy_from_slice(&row.to_ne_bytes());
+            }
+        }
+        &self.params_scratch
+    }
+
     /// Upper-bounds emitting triangles in the retained scene for arena sizing.
     pub(crate) fn traced_scene_emitters(&self) -> u64 {
         let glows = |material: u32| {
-            let entry = self.materials.entries.get(material as usize);
+            let entry = self.materials.entry(material);
             entry.is_some_and(model::Entry::glows)
         };
         let mut total = 0u64;
@@ -690,7 +756,7 @@ impl MeshPass {
     /// Upper-bounds emitting triangles in per-frame `draws` for arena sizing.
     pub(crate) fn traced_frame_emitters(&self, draws: &Draws) -> u64 {
         let glows = |material: u32| {
-            let entry = self.materials.entries.get(material as usize);
+            let entry = self.materials.entry(material);
             entry.is_some_and(model::Entry::glows)
         };
         let mut total = 0u64;
@@ -725,7 +791,7 @@ impl MeshPass {
         params: &[u8],
     ) -> TracedInstance {
         let drawn = model::model_draw(params);
-        let entry = self.materials.entries.get(drawn.material as usize);
+        let entry = self.materials.entry(drawn.material);
         let through = entry.is_some_and(model::Entry::lets_light_through);
         let glows = entry.is_some_and(model::Entry::glows);
         // Rays leave a solid's glass through its back faces, whatever its sides.
@@ -733,7 +799,7 @@ impl MeshPass {
         TracedInstance {
             mesh,
             transform,
-            material: drawn.material,
+            material: self.materials.row(drawn.material),
             tint: drawn.tint,
             emissive: drawn.emissive,
             both_faces: faces == Faces::Both || solid,

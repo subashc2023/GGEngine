@@ -7,9 +7,10 @@ use gg_gpu::SHADER_CAPABILITIES;
 
 use super::{
     ARRAY_STRIDE, BASE_INSTANCE, BASE_VERTEX, BINDING, BUFFER_BLOCK, BUILT_IN, DESCRIPTOR_SET,
-    DRAW_INDEX, FRAG_DEPTH, FRAGMENT, INPUT, INSTANCE_INDEX, LOCATION, MATRIX_STRIDE, Module,
-    OFFSET, OUTPUT, PHYSICAL_STORAGE_BUFFER, PUSH_CONSTANT, SAMPLE_MASK, STORAGE_BUFFER, Type,
-    UNIFORM, UNIFORM_CONSTANT, VERTEX, VERTEX_INDEX, Variable, instructions, words,
+    DIM_2D, DRAW_INDEX, FRAG_DEPTH, FRAGMENT, INPUT, INSTANCE_INDEX, LOCATION, MATRIX_STRIDE,
+    Module, NON_WRITABLE, OFFSET, OUTPUT, PHYSICAL_STORAGE_BUFFER, PUSH_CONSTANT, SAMPLE_MASK,
+    STORAGE_BUFFER, Type, UNIFORM, UNIFORM_CONSTANT, VERTEX, VERTEX_INDEX, Variable, instructions,
+    words,
 };
 use crate::mesh::{FrameData, Push};
 use crate::shader::Types;
@@ -152,14 +153,29 @@ const REFUSED_CAPABILITIES: [(u32, &str); 31] = [
 /// Each way `spirv`, as slangc compiled it, breaks the contract for `types`, a line each. Empty if
 /// it keeps to it.
 pub(in crate::shader) fn breaches(spirv: &[u8], types: &Types) -> Vec<String> {
+    check_breaches(spirv, types, true)
+}
+
+/// Like [`breaches`], for built-in engine shaders that are not rewritten by `bound_indices`
+/// (allowing `circle` and `line`, which sample only `Frame::split.depth` so slangc strips the
+/// unused `texture_slots` binding).
+#[cfg(test)]
+pub(in crate::shader) fn engine_breaches(spirv: &[u8], types: &Types) -> Vec<String> {
+    check_breaches(spirv, types, false)
+}
+
+fn check_breaches(spirv: &[u8], types: &Types, check_frame_slot_table: bool) -> Vec<String> {
     let Some(module) = Module::read(spirv) else {
         return vec!["it isn't SPIR-V the engine can read".to_owned()];
     };
     let mut breaches = Vec::new();
     check_decoration_groups(spirv, &mut breaches);
     module.check_entry_points(&mut breaches);
-    module.check_push_constants(types, &mut breaches);
-    module.check_resources(&mut breaches);
+    let reads_frame_past_eye = module.check_push_constants(types, &mut breaches);
+    module.check_resources(
+        check_frame_slot_table && reads_frame_past_eye,
+        &mut breaches,
+    );
     module.check_interfaces(&mut breaches);
     module.check_capabilities(&mut breaches);
     module.check_writes(&mut breaches);
@@ -333,20 +349,20 @@ impl Module {
         }
     }
 
-    fn check_push_constants(&self, types: &Types, breaches: &mut Vec<String>) {
+    fn check_push_constants(&self, types: &Types, breaches: &mut Vec<String>) -> bool {
         let blocks: Vec<&Variable> = (self.variables.iter())
             .filter(|variable| variable.storage == PUSH_CONSTANT)
             .collect();
         // slangc leaves them out of a shader that reads none.
         let block = match blocks[..] {
-            [] => return,
+            [] => return false,
             [block] => block,
             _ => {
                 breaches.push(format!(
                     "it has {} blocks of push constants, where the engine pushes one",
                     blocks.len()
                 ));
-                return;
+                return false;
             }
         };
         let block = self.pointee(block.ty, PUSH_CONSTANT);
@@ -354,8 +370,9 @@ impl Module {
             block.and_then(|block| Some((block, self.types.get(&block)?)))
         else {
             breaches.push("its push constants aren't a struct".to_owned());
-            return;
+            return false;
         };
+        let mut reads_frame_past_eye = false;
         for (member, &ty) in (0..).zip(members) {
             let name = self.member_name(block, member);
             let offset = self.member_decoration(block, member, OFFSET);
@@ -431,7 +448,7 @@ impl Module {
                         ));
                     }
                 }
-                Pushed::Frame => self.check_frame(ty, breaches),
+                Pushed::Frame => reads_frame_past_eye |= self.check_frame(ty, breaches),
                 Pushed::Draw | Pushed::Previous => {
                     let uint = matches!(
                         self.types.get(&ty),
@@ -449,32 +466,40 @@ impl Module {
                 }
             }
         }
+        reads_frame_past_eye
     }
 
     /// Checks that `pointer`, the frame data push constant's type, points at a prefix of what
-    /// [`FrameData`] lays out.
+    /// [`FrameData`] lays out, returning whether the prefix reaches past `eye` (`offset >= 56`).
     ///
     /// The prefix takes no more bytes, of 32-bit fields and addresses without padding. So a shader
     /// that reads the fields before those the engine adds at its end keeps to the contract.
-    fn check_frame(&self, pointer: u32, breaches: &mut Vec<String>) {
+    fn check_frame(&self, pointer: u32, breaches: &mut Vec<String>) -> bool {
         let size = size_of::<FrameData>();
         let Some(pointee) = self.pointee(pointer, PHYSICAL_STORAGE_BUFFER) else {
             breaches.push(
                 "its push constants hold the frame's data's address as what isn't an address"
                     .to_owned(),
             );
-            return;
+            return false;
         };
         let name = self.name(pointee);
         match self.packed_size(pointee, true) {
-            Ok(found) if found as usize <= size => {}
-            Ok(found) => breaches.push(format!(
-                "its frame's data, {name}, take {found} bytes, past the {size} the engine's take"
-            )),
-            Err(why) => breaches.push(format!(
-                "its frame's data, {name}, {why}, where the engine's have 32-bit fields and \
-                 addresses alone, without padding"
-            )),
+            Ok(found) if found as usize <= size => found as usize > offset_of!(FrameData, sky),
+            Ok(found) => {
+                breaches.push(format!(
+                    "its frame's data, {name}, take {found} bytes, past the {size} the engine's \
+                     take"
+                ));
+                false
+            }
+            Err(why) => {
+                breaches.push(format!(
+                    "its frame's data, {name}, {why}, where the engine's have 32-bit fields and \
+                     addresses alone, without padding"
+                ));
+                false
+            }
         }
     }
 
@@ -519,8 +544,10 @@ impl Module {
         }
     }
 
-    fn check_resources(&self, breaches: &mut Vec<String>) {
+    fn check_resources(&self, reads_frame_past_eye: bool, breaches: &mut Vec<String>) {
         let resources = [UNIFORM_CONSTANT, UNIFORM, STORAGE_BUFFER];
+        let mut has_2d_textures = false;
+        let mut has_texture_slots = false;
         for variable in &self.variables {
             if !resources.contains(&variable.storage) {
                 continue;
@@ -528,18 +555,52 @@ impl Module {
             let set = self.decoration(variable.id, DESCRIPTOR_SET);
             let binding = self.decoration(variable.id, BINDING);
             let pointee = self.pointee(variable.ty, variable.storage);
-            let element = pointee.and_then(|array| match self.types.get(&array) {
-                Some(&Type::RuntimeArray { element }) => self.types.get(&element),
-                _ => None,
-            });
-            let bindless = match (set, binding, element) {
-                (Some(0), Some(0), Some(Type::Image(image))) => {
-                    image.is_texture() && self.is_float(image.sampled)
+            let bindless = match (set, binding, variable.storage, pointee) {
+                (Some(0), Some(0), UNIFORM_CONSTANT, Some(array)) => {
+                    if let Some(&Type::RuntimeArray { element }) = self.types.get(&array)
+                        && let Some(Type::Image(image)) = self.types.get(&element)
+                        && image.is_texture()
+                        && self.is_float(image.sampled)
+                    {
+                        has_2d_textures |= image.dim == DIM_2D;
+                        true
+                    } else {
+                        false
+                    }
                 }
-                (Some(0), Some(1), Some(Type::Sampler)) => true,
+                (Some(0), Some(1), UNIFORM_CONSTANT, Some(array)) => {
+                    matches!(
+                        self.types.get(&array),
+                        Some(&Type::RuntimeArray { element })
+                            if matches!(self.types.get(&element), Some(Type::Sampler))
+                    )
+                }
+                (Some(0), Some(3), STORAGE_BUFFER, Some(block)) => {
+                    let readonly = self.decoration(variable.id, NON_WRITABLE).is_some()
+                        || self.member_decoration(block, 0, NON_WRITABLE).is_some();
+                    let valid = readonly
+                        && matches!(
+                            self.types.get(&block),
+                            Some(Type::Struct { members })
+                                if members.len() == 1
+                                    && matches!(
+                                        self.types.get(&members[0]),
+                                        Some(&Type::RuntimeArray { element })
+                                            if matches!(
+                                                self.types.get(&element),
+                                                Some(Type::Int {
+                                                    width: 32,
+                                                    signed: false,
+                                                })
+                                            )
+                                    )
+                        );
+                    has_texture_slots |= valid;
+                    valid
+                }
                 _ => false,
             };
-            if bindless && variable.storage == UNIFORM_CONSTANT {
+            if bindless {
                 continue;
             }
             let at = match (set, binding) {
@@ -549,11 +610,23 @@ impl Module {
             breaches.push(format!(
                 "it binds {}, {}, {at}, where a shader binds only the bindless set's \
                  `Texture2D textures[]`, `TextureCube cubes[]` or `Texture3D volumes[]` at set 0, \
-                 binding 0, and \
-                 `SamplerState samplers[]` or `SamplerComparisonState comparisons[]` at binding 1",
+                 binding 0, `SamplerState samplers[]` or `SamplerComparisonState comparisons[]` \
+                 at binding 1, and optionally `StructuredBuffer<uint> texture_slots` at binding 3",
                 self.resource(variable),
                 self.name(variable.id)
             ));
+        }
+        if reads_frame_past_eye && has_2d_textures && !has_texture_slots {
+            breaches.push(
+                "it reads `Frame` past `eye` (where raw 2D bindless slots such as `sky`, `brdf`, \
+                 `shadows.maps`, `ambient_occlusion`, `reflections`, `aerial` and `probes` live) \
+                 alongside 2D `textures[]` without binding `[[vk::binding(3, 0)]] \
+                 StructuredBuffer<uint> texture_slots`: bind `texture_slots` at set 0, binding 3 \
+                 and resolve user texture handles explicitly (`texture_slots[handle]`, matching \
+                 `shaders/mesh.slang`) so raw `Frame` 2D slots are not routed through \
+                 `texture_slots`"
+                    .to_owned(),
+            );
         }
     }
 
@@ -742,9 +815,10 @@ impl Module {
 
     fn check_writes(&self, breaches: &mut Vec<String>) {
         let through_address = self.written.iter().any(|pointer| {
-            (self.value_types.get(pointer))
-                .and_then(|ty| self.pointee(*ty, PHYSICAL_STORAGE_BUFFER))
-                .is_some()
+            self.value_types.get(pointer).is_some_and(|&ty| {
+                self.pointee(ty, PHYSICAL_STORAGE_BUFFER).is_some()
+                    || self.pointee(ty, STORAGE_BUFFER).is_some()
+            })
         });
         if through_address {
             breaches.push(
@@ -802,8 +876,9 @@ fn past(at: u32, count: u32, size: u32) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        MAGIC, NON_UNIFORM, OP_DECORATE, OP_ENTRY_POINT, OP_TYPE_FLOAT, OP_TYPE_INT,
-        OP_TYPE_POINTER, OP_TYPE_VECTOR, OP_VARIABLE,
+        DIM_CUBE, MAGIC, NON_UNIFORM, OP_CONSTANT, OP_DECORATE, OP_ENTRY_POINT, OP_MEMBER_DECORATE,
+        OP_TYPE_ARRAY, OP_TYPE_FLOAT, OP_TYPE_IMAGE, OP_TYPE_INT, OP_TYPE_MATRIX, OP_TYPE_POINTER,
+        OP_TYPE_RUNTIME_ARRAY, OP_TYPE_STRUCT, OP_TYPE_VECTOR, OP_VARIABLE,
     };
     use super::*;
 
@@ -874,5 +949,108 @@ mod tests {
             assert_eq!(found.len(), 1, "{found:?}");
             assert!(found[0].contains("decoration groups"), "{found:?}");
         }
+    }
+
+    /// Reading `Frame` past `eye` (`offset >= 56`) alongside 2D `textures[]` requires binding
+    /// `texture_slots` at set 0, binding 3; reading only up to `eye` or binding only cubes keeps
+    /// working without binding 3.
+    #[test]
+    fn frame_past_eye_with_2d_textures_requires_texture_slots_binding() {
+        let types = Types::of::<[f32; 3], [f32; 4]>();
+        let build = |frame_words: u32, dim: u32, with_slots: bool| {
+            let mut body = vec![
+                vec![
+                    OP_ENTRY_POINT,
+                    VERTEX,
+                    20,
+                    u32::from_le_bytes(*b"vert"),
+                    u32::from_le_bytes(*b"ex_m"),
+                    u32::from_le_bytes(*b"ain\0"),
+                ],
+                vec![
+                    OP_ENTRY_POINT,
+                    FRAGMENT,
+                    21,
+                    u32::from_le_bytes(*b"frag"),
+                    u32::from_le_bytes(*b"ment"),
+                    u32::from_le_bytes(*b"_mai"),
+                    u32::from_le_bytes(*b"n\0\0\0"),
+                    10,
+                    11,
+                ],
+                vec![OP_DECORATE, 10, LOCATION, 0],
+                vec![OP_DECORATE, 11, LOCATION, 1],
+                vec![OP_DECORATE, 42, DESCRIPTOR_SET, 0],
+                vec![OP_DECORATE, 42, BINDING, 0],
+                // Push constants struct (id 35): clip_from_world, vertices, transforms, ids,
+                // params, view, frame.
+                vec![OP_MEMBER_DECORATE, 35, 0, OFFSET, 0],
+                vec![OP_MEMBER_DECORATE, 35, 0, MATRIX_STRIDE, 16],
+                vec![OP_MEMBER_DECORATE, 35, 1, OFFSET, 64],
+                vec![OP_MEMBER_DECORATE, 35, 2, OFFSET, 72],
+                vec![OP_MEMBER_DECORATE, 35, 3, OFFSET, 80],
+                vec![OP_MEMBER_DECORATE, 35, 4, OFFSET, 88],
+                vec![OP_MEMBER_DECORATE, 35, 5, OFFSET, 96],
+                vec![OP_MEMBER_DECORATE, 35, 6, OFFSET, 104],
+                // Frame struct (id 33): single array of `frame_words` uints at offset 0.
+                vec![OP_MEMBER_DECORATE, 33, 0, OFFSET, 0],
+                vec![OP_DECORATE, 32, ARRAY_STRIDE, 4],
+                // Base types and fragment outputs.
+                vec![OP_TYPE_FLOAT, 1, 32],
+                vec![OP_TYPE_VECTOR, 2, 1, 4],
+                vec![OP_TYPE_INT, 3, 32, 0],
+                vec![OP_TYPE_VECTOR, 4, 3, 2],
+                vec![OP_TYPE_POINTER, 5, OUTPUT, 2],
+                vec![OP_TYPE_POINTER, 6, OUTPUT, 4],
+                vec![OP_VARIABLE, 5, 10, OUTPUT],
+                vec![OP_VARIABLE, 6, 11, OUTPUT],
+                // Push constant member types.
+                vec![OP_TYPE_MATRIX, 22, 2, 4],
+                vec![OP_TYPE_VECTOR, 23, 1, 3],
+                vec![OP_TYPE_VECTOR, 24, 1, 2],
+                vec![OP_TYPE_POINTER, 25, PHYSICAL_STORAGE_BUFFER, 23],
+                vec![OP_TYPE_POINTER, 26, PHYSICAL_STORAGE_BUFFER, 22],
+                vec![OP_TYPE_POINTER, 27, PHYSICAL_STORAGE_BUFFER, 4],
+                vec![OP_TYPE_POINTER, 28, PHYSICAL_STORAGE_BUFFER, 2],
+                vec![OP_CONSTANT, 3, 31, frame_words],
+                vec![OP_TYPE_ARRAY, 32, 3, 31],
+                vec![OP_TYPE_STRUCT, 33, 32],
+                vec![OP_TYPE_POINTER, 34, PHYSICAL_STORAGE_BUFFER, 33],
+                vec![OP_TYPE_STRUCT, 35, 22, 25, 26, 27, 28, 24, 34],
+                vec![OP_TYPE_POINTER, 36, PUSH_CONSTANT, 35],
+                vec![OP_VARIABLE, 36, 37, PUSH_CONSTANT],
+                // Bindless textures[] at set 0, binding 0.
+                vec![OP_TYPE_IMAGE, 39, 1, dim, 0, 0, 0, 1, 0],
+                vec![OP_TYPE_RUNTIME_ARRAY, 40, 39],
+                vec![OP_TYPE_POINTER, 41, UNIFORM_CONSTANT, 40],
+                vec![OP_VARIABLE, 41, 42, UNIFORM_CONSTANT],
+            ];
+            if with_slots {
+                body.extend([
+                    vec![OP_DECORATE, 53, DESCRIPTOR_SET, 0],
+                    vec![OP_DECORATE, 53, BINDING, 3],
+                    vec![OP_DECORATE, 53, NON_WRITABLE],
+                    vec![OP_TYPE_RUNTIME_ARRAY, 50, 3],
+                    vec![OP_TYPE_STRUCT, 51, 50],
+                    vec![OP_TYPE_POINTER, 52, STORAGE_BUFFER, 51],
+                    vec![OP_VARIABLE, 52, 53, STORAGE_BUFFER],
+                ]);
+            }
+            breaches(&assemble(&body), &types)
+        };
+
+        // 56 bytes (14 words, through `eye`) + 2D textures[] without binding 3 is valid.
+        assert!(build(14, DIM_2D, false).is_empty());
+
+        // 60 bytes (15 words, reaching `sky`) + 2D textures[] without binding 3 is refused.
+        let refused = build(15, DIM_2D, false);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].contains("texture_slots"), "{refused:?}");
+
+        // Binding `texture_slots` at set 0, binding 3 makes it valid.
+        assert!(build(15, DIM_2D, true).is_empty());
+
+        // Cubes alone (no 2D textures[]) stay valid without binding 3.
+        assert!(build(15, DIM_CUBE, false).is_empty());
     }
 }

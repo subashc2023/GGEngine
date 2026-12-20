@@ -16,10 +16,12 @@ use std::sync::PoisonError;
 
 use super::hashed::{BLOCK as ROWS, HELD, NAMED, Stale};
 use super::id::mix64;
-use super::table::ComponentId;
+use super::table::{AnyColumn, ComponentId};
 use super::{Entity, EntityId, World};
 use crate::cell_state::{Cell, CellState, Seen};
-use crate::reflect::Reflect;
+use crate::reflect::{Reflect, Shape, Type, TypeIndex, Types, Value};
+#[doc(hidden)]
+pub use crate::registry::AssetRefs;
 use crate::registry::Counts;
 use crate::{Font, Model, Prefab};
 use gg_renderer::Texture;
@@ -89,6 +91,8 @@ pub struct Digest<'w> {
     held: Option<&'w mut Held>,
     /// The bytes written so far, while it measures; `None` while it hashes.
     measured: Option<u64>,
+    /// Collects texture and model handles instead of hashing or measuring when `Some`.
+    collect: Option<&'w mut AssetRefs>,
 }
 
 /// The slots of the entities a row's kept terms read, so a death makes stale only the terms that
@@ -190,6 +194,9 @@ impl Digest<'_> {
     /// Takes in `word`, or counts its 8 bytes while measuring.
     #[doc(hidden)]
     pub fn word(&mut self, word: u64) {
+        if self.collect.is_some() {
+            return;
+        }
         match &mut self.measured {
             Some(bytes) => *bytes = bytes.saturating_add(8),
             None => self.state = absorb(self.state, word),
@@ -234,6 +241,9 @@ impl Digest<'_> {
     /// Writes the number of bytes, then each 8 bytes, little-endian. A measure counts the number
     /// and the bytes, without reading them.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+        if self.collect.is_some() {
+            return;
+        }
         match &mut self.measured {
             Some(measured) => *measured = measured.saturating_add(8 + bytes.len() as u64),
             None => self.state = absorb_bytes(self.state, bytes),
@@ -243,6 +253,9 @@ impl Digest<'_> {
     /// Writes `entity` by its ID; 0 if dead or hidden. A client's load of a view without the
     /// entity finds it dead.
     pub(crate) fn entity(&mut self, entity: Entity) {
+        if self.collect.is_some() {
+            return;
+        }
         if self.measuring() {
             self.word(0);
             return;
@@ -265,6 +278,10 @@ impl Digest<'_> {
     /// ID file hashes as before. A measure counts a word, the handle a component holds, so names
     /// never change it.
     pub(crate) fn texture(&mut self, texture: Texture) {
+        if let Some(collect) = &mut self.collect {
+            collect.textures.push(texture);
+            return;
+        }
         if self.measuring() {
             self.word(0);
             return;
@@ -278,6 +295,10 @@ impl Digest<'_> {
 
     /// Writes `model` by its name, like a texture.
     pub(crate) fn model(&mut self, model: Model) {
+        if let Some(collect) = &mut self.collect {
+            collect.models.push(model);
+            return;
+        }
         if self.measuring() {
             self.word(0);
             return;
@@ -289,6 +310,9 @@ impl Digest<'_> {
 
     /// Writes `font` by its name, like a texture.
     pub(crate) fn font(&mut self, font: Font) {
+        if self.collect.is_some() {
+            return;
+        }
         if self.measuring() {
             self.word(0);
             return;
@@ -300,6 +324,10 @@ impl Digest<'_> {
 
     /// Writes `prefab` by its name, like a texture.
     pub(crate) fn prefab(&mut self, prefab: Prefab) {
+        if let Some(collect) = &mut self.collect {
+            collect.prefabs.push(prefab);
+            return;
+        }
         if self.measuring() {
             self.word(0);
             return;
@@ -488,6 +516,7 @@ pub(super) fn term(
         reads: 0,
         held,
         measured: None,
+        collect: None,
     };
     digest(&mut to);
     *reads |= to.reads;
@@ -510,6 +539,7 @@ pub fn measure(world: &World, value: &dyn Reflect) -> u64 {
         reads: 0,
         held: None,
         measured: Some(0),
+        collect: None,
     };
     value.digest(&mut to);
     to.measured.unwrap_or(0)
@@ -834,6 +864,198 @@ impl World {
         hashes
             .unwrap_or_else(PoisonError::into_inner)
             .reparented(slot);
+    }
+
+    /// How many times entities have spawned, died, or returned in this world.
+    #[doc(hidden)]
+    pub fn lives_count(&self) -> u64 {
+        self.lives
+    }
+
+    /// Appends every [`Texture`], [`Model`] and [`Prefab`] referenced by reflected components of
+    /// living entities.
+    #[doc(hidden)]
+    pub fn live_referenced_assets(&self, out: &mut AssetRefs) {
+        let _zone = gg_core::zone!();
+        for table in &self.tables {
+            let rows = table.entities().len();
+            if rows == 0 {
+                continue;
+            }
+            for (&component, column) in table.components().iter().zip(table.columns()) {
+                collect_column_assets(self, component, &**column, 0..rows, out);
+            }
+        }
+    }
+
+    /// Appends every [`Texture`], [`Model`] and [`Prefab`] referenced by `roots` and their living
+    /// descendants.
+    #[doc(hidden)]
+    pub fn entities_referenced_assets(&self, roots: &[Entity], out: &mut AssetRefs) {
+        let _zone = gg_core::zone!();
+        let mut walk: Vec<Entity> = roots.to_vec();
+        while let Some(entity) = walk.pop() {
+            let Ok(at) = self.locate(entity) else {
+                continue;
+            };
+            let table = &self.tables[at.table as usize];
+            for (&component, column) in table.components().iter().zip(table.columns()) {
+                collect_column_assets(
+                    self,
+                    component,
+                    &**column,
+                    std::iter::once(at.row as usize),
+                    out,
+                );
+            }
+            walk.extend(self.children(entity).expect("alive"));
+        }
+    }
+}
+
+impl Types {
+    /// Whether a reflected value of type `ty` can hold a [`Texture`], [`Model`] or [`Prefab`].
+    #[doc(hidden)]
+    pub fn has_gpu_assets(&self, ty: TypeIndex) -> bool {
+        let mut seen = Vec::new();
+        self.named_has_gpu_assets(ty, &mut seen)
+    }
+
+    fn type_has_gpu_assets(&self, ty: &Type, seen: &mut Vec<TypeIndex>) -> bool {
+        match ty {
+            Type::Texture | Type::Model | Type::Prefab => true,
+            Type::Option(inner) | Type::List(inner) | Type::Array(inner, _) => {
+                self.type_has_gpu_assets(inner, seen)
+            }
+            Type::Named(index) => self.named_has_gpu_assets(*index, seen),
+            _ => false,
+        }
+    }
+
+    fn named_has_gpu_assets(&self, index: TypeIndex, seen: &mut Vec<TypeIndex>) -> bool {
+        if seen.contains(&index) {
+            return false;
+        }
+        seen.push(index);
+        match &self.info(index).shape {
+            Shape::Struct { fields, .. } => fields
+                .iter()
+                .any(|field| self.type_has_gpu_assets(&field.ty, seen)),
+            Shape::Enum(variants) => variants.iter().any(|variant| {
+                variant
+                    .fields
+                    .iter()
+                    .any(|field| self.type_has_gpu_assets(&field.ty, seen))
+            }),
+            Shape::Opaque => false,
+        }
+    }
+}
+
+/// Appends every [`Texture`] and [`Model`] referenced by `rows` of `column` when `component` can
+/// hold GPU assets.
+pub(super) fn collect_column_assets(
+    world: &World,
+    component: ComponentId,
+    column: &dyn AnyColumn,
+    rows: impl Iterator<Item = usize>,
+    out: &mut AssetRefs,
+) {
+    let Type::Named(index) = world.components.ty(component) else {
+        return;
+    };
+    let types = world.components.types();
+    if !types.has_gpu_assets(index) {
+        return;
+    }
+    match &types.info(index).shape {
+        Shape::Struct { fields, .. } => {
+            let mut seen = Vec::new();
+            if fields.len() <= 64 {
+                let mut mask = 0u64;
+                for (i, field) in fields.iter().enumerate() {
+                    seen.clear();
+                    if types.type_has_gpu_assets(&field.ty, &mut seen) {
+                        mask |= 1u64 << i;
+                    }
+                }
+                if mask == 0 {
+                    return;
+                }
+                let mut to = Digest {
+                    state: 0,
+                    world,
+                    hidden: &[],
+                    reads: 0,
+                    held: None,
+                    measured: None,
+                    collect: Some(out),
+                };
+                for row in rows {
+                    let mut bits = mask;
+                    while bits != 0 {
+                        let i = bits.trailing_zeros();
+                        bits &= bits - 1;
+                        if let Some(part) = column.part(row, i) {
+                            part.digest(&mut to);
+                        }
+                    }
+                }
+            } else {
+                let mut indices = Vec::new();
+                for (i, field) in fields.iter().enumerate() {
+                    seen.clear();
+                    if types.type_has_gpu_assets(&field.ty, &mut seen) {
+                        indices.push(i as u32);
+                    }
+                }
+                if indices.is_empty() {
+                    return;
+                }
+                let mut to = Digest {
+                    state: 0,
+                    world,
+                    hidden: &[],
+                    reads: 0,
+                    held: None,
+                    measured: None,
+                    collect: Some(out),
+                };
+                for row in rows {
+                    for &i in &indices {
+                        if let Some(part) = column.part(row, i) {
+                            part.digest(&mut to);
+                        }
+                    }
+                }
+            }
+        }
+        Shape::Enum(_) => {
+            for row in rows {
+                collect_value_assets(&column.value(row), out);
+            }
+        }
+        Shape::Opaque => {}
+    }
+}
+
+fn collect_value_assets(value: &Value, out: &mut AssetRefs) {
+    match value {
+        Value::Texture(texture) => out.textures.push(*texture),
+        Value::Model(model) => out.models.push(*model),
+        Value::Prefab(prefab) => out.prefabs.push(*prefab),
+        Value::Option(Some(inner)) => collect_value_assets(inner, out),
+        Value::List(items) => {
+            for item in items {
+                collect_value_assets(item, out);
+            }
+        }
+        Value::Struct(fields) | Value::Variant(_, fields) => {
+            for (_, field) in fields {
+                collect_value_assets(field, out);
+            }
+        }
+        _ => {}
     }
 }
 

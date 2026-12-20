@@ -31,7 +31,12 @@ impl MeshPass {
     /// Copies `draws`' transforms, IDs and parameters into the frame.
     ///
     /// Each array is copied once, for every pass and the culling.
-    pub(crate) fn upload_draws(frame: &mut Frame<'_>, draws: &Draws) -> Result<Uploaded> {
+    pub(crate) fn upload_draws(
+        &mut self,
+        frame: &mut Frame<'_>,
+        draws: &Draws,
+    ) -> Result<Uploaded> {
+        let params = self.remap_draw_params(draws);
         // An upload per array, so each starts 16-byte aligned.
         let mut address = |bytes: &[u8]| -> Result<u64> {
             Ok(if bytes.is_empty() {
@@ -43,7 +48,7 @@ impl MeshPass {
         Ok(Uploaded {
             transforms: address(bytemuck::cast_slice(&draws.transforms))?,
             ids: address(bytemuck::cast_slice(&draws.ids))?,
-            params: address(&draws.params)?,
+            params: address(params)?,
             slots: address(bytemuck::cast_slice(&draws.slots))?,
         })
     }
@@ -886,6 +891,9 @@ pub(crate) struct FrameData {
     /// ([`ReflectionPlanesData`](crate::reflections::ReflectionPlanesData)). All zeros without
     /// reflections, and in passes that don't shade the view.
     pub(crate) reflection_planes: crate::reflections::ReflectionPlanesData,
+    /// Cosine and sine of an image sky's rotation about +Y (`[1.0, 0.0]` when unturned or under an
+    /// atmosphere), for turning world directions into the unturned sky cube.
+    pub(crate) sky_turn: [f32; 2],
 }
 
 const _: () = {
@@ -904,5 +912,6 @@ const _: () = {
     assert!(offset_of!(FrameData, split) == 864);
     assert!(offset_of!(FrameData, probes) == 872);
     assert!(offset_of!(FrameData, reflection_planes) == 984);
-    assert!(size_of::<FrameData>() == 1008);
+    assert!(offset_of!(FrameData, sky_turn) == 1008);
+    assert!(size_of::<FrameData>() == 1016);
 };

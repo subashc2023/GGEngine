@@ -291,7 +291,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     Corner corner = push.vertices[index];
     Sprite sprite = sprite_at(instance);
     uint width, height;
-    textures[NonUniformResourceIndex(sprite.texture)].GetDimensions(width, height);
+    textures[NonUniformResourceIndex(texture_slot(sprite.texture))].GetDimensions(width, height);
     float2 size = float2(width, height);
     float4x4 transform = transform_at(instance);
     float3 shift = float3(0.0);
@@ -303,8 +303,8 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     out.position = mul(push.clip_from_world, world);
 #if defined(CUT)
     uint shown_width, shown_height;
-    textures[NonUniformResourceIndex(sprite.before_texture)].GetDimensions(shown_width,
-                                                                           shown_height);
+    textures[NonUniformResourceIndex(texture_slot(sprite.before_texture))]
+        .GetDimensions(shown_width, shown_height);
     float2 before_size = float2(shown_width, shown_height);
     // Its own transform for an untracked sprite, so it moves only with the view. Each draw of the
     // frame's has no other: `push.previous` reads its own.
@@ -417,7 +417,7 @@ float changed(Sprite sprite, Varyings input, SharpCoord before_c, float4 shown, 
         && all(sprite.before_bottom_right == sprite.bottom_right)) {
         return 0.0;
     }
-    Texture2D texture = textures[NonUniformResourceIndex(sprite.before_texture)];
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.before_texture))];
     float4 was = sample_sprite(texture, sprite.sampler, before_c, input.before_inside,
                                input.before_tex_size, across, down)
         * sprite.color;
@@ -430,7 +430,7 @@ MarkedTargets shown(Varyings input) {
     Sprite sprite = sprite_at(input.instance);
     // A draw's sprites sample their own textures, so the index can differ across it. Sampling
     // decodes sRGB to linear.
-    Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.texture))];
     // Before any branch, so derivatives hold across 2x2 quads and lit maps sample at the same mip.
     float bias = push.frame.mip_bias;
     float2 across = ddx(input.uv) * exp2(bias);
@@ -501,7 +501,7 @@ MarkedTargets shown(Varyings input) {
     float2 map_uv = rim ? clamp(input.uv, input.inside.xy, input.inside.zw) : c.uv;
     float2 mapped = float2(0.0);
     if ((sprite.flags & NORMAL_MAP) != 0) {
-        Texture2D normals = textures[NonUniformResourceIndex(sprite.normal_map)];
+        Texture2D normals = textures[NonUniformResourceIndex(texture_slot(sprite.normal_map))];
         mapped = linear_to_srgb(saturate(normals.SampleGrad(map_sampler, map_uv, across, down).rgb))
                      .xy
             * 2.0
@@ -511,7 +511,7 @@ MarkedTargets shown(Varyings input) {
     // Rough, not metallic and unoccluded without a map.
     float4 surface = float4(1.0, 1.0, 0.0, 1.0);
     if ((sprite.flags & SURFACE_MAP) != 0) {
-        Texture2D surfaces = textures[NonUniformResourceIndex(sprite.surface_map)];
+        Texture2D surfaces = textures[NonUniformResourceIndex(texture_slot(sprite.surface_map))];
         surface.rgb =
             linear_to_srgb(saturate(surfaces.SampleGrad(map_sampler, map_uv, across, down).rgb));
     }
@@ -555,7 +555,7 @@ Targets canvas_main(Varyings input) {
 [shader("fragment")]
 void shadow_main(Varyings input) {
     Sprite sprite = sprite_at(input.instance);
-    Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.texture))];
     float bias = push.frame.mip_bias;
     float2 across = ddx(input.uv) * exp2(bias);
     float2 down = ddy(input.uv) * exp2(bias);

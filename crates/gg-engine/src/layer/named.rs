@@ -59,7 +59,30 @@ impl Context {
         let mut failed = Vec::new();
         for asset in &names {
             let named = asset.as_deref();
-            if self.project.assets.has(&named) || tried.contains(&named) {
+            if self.project.assets.has(&named) {
+                if !self.scene.cells.assets.loading_cell {
+                    match named {
+                        Asset::Texture(name) => {
+                            if let Some(texture) = self.project.assets.live_texture(name) {
+                                self.pin_texture(texture);
+                            }
+                        }
+                        Asset::Model(name) => {
+                            if let Some(model) = self.project.assets.live_model(name) {
+                                self.pin_model(model);
+                            }
+                        }
+                        Asset::Prefab(name) => {
+                            if let Some(prefab) = self.project.assets.prefab(name) {
+                                self.pin_prefab(prefab);
+                            }
+                        }
+                        Asset::Font(_) => {}
+                    }
+                }
+                continue;
+            }
+            if tried.contains(&named) {
                 continue;
             }
             tried.push(named);
@@ -120,6 +143,7 @@ impl Context {
                 match self.project.assets.live_texture(&named) {
                     Some(texture) => {
                         self.alias(texture, &name.into());
+                        self.pin_texture_if_not_cell(texture);
                         Ok(())
                     }
                     None => {
@@ -174,6 +198,7 @@ impl Context {
                     self.add_assets(|assets| assets.alias_model(model, named.into()));
                 }
             }
+            self.pin_model_if_not_cell(model);
             Ok(())
         });
         (Some(path), loaded)
@@ -226,6 +251,9 @@ impl Context {
                     self.add_assets(|assets| assets.alias_prefab(prefab, named.into()));
                 }
             }
+            if !self.scene.cells.assets.loading_cell {
+                self.pin_prefab(prefab);
+            }
             Ok(())
         });
         (Some(path), loaded)
@@ -250,6 +278,10 @@ impl Context {
     ///   does so only while this run's notes are the snapshot's up to that line. A texture or model
     ///   goes only if the one at its index loaded from the line's path and isn't removed already.
     pub(crate) fn load_restored(&mut self, lines: &[String]) {
+        // Leave replayed snapshot assets unpinned; non-streamed roots are pinned once the world
+        // restores, so streamed cell-only assets remain eligible for eviction when cells leave.
+        let was_loading_cell = self.scene.cells.assets.loading_cell;
+        self.scene.cells.assets.loading_cell = true;
         let ours = self.project.assets.added();
         let common = (lines.iter().zip(ours))
             .take_while(|&(theirs, ours)| **theirs == **ours)
@@ -310,6 +342,7 @@ impl Context {
             let added = self.project.assets.added();
             lined_up &= added.len() == at + 1 && *added[at] == **line;
         }
+        self.scene.cells.assets.loading_cell = was_loading_cell;
     }
 
     /// Like [`load_named`](Self::load_named), for each unloaded asset that scene `text` names.
@@ -489,6 +522,7 @@ impl Context {
         for named in [path, name] {
             self.alias(texture, &named.into());
         }
+        self.pin_texture_if_not_cell(texture);
         Ok(())
     }
 
@@ -592,6 +626,7 @@ impl Context {
         self.add_assets(|assets| assets.add_texture(texture, path.clone(), named));
         self.alias(texture, &name.into());
         self.added("texture", &path);
+        self.pin_texture_if_not_cell(texture);
         warn!(
             code = codes::ASSET_STAND_IN.as_str(),
             name,
@@ -616,12 +651,14 @@ impl Context {
             }
             None => (name.into(), name.into()),
         };
-        self.add_assets(|assets| {
+        let model = self.add_assets(|assets| {
             let model = assets.add_model(path.clone(), named, Nodes::default());
             assets.alias_model(model, name.into());
+            model
         });
         self.project.loaded.made.push(Made::default());
         self.added("model", &format!("{path} {}", model_types()));
+        self.pin_model_if_not_cell(model);
         warn!(
             code = codes::ASSET_STAND_IN.as_str(),
             name,

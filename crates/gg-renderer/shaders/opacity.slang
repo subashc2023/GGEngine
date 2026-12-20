@@ -124,7 +124,7 @@ uint state_of(Triangle triangle, float2 p0, float2 p1, float2 p2) {
     float2 uv1 = w1.x * triangle.a.uv + w1.y * triangle.b.uv + w1.z * triangle.c.uv;
     float2 uv2 = w2.x * triangle.a.uv + w2.y * triangle.b.uv + w2.z * triangle.c.uv;
     uint2 at = material.textures[0];
-    Texture2D texture = textures[NonUniformResourceIndex(at.x)];
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(at.x))];
     SamplerState sampler = samplers[NonUniformResourceIndex(at.y)];
     uint width, height;
     texture.GetDimensions(width, height);

@@ -379,7 +379,7 @@ pub(crate) enum Reloaded {
     },
     Cells {
         folder: String,
-        listed: Arc<[crate::cells::Cell]>,
+        listed: Arc<crate::cells::CellIndex>,
     },
 }
 

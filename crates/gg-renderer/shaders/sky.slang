@@ -7,6 +7,13 @@
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
+[[vk::binding(3, 0)]] StructuredBuffer<uint> texture_slots;
+
+uint texture_slot(uint handle) {
+    uint count, stride;
+    texture_slots.GetDimensions(count, stride);
+    return handle < count ? texture_slots[handle] : 0u;
+}
 
 struct Push {
     // From clip space to the ways the view sees, turned back by the sky's rotation into the
@@ -49,7 +56,7 @@ Targets fragment_main(Varyings input) {
     // The near plane, reversed depth 1, which perspective's inverse takes to a point.
     float4 point = mul(push.world_from_clip, float4(input.clip, 1.0, 1.0));
     float3 way = normalize(point.xyz / point.w);
-    Texture2D sky = textures[push.sky];
+    Texture2D sky = textures[texture_slot(push.sky)];
     uint width, height;
     sky.GetDimensions(width, height);
     float3 color = equirect(sky, samplers[LINEAR_REPEAT], float2(width, height), way);

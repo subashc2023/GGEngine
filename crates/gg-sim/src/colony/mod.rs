@@ -39,7 +39,7 @@ mod tests;
 mod walk;
 mod work;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use gg_core::math::DAffine3;
@@ -75,6 +75,17 @@ const CORRIDOR_ROOM: usize = 512;
 /// The most regions [`World::connected`](WorldColony::connected) floods before it answers `None`.
 const REACH_MOST: usize = 65_536;
 
+/// Most unique room-affected chunks buffered for [`TileFields`](crate::TileFields) before falling
+/// back to a full reseed.
+const FIELDS_AFFECTED_CAP: usize = 4096;
+
+/// Process-unique nonzero counter stamped whenever a grid's [`Rooms`] cache is created or cleared.
+static NEXT_ROOMS_RESET: AtomicU64 = AtomicU64::new(1);
+
+fn next_rooms_reset() -> u64 {
+    NEXT_ROOMS_RESET.fetch_add(1, Ordering::Relaxed)
+}
+
 /// What the colony keeps about a grid.
 struct GridState {
     entity: Entity,
@@ -91,15 +102,27 @@ struct GridState {
     edits: TileEdits,
     /// Its decks' edits, as last looked.
     deck_edits: TileEdits,
-    /// The tiles its footprints block, and their digest, as last looked. Empty unless it
-    /// `reads_footprints`.
+    /// The tiles its footprints block, and the `(grid_gen, solid_epoch)` last seen. Empty unless
+    /// it `reads_footprints`.
     footprints: TileEdits,
-    footprint_digest: u64,
+    footprint_seen: Option<(u64, u64)>,
     /// Whether solid footprints block its tiles: the colony's do; drawing's rooms, which only walls
     /// and doors bound, don't.
     reads_footprints: bool,
     regions: Regions,
     rooms: Rooms,
+    /// Last seen [`PathGrid::room_most`], to detect changes even before the first room flood.
+    room_most: Option<u32>,
+    /// Process-unique nonzero generation bumped whenever `rooms` is cleared as a whole.
+    rooms_reset: u64,
+    /// Chunks whose rooms were invalidated in the most recent sync.
+    rooms_affected: Vec<ChunkKey>,
+    /// Whether `fields_affected` accumulates room invalidations for `TileFields`.
+    track_fields: bool,
+    /// Chunks whose rooms were invalidated since `TileFields` last drained them.
+    fields_affected: Vec<ChunkKey>,
+    /// Whether `fields_affected` exceeded [`FIELDS_AFFECTED_CAP`] since last drained.
+    fields_overflow: bool,
     /// Chunks whose tiles changed since walkers last looked at their paths, in order, each once.
     changed: Vec<ChunkKey>,
     /// Whether every walker should look at its path: the world was copied, or the grid changed
@@ -121,10 +144,16 @@ impl GridState {
             edits: TileEdits::default(),
             deck_edits: TileEdits::default(),
             footprints: TileEdits::default(),
-            footprint_digest: 0,
+            footprint_seen: None,
             reads_footprints: true,
             regions: Regions::default(),
             rooms: Rooms::default(),
+            room_most: None,
+            rooms_reset: next_rooms_reset(),
+            rooms_affected: Vec::new(),
+            track_fields: false,
+            fields_affected: Vec::new(),
+            fields_overflow: false,
             changed: Vec::new(),
             all: true,
             placed: DAffine3::IDENTITY,
@@ -140,6 +169,17 @@ impl GridState {
         self.placed = world
             .global_transform(grid)
             .map_or(DAffine3::IDENTITY, |placed| placed.matrix);
+        if let Some(most) = world.get::<PathGrid>(grid).map(|path| path.room_most) {
+            let was = self.rooms.most();
+            if (was != 0 && was != most) || self.room_most.is_some_and(|prev| prev != most) {
+                self.rooms.clear();
+                self.rooms_reset = next_rooms_reset();
+                self.rooms_affected.clear();
+                self.fields_affected.clear();
+                self.fields_overflow = false;
+            }
+            self.room_most = Some(most);
+        }
         let start = self.changed.len();
         if self.reads_footprints {
             self.sync_footprints(world, fresh);
@@ -197,20 +237,18 @@ impl GridState {
         false
     }
 
-    /// Brings the tiles its footprints block up to date, noting the chunks that changed unless
-    /// the world is `fresh`. It costs a look at the grid's children, and more only when a solid
-    /// footprint changed.
+    /// Brings the tiles its footprints block up to date from
+    /// [`FootprintIndex`](crate::footprint::FootprintIndex), noting the chunks that changed unless
+    /// the world is `fresh`.
     fn sync_footprints(&mut self, world: &World, fresh: bool) {
-        let digest = crate::footprint::digest_on(world, self.entity);
-        if !fresh && digest == self.footprint_digest {
-            return;
-        }
-        self.footprint_digest = digest;
-        let blocked = crate::footprint::blocked(world, self.entity);
-        if !fresh {
-            blocked.changed_from(&self.footprints, &mut self.changed);
-        }
-        self.footprints = blocked;
+        crate::footprint::sync_colony_grid(
+            world,
+            self.entity,
+            fresh,
+            &mut self.footprint_seen,
+            &mut self.footprints,
+            &mut self.changed,
+        );
     }
 
     /// Forgets every region and room, for tiles read another way.
@@ -218,6 +256,10 @@ impl GridState {
         self.digest = digest;
         self.regions.clear();
         self.rooms.clear();
+        self.rooms_reset = next_rooms_reset();
+        self.rooms_affected.clear();
+        self.fields_affected.clear();
+        self.fields_overflow = false;
         self.changed.clear();
         self.all = true;
     }
@@ -225,14 +267,44 @@ impl GridState {
     /// Makes again the regions of the chunks noted changed from `start` on, and forgets the rooms
     /// reaching them.
     fn remake(&mut self, start: usize, source: &Source<'_>) {
+        if self.changed.len() == start {
+            return;
+        }
+        let affected_start = self.rooms_affected.len();
         for &key in &self.changed[start..] {
             self.regions.remake(key, source);
-            self.rooms.changed(key);
+            self.rooms.changed(key, &mut self.rooms_affected);
         }
-        if self.changed.len() > start {
-            self.changed.sort_unstable_by_key(|&[x, y]| (y, x));
-            self.changed.dedup();
+        // Sort and dedup newly affected chunks before accumulating for TileFields.
+        self.rooms_affected[affected_start..].sort_unstable_by_key(|&[x, y]| (y, x));
+        let mut write = affected_start;
+        for read in affected_start..self.rooms_affected.len() {
+            let key = self.rooms_affected[read];
+            if write == affected_start || self.rooms_affected[write - 1] != key {
+                self.rooms_affected[write] = key;
+                write += 1;
+            }
         }
+        self.rooms_affected.truncate(write);
+        if self.track_fields && !self.fields_overflow {
+            let added = &self.rooms_affected[affected_start..];
+            if self.fields_affected.len() + added.len() > FIELDS_AFFECTED_CAP {
+                self.fields_affected.sort_unstable_by_key(|&[x, y]| (y, x));
+                self.fields_affected.dedup();
+            }
+            if self.fields_affected.len() + added.len() > FIELDS_AFFECTED_CAP {
+                self.fields_affected.clear();
+                self.fields_overflow = true;
+            } else {
+                self.fields_affected.extend_from_slice(added);
+            }
+        }
+        if self.reads_footprints {
+            // Colony doesn't expose `rooms_affected` directly; only `GridRooms` reads it.
+            self.rooms_affected.clear();
+        }
+        self.changed.sort_unstable_by_key(|&[x, y]| (y, x));
+        self.changed.dedup();
     }
 
     /// Whether the step from `from` toward `dir` reaches a changed chunk: the tile it lands on, or
@@ -391,7 +463,13 @@ impl Measure for Colony {
     fn bytes(&self) -> usize {
         let grids = self.grids.iter().map(|grid| {
             let rows = grid.rows.iter().map(String::capacity).sum::<usize>();
-            size_of::<GridState>() + grid.regions.bytes() + rows + grid.changed.capacity() * 8
+            size_of::<GridState>()
+                + grid.regions.bytes()
+                + rows
+                + (grid.changed.capacity()
+                    + grid.rooms_affected.capacity()
+                    + grid.fields_affected.capacity())
+                    * 8
         });
         let lows = self.lows.iter().map(Low::bytes).sum::<usize>();
         let requests = self.requests.iter().map(|request| {
@@ -481,6 +559,7 @@ impl Colony {
     /// Brings every grid's regions up to date, dropping those of entities no longer grids.
     fn sync(&mut self, world: &mut World) {
         let _zone = gg_core::zone!();
+        crate::footprint::sync(world);
         self.grids
             .retain(|state| world.get::<PathGrid>(state.entity).is_some());
         let mut looked = false;
@@ -505,6 +584,7 @@ impl Colony {
     /// The place of `entity`'s grid state, brought up to date, if it's a grid.
     fn state(&mut self, world: &mut World, grid: Entity) -> Option<usize> {
         world.get::<PathGrid>(grid)?;
+        crate::footprint::sync(world);
         let at = self
             .grids
             .binary_search_by_key(&grid.to_bits(), |state| state.entity.to_bits());
@@ -1200,6 +1280,66 @@ pub(crate) fn outdoors(world: &mut World, grid: Entity, chunks: &mut [(ChunkKey,
     });
 }
 
+/// Room invalidations accumulated for [`TileFields`](crate::TileFields) since the last drain.
+pub(crate) struct RoomChanges {
+    /// Process-unique nonzero generation of the grid's [`Rooms`] cache.
+    pub(crate) reset: u64,
+    /// Whether the buffered chunk list overflowed or tracking just started.
+    pub(crate) overflow: bool,
+}
+
+/// Drains into `out` the chunks whose rooms were invalidated on `grid` since the last call.
+///
+/// Returns `None` if `grid` has no [`PathGrid`].
+pub(crate) fn take_room_changes(
+    world: &mut World,
+    grid: Entity,
+    out: &mut Vec<ChunkKey>,
+) -> Option<RoomChanges> {
+    out.clear();
+    world.get::<PathGrid>(grid)?;
+    added(world);
+    world
+        .resource_scope(|world, colony: &mut Colony| {
+            let at = colony.state(world, grid)?;
+            let state = &mut colony.grids[at];
+            let reset = state.rooms_reset;
+            if !state.track_fields {
+                state.track_fields = true;
+                state.fields_affected.clear();
+                state.fields_overflow = false;
+                return Some(RoomChanges {
+                    reset,
+                    overflow: true,
+                });
+            }
+            let overflow = state.fields_overflow;
+            state.fields_overflow = false;
+            if !overflow && !state.fields_affected.is_empty() {
+                out.extend_from_slice(&state.fields_affected);
+                state.fields_affected.clear();
+                out.sort_unstable_by_key(|&[x, y]| (y, x));
+                out.dedup();
+            } else {
+                state.fields_affected.clear();
+            }
+            Some(RoomChanges { reset, overflow })
+        })
+        .flatten()
+}
+
+/// What changed in a tile world's rooms since [`GridRooms::sync`] last ran.
+#[doc(hidden)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum RoomSync<'a> {
+    /// No room-affecting change occurred.
+    None,
+    /// Rooms reset as a whole (new world, legend, generator, or `room_most`).
+    All,
+    /// Rooms in only these chunks were invalidated.
+    Chunks(&'a [ChunkKey]),
+}
+
 /// A tile world's regions and rooms, kept apart from the world's [`Colony`]: drawing's, which
 /// reads a world it doesn't change, as edited or as it ticks.
 ///
@@ -1210,6 +1350,7 @@ pub(crate) fn outdoors(world: &mut World, grid: Entity, chunks: &mut [(ChunkKey,
 #[doc(hidden)]
 pub struct GridRooms {
     state: GridState,
+    most: Option<u32>,
 }
 
 /// A grid's rooms as [`GridRooms::asking`] lends them: what's kept, and the tiles they're made from.
@@ -1253,21 +1394,46 @@ impl GridRooms {
                 reads_footprints: false,
                 ..GridState::new(grid)
             },
+            most: None,
         }
     }
 
     /// Brings its regions up to date with `world`'s tiles, forgetting the rooms a change reaches.
-    /// Returns whether any room may have changed since it last did: tiles changed, or they're read
-    /// another way, as by another world or legend.
+    ///
+    /// Returns [`RoomSync::None`] if nothing changed, [`RoomSync::All`] on a whole-grid reset
+    /// (including `PathGrid::room_most` changes), or [`RoomSync::Chunks`] naming the chunks whose
+    /// rooms were invalidated.
     #[doc(hidden)]
-    pub fn sync(&mut self, world: &World) -> bool {
+    pub fn sync(&mut self, world: &World) -> RoomSync<'_> {
         self.state.regions.next_pass();
+        self.state.rooms_affected.clear();
+        let prev_reset = self.state.rooms_reset;
+        let most = world
+            .get::<PathGrid>(self.state.entity)
+            .map(|path| path.room_most);
         // A tile world's sync never looks at a tile map, so the change tick needn't move on.
         let _ = self.state.sync(world);
-        let changed = self.state.all || !self.state.changed.is_empty();
+        let most_changed = self.most.is_some_and(|was| Some(was) != most);
+        if most_changed {
+            self.state.rooms.clear();
+            self.state.rooms_reset = next_rooms_reset();
+        }
+        self.most = most;
+        let reset = self.state.all || self.state.rooms_reset != prev_reset;
         self.state.changed.clear();
         self.state.all = false;
-        changed
+        if reset {
+            self.state.rooms_affected.clear();
+            return RoomSync::All;
+        }
+        if self.state.rooms_affected.is_empty() {
+            return RoomSync::None;
+        }
+        self.state
+            .rooms_affected
+            .sort_unstable_by_key(|&[x, y]| (y, x));
+        self.state.rooms_affected.dedup();
+        RoomSync::Chunks(&self.state.rooms_affected)
     }
 
     /// Lends its rooms, made from `world`'s tiles, with `tiles` as scratch for a room's: `None`

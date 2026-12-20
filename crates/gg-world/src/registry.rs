@@ -174,6 +174,8 @@ pub struct Assets {
     /// model 0 models/truck.glb` and `removed mesh 3`. A restored run then removes it again, where
     /// its own assets line up.
     added: Vec<Arc<str>>,
+    /// How many entries in `added` begin with `"engine "`.
+    engine_noted: usize,
     /// Why each texture that text named by an unknown name couldn't load at the last try.
     ///
     /// Each holds the error's code and message, for refusing text that names the texture. Only the
@@ -227,6 +229,29 @@ struct NamedPrefab {
 ///
 /// These are the indices the next added take, where [`Assets::named_from`] resumes.
 pub type Counts = (usize, usize, usize, usize);
+
+/// Texture, model and prefab handles collected from reflected components.
+#[derive(Clone, Debug, Default)]
+#[doc(hidden)]
+pub struct AssetRefs {
+    pub textures: Vec<Texture>,
+    pub models: Vec<Model>,
+    pub prefabs: Vec<Prefab>,
+}
+
+impl AssetRefs {
+    /// Empties all lists while keeping their allocations.
+    pub fn clear(&mut self) {
+        self.textures.clear();
+        self.models.clear();
+        self.prefabs.clear();
+    }
+
+    /// Whether no textures, models or prefabs were collected.
+    pub fn is_empty(&self) -> bool {
+        self.textures.is_empty() && self.models.is_empty() && self.prefabs.is_empty()
+    }
+}
 
 /// An asset that text names by name or path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +315,7 @@ impl Default for Assets {
             prefabs: Vec::new(),
             prefab_names: HashMap::new(),
             added: Vec::new(),
+            engine_noted: 0,
             failed: HashMap::new(),
             #[cfg(feature = "dev")]
             catalog: Catalog::default(),
@@ -321,7 +347,15 @@ impl Assets {
 
     /// Notes `what` among [`added`](Self::added), such as a mesh's addition or removal.
     pub fn note(&mut self, what: String) {
+        if what.starts_with("engine ") {
+            self.engine_noted += 1;
+        }
         self.added.push(what.into());
+    }
+
+    /// How many engine-added shader and mesh notes [`added`](Self::added) holds.
+    pub fn engine_noted(&self) -> usize {
+        self.engine_noted
     }
 
     /// The name of `texture`; `None` for a texture of no file.

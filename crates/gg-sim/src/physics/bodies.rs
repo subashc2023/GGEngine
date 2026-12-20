@@ -53,6 +53,10 @@ pub(super) struct Rapier {
     /// What a rebuild charges before it makes each part ([`rebuild`]): unbounded otherwise.
     #[serde(skip)]
     pub(super) charged: Budget,
+    /// Whether this physics state is currently being rebuilt from components ([`rebuild`]).
+    #[serde(skip)]
+    #[allow(dead_code)] // read in 2D tile-world streaming; compiled in both 2D and 3D
+    pub(super) rebuilding: bool,
 }
 
 impl Default for Rapier {
@@ -69,6 +73,7 @@ impl Default for Rapier {
             ccd: CCDSolver::new(),
             parameters: checks::parameters(MAX_SPEED),
             charged: Budget::default(),
+            rebuilding: false,
         }
     }
 }
@@ -146,6 +151,7 @@ pub(in crate::physics) fn rebuild(
         ..Physics::default()
     };
     made.rapier.charged = budget.clone();
+    made.rapier.rebuilding = true;
     let warned = warned.unwrap_or(&had);
     made.links.children.clone_from(&warned.links.children);
     made.links.refused.clone_from(&warned.links.refused);
@@ -166,6 +172,7 @@ pub(in crate::physics) fn rebuild(
     if budget.check().is_ok() {
         made.take_in(world);
     }
+    made.rapier.rebuilding = false;
     made.rapier.charged = Budget::default();
     if let Err(error) = budget.check() {
         if kept {
@@ -214,6 +221,7 @@ impl Physics {
             ccd,
             parameters,
             charged: _,
+            rebuilding: _,
         } = &mut self.rapier;
         parameters.normalized_max_linear_velocity =
             normalized_speed(self.max_speed, parameters.length_unit);

@@ -88,7 +88,7 @@ pub struct Uploads {
     /// Writes into written textures, after the changes, and their pixels.
     pub(crate) writes: Vec<texture::Write>,
     pub(crate) write_bytes: Vec<u8>,
-    pub(crate) materials: Vec<(u32, model::Entry)>,
+    pub(crate) materials: Vec<model::Change>,
     pub(crate) scene: Vec<mesh::SceneChange>,
     pub(crate) kept_sprites: Vec<(u32, KeptSprite)>,
 }

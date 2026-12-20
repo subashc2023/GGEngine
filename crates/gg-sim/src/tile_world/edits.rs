@@ -1,11 +1,12 @@
 //! A tile world's changed tiles: by chunk, against what its generator makes there.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
 
-use super::{AREA, ChunkKey};
+use super::{AREA, ChunkKey, SIDE};
 use crate::Entity;
 use crate::codes;
 use crate::reflect::{Digest, ListTarget, Reflect, ReflectList, Type, Types, Value, downcast_ref};
@@ -99,6 +100,84 @@ fn digest(key: ChunkKey, tiles: &[(u16, char)]) -> u64 {
     tiles.iter().fold(start, |state, &(place, symbol)| {
         mix(state ^ (u64::from(place) << 32 | u64::from(u32::from(symbol))))
     })
+}
+
+/// Stable-sorts `tiles` by place and collapses duplicate places, keeping the last symbol for each.
+fn compact_tiles(tiles: &mut Vec<(u16, char)>) {
+    tiles.sort_by_key(|&(place, _)| place);
+    let mut write = 0;
+    for read in 0..tiles.len() {
+        let item = tiles[read];
+        if write > 0 && tiles[write - 1].0 == item.0 {
+            tiles[write - 1].1 = item.1;
+        } else {
+            tiles[write] = item;
+            write += 1;
+        }
+    }
+    tiles.truncate(write);
+}
+
+/// Builds a [`TileEdits`] in bulk, digesting each chunk once at [`finish`](Self::finish).
+#[derive(Default)]
+pub(crate) struct TileEditsBatch {
+    chunks: BTreeMap<Ordered, Arc<Delta>>,
+}
+
+impl TileEditsBatch {
+    /// Appends every tile in `cols` × `rows` of chunk `key` with `symbol`, without digesting yet.
+    pub(crate) fn push_chunk_rect(
+        &mut self,
+        key: ChunkKey,
+        cols: RangeInclusive<u16>,
+        rows: RangeInclusive<u16>,
+        symbol: char,
+    ) {
+        if cols.is_empty() || rows.is_empty() {
+            return;
+        }
+        debug_assert!(*cols.end() < SIDE as u16 && *rows.end() < SIDE as u16);
+        let delta = self.chunks.entry(Ordered::of(key)).or_insert_with(|| {
+            Arc::new(Delta {
+                tiles: Vec::new(),
+                digest: 0,
+            })
+        });
+        let delta = Arc::make_mut(delta);
+        let side = SIDE as u16;
+        for ly in rows {
+            let row_base = ly * side;
+            for lx in cols.clone() {
+                delta.tiles.push((row_base + lx, symbol));
+            }
+        }
+        if delta.tiles.len() > 2 * AREA {
+            compact_tiles(&mut delta.tiles);
+        }
+    }
+
+    /// Finalizes every chunk in canonical order, computing each chunk's digest once.
+    pub(crate) fn finish(mut self) -> TileEdits {
+        if self.chunks.is_empty() {
+            return TileEdits::default();
+        }
+        let mut sum = 0u64;
+        let mut tiles = 0usize;
+        for (&ordered, delta) in &mut self.chunks {
+            let delta = Arc::make_mut(delta);
+            if !delta.tiles.windows(2).all(|w| w[0].0 < w[1].0) {
+                compact_tiles(&mut delta.tiles);
+            }
+            delta.digest = digest(ordered.key(), &delta.tiles);
+            sum = sum.wrapping_add(delta.digest);
+            tiles += delta.tiles.len();
+        }
+        TileEdits {
+            chunks: Arc::new(self.chunks),
+            sum,
+            tiles,
+        }
+    }
 }
 
 impl TileEdits {
@@ -244,6 +323,70 @@ impl TileEdits {
             delta.digest = digest(key, &delta.tiles);
             self.sum = self.sum.wrapping_add(delta.digest);
         }
+        true
+    }
+
+    /// Starts a bulk builder for [`TileEdits`].
+    pub(crate) fn batch() -> TileEditsBatch {
+        TileEditsBatch::default()
+    }
+
+    /// Replaces chunk `key`'s changed tiles with `tiles` (which must be strictly ascending by
+    /// place), and returns whether the edits changed.
+    pub(crate) fn replace_chunk(&mut self, key: ChunkKey, tiles: &[(u16, char)]) -> bool {
+        debug_assert!(tiles.windows(2).all(|w| w[0].0 < w[1].0));
+        debug_assert!(
+            tiles
+                .last()
+                .is_none_or(|&(place, _)| usize::from(place) < AREA)
+        );
+        let ordered = Ordered::of(key);
+        if tiles.is_empty() {
+            if !self.chunks.contains_key(&ordered) {
+                return false;
+            }
+            let chunks = Arc::make_mut(&mut self.chunks);
+            if let Some(old) = chunks.remove(&ordered) {
+                self.sum = self.sum.wrapping_sub(old.digest);
+                self.tiles -= old.tiles.len();
+                return true;
+            }
+            return false;
+        }
+        if let Some(existing) = self.chunks.get(&ordered)
+            && existing.tiles.as_slice() == tiles
+        {
+            return false;
+        }
+        let new_digest = digest(key, tiles);
+        let chunks = Arc::make_mut(&mut self.chunks);
+        match chunks.get_mut(&ordered) {
+            Some(slot) => {
+                self.sum = self.sum.wrapping_sub(slot.digest);
+                self.tiles = self.tiles - slot.tiles.len() + tiles.len();
+                if let Some(delta) = Arc::get_mut(slot) {
+                    delta.tiles.clear();
+                    delta.tiles.extend_from_slice(tiles);
+                    delta.digest = new_digest;
+                } else {
+                    *slot = Arc::new(Delta {
+                        tiles: tiles.to_vec(),
+                        digest: new_digest,
+                    });
+                }
+            }
+            None => {
+                self.tiles += tiles.len();
+                chunks.insert(
+                    ordered,
+                    Arc::new(Delta {
+                        tiles: tiles.to_vec(),
+                        digest: new_digest,
+                    }),
+                );
+            }
+        }
+        self.sum = self.sum.wrapping_add(new_digest);
         true
     }
 

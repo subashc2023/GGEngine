@@ -400,6 +400,20 @@ impl World {
         read::assets(&self.emptied(), text)
     }
 
+    /// Appends every [`Texture`](gg_renderer::Texture), [`Model`](crate::Model) and nested
+    /// [`Prefab`](crate::Prefab) referenced transitively by `out.prefabs`.
+    ///
+    /// Resolves existing handles through [`World::assets`] with a cycle guard. Unloaded or
+    /// unparseable prefab texts are skipped.
+    #[doc(hidden)]
+    pub fn expand_prefab_assets(&self, out: &mut crate::registry::AssetRefs) {
+        if out.prefabs.is_empty() {
+            return;
+        }
+        let _zone = gg_core::zone!();
+        read::prefab_assets(self, out);
+    }
+
     /// Replaces the world's entities with scene `text`'s, and returns its roots.
     ///
     /// It works like [`load_scene`](Self::load_scene) into the [cleared](Self::clear) world. It
@@ -614,6 +628,20 @@ impl World {
 /// The entities are under the handles of the world that parsed them.
 #[doc(hidden)]
 pub struct Parsed(ParsedScene);
+
+impl Parsed {
+    /// Appends every [`Texture`](gg_renderer::Texture), [`Model`](crate::Model) and
+    /// [`Prefab`](crate::Prefab) referenced by this parsed scene's staged components.
+    #[doc(hidden)]
+    pub fn referenced_assets(&self, world: &World, out: &mut crate::registry::AssetRefs) {
+        for (component, column) in self.0.staging.iter_columns() {
+            let rows = column.len();
+            if rows > 0 {
+                super::hash::collect_column_assets(world, component, column, 0..rows, out);
+            }
+        }
+    }
+}
 
 /// The IDs of the copy of a prefab's `entities`, placed as `instance`.
 fn copied_ids(

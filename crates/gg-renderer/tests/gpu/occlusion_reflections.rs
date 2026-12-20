@@ -837,9 +837,9 @@ pub(crate) fn ambient_occlusion_leaves_the_lights_alone() {
         ..AmbientOcclusion::default()
     });
     for (name, ambient_occlusion, sky, viewpoint) in [
-        ("without a sky", on, None, viewpoint),
         ("under an orthographic projection", on, Some(sky), above),
         ("of a strength of 0", weak, Some(sky), viewpoint),
+        ("without a sky", on, None, viewpoint),
     ] {
         let bytes = frame(
             &mut renderer,
@@ -850,6 +850,9 @@ pub(crate) fn ambient_occlusion_leaves_the_lights_alone() {
         );
         assert_eq!(bytes, without, "ambient occlusion takes memory {name}");
     }
+    // `"without a sky"` released the carried sky light; re-prefilter it with AO off so `with`
+    // measures ambient occlusion's transient memory alone.
+    let _ = frame(&mut renderer, &mut stores, None, Some(sky), viewpoint);
     let with = frame(&mut renderer, &mut stores, on, Some(sky), viewpoint);
     assert!(
         with > without,

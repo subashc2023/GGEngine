@@ -1,8 +1,11 @@
 //! The world: the layers' access to it, its scene files and changes, and edits from outside.
 
+#[cfg(feature = "dev")]
+use std::collections::HashSet;
 use std::path::Path;
 #[cfg(feature = "dev")]
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gg_core::{Error, Result};
@@ -26,7 +29,7 @@ use crate::perf;
 use crate::scene_files::{self, SceneFile};
 #[cfg(doc)]
 use crate::{App, MeshDraw, Transform};
-use crate::{Entity, World};
+use crate::{Entity, World, WorldSleep};
 
 impl Context {
     /// The world, as the frame's ticks left it.
@@ -127,6 +130,7 @@ impl Context {
             let message = format!("{}:{error}", path.display());
             error.with_message(message)
         })?;
+        self.pin_roots_assets(&roots);
         let author = assets::name_of(self.project.root.as_deref(), path).to_string();
         let start = self.project.start.as_deref();
         if start.is_some_and(|start| scene_files::same_file(start, path)) {
@@ -250,10 +254,37 @@ impl Context {
         }
         let text = self.scene_text(scene)?;
         self.load_assets_of(scene, &text)?;
+        let old_folder = self
+            .world
+            .world_cells()
+            .map(|(_, cells, _)| cells.folder.clone());
+        let mut old_cells = Vec::new();
+        if old_folder.is_some() {
+            if let Some(state) = self.world.resource::<crate::cells::CellState>() {
+                old_cells.extend(state.cells_in.iter().copied());
+                old_cells.extend(state.coming.iter().copied());
+                old_cells.extend(state.files.keys().copied());
+            }
+            old_cells.extend(self.scene.cells.preparing.cells.keys().copied());
+            old_cells.sort_unstable();
+            old_cells.dedup();
+        }
         let roots = self.world.change_entities(scene, &text).map_err(|error| {
             let message = format!("{scene}:{error}");
             error.with_message(message)
         })?;
+        self.scene.cells.preparing.cells.clear();
+        if let Some(folder) = old_folder {
+            for cell in old_cells {
+                self.scene.cells.evicted_texts.push((folder.clone(), cell));
+            }
+        }
+        let now = self.world.now();
+        self.scene
+            .cells
+            .assets
+            .release_all(now, &mut self.scene.cells.evicted_texts);
+        self.pin_roots_assets(&roots);
         Ok(roots.len())
     }
 
@@ -343,15 +374,23 @@ impl Context {
     ///
     /// [`App::root`]: crate::App::root
     pub(crate) fn scene_text(&mut self, scene: &str) -> Result<String> {
+        self.scene_text_checked(scene, true)
+            .map(|text| text.to_string())
+    }
+
+    /// Like [`scene_text`](Self::scene_text), returning a shared [`Arc<str>`] and skipping the
+    /// filesystem case check when `!named` (e.g. for a cell already verified via its folder index).
+    pub(crate) fn scene_text_checked(&mut self, scene: &str, named: bool) -> Result<Arc<str>> {
         if let Some(file) = (self.scene.scenes.cached.iter()).find(|file| file.author == scene) {
-            return Ok(file.text.to_string());
+            return Ok(Arc::clone(&file.text));
         }
         let Some(root) = self.project.root.clone() else {
             return Err(no_root(scene));
         };
         let path = package::under(&root, scene);
-        let text = Self::read_scene_text(&self.project.files, &root, scene, &path, true)?;
-        (self.scene.scenes).cache(SceneFile::new(path, scene.to_owned(), text.as_str()));
+        let text: Arc<str> =
+            Self::read_scene_text(&self.project.files, &root, scene, &path, named)?.into();
+        (self.scene.scenes).cache(SceneFile::new(path, scene.to_owned(), Arc::clone(&text)));
         Ok(text)
     }
 
@@ -488,8 +527,59 @@ impl Context {
             }
         }
         found.sort();
+        let (mut non_cell, mut cell_named) = (Vec::new(), Vec::new());
         for path in found {
+            let is_cell = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(crate::cells::Cell::of_file)
+                .is_some();
+            if is_cell {
+                cell_named.push(path);
+            } else {
+                non_cell.push(path);
+            }
+        }
+        let mut cell_folders: HashSet<String> = self
+            .world
+            .query::<&crate::cells::Cells>()
+            .map(|cells| cells.folder.clone())
+            .chain(
+                self.scene
+                    .cells
+                    .made
+                    .iter()
+                    .map(|(folder, _)| folder.clone()),
+            )
+            .collect();
+        for file in &self.scene.scenes.cached {
+            if let Ok(folders) = crate::ecs::cells_folders(&file.text) {
+                cell_folders.extend(folders);
+            }
+        }
+        for path in non_cell {
             let scene = assets::name_of(Some(&root), &path).to_string();
+            let cached = (self.scene.scenes.cached.iter()).any(|file| file.author == scene);
+            if cached || !package::inside(&scene) {
+                continue;
+            }
+            if let Ok(text) =
+                Self::read_scene_text(&self.project.files, &root, &scene, &path, false)
+            {
+                if let Ok(folders) = crate::ecs::cells_folders(&text) {
+                    cell_folders.extend(folders);
+                }
+                self.scene.scenes.cache(SceneFile::new(path, scene, text));
+            }
+        }
+        for path in cell_named {
+            let scene = assets::name_of(Some(&root), &path).to_string();
+            if scene
+                .rsplit_once('/')
+                .is_some_and(|(dir, _)| cell_folders.contains(dir))
+            {
+                continue;
+            }
             let cached = (self.scene.scenes.cached.iter()).any(|file| file.author == scene);
             if cached || !package::inside(&scene) {
                 continue;
@@ -519,6 +609,7 @@ impl Context {
     /// final. Its server's world is.
     pub(crate) fn confirm_scene(&mut self) {
         self.confirm_scene_from(None);
+        self.reclaim_evicted_cells();
     }
 
     /// Treats the world's scene and refused changes as already confirmed.
@@ -620,7 +711,9 @@ impl Context {
                     self.world.forget_came_as(cell);
                 }
                 let file = scene_files::path_of(self.project.root.as_deref(), &path);
-                self.scene.scenes.cache(SceneFile::new(file, path, text));
+                let mut file = SceneFile::new(file, path, text);
+                file.pinned = self.session.follows || self.session.networked;
+                self.scene.scenes.cache(file);
                 Ok(Done::Applied(Vec::new()))
             }
             // Every log goes, the authors' and any layer's. The renewed world refuses those logs,

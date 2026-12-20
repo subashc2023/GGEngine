@@ -114,6 +114,8 @@ struct MediumTrace {
     uint irradiance;
     uint prev_specular_levels;
     uint curr_specular_levels;
+    float2 prev_sky_turn;
+    float2 curr_sky_turn;
     uint2 _pad;
 };
 
@@ -627,7 +629,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                             prev_dist > 1.0e-5 ? prev_delta / prev_dist : float3(0.0, 1.0, 0.0);
                         float4 prev_fog_val = fog_along_with(
                             medium.prev_fog, medium.irradiance, medium.prev_specular_levels,
-                            medium.prev_camera, prev_way, prev_dist, false);
+                            medium.prev_sky_turn, medium.prev_camera, prev_way, prev_dist, false);
                         Aerial prev_aerial = medium.curr_aerial;
                         prev_aerial.luminance = medium.prev_aerial_luminance;
                         float4 prev_haze = aerial_between(prev_aerial, medium.prev_exposure,
@@ -645,7 +647,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                             fog_from(medium.curr_fog, medium.curr_camera, refl_world);
                         float4 refl_fog = fog_along_analytic(
                             refl_fog_params, medium.irradiance, medium.curr_specular_levels,
-                            refl_world, refl_way, refl_dist, false);
+                            medium.curr_sky_turn, refl_world, refl_way, refl_dist, false);
                         color = fogged(refl_fog, float4(hazed_refl, 1.0)).rgb;
                         if (rt_enabled) {
                             trust *= smoothstep(0.05, 0.20, prev_fog_val.a * prev_haze.a);

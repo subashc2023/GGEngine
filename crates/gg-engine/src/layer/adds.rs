@@ -235,10 +235,12 @@ impl Context {
                 texture_loaded(&named, size, started);
                 self.added("texture", &named);
                 self.describe_sheet(texture, path);
+                self.pin_texture_if_not_cell(texture);
                 return Ok(texture);
             }
         };
         self.added("texture", &named);
+        self.pin_texture_if_not_cell(texture);
         Ok(texture)
     }
 
@@ -382,6 +384,7 @@ impl Context {
             self.project.loaded.sheets.push(sheet.texture);
         }
         self.added("texture", &named);
+        self.pin_texture_if_not_cell(sheet.texture);
         Ok(sheet)
     }
 
@@ -595,6 +598,7 @@ impl Context {
             }
         };
         self.added("model", &format!("{named} {}", model_types()));
+        self.pin_model_if_not_cell(model);
         Ok(model)
     }
 
@@ -629,6 +633,7 @@ impl Context {
             }
         };
         self.added("model", &format!("{name} {}", model_types()));
+        self.pin_model(model);
         model
     }
 
@@ -695,15 +700,25 @@ impl Context {
     ///
     /// - If `model` is another context's.
     pub fn remove_model(&mut self, model: Model) {
-        let Some(made) = self.project.loaded.made.get(model.index()) else {
+        if model.index() >= self.project.loaded.made.len() {
             panic!("model {} is another context's", model.index());
-        };
+        }
+        self.scene.cells.assets.on_model_removed(model);
         if self.project.assets.model_removed(model) {
             return;
         }
-        let (meshes, images) = (made.meshes.clone(), made.images.clone());
+        let made = &mut self.project.loaded.made[model.index()];
+        let (meshes, materials, images) = (
+            made.meshes.clone(),
+            made.materials.clone(),
+            made.images.clone(),
+        );
+        made.skinned.clear();
         for mesh in meshes {
             self.gpu.meshes.remove(mesh);
+        }
+        for material in materials {
+            self.gpu.materials.remove(material);
         }
         for (image, _) in images {
             self.drop_texture(image, false);
@@ -761,6 +776,7 @@ impl Context {
     /// If `noted`, notes the removal among what the layers added, by index and path. A model's
     /// image goes with its model's note.
     pub(super) fn drop_texture(&mut self, texture: Texture, noted: bool) {
+        self.scene.cells.assets.on_texture_removed(texture);
         if self.project.assets.removed(texture) {
             return;
         }
@@ -963,6 +979,9 @@ impl Context {
                     reason = "a text that doesn't load is refused as its instances spawn"
                 )]
                 let _ = self.load_scene_assets(&text);
+                if !self.scene.cells.assets.loading_cell {
+                    self.pin_prefab(prefab);
+                }
                 info!(
                     code = codes::ASSET_PREFAB_LOADED.as_str(),
                     prefab = &*named,
@@ -973,6 +992,16 @@ impl Context {
             }
         };
         self.added("prefab", &named);
+        if !self.scene.cells.assets.loading_cell {
+            if let Some(text) = self.project.assets.prefab_text(prefab).cloned() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a text that doesn't load is refused as its instances spawn"
+                )]
+                let _ = self.load_scene_assets(&text);
+            }
+            self.pin_prefab(prefab);
+        }
         Ok(prefab)
     }
 
@@ -1006,14 +1035,14 @@ impl Context {
     /// don't shift them, so that run adds each one again at its note
     /// ([`load_restored`](Self::load_restored)).
     fn note_engine(&mut self) {
-        let added = self.project.assets.added();
         // Only this and `load_restored` note the engine's assets, once each and at its index, so a
-        // count tells whether any is new. Scanning the notes for each note is quadratic in them
-        // over a run. That's fine for hundreds; count them in `Assets` if runs note many thousands.
-        let noted = added.iter().filter(|line| line.starts_with("engine "));
-        if noted.count() == self.gpu.shaders.engine().count() + self.gpu.meshes.engine().count() {
+        // count tells whether any is new.
+        if self.project.assets.engine_noted()
+            == self.gpu.shaders.engine().count() + self.gpu.meshes.engine().count()
+        {
             return;
         }
+        let added = self.project.assets.added();
         let shaders = self.gpu.shaders.engine();
         let shaders = shaders.map(|(name, at)| format!("engine shader {at} {name}"));
         let meshes = self.gpu.meshes.engine();

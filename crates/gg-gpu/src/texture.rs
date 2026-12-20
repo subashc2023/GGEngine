@@ -424,6 +424,13 @@ impl Texture {
         self.pending.as_ref().map_or(0, |pending| pending.copied)
     }
 
+    /// Updates the debug name used for newly allocated images when this placed texture slot is
+    /// reused.
+    pub fn set_name(&mut self, name: &str) {
+        self.name.clear();
+        self.name.push_str(name);
+    }
+
     /// Where shaders find the texture in the bindless sets' texture array.
     pub fn index(&self) -> u32 {
         self.index

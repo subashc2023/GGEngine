@@ -13,9 +13,9 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, Births, Bursts, Channel, Circle, Draws,
-    Emission, EmitterShape, FrameImage, Glyph, ImageKind, Lens, Map, Material, MeshDraw, Mipmaps,
-    Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, SkyImage,
-    Sprite, Texels, Texture, Textures, Tonemapper, ViewMode, Viewpoint, Workflow,
+    Emission, EmitterShape, Fog, FrameImage, Glyph, ImageKind, Lens, Map, Material, MeshDraw,
+    Mipmaps, Particles, Projection, RenderData, RenderLight, RenderLightKind, Renderer, Sampled,
+    SkyImage, Sprite, Texels, Texture, Textures, Tonemapper, ViewMode, Viewpoint, Volume, Workflow,
 };
 
 use crate::path_tracing::{Ground, traced_reflected};
@@ -2780,6 +2780,373 @@ pub(crate) fn coarse_smooth_spheres_pass_the_white_furnace() {
             "{label}: covered sphere pixels ({covered}) strayed outside [0.85, 1.03]: \
              min={min_lum:.4} at {worst_low:?}, max={max_lum:.4} at {worst_high:?}"
         );
+    }
+    shut_down(renderer);
+}
+
+/// A rotated image sky matches a pre-rotated sky image across metallic/rough spheres, height fog,
+/// and solid glass refraction, reusing its unturned cubes across turns.
+pub(crate) fn rotated_sky_matches_prerotated_across_spheres_fog_and_refraction() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 64;
+    const SKY: [u32; 2] = [256, 128];
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // Four distinct colored quadrants above a dark brown ground, no sun (contrast < 100), so any
+    // unrotated cube lookup in diffuse, specular, fog or refraction stands out clearly.
+    let texel = |shift: u32| {
+        move |x: u32, y: u32| {
+            let x = (x + shift) % SKY[0];
+            if y >= SKY[1] / 2 {
+                [0.12, 0.08, 0.05]
+            } else {
+                match x / (SKY[0] / 4) {
+                    0 => [0.9, 0.15, 0.15],
+                    1 => [0.15, 0.9, 0.2],
+                    2 => [0.15, 0.25, 0.95],
+                    _ => [0.9, 0.85, 0.15],
+                }
+            }
+        }
+    };
+    let ball = sphere(&mut stores.meshes, 0.45, 24, 48);
+    let materials = [
+        Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.08),
+            ..Material::default()
+        },
+        Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.55),
+            ..Material::default()
+        },
+        Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(0.0, 0.9),
+            ..Material::default()
+        },
+        Material {
+            base_color: Vec4::new(0.95, 0.98, 1.0, 1.0),
+            workflow: metallic(0.0, 0.05),
+            transmission: 0.9,
+            volume: Some(Volume {
+                attenuation_color: Vec3::ONE,
+                attenuation_distance: f32::INFINITY,
+            }),
+            ..Material::default()
+        },
+    ];
+    let mut draws = Draws::default();
+    for (i, material) in materials.iter().enumerate() {
+        let material = stores.materials.add(material);
+        let draw = MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders);
+        let x = (i as f32 - 1.5) * 1.15;
+        draws.push_draw(Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), &draw, 0);
+    }
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.2, 5.5),
+        projection: Projection::Perspective {
+            fov: 0.65,
+            near: 0.2,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    let fog = Some(Fog {
+        density: 0.08,
+        falloff: 0.05,
+        height: 1.0,
+        opacity: 0.6,
+        color: Vec3::ONE,
+        volume: 0.0,
+        ..Fog::default()
+    });
+    let show = |renderer: &mut Renderer, stores: &mut Stores| {
+        let data = RenderData {
+            fog,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(renderer, data);
+        frame_pixels(renderer)
+    };
+    // Pre-rotated by a quarter turn (shift = SKY[0] / 4) with rotation 0.
+    let sky = sky_texture(&mut stores.textures, SKY, texel(SKY[0] / 4));
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let prerotated = show(&mut renderer, &mut stores);
+
+    // Replace with the unturned image, render at 0, then rotate by FRAC_PI_2, PI, and back to 0.
+    let unturned_bytes = sky_pixels(SKY, texel(0));
+    stores
+        .textures
+        .replace("sky", sky, SKY, unturned_bytes, Texels::Hdr)
+        .expect("unturned sky");
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let at_zero = show(&mut renderer, &mut stores);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: FRAC_PI_2,
+    });
+    let rotated = show(&mut renderer, &mut stores);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: PI,
+    });
+    let _at_pi = show(&mut renderer, &mut stores);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let back_to_zero = show(&mut renderer, &mut stores);
+
+    assert_ne!(
+        at_zero, prerotated,
+        "unturned sky matched pre-rotated sky: test scene didn't observe rotation"
+    );
+    assert_eq!(
+        back_to_zero, at_zero,
+        "rotating away and back to 0 changed the image"
+    );
+    let max_diff = rotated
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(prerotated.as_chunks::<4>().0.iter())
+        .enumerate()
+        .map(|(idx, (got, want))| {
+            let diff = got
+                .iter()
+                .zip(want)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            (diff, idx, got, want)
+        })
+        .max_by_key(|&(diff, ..)| diff)
+        .expect("non-empty frame");
+    assert!(
+        max_diff.0 <= 2,
+        "rotated sky differed from pre-rotated sky by {} at [{}, {}]: got {:?}, want {:?}",
+        max_diff.0,
+        max_diff.1 as u32 % WIDTH,
+        max_diff.1 as u32 / WIDTH,
+        max_diff.2,
+        max_diff.3
+    );
+    shut_down(renderer);
+}
+
+/// Transitioning sky -> None -> sky cleanly releases prefiltered sky images and rebuilds identical
+/// lighting while keeping the BRDF table and producing zero validation errors.
+pub(crate) fn sky_none_sky_transition_releases_and_rebuilds_cleanly() {
+    const SIZE: u32 = 48;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [128, 64], |x, y| {
+        if y < 32 {
+            let t = x as f32 / 128.0;
+            [0.3 + 0.5 * t, 0.55, 0.9 - 0.4 * t]
+        } else {
+            [0.14, 0.1, 0.06]
+        }
+    });
+    let ball = sphere(&mut stores.meshes, 0.6, 16, 32);
+    let material = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.8, 0.25),
+        ..Material::default()
+    });
+    let draw = MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(Mat4::IDENTITY, &draw, 0);
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.2, 3.0),
+        projection: Projection::Perspective {
+            fov: 0.9,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    let sky_image = SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.4,
+    };
+    stores.sky = Some(sky_image);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let before = frame_pixels(&mut renderer);
+
+    stores.sky = None;
+    for _ in 0..4 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    }
+    let without = frame_pixels(&mut renderer);
+    assert_ne!(without, before, "dropping the sky should change the frame");
+
+    stores.sky = Some(sky_image);
+    for _ in 0..2 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    }
+    let after = frame_pixels(&mut renderer);
+    assert_eq!(
+        after, before,
+        "rebuilding the sky after None differed from before"
+    );
+    shut_down(renderer);
+}
+
+/// Multi-workgroup sun search handles tiny (<256 texels) skies as well as larger skies whose sun
+/// sits on the ±pi seam or near the pole.
+pub(crate) fn multi_wg_sun_search_handles_tiny_seam_and_pole_skies() {
+    const SIZE: u32 = 64;
+    const SKY: [u32; 2] = [512, 256];
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let viewport = filling([SIZE, SIZE]);
+    let square = model_square(&mut stores.meshes);
+    let white = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    });
+    let draw = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    // Floor at y=0 and shadow-casting plate at y=4 (above the camera at y=3, so even a nearly
+    // overhead pole sun casts a shadow visible right at the center of the floor).
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(20.0, Vec3::ZERO), &draw, 0);
+    draws.push_draw(facing_up(1.5, Vec3::new(0.0, 4.0, 0.0)), &draw, 0);
+    let tilt = -math::libm::atan2f(3.0, 4.0);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 3.0, 3.5),
+        rotation: Quat::from_rotation_x(tilt),
+        projection: Projection::Perspective {
+            fov: 1.1,
+            near: 0.2,
+        },
+    };
+    let project = |p: Vec3| {
+        let clip = viewpoint.view_projection(1.0).project_point3(p);
+        [
+            ((clip.x * 0.5 + 0.5) * SIZE as f32) as u32,
+            ((clip.y * 0.5 + 0.5) * SIZE as f32) as u32,
+        ]
+    };
+    let open = project(Vec3::new(-2.0, 0.0, 0.5));
+
+    // 1. Tiny sky (12x6 = 72 texels < 256, 1 scan workgroup): renders cleanly with finite light.
+    let tiny = sky_texture(&mut stores.textures, [12, 6], |_, _| [0.5; 3]);
+    stores.sky = Some(SkyImage {
+        texture: tiny,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    for _ in 0..4 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    }
+    let tiny_open = pixel_at(&frame_pixels(&mut renderer), SIZE, open);
+    assert!(
+        close(tiny_open, [encoded(0.5), encoded(0.5), encoded(0.5), 255]),
+        "tiny sky floor showed {tiny_open:?}, expected ~0.5 encoded"
+    );
+
+    // 2. Seam (column 0) and pole (row 4) suns on a 512x256 sky (256 scan workgroups).
+    let (sin, cos) = (math::libm::sinf, math::libm::cosf);
+    let luminance = 1.0e6;
+    let sky = sky_texture(&mut stores.textures, SKY, |_, _| [0.1; 3]);
+    let floor_shows = |renderer: &mut Renderer, stores: &mut Stores| {
+        settle(renderer, stores, viewport, viewpoint, &draws);
+        for _ in 0..6 {
+            let data = RenderData {
+                exposure: 2.0e-6,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(renderer, data);
+        }
+        frame_pixels(renderer)
+    };
+    let from_other = project(Vec3::new(0.0, 0.0, -2.0));
+    let cases = [
+        // Sun at x=0 (wrap across ±pi seam), y=32 (23° from zenith): shadow falls near (+1.7, 0).
+        (
+            "seam",
+            [0_u32, 32_u32],
+            8192.0_f32,
+            Vec3::new(1.7, 0.0, 0.0),
+        ),
+        // Sun at x=256, y=4 (3.2° from zenith, pole fallback): shadow falls over (0, 0, 0).
+        (
+            "pole",
+            [256_u32, 4_u32],
+            49_152.0_f32,
+            Vec3::new(-0.1, 0.0, 0.0),
+        ),
+    ];
+    for (name, sun_xy, sun_val, shadow_world) in cases {
+        let from_sun = project(shadow_world);
+        let across = ((sun_xy[0] as f32 + 0.5) / SKY[0] as f32 - 0.5) * 2.0 * PI;
+        let down = (sun_xy[1] as f32 + 0.5) / SKY[1] as f32 * PI;
+        let to_sun = Vec3::new(cos(across) * sin(down), cos(down), sin(across) * sin(down));
+        let solid_angle = 2.0 * PI * PI / (SKY[0] * SKY[1]) as f32 * sin(down);
+        let analytic = RenderLight {
+            color: Vec3::splat((sun_val - 0.1) * solid_angle * luminance),
+            ..sun(-to_sun, Some(100.0))
+        };
+        let other = RenderLight {
+            color: analytic.color * 2.0,
+            ..sun(Vec3::new(0.0, -2.0, -1.0), Some(100.0))
+        };
+        let with = sky_pixels(SKY, |x, y| {
+            if [x, y] == sun_xy {
+                [sun_val; 3]
+            } else {
+                [0.1; 3]
+            }
+        });
+        stores
+            .textures
+            .replace("sky", sky, SKY, with, Texels::Hdr)
+            .expect("sky with sun");
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance,
+            rotation: 0.0,
+        });
+        stores.lights = vec![other];
+        let found_frame = floor_shows(&mut renderer, &mut stores);
+
+        let without = sky_pixels(SKY, |_, _| [0.1; 3]);
+        stores
+            .textures
+            .replace("sky", sky, SKY, without, Texels::Hdr)
+            .expect("sky without sun");
+        stores.lights = vec![analytic];
+        let expected_frame = floor_shows(&mut renderer, &mut stores);
+
+        let pixel = |frame: &[u8], pos| pixel_at(frame, SIZE, pos);
+        assert!(
+            pixel(&expected_frame, from_sun)[0] + 32 <= pixel(&expected_frame, open)[0],
+            "{name}: analytic shadow {:?} too close to open floor {:?}",
+            pixel(&expected_frame, from_sun),
+            pixel(&expected_frame, open)
+        );
+        for (spot, pos) in [("sun's", from_sun), ("other's", from_other), ("open", open)] {
+            let [got, want] = [pixel(&found_frame, pos), pixel(&expected_frame, pos)];
+            assert!(
+                close(got, want),
+                "{name}: at {spot} shadow, got {got:?}, want {want:?}"
+            );
+        }
     }
     shut_down(renderer);
 }

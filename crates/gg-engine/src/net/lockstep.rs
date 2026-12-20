@@ -1763,6 +1763,28 @@ impl Lockstep {
         Some(&first.start.world)
     }
 
+    /// The first tick still running on predicted inputs, if any.
+    ///
+    /// Every tick before this one is settled and will not roll back.
+    pub(crate) fn first_predicted_tick(&self) -> Option<u64> {
+        self.predicted.first_key_value().map(|(&tick, _)| tick)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listening_addr(&self) -> Option<std::net::SocketAddr> {
+        self.listening
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_joined(&self) -> bool {
+        self.from.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rollback_count(&self) -> u64 {
+        self.rolled[0]
+    }
+
     /// The world as tick `tick`, run on predicted inputs, started.
     ///
     /// # Panics

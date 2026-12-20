@@ -249,6 +249,9 @@ struct GridFields {
     /// Each matter's, in order, and the shape they were read at ([`shape_of`]).
     burns: Vec<Burn>,
     burns_shape: Option<u64>,
+    /// The `Colony` `rooms_reset` generation for which every held chunk in `cells.keys()` has
+    /// been seeded in `Colony`'s `Rooms` cache and `grounds`. `0` until seeded.
+    all_seeded_reset: u64,
 }
 
 /// What the world's fields keep between ticks: each grid's chunks' matter, which tiles of them are
@@ -319,6 +322,8 @@ struct Scratch {
     trim: Vec<(u64, (i32, i32))>,
     /// Tiles whose fuel fire spent this step, and what each becomes.
     burnt: Vec<([i64; 2], char)>,
+    /// Chunks whose rooms were invalidated since the last drain.
+    room_changes: Vec<ChunkKey>,
 }
 
 /// The chunks beside `key` along its edges: left, right, up and down. `None` past `i32`'s chunks.
@@ -472,7 +477,7 @@ fn shape_of(world: &World, grid: Entity, fields: &TileFields, tiles: &TileWorld)
 /// footprints and its decks. Another finds outdoors again.
 fn rooms_of(world: &World, grid: Entity, tiles: &TileWorld, shape: u64) -> u64 {
     let decks = decks_of(world, grid).map_or(0, |decks| decks.edits.whole_digest());
-    let footprints = crate::footprint::digest_on(world, grid);
+    let footprints = crate::footprint::solid_digest_of(world, grid);
     mix(shape ^ tiles.edits.whole_digest()) ^ mix(footprints ^ 0xf007) ^ mix(decks ^ 0xdec5)
 }
 
@@ -568,6 +573,9 @@ impl Fields {
         grids.extend(found.filter_map(|(entity, ..)| Some((world.id(entity)?, entity))));
         grids.sort_unstable();
         (self.grids).retain(|kept| grids.iter().any(|&(_, entity)| entity == kept.entity));
+        if !grids.is_empty() {
+            crate::footprint::sync(world);
+        }
         for &(_, grid) in &grids {
             self.step_grid(world, grid, (now, data));
         }
@@ -584,6 +592,7 @@ impl Fields {
                     grounds: HashMap::new(),
                     burns: Vec::new(),
                     burns_shape: None,
+                    all_seeded_reset: 0,
                 });
                 self.grids.len() - 1
             }
@@ -598,6 +607,7 @@ impl Fields {
             grounds,
             burns,
             burns_shape,
+            all_seeded_reset,
             ..
         } = &mut grids[at];
         // What wakes: chunks whose tiles or doors changed, and the chunks beside them, sources'
@@ -645,27 +655,134 @@ impl Fields {
         scratch
             .stepping
             .extend(scratch.sources.iter().map(|&(key, ..)| key));
-        scratch.masks.clear();
-        if !fresh && cells.seen.as_ref().is_some_and(|seen| seen.rooms != rooms) {
-            // Rooms changed: each chunk held is found outdoors again, and wakes if it changed.
-            scratch.masks.extend(cells.keys().map(|key| (key, [0; 16])));
-        }
-        let seen_rooms = cells.seen.as_ref().map_or(0, |seen| seen.rooms);
+        let rooms_changed = !fresh && cells.seen.as_ref().is_some_and(|seen| seen.rooms != rooms);
         let edits = tiles.edits.clone();
         let quiet = same && scratch.stepping.is_empty();
         if quiet {
             return;
         }
-        if !scratch.masks.is_empty() {
-            crate::colony::outdoors(world, grid, &mut scratch.masks);
-            for &(key, mask) in &scratch.masks {
-                let ground = grounds.entry(key).or_insert_with(Ground::new);
-                if ground.rooms != seen_rooms || ground.outdoors != mask {
-                    scratch.stepping.push(key);
+        let reset = if fresh {
+            match crate::colony::take_room_changes(world, grid, &mut scratch.room_changes) {
+                Some(changes) => {
+                    if *all_seeded_reset != changes.reset || changes.overflow {
+                        #[expect(
+                            clippy::iter_over_hash_type,
+                            reason = "clearing cached room stamps is order-independent"
+                        )]
+                        for ground in grounds.values_mut() {
+                            ground.rooms = 0;
+                        }
+                    } else {
+                        for &key in &scratch.room_changes {
+                            if let Some(ground) = grounds.get_mut(&key) {
+                                ground.rooms = 0;
+                            }
+                        }
+                    }
+                    *all_seeded_reset = changes.reset;
+                    changes.reset
                 }
-                (ground.outdoors, ground.rooms) = (mask, rooms);
+                None => {
+                    if *all_seeded_reset != 0 {
+                        #[expect(
+                            clippy::iter_over_hash_type,
+                            reason = "clearing cached outdoors stamps is order-independent"
+                        )]
+                        for ground in grounds.values_mut() {
+                            ground.rooms = 0;
+                            ground.outdoors = [0; 16];
+                        }
+                        *all_seeded_reset = 0;
+                    }
+                    0
+                }
             }
-        }
+        } else if rooms_changed {
+            match crate::colony::take_room_changes(world, grid, &mut scratch.room_changes) {
+                Some(changes) => {
+                    let prev_seeded = *all_seeded_reset;
+                    scratch.masks.clear();
+                    if prev_seeded == changes.reset && !changes.overflow {
+                        let fields = world.get::<TileFields>(grid).expect("queried");
+                        let cells = &fields.cells;
+                        for &key in &scratch.room_changes {
+                            if cells.has(key) {
+                                scratch.masks.push((key, [0; 16]));
+                            } else if let Some(ground) = grounds.get_mut(&key) {
+                                ground.rooms = 0;
+                            }
+                        }
+                    } else {
+                        let fields = world.get::<TileFields>(grid).expect("queried");
+                        let cells = &fields.cells;
+                        scratch.masks.extend(cells.keys().map(|key| (key, [0; 16])));
+                        #[expect(
+                            clippy::iter_over_hash_type,
+                            reason = "clearing cached room stamps is order-independent"
+                        )]
+                        for (&key, ground) in grounds.iter_mut() {
+                            if !cells.has(key) {
+                                ground.rooms = 0;
+                            }
+                        }
+                        *all_seeded_reset = changes.reset;
+                    }
+                    if !scratch.masks.is_empty() {
+                        crate::colony::outdoors(world, grid, &mut scratch.masks);
+                        for &(key, mask) in &scratch.masks {
+                            let ground = grounds.entry(key).or_insert_with(Ground::new);
+                            let was_known = prev_seeded != 0 && ground.rooms == prev_seeded;
+                            if !was_known || ground.outdoors != mask {
+                                scratch.stepping.push(key);
+                            }
+                            (ground.outdoors, ground.rooms) = (mask, changes.reset);
+                        }
+                    }
+                    changes.reset
+                }
+                None => {
+                    if *all_seeded_reset != 0 {
+                        let fields = world.get::<TileFields>(grid).expect("queried");
+                        let cells = &fields.cells;
+                        #[expect(
+                            clippy::iter_over_hash_type,
+                            reason = "woken keys are sorted and deduped immediately after"
+                        )]
+                        for (&key, ground) in grounds.iter_mut() {
+                            if cells.has(key) && ground.outdoors != [0; 16] {
+                                scratch.stepping.push(key);
+                            }
+                            ground.rooms = 0;
+                            ground.outdoors = [0; 16];
+                        }
+                        *all_seeded_reset = 0;
+                    }
+                    0
+                }
+            }
+        } else if *all_seeded_reset == 0 && world.get::<PathGrid>(grid).is_some() {
+            match crate::colony::take_room_changes(world, grid, &mut scratch.room_changes) {
+                Some(changes) => {
+                    scratch.masks.clear();
+                    let fields = world.get::<TileFields>(grid).expect("queried");
+                    scratch
+                        .masks
+                        .extend(fields.cells.keys().map(|key| (key, [0; 16])));
+                    if !scratch.masks.is_empty() {
+                        crate::colony::outdoors(world, grid, &mut scratch.masks);
+                        for &(key, mask) in &scratch.masks {
+                            let ground = grounds.entry(key).or_insert_with(Ground::new);
+                            (ground.outdoors, ground.rooms) = (mask, changes.reset);
+                        }
+                    }
+                    *all_seeded_reset = changes.reset;
+                    changes.reset
+                }
+                None => 0,
+            }
+        } else {
+            *all_seeded_reset
+        };
         scratch.stepping.sort_unstable_by_key(order);
         scratch.stepping.dedup();
         scratch.near.clear();
@@ -698,16 +815,18 @@ impl Fields {
         drop(made);
         // Outdoors, where rooms changed since it was found.
         scratch.masks.clear();
-        let unknown = scratch
-            .stepping
-            .iter()
-            .filter(|key| grounds[*key].rooms != rooms);
-        scratch.masks.extend(unknown.map(|&key| (key, [0; 16])));
-        if !scratch.masks.is_empty() {
-            crate::colony::outdoors(world, grid, &mut scratch.masks);
-            for &(key, mask) in &scratch.masks {
-                let ground = grounds.get_mut(&key).expect("made");
-                (ground.outdoors, ground.rooms) = (mask, rooms);
+        if reset != 0 {
+            let unknown = scratch
+                .stepping
+                .iter()
+                .filter(|key| grounds[*key].rooms != reset);
+            scratch.masks.extend(unknown.map(|&key| (key, [0; 16])));
+            if !scratch.masks.is_empty() {
+                crate::colony::outdoors(world, grid, &mut scratch.masks);
+                for &(key, mask) in &scratch.masks {
+                    let ground = grounds.get_mut(&key).expect("made");
+                    (ground.outdoors, ground.rooms) = (mask, reset);
+                }
             }
         }
         let fields = world.get::<TileFields>(grid).expect("queried");

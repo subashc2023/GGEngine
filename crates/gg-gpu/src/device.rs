@@ -199,6 +199,9 @@ pub struct Device {
     /// The image texture slots show while no texture holds them, with its view and memory: a
     /// texel of transparent black. Destroyed by hand, after the bindless sets.
     stand_in: Option<(vk::Image, vk::ImageView, Allocation)>,
+    /// The 4-byte `[0u32]` buffer binding 3 points to before a renderer installs its slot table.
+    /// Destroyed by hand, after the bindless sets.
+    texture_slots_stand_in: Option<(vk::Buffer, Allocation)>,
     retirement: Mutex<Retirement>,
     /// Set once a wait for the GPU's work passed its deadline ([`Device::hung`]).
     hung: AtomicBool,
@@ -612,6 +615,7 @@ impl Device {
             allocator: ManuallyDrop::new(allocator),
             bindless,
             stand_in: None,
+            texture_slots_stand_in: None,
             retirement: Mutex::default(),
             hung: AtomicBool::new(false),
             raw,
@@ -1104,10 +1108,18 @@ impl Device {
     /// that may use it. If none is running, destroys it at once.
     pub(crate) fn retire(&self, resource: Retired) {
         let mut retirement = self.lock_retirement();
+        let retiring_buffer = match &resource {
+            Retired::Buffer(buffer, _) => Some(*buffer),
+            _ => None,
+        };
         if let Some(resource) = retirement.retire(resource) {
             // SAFETY: every frame that began and every submission of copies has finished. A
             // resource dropped now can't be used in the frames and submissions after them.
             unsafe { self.destroy(resource) };
+        } else if let (Some(buffer), Some(&(stand_in, _))) =
+            (retiring_buffer, self.texture_slots_stand_in.as_ref())
+        {
+            self.bindless.retire_texture_slots_if(buffer, stand_in, 4);
         }
     }
 
@@ -1212,6 +1224,10 @@ impl Device {
         unsafe {
             match resource {
                 Retired::Buffer(buffer, allocation) => {
+                    if let Some(&(stand_in, _)) = self.texture_slots_stand_in.as_ref() {
+                        self.bindless
+                            .release_texture_slots_if(&self.raw, buffer, stand_in, 4);
+                    }
                     self.allocator.destroy_buffer(buffer, allocation);
                 }
                 Retired::Image(image, view, allocation) => {
@@ -1278,6 +1294,23 @@ impl Device {
         if let Some((_, stand_in, _)) = &mut self.stand_in {
             *stand_in = view;
         }
+        let slots_name = "texture slots stand-in";
+        let families = self.families();
+        let slots_info = vk::BufferCreateInfo::default()
+            .size(4)
+            .usage(vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST);
+        let slots_info = if families.len() > 1 {
+            slots_info
+                .sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(families)
+        } else {
+            slots_info.sharing_mode(vk::SharingMode::EXCLUSIVE)
+        };
+        let (slots_buffer, slots_alloc) =
+            (self.allocator).create_buffer(&slots_info, Memory::Gpu, 1, slots_name)?;
+        self.texture_slots_stand_in = Some((slots_buffer, slots_alloc));
+        // SAFETY: the buffer is live.
+        unsafe { self.set_name(slots_buffer, slots_name) };
         let barrier = |from, to, src: (_, _), dst: (_, _)| {
             vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(src.0)
@@ -1312,7 +1345,16 @@ impl Device {
             cleared,
             sampled,
         )];
-        // SAFETY: the commands move the live image to the layouts they use it in, in turn.
+        let slots_to_read = [vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ)
+            .buffer(slots_buffer)
+            .offset(0)
+            .size(4)];
+        // SAFETY: the commands move the live image and stand-in buffer to the layouts and states
+        // shaders read them in.
         unsafe {
             self.run_once(name, |commands| {
                 let raw = &self.raw;
@@ -1325,13 +1367,21 @@ impl Device {
                     &vk::ClearColorValue::default(),
                     &[COLOR_RANGE],
                 );
-                let dependency = vk::DependencyInfo::default().image_memory_barriers(&to_sample);
+                raw.cmd_fill_buffer(commands, slots_buffer, 0, 4, 0);
+                let dependency = vk::DependencyInfo::default()
+                    .image_memory_barriers(&to_sample)
+                    .buffer_memory_barriers(&slots_to_read);
                 raw.cmd_pipeline_barrier2(commands, &dependency);
             })?;
         }
         // SAFETY: no frame has been submitted. The view is of a 2D sampled image in the
-        // shader-read-only layout, and the device destroys it after the sets.
-        unsafe { self.bindless.place_stand_in(&self.raw, view) };
+        // shader-read-only layout, the buffer is a 4-byte zeroed storage buffer, and the device
+        // destroys both after the sets.
+        unsafe {
+            self.bindless.place_stand_in(&self.raw, view);
+            self.bindless
+                .place_texture_slots(&self.raw, slots_buffer, 4);
+        }
         Ok(())
     }
 
@@ -1724,6 +1774,9 @@ impl Drop for Device {
                 self.raw.destroy_image_view(view, None);
                 self.allocator.destroy_image(image, allocation);
             }
+            if let Some((buffer, allocation)) = self.texture_slots_stand_in.take() {
+                self.allocator.destroy_buffer(buffer, allocation);
+            }
             ManuallyDrop::drop(&mut self.allocator);
             let queues = [
                 Some(&self.graphics),
@@ -1778,6 +1831,7 @@ fn bindless_features() -> vk::PhysicalDeviceVulkan12Features<'static> {
         .descriptor_binding_partially_bound(true)
         .descriptor_binding_sampled_image_update_after_bind(true)
         .descriptor_binding_storage_image_update_after_bind(true)
+        .descriptor_binding_storage_buffer_update_after_bind(true)
         .descriptor_binding_update_unused_while_pending(true)
         .shader_sampled_image_array_non_uniform_indexing(true)
 }
@@ -1790,6 +1844,7 @@ fn has_bindless(features: &vk::PhysicalDeviceVulkan12Features<'_>) -> bool {
         features.descriptor_binding_partially_bound,
         features.descriptor_binding_sampled_image_update_after_bind,
         features.descriptor_binding_storage_image_update_after_bind,
+        features.descriptor_binding_storage_buffer_update_after_bind,
         features.descriptor_binding_update_unused_while_pending,
         features.shader_sampled_image_array_non_uniform_indexing,
     ]

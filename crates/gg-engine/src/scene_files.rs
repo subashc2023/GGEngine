@@ -73,6 +73,8 @@ pub(crate) struct SceneFile {
     pub(crate) author: String,
     /// Its text as loaded, or as last applied since, shared across copies and caches.
     pub(crate) text: Arc<str>,
+    /// Kept across cell eviction, such as a scene text received from a lockstep host or replay.
+    pub(crate) pinned: bool,
     /// What a development build's watch keeps of the file.
     #[cfg(feature = "dev")]
     dev: FileDev,
@@ -102,6 +104,7 @@ impl SceneFile {
             path,
             author,
             text: text.into(),
+            pinned: false,
             #[cfg(feature = "dev")]
             dev: FileDev {
                 read_at: SystemTime::now(),
@@ -173,7 +176,7 @@ pub(crate) struct ScenesDev {
     /// Scene file texts reread off the main thread by `gg-watch`, waiting for `sync_watch`.
     pub(crate) reloaded: Vec<(String, Arc<str>)>,
     /// Cells folder listing reread off the main thread by `gg-watch`, waiting for `sync_watch`.
-    pub(crate) reloaded_cells: Option<(String, Arc<[Cell]>)>,
+    pub(crate) reloaded_cells: Option<(String, Arc<crate::cells::CellIndex>)>,
     /// How many times the edited world or its open scene may have changed, as
     /// [`SceneFiles::changed`] counts.
     pub(crate) changes: u64,
@@ -193,6 +196,11 @@ impl ScenesDev {
     ) -> bool {
         self.cells_tracker
             .cell_is_clean(world, folder, cell, file, roots)
+    }
+
+    /// Drops any cached baseline and dirty evaluation for evicted `cell`.
+    pub(crate) fn evict_cell_baseline(&mut self, cell: Cell) {
+        self.cells_tracker.evict_baseline(cell);
     }
 }
 
@@ -280,6 +288,26 @@ impl SceneFiles {
         }
     }
 
+    /// Removes the cached scene text for `author` when unpinned and not in `files`.
+    pub(crate) fn evict_cached(&mut self, author: &str) -> bool {
+        if self.files.iter().any(|file| file.author == author) {
+            return false;
+        }
+        let Some(at) = self
+            .cached
+            .iter()
+            .position(|file| file.author == author && !file.pinned)
+        else {
+            return false;
+        };
+        self.cached.remove(at);
+        #[cfg(feature = "dev")]
+        {
+            self.dev.watch_gen += 1;
+        }
+        true
+    }
+
     /// Forgets what [`unsaved`] last found.
     ///
     /// Called when an edit or a scene file's save applied, or the world was restored.
@@ -300,9 +328,13 @@ fn cache(cached: &mut Vec<SceneFile>, file: SceneFile) {
                 read: None,
             };
             kept.text = file.text;
+            kept.pinned |= file.pinned;
         }
         #[cfg(not(feature = "dev"))]
-        Some(kept) => kept.text = file.text,
+        Some(kept) => {
+            kept.text = file.text;
+            kept.pinned |= file.pinned;
+        }
         None => cached.push(file),
     }
 }
@@ -391,9 +423,12 @@ pub(crate) fn path_of(root: Option<&Path>, author: &str) -> PathBuf {
 ///
 /// The world may be a lockstep host's or a server's, whose paths may name any file, such as one
 /// outside the project. Its authors stay, so scene changes read the same texts on every peer.
-pub(crate) fn rooted(files: &[SceneFile], root: Option<&Path>) -> Vec<SceneFile> {
+/// When `pin` is true, each restored entry is pinned so cell eviction never replaces host or
+/// replay texts with local files.
+pub(crate) fn rooted(files: &[SceneFile], root: Option<&Path>, pin: bool) -> Vec<SceneFile> {
     let rooted = files.iter().map(|file| SceneFile {
         path: path_of(root, &file.author),
+        pinned: file.pinned || pin,
         ..file.clone()
     });
     rooted.collect()
@@ -1606,6 +1641,13 @@ mod open_scene {
             };
             log.append(world, rest)
         })?;
+        if let Ok(ids) = World::scene_ids(&text) {
+            let opened: Vec<Entity> = ids
+                .into_iter()
+                .filter_map(|id| cx.world().entity(id))
+                .collect();
+            cx.pin_roots_assets(&opened);
+        }
         cx.empty_cells();
         close(cx);
         let entities = World::scene_ids(&text).map_or(0, |ids| ids.len());
@@ -1753,6 +1795,12 @@ mod open_scene {
     }
 
     impl super::CellsTracker {
+        pub(super) fn evict_baseline(&mut self, cell: Cell) {
+            self.baselines.remove(&cell);
+            self.evaluated.remove(&cell);
+            self.made_texts.retain(|&(_, c), _| c != cell);
+        }
+
         pub(super) fn cell_is_clean(
             &mut self,
             world: &World,

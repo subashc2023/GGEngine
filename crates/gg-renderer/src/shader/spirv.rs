@@ -14,6 +14,8 @@ mod check;
 mod patch;
 
 pub(super) use check::breaches;
+#[cfg(test)]
+pub(super) use check::engine_breaches;
 pub(super) use patch::{bound_indices, decorate_non_uniform, return_no_motion};
 
 /// SPIR-V's magic number, opening a module.
@@ -54,16 +56,19 @@ const OP_FUNCTION: u32 = 54;
 const OP_FUNCTION_PARAMETER: u32 = 55;
 const OP_FUNCTION_END: u32 = 56;
 const OP_VARIABLE: u32 = 59;
+const OP_LOAD: u32 = 61;
 const OP_STORE: u32 = 62;
 const OP_COPY_MEMORY: u32 = 63;
 const OP_COPY_MEMORY_SIZED: u32 = 64;
 const OP_ACCESS_CHAIN: u32 = 65;
 const OP_IN_BOUNDS_ACCESS_CHAIN: u32 = 66;
 const OP_PTR_ACCESS_CHAIN: u32 = 67;
+const OP_ARRAY_LENGTH: u32 = 68;
 const OP_IN_BOUNDS_PTR_ACCESS_CHAIN: u32 = 70;
 const OP_DECORATE: u32 = 71;
 const OP_MEMBER_DECORATE: u32 = 72;
 const OP_SAMPLED_IMAGE: u32 = 86;
+const OP_BITCAST: u32 = 124;
 const OP_SELECT: u32 = 169;
 const OP_U_LESS_THAN: u32 = 176;
 const OP_RETURN: u32 = 253;
@@ -86,15 +91,17 @@ fn is_atomic(opcode: u32) -> bool {
 }
 
 // Decorations.
+const BLOCK: u32 = 2;
+const BUFFER_BLOCK: u32 = 3;
 const ARRAY_STRIDE: u32 = 6;
 const MATRIX_STRIDE: u32 = 7;
 const BUILT_IN: u32 = 11;
+const NON_WRITABLE: u32 = 24;
 const LOCATION: u32 = 30;
 const BINDING: u32 = 33;
 const DESCRIPTOR_SET: u32 = 34;
 const OFFSET: u32 = 35;
 const NON_UNIFORM: u32 = 5300;
-const BUFFER_BLOCK: u32 = 3;
 
 // Storage classes.
 const UNIFORM_CONSTANT: u32 = 0;
@@ -800,16 +807,16 @@ mod tests {
             words.iter().flat_map(|word| word.to_le_bytes()).collect()
         };
         let bound = |spirv: Vec<u8>| bound_indices(spirv, 65_536, 10);
-        // A signed and an unsigned integer, 1 and 2, and a float, 3. An image of floats, 4, and a
-        // sampler, 5. Arrays of them, 6 and 7, and pointers to the arrays and to their elements,
-        // 8 to 11. An unsigned constant 3, 12, and the arrays' variables, 13 and 14. Index 19,
-        // decorated NonUniform, is signed.
+        // A signed and an unsigned integer, 1 and 2, and a float, 3. A cube image of floats, 4,
+        // and a sampler, 5. Arrays of them, 6 and 7, and pointers to the arrays and to their
+        // elements, 8 to 11. An unsigned constant 3, 12, and the arrays' variables, 13 and 14.
+        // Index 19, decorated NonUniform, is signed.
         let globals = vec![
             vec![OP_DECORATE, 19, NON_UNIFORM],
             vec![OP_TYPE_INT, 1, 32, 1],
             vec![OP_TYPE_INT, 2, 32, 0],
             vec![OP_TYPE_FLOAT, 3, 32],
-            vec![OP_TYPE_IMAGE, 4, 3, DIM_2D, 0, 0, 0, 1, 0],
+            vec![OP_TYPE_IMAGE, 4, 3, DIM_CUBE, 0, 0, 0, 1, 0],
             vec![OP_TYPE_SAMPLER, 5],
             vec![OP_TYPE_RUNTIME_ARRAY, 6, 4],
             vec![OP_TYPE_RUNTIME_ARRAY, 7, 5],
@@ -893,6 +900,46 @@ mod tests {
         says(refusal(MOST_BOUND - 1, &chains), "too many IDs");
         let unreadable = bound(b"not SPIR-V but words".to_vec());
         says(unreadable.expect_err("refused"), "isn't SPIR-V");
+
+        // A 2D texture access without pre-existing binding 3 injects the binding-3 slot table,
+        // appends it to `OpEntryPoint`, remaps the signed index through `OpArrayLength` + `OpLoad`,
+        // clamps to `65_536`, and preserves `NonUniform`.
+        let mut globals_2d = vec![
+            vec![
+                OP_ENTRY_POINT,
+                FRAGMENT,
+                17,
+                u32::from_le_bytes(*b"frag"),
+                u32::from_le_bytes(*b"ment"),
+                u32::from_le_bytes(*b"_mai"),
+                u32::from_le_bytes(*b"n\0\0\0"),
+            ],
+            vec![OP_DECORATE, 13, DESCRIPTOR_SET, 0],
+            vec![OP_DECORATE, 13, BINDING, 0],
+        ];
+        globals_2d.extend(globals.clone());
+        globals_2d[7] = vec![OP_TYPE_IMAGE, 4, 3, DIM_2D, 0, 0, 0, 1, 0];
+        let spirv_2d = module(23, &[globals_2d, function(&[chains[0].clone()])].concat());
+        let patched_2d = bound(spirv_2d).expect("2D texture patched");
+        let parsed = Module::read(&patched_2d).expect("valid SPIR-V");
+        let slots_var = parsed
+            .variables
+            .iter()
+            .find(|v| {
+                v.storage == STORAGE_BUFFER
+                    && parsed.decoration(v.id, DESCRIPTOR_SET) == Some(0)
+                    && parsed.decoration(v.id, BINDING) == Some(3)
+            })
+            .expect("binding 3 variable injected");
+        assert!(parsed.decoration(slots_var.id, NON_WRITABLE).is_some());
+        assert!(
+            parsed.entry_points[0].interface.contains(&slots_var.id),
+            "entry point lists binding 3 variable"
+        );
+        assert_eq!(
+            bindless_indices(&patched_2d),
+            ["".to_owned()].map(|n| (n, Some(65_536), true))
+        );
     }
 
     /// A game's shader whose indices into the bindless set can't be bounded breaks the contract,

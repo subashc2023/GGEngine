@@ -132,6 +132,9 @@ pub struct Frames {
     /// Reaches N when the Nth frame has finished on the GPU, on every queue.
     timeline: vk::Semaphore,
     submitted: u64,
+    /// What the frame timeline had reached as the frame being recorded began. Frames up to it have
+    /// finished on the GPU.
+    finished: u64,
     slots: Vec<Slot>,
     /// For a device with a compute queue, each queue's timeline, by [`Queue::index`]. Reaches N
     /// when the queue has run its Nth batch; null otherwise.
@@ -404,6 +407,7 @@ impl Frames {
             device: device.clone(),
             timeline: vk::Semaphore::null(),
             submitted: 0,
+            finished: 0,
             slots: Vec::new(),
             queue_timelines: [vk::Semaphore::null(); 2],
             timelines: Timelines::default(),
@@ -763,6 +767,7 @@ impl Frames {
             unsafe { self.device.raw().get_semaphore_counter_value(self.timeline) }.map_err(
                 vk_failed("vkGetSemaphoreCounterValue", "semaphore \"frame timeline\""),
             )?;
+        self.finished = finished;
         self.device.frames_finished(finished);
         if self.transfer_timeline != vk::Semaphore::null() {
             // SAFETY: the timeline semaphore is live.
@@ -1587,6 +1592,11 @@ impl<'a> Frame<'a> {
     /// The frame's number: frames count from 1, as [`Frames::submitted`] counts them.
     pub fn number(&self) -> u64 {
         self.frames.submitted + 1
+    }
+
+    /// The last frame number the GPU had finished when this frame began, or 0 before any finishes.
+    pub fn finished(&self) -> u64 {
+        self.frames.finished
     }
 
     /// The GPU time of the frame two before this one, as [`Frames::gpu_time`] says.

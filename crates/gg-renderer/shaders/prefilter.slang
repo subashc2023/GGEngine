@@ -19,8 +19,15 @@
 [[vk::binding(0, 0)]] TextureCube cubes[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
+[[vk::binding(3, 0)]] StructuredBuffer<uint> texture_slots;
 
-// An image sky's sun, as `sun_main` writes its 12 words (`SUN_BYTES` in src/sky.rs):
+uint texture_slot(uint handle) {
+    uint count, stride;
+    texture_slots.GetDimensions(count, stride);
+    return handle < count ? texture_slots[handle] : 0u;
+}
+
+// An image sky's sun, as `sun_reduce_main` writes its 12 words (`SUN_BYTES` in src/sky.rs):
 // - 0..3: the way to its brightest texel, round which its texels are left out;
 // - 3: 1 if a sun was found, else 0;
 // - 4..7: its way, its texels' ways weighted by what each adds over the sky round it;
@@ -29,8 +36,11 @@
 // - 11: 0.
 
 struct Push {
-    // The image sky's sun, which `sun_main` writes and `cube_main` reads.
+    // The image sky's sun, which `sun_reduce_main` writes and `cube_main` reads.
     uint* sun;
+    // Per-workgroup partial results (`groups` entries of 4 words each: `[most_bits, most_at,
+    // whole_bits, 0]`), written by `sun_scan_main` and read by `sun_reduce_main`.
+    uint* partials;
     // The size read, in texels: a cube's first level's side, twice. The image sky's passes read
     // its size from its texture, because the frame's upload may have just replaced its image.
     uint2 source_size;
@@ -44,8 +54,8 @@ struct Push {
     float roughness;
     // Samples per texel.
     uint samples;
-    // How far the image sky is turned, as `SkyImage::rotation` in src/sky.rs says.
-    float rotation;
+    // Number of workgroups dispatched by `sun_scan_main` (1..=256).
+    uint groups;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -88,9 +98,37 @@ uint2 rows_near(float3 way, float reach, uint height) {
     return uint2(clamp(first, 0.0, float(height)), clamp(last, 0.0, float(height)));
 }
 
+// The columns of an equirectangular image `width` texels across that can lie within `reach`
+// radians of `way`: `(start, count)` wrapping modulo `width`, with a 1-texel margin on each side.
+// Falls back to `(0, width)` whenever the cap reaches either pole or spans the full image.
+uint2 cols_near(float3 way, float reach, uint width) {
+    float sin_down = length(way.xz);
+    float sin_reach = sin(reach);
+    if (sin_down <= sin_reach || width <= 2u) {
+        return uint2(0u, width);
+    }
+    float ratio = sin_reach / sin_down;
+    if (ratio >= 0.999) {
+        return uint2(0u, width);
+    }
+    float dphi = asin(ratio);
+    float phi = atan2(way.z, way.x);
+    float center_col = (phi / (2.0 * PI) + 0.5) * float(width);
+    float half_cols = dphi / (2.0 * PI) * float(width);
+    int first = int(floor(center_col - half_cols)) - 1;
+    int last = int(ceil(center_col + half_cols)) + 1;
+    int span = last - first;
+    int w = int(width);
+    if (span >= w) {
+        return uint2(0u, width);
+    }
+    uint start = uint(((first % w) + w) % w);
+    return uint2(start, uint(span));
+}
+
 // The sky's texel `at`, as light.
 float3 sky_texel(uint2 at) {
-    return finite(textures[push.source].Load(int3(int2(at), 0)).rgb);
+    return finite(textures[texture_slot(push.source)].Load(int3(int2(at), 0)).rgb);
 }
 
 groupshared float brightest[SUN_GROUP];
@@ -101,25 +139,23 @@ groupshared float ring_median;
 groupshared float3 added[SUN_GROUP];
 groupshared float3 weighted[SUN_GROUP];
 
-// The image sky's sun, by one workgroup, so its sums come out alike from run to run: its brightest
-// texel and the sky's light, the median of the sky round that texel, and, if that texel is a sun's,
-// what the texels near it add over that median. A scan of every texel, then of the rows near it:
-// 0.3 ms for a 1K sky on an RTX 4090. Past 4K, the scan would take a workgroup's partial result
-// each, then a reduce.
+// Stage 1 of the image sky's sun search: each of `push.groups` workgroups scans an interleaved
+// stripe of texels and writes `[most_bits, most_at, whole_bits, 0]` to `push.partials`.
 [shader("compute")]
 [numthreads(SUN_GROUP, 1, 1)]
-void sun_main(uint3 id: SV_DispatchThreadID) {
-    uint thread = id.x;
+void sun_scan_main(uint3 gid: SV_GroupID, uint3 tid: SV_GroupThreadID) {
+    uint thread = tid.x;
     uint2 size;
-    textures[push.source].GetDimensions(size.x, size.y);
+    textures[texture_slot(push.source)].GetDimensions(size.x, size.y);
     uint texels = size.x * size.y;
+    uint stride = push.groups * SUN_GROUP;
     // The brightest texel, the first among equals, and the sky's light: its luminance times solid
     // angle, as `texel_way` gives each texel's.
     float most = -1.0;
-    uint most_at = 0;
+    uint most_at = 0xFFFFFFFFu;
     float whole = 0.0;
     float per_sine = 2.0 * PI * PI / float(texels);
-    for (uint i = thread; i < texels; i += SUN_GROUP) {
+    for (uint i = gid.x * SUN_GROUP + thread; i < texels; i += stride) {
         uint2 at = uint2(i % size.x, i / size.x);
         float bright = luminance(sky_texel(at));
         whole += bright * per_sine * sin(PI * (float(at.y) + 0.5) / float(size.y));
@@ -131,6 +167,51 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
     brightest[thread] = most;
     brightest_at[thread] = most_at;
     light[thread] = whole;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint apart = SUN_GROUP / 2; apart > 0; apart >>= 1) {
+        if (thread < apart) {
+            float other = brightest[thread + apart];
+            uint other_at = brightest_at[thread + apart];
+            if (other > brightest[thread]
+                || (other == brightest[thread] && other_at < brightest_at[thread])) {
+                brightest[thread] = other;
+                brightest_at[thread] = other_at;
+            }
+            light[thread] += light[thread + apart];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    // Every thread exchanges one of the 4 partial words without branching: AMD's driver
+    // (25.10.30.02) drops push-constant pointers behind `if (thread == 0)` under slangc 2026.20,
+    // writing to address 0. Every thread targeting a word writes the same bits.
+    uint slot = thread & 3u;
+    uint word = 0u;
+    word = select(slot == 0u, asuint(brightest[0]), word);
+    word = select(slot == 1u, brightest_at[0], word);
+    word = select(slot == 2u, asuint(light[0]), word);
+    uint old;
+    InterlockedExchange(push.partials[gid.x * 4u + slot], word, old);
+}
+
+// Stages 2 & 3 of the image sky's sun search: reduces `push.groups` scan partials into the global
+// brightest texel and total light, builds the 6..12° ring median over the peak's row/column
+// window, and sums what texels within `SUN_REACH` add over that median.
+[shader("compute")]
+[numthreads(SUN_GROUP, 1, 1)]
+void sun_reduce_main(uint3 id: SV_DispatchThreadID) {
+    uint thread = id.x;
+    uint2 size;
+    textures[texture_slot(push.source)].GetDimensions(size.x, size.y);
+    // Unconditional in-bounds load from `push.partials`, masking inactive lanes to identity.
+    uint active = min(thread, push.groups - 1u);
+    uint base = active * 4u;
+    float p_most = asfloat(push.partials[base]);
+    uint p_at = push.partials[base + 1u];
+    float p_whole = asfloat(push.partials[base + 2u]);
+    bool in_range = thread < push.groups;
+    brightest[thread] = in_range ? p_most : -1.0;
+    brightest_at[thread] = in_range ? p_at : 0xFFFFFFFFu;
+    light[thread] = in_range ? p_whole : 0.0;
     ring[thread] = 0;
     if (thread == 0) {
         ring_median = 0.0;
@@ -149,15 +230,16 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    most = brightest[0];
-    most_at = brightest_at[0];
-    whole = light[0];
+    float most = brightest[0];
+    uint most_at = most >= 0.0 ? brightest_at[0] : 0u;
+    float whole = light[0];
     float3 peak = texel_way(uint2(most_at % size.x, most_at / size.x), size).xyz;
     // The sky round it, into the histogram.
     uint2 rows = rows_near(peak, RING_FAR, size.y);
-    uint near = (rows.y - rows.x) * size.x;
+    uint2 cols = cols_near(peak, RING_FAR, size.x);
+    uint near = (rows.y - rows.x) * cols.y;
     for (uint i = thread; i < near; i += SUN_GROUP) {
-        uint2 at = uint2(i % size.x, rows.x + i / size.x);
+        uint2 at = uint2((cols.x + i % cols.y) % size.x, rows.x + i / cols.y);
         float cosine = dot(texel_way(at, size).xyz, peak);
         if (cosine <= cos(RING_NEAR) && cosine >= cos(RING_FAR)) {
             // log2 of 0 is minus infinity, into the first bin.
@@ -193,9 +275,10 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
     float3 ways = float3(0.0);
     if (found) {
         rows = rows_near(peak, SUN_REACH, size.y);
-        near = (rows.y - rows.x) * size.x;
+        cols = cols_near(peak, SUN_REACH, size.x);
+        near = (rows.y - rows.x) * cols.y;
         for (uint i = thread; i < near; i += SUN_GROUP) {
-            uint2 at = uint2(i % size.x, rows.x + i / size.x);
+            uint2 at = uint2((cols.x + i % cols.y) % size.x, rows.x + i / cols.y);
             float4 texel = texel_way(at, size);
             float3 color = sky_texel(at);
             float bright = luminance(color);
@@ -241,36 +324,31 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
     InterlockedExchange(push.sun[slot], word, old);
 }
 
-// The sky into a cube's first level: each texel the mean of four points of the image across it,
-// turned by its rotation, so the cube holds the world's ways. It leaves out a found sun, which
-// lights as a light: each point within `SUN_REACH` of it is kept to the sky's median round it,
-// keeping its hue, as `sun_main` summed what's past that.
+// The sky into a cube's first level, unturned (image space): each texel the mean of four points of
+// the image across it. Lookups rotate world directions into this space at shade time (`sky_way`).
+// It leaves out a found sun, which lights as a light: each point within `SUN_REACH` of it is kept
+// to the sky's median round it, keeping its hue, as `sun_reduce_main` summed what's past that.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void cube_main(uint3 id: SV_DispatchThreadID) {
     if (id.x >= push.size || id.y >= push.size) {
         return;
     }
-    Texture2D sky = textures[push.source];
+    Texture2D sky = textures[texture_slot(push.source)];
     uint2 sky_size;
     sky.GetDimensions(sky_size.x, sky_size.y);
     SamplerState repeat = samplers[LINEAR_REPEAT];
     bool leaves = push.sun[3] != 0;
     float3 sun_peak = asfloat(uint3(push.sun[0], push.sun[1], push.sun[2]));
     float sun_median = asfloat(push.sun[7]);
-    float turn_cos = cos(push.rotation);
-    float turn_sin = sin(push.rotation);
     float3 sum = float3(0.0);
     for (uint i = 0; i < 4; i++) {
         float2 at = float2(id.xy) + float2(0.25 + 0.5 * (i & 1), 0.25 + 0.5 * (i >> 1));
         float3 world = cube_direction(id.z, at, float(push.size));
-        // Turned back about +Y, from the world's way to the image's, where the sun was found.
-        float3 direction = float3(turn_cos * world.x - turn_sin * world.z, world.y,
-                                  turn_sin * world.x + turn_cos * world.z);
         // Kept finite, as the sun's search keeps the texels: a game's own texels may not be.
-        float3 color = finite(equirect(sky, repeat, float2(sky_size), direction));
+        float3 color = finite(equirect(sky, repeat, float2(sky_size), world));
         float bright = luminance(color);
-        if (leaves && dot(direction, sun_peak) >= cos(SUN_REACH) && bright > sun_median) {
+        if (leaves && dot(world, sun_peak) >= cos(SUN_REACH) && bright > sun_median) {
             color *= sun_median / bright;
         }
         sum += color;
@@ -404,7 +482,7 @@ void specular_main(uint3 id: SV_DispatchThreadID) {
     float3 normal = cube_direction(id.z, float2(id.xy) + 0.5, float(push.size));
     float3 color;
     if (push.roughness == 0.0) {
-        float level = log2(float(push.source_size.x) / float(push.size));
+        float level = max(log2(float(push.source_size.x) / float(push.size)), 0.0);
         color = cube.SampleLevel(clamp_, normal, level).rgb;
     } else {
         float3x3 frame = frame_of(normal);

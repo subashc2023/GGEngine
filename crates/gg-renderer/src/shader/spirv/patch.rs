@@ -4,12 +4,14 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    FRAGMENT, LOCATION, MOST_BOUND, NON_UNIFORM, OP_ACCESS_CHAIN, OP_CONSTANT, OP_CONSTANT_NULL,
-    OP_DECORATE, OP_ENTRY_POINT, OP_FUNCTION, OP_FUNCTION_END, OP_IN_BOUNDS_ACCESS_CHAIN,
-    OP_IN_BOUNDS_PTR_ACCESS_CHAIN, OP_PTR_ACCESS_CHAIN, OP_RETURN, OP_SAMPLED_IMAGE, OP_SELECT,
-    OP_SPEC_CONSTANT, OP_SPEC_CONSTANT_OP, OP_STORE, OP_TYPE_BOOL, OP_TYPE_IMAGE, OP_TYPE_INT,
-    OP_TYPE_POINTER, OP_TYPE_SAMPLER, OP_U_LESS_THAN, OP_UNDEF, OP_VARIABLE, OUTPUT,
-    UNIFORM_CONSTANT, instructions, string, words,
+    ARRAY_STRIDE, BINDING, BLOCK, DESCRIPTOR_SET, DIM_2D, FRAGMENT, LOCATION, MOST_BOUND,
+    NON_UNIFORM, NON_WRITABLE, OFFSET, OP_ACCESS_CHAIN, OP_ARRAY_LENGTH, OP_BITCAST, OP_CONSTANT,
+    OP_CONSTANT_NULL, OP_DECORATE, OP_ENTRY_POINT, OP_FUNCTION, OP_FUNCTION_END,
+    OP_IN_BOUNDS_ACCESS_CHAIN, OP_IN_BOUNDS_PTR_ACCESS_CHAIN, OP_LOAD, OP_MEMBER_DECORATE,
+    OP_PTR_ACCESS_CHAIN, OP_RETURN, OP_SAMPLED_IMAGE, OP_SELECT, OP_SPEC_CONSTANT,
+    OP_SPEC_CONSTANT_OP, OP_STORE, OP_TYPE_BOOL, OP_TYPE_IMAGE, OP_TYPE_INT, OP_TYPE_POINTER,
+    OP_TYPE_RUNTIME_ARRAY, OP_TYPE_SAMPLER, OP_TYPE_STRUCT, OP_U_LESS_THAN, OP_UNDEF, OP_VARIABLE,
+    OUTPUT, STORAGE_BUFFER, UNIFORM_CONSTANT, instructions, string, words,
 };
 
 /// The instructions outside functions that can make a 32-bit integer: `OpUndef`, `OpConstant`,
@@ -27,31 +29,67 @@ const OP_DECORATION_GROUP: u32 = 73;
 const OP_GROUP_DECORATE: u32 = 74;
 const OP_GROUP_MEMBER_DECORATE: u32 = 75;
 
-/// An index into the bindless set, bounded as `select(index < count, index, 0)`.
+/// An index into the bindless set: either bounded directly as `select(index < count, index, 0)`
+/// or resolved through binding 3 (`texture_slots`) and then bounded by `textures`.
 struct Guard {
     /// Where the access chain taking the index is.
     at: usize,
     index: u32,
-    /// The index's type, a 32-bit integer, which the constants and the selection take.
-    ty: u32,
-    /// The constants' IDs.
-    count: u32,
-    zero: u32,
-    /// The comparison's and the selection's IDs, both new.
-    less: u32,
+    /// The final selection's ID, substituted into the access chain.
     select: u32,
+    kind: GuardKind,
 }
 
-/// `spirv`, a game's shader, with each index into the bindless set bounded by its array's count.
+enum GuardKind {
+    /// Plain `select(index < count, index, 0)` in `ty`.
+    Clamp {
+        ty: u32,
+        count: u32,
+        zero: u32,
+        less: u32,
+    },
+    /// Monotonic 2D texture handle lookup via binding 3 `texture_slots`, then clamp `< textures`.
+    TextureSlot {
+        /// `Some(id)` when `index` is signed and must be bitcast to unsigned 32-bit int first.
+        bitcast: Option<u32>,
+        len: u32,
+        in_table: u32,
+        safe_idx: u32,
+        elem_ptr: u32,
+        loaded: u32,
+        resolved: u32,
+        in_set: u32,
+    },
+}
+
+/// Injected types and variable for set 0, binding 3 (`texture_slots`).
+struct SlotTableIds {
+    uint_ty: u32,
+    new_uint: bool,
+    arr_ty: u32,
+    blk_ty: u32,
+    ptr_blk_ty: u32,
+    ptr_u32_ty: u32,
+    slots_var: u32,
+    u0: u32,
+    u_textures: u32,
+}
+
+/// `spirv`, a game's shader, with each index into the bindless set bounded by its array's count
+/// and each 2D texture handle mapped through set 0, binding 3 (`texture_slots`).
 ///
 /// A draw's parameters can come from another run, and Vulkan leaves a read past the set undefined,
-/// which can lose the device. So before each access chain into the set, `OpULessThan` and
-/// `OpSelect` turn an index at or past the count into 0: the white texture, or `LinearClamp`.
+/// which can lose the device.
 ///
+/// - For 2D texture accesses in shaders that don't already declare binding 3, the index is mapped
+///   through binding 3 (`OpArrayLength` + `OpLoad`, falling back to 0 when past the table) and
+///   then clamped with `OpULessThan` and `OpSelect` against `textures`.
+/// - For cubes, volumes, samplers, or shaders that already declare binding 3, `OpULessThan` and
+///   `OpSelect` turn an index at or past the count into 0: the white texture, or `LinearClamp`.
 /// - The count is `textures` for an array of images, and `samplers` for one of samplers. The
 ///   element's type picks it, because `samplers[]` and `comparisons[]` share SPIR-V's sampler type.
 /// - An index past the count reads 0, not the last, because the last sampler compares.
-/// - The selection takes the index's type, and its `NonUniform` decoration.
+/// - The final selection takes the original index's `NonUniform` decoration.
 /// - SPIR-V without such chains stays as it is.
 ///
 /// Errs, for a breach of the contract to name, with what it can't bound:
@@ -61,7 +99,7 @@ struct Guard {
 ///   `OpGroupMemberDecorate`);
 /// - an index that isn't a 32-bit integer;
 /// - a reach into the set other than by one index, as `OpPtrAccessChain` makes;
-/// - IDs past [`MOST_BOUND`].
+/// - IDs past [`MOST_BOUND`] or an `OpEntryPoint` past SPIR-V's 16-bit instruction length.
 pub(in crate::shader) fn bound_indices(
     spirv: Vec<u8>,
     textures: u32,
@@ -71,30 +109,58 @@ pub(in crate::shader) fn bound_indices(
     let Some(words) = words(&spirv) else {
         return Err(UNREADABLE.to_owned());
     };
-    // Gathers the 32-bit integer types and the values of them, the image and sampler types, the
-    // pointers to them in the descriptor sets, the bool type, and the IDs decorated NonUniform with
-    // where the first such decoration ends. Also where the first function starts, and each access
-    // chain with whether it's in a function.
     let (mut integers, mut values) = (HashSet::new(), HashMap::new());
-    let (mut images, mut sampler_types, mut pointees) =
-        (HashSet::new(), HashSet::new(), HashMap::new());
-    let mut boolean = None;
+    let (mut images_2d, mut images_other, mut sampler_types, mut pointees) = (
+        HashSet::new(),
+        HashSet::new(),
+        HashSet::new(),
+        HashMap::new(),
+    );
+    let (mut sets, mut bindings, mut storage_vars) = (HashMap::new(), HashMap::new(), Vec::new());
+    let (mut boolean, mut uint32_ty) = (None, None);
     let (mut non_uniform, mut decorated) = (HashSet::new(), None);
+    let (mut last_annotation_end, mut first_global_at) = (None, None);
+    let mut entry_points = Vec::new();
     let (mut first_function, mut in_function) = (None, false);
     let mut chains = Vec::new();
     for instruction in instructions(&words) {
         let Some((at, opcode, operands)) = instruction else {
             return Err(UNREADABLE.to_owned());
         };
+        let end = at + 1 + operands.len();
+        if first_global_at.is_none()
+            && matches!(
+                opcode,
+                // `OpTypeVoid` (19) through `OpTypeForwardPointer` (39).
+                19..=39
+                    | OP_CONSTANT
+                    | OP_CONSTANT_NULL
+                    | OP_SPEC_CONSTANT
+                    | OP_SPEC_CONSTANT_OP
+                    | OP_UNDEF
+                    | OP_VARIABLE
+                    | OP_FUNCTION
+            )
+        {
+            first_global_at = Some(at);
+        }
         match (opcode, operands) {
+            (OP_ENTRY_POINT, _) => entry_points.push(at),
             (OP_TYPE_BOOL, &[id]) => {
                 boolean.get_or_insert(id);
             }
-            (OP_TYPE_INT, &[id, 32, _]) => {
+            (OP_TYPE_INT, &[id, 32, signedness]) => {
                 integers.insert(id);
+                if signedness == 0 {
+                    uint32_ty.get_or_insert(id);
+                }
             }
-            (OP_TYPE_IMAGE, &[id, ..]) => {
-                images.insert(id);
+            (OP_TYPE_IMAGE, &[id, _, dim, ..]) => {
+                if dim == DIM_2D {
+                    images_2d.insert(id);
+                } else {
+                    images_other.insert(id);
+                }
             }
             (OP_TYPE_SAMPLER, &[id]) => {
                 sampler_types.insert(id);
@@ -102,9 +168,24 @@ pub(in crate::shader) fn bound_indices(
             (OP_TYPE_POINTER, &[id, UNIFORM_CONSTANT, pointee]) => {
                 pointees.insert(id, pointee);
             }
+            (OP_VARIABLE, &[_, id, STORAGE_BUFFER, ..]) => {
+                storage_vars.push(id);
+            }
             (OP_DECORATE, &[id, NON_UNIFORM]) => {
                 non_uniform.insert(id);
-                decorated.get_or_insert(at + 1 + operands.len());
+                decorated.get_or_insert(end);
+                last_annotation_end = Some(end);
+            }
+            (OP_DECORATE, &[id, DESCRIPTOR_SET, set]) => {
+                sets.insert(id, set);
+                last_annotation_end = Some(end);
+            }
+            (OP_DECORATE, &[id, BINDING, binding]) => {
+                bindings.insert(id, binding);
+                last_annotation_end = Some(end);
+            }
+            (OP_DECORATE | OP_MEMBER_DECORATE, _) => {
+                last_annotation_end = Some(end);
             }
             (OP_DECORATION_GROUP | OP_GROUP_DECORATE | OP_GROUP_MEMBER_DECORATE, _) => {
                 return Err(
@@ -137,18 +218,22 @@ pub(in crate::shader) fn bound_indices(
             }
         }
     }
-    // The chains into the set: where each is, its index, the index's type, and the count. A chain
-    // making a pointer to an image or a sampler reaches into the set, because the contract lets a
-    // shader bind only the set's arrays of them.
+    let has_texture_slots = storage_vars
+        .iter()
+        .any(|id| sets.get(id) == Some(&0) && bindings.get(id) == Some(&3));
+    // The chains into the set: where each is, its index, the index's type, the count, and whether
+    // it remaps a 2D texture handle through binding 3.
     let mut found = Vec::new();
     for (at, opcode, pointer, indices, in_function) in chains {
         let Some(pointee) = pointees.get(&pointer) else {
             continue;
         };
-        let (what, count) = if images.contains(pointee) {
-            ("textures", textures)
+        let (what, count, remap) = if images_2d.contains(pointee) {
+            ("textures", textures, !has_texture_slots)
+        } else if images_other.contains(pointee) {
+            ("textures", textures, false)
         } else if sampler_types.contains(pointee) {
-            ("samplers", samplers)
+            ("samplers", samplers, false)
         } else {
             continue;
         };
@@ -169,87 +254,324 @@ pub(in crate::shader) fn bound_indices(
                  the engine can bound"
             ));
         };
-        found.push((at, index, ty, count));
+        found.push((at, index, ty, count, remap));
     }
     let Some(first_function) = first_function.filter(|_| !found.is_empty()) else {
         return Ok(spirv);
     };
-    // New IDs from the bound: the bool type if there's none, then each guard's constants as first
-    // needed, and its comparison and selection.
+    let needs_slot_table = found.iter().any(|&(_, _, _, _, remap)| remap);
+    // SPIR-V 1.4+ requires every statically used global variable (including StorageBuffer) in
+    // `OpEntryPoint`'s interface; SPIR-V 1.3 and earlier forbid non-Input/Output variables there.
+    let list_slots_in_entry_point =
+        needs_slot_table && words.get(1).copied().unwrap_or(0) >= 0x0001_0400;
+    if list_slots_in_entry_point {
+        for &ep_at in &entry_points {
+            let ep_words = (words[ep_at] >> 16) as usize;
+            if ep_words + 1 > usize::from(u16::MAX) {
+                return Err(
+                    "its entry point has too many interface variables for the engine to bound its \
+                     2D texture handles"
+                        .to_owned(),
+                );
+            }
+        }
+    }
     let mut next = words[3];
+    let alloc = |next: &mut u32| -> u32 {
+        let id = *next;
+        *next += 1;
+        id
+    };
     let (boolean, new_boolean) = match boolean {
         Some(boolean) => (boolean, false),
-        None => {
-            next += 1;
-            (next - 1, true)
-        }
+        None => (alloc(&mut next), true),
     };
     let mut constants = Vec::new();
+    let slot_table = needs_slot_table.then(|| {
+        let (uint_ty, new_uint) = match uint32_ty {
+            Some(uint_ty) => (uint_ty, false),
+            None => (alloc(&mut next), true),
+        };
+        let arr_ty = alloc(&mut next);
+        let blk_ty = alloc(&mut next);
+        let ptr_blk_ty = alloc(&mut next);
+        let ptr_u32_ty = alloc(&mut next);
+        let slots_var = alloc(&mut next);
+        let u0 = constant(&mut constants, &mut next, uint_ty, 0);
+        let u_textures = constant(&mut constants, &mut next, uint_ty, textures);
+        SlotTableIds {
+            uint_ty,
+            new_uint,
+            arr_ty,
+            blk_ty,
+            ptr_blk_ty,
+            ptr_u32_ty,
+            slots_var,
+            u0,
+            u_textures,
+        }
+    });
     let mut guards = Vec::with_capacity(found.len());
-    for (at, index, ty, count) in found {
-        let count = constant(&mut constants, &mut next, ty, count);
-        let zero = constant(&mut constants, &mut next, ty, 0);
-        let (less, select) = (next, next + 1);
-        next += 2;
+    for (at, index, ty, count, remap) in found {
+        let guard = if remap {
+            let st = slot_table.as_ref().expect("slot table allocated");
+            let bitcast = (ty != st.uint_ty).then(|| alloc(&mut next));
+            let len = alloc(&mut next);
+            let in_table = alloc(&mut next);
+            let safe_idx = alloc(&mut next);
+            let elem_ptr = alloc(&mut next);
+            let loaded = alloc(&mut next);
+            let resolved = alloc(&mut next);
+            let in_set = alloc(&mut next);
+            let select = alloc(&mut next);
+            Guard {
+                at,
+                index,
+                select,
+                kind: GuardKind::TextureSlot {
+                    bitcast,
+                    len,
+                    in_table,
+                    safe_idx,
+                    elem_ptr,
+                    loaded,
+                    resolved,
+                    in_set,
+                },
+            }
+        } else {
+            let count = constant(&mut constants, &mut next, ty, count);
+            let zero = constant(&mut constants, &mut next, ty, 0);
+            let less = alloc(&mut next);
+            let select = alloc(&mut next);
+            Guard {
+                at,
+                index,
+                select,
+                kind: GuardKind::Clamp {
+                    ty,
+                    count,
+                    zero,
+                    less,
+                },
+            }
+        };
         if next > MOST_BOUND {
             return Err(format!(
                 "it takes too many IDs for the engine to bound its indices into the bindless set: \
                  more than SPIR-V's {MOST_BOUND}"
             ));
         }
-        guards.push(Guard {
-            at,
-            index,
-            ty,
-            count,
-            zero,
-            less,
-            select,
-        });
+        guards.push(guard);
     }
-    let decorations: Vec<u32> = (guards.iter())
-        .filter(|guard| non_uniform.contains(&guard.index))
-        .flat_map(|guard| [(3 << 16) | OP_DECORATE, guard.select, NON_UNIFORM])
-        .collect();
+    if next > MOST_BOUND {
+        return Err(format!(
+            "it takes too many IDs for the engine to bound its indices into the bindless set: \
+             more than SPIR-V's {MOST_BOUND}"
+        ));
+    }
+    let mut decorations = Vec::new();
+    if let Some(st) = &slot_table {
+        decorations.extend([
+            (4 << 16) | OP_DECORATE,
+            st.arr_ty,
+            ARRAY_STRIDE,
+            4,
+            (3 << 16) | OP_DECORATE,
+            st.blk_ty,
+            BLOCK,
+            (5 << 16) | OP_MEMBER_DECORATE,
+            st.blk_ty,
+            0,
+            OFFSET,
+            0,
+            (4 << 16) | OP_DECORATE,
+            st.slots_var,
+            DESCRIPTOR_SET,
+            0,
+            (4 << 16) | OP_DECORATE,
+            st.slots_var,
+            BINDING,
+            3,
+            (3 << 16) | OP_DECORATE,
+            st.slots_var,
+            NON_WRITABLE,
+        ]);
+    }
+    decorations.extend(
+        (guards.iter())
+            .filter(|guard| non_uniform.contains(&guard.index))
+            .flat_map(|guard| [(3 << 16) | OP_DECORATE, guard.select, NON_UNIFORM]),
+    );
+    // Insert decorations after the first NonUniform decoration if no slot-table decorations were
+    // added (preserving exact placement), else after the last annotation or before the first
+    // global/type instruction.
+    let insert_decorations_after = if slot_table.is_some() {
+        last_annotation_end
+    } else {
+        decorated.or(last_annotation_end)
+    };
+    let insert_decorations_before = if insert_decorations_after.is_none() {
+        Some(first_global_at.unwrap_or(first_function))
+    } else {
+        None
+    };
     let mut patched = Vec::with_capacity(
-        words.len() + 2 + 4 * constants.len() + 11 * guards.len() + decorations.len(),
+        words.len() + 32 + 4 * constants.len() + 48 * guards.len() + decorations.len(),
     );
     patched.extend_from_slice(&words[..5]);
     patched[3] = next;
     let mut guards = guards.iter().peekable();
     for instruction in instructions(&words) {
-        let (at, _, operands) = instruction.expect("read once already");
+        let (at, opcode, operands) = instruction.expect("read once already");
         let end = at + 1 + operands.len();
+        if Some(at) == insert_decorations_before && !decorations.is_empty() {
+            patched.extend_from_slice(&decorations);
+        }
         if at == first_function {
             if new_boolean {
                 patched.extend([(2 << 16) | OP_TYPE_BOOL, boolean]);
             }
+            if let Some(st) = &slot_table {
+                if st.new_uint {
+                    patched.extend([(4 << 16) | OP_TYPE_INT, st.uint_ty, 32, 0]);
+                }
+                patched.extend([(3 << 16) | OP_TYPE_RUNTIME_ARRAY, st.arr_ty, st.uint_ty]);
+                patched.extend([(3 << 16) | OP_TYPE_STRUCT, st.blk_ty, st.arr_ty]);
+                patched.extend([
+                    (4 << 16) | OP_TYPE_POINTER,
+                    st.ptr_blk_ty,
+                    STORAGE_BUFFER,
+                    st.blk_ty,
+                ]);
+                patched.extend([
+                    (4 << 16) | OP_TYPE_POINTER,
+                    st.ptr_u32_ty,
+                    STORAGE_BUFFER,
+                    st.uint_ty,
+                ]);
+            }
             for &[ty, id, value] in &constants {
                 patched.extend([(4 << 16) | OP_CONSTANT, ty, id, value]);
             }
+            if let Some(st) = &slot_table {
+                patched.extend([
+                    (4 << 16) | OP_VARIABLE,
+                    st.ptr_blk_ty,
+                    st.slots_var,
+                    STORAGE_BUFFER,
+                ]);
+            }
         }
-        match guards.next_if(|guard| guard.at == at) {
-            Some(guard) => {
-                let Guard {
-                    index,
+        if let Some(st) = &slot_table
+            && list_slots_in_entry_point
+            && opcode == OP_ENTRY_POINT
+        {
+            let count = u16::try_from(end - at + 1).expect("entry point length checked");
+            patched.push((u32::from(count) << 16) | opcode);
+            patched.extend_from_slice(operands);
+            patched.push(st.slots_var);
+        } else if let Some(guard) = guards.next_if(|guard| guard.at == at) {
+            match guard.kind {
+                GuardKind::Clamp {
                     ty,
                     count,
                     zero,
                     less,
-                    select,
-                    ..
-                } = *guard;
-                patched.extend([(5 << 16) | OP_U_LESS_THAN, boolean, less, index, count]);
-                patched.extend([(6 << 16) | OP_SELECT, ty, select, less, index, zero]);
-                // The chain's words up to its index, the selection in the index's place, and the
-                // words after.
-                patched.extend_from_slice(&words[at..at + 4]);
-                patched.push(select);
-                patched.extend_from_slice(&words[at + 5..end]);
+                } => {
+                    patched.extend([
+                        (5 << 16) | OP_U_LESS_THAN,
+                        boolean,
+                        less,
+                        guard.index,
+                        count,
+                    ]);
+                    patched.extend([
+                        (6 << 16) | OP_SELECT,
+                        ty,
+                        guard.select,
+                        less,
+                        guard.index,
+                        zero,
+                    ]);
+                }
+                GuardKind::TextureSlot {
+                    bitcast,
+                    len,
+                    in_table,
+                    safe_idx,
+                    elem_ptr,
+                    loaded,
+                    resolved,
+                    in_set,
+                } => {
+                    let st = slot_table.as_ref().expect("slot table allocated");
+                    let idx_u = match bitcast {
+                        Some(cast) => {
+                            patched.extend([(4 << 16) | OP_BITCAST, st.uint_ty, cast, guard.index]);
+                            cast
+                        }
+                        None => guard.index,
+                    };
+                    patched.extend([
+                        (5 << 16) | OP_ARRAY_LENGTH,
+                        st.uint_ty,
+                        len,
+                        st.slots_var,
+                        0,
+                    ]);
+                    patched.extend([(5 << 16) | OP_U_LESS_THAN, boolean, in_table, idx_u, len]);
+                    patched.extend([
+                        (6 << 16) | OP_SELECT,
+                        st.uint_ty,
+                        safe_idx,
+                        in_table,
+                        idx_u,
+                        st.u0,
+                    ]);
+                    patched.extend([
+                        (6 << 16) | OP_ACCESS_CHAIN,
+                        st.ptr_u32_ty,
+                        elem_ptr,
+                        st.slots_var,
+                        st.u0,
+                        safe_idx,
+                    ]);
+                    patched.extend([(4 << 16) | OP_LOAD, st.uint_ty, loaded, elem_ptr]);
+                    patched.extend([
+                        (6 << 16) | OP_SELECT,
+                        st.uint_ty,
+                        resolved,
+                        in_table,
+                        loaded,
+                        st.u0,
+                    ]);
+                    patched.extend([
+                        (5 << 16) | OP_U_LESS_THAN,
+                        boolean,
+                        in_set,
+                        resolved,
+                        st.u_textures,
+                    ]);
+                    patched.extend([
+                        (6 << 16) | OP_SELECT,
+                        st.uint_ty,
+                        guard.select,
+                        in_set,
+                        resolved,
+                        st.u0,
+                    ]);
+                }
             }
-            None => patched.extend_from_slice(&words[at..end]),
+            // The chain's words up to its index, the selection in the index's place, and the
+            // words after.
+            patched.extend_from_slice(&words[at..at + 4]);
+            patched.push(guard.select);
+            patched.extend_from_slice(&words[at + 5..end]);
+        } else {
+            patched.extend_from_slice(&words[at..end]);
         }
-        if Some(end) == decorated {
+        if Some(end) == insert_decorations_after && !decorations.is_empty() {
             patched.extend_from_slice(&decorations);
         }
     }
@@ -518,6 +840,89 @@ mod tests {
             let spirv = assemble(64, &[instruction]);
             let error = bound_indices(spirv, 65_536, 10).expect_err("refused");
             assert!(error.contains("decoration groups"), "{error}");
+        }
+    }
+
+    /// An annotation-free module starting its types section with `OpTypeVoid` receives injected
+    /// binding-3 decorations before `OpTypeVoid`, and appends the storage-buffer variable to
+    /// `OpEntryPoint` only for SPIR-V 1.4+.
+    #[test]
+    fn bound_indices_places_decorations_before_op_type_void_and_gates_entry_point_on_spirv_1_4() {
+        const OP_TYPE_VOID: u32 = 19;
+        const OP_TYPE_FUNCTION: u32 = 33;
+
+        let assemble_version = |version: u32, body: &[Vec<u32>]| -> Vec<u8> {
+            let mut out = vec![MAGIC, version, 0, 23, 0];
+            for instruction in body {
+                let (opcode, operands) = instruction.split_first().expect("an opcode");
+                let count = u16::try_from(1 + operands.len()).expect("instruction fits in u16");
+                out.push((u32::from(count) << 16) | opcode);
+                out.extend_from_slice(operands);
+            }
+            out.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+
+        let body = [
+            vec![
+                OP_ENTRY_POINT,
+                FRAGMENT,
+                17,
+                u32::from_le_bytes(*b"frag"),
+                u32::from_le_bytes(*b"ment"),
+                u32::from_le_bytes(*b"_mai"),
+                u32::from_le_bytes(*b"n\0\0\0"),
+            ],
+            // Annotation-free: types section opens directly with `OpTypeVoid`.
+            vec![OP_TYPE_VOID, 15],
+            vec![OP_TYPE_FUNCTION, 16, 15],
+            vec![OP_TYPE_INT, 2, 32, 0],
+            vec![OP_TYPE_FLOAT, 3, 32],
+            vec![OP_TYPE_IMAGE, 4, 3, DIM_2D, 0, 0, 0, 1, 0],
+            vec![OP_TYPE_RUNTIME_ARRAY, 6, 4],
+            vec![OP_TYPE_POINTER, 8, UNIFORM_CONSTANT, 6],
+            vec![OP_TYPE_POINTER, 10, UNIFORM_CONSTANT, 4],
+            vec![OP_CONSTANT, 2, 12, 1],
+            vec![OP_VARIABLE, 8, 13, UNIFORM_CONSTANT],
+            vec![OP_FUNCTION, 15, 17, 0, 16],
+            vec![OP_ACCESS_CHAIN, 10, 20, 13, 12],
+            vec![OP_RETURN],
+            vec![OP_FUNCTION_END],
+        ];
+
+        for (version, expect_in_entry_point) in [(0x0001_0300, false), (0x0001_0400, true)] {
+            let spirv = assemble_version(version, &body);
+            let patched = bound_indices(spirv, 65_536, 10).expect("patched");
+            let patched_words = words(&patched).expect("valid SPIR-V");
+            let mut last_annotation = None;
+            let mut type_void_at = None;
+            let mut ep_interface: Vec<u32> = Vec::new();
+            let mut slots_var = None;
+            for inst in instructions(&patched_words) {
+                let (at, opcode, operands) = inst.expect("readable instruction");
+                match (opcode, operands) {
+                    (OP_DECORATE | OP_MEMBER_DECORATE, _) => last_annotation = Some(at),
+                    (OP_TYPE_VOID, _) => type_void_at = Some(at),
+                    (OP_ENTRY_POINT, &[_, _, ref rest @ ..]) => {
+                        let (_, taken) = string(rest).expect("entry name");
+                        ep_interface = rest[taken..].to_vec();
+                    }
+                    (OP_VARIABLE, &[_, id, STORAGE_BUFFER, ..]) => slots_var = Some(id),
+                    _ => {}
+                }
+            }
+            let slots_var = slots_var.expect("injected binding-3 variable");
+            let last_annotation = last_annotation.expect("injected decorations");
+            let type_void_at = type_void_at.expect("OpTypeVoid present");
+            assert!(
+                last_annotation < type_void_at,
+                "version {version:#x}: decorations ({last_annotation}) must precede OpTypeVoid \
+                 ({type_void_at})"
+            );
+            assert_eq!(
+                ep_interface.contains(&slots_var),
+                expect_in_entry_point,
+                "version {version:#x}: entry point interface {ep_interface:?}"
+            );
         }
     }
 }

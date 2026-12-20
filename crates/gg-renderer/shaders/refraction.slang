@@ -177,14 +177,15 @@ float3 behind_colors(Frame* frame, float2 view, float2 pixel, float level) {
 // geometry bounce so indoor refractions and internal reflections don't leak outdoor sky.
 float3 sky_toward(Frame* frame, float3 point, float3 normal, float3 way, float roughness) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float3 cube_way = sky_way(frame.sky_turn, way);
     float3 light = float3(0.0);
     if (frame.specular_levels > 0 && roughness > 0.0) {
         float level = roughness * float(frame.specular_levels - 1);
-        light = cubes[frame.specular].SampleLevel(clamp_, way, level).rgb;
+        light = cubes[frame.specular].SampleLevel(clamp_, cube_way, level).rgb;
     } else if (frame.radiance != 0) {
-        light = cubes[frame.radiance].SampleLevel(clamp_, way, 0.0).rgb;
+        light = cubes[frame.radiance].SampleLevel(clamp_, cube_way, 0.0).rgb;
     } else if (frame.specular_levels > 0) {
-        light = cubes[frame.specular].SampleLevel(clamp_, way, 0.0).rgb;
+        light = cubes[frame.specular].SampleLevel(clamp_, cube_way, 0.0).rgb;
     }
     light *= frame.sky_luminance;
     if (frame.probes.irradiance != 0u) {
@@ -357,8 +358,8 @@ float4 found_shown_ray(Frame* frame, float4x4 clip_from_world, float2 view, floa
                 float3 seg_way = d > 1.0e-5 ? (hit - origin) / d : way;
                 Fog seg_fog_params = fog_from(frame.fog, frame.camera, origin);
                 float4 seg_fog = fog_along_analytic(seg_fog_params, frame.irradiance,
-                                                    frame.specular_levels, origin, seg_way, d,
-                                                    false);
+                                                    frame.specular_levels, frame.sky_turn, origin,
+                                                    seg_way, d, false);
                 col = fogged(seg_fog, float4(seg_col, 1.0)).rgb;
             }
             return float4(col, trust);
@@ -387,7 +388,8 @@ float3 found_behind(Frame* frame, float4x4 clip_from_world, float2 view, float3 
     if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
         Fog sky_fog_params = fog_from(frame.fog, frame.camera, origin);
         float4 sky_fog = fog_along_analytic(sky_fog_params, frame.irradiance,
-                                            frame.specular_levels, origin, way, 0.0, true);
+                                            frame.specular_levels, frame.sky_turn, origin, way, 0.0,
+                                            true);
         sky = fogged(sky_fog, float4(sky, 1.0)).rgb;
     }
     return sky;
@@ -493,7 +495,8 @@ Through solid_through(Frame* frame, float4x4 clip_from_world, float2 view, Mater
             if (frame.view_mode == VIEW_MODE_LIGHT && frame.fog.density > 0.0) {
                 Fog inner_fog_params = fog_from(frame.fog, frame.camera, left);
                 float4 inner_fog = fog_along_analytic(inner_fog_params, frame.irradiance,
-                                                      frame.specular_levels, left, back, 0.0, true);
+                                                      frame.specular_levels, frame.sky_turn, left,
+                                                      back, 0.0, true);
                 inner_sky = fogged(inner_fog, float4(inner_sky, 1.0)).rgb;
             }
             out.inner = out.passed * reflected * absorbed * tint * inner_sky;

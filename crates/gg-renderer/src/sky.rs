@@ -1,14 +1,15 @@
 //! The sky: an equirectangular image of the world around, shown behind it and lighting it.
 //!
-//! Compute passes prefilter it in the first frame that shows an image or a turn of it:
+//! Compute passes prefilter it in the first frame that shows an image:
 //!
-//! - into a cube, each level averaging the one before, which the view's taps of its specular light
-//!   sample under TAA (`shaders/shading.slang`'s `sky_lobe`);
+//! - into an unturned cube, each level averaging the one before, which the view's taps of its
+//!   specular light sample under TAA (`shaders/shading.slang`'s `sky_lobe`);
 //! - from that, Lambert's diffuse light, and GGX's specular at each step of roughness;
 //! - once, the split sum's table.
 //!
-//! Its sun lights once, as [`SkyImage`] says. The [`atmosphere`]'s sky is prefiltered the same way,
-//! from a cube its sky table makes without the sun's disk.
+//! Rotating an image sky reuses those cubes and turns world lookup vectors at shade time. Its sun
+//! lights once, as [`SkyImage`] says. The [`atmosphere`]'s sky is prefiltered the same way, from a
+//! cube its sky table makes without the sun's disk.
 
 use std::mem::offset_of;
 use std::sync::Arc;
@@ -44,9 +45,11 @@ const CUBE_LEVELS: u32 = MOST_CUBE.ilog2() + 1;
 // A plan holds a pass per level of a cube up to `MOST_CUBE`'s, so the atmosphere's cube must fit.
 const _: () = assert!(atmosphere::CUBE <= MOST_CUBE);
 
-/// The specular light's most texels a side at its first level, roughness 0. The first level has the
-/// cube's, up to this. Its last level, roughness 1, has `LEAST_SPECULAR`, or the first's if fewer.
+/// The specular light's texels a side at its first level, roughness 0: the cube's side, clamped
+/// between [`MIN_SPECULAR`] and [`MOST_SPECULAR`]. Its last level, roughness 1, has
+/// [`LEAST_SPECULAR`], so even low-resolution skies get at least 5 roughness levels.
 const MOST_SPECULAR: u32 = 256;
+const MIN_SPECULAR: u32 = 128;
 const LEAST_SPECULAR: u32 = 8;
 
 /// Texels a side of the diffuse light's cube and of the split sum's table.
@@ -61,6 +64,22 @@ const TABLE_SAMPLES: u32 = 512;
 
 /// Threads across and down per workgroup: `prefilter.slang`'s `numthreads`.
 const GROUP: u32 = 8;
+
+/// Threads per workgroup of the sun's search, the most scan workgroups dispatched, and bytes per
+/// workgroup partial (`[most_bits, most_at, whole_bits, 0]`): `SUN_GROUP` in
+/// `shaders/prefilter.slang`.
+const SUN_GROUP: u64 = 256;
+const SUN_SCAN_GROUPS: u64 = 256;
+const SUN_PARTIAL_BYTES: u64 = 16;
+
+/// Cosine and sine of `rotation` about +Y, for turning world directions into the unturned sky cube.
+pub(crate) fn turn_vec(rotation: f32) -> [f32; 2] {
+    if rotation == 0.0 {
+        [1.0, 0.0]
+    } else {
+        [libm::cosf(rotation), libm::sinf(rotation)]
+    }
+}
 
 /// The buffer an image sky's prefiltering finds its sun into, and its size: 12 32-bit words in
 /// `shaders/prefilter.slang`.
@@ -189,8 +208,8 @@ pub struct SkyImage {
     /// before exposure, like lit shading multiplies light in lux and candela.
     pub luminance: f32,
     /// How far the image is turned about +Y, in radians, counterclockwise seen from above (+X
-    /// toward -Z). Its sun turns with it. A turn prefilters it again, and searches for its sun
-    /// again too.
+    /// toward -Z). Its sun turns with it; rotating an image sky reuses its unturned prefiltered
+    /// cubes and rotates lookups at shade time.
     pub rotation: f32,
 }
 
@@ -219,12 +238,10 @@ pub(crate) enum Source {
 
 impl Source {
     /// Whether light prefiltered from `held` stands for this: the same showing of the same image,
-    /// turned alike, or an atmosphere [near](Lit::near) it.
+    /// at any rotation, or an atmosphere [near](Lit::near) it.
     fn held_by(&self, held: &Source) -> bool {
         match (self, held) {
-            (Source::Image { sky, .. }, Source::Image { sky: was, .. }) => {
-                self.showing() == held.showing() && sky.rotation == was.rotation
-            }
+            (Source::Image { .. }, Source::Image { .. }) => self.showing() == held.showing(),
             (Source::Atmosphere(lit), Source::Atmosphere(was)) => lit.near(was),
             _ => false,
         }
@@ -285,13 +302,23 @@ const _: () = {
     assert!(offset_of!(SkyData, luminance) == 20);
 };
 
-/// The sky's light the view's pass shades by: [`SkyData`], and the cube's slot, each level
-/// averaging the one before, with its texels a side at its first level. `Frame` holds the cube's
-/// two at its end, `radiance` and `radiance_size` in `shaders/mesh.slang`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The sky's light the view's pass shades by: [`SkyData`], the radiance cube's slot and side, and
+/// the image sky's rotation cosine and sine.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SkyLit {
     pub(crate) data: SkyData,
     pub(crate) radiance: [u32; 2],
+    pub(crate) turn: [f32; 2],
+}
+
+impl Default for SkyLit {
+    fn default() -> Self {
+        Self {
+            data: SkyData::default(),
+            radiance: [0; 2],
+            turn: [1.0, 0.0],
+        }
+    }
 }
 
 /// `Push` in `shaders/prefilter.slang`, field for field.
@@ -299,26 +326,28 @@ pub(crate) struct SkyLit {
 #[derive(Clone, Copy, NoUninit)]
 struct PrefilterPush {
     sun: u64,
+    partials: u64,
     source_size: [u32; 2],
     source: u32,
     target: u32,
     size: u32,
     roughness: f32,
     samples: u32,
-    rotation: f32,
+    groups: u32,
 }
 
 const _: () = {
     assert!(size_of::<PrefilterPush>() <= 128);
-    assert!(size_of::<PrefilterPush>() == 40);
+    assert!(size_of::<PrefilterPush>() == 48);
     assert!(offset_of!(PrefilterPush, sun) == 0);
-    assert!(offset_of!(PrefilterPush, source_size) == 8);
-    assert!(offset_of!(PrefilterPush, source) == 16);
-    assert!(offset_of!(PrefilterPush, target) == 20);
-    assert!(offset_of!(PrefilterPush, size) == 24);
-    assert!(offset_of!(PrefilterPush, roughness) == 28);
-    assert!(offset_of!(PrefilterPush, samples) == 32);
-    assert!(offset_of!(PrefilterPush, rotation) == 36);
+    assert!(offset_of!(PrefilterPush, partials) == 8);
+    assert!(offset_of!(PrefilterPush, source_size) == 16);
+    assert!(offset_of!(PrefilterPush, source) == 24);
+    assert!(offset_of!(PrefilterPush, target) == 28);
+    assert!(offset_of!(PrefilterPush, size) == 32);
+    assert!(offset_of!(PrefilterPush, roughness) == 36);
+    assert!(offset_of!(PrefilterPush, samples) == 40);
+    assert!(offset_of!(PrefilterPush, groups) == 44);
 };
 
 /// `Push` in `shaders/sky.slang`, field for field.
@@ -340,7 +369,8 @@ const _: () = {
 
 /// The pipelines that prefilter the sky and draw it behind the world.
 pub(crate) struct SkyPass {
-    sun: ComputePipeline,
+    sun_scan: ComputePipeline,
+    sun_reduce: ComputePipeline,
     cube: ComputePipeline,
     downsample: ComputePipeline,
     irradiance: ComputePipeline,
@@ -359,7 +389,8 @@ impl SkyPass {
                     ComputePipeline::new(device, name, PREFILTER, entry)
                 })
             };
-            let sun = compute("sky sun", c"sun_main");
+            let sun_scan = compute("sky sun scan", c"sun_scan_main");
+            let sun_reduce = compute("sky sun reduce", c"sun_reduce_main");
             let cube = compute("sky cube", c"cube_main");
             let downsample = compute("sky levels", c"downsample_main");
             let irradiance = compute("sky irradiance", c"irradiance_main");
@@ -383,7 +414,8 @@ impl SkyPass {
                 )
             });
             Ok(Self {
-                sun: sun.made()?,
+                sun_scan: sun_scan.made()?,
+                sun_reduce: sun_reduce.made()?,
                 cube: cube.made()?,
                 downsample: downsample.made()?,
                 irradiance: irradiance.made()?,
@@ -405,37 +437,55 @@ impl SkyPass {
     ///
     /// - The plan's sky isn't an image.
     pub(crate) fn image_to_cube(&self, frame: &mut Frame<'_>, plan: &Plan) -> Result<()> {
-        let (Source::Image { sky, .. }, Some((sun, find, read))) = (plan.source, plan.sun) else {
+        let (Source::Image { sky, .. }, Some(sun)) = (plan.source, plan.sun) else {
             panic!("an image sky is turned into a cube, and the plan's isn't one");
         };
-        let mut pass = frame.compute(find);
-        pass.set_pipeline(&self.sun);
+        let mut pass = frame.compute(sun.scan);
+        pass.set_pipeline(&self.sun_scan);
         let push = PrefilterPush {
-            sun: pass.address(sun),
+            sun: 0,
+            partials: pass.address(sun.partials),
             source_size: [0; 2],
             source: sky.texture.index,
             target: 0,
             size: 0,
             roughness: 0.0,
             samples: 0,
-            rotation: 0.0,
+            groups: sun.groups,
+        };
+        pass.push_constants(bytemuck::bytes_of(&push));
+        pass.dispatch([sun.groups, 1, 1]);
+        drop(pass);
+        let mut pass = frame.compute(sun.reduce);
+        pass.set_pipeline(&self.sun_reduce);
+        let push = PrefilterPush {
+            sun: pass.address(sun.sun),
+            partials: pass.address(sun.partials),
+            source_size: [0; 2],
+            source: sky.texture.index,
+            target: 0,
+            size: 0,
+            roughness: 0.0,
+            samples: 0,
+            groups: sun.groups,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch([1, 1, 1]);
         drop(pass);
-        frame.read_back(read)?;
+        frame.read_back(sun.read)?;
         let face = plan.cube_face;
         let mut pass = frame.compute(plan.to_cube);
         pass.set_pipeline(&self.cube);
         let push = PrefilterPush {
-            sun: pass.address(sun),
+            sun: pass.address(sun.sun),
+            partials: 0,
             source_size: [0; 2],
             source: sky.texture.index,
             target: pass.storage(plan.images[0], 0),
             size: face,
             roughness: 0.0,
             samples: 0,
-            rotation: sky.rotation,
+            groups: 0,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch([face.div_ceil(GROUP), face.div_ceil(GROUP), 6]);
@@ -454,13 +504,14 @@ impl SkyPass {
             let size = face >> level;
             let push = PrefilterPush {
                 sun: 0,
+                partials: 0,
                 source_size: [face; 2],
                 source: pass.storage(cube, level - 1),
                 target: pass.storage(cube, level),
                 size,
                 roughness: 0.0,
                 samples: 0,
-                rotation: 0.0,
+                groups: 0,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(groups(size, 6));
@@ -479,13 +530,14 @@ impl SkyPass {
             };
             let push = PrefilterPush {
                 sun: 0,
+                partials: 0,
                 source_size: [face; 2],
                 source: sampled,
                 target: pass.storage(specular, level),
                 size,
                 roughness,
                 samples: plan.samples,
-                rotation: 0.0,
+                groups: 0,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(groups(size, 6));
@@ -493,13 +545,14 @@ impl SkyPass {
         pass.set_pipeline(&self.irradiance);
         let push = PrefilterPush {
             sun: 0,
+            partials: 0,
             source_size: [face; 2],
             source: sampled,
             target: pass.storage(irradiance, 0),
             size: IRRADIANCE,
             roughness: 0.0,
             samples: 0,
-            rotation: 0.0,
+            groups: 0,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(groups(IRRADIANCE, 6));
@@ -509,13 +562,14 @@ impl SkyPass {
             pass.set_pipeline(&self.table);
             let push = PrefilterPush {
                 sun: 0,
+                partials: 0,
                 source_size: [0; 2],
                 source: 0,
                 target: pass.storage(table, 0),
                 size: TABLE,
                 roughness: 0.0,
                 samples: TABLE_SAMPLES,
-                rotation: 0.0,
+                groups: 0,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(groups(TABLE, 1));
@@ -557,6 +611,17 @@ impl SkyPass {
     }
 }
 
+/// Buffers and passes that find an image sky's sun in two compute stages and read it back.
+#[derive(Clone, Copy)]
+struct SunPlan {
+    partials: BufferId,
+    sun: BufferId,
+    scan: PassId,
+    reduce: PassId,
+    read: PassId,
+    groups: u32,
+}
+
 /// What a frame that prefilters the sky runs, as [`SkyLight::plan`] adds it to the graph.
 pub(crate) struct Plan {
     source: Source,
@@ -567,9 +632,8 @@ pub(crate) struct Plan {
     specular_levels: u32,
     /// The cube, the specular light, the diffuse light and the table, among the frame's targets.
     images: [ImageId; 4],
-    /// For an image sky, the buffer its sun is found into, the pass that finds it, and its
-    /// readback.
-    sun: Option<(BufferId, PassId, PassId)>,
+    /// For an image sky, the scan/reduce sun search and readback.
+    sun: Option<SunPlan>,
     to_cube: PassId,
     /// A pass per level after the cube's first, as many as the cube has. So a frame that
     /// prefilters again, as the atmosphere's sun turns, allocates nothing.
@@ -602,6 +666,7 @@ impl Plan {
                 luminance,
             },
             radiance: [sampled(cube), self.cube_face],
+            turn: turn_vec(self.source.turn()),
         }
     }
 
@@ -630,6 +695,15 @@ pub(crate) struct SkyLight {
 }
 
 impl SkyLight {
+    /// Drops the sky's prefiltered images when no sky is shown, keeping the sky-independent split
+    /// sum table.
+    pub(crate) fn forget(&mut self) {
+        self.cube = None;
+        self.specular = None;
+        self.irradiance = None;
+        self.from = None;
+    }
+
     /// Whether the light holds what `source` stands for, as [`Source::held_by`] says.
     pub(crate) fn holds(&self, source: &Source) -> bool {
         (self.from.as_ref()).is_some_and(|held| source.held_by(held))
@@ -656,12 +730,13 @@ impl SkyLight {
                 luminance,
             },
             radiance,
+            turn: turn_vec(source.turn()),
         })
     }
 
     /// Makes what a frame needs to prefilter `source`, and adds the passes to `graph`.
     ///
-    /// For an image sky, the first pass finds its sun into a buffer the cube's first level reads,
+    /// For an image sky, the first passes find its sun into a buffer the cube's first level reads,
     /// and its readback comes next. The passes' images are the frame's targets from `first` on, in
     /// [`SkyLight::targets`]' order:
     ///
@@ -692,7 +767,7 @@ impl SkyLight {
             Source::Atmosphere(_) => atmosphere::SAMPLES,
         };
         let cube_levels = face.ilog2() + 1;
-        let specular_face = face.min(MOST_SPECULAR);
+        let specular_face = face.clamp(MIN_SPECULAR, MOST_SPECULAR);
         let specular_levels = (specular_face / LEAST_SPECULAR.min(specular_face)).ilog2() + 1;
         let sides = |image: &Option<StorageImage>| image.as_ref().map(StorageImage::size);
         if sides(&self.cube) != Some([face; 2]) {
@@ -715,18 +790,41 @@ impl SkyLight {
         }
         let images = [0, 1, 2, 3].map(|i| graph.target(first + i));
         let [cube, specular, irradiance, table] = images;
-        let sun = matches!(source, Source::Image { .. }).then(|| {
-            let sun = graph.buffer(SUN, SUN_BYTES);
-            let find = graph.compute(label!("sky sun")).write_buffer(sun).add();
-            (sun, find, graph.read_back(label!("read sky sun"), sun))
-        });
+        let sun = match source {
+            Source::Image { size, .. } => {
+                let texels = u64::from(size[0]) * u64::from(size[1]);
+                let groups = texels.div_ceil(SUN_GROUP).clamp(1, SUN_SCAN_GROUPS) as u32;
+                let partials =
+                    graph.buffer("sky sun partials", u64::from(groups) * SUN_PARTIAL_BYTES);
+                let sun = graph.buffer(SUN, SUN_BYTES);
+                let scan = graph
+                    .compute(label!("sky sun scan"))
+                    .write_buffer(partials)
+                    .add();
+                let reduce = graph
+                    .compute(label!("sky sun reduce"))
+                    .read_buffer(partials)
+                    .write_buffer(sun)
+                    .add();
+                let read = graph.read_back(label!("read sky sun"), sun);
+                Some(SunPlan {
+                    partials,
+                    sun,
+                    scan,
+                    reduce,
+                    read,
+                    groups,
+                })
+            }
+            Source::Atmosphere(_) => None,
+        };
         let to_cube = graph.compute(label!("sky cube")).write(cube);
         let to_cube = match sampled {
             Some(image) => to_cube.sample(image),
             None => to_cube,
         };
         let to_cube = match sun {
-            Some((sun, ..)) => to_cube.read_buffer(sun),
+            Some(SunPlan { sun, .. }) => to_cube.read_buffer(sun),
             None => to_cube,
         }
         .add();
@@ -798,8 +896,7 @@ pub(crate) struct SkySun {
 
 impl SkySun {
     /// The sun of `source`, an image sky, turned as the sky is, once its readback has come and if
-    /// it has one. A turn relights at once by the sun held, while the search runs again and reads
-    /// back.
+    /// it has one. A turn relights at once by the sun held without searching again.
     pub(crate) fn of(&self, source: &Source) -> Option<Found> {
         let (held, sun) = self.found.as_ref()?;
         let shown = source.showing().is_some() && source.showing() == held.showing();
@@ -917,5 +1014,57 @@ mod tests {
         };
         assert_eq!(reported, [(3, Some(unturned.turned(&sky(0.1))))]);
         assert_eq!(sun.of(&sky(0.7)), Some(unturned.turned(&sky(0.7))));
+    }
+
+    #[test]
+    fn source_held_by_ignores_image_rotation() {
+        let make = |index: u32, shown: u64, rotation: f32| Source::Image {
+            sky: SkyImage {
+                texture: Texture { index },
+                luminance: 1.0,
+                rotation,
+            },
+            size: [128, 64],
+            shown,
+        };
+        let base = make(1, 1, 0.0);
+        assert!(make(1, 1, 1.25).held_by(&base));
+        assert!(make(1, 1, -2.5).held_by(&base));
+        assert!(!make(2, 1, 0.0).held_by(&base));
+        assert!(!make(1, 2, 0.0).held_by(&base));
+        assert_eq!(turn_vec(0.0), [1.0, 0.0]);
+        assert_eq!(turn_vec(-0.0), [1.0, 0.0]);
+        let quarter = turn_vec(std::f32::consts::FRAC_PI_2);
+        assert!(quarter[0].abs() < 1e-6 && (quarter[1] - 1.0).abs() < 1e-6);
+        assert_eq!(SkyLit::default().turn, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn sky_light_forget_clears_sky_state_and_keeps_table_flag() {
+        let source = Source::Image {
+            sky: SkyImage {
+                texture: Texture { index: 1 },
+                luminance: 1.0,
+                rotation: 0.0,
+            },
+            size: [64, 32],
+            shown: 1,
+        };
+        let mut light = SkyLight {
+            cube: None,
+            specular: None,
+            irradiance: None,
+            table: None,
+            tabled: true,
+            from: Some(source),
+        };
+        assert!(light.holds(&source));
+        light.forget();
+        assert!(!light.holds(&source));
+        assert!(light.cube.is_none());
+        assert!(light.specular.is_none());
+        assert!(light.irradiance.is_none());
+        assert!(light.from.is_none());
+        assert!(light.tabled);
     }
 }

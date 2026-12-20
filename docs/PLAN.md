@@ -227,6 +227,14 @@ Each phase's milestones, and what each deferred, are in git history.
   BFS network removal and in-index `most` reach guard; macOS `jobs::start` Mach sleep settle;
   unregistered-`Sprite` straight-down view skip; and pruned completed `plans/` proposals
   (2026-12-19)
+- **Resource reuse, sky, streaming and quadratic sim sweep**: deferred GPU free lists for bindless
+  texture slots (set 0 binding 3 handle-to-slot table), material rows (row 0 fallback) and meshlet
+  bounds; O(1) tombstone-free particle `RingTable` and `FreeBlocks`; unturned image sky
+  prefiltering with shader `sky_way` lookup rotation, 2-pass multi-workgroup sun search, 128 px
+  minimum specular cube and sky-less frame release; chunked spatial `CellIndex`, kept-listing case
+  checks, evicted cell text drop and cell asset refcount unloading; bulk `TileEditsBatch`,
+  chunk-indexed `FootprintIndex`, room-scoped roof and `TileFields` outdoors invalidation, and CSR
+  `HurtGrid` hitbox resolution (2026-12-19)
 
 ## Open
 

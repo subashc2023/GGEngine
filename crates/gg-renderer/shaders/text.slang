@@ -50,7 +50,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     out.fog = fog_at(frame, world.xyz);
     out.uv = lerp(glyph.top_left, glyph.bottom_right, corner.uv);
     uint width, height;
-    textures[NonUniformResourceIndex(glyph.field)].GetDimensions(width, height);
+    textures[NonUniformResourceIndex(texture_slot(glyph.field))].GetDimensions(width, height);
     out.range = glyph.range / float2(width, height);
     out.instance = instance;
     out.id = push.ids[instance];
@@ -65,7 +65,7 @@ MarkedTargets shown(Varyings input) {
     Glyph glyph = push.params[input.instance];
     // A draw's glyphs can be of their own fonts, so the index can differ across it. Read as
     // stored: the field is data.
-    Texture2D field = textures[NonUniformResourceIndex(glyph.field)];
+    Texture2D field = textures[NonUniformResourceIndex(texture_slot(glyph.field))];
     float4 distances = field.Sample(samplers[LINEAR_CLAMP], input.uv);
     // The view's pixels the range spans here, at least one: glyphs smaller than the field blur
     // rather than alias.

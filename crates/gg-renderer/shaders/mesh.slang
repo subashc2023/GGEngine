@@ -25,6 +25,16 @@
 [[vk::binding(0, 0)]] Texture3D volumes[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
 [[vk::binding(1, 0)]] SamplerComparisonState comparisons[];
+// Monotonic texture handle -> physical bindless slot (or kind stand-in once removed).
+[[vk::binding(3, 0)]] StructuredBuffer<uint> texture_slots;
+
+// Resolves a monotonic `Texture` handle to its physical bindless slot, falling back to slot 0
+// (WHITE) for handles past the table.
+uint texture_slot(uint handle) {
+    uint count, stride;
+    texture_slots.GetDimensions(count, stride);
+    return handle < count ? texture_slots[handle] : 0u;
+}
 
 struct Corner {
     float3 position;
@@ -368,6 +378,9 @@ struct Frame {
     Split split;
     Probes probes;
     ReflectionPlanes reflection_planes;
+    // Cosine and sine of an image sky's rotation about +Y (`(1, 0)` when unturned or under an
+    // atmosphere), for turning world directions into the unturned sky cube (`sky_way`).
+    float2 sky_turn;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

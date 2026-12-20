@@ -111,9 +111,8 @@ impl Carried {
     /// Whether a frame with `sky` prefilters the sky's light.
     ///
     /// It does in the first frame to render the view since a change. The change is the sky's
-    /// texture coming to show its image, or the sky turning. For the atmosphere, it's the sun
-    /// turning, or the viewer rising or falling past what the light holds. Other frames reuse the
-    /// light.
+    /// texture coming to show its image. For the atmosphere, it's the sun turning, or the viewer
+    /// rising or falling past what the light holds. Other frames reuse the light.
     pub(super) fn prefilters(&self, sky: Option<(Source, f32)>) -> bool {
         sky.is_some_and(|(source, _)| !self.sky_light.holds(&source))
     }

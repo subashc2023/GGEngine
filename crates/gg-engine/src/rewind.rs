@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::ecs::Measured;
 use crate::net::MAX_WORLD;
 use crate::player_input::{Acting, TickInput, WorldInputInternal};
-use crate::{Component, Tick, World};
+use crate::{Component, Tick, World, WorldSleep};
 
 #[cfg(test)]
 mod tests;
@@ -113,6 +113,8 @@ struct Kept {
     measured: Measured,
     /// The most bytes the copies hold together: [`RING_BYTES`] but in tests.
     most: u64,
+    /// Monotonic count of frames restored by [`step_rewind`], for cell asset resync.
+    rewound: u64,
 }
 
 impl Default for Kept {
@@ -126,6 +128,7 @@ impl Default for Kept {
             slotted: 0,
             measured: Measured::content(),
             most: RING_BYTES,
+            rewound: 0,
         }
     }
 }
@@ -147,6 +150,7 @@ impl Clone for Kept {
             slotted: self.slotted,
             measured: Measured::content(),
             most: self.most,
+            rewound: self.rewound,
         }
     }
 
@@ -158,12 +162,20 @@ impl Clone for Kept {
         COPIES.with(|copies| copies.set(copies.get() + 1));
         self.worlds.clone_from(&source.worlds);
         self.sizes.clone_from(&source.sizes);
-        (self.start, self.len, self.held, self.slotted, self.most) = (
+        (
+            self.start,
+            self.len,
+            self.held,
+            self.slotted,
+            self.most,
+            self.rewound,
+        ) = (
             source.start,
             source.len,
             source.held,
             source.slotted,
             source.most,
+            source.rewound,
         );
     }
 }
@@ -233,6 +245,7 @@ pub fn step_rewind(world: &mut World) -> bool {
         world.rewind(&kept.worlds[newest]);
         kept.held -= kept.sizes[newest];
         kept.len -= 1;
+        kept.rewound = kept.rewound.wrapping_add(1);
         put(world, acting);
         put(world, input);
     } else if !held {
@@ -245,6 +258,20 @@ pub fn step_rewind(world: &mut World) -> bool {
         rewind.kept = ticks as f32 * Tick::SECONDS;
     }
     held
+}
+
+/// The tick of the oldest copy kept in `world`'s [`Rewind`] ring, or `None` if no copies are kept.
+pub(crate) fn oldest_tick(world: &World) -> Option<u64> {
+    let kept = world.resource::<Kept>()?;
+    if kept.len == 0 {
+        return None;
+    }
+    Some(kept.worlds[kept.start].now())
+}
+
+/// How many times [`step_rewind`] has restored a past frame on `world`.
+pub(crate) fn rewound_count(world: &World) -> u64 {
+    world.resource::<Kept>().map_or(0, |kept| kept.rewound)
 }
 
 /// Drops the copies `world`'s [`Rewind`] keeps.

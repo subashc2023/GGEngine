@@ -8,9 +8,10 @@
 //!
 //! The engine's `cells` lists the cells' files, makes the game's cells and prepares cells ahead.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::mem;
+use std::ops::Range;
 use std::sync::Arc;
 
 use gg_core::math::{DVec3, IVec3};
@@ -185,6 +186,302 @@ impl Cell {
             total += away * away;
         }
         total
+    }
+}
+
+/// Shifts cell coordinates right by 2 bits to group listed cells into 4×4×4 chunks.
+const CHUNK_SHIFT: u32 = 2;
+
+/// Small cell listings scan linearly without chunk probing.
+const LINEAR_CELLS: usize = 64;
+
+#[inline]
+fn chunk_of(coord: IVec3) -> IVec3 {
+    IVec3::new(
+        coord.x >> CHUNK_SHIFT,
+        coord.y >> CHUNK_SHIFT,
+        coord.z >> CHUNK_SHIFT,
+    )
+}
+
+/// Spatial index of listed cell files grouped into 4×4×4 chunks for reach-bounded queries.
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct CellIndex {
+    cells: Arc<[Cell]>,
+    bounds: Option<(IVec3, IVec3)>,
+    chunks: HashMap<IVec3, Range<u32>, crate::ecs::hasher::Mixed>,
+    chunk_cells: Box<[Cell]>,
+    chunk_bounds: Option<(IVec3, IVec3)>,
+    exact_folder: bool,
+}
+
+impl Default for CellIndex {
+    fn default() -> Self {
+        Self::from_sorted(Arc::from([]), false)
+    }
+}
+
+impl fmt::Debug for CellIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CellIndex")
+            .field("len", &self.cells.len())
+            .field("bounds", &self.bounds)
+            .field("chunks", &self.chunks.len())
+            .field("exact_folder", &self.exact_folder)
+            .finish()
+    }
+}
+
+impl CellIndex {
+    /// Builds a spatial index from `cells`, sorting and deduplicating them.
+    pub fn new(mut cells: Vec<Cell>, exact_folder: bool) -> Self {
+        cells.sort_unstable();
+        cells.dedup();
+        Self::from_sorted(Arc::from(cells), exact_folder)
+    }
+
+    /// Builds a spatial index from strictly ascending, deduplicated `cells`.
+    pub fn from_sorted(cells: Arc<[Cell]>, exact_folder: bool) -> Self {
+        debug_assert!(cells.windows(2).all(|pair| pair[0] < pair[1]));
+        if cells.is_empty() {
+            return Self {
+                cells,
+                bounds: None,
+                chunks: HashMap::with_hasher(crate::ecs::hasher::Mixed),
+                chunk_cells: Box::new([]),
+                chunk_bounds: None,
+                exact_folder,
+            };
+        }
+        let mut min_c = cells[0].0;
+        let mut max_c = cells[0].0;
+        let mut grouped: Vec<([i32; 3], Cell)> = Vec::with_capacity(cells.len());
+        for &cell in cells.iter() {
+            min_c = min_c.min(cell.0);
+            max_c = max_c.max(cell.0);
+            grouped.push((chunk_of(cell.0).to_array(), cell));
+        }
+        grouped.sort_unstable_by_key(|&(chunk, cell)| (chunk, cell));
+
+        let mut chunks = HashMap::with_hasher(crate::ecs::hasher::Mixed);
+        let mut chunk_cells = Vec::with_capacity(grouped.len());
+        let first_k = IVec3::from_array(grouped[0].0);
+        let (mut min_k, mut max_k) = (first_k, first_k);
+        let mut run_start = 0usize;
+        while run_start < grouped.len() {
+            let key_arr = grouped[run_start].0;
+            let mut run_end = run_start + 1;
+            while run_end < grouped.len() && grouped[run_end].0 == key_arr {
+                run_end += 1;
+            }
+            let key = IVec3::from_array(key_arr);
+            min_k = min_k.min(key);
+            max_k = max_k.max(key);
+            let start = u32::try_from(run_start).expect("fewer than 2^32 listed cells");
+            let end = u32::try_from(run_end).expect("fewer than 2^32 listed cells");
+            chunks.insert(key, start..end);
+            for &(_, cell) in &grouped[run_start..run_end] {
+                chunk_cells.push(cell);
+            }
+            run_start = run_end;
+        }
+        Self {
+            cells,
+            bounds: Some((min_c, max_c)),
+            chunks,
+            chunk_cells: chunk_cells.into_boxed_slice(),
+            chunk_bounds: Some((min_k, max_k)),
+            exact_folder,
+        }
+    }
+
+    /// Returns an index containing all cells of `self` plus `cell`.
+    pub fn with_cell(&self, cell: Cell) -> Self {
+        let Err(at) = self.cells.binary_search(&cell) else {
+            return self.clone();
+        };
+        let mut next = Vec::with_capacity(self.cells.len() + 1);
+        next.extend_from_slice(&self.cells[..at]);
+        next.push(cell);
+        next.extend_from_slice(&self.cells[at..]);
+        Self::from_sorted(Arc::from(next), self.exact_folder)
+    }
+
+    /// All listed cells, sorted ascending and deduplicated.
+    pub fn cells(&self) -> &[Cell] {
+        &self.cells
+    }
+
+    /// Iterates over all listed cells in ascending order.
+    pub fn iter(&self) -> std::slice::Iter<'_, Cell> {
+        self.cells.iter()
+    }
+
+    /// Whether the index holds no cells.
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// How many cells the index holds.
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// Whether the cells' folder path matched the filesystem case byte-for-byte when listed.
+    pub fn exact_folder(&self) -> bool {
+        self.exact_folder
+    }
+
+    /// Whether `cell` is listed in this index.
+    pub fn contains(&self, cell: Cell) -> bool {
+        self.cells.binary_search(&cell).is_ok()
+    }
+
+    /// Calls `f` for every listed cell that could lie within `radius + 1.5 * size` of any source.
+    ///
+    /// Overlapping sources may visit a cell more than once; callers deduplicate.
+    pub fn visit_within(&self, sources: &[(DVec3, f32)], size: f32, f: impl FnMut(Cell)) {
+        self.visit_within_slice(
+            sources,
+            |&(at, radius)| (at.to_array(), f64::from(radius)),
+            f64::from(size),
+            f,
+        );
+    }
+
+    fn visit_within_f64(&self, sources: &[([f64; 3], f64)], size: f64, f: impl FnMut(Cell)) {
+        self.visit_within_slice(sources, |&source| source, size, f);
+    }
+
+    fn visit_within_slice<S>(
+        &self,
+        sources: &[S],
+        extract: impl Fn(&S) -> ([f64; 3], f64),
+        size: f64,
+        mut f: impl FnMut(Cell),
+    ) {
+        if self.cells.is_empty() || sources.is_empty() || !(size.is_finite() && size > 0.0) {
+            return;
+        }
+        if self.cells.len() <= LINEAR_CELLS {
+            for &cell in self.cells.iter() {
+                f(cell);
+            }
+            return;
+        }
+        let Some((min_c, max_c)) = self.bounds else {
+            return;
+        };
+        let Some((min_k, max_k)) = self.chunk_bounds else {
+            return;
+        };
+        enum BoxResult {
+            Empty,
+            Chunks(IVec3, IVec3),
+            ScanAll,
+        }
+        let chunk_box = |at: [f64; 3], reach: f64| -> BoxResult {
+            let mut low_c = [0i32; 3];
+            let mut high_c = [0i32; 3];
+            for axis in 0..3 {
+                let slop = (at[axis].abs() + reach) * (4.0 * f64::EPSILON);
+                if !slop.is_finite() || slop >= size {
+                    return BoxResult::ScanAll;
+                }
+                let low_f = ((at[axis] - reach - slop) / size).floor() - 1.0;
+                let high_f = ((at[axis] + reach + slop) / size).floor() + 1.0;
+                let min_f = f64::from(min_c[axis]);
+                let max_f = f64::from(max_c[axis]);
+                if high_f < min_f || low_f > max_f {
+                    return BoxResult::Empty;
+                }
+                low_c[axis] = if low_f <= min_f {
+                    min_c[axis]
+                } else {
+                    (low_f as i32).max(min_c[axis])
+                };
+                high_c[axis] = if high_f >= max_f {
+                    max_c[axis]
+                } else {
+                    (high_f as i32).min(max_c[axis])
+                };
+            }
+            let low_k = chunk_of(IVec3::from_array(low_c)).max(min_k);
+            let high_k = chunk_of(IVec3::from_array(high_c)).min(max_k);
+            if low_k.x <= high_k.x && low_k.y <= high_k.y && low_k.z <= high_k.z {
+                BoxResult::Chunks(low_k, high_k)
+            } else {
+                BoxResult::Empty
+            }
+        };
+
+        let mut total_probes = 0u128;
+        let chunks_len = self.chunks.len() as u128;
+        let cells_len = self.cells.len() as u128;
+        for source in sources {
+            let (at, radius) = extract(source);
+            if !at.iter().all(|axis| axis.is_finite()) {
+                continue;
+            }
+            let reach = radius + 1.5 * size;
+            if reach.is_nan() || reach < 0.0 {
+                continue;
+            }
+            if !reach.is_finite() {
+                for &cell in self.cells.iter() {
+                    f(cell);
+                }
+                return;
+            }
+            let (low_k, high_k) = match chunk_box(at, reach) {
+                BoxResult::Empty => continue,
+                BoxResult::ScanAll => {
+                    for &cell in self.cells.iter() {
+                        f(cell);
+                    }
+                    return;
+                }
+                BoxResult::Chunks(low_k, high_k) => (low_k, high_k),
+            };
+            let dx = (i64::from(high_k.x) - i64::from(low_k.x) + 1) as u128;
+            let dy = (i64::from(high_k.y) - i64::from(low_k.y) + 1) as u128;
+            let dz = (i64::from(high_k.z) - i64::from(low_k.z) + 1) as u128;
+            let vol = dx.saturating_mul(dy).saturating_mul(dz);
+            total_probes = total_probes.saturating_add(vol);
+            if vol >= chunks_len || total_probes >= cells_len {
+                for &cell in self.cells.iter() {
+                    f(cell);
+                }
+                return;
+            }
+        }
+
+        for source in sources {
+            let (at, radius) = extract(source);
+            if !at.iter().all(|axis| axis.is_finite()) {
+                continue;
+            }
+            let reach = radius + 1.5 * size;
+            if reach.is_nan() || reach < 0.0 {
+                continue;
+            }
+            let BoxResult::Chunks(low_k, high_k) = chunk_box(at, reach) else {
+                continue;
+            };
+            for x in low_k.x..=high_k.x {
+                for y in low_k.y..=high_k.y {
+                    for z in low_k.z..=high_k.z {
+                        if let Some(range) = self.chunks.get(&IVec3::new(x, y, z)) {
+                            for &cell in &self.chunk_cells[range.start as usize..range.end as usize]
+                            {
+                                f(cell);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -542,7 +839,7 @@ pub trait WorldCellsInternal {
     fn plan_cells(
         &self,
         size: f32,
-        listed: &[Cell],
+        listed: &CellIndex,
         made: Option<(Cell, Cell)>,
         extra: Option<([f64; 3], f64)>,
         plan: &mut Plan,
@@ -698,7 +995,7 @@ impl WorldCellsInternal for World {
     fn plan_cells(
         &self,
         size: f32,
-        listed: &[Cell],
+        listed: &CellIndex,
         made: Option<(Cell, Cell)>,
         extra: Option<([f64; 3], f64)>,
         plan: &mut Plan,
@@ -796,14 +1093,9 @@ impl WorldCellsInternal for World {
             });
             past.min_by(f64::total_cmp)
         };
-        let made = made_near.iter().copied();
-        for cell in (listed.iter().copied())
-            .chain(made)
-            .chain(kept.copied())
-            .chain(rooted)
-        {
+        let mut eval_near_ahead = |cell: Cell| {
             if !out(&cell) {
-                continue;
+                return;
             }
             if let Some(distance) = nearest(cell, 0.0) {
                 near.push((distance, cell));
@@ -811,6 +1103,15 @@ impl WorldCellsInternal for World {
             if let Some(past) = past(cell) {
                 ahead.push((past, cell));
             }
+        };
+        listed.visit_within_f64(sources, size, &mut eval_near_ahead);
+        for &cell in made_near.iter() {
+            if !listed.contains(cell) {
+                eval_near_ahead(cell);
+            }
+        }
+        for cell in kept.copied().chain(rooted) {
+            eval_near_ahead(cell);
         }
         let by_distance =
             |a: &(f64, Cell), b: &(f64, Cell)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
@@ -1246,7 +1547,7 @@ mod tests {
             },
             Owner { player: 0 },
         ));
-        let listed = [origin, far];
+        let listed = CellIndex::new(vec![origin, far], true);
         let made = Some((Cell(IVec3::splat(-2)), Cell(IVec3::splat(2))));
         let extra = Some(([f64::NAN, 0.0, 0.0], f64::INFINITY));
         let mut plan = Plan::default();
@@ -1267,5 +1568,285 @@ mod tests {
             seen.cells.cells_in.is_empty(),
             "NaN source with infinite radius must see no cells in `seen_by`"
         );
+    }
+
+    struct BrutePlan {
+        leaving: Vec<Cell>,
+        entering: Vec<Cell>,
+        forgotten: Vec<Cell>,
+        ahead: Vec<(f64, Cell)>,
+        full: bool,
+    }
+
+    /// Reference brute-force `plan_cells` scanning every listed cell linearly for parity checks.
+    fn brute_force_plan(
+        world: &World,
+        size: f32,
+        listed: &[Cell],
+        made: Option<(Cell, Cell)>,
+        extra: Option<([f64; 3], f64)>,
+    ) -> BrutePlan {
+        let mut sources = Vec::new();
+        for (entity, source) in world.query::<(Entity, &StreamingSource)>() {
+            let at = world
+                .global_transform(entity)
+                .expect("alive")
+                .matrix
+                .translation;
+            if at.is_finite() {
+                sources.push((at.to_array(), f64::from(source.radius)));
+            }
+        }
+        if let Some((at, radius)) = extra
+            && at.iter().all(|axis| axis.is_finite())
+        {
+            sources.push((at, radius));
+        }
+        let mut roots = Vec::new();
+        world.streamed_roots(size, &mut roots);
+        let size = f64::from(size);
+        let mut made_near = Vec::new();
+        if let Some((from, to)) = made {
+            for &(at, radius) in &sources {
+                let reach = radius + 1.5 * size;
+                if reach < 0.0 || reach.is_nan() {
+                    continue;
+                }
+                let (low, high) = looked(at, reach, size, (from.0, to.0));
+                for x in low.x..=high.x {
+                    for y in low.y..=high.y {
+                        for z in low.z..=high.z {
+                            made_near.push(Cell(IVec3::new(x, y, z)));
+                        }
+                    }
+                }
+            }
+        }
+        let empty = CellState::default();
+        let state = world.resource::<CellState>().unwrap_or(&empty);
+        let nearest = |cell: Cell, reach: f64| nearest_source(&sources, cell, reach, size);
+        let leaving: Vec<Cell> = state
+            .cells_in
+            .iter()
+            .copied()
+            .filter(|&cell| nearest(cell, size / 2.0).is_none())
+            .collect();
+        let forgotten: Vec<Cell> = state
+            .refused
+            .iter()
+            .copied()
+            .filter(|&cell| nearest(cell, size / 2.0).is_none())
+            .collect();
+        let out = |cell: &Cell| {
+            !state.cells_in.contains(cell)
+                && !state.coming.contains(cell)
+                && !state.refused.contains(cell)
+        };
+        let past = |cell: Cell| {
+            sources
+                .iter()
+                .filter_map(|&(at, radius)| {
+                    let reach = radius + 1.5 * size;
+                    let distance = cell.distance_squared(at, size);
+                    (distance.is_finite() && reach >= 0.0 && distance <= reach * reach)
+                        .then(|| distance.sqrt() - radius)
+                })
+                .min_by(f64::total_cmp)
+        };
+        let mut near = Vec::new();
+        let mut ahead = Vec::new();
+        for cell in listed
+            .iter()
+            .copied()
+            .chain(made_near)
+            .chain(state.kept.keys().copied())
+            .chain(roots.iter().map(|&(cell, ..)| cell))
+        {
+            if !out(&cell) {
+                continue;
+            }
+            if let Some(distance) = nearest(cell, 0.0) {
+                near.push((distance, cell));
+            }
+            if let Some(p) = past(cell) {
+                ahead.push((p, cell));
+            }
+        }
+        let by_distance =
+            |a: &(f64, Cell), b: &(f64, Cell)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        near.sort_unstable_by(by_distance);
+        near.dedup_by_key(|&mut (_, cell)| cell);
+        ahead.sort_unstable_by(by_distance);
+        ahead.dedup_by_key(|&mut (_, cell)| cell);
+        ahead.truncate(MOST_CELLS);
+        let room = MOST_CELLS.saturating_sub(state.cells_in.len() - leaving.len());
+        let full = near.len() > room;
+        if full {
+            near.truncate(room);
+        }
+        let mut entering: Vec<Cell> = near.iter().map(|&(_, cell)| cell).collect();
+        entering.sort_unstable();
+        BrutePlan {
+            leaving,
+            entering,
+            forgotten,
+            ahead,
+            full,
+        }
+    }
+
+    fn assert_plan_matches_brute_force(
+        world: &World,
+        size: f32,
+        cells: &[Cell],
+        made: Option<(Cell, Cell)>,
+        extra: Option<([f64; 3], f64)>,
+        label: &str,
+    ) {
+        let index = CellIndex::new(cells.to_vec(), true);
+        let mut plan = Plan::default();
+        world.plan_cells(size, &index, made, extra, &mut plan);
+        let expected = brute_force_plan(world, size, index.cells(), made, extra);
+        assert_eq!(plan.leaving, expected.leaving, "{label}: leaving");
+        assert_eq!(plan.entering, expected.entering, "{label}: entering");
+        assert_eq!(plan.forgotten, expected.forgotten, "{label}: forgotten");
+        assert_eq!(plan.ahead, expected.ahead, "{label}: ahead");
+        assert_eq!(plan.full, expected.full, "{label}: full");
+        let mut expected_nearby: Vec<Cell> = expected.ahead.iter().map(|&(_, c)| c).collect();
+        expected_nearby.sort_unstable();
+        assert_eq!(plan.nearby, expected_nearby, "{label}: nearby");
+    }
+
+    /// `CellIndex` `plan_cells` matches brute-force planning bit-for-bit across dense 2D/3D grids,
+    /// sparse negative coordinates, multi-source overlaps, and `f32::INFINITY` radii.
+    #[test]
+    fn cell_index_plan_cells_matches_brute_force() {
+        // Dense 2D grid (25x25 = 625 cells > LINEAR_CELLS).
+        let dense_2d: Vec<Cell> = (-12..=12)
+            .flat_map(|x| (-12..=12).map(move |y| Cell(IVec3::new(x, y, 0))))
+            .collect();
+        let mut world = World::seeded(1);
+        world.spawn((
+            Transform::from_translation(DVec3::new(10.0, -30.0, 0.0)),
+            StreamingSource { radius: 22.0 },
+        ));
+        world.insert_resource(CellState {
+            cells_in: [Cell(IVec3::new(0, -3, 0)), Cell(IVec3::new(11, 11, 0))].into(),
+            refused: [Cell(IVec3::new(1, -3, 0)), Cell(IVec3::new(-10, 10, 0))].into(),
+            ..CellState::default()
+        });
+        assert_plan_matches_brute_force(&world, 10.0, &dense_2d, None, None, "dense 2D");
+
+        // Dense 3D grid (10x10x10 = 1000 cells) with overlapping sources and `made` overlap.
+        let dense_3d: Vec<Cell> = (-5..5)
+            .flat_map(|x| {
+                (-5..5).flat_map(move |y| (-5..5).map(move |z| Cell(IVec3::new(x, y, z))))
+            })
+            .collect();
+        let mut world_3d = World::seeded(2);
+        world_3d.spawn((
+            Transform::from_translation(DVec3::new(-15.0, 12.0, 5.0)),
+            StreamingSource { radius: 18.0 },
+        ));
+        world_3d.spawn((
+            Transform::from_translation(DVec3::new(5.0, 14.0, 8.0)),
+            StreamingSource { radius: 15.0 },
+        ));
+        world_3d.spawn((
+            Transform::from_translation(DVec3::new(500.0, 500.0, 500.0)),
+            StreamingSource { radius: 10.0 },
+        ));
+        assert_plan_matches_brute_force(
+            &world_3d,
+            10.0,
+            &dense_3d,
+            Some((Cell(IVec3::splat(-2)), Cell(IVec3::splat(6)))),
+            Some(([0.0, 0.0, 0.0], 12.0)),
+            "dense 3D multi-source overlap",
+        );
+
+        // Sparse negative and far coordinates (200 cells across wide range).
+        let mut sparse = Vec::new();
+        for i in -100..100 {
+            sparse.push(Cell(IVec3::new(i * 17 - 5, i * -23 + 3, (i % 7) * 19)));
+        }
+        let mut world_sparse = World::seeded(3);
+        world_sparse.spawn((
+            Transform::from_translation(DVec3::new(-17.0 * 10.0 * 16.0, 23.0 * 10.0 * 16.0, 0.0)),
+            StreamingSource { radius: 500.0 },
+        ));
+        world_sparse.spawn((
+            Transform::from_translation(DVec3::new(-50.0, 30.0, 0.0)),
+            StreamingSource { radius: 200.0 },
+        ));
+        assert_plan_matches_brute_force(
+            &world_sparse,
+            16.0,
+            &sparse,
+            None,
+            None,
+            "sparse negative coords",
+        );
+
+        // Infinite radius source falls back to scanning every listed cell.
+        let mut world_inf = World::seeded(4);
+        world_inf.spawn((
+            Transform::from_translation(DVec3::new(0.0, 0.0, 0.0)),
+            StreamingSource {
+                radius: f32::INFINITY,
+            },
+        ));
+        assert_plan_matches_brute_force(
+            &world_inf,
+            10.0,
+            &sparse,
+            None,
+            None,
+            "f32::INFINITY radius",
+        );
+
+        // IEEE-754 cancellation at large coordinates (`at[axis] - reach` loses cell precision).
+        let cancel_cells: Vec<Cell> = (-20..80).map(|x| Cell(IVec3::new(x, 0, 0))).collect();
+        let mut world_cancel = World::seeded(5);
+        world_cancel.spawn((
+            Transform::from_translation(DVec3::new(1e17, 0.0, 0.0)),
+            StreamingSource { radius: 1e17_f32 },
+        ));
+        assert_plan_matches_brute_force(
+            &world_cancel,
+            1.0,
+            &cancel_cells,
+            None,
+            None,
+            "IEEE-754 cancellation at 1e17",
+        );
+
+        let mut world_exact_cancel = World::seeded(6);
+        world_exact_cancel.spawn((
+            Transform::from_translation(DVec3::new(f64::from(1e17_f32), 0.0, 0.0)),
+            StreamingSource { radius: 1e17_f32 },
+        ));
+        assert_plan_matches_brute_force(
+            &world_exact_cancel,
+            1.0,
+            &cancel_cells,
+            None,
+            None,
+            "IEEE-754 exact cancellation at f64::from(1e17_f32)",
+        );
+
+        // Verify `with_cell`, `exact_folder`, `contains`, and `visit_within`.
+        let base = CellIndex::new(vec![Cell(IVec3::new(2, 0, 0)), Cell(IVec3::ZERO)], false);
+        assert!(!base.exact_folder());
+        assert!(base.contains(Cell(IVec3::ZERO)));
+        assert!(!base.contains(Cell(IVec3::X)));
+        let added = base.with_cell(Cell(IVec3::X));
+        assert_eq!(
+            added.cells(),
+            &[Cell(IVec3::ZERO), Cell(IVec3::X), Cell(IVec3::new(2, 0, 0))]
+        );
+        let mut visited = Vec::new();
+        added.visit_within(&[(DVec3::ZERO, 15.0)], 10.0, |c| visited.push(c));
+        assert_eq!(visited.len(), 3);
     }
 }

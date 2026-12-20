@@ -137,7 +137,7 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
         // Half a texel inside the cell's edges: a linear sampler reads the 2 by 2 texels round a
         // point.
         uint width, height;
-        textures[NonUniformResourceIndex(look.texture)].GetDimensions(width, height);
+        textures[NonUniformResourceIndex(texture_slot(look.texture))].GetDimensions(width, height);
         float2 texel = 0.5 / float2(width, height);
         float2 least = min(first + texel, first + across * 0.5);
         float2 most = max(first + across - texel, first + across * 0.5);
@@ -163,7 +163,7 @@ Drawn fragment_main(Varyings input) {
         color.a *= near * near;
     } else {
         // Decoded from sRGB to linear as sampled, as the view's colors are.
-        Texture2D texture = textures[NonUniformResourceIndex(input.texture)];
+        Texture2D texture = textures[NonUniformResourceIndex(texture_slot(input.texture))];
         SamplerState sampler = samplers[NonUniformResourceIndex(input.sampler)];
         float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
         color *= texture.SampleBias(sampler, uv, push.frame.mip_bias);

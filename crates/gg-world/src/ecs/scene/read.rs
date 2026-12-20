@@ -7,7 +7,7 @@
 //! refusal, the parse numbers each key and value it enters. It then parses again and stops as it
 //! enters the refused one, with `ron`'s cursor at its first character.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
@@ -28,7 +28,7 @@ use crate::ecs::id::Named;
 use crate::ecs::table::{AnyColumn, ComponentId, Components as WorldComponents, Row, Table};
 use crate::ecs::{Entity, EntityId, Parent, World};
 use crate::reflect::{self, Field, ListTarget, Meta, Reflect, Shape, Type, Types, Value, Variant};
-use crate::registry::Asset;
+use crate::registry::{Asset, AssetRefs};
 use crate::{Component, Font, Model, ModelNode, Prefab, PrefabRoot, Transform};
 use gg_renderer::Texture;
 
@@ -252,6 +252,13 @@ impl Staging {
             .map_or(0, |sc| sc.column.len())
     }
 
+    pub(super) fn iter_columns(&self) -> impl Iterator<Item = (ComponentId, &dyn AnyColumn)> {
+        self.columns
+            .iter()
+            .enumerate()
+            .filter_map(|(id, sc)| sc.as_ref().map(|sc| (ComponentId(id as u32), &*sc.column)))
+    }
+
     /// Swaps a completed homogeneous column directly into `into` at `position` without copying.
     pub(super) fn swap_column_into_table(
         &mut self,
@@ -457,7 +464,7 @@ pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
         });
     }
     drop(staging);
-    let mut missing = load.missing.unwrap_or_default();
+    let mut missing = load.take_missing();
     // Each prefab once, through those that the loaded prefabs name.
     let mut seen = load.prefabs;
     let mut next = seen.clone();
@@ -473,7 +480,7 @@ pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
         if run(&mut load, &mut staging, &mut reading).is_err() {
             continue;
         }
-        for asset in load.missing.unwrap_or_default() {
+        for asset in load.take_missing() {
             if !missing.contains(&asset) {
                 missing.push(asset);
             }
@@ -486,6 +493,42 @@ pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
         }
     }
     Ok(missing)
+}
+
+/// Resolves existing [`Texture`], [`Model`] and nested [`Prefab`] handles referenced transitively
+/// by `out.prefabs`, appending them to `out`.
+pub(super) fn prefab_assets(world: &World, out: &mut AssetRefs) {
+    let mut seen: HashSet<Prefab> = HashSet::with_capacity(out.prefabs.len());
+    let mut queue: Vec<Prefab> = Vec::with_capacity(out.prefabs.len());
+    for &prefab in &out.prefabs {
+        if seen.insert(prefab) {
+            queue.push(prefab);
+        }
+    }
+    while let Some(prefab) = queue.pop() {
+        let Some(text) = world.assets().prefab_text(prefab) else {
+            continue;
+        };
+        let mut load = Load::new_refs(world);
+        let mut staging = Staging::default();
+        let Ok(mut reading) = deserializer(text) else {
+            continue;
+        };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "keep any handles collected even if a later component fails to parse"
+        )]
+        let _ = run(&mut load, &mut staging, &mut reading);
+        let found = load.take_refs();
+        out.textures.extend(found.textures);
+        out.models.extend(found.models);
+        for nested in found.prefabs {
+            if seen.insert(nested) {
+                out.prefabs.push(nested);
+                queue.push(nested);
+            }
+        }
+    }
 }
 
 /// The rest of [`parse`]: finds each instance's entities by its prefab's template, adds those the
@@ -1117,6 +1160,16 @@ fn locate(
     crate::about_too(refusal.with_message(message), placed(&at))
 }
 
+/// What a scene parse collects in place of building staged component columns.
+enum Collect {
+    /// Normal parse into component columns.
+    None,
+    /// Collects asset names that no loaded asset has ([`assets`]).
+    Missing(Vec<Asset<String>>),
+    /// Collects handles of already-loaded assets referenced by a prefab's text ([`prefab_assets`]).
+    Refs(AssetRefs),
+}
+
 struct Load<'w> {
     world: &'w World,
     types: &'w Types,
@@ -1143,8 +1196,8 @@ struct Load<'w> {
     /// `carried`.
     stop: Option<(u32, Error)>,
     carried: Option<Error>,
-    /// Assets named that no loaded one has. [`assets`] collects them instead of refusing.
-    missing: Option<Vec<Asset<String>>>,
+    /// Asset-collection mode, if not parsing into staged columns.
+    collect: Collect,
     /// The loaded prefabs named, each once. [`assets`] gathers their names too.
     prefabs: Vec<Prefab>,
 }
@@ -1166,14 +1219,54 @@ impl<'w> Load<'w> {
             refused: None,
             stop,
             carried: None,
-            missing: collect.then(Vec::new),
+            collect: if collect {
+                Collect::Missing(Vec::new())
+            } else {
+                Collect::None
+            },
             prefabs: Vec::new(),
         }
     }
 
-    /// Whether component column storage should be skipped (`assets` scan or `locate` pass).
+    fn new_refs(world: &'w World) -> Self {
+        Self {
+            world,
+            types: world.types(),
+            prefab: true,
+            slots: Box::new(world.next_slots()),
+            entities: Vec::new(),
+            by_id: HashMap::new(),
+            first_items: Vec::new(),
+            parent_items: HashMap::new(),
+            referenced: 0,
+            items: 0,
+            map: 0,
+            refused: None,
+            stop: None,
+            carried: None,
+            collect: Collect::Refs(AssetRefs::default()),
+            prefabs: Vec::new(),
+        }
+    }
+
+    fn take_missing(&mut self) -> Vec<Asset<String>> {
+        match std::mem::replace(&mut self.collect, Collect::None) {
+            Collect::Missing(missing) => missing,
+            _ => Vec::new(),
+        }
+    }
+
+    fn take_refs(&mut self) -> AssetRefs {
+        match std::mem::replace(&mut self.collect, Collect::None) {
+            Collect::Refs(refs) => refs,
+            _ => AssetRefs::default(),
+        }
+    }
+
+    /// Whether component column storage should be skipped (`assets`/`prefab_assets` scan or
+    /// `locate` pass).
     fn skip_storage(&self) -> bool {
-        self.missing.is_some() || self.stop.is_some()
+        !matches!(self.collect, Collect::None) || self.stop.is_some()
     }
 
     /// Enters the next item and returns its number. When locating, it stops at the refusal's item.
@@ -1937,13 +2030,45 @@ impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
             }
             Type::Texture | Type::Model | Type::Font | Type::Prefab => {
                 let assets = self.load.world.assets();
+                if let Collect::Refs(refs) = &mut self.load.collect {
+                    match self.ty {
+                        Type::Texture => {
+                            if let Some(texture) = assets.texture(text) {
+                                refs.textures.push(texture);
+                            }
+                        }
+                        Type::Model => {
+                            if let Some(model) = assets.model(text) {
+                                refs.models.push(model);
+                            }
+                        }
+                        Type::Prefab => {
+                            if let Some(prefab) = assets.prefab(text) {
+                                refs.prefabs.push(prefab);
+                            }
+                        }
+                        _ => {}
+                    }
+                    return Ok(());
+                }
+                let collecting = matches!(self.load.collect, Collect::Missing(_));
                 let (found, asset, code) = match self.ty {
                     Type::Texture => {
-                        let found = assets.texture(text).map(Value::Texture);
+                        let found = if collecting {
+                            assets.live_texture(text)
+                        } else {
+                            assets.texture(text)
+                        }
+                        .map(Value::Texture);
                         (found, Asset::Texture(text), codes::ASSET_NO_TEXTURE)
                     }
                     Type::Model => {
-                        let found = assets.model(text).map(Value::Model);
+                        let found = if collecting {
+                            assets.live_model(text)
+                        } else {
+                            assets.model(text)
+                        }
+                        .map(Value::Model);
                         (found, Asset::Model(text), codes::ASSET_NO_MODEL)
                     }
                     Type::Prefab => {
@@ -1955,7 +2080,7 @@ impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
                         (found, Asset::Font(text), codes::ASSET_NO_FONT)
                     }
                 };
-                let value = match (found, &mut self.load.missing) {
+                let value = match (found, &mut self.load.collect) {
                     (Some(value), _) => {
                         if let &Value::Prefab(prefab) = &value
                             && !self.load.prefabs.contains(&prefab)
@@ -1964,7 +2089,7 @@ impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
                         }
                         value
                     }
-                    (None, Some(missing)) => {
+                    (None, Collect::Missing(missing)) => {
                         if !missing.iter().any(|named| named.as_deref() == asset) {
                             missing.push(asset.owned());
                         }
@@ -1976,7 +2101,7 @@ impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
                             Asset::Prefab(_) => Value::Prefab(Prefab::new(0)),
                         }
                     }
-                    (None, None) => {
+                    (None, Collect::None | Collect::Refs(_)) => {
                         let kind = asset.kind();
                         let mut message = assets.not_found(kind, text);
                         if !assets.has_failed(text) {

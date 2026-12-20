@@ -104,3 +104,9 @@ float2 noise_at(uint2 pixel, uint frame) {
     uint index = hilbert_index(pixel.x % 64, pixel.y % 64) + 288 * (frame % 64);
     return frac(0.5 + float(index) * float2(0.75487766624669276005, 0.5698402909980532659114));
 }
+
+// Turns world direction `way` back into the unturned sky cube's space by `turn = (cos, sin)` of
+// `SkyImage::rotation` about +Y (R_y(-theta)).
+float3 sky_way(float2 turn, float3 way) {
+    return float3(turn.x * way.x - turn.y * way.z, way.y, turn.y * way.x + turn.x * way.z);
+}

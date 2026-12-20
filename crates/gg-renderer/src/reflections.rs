@@ -252,7 +252,7 @@ const _: () = {
     assert!(offset_of!(Trace, unused0) == 268);
 };
 
-/// `MediumTrace` in `shaders/reflections.slang`, field for field (512 bytes).
+/// `MediumTrace` in `shaders/reflections.slang`, field for field (528 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct MediumTrace {
@@ -268,11 +268,13 @@ struct MediumTrace {
     irradiance: u32,
     prev_specular_levels: u32,
     curr_specular_levels: u32,
+    prev_sky_turn: [f32; 2],
+    curr_sky_turn: [f32; 2],
     _pad: [u32; 2],
 }
 
 const _: () = {
-    assert!(size_of::<MediumTrace>() == 512);
+    assert!(size_of::<MediumTrace>() == 528);
     assert!(offset_of!(MediumTrace, world_from_ahead) == 0);
     assert!(offset_of!(MediumTrace, prev_fog) == 64);
     assert!(offset_of!(MediumTrace, curr_fog) == 224);
@@ -285,7 +287,9 @@ const _: () = {
     assert!(offset_of!(MediumTrace, irradiance) == 492);
     assert!(offset_of!(MediumTrace, prev_specular_levels) == 496);
     assert!(offset_of!(MediumTrace, curr_specular_levels) == 500);
-    assert!(offset_of!(MediumTrace, _pad) == 504);
+    assert!(offset_of!(MediumTrace, prev_sky_turn) == 504);
+    assert!(offset_of!(MediumTrace, curr_sky_turn) == 512);
+    assert!(offset_of!(MediumTrace, _pad) == 520);
 };
 
 /// `ReflectionPush` in `shaders/reflections.slang`, field for field, for every pass.
@@ -381,6 +385,7 @@ pub(crate) struct KeptMedium {
     pub(crate) fog_volumed: bool,
     pub(crate) aerial_luminance: f32,
     pub(crate) irradiance: bool,
+    pub(crate) sky_rotation: f32,
 }
 
 /// The last frame that kept the view's colors.
@@ -401,6 +406,7 @@ pub(crate) struct Kept {
     pub(crate) fog_volumed: bool,
     pub(crate) aerial_luminance: f32,
     pub(crate) irradiance: bool,
+    pub(crate) sky_rotation: f32,
 }
 
 impl Images {
@@ -489,6 +495,7 @@ impl Images {
             fog_volumed: medium.fog_volumed,
             aerial_luminance: medium.aerial_luminance,
             irradiance: medium.irradiance,
+            sky_rotation: medium.sky_rotation,
         });
     }
 
@@ -666,6 +673,7 @@ pub(crate) struct Seen {
     /// Held sky irradiance bindless slot when the sky wasn't prefiltered this frame (0 if none).
     pub(crate) held_irradiance: u32,
     pub(crate) curr_has_sky: bool,
+    pub(crate) curr_sky_rotation: f32,
     pub(crate) settings: Reflections,
     pub(crate) rays: bool,
 }
@@ -998,6 +1006,8 @@ impl ReflectionPass {
                 irradiance,
                 prev_specular_levels,
                 curr_specular_levels,
+                prev_sky_turn: crate::sky::turn_vec(prev.sky_rotation),
+                curr_sky_turn: crate::sky::turn_vec(seen.curr_sky_rotation),
                 _pad: [0; 2],
             };
             pass.upload(bytemuck::bytes_of(&medium))?.address()

@@ -193,7 +193,7 @@ static const float PASSING_MARGIN = 1.0 / 1024.0;
 // Non-uniform: one draw's instances can carry different materials.
 float4 sampled(Material material, uint which, float2 uv, float bias) {
     uint2 at = material.textures[which];
-    Texture2D texture = textures[NonUniformResourceIndex(at.x)];
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(at.x))];
     SamplerState sampler = samplers[NonUniformResourceIndex(at.y)];
     if (SCALED) {
         float scale = exp2(bias);
@@ -206,7 +206,7 @@ float4 sampled(Material material, uint which, float2 uv, float bias) {
 // derivatives.
 float4 sampled_by(Material material, uint which, float2 uv, float2 across, float2 down) {
     uint2 at = material.textures[which];
-    Texture2D texture = textures[NonUniformResourceIndex(at.x)];
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(at.x))];
     return texture.SampleGrad(samplers[NonUniformResourceIndex(at.y)], uv, across, down);
 }
 
@@ -581,7 +581,9 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
     // 2^(level + 1) of the first's across.
     float level = min(0.5 * log2(solid / lobe.texel), log2(min(l.z, above) / lobe.width) - 1.0);
     sum += weight * cubes[frame.radiance]
-        .SampleLevel(samplers[LINEAR_CLAMP], way, clamp(level, 0.0, lobe.most)).rgb;
+        .SampleLevel(samplers[LINEAR_CLAMP], sky_way(frame.sky_turn, way),
+                     clamp(level, 0.0, lobe.most))
+        .rgb;
     weights += weight;
 }
 
@@ -727,7 +729,7 @@ float3 hidden_sky(Frame* frame, float3 n, float3 v) {
         float3 middle = atan2(sine, cosine) * n - sine * v;
         middle.y = max(middle.y, 0.0);
         float3 way = dot(middle, middle) > 1e-12 ? normalize(middle) : up;
-        float3 seen = irradiance.SampleLevel(clamp_, way, 0.0).rgb;
+        float3 seen = irradiance.SampleLevel(clamp_, sky_way(frame.sky_turn, way), 0.0).rgb;
         float3 sky = max((seen - ground * (0.5 - 0.5 * way.y)) / (0.5 + 0.5 * way.y), 0.0);
         hidden += sky * above;
     }
@@ -862,7 +864,7 @@ float3 split_sum_light(Frame* frame, float* tables, Surface surface, bool solid,
     float3 axis = normalize(ltc.x * n - ltc.y * t);
     float3 mirror = reflect(-surface.view, n);
     float3 way = normalize(lerp(mirror, axis, smoothstep(AXIS_FROM, AXIS_TO, roughness)));
-    float3 seen = cube.SampleLevel(clamp_, way, level).rgb;
+    float3 seen = cube.SampleLevel(clamp_, sky_way(frame.sky_turn, way), level).rgb;
     float3 horizon = normalize(ltc_plane(ltc, float3(0.0, 0.0, 1.0)) + float3(NUDGE, 0.0, 0.0));
     float3 sky = normalize(ltc_plane(ltc, float3(t.y, b.y, n.y)) + float3(0.0, NUDGE, 1.3 * NUDGE));
     float whole = 0.5 + 0.5 * horizon.z;
@@ -880,11 +882,17 @@ float3 split_sum_light(Frame* frame, float* tables, Surface surface, bool solid,
     heading = dot(heading, heading) > 1e-8 ? normalize(heading) : float2(1.0, 0.0);
     float down = min(GROUND_REACH * roughness * roughness, 1.0);
     float2 outward = heading * sqrt(1.0 - down * down);
-    float3 ground = cube.SampleLevel(clamp_, float3(outward.x, -down, outward.y), level).rgb;
+    float3 ground =
+        cube.SampleLevel(clamp_, sky_way(frame.sky_turn, float3(outward.x, -down, outward.y)),
+                         level)
+            .rgb;
     float3 sky_seen = seen;
     float sky_up = looked_up;
     if (way.y < 0.0) {
-        sky_seen = cube.SampleLevel(clamp_, float3(heading.x, 0.0, heading.y), level).rgb;
+        sky_seen =
+            cube.SampleLevel(clamp_, sky_way(frame.sky_turn, float3(heading.x, 0.0, heading.y)),
+                             level)
+                .rgb;
         sky_up = upper_share(head_on, 0.0);
     }
     float3 sky_light = max((sky_seen - ground * (1.0 - sky_up)) / max(sky_up, 1e-3), 0.0);
@@ -967,7 +975,8 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     if (frame.probes.irradiance == 0) {
         bounce_only = float3(0.0);
         float shown = sky_spec_occ * ssr_left;
-        float3 irradiance = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
+        float3 irradiance =
+            cubes[frame.irradiance].SampleLevel(clamp_, sky_way(frame.sky_turn, normal), 0.0).rgb;
         if (solid) {
             irradiance = max(irradiance - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
         }
@@ -1002,7 +1011,8 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
     float3 sky_diff = float3(0.0);
     float3 sky_spec = float3(0.0);
     if (frame.specular_levels > 0) {
-        float3 cube_irr = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
+        float3 cube_irr =
+            cubes[frame.irradiance].SampleLevel(clamp_, sky_way(frame.sky_turn, normal), 0.0).rgb;
         if (solid) {
             cube_irr = max(cube_irr - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
         }

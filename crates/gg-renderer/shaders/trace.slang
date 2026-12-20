@@ -1709,7 +1709,7 @@ uint3 sky_grid(Frame frame) {
         return uint3(ATMOSPHERE_GRID, 0);
     }
     uint width, height;
-    textures[frame.sky].GetDimensions(width, height);
+    textures[texture_slot(frame.sky)].GetDimensions(width, height);
     uint halved = 0;
     while ((width >> halved) > SKY_WIDTH || (height >> halved) > SKY_WIDTH / 2) {
         halved++;
@@ -1742,7 +1742,7 @@ float3 out_of_image(float3 way) {
 // draws it (sky.slang), else the atmosphere's cube, its specular light's level 0.
 float3 sky_light(Frame frame, float3 way) {
     if (frame.sky != 0) {
-        Texture2D image = textures[frame.sky];
+        Texture2D image = textures[texture_slot(frame.sky)];
         uint width, height;
         image.GetDimensions(width, height);
         SamplerState repeat = samplers[LINEAR_REPEAT];
@@ -2468,8 +2468,9 @@ float4 probe_light<S : IScene>(Frame frame, S scene, float3 origin, float3 direc
                     float3 sky_diff = float3(0.0);
                     if (frame.specular_levels > 0u) {
                         SamplerState clamp_ = samplers[LINEAR_CLAMP];
-                        float3 cube_irr =
-                            cubes[frame.irradiance].SampleLevel(clamp_, lit.normal, 0.0).rgb;
+                        float3 cube_irr = cubes[frame.irradiance]
+                            .SampleLevel(clamp_, sky_way(frame.sky_turn, lit.normal), 0.0)
+                            .rgb;
                         sky_diff = cube_irr * sky_vis * frame.sky_luminance;
                     }
                     own += (geom_diff + sky_diff) * lit.diffuse_color * diffuse_kept(lit);
@@ -2856,8 +2857,9 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
                 float4 back_haze = aerial_between(frame.aerial, frame.exposure, world_pos, at.world);
                 Fog refl_fog_params = fog_from(frame.fog, frame.camera, world_pos);
                 float4 back_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
-                                                     frame.specular_levels, world_pos, R,
-                                                     length(at.world - world_pos), false);
+                                                     frame.specular_levels, frame.sky_turn,
+                                                     world_pos, R, length(at.world - world_pos),
+                                                     false);
                 accum += throughput * fogged(back_fog, float4(back_haze.rgb, 1.0)).rgb;
             }
             throughput = float3(0.0);
@@ -2961,14 +2963,17 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
             float3 sky_diff = float3(0.0);
             float3 sky_spec = float3(0.0);
             if (frame.specular_levels > 0u) {
-                float3 sky_irr = cubes[frame.irradiance].SampleLevel(clamp_, lit.normal, 0.0).rgb;
+                float3 sky_irr = cubes[frame.irradiance]
+                    .SampleLevel(clamp_, sky_way(frame.sky_turn, lit.normal), 0.0)
+                    .rgb;
                 sky_irr = max(sky_irr - hidden_sky(push.frame, lit.normal, lit.vertex_normal), 0.0);
                 sky_diff = sky_irr * sky_vis * frame.sky_luminance;
 
                 float3 hit_reflect = reflect(R, lit.normal);
                 float level = lit.roughness * float(frame.specular_levels - 1u);
-                float3 prefiltered =
-                    cubes[frame.specular].SampleLevel(clamp_, hit_reflect, level).rgb;
+                float3 prefiltered = cubes[frame.specular]
+                    .SampleLevel(clamp_, sky_way(frame.sky_turn, hit_reflect), level)
+                    .rgb;
                 sky_spec = prefiltered * sky_vis * frame.sky_luminance;
             }
             float dielectric = (1.0 - metallic) * (1.0 - material.transmission);
@@ -2986,7 +2991,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
             hit_radiance = hit_radiance * hit_haze.a + hit_haze.rgb;
             Fog refl_fog_params = fog_from(frame.fog, frame.camera, world_pos);
             float4 hit_fog = fog_along_analytic(refl_fog_params, frame.irradiance,
-                                                frame.specular_levels, world_pos, R,
+                                                frame.specular_levels, frame.sky_turn, world_pos, R,
                                                 length(at.world - world_pos), false);
             hit_radiance = fogged(hit_fog, float4(hit_radiance, 1.0)).rgb;
         }
@@ -3668,7 +3673,7 @@ float sky_weight(Frame frame, uint2 cell, uint3 grid) {
     float2 size = float2(grid.xy);
     float3 light = float3(0.0);
     if (frame.sky != 0) {
-        Texture2D image = textures[frame.sky];
+        Texture2D image = textures[texture_slot(frame.sky)];
         uint width, height;
         image.GetDimensions(width, height);
         // Kept off the top and bottom rows' far halves, as `equirect` reads them.

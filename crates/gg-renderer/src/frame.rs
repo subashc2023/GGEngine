@@ -1560,6 +1560,7 @@ impl Renderer {
                     .filter(|_| tables.is_some())
                     .map_or(0.0, atmosphere::Seen::illuminance),
                 irradiance: fog_sky.is_some(),
+                sky_rotation: sky.map_or(0.0, |(source, _)| source.turn()),
             };
             (self.carried.reflections).kept(drawing, rendered, unjittered, self.exposed, medium);
         } else if data.view_mode.is_some() && effects.traced.is_some() {
@@ -1691,6 +1692,9 @@ impl Renderer {
         };
         if atmosphere.is_none() && renders_view {
             self.carried.tables.forget();
+        }
+        if sky.is_none() && renders_view {
+            self.carried.sky_light.forget();
         }
         let effects = self.effects(data, decided, sky.is_some(), rendered, drawing)?;
         Ok(Ready {

@@ -661,6 +661,7 @@ impl Stack {
                 let net = self.ticking.net.as_mut().expect("it's back");
                 cx.world.rewind(net.start_of(from));
                 cx.share_assets();
+                cx.resync_cell_assets();
                 net.rolled_back(from, from);
                 if from > next {
                     restored = Some(from);
@@ -673,7 +674,9 @@ impl Stack {
         // they don't run again. The final world is the world as the first tick not yet final
         // started.
         if let Some(Session::Peer(peer)) = &self.ticking.net {
-            cx.confirm_scene_from(peer.final_world());
+            let final_world = peer.final_world();
+            cx.confirm_scene_from(final_world);
+            cx.reclaim_evicted_cells_before(peer.first_predicted_tick(), final_world);
             cx.settle_asks(|tick| peer.settled(tick));
         }
         restored
@@ -1087,9 +1090,10 @@ impl Stack {
                 snapshot.restore_held(&mut world)?;
                 cx.script.hosts.migrate(&mut world);
                 world.share_assets(&cx.project.assets);
+                cx.pin_non_streamed_in(&world);
                 let start = cx.project.start.as_deref();
                 // At their authors' paths, like the run's own world's.
-                let scenes = scene_files::rooted(&held.scenes, cx.project.root.as_deref());
+                let scenes = scene_files::rooted(&held.scenes, cx.project.root.as_deref(), false);
                 let open =
                     (held.open.clone()).unwrap_or_else(|| scene_files::opened(start, &scenes));
                 let queued = self.queued_in(snapshot, &world);
@@ -1229,6 +1233,7 @@ impl Stack {
         cx.scene.scenes.changed();
         // The seen scene is the world as edited's, like its scene files and open scene.
         cx.seen_scene();
+        cx.resync_cell_assets();
         // Migrate its scripts' components to how their scripts declare them now, because the
         // scripts may have reloaded since.
         cx.script.hosts.migrate(&mut cx.world);
@@ -1307,9 +1312,16 @@ impl Stack {
         // The restore keeps the world's unsaved resources, which a rewind's copies are: they're
         // the world before's.
         crate::rewind::forget(&mut cx.world);
-        cx.scene.scenes.files = scene_files::rooted(&snapshot.scenes, cx.project.root.as_deref());
-        cx.scene.scenes.cached = scene_files::rooted(&snapshot.cached, cx.project.root.as_deref());
+        cx.scene.scenes.files =
+            scene_files::rooted(&snapshot.scenes, cx.project.root.as_deref(), false);
+        cx.scene.scenes.cached = scene_files::rooted(
+            &snapshot.cached,
+            cx.project.root.as_deref(),
+            cx.session.follows,
+        );
         cx.seen_scene();
+        cx.pin_non_streamed_assets();
+        cx.resync_cell_assets();
         cx.scene.scenes.open = (snapshot.open.clone()).unwrap_or_else(|| {
             scene_files::opened(cx.project.start.as_deref(), &cx.scene.scenes.files)
         });
@@ -1448,6 +1460,7 @@ impl Stack {
             && thread.away()
         {
             let (ran, waiting) = thread.collect(&mut self.ticking, cx);
+            cx.reclaim_evicted_cells();
             stepper.ran_away(ran, waiting);
         }
     }
@@ -1482,7 +1495,9 @@ impl Stack {
             if thread.draws() {
                 return None;
             }
-            return Some(thread.collect(&mut self.ticking, cx));
+            let done = thread.collect(&mut self.ticking, cx);
+            cx.reclaim_evicted_cells();
+            return Some(done);
         }
         let mut ran = 0;
         while ran < most {
@@ -1692,6 +1707,7 @@ impl Stack {
         here.enter_coming(recorder);
         let at = tickers.len();
         Self::queue_player_input(at, merged.as_ref(), recorder, sync_test, here, tick);
+        let rewound = crate::rewind::rewound_count(here.world());
         Self::tick_layers(
             tickers,
             names,
@@ -1702,6 +1718,9 @@ impl Stack {
             tick,
         );
         here.world().clear_player_input();
+        if crate::rewind::rewound_count(here.world()) != rewound {
+            here.resync_cell_assets();
+        }
         here.stream_cells();
         Self::play_queued(net.as_deref_mut(), final_tick, here, tick);
         here.set_queued_ui();
@@ -1910,6 +1929,7 @@ impl Stack {
         } = &mut self.ticking;
         let Some(net) = net.as_mut() else { return };
         cx.world.rewind(net.start_of(from));
+        cx.resync_cell_assets();
         let queued: Vec<(usize, Vec<Value>)> = (tickers.iter_mut().enumerate())
             .filter_map(|(index, ticker)| {
                 let queue = ticker.as_mut()?.commands()?;
@@ -1990,6 +2010,7 @@ impl Stack {
         }
         cx.player.queued = player_input;
         filled?;
+        let rewound = crate::rewind::rewound_count(&cx.world);
         for (index, ticker) in tickers.iter_mut().enumerate() {
             fill(index, ticker.as_mut().and_then(Ticks::commands), &cx.world)?;
             let Some(ticker) = ticker else { continue };
@@ -2003,6 +2024,9 @@ impl Stack {
             cx.share_assets();
         }
         cx.world.clear_player_input();
+        if crate::rewind::rewound_count(&cx.world) != rewound {
+            cx.resync_cell_assets();
+        }
         cx.stream_cells();
         cx.play_queued();
         cx.rumble_queued();

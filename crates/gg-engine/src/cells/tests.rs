@@ -524,7 +524,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     assert_eq!(prepared(&cx), [0, 1, 2], "cell 2 is 15 away");
     let zero = Cell(IVec3::ZERO);
     // On no thread: it stays unprepared.
-    cx.scene.cells.preparing.begin(zero);
+    cx.scene.cells.preparing.begin(zero, "cells".to_owned());
     assert!(!cx.cells_ready());
     assert!(!cx.cells_ready(), "still");
     cx.scene.cells.preparing.cells.remove(&zero);
@@ -954,7 +954,7 @@ fn past_the_most_cells_the_nearest_come_in() {
     let mut cx = Context::seeded(1);
     let world = cx.world_mut();
     world.spawn((at(2500.5), StreamingSource { radius: 5000.0 }));
-    let listed: Vec<Cell> = (0..5000).map(|x| Cell(IVec3::new(x, 0, 0))).collect();
+    let listed = CellIndex::new((0..5000).map(|x| Cell(IVec3::new(x, 0, 0))).collect(), true);
     let mut plan = Plan::default();
     cx.world().plan_cells(1.0, &listed, None, None, &mut plan);
     assert!(plan.full);
@@ -962,9 +962,10 @@ fn past_the_most_cells_the_nearest_come_in() {
     let xs = |at: usize| plan.entering[at].0.x;
     assert_eq!((xs(0), xs(MOST_CELLS - 1)), (2500 - 2048, 2500 + 2047));
 
+    let empty = CellIndex::default();
     let everywhere = (Cell(IVec3::splat(i32::MIN)), Cell(IVec3::splat(i32::MAX)));
     cx.world()
-        .plan_cells(1.0, &[], Some(everywhere), None, &mut plan);
+        .plan_cells(1.0, &empty, Some(everywhere), None, &mut plan);
     assert!(plan.full);
     assert_eq!(plan.entering.len(), MOST_CELLS);
     let middle = IVec3::new(2500, 0, 0);
@@ -978,7 +979,8 @@ fn past_the_most_cells_the_nearest_come_in() {
         Cell(IVec3::new(i32::MIN, 0, i32::MIN)),
         Cell(IVec3::new(i32::MAX, 0, i32::MAX)),
     );
-    cx.world().plan_cells(1.0, &[], Some(flat), None, &mut plan);
+    cx.world()
+        .plan_cells(1.0, &empty, Some(flat), None, &mut plan);
     assert!(plan.full);
     assert_eq!(plan.entering.len(), MOST_CELLS);
     assert!(
@@ -1351,4 +1353,1677 @@ fn stopped_cells_come_and_go_around_the_look_s_viewpoint() {
     assert_eq!(found(&cx, id_of(1)), Some((35.0, true)));
     cx.stream_stopped();
     assert_eq!(cells_in(&cx), [0, 1, 3], "both unlike their files");
+}
+
+fn tiny_png(rgba: [u8; 4]) -> Vec<u8> {
+    crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &rgba, None)
+}
+
+fn sprite_cell_scene(id: u64, x: f32, texture: &str) -> String {
+    format!(
+        "(\n    entities: {{\n        \"{id:016x}\": (\n            Sprite: (\n                \
+         texture: Some(\"{texture}\"),\n            ),\n            Transform: (\n                \
+         translation: ({x:?}, 0.0, 0.0),\n            ),\n        ),\n    }},\n)\n"
+    )
+}
+
+fn model_cell_scene(id: u64, x: f32, model: &str) -> String {
+    format!(
+        "(\n    entities: {{\n        \"{id:016x}\": (\n            ModelRoot: \
+         (\"{model}\"),\n            Transform: (\n                translation: ({x:?}, 0.0, \
+         0.0),\n            ),\n        ),\n    }},\n)\n"
+    )
+}
+
+/// Evicted cell scene texts drop from `scenes.cached` on final tick and re-read cleanly on
+/// re-entry, while `Edit::Scene` texts received while following stay pinned; `read_scenes` skips
+/// cell-named files under `Cells::folder`.
+#[test]
+fn evicted_cell_text_drops_and_rereads_while_pinned_follows_stays() {
+    use crate::edits::Edit;
+
+    let dir = Scratch::new("cells-text-evict");
+    let root = project(&dir.0);
+    let (mut cx, source) = streaming(&root, "cells");
+
+    #[cfg(feature = "dev")]
+    {
+        fs::create_dir_all(root.join("scenes")).expect("scenes dir");
+        fs::write(
+            root.join("scenes/world.ron"),
+            "(\n    entities: {\n        \"0000000000000099\": (\n            Cells: (\n                \
+             folder: \"cells\",\n                size: 10.0,\n            ),\n        ),\n    },\n)\n",
+        )
+        .expect("world scene");
+        cx.dev.folders = vec![root.join("scenes"), root.join("cells")];
+        cx.read_scenes();
+        assert!(
+            cx.scene
+                .scenes
+                .cached
+                .iter()
+                .any(|f| f.author == "scenes/world.ron"),
+            "non-cell scene is eagerly cached"
+        );
+        assert!(
+            cx.scene
+                .scenes
+                .cached
+                .iter()
+                .any(|f| f.author == "cells/notes.ron"),
+            "non-cell file inside cells folder is eagerly cached"
+        );
+        assert!(
+            !cx.scene
+                .scenes
+                .cached
+                .iter()
+                .any(|f| f.author == "cells/0_0_0.ron"),
+            "cell-named files under Cells::folder are skipped by read_scenes"
+        );
+    }
+
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+    assert!(
+        cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron"),
+        "loaded cell text is cached while cell is in"
+    );
+    let hash_before = cx.world().hash();
+
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert!(
+        !cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron"),
+        "evicted cell text dropped from scenes.cached"
+    );
+    assert!(
+        !cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/1_0_0.ron"),
+        "evicted cell text dropped from scenes.cached"
+    );
+
+    move_to(&mut cx, source, 5.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+    assert_eq!(cx.world().hash().content, hash_before.content);
+
+    // Pinned `Edit::Scene` text in a following session survives eviction.
+    cx.session.follows = true;
+    let edited_text = scene(&[(id_of(0).get(), 6.0)]);
+    cx.apply_edit(Edit::Scene {
+        path: "cells/0_0_0.ron".to_owned(),
+        text: edited_text.clone(),
+    })
+    .expect("edit applies");
+    assert!(
+        cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron" && f.pinned),
+        "follows Edit::Scene pins cached text"
+    );
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(
+        cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron" && *f.text == edited_text),
+        "pinned Edit::Scene text stays cached across cell eviction"
+    );
+}
+
+/// Wrong-cased `Cells::folder` still emits `scene.case` on case-insensitive filesystems and keeps
+/// `exact_folder == false` on the cell listing.
+#[test]
+fn wrong_cased_cells_folder_still_emits_scene_case() {
+    let dir = Scratch::new("cells-case");
+    let root = project(&dir.0);
+    let exact = list_cells(Some(&root), &Files::default(), "cells").expect("lists exact folder");
+    assert!(exact.exact_folder());
+
+    if root.join("Cells").exists() {
+        let wrong = list_cells(Some(&root), &Files::default(), "Cells")
+            .expect("lists on case-insensitive fs");
+        assert!(
+            !wrong.exact_folder(),
+            "wrong-cased folder is marked inexact"
+        );
+        let logged = crate::testing::logged();
+        let (mut cx, _) = streaming(&root, "Cells");
+        step(&mut cx);
+        let err = cx
+            .source_text("Cells", Cell(IVec3::ZERO), Some(CellSource::File))
+            .expect_err("wrong case must be refused");
+        assert_eq!(err.code(), codes::SCENE_CASE, "{err:#}");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(
+            codes.iter().any(|code| code == "cells.refused"),
+            "wrong-cased folder refuses cell entry: {codes:?}"
+        );
+    }
+}
+
+/// Shared cell-only textures, models, prefab assets, and baked sheet sub-textures stay loaded while
+/// shared across two cells, unload when the last cell exits, and reload cleanly on re-entry with
+/// matching `World::hash()`.
+#[test]
+fn shared_cell_assets_refcount_unload_and_reload_cleanly() {
+    let dir = Scratch::new("cells-asset-refcount");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/shared.png"), tiny_png([10, 20, 30, 255])).expect("shared png");
+    fs::write(root.join("art/prefab_tex.png"), tiny_png([40, 50, 60, 255])).expect("prefab png");
+    fs::write(root.join("art/shared.glb"), crate::gltf::tests::model()).expect("shared glb");
+    fs::write(
+        root.join("art/prop.prefab"),
+        sprite_cell_scene(1, 0.0, "art/prefab_tex.png"),
+    )
+    .expect("prefab");
+
+    #[cfg(feature = "dev")]
+    {
+        let sheet = gg_api::Sheet {
+            look: Some("oblique".into()),
+            models: vec!["tile".into()],
+            maps: ["color", "normal", "surface"].map(String::from).to_vec(),
+            size: [68, 132],
+            cell: [64, 128],
+            gutter: 2,
+            columns: 1,
+            directions: 1,
+            tile: Some(1.0),
+            pixels_per_metre: 64.0,
+            y_scale: std::f32::consts::SQRT_2,
+            span: 1.0,
+            pivot: [0.0, -0.25],
+            camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
+            glow: 0.0,
+        };
+        for file in [
+            "art/sheet.png",
+            "art/sheet.normal.png",
+            "art/sheet.surface.png",
+        ] {
+            fs::write(root.join(file), tiny_png([9, 9, 9, 255])).expect("sheet png");
+        }
+        fs::write(root.join("art/sheet.sheet"), sheet.text()).expect("sheet desc");
+    }
+
+    let cell_text = |base_id: u64, x: f32| {
+        #[cfg(feature = "dev")]
+        let extra = format!(
+            "        \"{:016x}\": (\n            Sprite: (\n                texture: \
+             Some(\"art/sheet.png\"),\n            ),\n            Transform: (\n                \
+             translation: ({x:?}, 0.0, 0.0),\n            ),\n        ),\n",
+            base_id + 3
+        );
+        #[cfg(not(feature = "dev"))]
+        let extra = String::new();
+        format!(
+            "(\n    entities: {{\n        \"{:016x}\": (\n            Sprite: (\n                \
+             texture: Some(\"art/shared.png\"),\n            ),\n            Transform: \
+             (\n                translation: ({x:?}, 0.0, 0.0),\n            ),\n        ),\n        \
+             \"{:016x}\": (\n            ModelRoot: (\"art/shared.glb\"),\n            Transform: \
+             (\n                translation: ({x:?}, 0.0, 0.0),\n            ),\n        ),\n        \
+             \"{:016x}\": (\n            PrefabRoot: (\"art/prop.prefab\"),\n            Transform: \
+             (\n                translation: ({x:?}, 0.0, 0.0),\n            ),\n        ),\n{extra}    \
+             }},\n)\n",
+            base_id,
+            base_id + 1,
+            base_id + 2
+        )
+    };
+    fs::write(root.join("cells/0_0_0.ron"), cell_text(0x100, 5.0)).expect("cell 0");
+    fs::write(root.join("cells/1_0_0.ron"), cell_text(0x200, 15.0)).expect("cell 1");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+
+    let tex1 = cx
+        .world()
+        .assets()
+        .live_texture("art/shared.png")
+        .expect("shared tex");
+    let prefab_tex1 = cx
+        .world()
+        .assets()
+        .live_texture("art/prefab_tex.png")
+        .expect("prefab tex");
+    let model1 = cx
+        .world()
+        .assets()
+        .live_model("art/shared.glb")
+        .expect("shared model");
+    #[cfg(feature = "dev")]
+    let (sheet1, normal1, surface1) = {
+        let sheet1 = cx
+            .world()
+            .assets()
+            .live_texture("art/sheet.png")
+            .expect("sheet");
+        let desc = cx.world().assets().sheet(sheet1).expect("described");
+        (
+            sheet1,
+            desc.normal.expect("normal"),
+            desc.surface.expect("surface"),
+        )
+    };
+    let hash_before = cx.world().hash();
+
+    // Cell 0 leaves while Cell 1 stays -> every shared asset stays loaded.
+    move_to(&mut cx, source, 26.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [1]);
+    assert!(!cx.world().assets().removed(tex1), "shared tex stays");
+    assert!(
+        !cx.world().assets().removed(prefab_tex1),
+        "shared prefab tex stays"
+    );
+    assert!(
+        !cx.world().assets().model_removed(model1),
+        "shared model stays"
+    );
+    #[cfg(feature = "dev")]
+    {
+        assert!(!cx.world().assets().removed(sheet1), "sheet stays");
+        assert!(!cx.world().assets().removed(normal1), "sheet normal stays");
+        assert!(
+            !cx.world().assets().removed(surface1),
+            "sheet surface stays"
+        );
+    }
+
+    // Cell 1 leaves -> all cell-only assets unload.
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert!(cx.world().assets().removed(tex1), "shared tex unloads");
+    assert!(
+        cx.world().assets().removed(prefab_tex1),
+        "prefab tex unloads"
+    );
+    assert!(
+        cx.world().assets().model_removed(model1),
+        "shared model unloads"
+    );
+    #[cfg(feature = "dev")]
+    {
+        assert!(cx.world().assets().removed(sheet1), "sheet unloads");
+        assert!(cx.world().assets().removed(normal1), "sheet normal unloads");
+        assert!(
+            cx.world().assets().removed(surface1),
+            "sheet surface unloads"
+        );
+    }
+
+    // Both cells re-enter -> assets reload anew with live handles and identical world hash.
+    move_to(&mut cx, source, 5.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+    let tex2 = cx
+        .world()
+        .assets()
+        .live_texture("art/shared.png")
+        .expect("reloaded tex");
+    let prefab_tex2 = cx
+        .world()
+        .assets()
+        .live_texture("art/prefab_tex.png")
+        .expect("reloaded prefab tex");
+    let model2 = cx
+        .world()
+        .assets()
+        .live_model("art/shared.glb")
+        .expect("reloaded model");
+    assert_ne!(tex2, tex1, "reloaded as fresh texture handle");
+    assert_ne!(
+        prefab_tex2, prefab_tex1,
+        "reloaded as fresh prefab texture handle"
+    );
+    assert_ne!(model2, model1, "reloaded as fresh model handle");
+    let e0 = cx
+        .world()
+        .entity(EntityId::new(0x100).expect("id"))
+        .expect("alive");
+    assert_eq!(
+        cx.world()
+            .get::<gg_renderer::Sprite>(e0)
+            .and_then(|s| s.texture),
+        Some(tex2)
+    );
+    let m0 = cx
+        .world()
+        .entity(EntityId::new(0x101).expect("id"))
+        .expect("alive");
+    assert_eq!(
+        cx.world().get::<crate::ModelRoot>(m0).map(|m| m.0),
+        Some(model2)
+    );
+    assert_eq!(
+        cx.world().hash().content,
+        hash_before.content,
+        "world content hash matches across unload + reload"
+    );
+}
+
+/// Pinned assets and assets held by stray entities that moved out of an exiting cell stay loaded on
+/// cell exit; stray-entity assets unload once those entities despawn.
+#[test]
+fn pinned_and_stray_entity_assets_stay_loaded_until_stray_despawns() {
+    let dir = Scratch::new("cells-pinned-stray");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/pinned.png"), tiny_png([1, 2, 3, 255])).expect("pinned png");
+    fs::write(root.join("art/stray.png"), tiny_png([4, 5, 6, 255])).expect("stray png");
+    fs::write(root.join("art/stray.glb"), crate::gltf::tests::model()).expect("stray glb");
+    let cell0 = "(\n    entities: {\n        \"0000000000000100\": (\n            Sprite: (\n                \
+                 texture: Some(\"art/pinned.png\"),\n            ),\n            Transform: \
+                 (\n                translation: (5.0, 0.0, 0.0),\n            ),\n        ),\n        \
+                 \"0000000000000101\": (\n            Sprite: (\n                texture: \
+                 Some(\"art/stray.png\"),\n            ),\n            Transform: (\n                \
+                 translation: (5.0, 0.0, 0.0),\n            ),\n        ),\n        \
+                 \"0000000000000102\": (\n            ModelRoot: (\"art/stray.glb\"),\n            \
+                 Transform: (\n                translation: (5.0, 0.0, 0.0),\n            ),\n        \
+                 ),\n    },\n)\n";
+    fs::write(root.join("cells/0_0_0.ron"), cell0).expect("cell 0");
+    fs::write(root.join("cells/1_0_0.ron"), scene(&[(0x200, 15.0)])).expect("cell 1");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    let pinned_tex = cx
+        .add_texture("pinned", "art/pinned.png")
+        .expect("layer pins texture");
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+
+    let stray_tex = cx
+        .world()
+        .assets()
+        .live_texture("art/stray.png")
+        .expect("stray tex");
+    let stray_model = cx
+        .world()
+        .assets()
+        .live_model("art/stray.glb")
+        .expect("stray model");
+
+    // Move sprite entity into Cell 1 (which stays in) and unstream the model entity so both survive
+    // Cell 0's exit.
+    let stray_sprite = cx
+        .world()
+        .entity(EntityId::new(0x101).expect("id"))
+        .expect("alive");
+    move_to(&mut cx, stray_sprite, 15.0);
+    let stray_mesh = cx
+        .world()
+        .entity(EntityId::new(0x102).expect("id"))
+        .expect("alive");
+    cx.world_mut()
+        .remove::<Streamed>(stray_mesh)
+        .expect("alive");
+
+    // Cell 0 exits while Cell 1 stays.
+    move_to(&mut cx, source, 26.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [1]);
+    assert!(
+        !cx.world().assets().removed(pinned_tex),
+        "pinned texture stays"
+    );
+    assert!(
+        !cx.world().assets().removed(stray_tex),
+        "stray sprite texture stays"
+    );
+    assert!(
+        !cx.world().assets().model_removed(stray_model),
+        "stray model stays"
+    );
+
+    // Move far away so Cell 1 exits (despawning stray_sprite into keep) and despawn stray_mesh.
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.world_mut().despawn(stray_mesh).expect("alive");
+    cx.confirm_scene();
+    assert!(
+        cx.world().assets().removed(stray_tex),
+        "stray sprite texture unloads"
+    );
+    assert!(
+        cx.world().assets().model_removed(stray_model),
+        "stray model unloads once despawned"
+    );
+    assert!(
+        !cx.world().assets().removed(pinned_tex),
+        "pinned texture never unloads"
+    );
+}
+
+/// A `model#i` embedded image referenced in Cell 1 keeps Cell 0's owning model loaded until Cell 1
+/// leaves as well.
+#[test]
+fn model_image_in_another_cell_keeps_owning_model_loaded() {
+    let dir = Scratch::new("cells-model-image");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/crate.glb"), crate::gltf::tests::model()).expect("glb");
+    fs::write(
+        root.join("cells/0_0_0.ron"),
+        model_cell_scene(0x100, 5.0, "art/crate.glb"),
+    )
+    .expect("cell 0");
+    fs::write(
+        root.join("cells/1_0_0.ron"),
+        sprite_cell_scene(0x200, 15.0, "art/crate.glb#0"),
+    )
+    .expect("cell 1");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+
+    let model = cx
+        .world()
+        .assets()
+        .live_model("art/crate.glb")
+        .expect("model");
+    let image = cx
+        .world()
+        .assets()
+        .live_texture("art/crate.glb#0")
+        .expect("embedded image");
+    assert_eq!(cx.model_of_image(image), Some(model));
+
+    // Cell 0 leaves while Cell 1 (referencing `art/crate.glb#0`) stays.
+    move_to(&mut cx, source, 26.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [1]);
+    assert!(
+        !cx.world().assets().model_removed(model),
+        "owning model stays loaded while Cell 1 uses its image"
+    );
+    assert!(!cx.world().assets().removed(image), "image stays loaded");
+
+    // Cell 1 leaves -> model and image both unload.
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert!(cx.world().assets().model_removed(model), "model unloads");
+    assert!(cx.world().assets().removed(image), "embedded image unloads");
+
+    // Cell 1 re-enters alone -> reloads model and embedded image cleanly.
+    move_to(&mut cx, source, 26.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [1]);
+    let reloaded_model = cx
+        .world()
+        .assets()
+        .live_model("art/crate.glb")
+        .expect("reloaded model");
+    let reloaded_image = cx
+        .world()
+        .assets()
+        .live_texture("art/crate.glb#0")
+        .expect("reloaded image");
+    assert_ne!(reloaded_model, model);
+    assert_ne!(reloaded_image, image);
+}
+
+/// `Rewind` holds eviction until `evicted_at < oldest_tick`, and rollback / `SyncTest` defer
+/// eviction until `final_tick`.
+#[test]
+fn rewind_holds_eviction_and_rollback_sync_test_defer_until_final_tick() {
+    use crate::{App, Rewind, WorldSleep, step_rewind};
+
+    // Part 1: Rewind ring holds eviction until `evicted_at < oldest_tick`.
+    let dir = Scratch::new("cells-rewind-evict");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/rew.png"), tiny_png([70, 80, 90, 255])).expect("png");
+    fs::write(
+        root.join("cells/0_0_0.ron"),
+        sprite_cell_scene(0x100, 5.0, "art/rew.png"),
+    )
+    .expect("cell 0");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    cx.world_mut().spawn(Rewind {
+        seconds: 3.0 * Tick::SECONDS,
+        ..Rewind::default()
+    });
+    cx.world_mut().set_now(0);
+    assert!(!step_rewind(cx.world_mut()));
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0]);
+    let tex = cx
+        .world()
+        .assets()
+        .live_texture("art/rew.png")
+        .expect("loaded");
+
+    // Tick 1: rewind ring records world with Cell 0 still in, then Cell 0 leaves (`evicted_at = 1`).
+    cx.world_mut().set_now(1);
+    assert!(!step_rewind(cx.world_mut()));
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert_eq!(crate::rewind::oldest_tick(cx.world()), Some(0));
+    assert!(
+        !cx.world().assets().removed(tex),
+        "held while tick 1 is in ring"
+    );
+
+    // Tick 2 (ring holds ticks 0, 1, 2 -> oldest 0) and Tick 3 (ring holds 1, 2, 3 -> oldest 1):
+    // `evicted_at (1) < oldest_tick` is still false!
+    for tick in [2u64, 3u64] {
+        cx.world_mut().set_now(tick);
+        assert!(!step_rewind(cx.world_mut()));
+        cx.confirm_scene();
+        assert!(
+            !cx.world().assets().removed(tex),
+            "still held at tick {tick} while tick 1 remains in rewind ring"
+        );
+    }
+
+    // Tick 4: ring holds ticks 2, 3, 4 -> oldest_tick is 2 (`1 < 2` is true) -> now unloads!
+    cx.world_mut().set_now(4);
+    assert!(!step_rewind(cx.world_mut()));
+    cx.confirm_scene();
+    assert_eq!(crate::rewind::oldest_tick(cx.world()), Some(2));
+    assert!(
+        cx.world().assets().removed(tex),
+        "unloads once evicted_at < oldest_tick"
+    );
+
+    // Part 2: Non-final (predicted rollback) tick defers eviction until `confirm_scene`, and a
+    // rewind cancels it cleanly.
+    let (mut rb, rb_source) = streaming(&root, "cells");
+    step(&mut rb);
+    rb.confirm_scene();
+    let rb_tex = rb
+        .world()
+        .assets()
+        .live_texture("art/rew.png")
+        .expect("loaded");
+    let snapshot_world = rb.world().clone();
+    move_to(&mut rb, rb_source, 100.0);
+    rb.stream_cells();
+    assert!(
+        !rb.world().assets().removed(rb_tex),
+        "deferred before confirm_scene"
+    );
+    assert!(
+        rb.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron"),
+        "text deferred before confirm_scene"
+    );
+    // Simulate rollback rewinding to before Cell 0 left.
+    rb.world_mut().rewind(&snapshot_world);
+    rb.resync_cell_assets();
+    rb.confirm_scene();
+    assert!(
+        !rb.world().assets().removed(rb_tex),
+        "rollback rewind keeps asset loaded"
+    );
+    // Now leave on a final tick.
+    move_to(&mut rb, rb_source, 100.0);
+    rb.stream_cells();
+    rb.confirm_scene();
+    assert!(
+        rb.world().assets().removed(rb_tex),
+        "final tick unloads asset"
+    );
+
+    // Part 3: SyncTest reruns ticks cleanly and defers eviction until final_tick.
+    let mut run = App::new("SyncEvict").root(&root).layer(Walker);
+    run.stack.sync_test();
+    let mut scx = Context::seeded(1).root(root.clone());
+    run.stack.attach(&mut scx).expect("attached");
+    // Tick 0: notes Cell 0 coming. Tick 1: Cell 0 enters (`art/rew.png` loaded).
+    assert!(run.stack.tick(&mut scx, Tick { number: 0 }));
+    assert!(run.stack.tick(&mut scx, Tick { number: 1 }));
+    let sync_tex = scx
+        .world()
+        .assets()
+        .live_texture("art/rew.png")
+        .expect("loaded");
+    // Tick 2: move source far away so Cell 0 leaves; SyncTest reruns tick 2 before `confirm_scene`.
+    run.stack
+        .commands_of(0)
+        .expect("queue")
+        .push(&Walk::StreamingSource(100.0).to_value())
+        .expect("queued");
+    assert!(run.stack.tick(&mut scx, Tick { number: 2 }));
+    assert!(!scx.exiting(), "SyncTest matched");
+    assert_eq!(run.stack.sync_test_mut().map(|s| s.matched()), Some(3));
+    assert!(
+        scx.world().assets().removed(sync_tex),
+        "unloaded after SyncTest and final_tick confirm_scene"
+    );
+}
+
+/// Snapshot + `load_restored` succeeds after repeated cell load/unload cycles, restoring live
+/// handles and identical world hashes.
+#[test]
+fn snapshot_and_load_restored_succeed_after_repeated_cell_cycles() {
+    use crate::App;
+    use crate::snapshot::{self, Of, Run, Snapshot};
+
+    let dir = Scratch::new("cells-snapshot-cycles");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/cycle.png"), tiny_png([11, 22, 33, 255])).expect("png");
+    fs::write(root.join("art/cycle.glb"), crate::gltf::tests::model()).expect("glb");
+    let cell0 = "(\n    entities: {\n        \"0000000000000100\": (\n            Sprite: (\n                \
+                 texture: Some(\"art/cycle.png\"),\n            ),\n            Transform: \
+                 (\n                translation: (5.0, 0.0, 0.0),\n            ),\n        ),\n        \
+                 \"0000000000000101\": (\n            ModelRoot: (\"art/cycle.glb\"),\n            \
+                 Transform: (\n                translation: (5.0, 0.0, 0.0),\n            ),\n        \
+                 ),\n    },\n)\n";
+    fs::write(root.join("cells/0_0_0.ron"), cell0).expect("cell 0");
+
+    let app = || App::new("Cycling").root(&root).layer(Walker);
+    let mut run = app();
+    let mut cx = Context::seeded(1).root(root.clone());
+    run.stack.attach(&mut cx).expect("attached");
+
+    let mut tick_num = 0u64;
+    let mut push_and_tick = |run: &mut App, cx: &mut Context, walk: Option<Walk>| {
+        if let Some(w) = walk {
+            run.stack
+                .commands_of(0)
+                .expect("queue")
+                .push(&w.to_value())
+                .expect("queued");
+        }
+        assert!(run.stack.tick(cx, Tick { number: tick_num }));
+        tick_num += 1;
+    };
+
+    // Three full enter -> leave -> unload cycles, ending with Cell 0 in.
+    for _ in 0..3 {
+        push_and_tick(&mut run, &mut cx, Some(Walk::StreamingSource(5.0)));
+        push_and_tick(&mut run, &mut cx, None);
+        assert_eq!(cells_in(&cx), [0]);
+        let t = cx
+            .world()
+            .assets()
+            .live_texture("art/cycle.png")
+            .expect("live tex");
+        let m = cx
+            .world()
+            .assets()
+            .live_model("art/cycle.glb")
+            .expect("live model");
+        push_and_tick(&mut run, &mut cx, Some(Walk::StreamingSource(100.0)));
+        assert!(cells_in(&cx).is_empty());
+        assert!(cx.world().assets().removed(t), "unloaded tex");
+        assert!(cx.world().assets().model_removed(m), "unloaded model");
+    }
+    push_and_tick(&mut run, &mut cx, Some(Walk::StreamingSource(5.0)));
+    push_and_tick(&mut run, &mut cx, None);
+    assert_eq!(cells_in(&cx), [0]);
+    let final_tex = cx
+        .world()
+        .assets()
+        .live_texture("art/cycle.png")
+        .expect("live tex");
+    let final_model = cx
+        .world()
+        .assets()
+        .live_model("art/cycle.glb")
+        .expect("live model");
+    let expected_hash = cx.world().hash();
+
+    let of = Of {
+        world: cx.world(),
+        scenes: &cx.scene.scenes.files,
+        cached: &cx.scene.scenes.cached,
+        open: &cx.scene.scenes.open,
+        scripts: &[],
+        mods: &[],
+        seen: None,
+        took: false,
+        sent: false,
+        exposure: None,
+    };
+    let text = snapshot::write(&of, &Run::Playing, run.name, run.stack.names(), tick_num)
+        .expect("snapshot writes");
+    let snap = Snapshot::parse(text, "cycle.snapshot".into(), run.name).expect("snapshot reads");
+
+    let mut restored_run = app();
+    let mut restored_cx = Context::seeded(99).root(root.clone());
+    let (restored_ticks, _) = restored_run
+        .stack
+        .restore(&mut restored_cx, &snap, false)
+        .expect("restores cleanly");
+    assert_eq!(restored_ticks, tick_num);
+    assert_eq!(restored_cx.world().hash(), expected_hash);
+    assert_eq!(
+        restored_cx.world().assets().live_texture("art/cycle.png"),
+        Some(final_tex),
+        "texture index lines up after repeated load/unload cycles"
+    );
+    assert_eq!(
+        restored_cx.world().assets().live_model("art/cycle.glb"),
+        Some(final_model),
+        "model index lines up after repeated load/unload cycles"
+    );
+    let e_sprite = restored_cx
+        .world()
+        .entity(EntityId::new(0x100).expect("id"))
+        .expect("alive");
+    assert_eq!(
+        restored_cx
+            .world()
+            .get::<gg_renderer::Sprite>(e_sprite)
+            .and_then(|s| s.texture),
+        Some(final_tex)
+    );
+    let e_model = restored_cx
+        .world()
+        .entity(EntityId::new(0x101).expect("id"))
+        .expect("alive");
+    assert_eq!(
+        restored_cx
+            .world()
+            .get::<crate::ModelRoot>(e_model)
+            .map(|m| m.0),
+        Some(final_model)
+    );
+
+    // Cell-only assets live at snapshot time must NOT be permanently pinned by `load_restored`:
+    // once Cell 0 leaves in the restored run, both unload cleanly.
+    restored_run
+        .stack
+        .commands_of(0)
+        .expect("queue")
+        .push(&Walk::StreamingSource(100.0).to_value())
+        .expect("queued");
+    assert!(restored_run.stack.tick(
+        &mut restored_cx,
+        Tick {
+            number: restored_ticks,
+        }
+    ));
+    assert!(cells_in(&restored_cx).is_empty());
+    assert!(
+        restored_cx.world().assets().removed(final_tex),
+        "cell-only texture live at snapshot time unloads after restore when cell leaves"
+    );
+    assert!(
+        restored_cx.world().assets().model_removed(final_model),
+        "cell-only model live at snapshot time unloads after restore when cell leaves"
+    );
+}
+
+/// Non-streamed assets in a restored snapshot stay pinned while cell-only assets still unload.
+#[test]
+fn load_restored_pins_non_streamed_world_assets_but_not_cell_only_assets() {
+    use crate::App;
+    use crate::snapshot::{self, Of, Run, Snapshot};
+
+    let dir = Scratch::new("cells-snapshot-non-streamed");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/cell_only.png"), tiny_png([1, 2, 3, 255])).expect("cell png");
+    fs::write(root.join("art/static.png"), tiny_png([9, 8, 7, 255])).expect("static png");
+    fs::write(
+        root.join("cells/0_0_0.ron"),
+        sprite_cell_scene(0x100, 5.0, "art/cell_only.png"),
+    )
+    .expect("cell 0");
+    let non_streamed_scene = "(\n    entities: {\n        \"0000000000000900\": (\n            \
+                              Sprite: (\n                texture: Some(\"art/static.png\"),\n            \
+                              ),\n            Transform: (\n                translation: \
+                              (0.0, 0.0, 0.0),\n            ),\n        ),\n    },\n)\n";
+    fs::write(root.join("static.ron"), non_streamed_scene).expect("static scene");
+
+    struct MixedWalker(PathBuf);
+    impl Layer for MixedWalker {
+        fn attach(&mut self, cx: &mut Context) {
+            Walker.attach(cx);
+            cx.load_scene_file(&self.0).expect("loaded");
+        }
+
+        fn ticks(&mut self) -> Option<Ticks> {
+            Walker.ticks()
+        }
+    }
+
+    let static_path = root.join("static.ron");
+    let app = || {
+        App::new("MixedRestore")
+            .root(&root)
+            .layer(MixedWalker(static_path.clone()))
+    };
+    let mut run = app();
+    let mut cx = Context::seeded(1).root(root.clone());
+    run.stack.attach(&mut cx).expect("attached");
+
+    assert!(run.stack.tick(&mut cx, Tick { number: 0 }));
+    assert!(run.stack.tick(&mut cx, Tick { number: 1 }));
+    assert_eq!(cells_in(&cx), [0]);
+    let cell_tex = cx
+        .world()
+        .assets()
+        .live_texture("art/cell_only.png")
+        .expect("cell tex");
+    let static_tex = cx
+        .world()
+        .assets()
+        .live_texture("art/static.png")
+        .expect("static tex");
+
+    let of = Of {
+        world: cx.world(),
+        scenes: &cx.scene.scenes.files,
+        cached: &cx.scene.scenes.cached,
+        open: &cx.scene.scenes.open,
+        scripts: &[],
+        mods: &[],
+        seen: None,
+        took: false,
+        sent: false,
+        exposure: None,
+    };
+    let text = snapshot::write(&of, &Run::Playing, run.name, run.stack.names(), 2)
+        .expect("snapshot writes");
+    let snap = Snapshot::parse(text, "mixed.snapshot".into(), run.name).expect("snapshot reads");
+
+    let mut restored_run = app();
+    let mut restored_cx = Context::seeded(99).root(root.clone());
+    restored_run
+        .stack
+        .restore(&mut restored_cx, &snap, false)
+        .expect("restores");
+    assert_eq!(
+        restored_cx
+            .world()
+            .assets()
+            .live_texture("art/cell_only.png"),
+        Some(cell_tex)
+    );
+    assert_eq!(
+        restored_cx.world().assets().live_texture("art/static.png"),
+        Some(static_tex)
+    );
+
+    restored_run
+        .stack
+        .commands_of(0)
+        .expect("queue")
+        .push(&Walk::StreamingSource(100.0).to_value())
+        .expect("queued");
+    assert!(
+        restored_run
+            .stack
+            .tick(&mut restored_cx, Tick { number: 2 })
+    );
+    assert!(cells_in(&restored_cx).is_empty());
+    assert!(
+        restored_cx.world().assets().removed(cell_tex),
+        "cell-only texture unloads when cell leaves"
+    );
+    assert!(
+        !restored_cx.world().assets().removed(static_tex),
+        "non-streamed texture stays pinned after restore"
+    );
+}
+
+/// Prefab fields (`SwarmSpawner2D`, nested `Swarmer2D`, and custom `Prefab` components) keep
+/// transitive cell-only textures and models loaded while the cell is live, unload them when the
+/// cell leaves, and are pinned when `add_prefab` hits the cache outside a cell.
+#[test]
+fn prefab_transitive_assets_held_by_cell_and_pinned_by_add_prefab() {
+    let dir = Scratch::new("cells-prefab-transitive");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::create_dir_all(root.join("prefabs")).expect("prefabs dir");
+    fs::write(root.join("art/drop.png"), tiny_png([200, 40, 20, 255])).expect("drop png");
+    fs::write(root.join("art/prop.glb"), crate::gltf::tests::model()).expect("prop glb");
+
+    // Nested prefab holding both a texture and a model.
+    let drop_prefab = "(\n    entities: {\n        \"0000000000000001\": (\n            \
+                       Transform: (\n                translation: (0.0, 0.0, 0.0),\n            ),\n        \
+                       ),\n        \"0000000000000002\": (\n            Parent: \
+                       (\"0000000000000001\"),\n            Sprite: (\n                texture: \
+                       Some(\"art/drop.png\"),\n            ),\n            Transform: (\n                \
+                       translation: (0.0, 0.0, 0.0),\n            ),\n        ),\n        \
+                       \"0000000000000003\": (\n            Parent: (\"0000000000000001\"),\n            \
+                       ModelRoot: (\"art/prop.glb\"),\n            Transform: (\n                \
+                       translation: (0.0, 0.0, 0.0),\n            ),\n        ),\n    },\n)\n";
+    fs::write(root.join("prefabs/drop.prefab"), drop_prefab).expect("drop prefab");
+
+    // Outer prefab holding `Swarmer2D { drop: Some("prefabs/drop.prefab") }`.
+    let enemy_prefab = "(\n    entities: {\n        \"0000000000000001\": (\n            \
+                        Swarmer2D: (\n                drop: Some(\"prefabs/drop.prefab\"),\n            \
+                        ),\n            Transform: (\n                translation: \
+                        (0.0, 0.0, 0.0),\n            ),\n        ),\n    },\n)\n";
+    fs::write(root.join("prefabs/enemy.prefab"), enemy_prefab).expect("enemy prefab");
+
+    // Cell 0 only holds `SwarmSpawner2D` referencing `prefabs/enemy.prefab` (no direct Sprite or
+    // ModelRoot in the cell itself!).
+    let cell0 = "(\n    entities: {\n        \"0000000000000100\": (\n            \
+                 SwarmSpawner2D: (\n                prefab: Some(\"prefabs/enemy.prefab\"),\n            \
+                 ),\n            Transform: (\n                translation: (5.0, 0.0, 0.0),\n            \
+                 ),\n        ),\n    },\n)\n";
+    fs::write(root.join("cells/0_0_0.ron"), cell0).expect("cell 0");
+
+    // Cyclic prefabs in Cell 1 to verify cycle guard terminates cleanly.
+    let cyc_a = "(\n    entities: {\n        \"0000000000000001\": (\n            Swarmer2D: (\n                \
+                 drop: Some(\"prefabs/cyc_b.prefab\"),\n            ),\n            Transform: \
+                 (\n                translation: (0.0, 0.0, 0.0),\n            ),\n        ),\n    },\n)\n";
+    let cyc_b = "(\n    entities: {\n        \"0000000000000001\": (\n            Swarmer2D: (\n                \
+                 drop: Some(\"prefabs/cyc_a.prefab\"),\n            ),\n            Transform: \
+                 (\n                translation: (0.0, 0.0, 0.0),\n            ),\n        ),\n    },\n)\n";
+    fs::write(root.join("prefabs/cyc_a.prefab"), cyc_a).expect("cyc_a");
+    fs::write(root.join("prefabs/cyc_b.prefab"), cyc_b).expect("cyc_b");
+    let cell1 = "(\n    entities: {\n        \"0000000000000200\": (\n            \
+                 SwarmSpawner2D: (\n                prefab: Some(\"prefabs/cyc_a.prefab\"),\n            \
+                 ),\n            Transform: (\n                translation: (15.0, 0.0, 0.0),\n            \
+                 ),\n        ),\n    },\n)\n";
+    fs::write(root.join("cells/1_0_0.ron"), cell1).expect("cell 1");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+
+    let drop_tex = cx
+        .world()
+        .assets()
+        .live_texture("art/drop.png")
+        .expect("transitive texture loaded");
+    let prop_model = cx
+        .world()
+        .assets()
+        .live_model("art/prop.glb")
+        .expect("transitive model loaded");
+
+    // While Cell 0 stays live, transitive assets remain loaded across confirm_scene.
+    cx.confirm_scene();
+    assert!(!cx.world().assets().removed(drop_tex));
+    assert!(!cx.world().assets().model_removed(prop_model));
+
+    // Once Cell 0 leaves, transitive texture and model both unload cleanly.
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert!(
+        cx.world().assets().removed(drop_tex),
+        "transitive prefab texture unloads when cell leaves"
+    );
+    assert!(
+        cx.world().assets().model_removed(prop_model),
+        "transitive prefab model unloads when cell leaves"
+    );
+
+    // Re-enter Cell 0 -> reloads both transitive assets under fresh handles.
+    move_to(&mut cx, source, 5.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+    let drop_tex2 = cx
+        .world()
+        .assets()
+        .live_texture("art/drop.png")
+        .expect("reloaded transitive texture");
+    let prop_model2 = cx
+        .world()
+        .assets()
+        .live_model("art/prop.glb")
+        .expect("reloaded transitive model");
+    assert_ne!(drop_tex2, drop_tex);
+    assert_ne!(prop_model2, prop_model);
+
+    // Calling `add_prefab` outside a cell hits the cache (`Some(prefab)`) and must still pin the
+    // prefab's transitive textures & models so leaving Cell 0 never evicts them.
+    let _enemy = cx
+        .add_prefab("enemy", root.join("prefabs/enemy.prefab"))
+        .expect("cached prefab");
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert!(
+        !cx.world().assets().removed(drop_tex2),
+        "add_prefab cache hit pins already-live transitive texture"
+    );
+    assert!(
+        !cx.world().assets().model_removed(prop_model2),
+        "add_prefab cache hit pins already-live transitive model"
+    );
+}
+
+/// 3-tick `Rewind` scenario: enter tick 1 -> leave tick 3 -> rewind tick 4 -> play forward
+/// ticks 5..=7 -> leave tick 7 -> rewind tick 8. Resyncing `CellAssets` on rewind keeps `texA`
+/// loaded while `T5..=T7` remain in the `Rewind` ring and across the second rewind.
+#[test]
+fn rewind_playback_resyncs_cell_assets_across_repeated_cycles() {
+    use crate::player_input::PlayerInput;
+    use crate::{App, Rewind, step_rewind};
+
+    struct RewindWalker;
+    #[derive(Default)]
+    struct RewindWalking(Vec<Walk>);
+
+    impl Layer for RewindWalker {
+        fn attach(&mut self, cx: &mut Context) {
+            let world = cx.world_mut();
+            world.spawn(Cells {
+                folder: "cells".to_owned(),
+                size: 10.0,
+            });
+            world.spawn((at(5.0), StreamingSource { radius: 10.0 }));
+            world.spawn(Rewind {
+                seconds: 3.0 * Tick::SECONDS,
+                ..Rewind::default()
+            });
+        }
+
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::new(RewindWalking::default()))
+        }
+    }
+
+    impl Ticker for RewindWalking {
+        fn tick(&mut self, world: &mut World, _: Tick) {
+            if step_rewind(world) {
+                self.0.clear();
+                return;
+            }
+            for walk in self.0.drain(..) {
+                if let Walk::StreamingSource(x) = walk
+                    && let Some((entity, _)) = world.query::<(Entity, &StreamingSource)>().next()
+                {
+                    world
+                        .get_mut::<Transform>(entity)
+                        .expect("placed")
+                        .translation
+                        .x = f64::from(x);
+                }
+            }
+        }
+
+        fn commands(&mut self) -> Option<&mut dyn Commands> {
+            Some(&mut self.0)
+        }
+    }
+
+    let dir = Scratch::new("cells-rewind-resync-cycle");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/tex_a.png"), tiny_png([30, 140, 210, 255])).expect("png");
+    fs::write(
+        root.join("cells/0_0_0.ron"),
+        sprite_cell_scene(0x100, 5.0, "art/tex_a.png"),
+    )
+    .expect("cell 0");
+
+    let mut run = App::new("RewindCells").root(&root).layer(RewindWalker);
+    let mut cx = Context::seeded(1).root(root.clone());
+    run.stack.attach(&mut cx).expect("attached");
+
+    let set_rewind = |cx: &mut Context, held: bool| {
+        cx.queue_input(PlayerInput::Action {
+            player: 0,
+            action: "Rewind".into(),
+            value: if held {
+                gg_core::math::Vec2::X
+            } else {
+                gg_core::math::Vec2::ZERO
+            },
+        });
+    };
+
+    // Tick 0: notes Cell 0 coming. Tick 1: Cell 0 enters (`tex_a` loaded). Tick 2: steady.
+    assert!(run.stack.tick(&mut cx, Tick { number: 0 }));
+    assert!(run.stack.tick(&mut cx, Tick { number: 1 }));
+    assert_eq!(cells_in(&cx), [0]);
+    let tex_a = cx
+        .world()
+        .assets()
+        .live_texture("art/tex_a.png")
+        .expect("tex_a loaded at tick 1");
+    assert!(run.stack.tick(&mut cx, Tick { number: 2 }));
+
+    // Tick 3: ring holds [T1, T2, T3] (all with Cell 0 in), then source moves away -> Cell 0 leaves.
+    run.stack
+        .commands_of(0)
+        .expect("queue")
+        .push(&Walk::StreamingSource(100.0).to_value())
+        .expect("queued");
+    assert!(run.stack.tick(&mut cx, Tick { number: 3 }));
+    assert!(cells_in(&cx).is_empty(), "cell 0 left at tick 3");
+    assert!(
+        !cx.world().assets().removed(tex_a),
+        "tex_a stays loaded while tick 3 is in Rewind ring"
+    );
+
+    // Tick 4: hold Rewind -> restores T3 (Cell 0 back in), resyncs CellAssets before stream_cells.
+    set_rewind(&mut cx, true);
+    assert!(run.stack.tick(&mut cx, Tick { number: 4 }));
+    assert_eq!(cells_in(&cx), [0], "cell 0 restored by rewind at tick 4");
+    assert!(!cx.world().assets().removed(tex_a));
+
+    // Ticks 5..=6: release Rewind and play forward with Cell 0 still in.
+    set_rewind(&mut cx, false);
+    assert!(run.stack.tick(&mut cx, Tick { number: 5 }));
+    assert_eq!(cells_in(&cx), [0]);
+    assert!(run.stack.tick(&mut cx, Tick { number: 6 }));
+    assert_eq!(cells_in(&cx), [0]);
+
+    // Tick 7: ring holds [T5, T6, T7] (oldest = 5), then Cell 0 leaves again (`evicted_at = 7`).
+    run.stack
+        .commands_of(0)
+        .expect("queue")
+        .push(&Walk::StreamingSource(100.0).to_value())
+        .expect("queued");
+    assert!(run.stack.tick(&mut cx, Tick { number: 7 }));
+    assert!(cells_in(&cx).is_empty(), "cell 0 left again at tick 7");
+    assert_eq!(crate::rewind::oldest_tick(cx.world()), Some(5));
+    assert!(
+        !cx.world().assets().removed(tex_a),
+        "tex_a must stay loaded at tick 7 while T5..=T7 remain in Rewind"
+    );
+
+    // Tick 8: hold Rewind -> restores T7 (Cell 0 back in with live tex_a).
+    set_rewind(&mut cx, true);
+    assert!(run.stack.tick(&mut cx, Tick { number: 8 }));
+    assert_eq!(cells_in(&cx), [0], "cell 0 restored again at tick 8");
+    assert!(
+        !cx.world().assets().removed(tex_a),
+        "tex_a must remain live after rewinding back into Cell 0 at tick 8"
+    );
+
+    // Release Rewind, move away at tick 9, and advance past the 3-tick ring so tex_a unloads.
+    set_rewind(&mut cx, false);
+    run.stack
+        .commands_of(0)
+        .expect("queue")
+        .push(&Walk::StreamingSource(100.0).to_value())
+        .expect("queued");
+    assert!(run.stack.tick(&mut cx, Tick { number: 9 }));
+    assert!(cells_in(&cx).is_empty());
+    for number in 10..=12 {
+        assert!(run.stack.tick(&mut cx, Tick { number }));
+    }
+    assert!(
+        cx.world().assets().removed(tex_a),
+        "tex_a unloads once tick 9 ages out of the 3-tick Rewind ring"
+    );
+}
+
+/// Rollback peer settled reclamation holds cell texts and assets while predicted ticks remain
+/// unsettled, and reclaims each cell's text & assets as soon as `final_world` settles past it.
+#[test]
+fn rollback_settled_reclamation_reclaims_texts_and_assets_incrementally() {
+    use crate::WorldSleep;
+
+    let dir = Scratch::new("cells-rollback-settle");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/c0.png"), tiny_png([10, 20, 30, 255])).expect("c0 png");
+    fs::write(root.join("art/c1.png"), tiny_png([40, 50, 60, 255])).expect("c1 png");
+    fs::write(
+        root.join("cells/0_0_0.ron"),
+        sprite_cell_scene(0x100, 5.0, "art/c0.png"),
+    )
+    .expect("cell 0");
+    fs::write(
+        root.join("cells/1_0_0.ron"),
+        sprite_cell_scene(0x200, 15.0, "art/c1.png"),
+    )
+    .expect("cell 1");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    cx.world_mut().set_now(0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0, 1]);
+    let tex0 = cx
+        .world()
+        .assets()
+        .live_texture("art/c0.png")
+        .expect("tex0");
+    let tex1 = cx
+        .world()
+        .assets()
+        .live_texture("art/c1.png")
+        .expect("tex1");
+
+    // Snapshot before predicted tick 5 (both Cell 0 and Cell 1 in).
+    let start_t5 = cx.world().clone();
+
+    // Predicted tick 5: Cell 0 leaves (`evicted_at = 5`), Cell 1 stays in. No `confirm_scene`.
+    cx.world_mut().set_now(5);
+    move_to(&mut cx, source, 26.0);
+    cx.stream_cells();
+    assert_eq!(cells_in(&cx), [1]);
+    let start_t6 = cx.world().clone();
+
+    // Predicted tick 6: Cell 1 leaves (`evicted_at = 6`). No `confirm_scene`.
+    cx.world_mut().set_now(6);
+    move_to(&mut cx, source, 100.0);
+    cx.stream_cells();
+    assert!(cells_in(&cx).is_empty());
+
+    // While tick 5 is still predicted (`first_predicted_tick = Some(5)`, `final_world = start_t5`),
+    // neither Cell 0 nor Cell 1 may be evicted.
+    cx.reclaim_evicted_cells_before(Some(5), Some(&start_t5));
+    assert!(!cx.world().assets().removed(tex0), "tex0 held at tick 5");
+    assert!(!cx.world().assets().removed(tex1), "tex1 held at tick 5");
+    assert!(
+        cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron")
+    );
+    assert!(
+        cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/1_0_0.ron")
+    );
+
+    // Tick 5 settles with matching prediction while tick 6 is still predicted
+    // (`first_predicted_tick = Some(6)`, `final_world = start_t6`): Cell 0 reclaims immediately,
+    // while Cell 1's text and texture stay until tick 6 settles!
+    cx.reclaim_evicted_cells_before(Some(6), Some(&start_t6));
+    assert!(
+        cx.world().assets().removed(tex0),
+        "tex0 reclaimed once tick 5 settled"
+    );
+    assert!(
+        !cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron"),
+        "Cell 0 cached text evicted once tick 5 settled"
+    );
+    assert!(
+        !cx.world().assets().removed(tex1),
+        "tex1 stays held while tick 6 is still predicted"
+    );
+    assert!(
+        cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/1_0_0.ron"),
+        "Cell 1 cached text stays held while tick 6 is still predicted"
+    );
+
+    // Tick 6 settles (`first_predicted_tick = None`, `final_world = None`): Cell 1 reclaims too.
+    cx.reclaim_evicted_cells_before(None, None);
+    assert!(
+        cx.world().assets().removed(tex1),
+        "tex1 reclaimed once tick 6 settled"
+    );
+    assert!(
+        !cx.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/1_0_0.ron"),
+        "Cell 1 cached text evicted once tick 6 settled"
+    );
+
+    // Part 2: End-to-end 2-peer rollback session where predictions match (0 rollbacks on host):
+    // once the joiner's matching empty inputs settle `final_world` via `Stack::net_turn`, the
+    // host reclaims the evicted cell's cached `.ron` text and texture cleanly.
+    let _real_time = crate::testing::real_time();
+    let make_peer = |net: &crate::args::Net, seed: u64| {
+        let mut stack = crate::layer::Stack::default();
+        stack.push_layer(Walker);
+        let names = stack.names().to_vec();
+        let mut lockstep = crate::net::Lockstep::start(
+            net,
+            crate::net::TESTED,
+            "CellsRollback",
+            crate::net::BUILD,
+            &names,
+        )
+        .expect("started");
+        lockstep.predict();
+        stack.lockstep(lockstep);
+        let mut pcx = Context::seeded(seed).root(root.clone());
+        stack.attach(&mut pcx).expect("attached");
+        (stack, pcx, 0u64)
+    };
+    let (mut host_stack, mut host_cx, mut host_next) = make_peer(
+        &crate::args::Net::Host(crate::args::Listen::at("127.0.0.1:0")),
+        1,
+    );
+    host_stack.net_turn(&mut host_cx, host_next);
+    let addr = host_stack
+        .net_mut()
+        .expect("host")
+        .listening_addr()
+        .expect("listening")
+        .to_string();
+    let (mut join_stack, mut join_cx, mut join_next) = make_peer(
+        &crate::args::Net::Join(crate::args::Endpoint::Address(addr)),
+        2,
+    );
+
+    // Wait for joiner to connect and receive host's initial world.
+    let start = std::time::Instant::now();
+    while !host_stack.net_mut().expect("host").is_joined()
+        || !join_stack.net_mut().expect("joiner").is_joined()
+    {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        if let Some(t) = host_stack.net_turn(&mut host_cx, host_next) {
+            host_next = t;
+        }
+        if let Some(t) = join_stack.net_turn(&mut join_cx, join_next) {
+            join_next = t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    // Step both peers until Cells 0 and 1 have entered on host.
+    let step_both = |h_stack: &mut crate::layer::Stack,
+                     h_cx: &mut Context,
+                     h_next: &mut u64,
+                     j_stack: &mut crate::layer::Stack,
+                     j_cx: &mut Context,
+                     j_next: &mut u64| {
+        if let Some(t) = h_stack.net_turn(h_cx, *h_next) {
+            *h_next = t;
+        }
+        if h_stack.tick(h_cx, Tick { number: *h_next }) {
+            *h_next += 1;
+        }
+        if let Some(t) = j_stack.net_turn(j_cx, *j_next) {
+            *j_next = t;
+        }
+        if j_stack.tick(j_cx, Tick { number: *j_next }) {
+            *j_next += 1;
+        }
+    };
+    while cells_in(&host_cx) != [0, 1] {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        step_both(
+            &mut host_stack,
+            &mut host_cx,
+            &mut host_next,
+            &mut join_stack,
+            &mut join_cx,
+            &mut join_next,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let host_tex0 = host_cx
+        .world()
+        .assets()
+        .live_texture("art/c0.png")
+        .expect("host tex0");
+    let host_tex1 = host_cx
+        .world()
+        .assets()
+        .live_texture("art/c1.png")
+        .expect("host tex1");
+
+    // Advance host alone until its next tick runs on predicted inputs (`!settled(host_next)`).
+    while host_stack.net_mut().expect("host").settled(host_next) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        if let Some(t) = host_stack.net_turn(&mut host_cx, host_next) {
+            host_next = t;
+        }
+        assert!(
+            host_stack.tick(&mut host_cx, Tick { number: host_next }),
+            "host advances to predicted tick"
+        );
+        host_next += 1;
+    }
+
+    // Host moves source far away; in rollback lockstep, inputs apply `ROLLBACK_DELAY` ticks ahead,
+    // so step host alone (still predicting ahead of joiner) until the cells leave.
+    host_stack
+        .commands_of(0)
+        .expect("queue")
+        .push(&Walk::StreamingSource(100.0).to_value())
+        .expect("queued");
+    while !cells_in(&host_cx).is_empty() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        if let Some(t) = host_stack.net_turn(&mut host_cx, host_next) {
+            host_next = t;
+        }
+        assert!(
+            host_stack.tick(&mut host_cx, Tick { number: host_next }),
+            "host predicts eviction tick"
+        );
+        host_next += 1;
+    }
+    let leave_tick = host_next - 1;
+    assert!(
+        !host_stack.net_mut().expect("host").settled(leave_tick),
+        "eviction tick ran on predicted inputs"
+    );
+    assert!(
+        !host_cx.world().assets().removed(host_tex0),
+        "host_tex0 deferred while prediction is unsettled"
+    );
+
+    // Now advance joiner with NO commands (matching host's predictions!) and turn host until
+    // `leave_tick` settles via `Stack::net_turn` (no further host ticks run!).
+    while host_stack
+        .net_mut()
+        .expect("host")
+        .first_predicted_tick()
+        .is_some_and(|first| first <= leave_tick)
+    {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        if let Some(t) = join_stack.net_turn(&mut join_cx, join_next) {
+            join_next = t;
+        }
+        if join_stack.tick(&mut join_cx, Tick { number: join_next }) {
+            join_next += 1;
+        }
+        if let Some(t) = host_stack.net_turn(&mut host_cx, host_next) {
+            host_next = t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        host_stack.net_mut().expect("host").rollback_count(),
+        0,
+        "matching predictions required zero rollbacks on host"
+    );
+    assert!(
+        host_cx.world().assets().removed(host_tex0),
+        "host_tex0 reclaimed via net_turn once matching prediction settled"
+    );
+    assert!(
+        host_cx.world().assets().removed(host_tex1),
+        "host_tex1 reclaimed via net_turn once matching prediction settled"
+    );
+    assert!(
+        !host_cx
+            .scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron"),
+        "Cell 0 cached text reclaimed via net_turn once matching prediction settled"
+    );
+}
+
+/// Lockstep host and joiner both pin `Edit::Scene` cell texts, and followers pin restored
+/// `snapshot.cached` texts so host-overridden cells never revert to stale disk files.
+#[test]
+fn lockstep_edit_scene_and_follower_restore_pin_cached_texts() {
+    use crate::edits::Edit;
+
+    let dir = Scratch::new("cells-lockstep-pin");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    let disk_text = scene(&[(0x10, 5.0)]);
+    let edited_text = scene(&[(0x10, 7.0)]);
+    fs::write(root.join("cells/0_0_0.ron"), &disk_text).expect("cell 0");
+
+    // Lockstep host (`networked = true`, `follows = false`): `Edit::Scene` pins cached text.
+    let (mut host, host_source) = streaming(&root, "cells");
+    host.set_networked(true);
+    host.apply_edit(Edit::Scene {
+        path: "cells/0_0_0.ron".into(),
+        text: edited_text.clone(),
+    })
+    .expect("applied");
+    step(&mut host);
+    host.confirm_scene();
+    assert_eq!(cells_in(&host), [0]);
+    move_to(&mut host, host_source, 100.0);
+    step(&mut host);
+    host.confirm_scene();
+    assert!(cells_in(&host).is_empty());
+    assert!(
+        host.scene
+            .scenes
+            .cached
+            .iter()
+            .any(|f| f.author == "cells/0_0_0.ron" && f.pinned && *f.text == *edited_text),
+        "lockstep host keeps Edit::Scene cell text pinned after eviction"
+    );
+
+    // Follower restore: `scene_files::rooted(..., pin = true)` pins snapshot cached texts.
+    let mut cached = vec![crate::scene_files::SceneFile::new(
+        PathBuf::new(),
+        "cells/0_0_0.ron".into(),
+        edited_text.clone(),
+    )];
+    cached[0].pinned = false;
+    let rooted = crate::scene_files::rooted(&cached, Some(&root), true);
+    assert!(rooted[0].pinned, "follower restore pins cached scene texts");
+}
+
+/// Mutating or removing a stray entity's asset-holding component without despawning the entity
+/// still triggers deferred asset unloading on the next reclamation pass.
+#[test]
+fn deferred_stray_assets_unload_on_component_mutation_without_despawn() {
+    #[derive(Clone, Component)]
+    struct HeldModel(crate::Model);
+
+    let dir = Scratch::new("cells-deferred-mutate");
+    let root = dir.0.join("game");
+    fs::create_dir_all(root.join("cells")).expect("cells dir");
+    fs::create_dir_all(root.join("art")).expect("art dir");
+    fs::write(root.join("art/mut.png"), tiny_png([12, 34, 56, 255])).expect("png");
+    fs::write(root.join("art/mut.glb"), crate::gltf::tests::model()).expect("glb");
+    let cell0 = "(\n    entities: {\n        \"0000000000000100\": (\n            Sprite: (\n                \
+                 texture: Some(\"art/mut.png\"),\n            ),\n            Transform: (\n                \
+                 translation: (5.0, 0.0, 0.0),\n            ),\n        ),\n        \
+                 \"0000000000000101\": (\n            ModelRoot: (\"art/mut.glb\"),\n            \
+                 Transform: (\n                translation: (5.0, 0.0, 0.0),\n            ),\n        ),\n    \
+                 },\n)\n";
+    fs::write(root.join("cells/0_0_0.ron"), cell0).expect("cell 0");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    step(&mut cx);
+    cx.confirm_scene();
+    assert_eq!(cells_in(&cx), [0]);
+    let tex = cx
+        .world()
+        .assets()
+        .live_texture("art/mut.png")
+        .expect("tex");
+    let model = cx
+        .world()
+        .assets()
+        .live_model("art/mut.glb")
+        .expect("model");
+
+    // Non-streamed stray entity references both `tex` and `model`.
+    let stray = cx.world_mut().spawn((
+        Transform::IDENTITY,
+        gg_renderer::Sprite {
+            texture: Some(tex),
+            ..gg_renderer::Sprite::default()
+        },
+        HeldModel(model),
+    ));
+
+    // Cell 0 leaves -> both assets are deferred because `stray` still references them.
+    move_to(&mut cx, source, 100.0);
+    step(&mut cx);
+    cx.confirm_scene();
+    assert!(cells_in(&cx).is_empty());
+    assert!(!cx.world().assets().removed(tex), "tex deferred by stray");
+    assert!(
+        !cx.world().assets().model_removed(model),
+        "model deferred by stray"
+    );
+
+    // Mutate `Sprite.texture` in place WITHOUT despawning `stray` -> `tex` must unload!
+    cx.world_mut()
+        .get_mut::<gg_renderer::Sprite>(stray)
+        .expect("stray sprite")
+        .texture = None;
+    cx.confirm_scene();
+    assert!(
+        cx.world().assets().removed(tex),
+        "deferred texture unloads after in-place Sprite mutation without despawn"
+    );
+    assert!(
+        !cx.world().assets().model_removed(model),
+        "model stays deferred while HeldModel remains"
+    );
+
+    // Remove `HeldModel` component WITHOUT despawning `stray` -> `model` must unload!
+    cx.world_mut().remove::<HeldModel>(stray).expect("removed");
+    cx.confirm_scene();
+    assert!(cx.world().contains(stray), "stray entity stayed alive");
+    assert!(
+        cx.world().assets().model_removed(model),
+        "deferred model unloads after removing HeldModel without despawn"
+    );
 }
