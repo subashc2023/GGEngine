@@ -6,6 +6,217 @@ use std::mem::offset_of;
 use bytemuck::NoUninit;
 use gg_core::math::{Vec3, libm};
 
+/// Rec. 709 luminance weights for linear RGB, used to pick the brightest directional light.
+pub(crate) const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+
+/// A shining directional light selected by [`LightSummary::scan`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DirectionalSun {
+    pub(crate) index: usize,
+    /// Unit direction the light shines along.
+    pub(crate) direction: Vec3,
+    pub(crate) color: Vec3,
+    pub(crate) luminance: f32,
+}
+
+/// Single-pass summary of a frame's lights for the atmosphere, sky, fog, and shadows.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LightSummary {
+    pub(crate) total_count: usize,
+    pub(crate) shining_directional_count: usize,
+    /// Brightest shining directional light (first wins on tie).
+    pub(crate) brightest_directional: Option<DirectionalSun>,
+    /// Brightest directional light with positive luminance, and its runner-up, for fog.
+    pub(crate) fog_sun: Option<(usize, RenderLight)>,
+    pub(crate) fog_sun_second: Option<(usize, RenderLight)>,
+    fog_sun_lum: f32,
+    fog_sun_second_lum: f32,
+    /// Brightest directional shadow caster and its runner-up (index, unit direction, distance).
+    pub(crate) shadow_caster: Option<(usize, Vec3, f32)>,
+    pub(crate) shadow_caster_second: Option<(usize, Vec3, f32)>,
+    shadow_caster_lum: f32,
+    shadow_caster_second_lum: f32,
+}
+
+impl LightSummary {
+    /// Summarizes `lights` in a single pass.
+    pub(crate) fn scan(lights: &[RenderLight]) -> Self {
+        let mut summary = Self {
+            total_count: lights.len(),
+            ..Self::default()
+        };
+        for (index, &light) in lights.iter().enumerate() {
+            if light.kind != RenderLightKind::Directional {
+                continue;
+            }
+            let Some(direction) = light.direction.try_normalize() else {
+                continue;
+            };
+            let luminance = light.color.dot(LUMINANCE);
+            if light.color.cmpgt(Vec3::ZERO).any() {
+                summary.shining_directional_count += 1;
+                if summary
+                    .brightest_directional
+                    .is_none_or(|best| luminance > best.luminance)
+                {
+                    summary.brightest_directional = Some(DirectionalSun {
+                        index,
+                        direction,
+                        color: light.color,
+                        luminance,
+                    });
+                }
+                if let Some(distance) = light.shadow_distance
+                    && distance > 0.0
+                    && distance.is_finite()
+                {
+                    let candidate = (index, direction, distance);
+                    if summary.shadow_caster.is_none() {
+                        summary.shadow_caster = Some(candidate);
+                        summary.shadow_caster_lum = luminance;
+                    } else if luminance > summary.shadow_caster_lum {
+                        summary.shadow_caster_second = summary.shadow_caster;
+                        summary.shadow_caster_second_lum = summary.shadow_caster_lum;
+                        summary.shadow_caster = Some(candidate);
+                        summary.shadow_caster_lum = luminance;
+                    } else if summary.shadow_caster_second.is_none()
+                        || luminance > summary.shadow_caster_second_lum
+                    {
+                        summary.shadow_caster_second = Some(candidate);
+                        summary.shadow_caster_second_lum = luminance;
+                    }
+                }
+            }
+            if luminance > 0.0 {
+                let candidate = (index, light);
+                if summary.fog_sun.is_none() {
+                    summary.fog_sun = Some(candidate);
+                    summary.fog_sun_lum = luminance;
+                } else if luminance > summary.fog_sun_lum {
+                    summary.fog_sun_second = summary.fog_sun;
+                    summary.fog_sun_second_lum = summary.fog_sun_lum;
+                    summary.fog_sun = Some(candidate);
+                    summary.fog_sun_lum = luminance;
+                } else if summary.fog_sun_second.is_none() || luminance > summary.fog_sun_second_lum
+                {
+                    summary.fog_sun_second = Some(candidate);
+                    summary.fog_sun_second_lum = luminance;
+                }
+            }
+        }
+        summary
+    }
+
+    /// Brightest shadow caster excluding `excluded` (used when an atmosphere's sun has set).
+    pub(crate) fn shadow_caster_without(&self, excluded: usize) -> Option<(usize, Vec3, f32)> {
+        match self.shadow_caster {
+            Some((index, _, _)) if index == excluded => self.shadow_caster_second,
+            other => other,
+        }
+    }
+
+    /// Brightest fog sun after multiplying light `sun_index` by `scale`.
+    pub(crate) fn fog_sun_dimmed(&self, sun_index: usize, scale: Vec3) -> Option<RenderLight> {
+        let (index, light) = self.fog_sun?;
+        if index != sun_index {
+            return Some(light);
+        }
+        let dimmed = RenderLight {
+            color: light.color * scale,
+            ..light
+        };
+        let dimmed_lum = dimmed.color.dot(LUMINANCE);
+        if dimmed_lum > 0.0 {
+            match self.fog_sun_second {
+                Some((second_index, second_light))
+                    if self.fog_sun_second_lum > dimmed_lum
+                        || (self.fog_sun_second_lum == dimmed_lum && second_index < index) =>
+                {
+                    Some(second_light)
+                }
+                _ => Some(dimmed),
+            }
+        } else {
+            self.fog_sun_second.map(|(_, second)| second)
+        }
+    }
+}
+
+/// How a frame's sky or atmosphere alters its lights without copying the input slice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SunOverride {
+    /// Use the frame's lights unchanged.
+    None,
+    /// Multiply light `index`'s color by `scale` (atmosphere transmittance).
+    Dim { index: usize, scale: Vec3 },
+    /// Replace all directional lights with this light at shader index 0 (image sky's sun).
+    ReplaceDirectionals(RenderLight),
+}
+
+/// Effective frame lighting resolved in O(1) from a [`LightSummary`], atmosphere, and image sun.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EffectiveLights {
+    pub(crate) sun_override: SunOverride,
+    pub(crate) caster: Option<(usize, Vec3, f32)>,
+    pub(crate) fog_sun: Option<RenderLight>,
+    pub(crate) has_lights: bool,
+}
+
+/// Resolves a frame's light override, shadow caster, fog sun, and non-emptiness in O(1).
+pub(crate) fn effective_lights(
+    summary: &LightSummary,
+    atmosphere: Option<&crate::atmosphere::Seen>,
+    image_sun: Option<RenderLight>,
+) -> EffectiveLights {
+    match (atmosphere, image_sun) {
+        (Some(seen), _) if seen.dims() => {
+            let index = seen.sun_index().expect("a dimming atmosphere has a sun");
+            let scale = seen.sunlight();
+            // Shadows come from the undimmed lights while the sun is up, so it casts however dim
+            // it is; once set (sunlight == 0), it stops casting.
+            let caster = if seen.set() {
+                summary.shadow_caster_without(index)
+            } else {
+                summary.shadow_caster
+            };
+            let fog_sun = summary.fog_sun_dimmed(index, scale);
+            EffectiveLights {
+                sun_override: SunOverride::Dim { index, scale },
+                caster,
+                fog_sun,
+                has_lights: summary.total_count > 0,
+            }
+        }
+        (_, Some(sun)) => {
+            let caster = sun
+                .shadow_distance
+                .filter(|&distance| distance > 0.0 && distance.is_finite())
+                .and_then(|distance| {
+                    let direction = sun.direction.try_normalize()?;
+                    sun.color
+                        .cmpgt(Vec3::ZERO)
+                        .any()
+                        .then_some((0, direction, distance))
+                });
+            let fog_sun = (sun.color.dot(LUMINANCE) > 0.0
+                && sun.direction.try_normalize().is_some())
+            .then_some(sun);
+            EffectiveLights {
+                sun_override: SunOverride::ReplaceDirectionals(sun),
+                caster,
+                fog_sun,
+                has_lights: true,
+            }
+        }
+        _ => EffectiveLights {
+            sun_override: SunOverride::None,
+            caster: summary.shadow_caster,
+            fog_sun: summary.fog_sun.map(|(_, light)| light),
+            has_lights: summary.total_count > 0,
+        },
+    }
+}
+
 /// How a light shines.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RenderLightKind {
@@ -205,5 +416,240 @@ mod tests {
             .map(|i| shader_index(&lights, i))
             .collect();
         assert_eq!(order, [4, 0, 5, 1, 2, 3, 6]);
+    }
+
+    /// Single-pass `LightSummary` and `effective_lights` match scanning each consumer's lights
+    /// across normal frames, risen/dimmed atmospheres, set atmospheres, and image-sky suns.
+    #[test]
+    fn light_summary_matches_individual_scanners_including_atmosphere_set_and_image_sun() {
+        use gg_core::math::{DVec3, Quat};
+
+        use crate::atmosphere::{Atmosphere, Seen};
+        use crate::{Projection, Viewpoint, fog, shadow};
+
+        let dir = |direction: Vec3, color: Vec3, shadow_distance: Option<f32>| RenderLight {
+            kind: RenderLightKind::Directional,
+            position: Vec3::ZERO,
+            direction,
+            color,
+            range: None,
+            shadow_distance,
+        };
+        let point = RenderLight {
+            kind: RenderLightKind::Point,
+            position: Vec3::new(1.0, 2.0, 3.0),
+            direction: Vec3::NEG_Z,
+            color: Vec3::splat(999.0),
+            range: Some(5.0),
+            shadow_distance: Some(100.0),
+        };
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 2.0, 0.0),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+        };
+
+        // Independent reference scanners mirroring the original multi-pass code.
+        let ref_shadow_caster = |slice: &[RenderLight]| -> Option<(usize, Vec3, f32)> {
+            slice
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| {
+                    let dist = l.shadow_distance?;
+                    let dir = l.direction.try_normalize()?;
+                    (l.kind == RenderLightKind::Directional
+                        && l.color.cmpgt(Vec3::ZERO).any()
+                        && dist > 0.0
+                        && dist.is_finite())
+                    .then_some((i, dir, dist))
+                })
+                .reduce(|best, next| {
+                    if slice[next.0].color.dot(LUMINANCE) > slice[best.0].color.dot(LUMINANCE) {
+                        next
+                    } else {
+                        best
+                    }
+                })
+        };
+        let ref_fog_sun = |slice: &[RenderLight]| -> Option<RenderLight> {
+            slice
+                .iter()
+                .copied()
+                .filter(|l| {
+                    l.kind == RenderLightKind::Directional
+                        && l.color.dot(LUMINANCE) > 0.0
+                        && l.direction.try_normalize().is_some()
+                })
+                .reduce(|best, next| {
+                    if next.color.dot(LUMINANCE) > best.color.dot(LUMINANCE) {
+                        next
+                    } else {
+                        best
+                    }
+                })
+        };
+
+        // Case 1: Mixed lights with ties, invalid directionals, and distinct runner-ups.
+        let lights = [
+            point,
+            dir(Vec3::ZERO, Vec3::splat(500.0), Some(80.0)),
+            dir(Vec3::NEG_Y, Vec3::ZERO, Some(80.0)),
+            dir(Vec3::NEG_Y, Vec3::splat(10.0), Some(f32::INFINITY)),
+            dir(Vec3::new(0.0, -1.0, 0.0), Vec3::splat(20.0), Some(40.0)),
+            dir(Vec3::new(0.0, -0.5, -0.5), Vec3::splat(100.0), Some(60.0)),
+            dir(Vec3::new(0.0, -1.0, 0.0), Vec3::splat(20.0), Some(30.0)),
+        ];
+        let summary = LightSummary::scan(&lights);
+        assert_eq!(summary.total_count, lights.len());
+        assert_eq!(summary.shining_directional_count, 4);
+        assert_eq!(summary.brightest_directional.map(|s| s.index), Some(5));
+        assert_eq!(summary.shadow_caster, ref_shadow_caster(&lights));
+        assert_eq!(summary.shadow_caster, shadow::caster(&lights));
+        assert_eq!(summary.fog_sun.map(|(_, l)| l), ref_fog_sun(&lights));
+        assert_eq!(summary.fog_sun.map(|(_, l)| l), fog::sun_light(&lights));
+        assert_eq!(summary.shadow_caster.map(|(i, ..)| i), Some(5));
+        assert_eq!(summary.shadow_caster_second.map(|(i, ..)| i), Some(4));
+
+        // Case 2: Risen atmosphere — sun stays caster even if dimmed, fog picks brightest dimmed.
+        let low_lights = [
+            point,
+            // Runner-up: brightness 50, casts at 35.
+            dir(Vec3::NEG_Y, Vec3::splat(50.0), Some(35.0)),
+            // Sun: brightness 60, very near horizon so transmittance dims it well below 50.
+            dir(Vec3::new(-1.0, -0.005, 0.0), Vec3::splat(60.0), Some(90.0)),
+        ];
+        let low_summary = LightSummary::scan(&low_lights);
+        let seen = Seen::new(Atmosphere::EARTH, &low_summary, &viewpoint);
+        assert!(seen.dims() && !seen.set());
+        let EffectiveLights {
+            sun_override: override_kind,
+            caster,
+            fog_sun,
+            has_lights,
+        } = effective_lights(&low_summary, Some(&seen), None);
+        assert!(has_lights);
+        assert_eq!(
+            override_kind,
+            SunOverride::Dim {
+                index: 2,
+                scale: seen.sunlight(),
+            }
+        );
+        // Undimmed lights decide shadows while the sun is up.
+        assert_eq!(caster, ref_shadow_caster(&low_lights));
+        let mut dimmed = low_lights.to_vec();
+        dimmed[2].color *= seen.sunlight();
+        assert_eq!(fog_sun, ref_fog_sun(&dimmed));
+        assert_eq!(
+            fog_sun,
+            Some(low_lights[1]),
+            "dimmed horizon sun yields fog to brighter runner-up"
+        );
+
+        // Exact tie after dimming preserves earlier index order.
+        let tie_before = [
+            dir(Vec3::NEG_Y, Vec3::splat(40.0), None),
+            dir(Vec3::NEG_X, Vec3::splat(20.0), None),
+        ];
+        let tie_before_summary = LightSummary::scan(&tie_before);
+        let mut tie_dimmed = tie_before.to_vec();
+        tie_dimmed[0].color *= Vec3::splat(0.5);
+        assert_eq!(
+            tie_before_summary.fog_sun_dimmed(0, Vec3::splat(0.5)),
+            ref_fog_sun(&tie_dimmed)
+        );
+        let tie_after = [
+            dir(Vec3::NEG_X, Vec3::splat(20.0), None),
+            dir(Vec3::NEG_Y, Vec3::splat(40.0), None),
+        ];
+        let tie_after_summary = LightSummary::scan(&tie_after);
+        let mut tie_after_dimmed = tie_after.to_vec();
+        tie_after_dimmed[1].color *= Vec3::splat(0.5);
+        assert_eq!(
+            tie_after_summary.fog_sun_dimmed(1, Vec3::splat(0.5)),
+            ref_fog_sun(&tie_after_dimmed)
+        );
+
+        // Case 3: Set atmosphere — sun drops out of both shadows and fog, runner-up takes over.
+        let night_lights = [
+            dir(Vec3::NEG_Y, Vec3::splat(15.0), Some(25.0)),
+            // Below horizon (+Y > 0 means -direction.y < 0).
+            dir(Vec3::new(1.0, 0.2, 0.0), Vec3::splat(100.0), Some(80.0)),
+            dir(Vec3::NEG_Y, Vec3::splat(15.0), Some(10.0)),
+        ];
+        let night_summary = LightSummary::scan(&night_lights);
+        let night = Seen::new(Atmosphere::EARTH, &night_summary, &viewpoint);
+        assert!(night.dims() && night.set());
+        let EffectiveLights {
+            sun_override: override_kind,
+            caster,
+            fog_sun,
+            has_lights,
+        } = effective_lights(&night_summary, Some(&night), None);
+        assert!(has_lights);
+        assert_eq!(
+            override_kind,
+            SunOverride::Dim {
+                index: 1,
+                scale: Vec3::ZERO,
+            }
+        );
+        let mut dimmed_night = night_lights.to_vec();
+        dimmed_night[1].color = Vec3::ZERO;
+        assert_eq!(caster, ref_shadow_caster(&dimmed_night));
+        assert_eq!(caster.map(|(i, ..)| i), Some(0), "first runner-up wins tie");
+        assert_eq!(fog_sun, ref_fog_sun(&dimmed_night));
+        assert_eq!(fog_sun, Some(night_lights[0]));
+
+        // Case 4: Set atmosphere where brightest sun didn't cast shadows — existing caster stays.
+        let non_casting_sun = [
+            dir(Vec3::NEG_Y, Vec3::splat(15.0), Some(25.0)),
+            dir(Vec3::new(1.0, 0.2, 0.0), Vec3::splat(100.0), None),
+        ];
+        let nc_summary = LightSummary::scan(&non_casting_sun);
+        let nc_night = Seen::new(Atmosphere::EARTH, &nc_summary, &viewpoint);
+        assert!(nc_night.set());
+        let EffectiveLights {
+            caster, fog_sun, ..
+        } = effective_lights(&nc_summary, Some(&nc_night), None);
+        assert_eq!(caster.map(|(i, ..)| i), Some(0));
+        assert_eq!(fog_sun, Some(non_casting_sun[0]));
+
+        // Case 5: Image sky sun replaces all directional lights at index 0.
+        let sky_sun = dir(Vec3::new(0.0, -2.0, 0.0), Vec3::splat(42.0), Some(55.0));
+        let mut replaced = vec![sky_sun];
+        replaced.extend(
+            lights
+                .iter()
+                .copied()
+                .filter(|l| l.kind != RenderLightKind::Directional),
+        );
+        let EffectiveLights {
+            sun_override: override_kind,
+            caster,
+            fog_sun,
+            has_lights,
+        } = effective_lights(&summary, None, Some(sky_sun));
+        assert_eq!(override_kind, SunOverride::ReplaceDirectionals(sky_sun));
+        assert_eq!(caster, ref_shadow_caster(&replaced));
+        assert_eq!(caster, Some((0, Vec3::NEG_Y, 55.0)));
+        assert_eq!(fog_sun, ref_fog_sun(&replaced));
+        assert_eq!(fog_sun, Some(sky_sun));
+        assert!(has_lights);
+
+        // Non-casting dark image sky sun gives no caster and no fog sun, still non-empty.
+        let dark_sun = dir(Vec3::NEG_Y, Vec3::ZERO, Some(55.0));
+        let EffectiveLights {
+            caster,
+            fog_sun,
+            has_lights,
+            ..
+        } = effective_lights(&summary, None, Some(dark_sun));
+        assert_eq!(caster, None);
+        assert_eq!(fog_sun, None);
+        assert!(has_lights);
     }
 }

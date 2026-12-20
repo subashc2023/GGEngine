@@ -297,9 +297,11 @@ impl Play {
                 .expect("the swarm's drifters are alive");
         }
         let kept = world.query::<&Drifter>().count() as u32;
-        for index in kept..swarm {
-            let (drifter, shape) = Drifter::new(index);
-            world.spawn((drifter.transform(t), self.scene.shapes[shape], drifter));
+        if kept < swarm {
+            world.spawn_batch((kept..swarm).map(|index| {
+                let (drifter, shape) = Drifter::new(index);
+                (drifter.transform(t), self.scene.shapes[shape], drifter)
+            }));
         }
     }
 }

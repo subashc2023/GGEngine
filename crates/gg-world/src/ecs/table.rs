@@ -18,7 +18,7 @@ use gg_diag::About;
 use super::declared::{self, Declared, Kind, Slot, is_identifier};
 use super::hashed::{self, Hashed};
 use super::hasher::{Keyed, Mixed};
-use super::{Component, Entity, Hooks, ReadOnly, Spawns, World, hash};
+use super::{Component, Entity, EntityId, Hooks, ReadOnly, Spawns, World, hash};
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
 use crate::{codes, jobs};
 
@@ -641,6 +641,10 @@ pub struct Table {
     /// The most rows it held since its last [`trim`](Self::trim). Its room's, never content: no
     /// measure or hash reads it.
     peak: usize,
+    /// Whether this table's rows are in strictly ascending [`EntityId`] order.
+    id_sorted: bool,
+    /// The last row's [`EntityId::get`], or `0` when empty.
+    last_id: u64,
 }
 
 /// When a column's rows last changed, in the world's change ticks.
@@ -787,6 +791,24 @@ impl Changed {
         self.rows.push(tick);
         *self.latest.get_mut() = tick;
     }
+
+    pub(super) fn push_many(&mut self, count: usize, tick: u64) {
+        if count == 0 {
+            return;
+        }
+        let old_len = self.rows.len();
+        let new_len = old_len + count;
+        if !old_len.is_multiple_of(RUN)
+            && let Some(run) = self.runs.last_mut()
+        {
+            let run = run.get_mut();
+            *run = (*run).max(tick);
+        }
+        self.runs
+            .resize_with(new_len.div_ceil(RUN), || AtomicU64::new(tick));
+        self.rows.resize(new_len, tick);
+        *self.latest.get_mut() = tick;
+    }
 }
 
 /// Rows a `Changed` run covers.
@@ -914,7 +936,14 @@ impl Table {
             hashed: OnceLock::new(),
             removals: 0,
             peak: 0,
+            id_sorted: true,
+            last_id: 0,
         }
+    }
+
+    /// Whether this table's rows are in strictly ascending [`EntityId`](super::EntityId) order.
+    pub fn is_id_sorted(&self) -> bool {
+        self.id_sorted
     }
 
     /// Its component types, sorted, in column order.
@@ -998,6 +1027,11 @@ impl Table {
     /// Its columns, without their types, in its components' order.
     pub(super) fn columns(&self) -> &[Box<dyn AnyColumn>] {
         &self.columns
+    }
+
+    /// Its columns, mutably, in its components' order.
+    pub(super) fn columns_mut(&mut self) -> &mut [Box<dyn AnyColumn>] {
+        &mut self.columns
     }
 
     /// The column at `position`, without its type.
@@ -1133,7 +1167,14 @@ impl Table {
     /// Ends a row of `entity`, whose values are or will be pushed.
     ///
     /// The row is new in every column at `tick`.
-    pub(super) fn push_entity(&mut self, entity: Entity, tick: u64) {
+    pub(super) fn push_entity(&mut self, entity: Entity, id: EntityId, tick: u64) {
+        let raw = id.get();
+        if self.entities.is_empty() {
+            self.id_sorted = true;
+        } else if raw <= self.last_id {
+            self.id_sorted = false;
+        }
+        self.last_id = raw;
         self.entities.push(entity);
         self.peak = self.peak.max(self.entities.len());
         self.joined.push(tick);
@@ -1142,6 +1183,85 @@ impl Table {
         }
         if let Some(hashed) = self.hashed.get_mut() {
             hashed.push();
+        }
+    }
+
+    /// Appends `entity` to this table's entity list without updating metadata; finalize with
+    /// [`finish_bulk_push`](Self::finish_bulk_push).
+    pub(super) fn push_entity_raw(&mut self, entity: Entity) {
+        self.entities.push(entity);
+    }
+
+    /// Updates `id_sorted`, `peak`, change ticks, and hash state after `count` raw entities and
+    /// their column values were appended starting at `old_len`.
+    pub(super) fn finish_bulk_push(
+        &mut self,
+        old_len: usize,
+        count: usize,
+        batch_sorted: bool,
+        first_id: u64,
+        last_id: u64,
+        tick: u64,
+    ) {
+        if count == 0 {
+            return;
+        }
+        debug_assert_eq!(self.entities.len(), old_len + count);
+        if old_len == 0 {
+            self.id_sorted = batch_sorted;
+        } else {
+            self.id_sorted = self.id_sorted && batch_sorted && self.last_id < first_id;
+        }
+        self.last_id = last_id;
+        self.peak = self.peak.max(self.entities.len());
+        self.joined.push_many(count, tick);
+        for changed in &mut self.changed {
+            changed.push_many(count, tick);
+        }
+        if let Some(hashed) = self.hashed.get_mut() {
+            hashed.push_many(count);
+        }
+    }
+
+    /// Appends `entities` in bulk and updates table metadata at `tick`.
+    pub(super) fn push_entities_batch(
+        &mut self,
+        entities: &[Entity],
+        batch_sorted: bool,
+        first_id: u64,
+        last_id: u64,
+        tick: u64,
+    ) {
+        let old_len = self.entities.len();
+        self.entities.extend_from_slice(entities);
+        self.finish_bulk_push(
+            old_len,
+            entities.len(),
+            batch_sorted,
+            first_id,
+            last_id,
+            tick,
+        );
+    }
+
+    /// Updates `id_sorted` and `last_id` after `swap_remove(row)` on `self.entities`.
+    fn note_removed(&mut self, row: usize, entity_ids: &[Option<EntityId>]) {
+        let new_len = self.entities.len();
+        if new_len == 0 {
+            self.id_sorted = true;
+            self.last_id = 0;
+        } else if new_len == 1 {
+            self.id_sorted = true;
+            self.last_id = entity_ids[self.entities[0].index as usize]
+                .expect("a table's rows are alive")
+                .get();
+        } else {
+            if row < new_len - 1 {
+                self.id_sorted = false;
+            }
+            self.last_id = entity_ids[self.entities[new_len - 1].index as usize]
+                .expect("a table's rows are alive")
+                .get();
         }
     }
 
@@ -1175,37 +1295,45 @@ impl Table {
         row: usize,
         into: &mut Table,
         entity: Entity,
+        id: EntityId,
         tick: u64,
+        entity_ids: &[Option<EntityId>],
     ) -> Option<Entity> {
-        for ((id, column), changed) in self
+        for ((comp, column), changed) in self
             .components
             .iter()
             .zip(&mut self.columns)
             .zip(&mut self.changed)
         {
-            if let Some(position) = into.position(*id) {
+            if let Some(position) = into.position(*comp) {
                 column.move_row(row, &mut *into.columns[position]);
                 changed.swap_remove(row);
             }
         }
         self.entities.swap_remove(row);
+        self.note_removed(row, entity_ids);
         self.joined.swap_remove(row);
         self.removals = self.removals.wrapping_add(1);
         if let Some(hashed) = self.hashed.get_mut() {
             hashed.remove(row);
         }
-        into.push_entity(entity, tick);
+        into.push_entity(entity, id, tick);
         self.entities.get(row).copied()
     }
 
     /// Takes `row` out of every column and the entities, the last row taking its place. Returns
     /// the entity now in `row`, if one moved.
-    pub(super) fn swap_remove(&mut self, row: usize) -> Option<Entity> {
+    pub(super) fn swap_remove(
+        &mut self,
+        row: usize,
+        entity_ids: &[Option<EntityId>],
+    ) -> Option<Entity> {
         for (column, changed) in self.columns.iter_mut().zip(&mut self.changed) {
             column.swap_remove(row);
             changed.swap_remove(row);
         }
         self.entities.swap_remove(row);
+        self.note_removed(row, entity_ids);
         self.joined.swap_remove(row);
         self.removals = self.removals.wrapping_add(1);
         if let Some(hashed) = self.hashed.get_mut() {
@@ -1220,6 +1348,7 @@ impl Table {
         &mut self,
         row: usize,
         components: &Components,
+        entity_ids: &[Option<EntityId>],
     ) -> (Row, Option<Entity>) {
         let mut taken = Vec::with_capacity(self.columns.len());
         let columns = self.columns.iter_mut().zip(&mut self.changed);
@@ -1230,6 +1359,7 @@ impl Table {
             taken.push((id, one));
         }
         self.entities.swap_remove(row);
+        self.note_removed(row, entity_ids);
         self.joined.swap_remove(row);
         self.removals = self.removals.wrapping_add(1);
         if let Some(hashed) = self.hashed.get_mut() {
@@ -1327,6 +1457,8 @@ impl Clone for Table {
             hashed: self.hashed.clone(),
             removals: self.removals,
             peak: self.entities.len(),
+            id_sorted: self.id_sorted,
+            last_id: self.last_id,
         }
     }
 
@@ -1353,6 +1485,8 @@ impl Clone for Table {
         }
         self.removals = source.removals;
         self.peak = self.peak.max(self.entities.len());
+        self.id_sorted = source.id_sorted;
+        self.last_id = source.last_id;
     }
 }
 
@@ -1532,6 +1666,8 @@ impl Table {
         }
         self.removals = source.removals;
         self.peak = self.peak.max(self.entities.len());
+        self.id_sorted = source.id_sorted;
+        self.last_id = source.last_id;
     }
 
     /// Copies `source`, whose components are the same, as `clone_from` does, its columns on the
@@ -1555,6 +1691,8 @@ impl Table {
         );
         self.removals = source.removals;
         self.peak = self.peak.max(self.entities.len());
+        self.id_sorted = source.id_sorted;
+        self.last_id = source.last_id;
     }
 }
 

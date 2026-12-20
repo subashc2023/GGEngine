@@ -7,6 +7,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use super::grid::{BLOCKED, Source};
 use super::regions::{NONE, RegionKey, Regions};
@@ -271,6 +272,8 @@ struct Block {
     key: ChunkKey,
     /// The chunk's slot in the regions.
     slot: u32,
+    /// Stamp value active for this block's current search use.
+    current_stamp: u32,
     /// The corridor's regions in it.
     allowed: Vec<u16>,
     /// The blocks of the chunks round it and its own, row by row from the north-west, or
@@ -287,6 +290,7 @@ impl Block {
         Self {
             key: [0; 2],
             slot: 0,
+            current_stamp: 0,
             allowed: Vec::with_capacity(16),
             around: [NO_BLOCK; 9],
             cost: Box::new([0; AREA]),
@@ -294,19 +298,127 @@ impl Block {
             stamp: Box::new([0; AREA]),
         }
     }
+
+    /// Binds the block to `(key, slot)` for a fresh tile search, clearing its allowed regions and
+    /// advancing its per-block stamp (clearing `stamp` only on `u32` wraparound).
+    fn prepare(&mut self, key: ChunkKey, slot: u32) {
+        self.key = key;
+        self.slot = slot;
+        self.allowed.clear();
+        self.current_stamp = self.current_stamp.wrapping_add(1);
+        if self.current_stamp == 0 {
+            self.stamp.fill(0);
+            self.current_stamp = 1;
+        }
+    }
+
+    /// Heap bytes owned by this block's arrays and allowed-region list.
+    fn heap_bytes(&self) -> usize {
+        AREA * (size_of::<u32>() * 2 + size_of::<u8>()) + self.allowed.capacity() * size_of::<u16>()
+    }
 }
 
-/// Blocks a tile search starts with, 9 KB each: enough for a corridor across 8 chunks before
-/// its memory grows.
+/// Blocks warmed into a colony's shared [`BlockPool`] before steady searches run.
+pub(crate) const POOL_ROOM: usize = 32;
+
+/// Shared pool of tile-search [`Block`]s borrowed per search by every [`Low`] worker thread.
+///
+/// Retains only the concurrent peak across searches instead of multiplying the longest corridor
+/// across every worker slot.
+#[derive(Default)]
+pub(crate) struct BlockPool {
+    free: Mutex<Vec<Block>>,
+}
+
+impl BlockPool {
+    /// Ensures the pool holds at least `count` ready blocks so steady searches don't allocate.
+    pub(crate) fn warm(&mut self, count: usize) {
+        let free = self.free.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if free.len() < count {
+            free.reserve(count - free.len());
+            while free.len() < count {
+                free.push(Block::new());
+            }
+        }
+    }
+
+    /// Borrows `need` blocks into `out`, draining from the pool under one lock and allocating any
+    /// excess outside the lock.
+    fn borrow(&self, need: usize, out: &mut Vec<Block>) {
+        out.clear();
+        if need == 0 {
+            return;
+        }
+        out.reserve(need);
+        {
+            let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+            let take = need.min(free.len());
+            let start = free.len() - take;
+            out.extend(free.drain(start..));
+        }
+        while out.len() < need {
+            out.push(Block::new());
+        }
+    }
+
+    /// Returns all blocks in `blocks` to the pool under one lock.
+    fn release(&self, blocks: &mut Vec<Block>) {
+        if blocks.is_empty() {
+            return;
+        }
+        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        free.extend(blocks.drain(..));
+    }
+
+    /// The bytes held by the pool's free blocks and list.
+    pub(crate) fn bytes(&self) -> usize {
+        let free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let blocks: usize = free.iter().map(Block::heap_bytes).sum();
+        free.capacity() * size_of::<Block>() + blocks
+    }
+
+    /// Number of free blocks currently in the pool, for tests.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Sets every pooled block to `current_stamp = u32::MAX` with poisoned `stamp`/`step`/`cost`
+    /// so the next borrow exercises wraparound (`u32::MAX -> 0 -> 1`).
+    #[cfg(test)]
+    pub(crate) fn prime_stamp_wrap(&mut self) {
+        let free = self.free.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for block in free {
+            block.current_stamp = u32::MAX;
+            block.stamp.fill(1);
+            block.step.fill(CLOSED);
+            block.cost.fill(0);
+        }
+    }
+}
+
+/// Returns borrowed blocks from a [`Low`] back to its [`BlockPool`] on scope exit or unwind.
+struct ReturnBlocks<'a> {
+    pool: &'a BlockPool,
+    low: &'a mut Low,
+}
+
+impl Drop for ReturnBlocks<'_> {
+    fn drop(&mut self) {
+        self.pool.release(&mut self.low.blocks);
+    }
+}
+
+/// Initial vector capacity for a tile search's borrowed block list (0 heap blocks at rest).
 const BLOCKS_ROOM: usize = 8;
 
 /// What a tile search keeps between searches, for its memory: one per thread.
 pub(crate) struct Low {
-    /// Which search this is: a tile's memory counts only under its stamp.
-    stamp: u32,
     blocks: Vec<Block>,
-    used: usize,
-    /// The blocks' chunks and blocks, sorted.
+    /// The blocks' chunks and region slots (during pre-pass) or block indices (once linked).
     keys: Vec<(ChunkKey, u32)>,
     open: BinaryHeap<Reverse<(u32, u32, u32)>>,
     /// Tiles closed by the searches since it was made, for probes.
@@ -322,9 +434,7 @@ const NO_BLOCK: u32 = u32::MAX;
 impl Default for Low {
     fn default() -> Self {
         Self {
-            stamp: 0,
-            blocks: (0..BLOCKS_ROOM).map(|_| Block::new()).collect(),
-            used: 0,
+            blocks: Vec::with_capacity(BLOCKS_ROOM),
             keys: Vec::with_capacity(4 * BLOCKS_ROOM),
             open: BinaryHeap::with_capacity(4096),
             closed: 0,
@@ -335,36 +445,17 @@ impl Default for Low {
 impl Low {
     /// The block of chunk `key`, if this search has one.
     fn block(&self, key: ChunkKey) -> Option<u32> {
-        let found = self.blocks[..self.used].iter().position(|b| b.key == key);
+        let found = self.blocks.iter().position(|b| b.key == key);
         found.map(|at| at as u32)
-    }
-
-    /// A block for chunk `key`, in slot `slot` of the regions, for this search.
-    fn take(&mut self, key: ChunkKey, slot: u32) -> u32 {
-        let last = self.used.checked_sub(1);
-        if let Some(last) = last.filter(|&last| self.blocks[last].key == key) {
-            return last as u32;
-        }
-        if let Some(found) = self.block(key) {
-            return found;
-        }
-        if self.used == self.blocks.len() {
-            self.blocks.push(Block::new());
-        }
-        let block = &mut self.blocks[self.used];
-        (block.key, block.slot) = (key, slot);
-        block.allowed.clear();
-        self.used += 1;
-        self.used as u32 - 1
     }
 
     /// Fills each block's [`around`](Block::around).
     fn link(&mut self) {
         self.keys.clear();
-        let blocks = self.blocks[..self.used].iter().map(|block| block.key);
+        let blocks = self.blocks.iter().map(|block| block.key);
         self.keys.extend(blocks.zip(0..));
         self.keys.sort_unstable();
-        for block in &mut self.blocks[..self.used] {
+        for block in &mut self.blocks {
             let [x, y] = block.key;
             for (near, found) in (0..).zip(&mut block.around) {
                 let [dx, dy] = [near % 3 - 1, near / 3 - 1];
@@ -387,8 +478,10 @@ impl Low {
     /// distance, and ties go to the lower estimate, then to the tile whose chunk the corridor
     /// reaches first, then to the tile first in its chunk, row by row. With `touch`, a tile beside
     /// `to` along an edge ends it too. The corridor's chunks are made.
+    #[expect(clippy::too_many_arguments, reason = "internal colony tile search")]
     pub(crate) fn path(
         &mut self,
+        pool: &BlockPool,
         regions: &Regions,
         source: &Source<'_>,
         [from, to]: [[i64; 2]; 2],
@@ -397,54 +490,75 @@ impl Low {
         runs: &mut Vec<u32>,
     ) -> bool {
         runs.clear();
-        self.stamp = self.stamp.wrapping_add(1);
-        if self.stamp == 0 {
-            for block in &mut self.blocks {
-                block.stamp.fill(0);
-            }
-            self.stamp = 1;
-        }
-        self.used = 0;
         self.open.clear();
+        self.keys.clear();
         for region in corridor {
             let Some(slot) = regions.slot(region.chunk) else {
                 return false;
             };
-            let block = self.take(region.chunk, slot) as usize;
-            self.blocks[block].allowed.push(region.local);
+            if self.keys.last().is_some_and(|&(k, _)| k == region.chunk)
+                || self.keys.iter().any(|&(k, _)| k == region.chunk)
+            {
+                continue;
+            }
+            self.keys.push((region.chunk, slot));
         }
-        let Some((key, place)) = chunk_of(from) else {
+        let Some((start_key, place)) = chunk_of(from) else {
             return false;
         };
         let start_place = place;
-        let start = match (self.block(key), regions.slot(key)) {
-            (Some(block), _) => block,
-            (None, Some(slot)) => self.take(key, slot),
-            (None, None) => return false,
+        let start = match self.keys.iter().position(|&(k, _)| k == start_key) {
+            Some(at) => at as u32,
+            None => {
+                let Some(slot) = regions.slot(start_key) else {
+                    return false;
+                };
+                let at = self.keys.len() as u32;
+                self.keys.push((start_key, slot));
+                at
+            }
         };
+        pool.borrow(self.keys.len(), &mut self.blocks);
+        let guard = ReturnBlocks { pool, low: self };
+        let low = &mut *guard.low;
+        for (block, &(key, slot)) in low.blocks.iter_mut().zip(&low.keys) {
+            block.prepare(key, slot);
+        }
+        let mut last_block: Option<usize> = None;
+        for region in corridor {
+            let at = match last_block {
+                Some(at) if low.blocks[at].key == region.chunk => at,
+                _ => low
+                    .blocks
+                    .iter()
+                    .position(|b| b.key == region.chunk)
+                    .expect("corridor chunk was borrowed"),
+            };
+            last_block = Some(at);
+            low.blocks[at].allowed.push(region.local);
+        }
         let side = SIDE as usize;
         let node = |block: u32, place: u16| block * AREA as u32 + u32::from(place);
-        let stamp = self.stamp;
         {
-            let block = &mut self.blocks[start as usize];
+            let block = &mut low.blocks[start as usize];
             let place = usize::from(place);
             block.cost[place] = 0;
             block.step[place] = 0;
-            block.stamp[place] = stamp;
+            block.stamp[place] = block.current_stamp;
         }
         let estimate = weighted(octile(from, to), TILE_WEIGHT);
-        self.open
+        low.open
             .push(Reverse((estimate, estimate, node(start, place))));
-        self.link();
+        low.link();
         let class = |tile: [i64; 2]| regions.class(tile, source);
         let s = i64::from(SIDE);
         let mut closed = 0u32;
         // The closed tile nearest the goal by octile distance, then by row and column, with its
         // block and place.
         let mut nearest: Option<((u32, i64, i64), usize, usize)> = None;
-        while let Some(Reverse((_, _, at))) = self.open.pop() {
+        while let Some(Reverse((_, _, at))) = low.open.pop() {
             let (block, place) = ((at / AREA as u32) as usize, (at % AREA as u32) as usize);
-            let here = &mut self.blocks[block];
+            let here = &mut low.blocks[block];
             if here.step[place] & CLOSED != 0 {
                 continue;
             }
@@ -454,11 +568,11 @@ impl Low {
             let local = [(place % side) as i64, (place / side) as i64];
             let tile = [corner[0] + local[0], corner[1] + local[1]];
             if at_goal(tile, to, touch) {
-                self.unwind(block, place, runs);
+                low.unwind(block, place, runs);
                 return true;
             }
             closed += 1;
-            self.closed += 1;
+            low.closed += 1;
             if closed > TILES_MOST {
                 return false;
             }
@@ -470,7 +584,7 @@ impl Low {
                 && let Some((_, block, place)) = nearest
                     .filter(|&(_, b, p)| (b, p) != (start as usize, usize::from(start_place)))
             {
-                self.unwind(block, place, runs);
+                low.unwind(block, place, runs);
                 return true;
             }
             // The block and place of the tile `dx` and `dy` from here, if the search has its chunk.
@@ -490,27 +604,27 @@ impl Low {
                 if next_block == NO_BLOCK {
                     continue;
                 }
-                let there = &self.blocks[next_block as usize];
+                let there = &low.blocks[next_block as usize];
                 let local = regions.chunk(there.slot).cells[place];
                 if local == NONE || !there.allowed.contains(&local) {
                     continue;
                 }
                 let diagonal = dx != 0 && dy != 0;
-                if diagonal && !(walkable(&self.blocks, dx, 0) && walkable(&self.blocks, 0, dy)) {
+                if diagonal && !(walkable(&low.blocks, dx, 0) && walkable(&low.blocks, 0, dy)) {
                     continue;
                 }
                 let reached = cost + if diagonal { DIAGONAL } else { STRAIGHT };
-                let there = &mut self.blocks[next_block as usize];
-                let seen = there.stamp[place] == stamp;
+                let there = &mut low.blocks[next_block as usize];
+                let seen = there.stamp[place] == there.current_stamp;
                 if seen && (there.step[place] & CLOSED != 0 || there.cost[place] <= reached) {
                     continue;
                 }
-                there.stamp[place] = stamp;
+                there.stamp[place] = there.current_stamp;
                 there.cost[place] = reached;
                 there.step[place] = dir;
                 let estimate = weighted(octile([tile[0] + dx, tile[1] + dy], to), TILE_WEIGHT);
                 let total = reached.saturating_add(estimate);
-                self.open
+                low.open
                     .push(Reverse((total, estimate, node(next_block, place as u16))));
             }
         }
@@ -561,6 +675,10 @@ impl Low {
 
     /// The bytes it holds.
     pub(crate) fn bytes(&self) -> usize {
-        self.blocks.len() * (size_of::<Block>() + AREA * 9) + self.open.capacity() * 12
+        let blocks: usize = self.blocks.iter().map(Block::heap_bytes).sum();
+        self.blocks.capacity() * size_of::<Block>()
+            + blocks
+            + self.keys.capacity() * size_of::<(ChunkKey, u32)>()
+            + self.open.capacity() * 12
     }
 }

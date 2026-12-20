@@ -25,9 +25,10 @@ use gg_gpu::{
     Target,
 };
 
+use crate::RenderLight;
+use crate::light::LUMINANCE;
 use crate::mesh::FrameData;
 use crate::taa::halton;
-use crate::{RenderLight, RenderLightKind};
 
 mod cover;
 
@@ -223,7 +224,7 @@ impl FogData {
     pub(crate) fn new(
         fog: Option<Fog>,
         sky: Option<f32>,
-        lights: &[RenderLight],
+        fog_sun: Option<RenderLight>,
         exposure: f32,
         volume: Option<Mat4>,
     ) -> Self {
@@ -232,7 +233,7 @@ impl FogData {
         };
         let scattered = fog.color.max(Vec3::ZERO) * exposure;
         let around = sky.unwrap_or(fog.luminance).max(0.0);
-        let sun = sun(lights);
+        let sun = sun(fog_sun);
         let reach = if volume.is_some() { fog.volume } else { 0.0 };
         Self {
             ambient: scattered * around,
@@ -274,32 +275,18 @@ pub(crate) fn volumed(fog: Option<Fog>, perspective: bool) -> bool {
 /// Returns the brightest shining directional light among `lights`.
 ///
 /// Among equals it picks the first, matching shadows.
+#[cfg(test)]
 pub(crate) fn sun_light(lights: &[RenderLight]) -> Option<RenderLight> {
-    let luminance = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-    lights
-        .iter()
-        .copied()
-        .filter(|light| {
-            light.kind == RenderLightKind::Directional
-                && luminance(light.color) > 0.0
-                && light.direction.try_normalize().is_some()
-        })
-        .reduce(|best, next| {
-            if luminance(next.color) > luminance(best.color) {
-                next
-            } else {
-                best
-            }
-        })
+    crate::light::LightSummary::scan(lights)
+        .fog_sun
+        .map(|(_, light)| light)
 }
 
 /// Returns the way toward the sun, a unit vector, and the sun's light in lux.
-///
-/// The sun is the brightest directional light that shines some way. Among equals it's the first,
-/// like for shadows.
-fn sun(lights: &[RenderLight]) -> Option<(Vec3, Vec3)> {
-    let light = sun_light(lights)?;
-    Some((-light.direction.try_normalize()?, light.color))
+fn sun(light: Option<RenderLight>) -> Option<(Vec3, Vec3)> {
+    let light = light?;
+    let to_sun = -light.direction.try_normalize()?;
+    (light.color.dot(LUMINANCE) > 0.0).then_some((to_sun, light.color))
 }
 
 /// `FogPush` in `shaders/fogging.slang`, field for field.
@@ -780,6 +767,7 @@ impl FogPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RenderLightKind;
 
     fn directional(direction: Vec3, color: Vec3) -> RenderLight {
         RenderLight {
@@ -814,7 +802,7 @@ mod tests {
             ..Fog::default()
         };
         assert_eq!(
-            FogData::new(None, None, &lights, 1.0, None),
+            FogData::new(None, None, sun_light(&lights), 1.0, None),
             FogData::default()
         );
         let thin = Fog {
@@ -822,17 +810,17 @@ mod tests {
             ..fog
         };
         assert_eq!(
-            FogData::new(Some(thin), None, &lights, 1.0, None),
+            FogData::new(Some(thin), None, sun_light(&lights), 1.0, None),
             FogData::default()
         );
-        let unlit = FogData::new(Some(fog), None, &lights, 0.5, None);
+        let unlit = FogData::new(Some(fog), None, sun_light(&lights), 0.5, None);
         assert_eq!(unlit.ambient, Vec3::new(50.0, 25.0, 12.5));
         // The first of the two equally bright. The point light and the one of no way are skipped.
         assert_eq!(unlit.to_sun, Vec3::Z);
         assert_eq!(unlit.sun, Vec3::new(0.5, 1.0, 0.125));
         assert_eq!(unlit.sun_share, 0.5);
         assert_eq!(unlit.least, 0.25);
-        let lit = FogData::new(Some(fog), Some(8.0), &[], 0.5, None);
+        let lit = FogData::new(Some(fog), Some(8.0), None, 0.5, None);
         assert_eq!(lit.ambient, Vec3::new(4.0, 2.0, 1.0));
         assert_eq!(lit.sun, Vec3::ZERO);
         let sharp = Fog {
@@ -840,7 +828,7 @@ mod tests {
             ..fog
         };
         assert_eq!(
-            FogData::new(Some(sharp), None, &[], 1.0, None).anisotropy,
+            FogData::new(Some(sharp), None, None, 1.0, None).anisotropy,
             MOST_ANISOTROPIC
         );
     }
@@ -861,13 +849,13 @@ mod tests {
         };
         assert!(!volumed(Some(thin), true));
         let at = Mat4::from_translation(Vec3::X);
-        let data = FogData::new(Some(fog), None, &[], 1.0, Some(at));
+        let data = FogData::new(Some(fog), None, None, 1.0, Some(at));
         assert_eq!((data.clip_from_world, data.reach, data.sums), (at, 64.0, 0));
         // The last slice's far side is the reach: `volume_distance` of 1 in `shaders/fog.slang`.
         let far = data.near * libm::exp2f(1.0 / data.depth_scale) - data.near;
         assert!((far - 64.0).abs() < 1e-3, "{far}");
         assert_eq!(data.summed(7).sums, 7);
-        let closed = FogData::new(Some(fog), None, &[], 1.0, None);
+        let closed = FogData::new(Some(fog), None, None, 1.0, None);
         assert_eq!((closed.reach, closed.depth_scale), (0.0, 0.0));
     }
 
@@ -952,7 +940,7 @@ mod tests {
             assert_eq!(fog.non_finite(), Some(name), "{fog:?}");
             assert!(!fog.shows(), "{fog:?} shows");
             assert_eq!(
-                FogData::new(Some(fog), None, &[], 1.0, None),
+                FogData::new(Some(fog), None, None, 1.0, None),
                 FogData::default(),
                 "{fog:?}"
             );

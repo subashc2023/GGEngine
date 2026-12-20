@@ -54,7 +54,7 @@ pub use work::{Job, Worker};
 use self::grid::{BLOCKED, DOOR, Source, changed_since, decks_of, width};
 use self::regions::{RegionKey, Regions};
 use self::rooms::Rooms;
-use self::search::{High, Low, STEPS, steps};
+use self::search::{BlockPool, High, Low, STEPS, steps};
 use self::work::{Board, IDLE_TICKS, SKIP_TICKS, held, open};
 use crate::ecs::{Measure, Mut, Without};
 use crate::happenings::{Happening, WorldHappenings};
@@ -434,6 +434,7 @@ pub struct Colony {
     board: Board,
     high: High,
     lows: Vec<Low>,
+    pool: BlockPool,
     /// Each behind a lock only so that the searches' threads can take them one at a time.
     requests: Vec<Mutex<Request>>,
     waiting: Vec<Waiting>,
@@ -482,6 +483,7 @@ impl Measure for Colony {
             + self.board.bytes()
             + self.high.bytes()
             + lows
+            + self.pool.bytes()
             + requests.sum::<usize>()
     }
 }
@@ -727,11 +729,25 @@ impl Colony {
                     }
                     self.picking.push((since, id, entity));
                 }
-                Ask::PickUp(job) => pick_up(world, entity, job, now, default),
-                Ask::Done(job) => {
-                    self.counts.done += u64::from(done(world, entity, job, now, default));
+                Ask::PickUp(job) => {
+                    let emptied = pick_up(world, entity, job, now, default);
+                    self.board.refresh(world, job);
+                    if let Some(stock) = emptied {
+                        self.board.refresh_stock(world, stock);
+                    }
                 }
-                Ask::Contest(job) => contest(world, entity, job, now, default),
+                Ask::Done(job) => {
+                    let (finished, refilled) = done(world, entity, job, now, default);
+                    self.counts.done += u64::from(finished);
+                    self.board.refresh(world, job);
+                    if let Some(stock) = refilled {
+                        self.board.refresh_stock(world, stock);
+                    }
+                }
+                Ask::Contest(job) => {
+                    contest(world, entity, job, now, default);
+                    self.board.refresh(world, job);
+                }
                 Ask::LetGo(job) => {
                     if let Some(found) = world.get_mut::<Job>(job)
                         && found.claimant == Some(entity)
@@ -739,6 +755,7 @@ impl Colony {
                         found.claimant = None;
                     }
                     haul::put_down(world, entity, default);
+                    self.board.refresh(world, job);
                 }
             }
         }
@@ -782,6 +799,7 @@ impl Colony {
                 match found {
                     Some(job) => {
                         claim(world, entity, job);
+                        self.board.refresh(world, job);
                         self.counts.picked += 1;
                     }
                     None => {
@@ -853,6 +871,7 @@ impl Colony {
         self.waiting.sort_unstable();
         if self.lows.len() < LOWS {
             self.lows.resize_with(LOWS, Low::default);
+            self.pool.warm(search::POOL_ROOM);
         }
         let mut next = 0;
         while next < self.waiting.len() {
@@ -899,6 +918,7 @@ impl Colony {
                 requests,
                 &first_left,
                 &mut self.lows[..used],
+                &self.pool,
                 &state.regions,
                 &source,
             );
@@ -921,6 +941,7 @@ fn solve(
     requests: &[Mutex<Request>],
     next: &AtomicUsize,
     lows: &mut [Low],
+    pool: &BlockPool,
     regions: &Regions,
     source: &Source<'_>,
 ) {
@@ -930,6 +951,7 @@ fn solve(
             let request = &mut *request;
             request.found = request.planned
                 && low.path(
+                    pool,
                     regions,
                     source,
                     request.ends,
@@ -945,8 +967,8 @@ fn solve(
     }
     let (low, high) = lows.split_at_mut(lows.len() / 2);
     jobs::join(
-        || solve(requests, next, low, regions, source),
-        || solve(requests, next, high, regions, source),
+        || solve(requests, next, low, pool, regions, source),
+        || solve(requests, next, high, pool, regions, source),
     );
 }
 
@@ -1045,35 +1067,53 @@ fn release(world: &mut World, worker: Entity, job: Entity, now: u64, default: En
 }
 
 /// Has `worker` take its haul `job`'s load at tick `now`, if it still holds the job. It lets the job
-/// go if it finds nothing to take.
-fn pick_up(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) {
+/// go if it finds nothing to take. Returns the source stock entity if taking emptied it.
+fn pick_up(
+    world: &mut World,
+    worker: Entity,
+    job: Entity,
+    now: u64,
+    default: Entity,
+) -> Option<Entity> {
     if !world
         .get::<Worker>(worker)
         .is_some_and(|w| w.job == Some(job))
     {
-        return;
+        return None;
     }
-    match haul::take(world, job).filter(|load| load.count > 0) {
-        Some(load) => {
+    match haul::take(world, job) {
+        Some(taken) if taken.load.count > 0 => {
             let held = world.get_mut::<Worker>(worker).expect("a worker");
-            (held.load, held.load_kind, held.worked) = (load.count, load.kind, 0);
+            (held.load, held.load_kind, held.worked) = (taken.load.count, taken.load.kind, 0);
+            taken.emptied
         }
-        None => release(world, worker, job, now, default),
+        _ => {
+            release(world, worker, job, now, default);
+            None
+        }
     }
 }
 
 /// Finishes `job` for `worker` at tick `now`, if it still holds it: a haul's load goes into its
-/// destination first. Returns whether it did.
-fn done(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) -> bool {
+/// destination first. Returns whether it finished and the destination stock if delivery refilled it
+/// from empty.
+fn done(
+    world: &mut World,
+    worker: Entity,
+    job: Entity,
+    now: u64,
+    default: Entity,
+) -> (bool, Option<Entity>) {
     let held = world
         .get::<Worker>(worker)
         .is_some_and(|w| w.job == Some(job));
     if !held || world.get::<Job>(job).is_none_or(|found| found.done) {
-        return false;
+        return (false, None);
     }
-    if !haul::deliver(world, worker, job) {
+    let delivered = haul::deliver(world, worker, job);
+    if !delivered.ok {
         release(world, worker, job, now, default);
-        return false;
+        return (false, None);
     }
     let found = world.get_mut::<Job>(job).expect("a job found");
     found.times = found.times.saturating_add(1);
@@ -1087,7 +1127,7 @@ fn done(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entit
         needs.met(kind, now);
     }
     world.happened(Happening::JobDone { job, worker });
-    true
+    (true, delivered.refilled)
 }
 
 /// Settles whose `job` is when `worker` names it and its claimant isn't `worker`: a claimant that

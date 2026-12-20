@@ -554,6 +554,17 @@ impl Kept {
         })
     }
 
+    /// The parameter words of `run`'s instances, in draw order.
+    pub(crate) fn params(
+        &self,
+        run: &SceneRun,
+    ) -> impl Iterator<Item = &[u32; MeshDraw::MAX_PARAMS / 4]> + '_ {
+        let slots = &self.order[run.first as usize..(run.first + run.count) as usize];
+        slots
+            .iter()
+            .map(|&slot| &self.records[slot as usize].params)
+    }
+
     /// Each instance in draw order: its run, its transform and its parameters' bytes, as many as
     /// any draw's.
     pub(crate) fn instances(&self) -> impl Iterator<Item = (&SceneRun, Mat4, &[u8])> + '_ {
@@ -1046,5 +1057,37 @@ mod tests {
             kept.records[0].params[0], 5,
             "CPU record keeps monotonic handle"
         );
+    }
+
+    /// Run-scoped parameter iteration visits only that run's instances in draw order, reading
+    /// stored parameter words directly without scanning other runs.
+    #[test]
+    fn params_iterates_each_runs_parameter_words_in_draw_order() {
+        let with_handle = |shader: u32, handle: u32| {
+            MeshDraw::from_parts(0, shader, true, false, &handle.to_ne_bytes()).expect("four bytes")
+        };
+        let mut scene = Scene::default();
+        let mut kept = Kept::default();
+        scene.set(0, Mat4::IDENTITY, &with_handle(1, 10), 30);
+        scene.set(1, Mat4::IDENTITY, &with_handle(2, 42), 5);
+        scene.set(2, Mat4::IDENTITY, &with_handle(1, 20), 10);
+        scene.set(3, Mat4::IDENTITY, &with_handle(2, 99), 2);
+        kept.apply(&mut scene.changes, 1, &mut |_| {});
+
+        let runs = kept.runs();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].shader, 1);
+        assert_eq!(runs[1].shader, 2);
+        let handles =
+            |kept: &Kept, run: &SceneRun| -> Vec<u32> { kept.params(run).map(|p| p[0]).collect() };
+        assert_eq!(handles(&kept, &runs[0]), [20, 10]);
+        assert_eq!(handles(&kept, &runs[1]), [99, 42]);
+
+        scene.remove(2);
+        scene.set(3, Mat4::IDENTITY, &with_handle(2, 77), 2);
+        kept.apply(&mut scene.changes, 2, &mut |_| {});
+        let runs = kept.runs();
+        assert_eq!(handles(&kept, &runs[0]), [10]);
+        assert_eq!(handles(&kept, &runs[1]), [77, 42]);
     }
 }

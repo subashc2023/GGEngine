@@ -185,6 +185,9 @@ pub(crate) struct Added {
     /// after ([`Part::BehindGlass`](crate::mesh::Part::BehindGlass)). Games' shaders draw whole,
     /// after glass.
     pub(crate) splits: bool,
+    /// Whether `spirv`'s fragment shader contains a discard instruction (`OpKill`,
+    /// `OpTerminateInvocation`, or `OpDemoteToHelperInvocation`).
+    pub(crate) discards: bool,
 }
 
 /// A model shader's meshlet modules. Each module holds the entry points named:
@@ -545,8 +548,10 @@ impl Shaders {
             Change::Added(added) if added.index == source.index => Some(added),
             _ => None,
         });
+        let discards = spirv::discards(&spirv);
         if let Some(waiting) = waiting {
             waiting.spirv = spirv;
+            waiting.discards = discards;
             return;
         }
         self.changes.push(Change::Added(Box::new(Added {
@@ -567,6 +572,7 @@ impl Shaders {
             model: false,
             scales: false,
             splits: false,
+            discards,
         })));
     }
 
@@ -610,11 +616,13 @@ impl Shaders {
         let module = |spirv: &[u8]| spirv::decorate_non_uniform(spirv.to_vec());
         let index = self.count;
         self.count += 1;
+        let spirv = prepared(modules.spirv.to_vec());
+        let discards = spirv::discards(&spirv);
         self.changes.push(Change::Added(Box::new(Added {
             index,
             replacement: false,
             name: name.to_owned(),
-            spirv: prepared(modules.spirv.to_vec()),
+            spirv,
             vertex_size: types.vertex_size,
             params_size: types.params_size,
             blend,
@@ -641,6 +649,7 @@ impl Shaders {
             }),
             scales: modules.scales,
             splits: modules.splits,
+            discards,
         })));
         index
     }

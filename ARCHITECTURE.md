@@ -2698,7 +2698,7 @@ nothing.
 | Distances | Where soft particles draw over something opaque: how far ahead along the view what's opaque is, from depth | `view distances` (`view distances`) | `particles.rs` |
 | Fog | Under a perspective: after the shadows, draws what covers the fog from above; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth | `fog cover` (`fog cover`), `fog volume light`, `fog volume sums`, `fog` | `fog.rs`, `fog/cover.rs` |
 | What blends, apart | Under fog or soft particles, or where what blends splits at glass: what blends, fogging itself, soft particles fading by the distances. Before it where it splits, the depth of the nearest glass; after the rest, what blends behind that glass | `glass depth` (`glass depth`), `view blended` | `frame/plan.rs`, `frame/record.rs`, `behind.rs` |
-| Glass | Where the view draws glass: the back faces of solids' glass that bends light; a copy of the view's colors, in levels, and depth; then glass, and what blends in front of it | `glass back faces` (`glass back depth`, `glass back normals`), `behind glass`, `behind glass level`, `view glass` (`behind glass`–`behind glass 6`, `behind glass depth`) | `behind.rs`, `frame/plan.rs`, `frame/record.rs` |
+| Glass | Where the view draws glass: the back faces of solids' glass that bends light; a copy of the view's colors (and 6 mip levels only when any glass draw is rough) and depth; then glass, and what blends in front of it | `glass back faces` (`glass back depth`, `glass back normals`), `behind glass`, `behind glass level`, `view glass` (`behind glass`, optional `behind glass 1`–`6`, `behind glass depth`) | `behind.rs`, `frame/plan.rs`, `frame/record.rs` |
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
@@ -3065,11 +3065,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   metallic-roughness, its dielectric a coat over its base, as the
   [reference path tracer](#reference-path-tracer) says. Lights are KHR_lights_punctual's, binned
   into clusters.
-  - Each point shades by the lights that light everywhere, then by its cluster's lights, in the
-    frame's order. So the sum is what every light the frame keeps would add.
-  - A frame keeps at most 4,096 lights. Past that it keeps the shadows' caster, then directional
-    lights, then those nearest the view, where their ranges reach. A light at NaN is never the
-    nearest. The cap warns `renderer.too_many_draws` once a run.
+  - Each point shades by the lights that light everywhere, then by up to 128 binned lights in its
+    cluster, ranked by peak irradiance at the cluster box and stored in the frame's order.
+  - A frame keeps at most 4,096 lights, collected from an incremental multi-scale 3D spatial index
+    over the active view volume (unbounded for path tracing and bounce light, expanded for hybrid
+    ray-traced reflections). Past 4,096 it keeps the shadows' caster, then directional lights, then
+    those nearest the view with sticky distance hysteresis across smooth camera motion. A light at
+    NaN is never the nearest. The cap warns `renderer.too_many_draws` once a run.
 - Each GGX's light scattered more than once comes back as Cycles' Multiscatter GGX adds it. A
   factor from Cycles' tables of GGX's albedo scales a metal's GGX, read once a pixel
   (`ggx_albedo.slang`). The coat's albedo holds its own, read from the coat's tables toward the

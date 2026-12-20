@@ -106,7 +106,7 @@ impl World {
                 into.push_copy(position, &**column, 0);
             }
         }
-        into.push_entity(entity, tick);
+        into.push_entity(entity, id, tick);
         if let Some(handle) = kept.refers {
             for position in 0..row.len() {
                 let column = into.row_mut(position, at_row, tick);

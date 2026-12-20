@@ -43,10 +43,14 @@ pub(crate) enum Variant {
     MeshletMotionScaled = 22,
     Visibility = 23,
     Canvas = 24,
+    ShadedEqual = 25,
+    ShadedEqualScaled = 26,
+    MeshletShadedEqual = 27,
+    MeshletShadedEqualScaled = 28,
 }
 
 impl Variant {
-    pub(crate) const COUNT: usize = 25;
+    pub(crate) const COUNT: usize = 29;
 
     fn from_index(index: u8) -> Self {
         match index {
@@ -75,6 +79,10 @@ impl Variant {
             22 => Self::MeshletMotionScaled,
             23 => Self::Visibility,
             24 => Self::Canvas,
+            25 => Self::ShadedEqual,
+            26 => Self::ShadedEqualScaled,
+            27 => Self::MeshletShadedEqual,
+            28 => Self::MeshletShadedEqualScaled,
             _ => unreachable!("variant index out of range"),
         }
     }
@@ -149,6 +157,7 @@ pub(super) fn available_mask(added: &shader::Added, device: &Device) -> VariantM
     let writes_depth = shader::writes_depth(added.blend);
     let scaled = added.scales && device.ignores_anisotropic_bias();
     let has_shadow = added.shadow.is_some();
+    let prepass_depth = writes_depth && (!added.discards || has_shadow);
     let has_meshlets = added.meshlets.is_some();
     let has_normals = has_meshlets && writes_depth;
     let glass = added.through.is_some() || added.backs.is_some();
@@ -158,9 +167,15 @@ pub(super) fn available_mask(added: &shader::Added, device: &Device) -> VariantM
     }
     if writes_depth {
         mask.insert(Variant::Shadow);
+    }
+    if prepass_depth {
         mask.insert(Variant::Depth);
-        if scaled && has_shadow {
-            mask.insert(Variant::DepthScaled);
+        mask.insert(Variant::ShadedEqual);
+        if scaled {
+            mask.insert(Variant::ShadedEqualScaled);
+            if has_shadow {
+                mask.insert(Variant::DepthScaled);
+            }
         }
     }
     if has_normals {
@@ -196,14 +211,22 @@ pub(super) fn available_mask(added: &shader::Added, device: &Device) -> VariantM
         }
         if writes_depth {
             mask.insert(Variant::MeshletShadow);
-            mask.insert(Variant::MeshletDepth);
             mask.insert(Variant::MeshletNormals);
             mask.insert(Variant::MeshletMotion);
             if scaled {
                 mask.insert(Variant::MeshletNormalsScaled);
                 if has_shadow {
-                    mask.insert(Variant::MeshletDepthScaled);
                     mask.insert(Variant::MeshletMotionScaled);
+                }
+            }
+        }
+        if prepass_depth {
+            mask.insert(Variant::MeshletDepth);
+            mask.insert(Variant::MeshletShadedEqual);
+            if scaled {
+                mask.insert(Variant::MeshletShadedEqualScaled);
+                if has_shadow {
+                    mask.insert(Variant::MeshletDepthScaled);
                 }
             }
         }
@@ -260,7 +283,11 @@ pub(crate) fn make_variant(
         }
     };
 
-    let shaded = |geo: Geometry<'_>, label: &str, depth_write: bool, constants: &[u32]| {
+    let shaded = |geo: Geometry<'_>,
+                  label: &str,
+                  depth_write: bool,
+                  depth_equal: bool,
+                  constants: &[u32]| {
         Pipeline::graphics(
             device,
             &GraphicsDesc {
@@ -271,7 +298,8 @@ pub(crate) fn make_variant(
                 fragment: Some(c"fragment_main"),
                 format: Format::HDR.with_ids().with_motion().with_depth(),
                 blend: added.blend,
-                depth_write,
+                depth_write: !depth_equal && depth_write,
+                depth_equal,
                 ids_write: added.ids,
                 depth_bias: 0.0,
                 depth_clamp: false,
@@ -291,6 +319,7 @@ pub(crate) fn make_variant(
                 format: Format::DEPTH,
                 blend: Blend::Opaque,
                 depth_write: true,
+                depth_equal: false,
                 ids_write: false,
                 depth_bias: if shadow { shadow::DEPTH_BIAS } else { 0.0 },
                 depth_clamp: shadow,
@@ -313,6 +342,7 @@ pub(crate) fn make_variant(
                 format: Format::HDR.with_motion().with_depth(),
                 blend: Blend::Opaque,
                 depth_write: false,
+                depth_equal: true,
                 ids_write: false,
                 depth_bias: 0.0,
                 depth_clamp: false,
@@ -333,6 +363,7 @@ pub(crate) fn make_variant(
                 format: Format::MOTION.with_depth(),
                 blend: Blend::Opaque,
                 depth_write: false,
+                depth_equal: true,
                 ids_write: false,
                 depth_bias: 0.0,
                 depth_clamp: false,
@@ -352,11 +383,26 @@ pub(crate) fn make_variant(
     };
 
     match variant {
-        Variant::Shaded => shaded(vertex_geo(), name, shaded_depth, &[]),
+        Variant::Shaded => shaded(vertex_geo(), name, shaded_depth, false, &[]),
         Variant::ShadedScaled => shaded(
             vertex_geo(),
             &format!("{name} scaled"),
             shaded_depth,
+            false,
+            &SCALED,
+        ),
+        Variant::ShadedEqual => shaded(
+            vertex_geo(),
+            &format!("{name} equal"),
+            shaded_depth,
+            true,
+            &[],
+        ),
+        Variant::ShadedEqualScaled => shaded(
+            vertex_geo(),
+            &format!("{name} equal scaled"),
+            shaded_depth,
+            true,
             &SCALED,
         ),
         Variant::Shadow => depth_only(vertex_geo(), &format!("{name} shadow"), true, &[]),
@@ -389,6 +435,7 @@ pub(crate) fn make_variant(
                     format: Format::HDR.with_depth(),
                     blend: Blend::Opaque,
                     depth_write: true,
+                    depth_equal: false,
                     ids_write: false,
                     depth_bias: 0.0,
                     depth_clamp: false,
@@ -412,6 +459,7 @@ pub(crate) fn make_variant(
                     format: Format::HDR,
                     blend: Blend::Summed,
                     depth_write: false,
+                    depth_equal: false,
                     ids_write: false,
                     depth_bias: 0.0,
                     depth_clamp: false,
@@ -424,12 +472,28 @@ pub(crate) fn make_variant(
             meshlet_geo(),
             &format!("{name} meshlets"),
             writes_depth,
+            false,
             &[],
         ),
         Variant::MeshletShadedScaled => shaded(
             meshlet_geo(),
             &format!("{name} meshlets scaled"),
             writes_depth,
+            false,
+            &SCALED,
+        ),
+        Variant::MeshletShadedEqual => shaded(
+            meshlet_geo(),
+            &format!("{name} meshlets equal"),
+            writes_depth,
+            true,
+            &[],
+        ),
+        Variant::MeshletShadedEqualScaled => shaded(
+            meshlet_geo(),
+            &format!("{name} meshlets equal scaled"),
+            writes_depth,
+            true,
             &SCALED,
         ),
         Variant::MeshletShadow => {
@@ -507,6 +571,7 @@ fn visibility_pipeline(
             format: Format::VISIBILITY.with_ids().with_depth(),
             blend: Blend::Opaque,
             depth_write: true,
+            depth_equal: false,
             ids_write: true,
             depth_bias: 0.0,
             depth_clamp: false,
@@ -631,6 +696,7 @@ fn make_gpu_shader(
     let has_backs = added.backs.is_some();
     let has_passing = added.passing.is_some();
     let scales = added.scales && device.ignores_anisotropic_bias();
+    let discards = added.discards;
     GpuShader {
         source: added,
         built,
@@ -650,6 +716,7 @@ fn make_gpu_shader(
         has_shadow,
         has_normals,
         scales,
+        discards,
     }
 }
 
@@ -663,6 +730,7 @@ pub(crate) struct VariantRequest<'a> {
     pub(crate) biased: bool,
     pub(crate) visibility: bool,
     pub(crate) shaded: bool,
+    pub(crate) depth_prepassed: bool,
     pub(crate) depth_first: bool,
     pub(crate) early_depth: bool,
     pub(crate) early_normals: bool,
@@ -843,7 +911,10 @@ impl MeshPass {
             let mesh_shaders = self.device.mesh_shaders();
             let cascade_meshlets = mesh_shaders && cull_has_meshlets;
 
-            let mut visit_run = |mesh: u32, shader_idx: u32| {
+            let mut visit_run = |mesh: u32,
+                                 shader_idx: u32,
+                                 is_scene: bool,
+                                 routed_forward: bool| {
                 let s_idx = shader_idx as usize;
                 let Some(Some(shader)) = self.shaders.get(s_idx) else {
                     return;
@@ -859,21 +930,22 @@ impl MeshPass {
                 let mesh_is_ready_no_meshlets = !req.uploads_assets
                     && matches!(mesh_state, Some(Held::Ready(m)) if m.meshlets.is_none());
 
-                if shader.has_meshlets && !mesh_is_ready_no_meshlets {
+                if shader.has_meshlets && !mesh_is_ready_no_meshlets && !routed_forward {
                     has_meshlet_runs = true;
                 }
 
                 let can_view_meshlets = cull_has_meshlets
                     && shader.has_meshlets
                     && shader.culled()
-                    && !mesh_is_ready_no_meshlets;
+                    && !mesh_is_ready_no_meshlets
+                    && !routed_forward;
                 let guaranteed_view_meshlets =
                     can_view_meshlets && mesh_is_ready_meshlets && !cull_fallback_possible;
                 let can_view_geometry = !guaranteed_view_meshlets;
 
                 let mask = &mut wanted[s_idx];
-                let mut add = |way: Way, by_meshlets: bool, biased: bool| {
-                    if let Some(v) = shader.variant_for(way, by_meshlets, biased) {
+                let mut add = |way: Way, by_meshlets: bool, biased: bool, depth_equal: bool| {
+                    if let Some(v) = shader.variant_for(way, by_meshlets, biased, depth_equal) {
                         mask.insert(v);
                     }
                     if let Some(v) = shader.through_variant(way, by_meshlets, biased) {
@@ -882,41 +954,59 @@ impl MeshPass {
                 };
 
                 if req.visibility && can_view_meshlets {
-                    add(Way::Visibility, true, false);
+                    add(Way::Visibility, true, false, false);
                 }
 
                 if req.shaded {
                     let way = Way::Shaded {
                         beside_visibility: req.visibility,
+                        depth_prepassed: req.depth_prepassed,
                         part: Part::Whole,
                     };
-                    if can_view_geometry {
-                        add(way, false, req.biased);
+                    let prepassed =
+                        req.depth_prepassed && req.cull.is_some() && shader.prepass_depth();
+                    let needs_equal = prepassed;
+                    let needs_regular =
+                        !prepassed || (!is_scene && req.cull.is_some_and(CullPlan::has_unculled));
+                    if needs_regular {
+                        if can_view_geometry {
+                            add(way, false, req.biased, false);
+                        }
+                        if can_view_meshlets && !req.visibility {
+                            add(way, true, req.biased, false);
+                        }
                     }
-                    if can_view_meshlets && !req.visibility {
-                        add(way, true, req.biased);
+                    if needs_equal {
+                        if can_view_geometry {
+                            add(way, false, req.biased, true);
+                        }
+                        if can_view_meshlets && !req.visibility {
+                            add(way, true, req.biased, true);
+                        }
                     }
                 }
 
-                if req.depth_first && shader.culled() && shader.writes_depth {
+                if req.depth_first && shader.culled() && shader.prepass_depth() {
                     let way = Way::Depth {
                         beside_visibility: false,
                     };
                     if can_view_geometry {
-                        add(way, false, req.biased);
+                        add(way, false, req.biased, false);
                     }
                     if can_view_meshlets {
-                        add(way, true, req.biased);
+                        add(way, true, req.biased, false);
                     }
                 }
 
-                if req.early_depth && shader.culled() && shader.writes_depth && can_view_geometry {
+                if req.early_depth && shader.culled() && shader.prepass_depth() && can_view_geometry
+                {
                     add(
                         Way::Depth {
                             beside_visibility: true,
                         },
                         false,
                         req.biased,
+                        false,
                     );
                 }
 
@@ -925,10 +1015,10 @@ impl MeshPass {
                         beside_visibility: req.visibility,
                     };
                     if can_view_geometry {
-                        add(way, false, req.biased);
+                        add(way, false, req.biased, false);
                     }
                     if can_view_meshlets && !req.visibility {
-                        add(way, true, req.biased);
+                        add(way, true, req.biased, false);
                     }
                 }
 
@@ -937,54 +1027,63 @@ impl MeshPass {
                         beside_visibility: req.visibility,
                     };
                     if can_view_geometry {
-                        add(way, false, req.biased);
+                        add(way, false, req.biased, false);
                     }
                     if can_view_meshlets && !req.visibility {
-                        add(way, true, req.biased);
+                        add(way, true, req.biased, false);
                     }
                 }
 
                 if (req.early_back || req.anticipate_back_faces)
                     && shader.culled()
-                    && shader.writes_depth
+                    && shader.prepass_depth()
                 {
-                    add(Way::BackFaces, false, req.biased);
+                    add(Way::BackFaces, false, req.biased, false);
                 }
 
                 if req.shadows && shader.writes_depth {
                     let can_cascade_meshlets = cascade_meshlets
                         && shader.has_meshlets
                         && shader.culled()
-                        && !mesh_is_ready_no_meshlets;
+                        && !mesh_is_ready_no_meshlets
+                        && !routed_forward;
                     let guaranteed_cascade_meshlets =
                         can_cascade_meshlets && mesh_is_ready_meshlets && !cull_fallback_possible;
                     if !guaranteed_cascade_meshlets {
-                        add(Way::Shadows(Casting::All), false, false);
+                        add(Way::Shadows(Casting::All), false, false, false);
                     }
                     if can_cascade_meshlets {
-                        add(Way::Shadows(Casting::All), true, false);
+                        add(Way::Shadows(Casting::All), true, false, false);
                     }
                 }
 
                 if req.passing && shader.has_passing {
-                    add(Way::Passing(0), false, false);
+                    add(Way::Passing(0), false, false, false);
                 }
 
                 if req.glass_depth && shader.has_glass_depth() {
-                    add(Way::GlassDepth, false, false);
+                    add(Way::GlassDepth, false, false, false);
                 }
 
                 if req.glass_backs && shader.has_backs {
-                    add(Way::GlassBacks, false, false);
+                    add(Way::GlassBacks, false, false, false);
                 }
 
                 // Frame-1 streaming anticipation: compile visibility and shadow variants in the
                 // same thread scope while meshes stream so Frame 2 doesn't stall.
-                if req.anticipate_visibility && shader.has_meshlets && !mesh_is_ready_no_meshlets {
+                if req.anticipate_visibility
+                    && shader.has_meshlets
+                    && !mesh_is_ready_no_meshlets
+                    && !routed_forward
+                {
                     mask.insert(Variant::Visibility);
                 }
                 if req.anticipate_shadows && shader.writes_depth {
-                    if mesh_shaders && shader.has_meshlets && !mesh_is_ready_no_meshlets {
+                    if mesh_shaders
+                        && shader.has_meshlets
+                        && !mesh_is_ready_no_meshlets
+                        && !routed_forward
+                    {
                         mask.insert(Variant::MeshletShadow);
                     } else {
                         mask.insert(Variant::Shadow);
@@ -992,15 +1091,17 @@ impl MeshPass {
                 }
             };
 
-            for run in &req.draws.runs {
+            for (i, run) in req.draws.runs.iter().enumerate() {
                 if run.particles.is_some() {
                     continue;
                 }
-                visit_run(run.mesh, run.shader);
+                let routed_forward = req.cull.is_some() && self.culling.run_forward(i);
+                visit_run(run.mesh, run.shader, false, routed_forward);
             }
             if req.cull.is_some() {
-                for run in self.scene.runs() {
-                    visit_run(run.mesh, run.shader);
+                for (i, run) in self.scene.runs().iter().enumerate() {
+                    let routed_forward = self.culling.scene_forward(i);
+                    visit_run(run.mesh, run.shader, true, routed_forward);
                 }
             }
         }

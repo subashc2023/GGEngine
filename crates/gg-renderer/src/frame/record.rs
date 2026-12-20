@@ -223,6 +223,7 @@ impl Recorder<'_> {
         let (at, draws) = (viewing.view_projection, data.draws);
         let way = Way::Shaded {
             beside_visibility: false,
+            depth_prepassed: false,
             part: Part::Whole,
         };
         let mut pass = (frame.render(ids.first)).expect("the graph's own images are always there");
@@ -713,7 +714,7 @@ impl Recorder<'_> {
             view_projection,
             jitter,
             atmosphere,
-            shining,
+            fog_sun,
             sky,
             tables,
             occluded,
@@ -782,7 +783,7 @@ impl Recorder<'_> {
                 fog: FogData::new(
                     data.fog,
                     sky,
-                    shining,
+                    fog_sun,
                     exposure,
                     viewing.fog_volume.map(|_| unjittered),
                 ),
@@ -831,7 +832,7 @@ impl Recorder<'_> {
                 None => (None, 0, false),
             },
         };
-        let curr_fog = FogData::new(data.fog, curr_sky_luminance, shining, exposure, None);
+        let curr_fog = FogData::new(data.fog, curr_sky_luminance, fog_sun, exposure, None);
         let curr_aerial_luminance = atmosphere
             .as_ref()
             .filter(|_| tables.is_some())
@@ -881,7 +882,7 @@ impl Recorder<'_> {
                 shadows: shadows.unwrap_or_default(),
                 shadow_places,
                 clusters,
-                fog: FogData::new(data.fog, sky_lum, shining, exposure, None),
+                fog: FogData::new(data.fog, sky_lum, fog_sun, exposure, None),
                 aerial: aerial.unwrap_or_default(),
                 probes: bounce_lit
                     .then_some(before.bounce.as_ref())
@@ -1110,8 +1111,10 @@ impl Recorder<'_> {
         }
         // Up to its glass if a pass of its own draws the glass, and the rest after it.
         let beside_visibility = matches!(drawn.opaque, Opaque::Visibility { .. });
+        let depth_prepassed = drawn.opaque.early().is_some_and(|early| early.depth_shared);
         let way = Way::Shaded {
             beside_visibility,
+            depth_prepassed,
             part: if drawn.glass.is_some() {
                 Part::BeforeGlass
             } else {
@@ -1218,6 +1221,7 @@ impl Recorder<'_> {
                 let behind = pass.upload(bytemuck::bytes_of(&behind_data))?.address();
                 let way = Way::Shaded {
                     beside_visibility,
+                    depth_prepassed: false,
                     part: Part::BehindGlass,
                 };
                 counts += meshes.draw(
@@ -1278,6 +1282,7 @@ impl Recorder<'_> {
             let born = fading.as_ref().or(born);
             let way = Way::Shaded {
                 beside_visibility,
+                depth_prepassed: false,
                 part: Part::FromGlass,
             };
             counts += meshes.draw(

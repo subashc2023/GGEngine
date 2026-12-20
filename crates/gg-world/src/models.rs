@@ -3,13 +3,15 @@
 //!
 //! The engine's `model` reads a model's file and adds what it draws to the renderer.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use gg_core::math::{DVec3, Mat4, Vec3};
 use gg_renderer::{MeshDraw, ModelMesh};
 
+use crate::ecs::node_id;
 use crate::skeleton::{Clip, Skin};
-use crate::{Component, Entity, Light, Reflect, Transform, World};
+use crate::{Component, Entity, EntityId, Light, Reflect, Transform, World};
 
 /// A model added by `Context::add_model` or loaded from text.
 ///
@@ -229,4 +231,457 @@ pub struct Part {
     pub light: Option<Light>,
     /// The index in `skins` of the skin whose joints move what it draws.
     pub skin: Option<usize>,
+}
+
+/// Process-unique nonzero identifier for [`ModelNodesCache`] instances.
+static NEXT_MODEL_NODES_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_model_nodes_id() -> u64 {
+    NEXT_MODEL_NODES_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Cached slice of a root entity's resolved model-node entities within [`ModelNodesCache::nodes`].
+#[derive(Clone, Copy, Debug)]
+struct RootSpan {
+    /// [`Entity::DEAD`] when the slot holds no cached span.
+    root: Entity,
+    model: Model,
+    start: u32,
+    len: u32,
+    /// Backing capacity allocated in [`ModelNodesCache::nodes`] for this span, preserved across
+    /// in-place shrinks so regrowing within one version reuses the span without orphaning it.
+    cap: u32,
+}
+
+impl RootSpan {
+    const NONE: Self = Self {
+        root: Entity::DEAD,
+        model: Model(0),
+        start: 0,
+        len: 0,
+        cap: 0,
+    };
+}
+
+/// Slot-indexed cache of each model root's resolved node entities for one world version.
+///
+/// Entries clear lazily whenever [`World::version`] changes and reuse existing backing memory so
+/// steady-state ticks and frames allocate nothing.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ModelNodesCache {
+    id: u64,
+    rev: u64,
+    synced: (u64, u64, (u64, u64)),
+    version: (u64, u64),
+    slots: Vec<RootSpan>,
+    occupied: Vec<u32>,
+    nodes: Vec<Option<Entity>>,
+}
+
+impl Default for ModelNodesCache {
+    fn default() -> Self {
+        Self {
+            id: next_model_nodes_id(),
+            rev: 0,
+            synced: (0, 0, (0, 0)),
+            version: (0, 0),
+            slots: Vec::new(),
+            occupied: Vec::new(),
+            nodes: Vec::new(),
+        }
+    }
+}
+
+impl Clone for ModelNodesCache {
+    fn clone(&self) -> Self {
+        Self {
+            id: next_model_nodes_id(),
+            rev: 0,
+            synced: (self.id, self.rev, self.version),
+            version: self.version,
+            slots: self.slots.clone(),
+            occupied: self.occupied.clone(),
+            nodes: self.nodes.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        if source.id != 0 && self.synced == (source.id, source.rev, source.version) {
+            return;
+        }
+        for &slot in &self.occupied {
+            self.slots[slot as usize] = RootSpan::NONE;
+        }
+        if self.slots.len() < source.slots.len() {
+            self.slots.resize(source.slots.len(), RootSpan::NONE);
+        }
+        self.occupied.clone_from(&source.occupied);
+        for &slot in &self.occupied {
+            self.slots[slot as usize] = source.slots[slot as usize];
+        }
+        self.nodes.clone_from(&source.nodes);
+        self.version = source.version;
+        self.rev = self.rev.wrapping_add(1);
+        self.synced = (source.id, source.rev, source.version);
+    }
+}
+
+impl ModelNodesCache {
+    /// Clears cached spans if `version` differs from the version they were resolved at.
+    pub fn sync(&mut self, version: (u64, u64)) {
+        if self.version != version {
+            for &slot in &self.occupied {
+                self.slots[slot as usize] = RootSpan::NONE;
+            }
+            self.occupied.clear();
+            self.nodes.clear();
+            self.version = version;
+            self.synced = (0, 0, (0, 0));
+            self.rev = self.rev.wrapping_add(1);
+        }
+    }
+
+    /// Returns `root`'s cached node slice if it matches `version`, `model`, and `parts`.
+    pub fn get(
+        &self,
+        version: (u64, u64),
+        root: Entity,
+        model: Model,
+        parts: usize,
+    ) -> Option<&[Option<Entity>]> {
+        if root == Entity::DEAD || self.version != version {
+            return None;
+        }
+        let span = *self.slots.get(root.slot())?;
+        if span.root == root && span.model == model && span.len as usize == parts {
+            let start = span.start as usize;
+            Some(&self.nodes[start..start + parts])
+        } else {
+            None
+        }
+    }
+
+    /// Returns `root`'s resolved node entities for `model`, resolving and caching on a miss.
+    pub fn resolve(
+        &mut self,
+        world: &World,
+        root: Entity,
+        id: EntityId,
+        model: Model,
+        parts: usize,
+    ) -> &[Option<Entity>] {
+        self.sync(world.version());
+        if root == Entity::DEAD {
+            return &[];
+        }
+        let slot = root.slot();
+        if let Some(&span) = self.slots.get(slot)
+            && span.root == root
+            && span.model == model
+            && span.len as usize == parts
+        {
+            let start = span.start as usize;
+            return &self.nodes[start..start + parts];
+        }
+        if self.slots.len() <= slot {
+            self.slots.resize(slot + 1, RootSpan::NONE);
+        }
+        let existing = self.slots[slot];
+        let start = if existing.root != Entity::DEAD && parts <= existing.cap as usize {
+            let start = existing.start as usize;
+            for p in 0..parts {
+                self.nodes[start + p] = node_id(id, p).and_then(|nid| world.entity(nid));
+            }
+            self.slots[slot] = RootSpan {
+                root,
+                model,
+                start: existing.start,
+                len: parts as u32,
+                cap: existing.cap,
+            };
+            start
+        } else {
+            if existing.root == Entity::DEAD {
+                self.occupied
+                    .push(u32::try_from(slot).expect("fewer than 2^32 entity slots"));
+            }
+            let start = self.nodes.len();
+            let end = start
+                .checked_add(parts)
+                .expect("fewer than 2^32 cached model nodes");
+            u32::try_from(end).expect("fewer than 2^32 cached model nodes");
+            self.nodes.reserve(parts);
+            for p in 0..parts {
+                self.nodes
+                    .push(node_id(id, p).and_then(|nid| world.entity(nid)));
+            }
+            self.slots[slot] = RootSpan {
+                root,
+                model,
+                start: start as u32,
+                len: parts as u32,
+                cap: parts as u32,
+            };
+            start
+        };
+        self.rev = self.rev.wrapping_add(1);
+        &self.nodes[start..start + parts]
+    }
+
+    /// Revision bumped on every clear, insert, update, or copy.
+    #[doc(hidden)]
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    /// Number of occupied root slots currently cached.
+    #[doc(hidden)]
+    pub fn occupied_len(&self) -> usize {
+        self.occupied.len()
+    }
+}
+
+/// Shared non-saved world resource holding resolved model-node spans for animation and skinning.
+///
+/// Read-mostly access during frame extraction runs under a shared lock while animation steps take
+/// exclusive access without locking via [`get_mut`](Self::get_mut).
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct ModelNodes {
+    inner: RwLock<ModelNodesCache>,
+}
+
+impl ModelNodes {
+    /// Acquires shared read access to the cache, recovering cleanly from poison.
+    pub fn read(&self) -> RwLockReadGuard<'_, ModelNodesCache> {
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Acquires exclusive write access to the cache, recovering cleanly from poison.
+    pub fn write(&self) -> RwLockWriteGuard<'_, ModelNodesCache> {
+        self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns mutable access to the cache without locking.
+    pub fn get_mut(&mut self) -> &mut ModelNodesCache {
+        self.inner.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Clone for ModelNodes {
+    fn clone(&self) -> Self {
+        Self {
+            inner: RwLock::new(self.read().clone()),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let source = source.read();
+        self.get_mut().clone_from(&source);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{WorldInternal, allocations};
+
+    fn sample_nodes(part_count: usize) -> Nodes {
+        let parts = (0..part_count)
+            .map(|i| Part {
+                name: Some(Arc::from(format!("part_{i}"))),
+                transform: Transform::IDENTITY,
+                parent: i.checked_sub(1),
+                primitive: None,
+                light: None,
+                skin: None,
+            })
+            .collect();
+        Nodes {
+            parts,
+            ..Nodes::default()
+        }
+    }
+
+    fn add_model(world: &mut World, name: &str, part_count: usize) -> Model {
+        world
+            .assets_mut()
+            .add_model(name.into(), name.into(), sample_nodes(part_count))
+    }
+
+    #[test]
+    fn clone_from_skips_when_synced_and_reuses_memory_without_allocating() {
+        let mut world = World::default();
+        let m1 = add_model(&mut world, "m1", 3);
+        let root_a = m1.spawn(&mut world, Transform::IDENTITY);
+        let root_b = m1.spawn(&mut world, Transform::IDENTITY);
+        let id_a = world.id(root_a).expect("alive");
+        let id_b = world.id(root_b).expect("alive");
+        let version = world.version();
+
+        let mut src = ModelNodes::default();
+        let expected_a = src.get_mut().resolve(&world, root_a, id_a, m1, 3).to_vec();
+        assert_eq!(expected_a.len(), 3);
+        assert!(expected_a.iter().all(Option::is_some));
+
+        let mut dst = ModelNodes::default();
+        dst.clone_from(&src);
+        assert_eq!(
+            dst.read().get(version, root_a, m1, 3),
+            Some(&expected_a[..])
+        );
+        let rev_after_first = dst.read().rev();
+
+        // Identical source: O(1) skip with zero allocations and unchanged rev.
+        let (allocs, ()) = allocations::counted(|| dst.clone_from(&src));
+        assert_eq!(allocs, 0);
+        assert_eq!(dst.read().rev(), rev_after_first);
+
+        // Pre-warm capacity on `dst` by syncing with both roots, then clear and re-copy with 0 allocs.
+        let expected_b = src.get_mut().resolve(&world, root_b, id_b, m1, 3).to_vec();
+        dst.clone_from(&src);
+        assert_eq!(
+            dst.read().get(version, root_b, m1, 3),
+            Some(&expected_b[..])
+        );
+
+        // Simulate a version bump + re-resolve on `src` with the same root count.
+        let extra = world.spawn(Transform::IDENTITY);
+        world.despawn(extra).expect("alive");
+        let v2 = world.version();
+        assert_ne!(v2, version);
+        src.get_mut().resolve(&world, root_a, id_a, m1, 3);
+        src.get_mut().resolve(&world, root_b, id_b, m1, 3);
+
+        let rev_before = dst.read().rev();
+        let (allocs, ()) = allocations::counted(|| dst.clone_from(&src));
+        assert_eq!(allocs, 0, "dirty clone_from reuses existing capacities");
+        assert_ne!(dst.read().rev(), rev_before);
+        assert_eq!(dst.read().get(v2, root_a, m1, 3), Some(&expected_a[..]));
+        assert_eq!(dst.read().get(v2, root_b, m1, 3), Some(&expected_b[..]));
+
+        // Cloned instance gets a fresh id so `clone_from` does not wrongly skip.
+        let cloned = src.clone();
+        assert_ne!(cloned.read().id, src.read().id);
+        let rev_before = dst.read().rev();
+        dst.clone_from(&cloned);
+        assert_ne!(dst.read().rev(), rev_before);
+    }
+
+    #[test]
+    fn version_change_invalidates_cached_spans() {
+        let mut world = World::default();
+        let model = add_model(&mut world, "m", 2);
+        let root = model.spawn(&mut world, Transform::IDENTITY);
+        let id = world.id(root).expect("alive");
+        let v1 = world.version();
+
+        let mut cache = ModelNodesCache::default();
+        let first = cache.resolve(&world, root, id, model, 2).to_vec();
+        assert_eq!(cache.get(v1, root, model, 2), Some(&first[..]));
+        assert_eq!(cache.occupied_len(), 1);
+
+        let slots_cap = cache.slots.capacity();
+        let nodes_cap = cache.nodes.capacity();
+        let occupied_cap = cache.occupied.capacity();
+
+        // Despawn part 1 -> world version changes.
+        let part1 = first[1].expect("part 1");
+        world.despawn(part1).expect("alive");
+        let v2 = world.version();
+        assert_ne!(v2, v1);
+        assert_eq!(cache.get(v2, root, model, 2), None);
+
+        cache.sync(v2);
+        assert_eq!(cache.occupied_len(), 0);
+        assert!(cache.nodes.is_empty());
+        assert_eq!(cache.slots.capacity(), slots_cap);
+        assert_eq!(cache.nodes.capacity(), nodes_cap);
+        assert_eq!(cache.occupied.capacity(), occupied_cap);
+        assert_eq!(cache.get(v1, root, model, 2), None);
+
+        let second = cache.resolve(&world, root, id, model, 2).to_vec();
+        assert_eq!(second, [first[0], None]);
+        assert_eq!(cache.get(v2, root, model, 2), Some(&second[..]));
+    }
+
+    #[test]
+    fn in_place_model_and_parts_mismatch_never_duplicates_occupied() {
+        let mut world = World::default();
+        let m4 = add_model(&mut world, "m4", 4);
+        let m2 = add_model(&mut world, "m2", 2);
+        let m2_alt = add_model(&mut world, "m2_alt", 2);
+        let m5 = add_model(&mut world, "m5", 5);
+        let root = m4.spawn(&mut world, Transform::IDENTITY);
+        let id = world.id(root).expect("alive");
+        let version = world.version();
+
+        let mut cache = ModelNodesCache::default();
+        assert_eq!(cache.resolve(&world, root, id, m4, 4).len(), 4);
+        assert_eq!(cache.occupied_len(), 1);
+        assert_eq!(cache.nodes.len(), 4);
+
+        // Smaller part count reuses span in place without appending or duplicating `occupied`.
+        assert_eq!(cache.resolve(&world, root, id, m2, 2).len(), 2);
+        assert_eq!(cache.occupied_len(), 1);
+        assert_eq!(cache.nodes.len(), 4);
+        assert_eq!(cache.slots[root.slot()].start, 0);
+        assert_eq!(cache.slots[root.slot()].len, 2);
+        assert!(cache.get(version, root, m4, 4).is_none());
+        assert!(cache.get(version, root, m2, 2).is_some());
+
+        // Same part count with another model reuses in place.
+        assert_eq!(cache.resolve(&world, root, id, m2_alt, 2).len(), 2);
+        assert_eq!(cache.occupied_len(), 1);
+        assert_eq!(cache.nodes.len(), 4);
+        assert_eq!(cache.slots[root.slot()].start, 0);
+        assert_eq!(cache.slots[root.slot()].cap, 4);
+
+        // Regrowing back to original capacity (`4 -> 2 -> 4`) reuses the original span in place
+        // instead of orphaning it and appending to `nodes`.
+        assert_eq!(cache.resolve(&world, root, id, m4, 4).len(), 4);
+        assert_eq!(cache.occupied_len(), 1);
+        assert_eq!(cache.nodes.len(), 4);
+        assert_eq!(cache.slots[root.slot()].start, 0);
+        assert_eq!(cache.slots[root.slot()].len, 4);
+        assert_eq!(cache.slots[root.slot()].cap, 4);
+        assert!(cache.get(version, root, m4, 4).is_some());
+        assert!(cache.get(version, root, m2_alt, 2).is_none());
+
+        // Larger part count appends to `nodes` but STILL does not duplicate `occupied`.
+        assert_eq!(cache.resolve(&world, root, id, m5, 5).len(), 5);
+        assert_eq!(cache.occupied_len(), 1);
+        assert_eq!(cache.nodes.len(), 9);
+        assert_eq!(cache.slots[root.slot()].start, 4);
+        assert_eq!(cache.slots[root.slot()].len, 5);
+        assert_eq!(cache.slots[root.slot()].cap, 5);
+        assert!(cache.get(version, root, m5, 5).is_some());
+
+        // Clearing via `sync` resets the occupied slot cleanly.
+        cache.sync((version.0, version.1 + 1));
+        assert_eq!(cache.occupied_len(), 0);
+        assert_eq!(cache.slots[root.slot()].root, Entity::DEAD);
+    }
+
+    #[test]
+    fn parts_zero_caches_empty_slice_and_hits() {
+        let mut world = World::default();
+        let empty = add_model(&mut world, "empty", 0);
+        let root = empty.spawn(&mut world, Transform::IDENTITY);
+        let id = world.id(root).expect("alive");
+        let version = world.version();
+
+        let mut cache = ModelNodesCache::default();
+        assert_eq!(cache.resolve(&world, root, id, empty, 0), &[]);
+        assert_eq!(cache.occupied_len(), 1);
+        assert!(cache.nodes.is_empty());
+
+        let rev_before = cache.rev();
+        assert_eq!(cache.get(version, root, empty, 0), Some(&[][..]));
+        assert_eq!(cache.resolve(&world, root, id, empty, 0), &[]);
+        assert_eq!(cache.rev(), rev_before, "zero-part hit does not bump rev");
+        assert_eq!(cache.get(version, root, empty, 1), None);
+        assert_eq!(cache.get(version, Entity::DEAD, Model(0), 0), None);
+    }
 }

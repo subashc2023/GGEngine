@@ -1604,3 +1604,454 @@ fn displaced_walkerless_worker_and_extreme_search_coords_do_not_panic() {
     tick(&mut world, &mut number, 2);
     assert!(world.get::<Walker>(walker).expect("alive").stuck);
 }
+
+/// Per-level open-job counts stay exact across scans, claims, releases, contests, done/repeat,
+/// priority/kind/despawn edits, and let idle workers skip levels with no open jobs of their kinds.
+#[test]
+fn board_open_counts_stay_exact_and_skip_empty_levels() {
+    use std::cell::Cell;
+
+    let (mut world, grid) = grid(&ROOMS);
+    let open_job = world.spawn(Job {
+        grid: Some(grid),
+        kind: 0,
+        priority: 1,
+        at: [1, 1],
+        work: 1,
+        ..Job::default()
+    });
+    let repeat_job = world.spawn(Job {
+        grid: Some(grid),
+        kind: 1,
+        priority: 2,
+        at: [2, 2],
+        work: 1,
+        repeat: true,
+        ..Job::default()
+    });
+    // Priority 5 level full of non-open jobs (done, claimed, unready haul) across several chunks.
+    let done_job = world.spawn(Job {
+        grid: Some(grid),
+        kind: 0,
+        priority: 5,
+        at: [3, 1],
+        done: true,
+        ..Job::default()
+    });
+    let empty_stock = stock(&mut world, grid, [6, 1], 1, 0);
+    let dest_stock = stock(&mut world, grid, [7, 1], 1, 0);
+    let unready_haul = world.spawn((
+        Job {
+            grid: Some(grid),
+            kind: 0,
+            priority: 5,
+            at: [6, 1],
+            ..Job::default()
+        },
+        Haul {
+            from: Some(empty_stock),
+            into: Some(dest_stock),
+            to: [7, 1],
+            count: 3,
+        },
+    ));
+    let mut board = work::Board::default();
+    board.scan(&world, grid);
+    board.assert_open_counts(&world, grid);
+
+    // Idle worker of kind 2 has zero open jobs anywhere: zero `open` probes across all levels.
+    let probes = Cell::new(0usize);
+    let none = board.best(grid, [1, 1], 1 << 2, None, |job| {
+        probes.set(probes.get() + 1);
+        work::open(&world, job)
+    });
+    assert_eq!(none, None);
+    assert_eq!(probes.get(), 0, "skipped every level without probing jobs");
+
+    // Worker of kind 0 skips priority 5 (0 open kind-0 jobs) and picks priority 1 directly.
+    probes.set(0);
+    let picked = board.best(grid, [1, 1], 1 << 0, None, |job| {
+        probes.set(probes.get() + 1);
+        work::open(&world, job)
+    });
+    assert_eq!(picked, Some(open_job));
+    assert_eq!(probes.get(), 1, "probed only the open job in priority 1");
+
+    // Edits to priority, kind, done, and despawn preserve exact open counts without moving
+    // unchanged jobs.
+    let moved_before = board.moved;
+    board.scan(&world, grid);
+    assert_eq!(board.moved, moved_before);
+    board.assert_open_counts(&world, grid);
+
+    world.get_mut::<Job>(open_job).expect("alive").priority = 5;
+    world.get_mut::<Job>(repeat_job).expect("alive").kind = 3;
+    world.despawn(done_job).expect("alive");
+    world.despawn(unready_haul).expect("alive");
+    board.scan(&world, grid);
+    board.assert_open_counts(&world, grid);
+
+    // Full colony tick lifecycle: claim -> release (stuck) -> contest -> done/repeat.
+    let (mut world, grid) = self::grid(&ROOMS);
+    let worker_a = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 128,
+            ..Walker::on(Some(grid), [1, 1])
+        },
+        Worker::of(0b11),
+    ));
+    let job_done = world.spawn(Job {
+        grid: Some(grid),
+        kind: 0,
+        priority: 2,
+        at: [1, 1],
+        work: 1,
+        repeat: false,
+        ..Job::default()
+    });
+    let job_repeat = world.spawn(Job {
+        grid: Some(grid),
+        kind: 1,
+        priority: 1,
+        at: [2, 1],
+        work: 1,
+        repeat: true,
+        ..Job::default()
+    });
+    // Out-of-reach job in the walled-off corridor below: claimed then released on stuck.
+    let job_unreachable = world.spawn(Job {
+        grid: Some(grid),
+        kind: 0,
+        priority: 0,
+        at: [4, 5],
+        work: 2,
+        ..Job::default()
+    });
+    let mut number = 0;
+    for _ in 0..20 {
+        tick(&mut world, &mut number, 1);
+        world
+            .resource::<Colony>()
+            .expect("colony")
+            .board
+            .assert_open_counts(&world, grid);
+    }
+    assert!(world.get::<Job>(job_done).expect("alive").done);
+    assert!(!world.get::<Job>(job_repeat).expect("alive").done);
+    assert!(world.get::<Job>(job_repeat).expect("alive").times >= 1);
+
+    // Contest: another worker claims `job_repeat` via edit while `worker_a` or nobody holds it.
+    let worker_b = world.spawn((
+        Transform::IDENTITY,
+        Walker::on(Some(grid), [2, 1]),
+        Worker {
+            kinds: 0b11,
+            job: Some(job_repeat),
+            ..Worker::default()
+        },
+    ));
+    let _ = (worker_a, worker_b, job_unreachable);
+    for _ in 0..8 {
+        tick(&mut world, &mut number, 1);
+        world
+            .resource::<Colony>()
+            .expect("colony")
+            .board
+            .assert_open_counts(&world, grid);
+    }
+}
+
+/// Mid-tick haul stock empty and refill immediately refresh open-job counts before `Colony::pick`
+/// runs on the same tick.
+#[test]
+fn mid_tick_haul_stock_empty_and_refill_refresh_open_counts() {
+    // Part 1: mid-tick refill of an empty intermediate stock makes a downstream haul claimable
+    // by an idle worker on the exact same tick.
+    let (mut world, grid) = grid(&ROOMS);
+    let src = stock(&mut world, grid, [1, 1], 1, 0);
+    let mid = stock(&mut world, grid, [2, 1], 1, 0);
+    let dest = stock(&mut world, grid, [3, 1], 1, 0);
+    let h1 = world.spawn((
+        Job {
+            grid: Some(grid),
+            kind: 0,
+            priority: 1,
+            at: [1, 1],
+            touch: true,
+            work: 1,
+            ..Job::default()
+        },
+        Haul {
+            from: Some(src),
+            into: Some(mid),
+            to: [2, 1],
+            count: 5,
+        },
+    ));
+    let h2 = world.spawn((
+        Job {
+            grid: Some(grid),
+            kind: 0,
+            priority: 1,
+            at: [2, 1],
+            touch: true,
+            work: 1,
+            ..Job::default()
+        },
+        Haul {
+            from: Some(mid),
+            into: Some(dest),
+            to: [3, 1],
+            count: 5,
+        },
+    ));
+    let carrier = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            goal: Some([2, 1]),
+            touch: true,
+            arrived: true,
+            ..Walker::on(Some(grid), [2, 1])
+        },
+        Worker {
+            kinds: 1,
+            job: Some(h1),
+            load: 5,
+            load_kind: 1,
+            ..Worker::default()
+        },
+    ));
+    world.get_mut::<Job>(h1).expect("alive").claimant = Some(carrier);
+    let idle = world.spawn((
+        Transform::IDENTITY,
+        Walker::on(Some(grid), [2, 2]),
+        Worker::of(1),
+    ));
+
+    let mut number = 0;
+    tick(&mut world, &mut number, 1);
+    assert_eq!(world.get::<Stock>(mid).expect("alive").count, 5);
+    assert!(world.get::<Job>(h1).expect("alive").done);
+    assert_eq!(
+        world.get::<Worker>(idle).expect("alive").job,
+        Some(h2),
+        "idle worker claimed downstream haul on the exact tick its source stock refilled"
+    );
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, grid);
+
+    // Part 2: mid-tick emptying of a shared source stock removes another haul from open counts
+    // before an idle worker picks on the same tick.
+    let (mut world, grid) = self::grid(&ROOMS);
+    let shared = stock(&mut world, grid, [1, 1], 1, 5);
+    let d1 = stock(&mut world, grid, [2, 1], 1, 0);
+    let d2 = stock(&mut world, grid, [3, 1], 1, 0);
+    let first = world.spawn((
+        Job {
+            grid: Some(grid),
+            kind: 0,
+            priority: 1,
+            at: [1, 1],
+            touch: true,
+            work: 4,
+            ..Job::default()
+        },
+        Haul {
+            from: Some(shared),
+            into: Some(d1),
+            to: [2, 1],
+            count: 5,
+        },
+    ));
+    let second = world.spawn((
+        Job {
+            grid: Some(grid),
+            kind: 0,
+            priority: 1,
+            at: [1, 1],
+            touch: true,
+            work: 4,
+            ..Job::default()
+        },
+        Haul {
+            from: Some(shared),
+            into: Some(d2),
+            to: [3, 1],
+            count: 5,
+        },
+    ));
+    let picker = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            goal: Some([1, 1]),
+            touch: true,
+            arrived: true,
+            ..Walker::on(Some(grid), [1, 1])
+        },
+        Worker {
+            kinds: 1,
+            job: Some(first),
+            ..Worker::default()
+        },
+    ));
+    world.get_mut::<Job>(first).expect("alive").claimant = Some(picker);
+    let bystander = world.spawn((
+        Transform::IDENTITY,
+        Walker::on(Some(grid), [2, 2]),
+        Worker::of(1),
+    ));
+
+    let mut number = 0;
+    tick(&mut world, &mut number, 1);
+    assert_eq!(world.get::<Stock>(shared).expect("alive").count, 0);
+    assert_eq!(world.get::<Worker>(picker).expect("alive").load, 5);
+    assert_eq!(
+        world.get::<Worker>(bystander).expect("alive").job,
+        None,
+        "emptied source stock invalidated sibling haul before pick"
+    );
+    assert_eq!(world.get::<Job>(second).expect("alive").claimant, None);
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, grid);
+}
+
+/// `BlockPool` retains only the peak block count across `LOWS` searches, reuses blocks across
+/// distinct `Low` instances, and handles `current_stamp` `u32::MAX -> 0 -> 1` wraparound.
+#[test]
+fn block_pool_shares_peak_across_lows_and_handles_stamp_wraparound() {
+    let (world, grid) = tile_world(&[]);
+    let source = grid::Source::of(&world, grid, None, TileEdits::default()).expect("source");
+    let mut regions = regions::Regions::default();
+    let mut high = search::High::default();
+    let mut corridor = Vec::new();
+    // 40 chunks east (1,280 tiles): exceeds `POOL_ROOM` (32) so pool grows to corridor peak.
+    let ends = [[0, 0], [1279, 0]];
+    assert!(high.corridor(&mut regions, &source, ends, false, &mut corridor));
+    let mut unique_chunks: Vec<ChunkKey> = corridor.iter().map(|r| r.chunk).collect();
+    unique_chunks.sort_unstable();
+    unique_chunks.dedup();
+    let peak = unique_chunks.len();
+    assert!(peak >= 40, "expected >= 40 chunks, got {peak}");
+
+    let mut pool = search::BlockPool::default();
+    pool.warm(search::POOL_ROOM);
+    assert_eq!(pool.len(), search::POOL_ROOM);
+
+    let mut lows: Vec<search::Low> = (0..LOWS).map(|_| search::Low::default()).collect();
+    let mut baseline = Vec::new();
+    for (i, low) in lows.iter_mut().enumerate() {
+        let mut runs = Vec::new();
+        assert!(low.path(&pool, &regions, &source, ends, false, &corridor, &mut runs));
+        if i == 0 {
+            baseline = runs;
+        } else {
+            assert_eq!(runs, baseline, "low {i} found identical path");
+        }
+        assert_eq!(
+            pool.len(),
+            peak,
+            "pool holds peak of one search ({peak}), not LOWS * peak"
+        );
+    }
+    assert!(pool.len() < LOWS * peak);
+
+    // Cross-`Low` reuse of a single block in the same chunk produces exact paths without
+    // allocating a second block or leaking stale stamps.
+    let mut tiny_pool = search::BlockPool::default();
+    tiny_pool.warm(1);
+    let mut low_a = search::Low::default();
+    let mut low_b = search::Low::default();
+    let mut short_corridor = Vec::new();
+    let mut runs_a = Vec::new();
+    let mut runs_b = Vec::new();
+    assert!(high.corridor(
+        &mut regions,
+        &source,
+        [[1, 1], [10, 5]],
+        false,
+        &mut short_corridor,
+    ));
+    assert!(low_a.path(
+        &tiny_pool,
+        &regions,
+        &source,
+        [[1, 1], [10, 5]],
+        false,
+        &short_corridor,
+        &mut runs_a,
+    ));
+    assert_eq!(tiny_pool.len(), 1);
+    assert!(high.corridor(
+        &mut regions,
+        &source,
+        [[10, 5], [2, 12]],
+        false,
+        &mut short_corridor,
+    ));
+    assert!(low_b.path(
+        &tiny_pool,
+        &regions,
+        &source,
+        [[10, 5], [2, 12]],
+        false,
+        &short_corridor,
+        &mut runs_b,
+    ));
+    assert_eq!(
+        tiny_pool.len(),
+        1,
+        "reused the single block across Low instances"
+    );
+    assert!(!runs_b.is_empty());
+
+    // `current_stamp` wraparound (`u32::MAX -> 0 -> 1`) clears tile stamps and finds the exact
+    // same path as a fresh search.
+    pool.prime_stamp_wrap();
+    let mut wrapped = Vec::new();
+    assert!(lows[0].path(
+        &pool,
+        &regions,
+        &source,
+        ends,
+        false,
+        &corridor,
+        &mut wrapped,
+    ));
+    assert_eq!(wrapped, baseline, "post-wraparound path matches baseline");
+    assert_eq!(pool.len(), peak);
+
+    let mut after_wrap = Vec::new();
+    assert!(lows[1].path(
+        &pool,
+        &regions,
+        &source,
+        ends,
+        false,
+        &corridor,
+        &mut after_wrap,
+    ));
+    assert_eq!(after_wrap, baseline);
+    assert_eq!(pool.len(), peak);
+
+    // End-to-end colony step warms and reuses `Colony::pool` and accounts for it in `bytes()`.
+    let (mut world, grid) = tile_world(&[]);
+    let walker = Walker {
+        goal: Some([1279, 0]),
+        speed: 0,
+        ..Walker::on(Some(grid), [0, 0])
+    };
+    world.spawn((Transform::IDENTITY, walker));
+    let mut number = 0;
+    tick(&mut world, &mut number, 2);
+    let colony = world.resource::<Colony>().expect("colony");
+    assert!(colony.pool.len() >= 40, "pool grew to serve long corridor");
+    assert!(colony.pool.len() < LOWS * 40);
+    assert!(colony.bytes() >= colony.pool.bytes());
+}

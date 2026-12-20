@@ -235,6 +235,15 @@ Each phase's milestones, and what each deferred, are in git history.
   checks, evicted cell text drop and cell asset refcount unloading; bulk `TileEditsBatch`,
   chunk-indexed `FootprintIndex`, room-scoped roof and `TileFields` outdoors invalidation, and CSR
   `HurtGrid` hitbox resolution (2026-12-19)
+- **Hot-frame rendering, light indexing, sprite sorting and ECS/colony scale sweep**: forward
+  `CompareOp::EQUAL` depth reuse across `DepthFirst` and `Visibility` passes with SPIR-V discard
+  detection and sharp-bilinear `sprite_cut` parity, large-triangle forward routing, rough-glass-only
+  behind-glass mip pyramid, and mirrored opaque draw coalescing; incremental multi-scale 3D light
+  spatial index, single-pass `LightSummary`, sticky >4,096 hysteresis, and per-cluster top-128
+  bitonic light cap; `Table::is_id_sorted`, zero-alloc LSD radix sprite sorting, `all_placed` GPU
+  sprite fast path, `World::spawn_batch`, and bulk columnar scene commits; shared slot-indexed
+  `ModelNodes` cache across animation and skinning, per-level colony open-job counts, and shared
+  tile-search `BlockPool` (2026-12-20)
 
 ## Open
 

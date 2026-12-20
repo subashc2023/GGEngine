@@ -13,9 +13,10 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, Draws, Lod, Lods, Material, Mesh, MeshDraw, Meshes, Mipmaps, ModelMesh, ModelVertex,
-    PackedVertex, Projection, RenderData, RenderLight, Renderer, Sampler, Settings, ShadowDrawn,
-    ShadowMoved, ShadowQuality, SkinVertex, Sprite, Tonemapper, ViewMode, Viewpoint,
+    AlphaMode, AmbientOcclusion, Draws, Lod, Lods, Material, Mesh, MeshDraw, Meshes, Mipmaps,
+    ModelMesh, ModelVertex, PackedVertex, Projection, Reflections, RenderData, RenderLight,
+    Renderer, Sampler, Settings, ShadowDrawn, ShadowMoved, ShadowQuality, SkinVertex, SkyImage,
+    Sprite, Tonemapper, ViewMode, Viewpoint,
 };
 
 use crate::support::*;
@@ -1786,4 +1787,149 @@ pub(crate) fn shadowed_models_match_their_reference() {
     };
     render_without_ui(&mut renderer, data);
     check(renderer, "shadowed_models", WIDTH, HEIGHT);
+}
+
+/// A large 1-meshlet quad (`> 8192` px/triangle) routes to forward rasterization beside a dense
+/// multi-meshlet sphere in the visibility buffer, sharing `"view depth"` / `"view normals"` with no
+/// separate `"opaque depth"` / `"opaque normals"` / `"opaque motion"` targets and matching forward
+/// rendering.
+pub(crate) fn large_triangle_quad_routes_forward_beside_dense_meshlet_sphere() {
+    const SIZE: u32 = 192;
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 2.0, 4.0),
+        rotation: Quat::from_rotation_x(-0.42),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let render_scene = |visibility_buffer: bool| {
+        let cfg = Settings {
+            visibility_buffer,
+            ..settings(None)
+        };
+        let mut renderer =
+            Renderer::headless_on(&harness::instance(), &cfg, SIZE, SIZE).expect("a renderer");
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.3; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(3.0),
+            ..sun(Vec3::new(0.8, -1.0, -0.5), Some(20.0))
+        }];
+        stores.ambient_occlusion = Some(AmbientOcclusion::default());
+        stores.reflections = Some(Reflections::default());
+
+        // 1-meshlet quad: scaled 20x20, ~277k px/triangle >> 8192 -> routes forward.
+        let corner = |[x, y]: [f32; 2], uv: [f32; 2]| ModelVertex {
+            position: Vec3::new(x, y, 0.0),
+            uv: Vec2::from(uv),
+            color: Vec4::ONE,
+            normal: Vec3::Z,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        };
+        let corners = [
+            corner([-0.5, -0.5], [0.0, 1.0]),
+            corner([0.5, -0.5], [1.0, 1.0]),
+            corner([0.5, 0.5], [1.0, 0.0]),
+            corner([-0.5, 0.5], [0.0, 0.0]),
+        ];
+        let mut quad_mesh =
+            ModelMesh::pack("large quad", &corners, vec![0, 1, 2, 2, 3, 0], Vec::new())
+                .expect("quad");
+        cut_meshlets(&mut quad_mesh);
+        assert_eq!(quad_mesh.meshlets.levels[0][1], 1);
+        let quad = stores
+            .meshes
+            .add_model("large quad", &quad_mesh)
+            .expect("quad mesh");
+
+        // Dense sphere: 4096 triangles (> 32 meshlets) -> stays in the visibility buffer.
+        let (verts, indices) = sphere_of(0.8, 32, 64);
+        let mut ball_mesh =
+            ModelMesh::pack("dense sphere", &verts, indices, Vec::new()).expect("sphere");
+        cut_meshlets(&mut ball_mesh);
+        assert!(ball_mesh.meshlets.levels[0][1] > 8);
+        let ball = stores
+            .meshes
+            .add_model("dense sphere", &ball_mesh)
+            .expect("sphere mesh");
+
+        let floor_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.75, 0.75, 0.75, 1.0),
+            workflow: metallic(0.0, 0.25),
+            ..Material::default()
+        });
+        let ball_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.2, 0.45, 0.9, 1.0),
+            workflow: metallic(0.0, 0.3),
+            ..Material::default()
+        });
+        let floor =
+            MeshDraw::with_material(quad, floor_mat, &stores.materials, &mut stores.shaders);
+        let sphere =
+            MeshDraw::with_material(ball, ball_mat, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 0.85, 0.0)),
+            &sphere,
+            0,
+        );
+
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..3 {
+            let data = RenderData {
+                list_images: true,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let images: Vec<String> = renderer
+            .images()
+            .iter()
+            .map(|image| image.name.to_owned())
+            .collect();
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        (images, pixels)
+    };
+
+    let (vis_images, vis_pixels) = render_scene(true);
+    let has = |name: &str| vis_images.iter().any(|img| img == name);
+    assert!(
+        has("view visibility"),
+        "dense sphere uses visibility buffer"
+    );
+    assert!(has("view depth"));
+    assert!(has("view normals"));
+    assert!(
+        !has("opaque depth"),
+        "routed-forward model quad shares view depth: {vis_images:?}"
+    );
+    assert!(
+        !has("opaque normals"),
+        "routed-forward model quad shares view normals: {vis_images:?}"
+    );
+    assert!(
+        !has("opaque motion"),
+        "routed-forward model quad shares view motion: {vis_images:?}"
+    );
+
+    let (_, fwd_pixels) = render_scene(false);
+    let diff = linear_distance(&vis_pixels, &fwd_pixels);
+    assert!(
+        diff < 0.02,
+        "visibility + large-triangle forward routing diverged from forward: {diff:.4}"
+    );
+    let center = pixel_at(&vis_pixels, SIZE, [SIZE / 2, SIZE / 2]);
+    assert!(
+        !close(center, CLEARED),
+        "sphere should be drawn: {center:?}"
+    );
 }

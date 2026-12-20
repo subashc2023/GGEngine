@@ -102,6 +102,12 @@ impl Ends {
         }
     }
 
+    /// Whether a haul with these ends may be claimed: `count` isn't 0, `from` holds items and
+    /// `into` is a stock of their kind.
+    pub(crate) fn ready(&self) -> bool {
+        self.hold(false, 0)
+    }
+
     /// Whether a worker may go on with it: one carrying a load of `kind` needs `into` a stock of
     /// that kind, and one not carrying needs the haul ready to pick up.
     pub(crate) fn hold(&self, carrying: bool, kind: u32) -> bool {
@@ -113,12 +119,20 @@ impl Ends {
     }
 }
 
+/// What [`take`] took from a haul's source stock, and whether that emptied it.
+pub(crate) struct Taken {
+    pub(crate) load: Stock,
+    /// The source entity if taking emptied its stock.
+    pub(crate) emptied: Option<Entity>,
+}
+
 /// Takes from haul `job`'s source what its worker carries: up to its `count` items, if both ends
-/// are stocks of one kind. Returns the load, whose count may be 0.
-pub(crate) fn take(world: &mut World, job: Entity) -> Option<Stock> {
+/// are stocks of one kind. Returns the load, whose count may be 0, and whether its source emptied.
+pub(crate) fn take(world: &mut World, job: Entity) -> Option<Taken> {
     let haul = *world.get::<Haul>(job)?;
+    let from_entity = haul.from?;
     let kind = world.get::<Stock>(haul.into?)?.kind;
-    let from = world.get_mut::<Stock>(haul.from?)?;
+    let from = world.get_mut::<Stock>(from_entity)?;
     if from.kind != kind {
         return None;
     }
@@ -126,28 +140,58 @@ pub(crate) fn take(world: &mut World, job: Entity) -> Option<Stock> {
     if count > 0 {
         from.count -= count;
     }
-    Some(Stock { kind, count })
+    let emptied = (count > 0 && from.count == 0).then_some(from_entity);
+    Some(Taken {
+        load: Stock { kind, count },
+        emptied,
+    })
+}
+
+/// Whether [`deliver`] placed the worker's load, and whether it refilled an empty destination.
+pub(crate) struct Delivered {
+    pub(crate) ok: bool,
+    /// The destination entity if delivery refilled it from empty.
+    pub(crate) refilled: Option<Entity>,
 }
 
 /// Adds `worker`'s load to haul `job`'s destination, if `job` is a haul. Returns whether the load
-/// went in: true for a job that isn't a haul, false for a destination that isn't a stock of the
-/// load's kind or would pass `u32::MAX` items.
-pub(crate) fn deliver(world: &mut World, worker: Entity, job: Entity) -> bool {
+/// went in and whether that refilled an empty stock: `ok` is true for a job that isn't a haul,
+/// false for a destination that isn't a stock of the load's kind or would pass `u32::MAX` items.
+pub(crate) fn deliver(world: &mut World, worker: Entity, job: Entity) -> Delivered {
     let Some(&Haul { into, .. }) = world.get::<Haul>(job) else {
-        return true;
+        return Delivered {
+            ok: true,
+            refilled: None,
+        };
     };
     let held = world.get::<Worker>(worker).expect("a worker");
     let (count, kind) = (held.load, held.load_kind);
-    let into = into.and_then(|into| world.get_mut::<Stock>(into));
-    let Some(into) = into.filter(|into| into.kind == kind) else {
-        return false;
+    let Some(into_entity) = into else {
+        return Delivered {
+            ok: false,
+            refilled: None,
+        };
     };
-    let Some(sum) = into.count.checked_add(count) else {
-        return false;
+    let Some(into_stock) = world
+        .get_mut::<Stock>(into_entity)
+        .filter(|into| into.kind == kind)
+    else {
+        return Delivered {
+            ok: false,
+            refilled: None,
+        };
     };
-    into.count = sum;
+    let Some(sum) = into_stock.count.checked_add(count) else {
+        return Delivered {
+            ok: false,
+            refilled: None,
+        };
+    };
+    let was_empty = into_stock.count == 0;
+    into_stock.count = sum;
+    let refilled = (was_empty && sum > 0).then_some(into_entity);
     world.get_mut::<Worker>(worker).expect("a worker").load = 0;
-    true
+    Delivered { ok: true, refilled }
 }
 
 /// Puts down what `worker` carries, if anything, as a new [`Stock`] on the tile its walker is on:

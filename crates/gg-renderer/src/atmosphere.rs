@@ -26,7 +26,8 @@ use gg_gpu::{
     Pipeline, StorageImage, Target,
 };
 
-use crate::{RenderLight, RenderLightKind, Viewpoint, parallel, sky, taa};
+use crate::light::LightSummary;
+use crate::{Viewpoint, parallel, sky, taa};
 
 static COMPUTE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere.spv"));
 static SKY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere_sky.spv"));
@@ -151,9 +152,6 @@ pub(crate) const SAMPLES: u32 = 64;
 /// Threads across and down per table workgroup, the same as in `atmosphere.slang`.
 const GROUP: u32 = 8;
 
-/// Rec. 709's luminance of linear RGB. It picks the brightest light.
-const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
-
 /// The atmosphere as a frame lights and sees it: its sun and the viewer's height.
 ///
 /// The sun is the frame's brightest shining directional light, the first among equals.
@@ -174,38 +172,24 @@ pub(crate) struct Seen {
     sunlight: Vec3,
 }
 
-/// Whether `light` is a sun: directional, of some light, shining some way.
-fn shines(light: &RenderLight) -> bool {
-    light.kind == RenderLightKind::Directional
-        && light.color.cmpgt(Vec3::ZERO).any()
-        && light.direction.try_normalize().is_some()
-}
-
 impl Seen {
     pub(crate) fn new(
         atmosphere: Atmosphere,
-        lights: &[RenderLight],
+        lights: &LightSummary,
         viewpoint: &Viewpoint,
     ) -> Self {
-        let luminance = |light: &RenderLight| light.color.dot(LUMINANCE);
-        let sun = (lights.iter().enumerate())
-            .filter(|(_, light)| shines(light))
-            .reduce(|best, next| {
-                if luminance(next.1) > luminance(best.1) {
-                    next
-                } else {
-                    best
-                }
-            })
-            .map(|(i, _)| i);
-        let (to_sun, illuminance, tint) = match sun {
-            Some(i) => {
-                let light = &lights[i];
-                let brightest = light.color.max_element();
-                let to_sun = -light.direction.normalize();
-                (to_sun, brightest, (light.color / brightest).max(Vec3::ZERO))
+        let (sun, to_sun, illuminance, tint) = match lights.brightest_directional {
+            Some(brightest) => {
+                let max = brightest.color.max_element();
+                let to_sun = -brightest.direction;
+                (
+                    Some(brightest.index),
+                    to_sun,
+                    max,
+                    (brightest.color / max).max(Vec3::ZERO),
+                )
             }
-            None => (Vec3::Y, 0.0, Vec3::ZERO),
+            None => (None, Vec3::Y, 0.0, Vec3::ZERO),
         };
         let height = ((f64::from(atmosphere.altitude) + viewpoint.position.y) as f32)
             .clamp(OFFSET * 1000.0, (TOP - GROUND - OFFSET) * 1000.0);
@@ -228,6 +212,16 @@ impl Seen {
         self.illuminance
     }
 
+    /// The sun's index among the frame's lights, if one shines.
+    pub(crate) fn sun_index(&self) -> Option<usize> {
+        self.sun
+    }
+
+    /// What of the sun's light reaches the viewer, per channel: see [`sunlight`].
+    pub(crate) fn sunlight(&self) -> Vec3 {
+        self.sunlight
+    }
+
     /// Whether it dims one of the frame's lights: the sun's.
     pub(crate) fn dims(&self) -> bool {
         self.sun.is_some()
@@ -236,14 +230,6 @@ impl Seen {
     /// Whether its sun has set: a light stands for it, and none of its light reaches the viewer.
     pub(crate) fn set(&self) -> bool {
         self.sun.is_some() && self.sunlight == Vec3::ZERO
-    }
-
-    /// Dims the sun's light among `lights` by [`sunlight`]. `lights` are the frame's lights it was
-    /// seen under.
-    pub(crate) fn dim(&self, lights: &mut [RenderLight]) {
-        if let Some(sun) = self.sun {
-            lights[sun].color *= self.sunlight;
-        }
     }
 
     /// The cosine of the angle from the sun's center to its disk's edge.
@@ -861,7 +847,7 @@ mod tests {
     use gg_core::math::{DVec3, Quat, to_radians};
 
     use super::*;
-    use crate::Projection;
+    use crate::{Projection, RenderLight, RenderLightKind};
 
     fn viewpoint(height: f32) -> Viewpoint {
         Viewpoint {
@@ -978,12 +964,18 @@ mod tests {
             directional(down, Vec3::new(1.0e5, 0.9e5, 0.8e5)),
             directional(Vec3::NEG_X, Vec3::new(1.0e5, 0.9e5, 0.8e5)),
         ];
-        let seen = Seen::new(Atmosphere::EARTH, &lights, &viewpoint(1.7));
+        let seen = Seen::new(
+            Atmosphere::EARTH,
+            &LightSummary::scan(&lights),
+            &viewpoint(1.7),
+        );
         assert_eq!(seen.sun, Some(3), "past the brighter that shines no way");
         assert_eq!(seen.illuminance(), 1.0e5);
         assert_eq!(seen.tint, Vec3::new(1.0, 0.9, 0.8));
         let before = lights.clone();
-        seen.dim(&mut lights);
+        if let Some(sun) = seen.sun_index() {
+            lights[sun].color *= seen.sunlight();
+        }
         let through = transmittance(&Atmosphere::EARTH, GROUND + 0.01, 1.0);
         assert!(
             lights[3].color.abs_diff_eq(before[3].color * through, 1.0),
@@ -993,17 +985,26 @@ mod tests {
         assert_eq!(lights[..3], before[..3]);
         assert_eq!(lights[4], before[4]);
         // A low sun is dimmer and redder; a set sun is out.
-        let low = Seen::new(Atmosphere::EARTH, &[lights[4]], &viewpoint(1.7)).sunlight;
+        let low = Seen::new(
+            Atmosphere::EARTH,
+            &LightSummary::scan(&[lights[4]]),
+            &viewpoint(1.7),
+        )
+        .sunlight;
         assert!(
             low.x < through.x && low.z / low.x < through.z / through.x,
             "{low}"
         );
         let set = directional(Vec3::new(1.0, 0.1, 0.0), Vec3::ONE);
-        let night = Seen::new(Atmosphere::EARTH, &[set], &viewpoint(1.7));
+        let night = Seen::new(
+            Atmosphere::EARTH,
+            &LightSummary::scan(&[set]),
+            &viewpoint(1.7),
+        );
         assert_eq!(night.sunlight, Vec3::ZERO);
         assert!(night.set() && !seen.set(), "set at night alone");
         // Without a sun, none.
-        let dark = Seen::new(Atmosphere::EARTH, &[], &viewpoint(1.7));
+        let dark = Seen::new(Atmosphere::EARTH, &LightSummary::scan(&[]), &viewpoint(1.7));
         assert_eq!((dark.sun, dark.illuminance()), (None, 0.0));
     }
 
@@ -1034,7 +1035,12 @@ mod tests {
             directional(way, color)
         };
         let lit = |light: RenderLight, height: f32, atmosphere: Atmosphere| {
-            Seen::new(atmosphere, &[light], &viewpoint(height)).lit()
+            Seen::new(
+                atmosphere,
+                &LightSummary::scan(&[light]),
+                &viewpoint(height),
+            )
+            .lit()
         };
         let earth = Atmosphere::EARTH;
         let held = lit(sun(0.5, Vec3::ONE), 10.0, earth);
@@ -1068,7 +1074,11 @@ mod tests {
         let sun = directional(Vec3::new(0.3, -0.8, 0.2), Vec3::splat(100_000.0));
         let seen = |atmosphere, height, to_sun: Vec3| {
             let light = directional(-to_sun, Vec3::splat(100_000.0));
-            Seen::new(atmosphere, &[light], &viewpoint(height))
+            Seen::new(
+                atmosphere,
+                &LightSummary::scan(&[light]),
+                &viewpoint(height),
+            )
         };
         let ways = viewpoint(2.0).ways_from_clip(1.5);
         let turned = Viewpoint {

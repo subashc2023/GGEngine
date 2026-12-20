@@ -2928,20 +2928,12 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
                     }
                 } else {
                     uint* at_bits = (uint*)frame.lights + frame.clusters.bits;
-                    uint first = at_bits[2u * found_cluster];
-                    uint end = at_bits[2u * found_cluster + 1u];
-                    uint words =
-                        2u * frame.clusters.across * frame.clusters.down * frame.clusters.slices
+                    uint count = at_bits[found_cluster];
+                    uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
                         + found_cluster * frame.clusters.words;
-                    for (uint word = first; word < end; word++) {
-                        uint bits = at_bits[words + word];
-                        while (bits != 0u) {
-                            uint bit = firstbitlow(bits);
-                            bits &= bits - 1u;
-                            direct += reflected(frame.lights, push.coat, lit,
-                                                everywhere + word * 32u + bit, shadowing,
-                                                sun_shadow, true);
-                        }
+                    for (uint k = 0u; k < count; k++) {
+                        direct += reflected(frame.lights, push.coat, lit, at_bits[base + k],
+                                            shadowing, sun_shadow, true);
                     }
                 }
             }

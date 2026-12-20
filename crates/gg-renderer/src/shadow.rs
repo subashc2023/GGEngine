@@ -41,7 +41,7 @@ use gg_core::math::camera::rh::view;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4, libm};
 use gg_gpu::{DepthImage, Device, Target};
 
-use crate::{Projection, RenderLight, RenderLightKind, Viewpoint};
+use crate::{Projection, Viewpoint};
 
 mod cache;
 
@@ -59,7 +59,8 @@ pub(crate) const OUTLINE: usize = 6;
 ///
 /// Most of shadows' cost is drawing what casts them, once for each of the four maps that it's in.
 /// So `Low` leaves out what's too small to see cast, and the maps' size matters mostly to their
-/// memory. Every quality reaches as far as the light says ([`RenderLight::shadow_distance`]),
+/// memory. Every quality reaches as far as the light says
+/// ([`RenderLight::shadow_distance`](crate::RenderLight::shadow_distance)),
 /// because a camera far from what it shows would lose all its shadows with the reach.
 ///
 /// The memory given is the four maps of what holds still. Once something that casts moves, four
@@ -125,25 +126,9 @@ const FADE_FROM: f32 = 0.9;
 ///
 /// The first among equals wins. A caster is directional, has some light, shines some way, and has a
 /// finite, positive shadow distance.
-pub(crate) fn caster(lights: &[RenderLight]) -> Option<(usize, Vec3, f32)> {
-    let luminance = |light: &RenderLight| light.color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-    (lights.iter().enumerate())
-        .filter_map(|(i, light)| {
-            let distance = light.shadow_distance?;
-            let direction = light.direction.try_normalize()?;
-            let casts = light.kind == RenderLightKind::Directional
-                && light.color.cmpgt(Vec3::ZERO).any()
-                && distance > 0.0
-                && distance.is_finite();
-            casts.then_some((i, direction, distance))
-        })
-        .reduce(|best, next| {
-            if luminance(&lights[next.0]) > luminance(&lights[best.0]) {
-                next
-            } else {
-                best
-            }
-        })
+#[cfg(test)]
+pub(crate) fn caster(lights: &[crate::RenderLight]) -> Option<(usize, Vec3, f32)> {
+    crate::light::LightSummary::scan(lights).shadow_caster
 }
 
 /// The maps' names, nearest cascade first: what a frame's image list and captures call the map of
@@ -380,9 +365,10 @@ impl Cascades {
     /// The cascades of a light that casts, fitted to `viewpoint` at `aspect` (width over height).
     /// `None` if the view sees nothing within the distance.
     ///
-    /// The light is [`caster`]'s, given as its index as shaders read the lights, its unit
-    /// direction and its shadow distance. Each cascade's box fills its map from the map's first
-    /// texel, between its sphere's sides, until a [`Cache`] places it.
+    /// The light is [`LightSummary::shadow_caster`](crate::light::LightSummary::shadow_caster)'s,
+    /// given as its index as shaders read the lights, its unit direction and its shadow distance.
+    /// Each cascade's box fills its map from the map's first texel, between its sphere's sides,
+    /// until a [`Cache`] places it.
     pub(crate) fn fit(
         caster: (u32, Vec3, f32),
         viewpoint: &Viewpoint,
@@ -964,6 +950,7 @@ mod tests {
     use gg_core::math::Quat;
 
     use super::*;
+    use crate::{RenderLight, RenderLightKind};
 
     /// A directional light along `direction`, `brightness` times white, casting shadows to
     /// `distance`.

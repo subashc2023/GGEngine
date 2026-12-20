@@ -14,11 +14,11 @@ use std::sync::atomic::AtomicBool;
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::label;
-use gg_core::math::{Mat4, Vec3, Vec4, libm};
+use gg_core::math::{DVec3, Mat4, Vec3, Vec4, libm};
 use gg_gpu::{BufferId, ComputePipeline, Device, Frame, Graph, PassId};
 
 use crate::draws::too_many;
-use crate::light::GpuLight;
+use crate::light::{GpuLight, SunOverride};
 use crate::{Projection, RenderLight, RenderLightKind, Viewpoint};
 
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clusters.spv"));
@@ -31,13 +31,24 @@ const CLUSTERS: u32 = ACROSS * DOWN * SLICES;
 
 /// The most lights a frame keeps.
 ///
-/// It bounds the clusters' buffer to about 2 MiB, the binning to 14 million tests of a light
-/// against a cluster, and a fragment's shading to as many lights. Past it, a frame keeps the
-/// shadows' caster, then directional lights, then those nearest the view.
+/// It bounds the clusters' buffer to under 2 MiB and the binning to 14 million tests of a light
+/// against a cluster. Past it, a frame keeps the shadows' caster, then directional lights, then
+/// those nearest the view (with sticky hysteresis to prevent boundary chatter).
 pub(crate) const MAX_LIGHTS: usize = 4096;
 
+/// The most binned lights kept per cluster.
+const MAX_CLUSTER_LIGHTS: u32 = 128;
+
+/// Multiplicative and additive gap discount for lights kept in the prior over-[`MAX_LIGHTS`] frame.
+const HYSTERESIS_FACTOR: f32 = 0.85;
+const HYSTERESIS_ABS: f32 = 2.0;
+
+/// Power-of-two capacity of the open-addressed hysteresis key table (load factor at most 0.5).
+const KEY_TABLE_LEN: usize = 8192;
+const KEY_TABLE_MASK: usize = KEY_TABLE_LEN - 1;
+
 /// The shadows' caster: its index among the lights, its unit direction and its shadow distance, as
-/// [`shadow::caster`](crate::shadow::caster) finds it.
+/// [`LightSummary::shadow_caster`](crate::light::LightSummary::shadow_caster) finds it.
 pub(crate) type Caster = (usize, Vec3, f32);
 
 /// The frame's lights as shaders read them, and the binning pipeline.
@@ -55,6 +66,8 @@ struct Chosen {
     /// The lights kept that are [`RenderLight::everywhere`] first, then the rest, each in the
     /// frame's order.
     lights: Vec<GpuLight>,
+    /// Reusable scratch buffer holding binned lights during the single-pass partition.
+    binned_scratch: Vec<GpuLight>,
     everywhere: u32,
     /// How far ahead of the view the farthest binned light reaches. A perspective's slices end
     /// there.
@@ -64,16 +77,115 @@ struct Chosen {
     /// The kept lights' indices among the frame's, in order. Past [`MAX_LIGHTS`], it first holds
     /// each light's [`rank`] above its index.
     kept: Vec<u64>,
+    /// Open-addressed set of origin-invariant light keys kept in the previous capped frame.
+    prev_keys: Vec<u64>,
+    /// Double-buffered key table filled while partitioning the current capped frame.
+    next_keys: Vec<u64>,
+    /// Whether `prev_keys` holds valid keys from the immediately preceding capped frame.
+    has_prev_keys: bool,
     /// Whether a frame past [`MAX_LIGHTS`] was warned of.
     capped: AtomicBool,
+}
+
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn quantize(value: f64) -> u64 {
+    if !value.is_finite() {
+        return 0x8000_0000_0000_0000;
+    }
+    ((value * 16.0).round() as i64) as u64
+}
+
+/// Origin-invariant non-zero key identifying a local light across frames and floating-origin
+/// rebases (0 is reserved for empty slots in the open-addressed key table).
+fn light_key(light: &RenderLight, origin: DVec3) -> u64 {
+    let kind_tag = match light.kind {
+        RenderLightKind::Directional => 0_u64,
+        RenderLightKind::Point => 1_u64,
+        RenderLightKind::Spot { .. } => 2_u64,
+    };
+    let qx = quantize(f64::from(light.position.x) + origin.x);
+    let qy = quantize(f64::from(light.position.y) + origin.y);
+    let qz = quantize(f64::from(light.position.z) + origin.z);
+    let range_bits = match light.range {
+        Some(range) if range > 0.0 && range.is_finite() => u64::from(range.to_bits()),
+        _ => 0,
+    };
+    let mut h = splitmix64(kind_tag);
+    h = splitmix64(h ^ qx);
+    h = splitmix64(h ^ qy);
+    h = splitmix64(h ^ qz);
+    h = splitmix64(h ^ range_bits);
+    h | 1
+}
+
+fn key_table_insert(table: &mut [u64], key: u64) {
+    debug_assert_eq!(table.len(), KEY_TABLE_LEN);
+    debug_assert_ne!(key, 0);
+    let mut slot = (key as usize) & KEY_TABLE_MASK;
+    loop {
+        let entry = table[slot];
+        if entry == 0 || entry == key {
+            table[slot] = key;
+            return;
+        }
+        slot = (slot + 1) & KEY_TABLE_MASK;
+    }
+}
+
+fn key_table_contains(table: &[u64], key: u64) -> bool {
+    debug_assert_eq!(table.len(), KEY_TABLE_LEN);
+    debug_assert_ne!(key, 0);
+    let mut slot = (key as usize) & KEY_TABLE_MASK;
+    loop {
+        let entry = table[slot];
+        if entry == key {
+            return true;
+        }
+        if entry == 0 {
+            return false;
+        }
+        slot = (slot + 1) & KEY_TABLE_MASK;
+    }
+}
+
+/// Converts `light` at frame index `i` to GPU form, applying [`SunOverride::Dim`] if matching.
+#[inline]
+fn gpu_light_for(i: usize, light: &RenderLight, sun_override: SunOverride) -> GpuLight {
+    if let SunOverride::Dim { index, scale } = sun_override
+        && i == index
+    {
+        let dimmed = RenderLight {
+            color: light.color * scale,
+            ..*light
+        };
+        GpuLight::new(&dimmed)
+    } else {
+        GpuLight::new(light)
+    }
 }
 
 /// What orders `light` for keeping past [`MAX_LIGHTS`], least first.
 ///
 /// The shadows' caster (`casts`) comes first, then directional lights. The rest follow by how far
 /// `eye` is from where each reaches, nearest first: its range's sphere, or its position for a
-/// light without a range. A distance that isn't a number counts as the farthest.
-fn rank(light: &RenderLight, casts: bool, eye: Vec3) -> u32 {
+/// light without a range. Lights kept in the prior frame (`prev_keys`) receive a hysteresis
+/// discount so boundary lights do not chatter. A distance that isn't a number counts as the
+/// farthest.
+fn rank(
+    light: &RenderLight,
+    casts: bool,
+    eye: Vec3,
+    prev_keys: Option<&[u64]>,
+    origin: DVec3,
+) -> u32 {
     if casts {
         return 0;
     }
@@ -93,70 +205,190 @@ fn rank(light: &RenderLight, casts: bool, eye: Vec3) -> u32 {
     } else {
         0.0
     };
+    let eff_gap = if gap.is_finite()
+        && let Some(prev) = prev_keys
+        && key_table_contains(prev, light_key(light, origin))
+    {
+        let discounted = gap * HYSTERESIS_FACTOR - HYSTERESIS_ABS;
+        if discounted > 0.0 { discounted } else { 0.0 }
+    } else {
+        gap
+    };
     // A float from 0 to infinity orders as its bits do, and 2 more fits.
-    2 + gap.to_bits()
+    2 + eff_gap.to_bits()
 }
 
 impl Chosen {
-    /// Keeps at most [`MAX_LIGHTS`] of `lights`, and orders them as shaders read them. Finds how
-    /// far ahead of `viewpoint` the binned ones reach, and where `caster` is among them.
+    /// Keeps at most [`MAX_LIGHTS`] of `lights` (applying `sun_override`) and orders them as
+    /// shaders read them.
     ///
-    /// `caster` is among `lights`. Past the cap it warns `renderer.too_many_draws` once a run.
+    /// Finds how far ahead of `viewpoint` the binned ones reach and where `caster` is among them.
+    /// Under [`SunOverride::ReplaceDirectionals`], the replacement sun is always placed at shader
+    /// index 0 and directional lights in `lights` are skipped. Past the cap it warns
+    /// `renderer.too_many_draws` once a run and applies sticky hysteresis unless `cut`.
     ///
     /// # Panics
     ///
     /// - There are 2^32 lights or more.
-    fn order(&mut self, lights: &[RenderLight], caster: Option<Caster>, viewpoint: &Viewpoint) {
-        let count = u32::try_from(lights.len()).expect("fewer than 2^32 lights");
+    fn order(
+        &mut self,
+        lights: &[RenderLight],
+        sun_override: SunOverride,
+        caster: Option<Caster>,
+        viewpoint: &Viewpoint,
+        origin: DVec3,
+        cut: bool,
+    ) {
+        u32::try_from(lights.len()).expect("fewer than 2^32 lights");
         let eye = viewpoint.position.as_vec3();
-        let casts = caster.map(|(i, ..)| i);
-        self.kept.clear();
-        if lights.len() > MAX_LIGHTS {
-            let ranked = (lights.iter().enumerate())
-                .map(|(i, light)| u64::from(rank(light, casts == Some(i), eye)) << 32 | i as u64);
-            self.kept.extend(ranked);
-            self.kept.select_nth_unstable(MAX_LIGHTS - 1);
-            self.kept.truncate(MAX_LIGHTS);
-            for kept in &mut self.kept {
-                *kept &= u64::from(u32::MAX);
-            }
-            self.kept.sort_unstable();
-            let past = "it keeps the shadows' caster, directional lights, then the nearest";
-            too_many(
-                &self.capped,
-                "lights",
-                (MAX_LIGHTS as u64, count.into()),
-                past,
-            );
-        } else {
-            self.kept.extend(0..u64::from(count));
-        }
         let ahead = viewpoint.rotation * Vec3::NEG_Z;
+        let effective_count = match sun_override {
+            SunOverride::ReplaceDirectionals(_) => {
+                if lights.len() < MAX_LIGHTS {
+                    lights.len() + 1
+                } else {
+                    1 + lights
+                        .iter()
+                        .filter(|light| light.kind != RenderLightKind::Directional)
+                        .count()
+                }
+            }
+            SunOverride::None | SunOverride::Dim { .. } => lights.len(),
+        };
         self.lights.clear();
+        self.binned_scratch.clear();
         self.caster = None;
         self.reach = f32::MIN;
-        for everywhere in [true, false] {
-            for &i in &self.kept {
-                let (i, light) = (i as usize, &lights[i as usize]);
-                if light.everywhere() != everywhere {
-                    continue;
+
+        if effective_count <= MAX_LIGHTS {
+            self.has_prev_keys = false;
+            match sun_override {
+                SunOverride::ReplaceDirectionals(sun) => {
+                    self.lights.push(GpuLight::new(&sun));
+                    if let Some((_, direction, distance)) = caster {
+                        self.caster = Some((0, direction, distance));
+                    }
+                    for light in lights {
+                        if light.kind == RenderLightKind::Directional {
+                            continue;
+                        }
+                        if light.everywhere() {
+                            self.lights.push(GpuLight::new(light));
+                        } else {
+                            self.binned_scratch.push(GpuLight::new(light));
+                            let range = light.range.expect("a light that's binned has a range");
+                            let reach = ahead.dot(light.position - eye) + range;
+                            self.reach = self.reach.max(reach);
+                        }
+                    }
                 }
-                if let Some((cast, direction, distance)) = caster
+                SunOverride::None | SunOverride::Dim { .. } => {
+                    for (i, light) in lights.iter().enumerate() {
+                        let gpu = gpu_light_for(i, light, sun_override);
+                        if light.everywhere() {
+                            if let Some((cast, direction, distance)) = caster
+                                && cast == i
+                            {
+                                self.caster = Some((self.lights.len() as u32, direction, distance));
+                            }
+                            self.lights.push(gpu);
+                        } else {
+                            debug_assert!(
+                                caster.is_none_or(|(cast, ..)| cast != i),
+                                "shadow casters are directional and always light everywhere"
+                            );
+                            self.binned_scratch.push(gpu);
+                            let range = light.range.expect("a light that's binned has a range");
+                            let reach = ahead.dot(light.position - eye) + range;
+                            self.reach = self.reach.max(reach);
+                        }
+                    }
+                }
+            }
+            self.everywhere = self.lights.len() as u32;
+            self.lights.extend_from_slice(&self.binned_scratch);
+            return;
+        }
+
+        if cut {
+            self.has_prev_keys = false;
+        }
+        if self.prev_keys.len() != KEY_TABLE_LEN {
+            self.prev_keys.resize(KEY_TABLE_LEN, 0);
+        }
+        if self.next_keys.len() != KEY_TABLE_LEN {
+            self.next_keys.resize(KEY_TABLE_LEN, 0);
+        }
+        self.next_keys.fill(0);
+        let prev = self.has_prev_keys.then_some(self.prev_keys.as_slice());
+
+        let past = "it keeps the shadows' caster, directional lights, then the nearest";
+        too_many(
+            &self.capped,
+            "lights",
+            (MAX_LIGHTS as u64, effective_count as u64),
+            past,
+        );
+
+        self.kept.clear();
+        let keep = match sun_override {
+            SunOverride::ReplaceDirectionals(_) => {
+                let ranked = (lights.iter().enumerate())
+                    .filter(|(_, light)| light.kind != RenderLightKind::Directional)
+                    .map(|(i, light)| {
+                        u64::from(rank(light, false, eye, prev, origin)) << 32 | i as u64
+                    });
+                self.kept.extend(ranked);
+                MAX_LIGHTS - 1
+            }
+            SunOverride::None | SunOverride::Dim { .. } => {
+                let casts = caster.map(|(i, ..)| i);
+                let ranked = (lights.iter().enumerate()).map(|(i, light)| {
+                    u64::from(rank(light, casts == Some(i), eye, prev, origin)) << 32 | i as u64
+                });
+                self.kept.extend(ranked);
+                MAX_LIGHTS
+            }
+        };
+        self.kept.select_nth_unstable(keep - 1);
+        self.kept.truncate(keep);
+        for kept in &mut self.kept {
+            *kept &= u64::from(u32::MAX);
+        }
+        self.kept.sort_unstable();
+
+        if let SunOverride::ReplaceDirectionals(sun) = sun_override {
+            self.lights.push(GpuLight::new(&sun));
+            if let Some((_, direction, distance)) = caster {
+                self.caster = Some((0, direction, distance));
+            }
+        }
+        let map_caster = !matches!(sun_override, SunOverride::ReplaceDirectionals(_));
+        for &idx in &self.kept {
+            let (i, light) = (idx as usize, &lights[idx as usize]);
+            if light.kind != RenderLightKind::Directional {
+                key_table_insert(&mut self.next_keys, light_key(light, origin));
+            }
+            let gpu = gpu_light_for(i, light, sun_override);
+            if light.everywhere() {
+                if map_caster
+                    && let Some((cast, direction, distance)) = caster
                     && cast == i
                 {
                     self.caster = Some((self.lights.len() as u32, direction, distance));
                 }
-                self.lights.push(GpuLight::new(light));
-                if !everywhere {
-                    let range = light.range.expect("a light that's binned has a range");
-                    let reach = ahead.dot(light.position - eye) + range;
-                    self.reach = self.reach.max(reach);
-                }
-            }
-            if everywhere {
-                self.everywhere = self.lights.len() as u32;
+                self.lights.push(gpu);
+            } else {
+                self.binned_scratch.push(gpu);
+                let range = light.range.expect("a light that's binned has a range");
+                let reach = ahead.dot(light.position - eye) + range;
+                self.reach = self.reach.max(reach);
             }
         }
+        self.everywhere = self.lights.len() as u32;
+        self.lights.extend_from_slice(&self.binned_scratch);
+        std::mem::swap(&mut self.prev_keys, &mut self.next_keys);
+        self.has_prev_keys = true;
     }
 }
 
@@ -165,9 +397,9 @@ impl Chosen {
 pub(crate) struct ClusterPlan {
     pub(crate) buffer: BufferId,
     pass: PassId,
-    /// Each cluster's words, a bit per binned light.
+    /// Max binned light indices stored per cluster (at most [`MAX_CLUSTER_LIGHTS`]).
     words: u32,
-    /// The light copies' words. The clusters start after them.
+    /// The light copies' words. The cluster counts and indices start after them.
     bits: u32,
 }
 
@@ -261,10 +493,17 @@ impl Lighting {
         self.binning = Some(binning);
     }
 
-    /// Keeps at most [`MAX_LIGHTS`] of `lights` and orders them as shaders read them. Finds how far
-    /// ahead of `viewpoint` the binned ones reach, and where the shadows' `caster` is among them.
+    /// Clears sticky over-[`MAX_LIGHTS`] hysteresis history (e.g. on a camera cut).
+    pub(crate) fn forget(&mut self) {
+        self.chosen.has_prev_keys = false;
+    }
+
+    /// Keeps at most [`MAX_LIGHTS`] of `lights` (applying `sun_override`) and orders them as
+    /// shaders read them.
     ///
-    /// `caster` is among `lights`. Past the cap it warns `renderer.too_many_draws` once a run.
+    /// Finds how far ahead of `viewpoint` the binned ones reach and where the shadows' `caster` is
+    /// among them. Past the cap it warns `renderer.too_many_draws` once a run and applies sticky
+    /// hysteresis using origin-invariant world keys unless `cut`.
     ///
     /// # Panics
     ///
@@ -272,11 +511,15 @@ impl Lighting {
     pub(crate) fn order(
         &mut self,
         lights: &[RenderLight],
+        sun_override: SunOverride,
         caster: Option<Caster>,
         viewpoint: &Viewpoint,
+        origin: DVec3,
+        cut: bool,
     ) {
         let _zone = gg_core::zone!();
-        self.chosen.order(lights, caster, viewpoint);
+        self.chosen
+            .order(lights, sun_override, caster, viewpoint, origin, cut);
     }
 
     pub(crate) fn lights(&self) -> &[GpuLight] {
@@ -300,10 +543,10 @@ impl Lighting {
         if binned == 0 {
             return None;
         }
-        let words = binned.div_ceil(32);
+        let words = binned.min(MAX_CLUSTER_LIGHTS);
         let bits = size_of_val(self.chosen.lights.as_slice()) / 4;
         let bits = u32::try_from(bits).expect("the lights' copies take fewer than 2^32 words");
-        let bytes = (u64::from(bits) + u64::from(CLUSTERS) * (2 + u64::from(words))) * 4;
+        let bytes = (u64::from(bits) + u64::from(CLUSTERS) * (1 + u64::from(words))) * 4;
         let buffer = graph.buffer("light clusters", bytes);
         let pass = (graph.compute(label!("light clusters")).on_compute_queue())
             .write_buffer(buffer)
@@ -426,7 +669,7 @@ fn clusters(everywhere: u32, reach: f32, viewpoint: &Viewpoint, aspect: f32) -> 
 mod tests {
     use std::f32::consts::FRAC_PI_2;
 
-    use gg_core::math::{DVec3, Quat};
+    use gg_core::math::Quat;
 
     use super::*;
 
@@ -503,7 +746,14 @@ mod tests {
             directional(Some(50.0)),
             point(ahead(4), Some(2.0)),
         ];
-        chosen.order(&few, caster_of(&few), &viewpoint);
+        chosen.order(
+            &few,
+            SunOverride::None,
+            caster_of(&few),
+            &viewpoint,
+            DVec3::ZERO,
+            false,
+        );
         for (i, light) in few.iter().enumerate() {
             let at = crate::light::shader_index(&few, i) as usize;
             assert_eq!(chosen.lights[at], GpuLight::new(light), "light {i}");
@@ -524,7 +774,14 @@ mod tests {
         many[10].range = None;
         many[50] = directional(None);
         many[count - 1] = directional(Some(50.0));
-        chosen.order(&many, caster_of(&many), &viewpoint);
+        chosen.order(
+            &many,
+            SunOverride::None,
+            caster_of(&many),
+            &viewpoint,
+            DVec3::ZERO,
+            false,
+        );
         let everywhere = [10, 50, count - 1].map(|i| GpuLight::new(&many[i]));
         assert_eq!(chosen.lights[..3], everywhere);
         assert_eq!(
@@ -541,6 +798,168 @@ mod tests {
         let farthest = *nearest.last().expect("lights kept");
         assert_eq!(chosen.reach, farthest as f32 + 0.5);
         assert!(chosen.capped.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// Past [`MAX_LIGHTS`], kept lights hold steady through small camera motion and floating-origin
+    /// rebases, and immediately re-select nearest lights after a cut or dropping under the cap.
+    #[test]
+    fn hysteresis_prevents_boundary_chatter_past_max_lights_and_resets_on_cut() {
+        let view_at = |x: f64| Viewpoint {
+            position: DVec3::new(x, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: FRAC_PI_2,
+                near: 0.1,
+            },
+        };
+        let mut chosen = Chosen::default();
+        // 4,095 close anchor lights at x = 0, plus two boundary competitors at x = -20 and x = +20.
+        let mut lights: Vec<_> = (0..MAX_LIGHTS - 1)
+            .map(|i| point(Vec3::new(0.0, 0.0, -(i as f32) * 0.001), Some(0.5)))
+            .collect();
+        let left_idx = lights.len();
+        lights.push(point(Vec3::new(-20.0, 0.0, 0.0), Some(0.5)));
+        let right_idx = lights.len();
+        lights.push(point(Vec3::new(20.0, 0.0, 0.0), Some(0.5)));
+
+        // Frame 1: camera slightly left (-0.5) -> keeps left_idx, drops right_idx.
+        chosen.order(
+            &lights,
+            SunOverride::None,
+            None,
+            &view_at(-0.5),
+            DVec3::ZERO,
+            false,
+        );
+        assert_eq!(chosen.lights.len(), MAX_LIGHTS);
+        assert!(chosen.kept.contains(&(left_idx as u64)));
+        assert!(!chosen.kept.contains(&(right_idx as u64)));
+
+        // Frame 2: camera steps slightly right (+0.5), making right_idx closer by 1 m, well inside
+        // the 15% + 2 m hysteresis band -> left_idx stays kept with zero chatter.
+        chosen.order(
+            &lights,
+            SunOverride::None,
+            None,
+            &view_at(0.5),
+            DVec3::ZERO,
+            false,
+        );
+        assert!(
+            chosen.kept.contains(&(left_idx as u64)),
+            "hysteresis holds previously kept boundary light"
+        );
+        assert!(!chosen.kept.contains(&(right_idx as u64)));
+
+        // Frame 3: floating-origin rebase shifts origin by (+500, 0, 0) and positions by (-500, 0, 0).
+        // Origin-invariant world keys keep hysteresis intact across the rebase.
+        let shift = DVec3::new(500.0, 0.0, 0.0);
+        let rebased_lights: Vec<_> = lights
+            .iter()
+            .map(|l| RenderLight {
+                position: l.position - shift.as_vec3(),
+                ..*l
+            })
+            .collect();
+        chosen.order(
+            &rebased_lights,
+            SunOverride::None,
+            None,
+            &view_at(0.5 - shift.x),
+            shift,
+            false,
+        );
+        assert!(
+            chosen.kept.contains(&(left_idx as u64)),
+            "hysteresis survives floating-origin rebase"
+        );
+        assert!(!chosen.kept.contains(&(right_idx as u64)));
+
+        // Frame 4: cut resets hysteresis -> nearer right_idx immediately takes the slot.
+        chosen.order(
+            &rebased_lights,
+            SunOverride::None,
+            None,
+            &view_at(0.5 - shift.x),
+            shift,
+            true,
+        );
+        assert!(
+            chosen.kept.contains(&(right_idx as u64)),
+            "cut resets hysteresis to nearest lights"
+        );
+        assert!(!chosen.kept.contains(&(left_idx as u64)));
+
+        // Dropping to <= MAX_LIGHTS resets hysteresis state as well.
+        chosen.order(
+            &lights[..10],
+            SunOverride::None,
+            None,
+            &view_at(-0.5),
+            DVec3::ZERO,
+            false,
+        );
+        assert!(!chosen.has_prev_keys);
+
+        // Verify SunOverride::Dim and SunOverride::ReplaceDirectionals keep exact shader layout.
+        let sun = RenderLight {
+            kind: RenderLightKind::Directional,
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Y,
+            color: Vec3::new(10.0, 8.0, 6.0),
+            range: None,
+            shadow_distance: Some(75.0),
+        };
+        let mixed = [
+            point(Vec3::new(0.0, 0.0, -2.0), Some(4.0)),
+            directional(Some(30.0)),
+        ];
+        chosen.order(
+            &mixed,
+            SunOverride::Dim {
+                index: 1,
+                scale: Vec3::new(0.5, 0.25, 0.1),
+            },
+            Some((1, Vec3::NEG_Z, 30.0)),
+            &view_at(0.0),
+            DVec3::ZERO,
+            false,
+        );
+        let mut expected_dimmed = mixed[1];
+        expected_dimmed.color *= Vec3::new(0.5, 0.25, 0.1);
+        assert_eq!(chosen.lights[0], GpuLight::new(&expected_dimmed));
+        assert_eq!(chosen.caster, Some((0, Vec3::NEG_Z, 30.0)));
+
+        // ReplaceDirectionals (uncapped) puts `sun` at index 0 and drops directional lights.
+        chosen.order(
+            &mixed,
+            SunOverride::ReplaceDirectionals(sun),
+            Some((0, Vec3::NEG_Y, 75.0)),
+            &view_at(0.0),
+            DVec3::ZERO,
+            false,
+        );
+        assert_eq!(chosen.lights.len(), 2);
+        assert_eq!(chosen.lights[0], GpuLight::new(&sun));
+        assert_eq!(chosen.lights[1], GpuLight::new(&mixed[0]));
+        assert_eq!(chosen.everywhere, 1);
+        assert_eq!(chosen.caster, Some((0, Vec3::NEG_Y, 75.0)));
+
+        // ReplaceDirectionals (capped) puts `sun` at shader index 0 and drops directional lights.
+        let mut many_with_dir = lights.clone();
+        many_with_dir[0] = directional(Some(10.0));
+        chosen.order(
+            &many_with_dir,
+            SunOverride::ReplaceDirectionals(sun),
+            Some((0, Vec3::NEG_Y, 75.0)),
+            &view_at(0.0),
+            DVec3::ZERO,
+            true,
+        );
+        assert_eq!(chosen.lights.len(), MAX_LIGHTS);
+        assert_eq!(chosen.lights[0], GpuLight::new(&sun));
+        assert_eq!(chosen.everywhere, 1);
+        assert_eq!(chosen.caster, Some((0, Vec3::NEG_Y, 75.0)));
     }
 
     /// The clusters span the view: its top left is at the first tile, its bottom right past the

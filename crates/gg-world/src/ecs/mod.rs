@@ -523,6 +523,15 @@ pub(crate) fn next_serial() -> u64 {
     WORLDS.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Returns the resulting `meta` length after allocating `count` slots, or `None` if it would
+/// exceed `u32::MAX` (leaving index `u32::MAX` reserved for [`Entity::DEAD`] and hierarchy links).
+fn checked_slot_end(meta_len: usize, free_len: usize, count: usize) -> Option<usize> {
+    let fresh = count.saturating_sub(free_len);
+    meta_len
+        .checked_add(fresh)
+        .filter(|&end| end <= u32::MAX as usize)
+}
+
 /// A slot of the world's entities: its generation, its entity's row and its links.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[doc(hidden)]
@@ -616,6 +625,128 @@ impl World {
         self.spawn_as(None, components)
     }
 
+    /// Makes an entity for each bundle in `bundles` and returns their handles in order.
+    ///
+    /// Produces the same handles, IDs, table rows and world state as calling [`spawn`](Self::spawn)
+    /// in a loop, without per-entity archetype lookups, downcasts or metadata resizes.
+    ///
+    /// # Panics
+    ///
+    /// - If `B` has a component type twice: an entity has one of each (checked even when `bundles`
+    ///   is empty).
+    /// - If a component type fails to [`register`](Self::register) when `bundles` is non-empty.
+    pub fn spawn_batch<B: Bundle>(&mut self, bundles: impl IntoIterator<Item = B>) -> Vec<Entity> {
+        let mut type_ids = [TypeId::of::<()>(); MOST];
+        let type_ids = &mut type_ids[..B::COUNT];
+        B::type_ids(type_ids);
+        for (i, id) in type_ids.iter().enumerate() {
+            if type_ids[i + 1..].contains(id) {
+                let mut ids = [ComponentId::default(); MOST];
+                let ids = &mut ids[..B::COUNT];
+                B::ids(&mut self.components, ids);
+                let mut signature = [ComponentId::default(); MOST];
+                let signature = &mut signature[..B::COUNT];
+                signature.copy_from_slice(ids);
+                signature.sort_unstable();
+                let twice = signature
+                    .windows(2)
+                    .find(|pair| pair[0] == pair[1])
+                    .expect("duplicate TypeId implies duplicate ComponentId");
+                panic!(
+                    "a bundle has `{}` twice, but an entity has one of each component",
+                    self.components.name(twice[0])
+                );
+            }
+        }
+        let mut iter = bundles.into_iter();
+        let Some(first) = iter.next() else {
+            return Vec::new();
+        };
+        let mut ids = [ComponentId::default(); MOST];
+        let ids = &mut ids[..B::COUNT];
+        B::ids(&mut self.components, ids);
+        let mut signature = [ComponentId::default(); MOST];
+        let signature = &mut signature[..B::COUNT];
+        signature.copy_from_slice(ids);
+        signature.sort_unstable();
+        let table = self.table(signature);
+        let mut positions = [0usize; MOST];
+        let positions = &mut positions[..B::COUNT];
+        let old_len = {
+            let into = &self.tables[table as usize];
+            for (pos, &id) in positions.iter_mut().zip(ids.iter()) {
+                *pos = into.position(id).expect("the table has the component");
+            }
+            into.entities().len()
+        };
+        let (meta_len, free_len) = (self.meta.len(), self.free.len());
+
+        struct ColumnRollback<'a> {
+            table: &'a mut Table,
+            old_len: usize,
+            armed: bool,
+        }
+        impl Drop for ColumnRollback<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    for column in self.table.columns_mut() {
+                        while column.len() > self.old_len {
+                            column.pop();
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut rollback = ColumnRollback {
+            table: &mut self.tables[table as usize],
+            old_len,
+            armed: true,
+        };
+        let count = B::push_batch(first, iter, rollback.table, positions);
+        assert!(
+            checked_slot_end(meta_len, free_len, count).is_some(),
+            "fewer than 2^32 - 1 entities"
+        );
+        rollback.armed = false;
+        drop(rollback);
+
+        let entities = self.take_slots_batch(count);
+        self.reserve_by_id(count);
+        let mut batch_sorted = true;
+        let mut first_id = 0u64;
+        let mut last_id = 0u64;
+        let mut max_slot = 0usize;
+        for (i, &entity) in entities.iter().enumerate() {
+            let id = self.draw_id_reserved(entity, &[]);
+            let raw = id.get();
+            if i == 0 {
+                first_id = raw;
+            } else if raw <= last_id {
+                batch_sorted = false;
+            }
+            last_id = raw;
+            let slot = entity.index as usize;
+            max_slot = max_slot.max(slot);
+            self.entity_ids[slot] = Some(id);
+            self.meta[slot].location = Some(Location {
+                table,
+                row: (old_len + i) as u32,
+            });
+        }
+        let tick = self.change_tick.now();
+        self.tables[table as usize].push_entities_batch(
+            &entities,
+            batch_sorted,
+            first_id,
+            last_id,
+            tick,
+        );
+        self.note_slot_life_batch(&entities, max_slot);
+        self.version += count as u64;
+        entities
+    }
+
     /// Like [`spawn`](Self::spawn), with ID `id` if given, like a model's node's, else a drawn ID.
     /// No living entity has `id`.
     fn spawn_as<B: Bundle>(&mut self, id: Option<EntityId>, components: B) -> Entity {
@@ -649,7 +780,7 @@ impl World {
         let into = &mut self.tables[table as usize];
         let row = into.entities().len() as u32;
         components.push(into, ids);
-        into.push_entity(entity, self.change_tick.now());
+        into.push_entity(entity, id, self.change_tick.now());
         self.meta[entity.index as usize].location = Some(Location { table, row });
         self.note_slot_life(entity.index);
         self.version += 1;
@@ -665,17 +796,8 @@ impl World {
     /// - an ID a delete keeps for its undo;
     /// - one of `given` (a duplicate's not-yet-placed copies).
     fn draw_id(&mut self, entity: Entity, given: &[EntityId]) -> EntityId {
-        loop {
-            let id = self.stream.draw();
-            if self.reserved(id) || given.contains(&id) {
-                let code = codes::ECS_RESEED.as_str();
-                tracing::debug!(code, id = %id, "Drew an ID that's taken");
-                self.stream.reseed();
-                continue;
-            }
-            self.find_by_id(id, entity);
-            return id;
-        }
+        self.reserve_by_id(1);
+        self.draw_id_reserved(entity, given)
     }
 
     /// Whether a log keeps `id` vacant, for an undo or redo that gives it back.
@@ -702,38 +824,7 @@ impl World {
             self.meta.reserve(new_slots);
             self.entity_ids.reserve(new_slots);
         }
-        self.by_id.reserve(count);
-    }
-
-    /// Spawns an entity with ID `id` (no living entity has it) directly into pre-resolved `table`
-    /// via `push_columns`. The entity is `expected`, as [`next_slots`](Self::next_slots) predicted.
-    pub(super) fn spawn_staged(
-        &mut self,
-        id: EntityId,
-        expected: Entity,
-        table: u32,
-        push_columns: impl FnOnce(&mut Table),
-    ) {
-        let entity = self.take_slot();
-        assert_eq!(
-            entity, expected,
-            "a scene's entity takes the handle predicted for it"
-        );
-        let given = self.find_by_id(id, entity);
-        assert!(
-            given.is_none(),
-            "a scene gives ID {id}, which a living entity has"
-        );
-        self.entity_ids[entity.index as usize] = Some(id);
-        self.lives += 1;
-        self.lived(entity.index);
-        self.note_slot_life(entity.index);
-        let into = &mut self.tables[table as usize];
-        let row_at = into.entities().len() as u32;
-        push_columns(into);
-        into.push_entity(entity, self.change_tick.now());
-        self.meta[entity.index as usize].location = Some(Location { table, row: row_at });
-        self.version += 1;
+        self.reserve_by_id(count);
     }
 
     /// An empty list in memory kept by [`keep_list`](Self::keep_list).
@@ -771,7 +862,7 @@ impl World {
         for (position, (_, mut from)) in row.into_iter().enumerate() {
             into.push_from(position, &mut *from);
         }
-        into.push_entity(entity, self.change_tick.now());
+        into.push_entity(entity, id, self.change_tick.now());
         let at = Location { table, row: row_at };
         self.meta[entity.index as usize].location = Some(at);
         self.version += 1;
@@ -1159,6 +1250,91 @@ impl World {
         Entity { index, generation }
     }
 
+    /// Allocates `count` entity slots in the exact order repeated [`take_slot`](Self::take_slot)
+    /// calls would: freed slots LIFO first, then fresh consecutive slots.
+    fn take_slots_batch(&mut self, count: usize) -> Vec<Entity> {
+        let from_free = count.min(self.free.len());
+        let old_meta = self.meta.len();
+        let new_meta = checked_slot_end(old_meta, self.free.len(), count)
+            .expect("fewer than 2^32 - 1 entities");
+        let fresh = new_meta - old_meta;
+        let mut entities = Vec::with_capacity(count);
+        let free_start = self.free.len() - from_free;
+        for &index in self.free[free_start..].iter().rev() {
+            let generation = self.meta[index as usize].generation;
+            if let Some(reset) = self.resets.get_mut(index as usize) {
+                *reset = 0;
+            }
+            entities.push(Entity { index, generation });
+        }
+        self.free.truncate(free_start);
+        if fresh > 0 {
+            self.meta.resize(
+                new_meta,
+                Meta {
+                    generation: NonZeroU32::MIN,
+                    location: None,
+                    links: Links::NONE,
+                },
+            );
+            self.entity_ids.resize(new_meta, None);
+            for index in old_meta..new_meta {
+                entities.push(Entity {
+                    index: index as u32,
+                    generation: NonZeroU32::MIN,
+                });
+            }
+        }
+        entities
+    }
+
+    /// Allocates `expected.len()` slots in bulk, asserting each matches the handle predicted by
+    /// [`next_slots`](Self::next_slots).
+    pub(super) fn take_slots_matching(&mut self, expected: &[Entity]) {
+        let count = expected.len();
+        let from_free = count.min(self.free.len());
+        let fresh = count - from_free;
+        let old_meta = self.meta.len();
+        let new_meta = old_meta
+            .checked_add(fresh)
+            .filter(|&len| len <= u32::MAX as usize)
+            .expect("fewer than 2^32 - 1 entities");
+        let free_start = self.free.len() - from_free;
+        for (i, &index) in self.free[free_start..].iter().rev().enumerate() {
+            let generation = self.meta[index as usize].generation;
+            if let Some(reset) = self.resets.get_mut(index as usize) {
+                *reset = 0;
+            }
+            assert_eq!(
+                Entity { index, generation },
+                expected[i],
+                "a scene's entity takes the handle predicted for it"
+            );
+        }
+        self.free.truncate(free_start);
+        if fresh > 0 {
+            self.meta.resize(
+                new_meta,
+                Meta {
+                    generation: NonZeroU32::MIN,
+                    location: None,
+                    links: Links::NONE,
+                },
+            );
+            self.entity_ids.resize(new_meta, None);
+            for (offset, index) in (old_meta..new_meta).enumerate() {
+                assert_eq!(
+                    Entity {
+                        index: index as u32,
+                        generation: NonZeroU32::MIN,
+                    },
+                    expected[from_free + offset],
+                    "a scene's entity takes the handle predicted for it"
+                );
+            }
+        }
+    }
+
     /// The handles the next spawns take, like [`take_slot`](Self::take_slot) gives them: free
     /// slots, last freed first, then new ones.
     fn next_slots(&self) -> impl Iterator<Item = Entity> + '_ {
@@ -1180,7 +1356,7 @@ impl World {
     fn remove_slot(&mut self, index: u32) {
         let at = self.meta[index as usize].location;
         let at = at.expect("the slot's entity is alive");
-        let moved = self.tables[at.table as usize].swap_remove(at.row as usize);
+        let moved = self.tables[at.table as usize].swap_remove(at.row as usize, &self.entity_ids);
         let id = self.leave(index, at, moved);
         self.free_slot(index);
         self.forget_marks(id);
@@ -1195,7 +1371,7 @@ impl World {
         let at = self.meta[index as usize].location;
         let at = at.expect("the slot's entity is alive");
         let table = &mut self.tables[at.table as usize];
-        let (row, moved) = table.take_row(at.row as usize, &self.components);
+        let (row, moved) = table.take_row(at.row as usize, &self.components, &self.entity_ids);
         let id = self.leave(index, at, moved);
         *self.kept.entry(id).or_insert(0) += 1;
         row
@@ -1233,6 +1409,28 @@ impl World {
             self.life_runs.resize(block + 1, 0);
         }
         self.life_runs[block] = tick;
+    }
+
+    /// Marks every entity's slot in `entities` (greatest slot at most `max_slot`) and their
+    /// 64-slot blocks as having spawned, come back or left at the current change tick.
+    pub(super) fn note_slot_life_batch(&mut self, entities: &[Entity], max_slot: usize) {
+        if entities.is_empty() {
+            return;
+        }
+        let tick = self.change_tick.now();
+        self.life_tick = tick;
+        if self.slot_lived.len() <= max_slot {
+            self.slot_lived.resize(max_slot + 1, 0);
+        }
+        let max_block = max_slot / RUN;
+        if self.life_runs.len() <= max_block {
+            self.life_runs.resize(max_block + 1, 0);
+        }
+        for &entity in entities {
+            let at = entity.index as usize;
+            self.slot_lived[at] = tick;
+            self.life_runs[at / RUN] = tick;
+        }
     }
 
     /// Releases one vacant slot's keeping of `id`, when its entity comes back or the slot is freed.
@@ -1337,12 +1535,20 @@ impl World {
     /// Moves `entity`, at `at`, to the end of table `to` with the components `to` has. The others
     /// must have left already.
     fn move_entity(&mut self, entity: Entity, at: Location, to: u32) {
+        let id = self.entity_ids[entity.index as usize].expect("a living entity has an ID");
         let [from, into] = self
             .tables
             .get_disjoint_mut([at.table as usize, to as usize])
             .expect("an entity moves between two tables");
         let row = into.entities().len() as u32;
-        if let Some(moved) = from.move_row(at.row as usize, into, entity, self.change_tick.now()) {
+        if let Some(moved) = from.move_row(
+            at.row as usize,
+            into,
+            entity,
+            id,
+            self.change_tick.now(),
+            &self.entity_ids,
+        ) {
             self.meta[moved.index as usize].location = Some(at);
         }
         self.meta[entity.index as usize].location = Some(Location { table: to, row });
@@ -1358,6 +1564,8 @@ const _: () = {
 
 /// What only this module implements.
 mod seal {
+    use std::any::TypeId;
+
     use gg_core::Result;
 
     use super::World;
@@ -1367,11 +1575,23 @@ mod seal {
         /// How many components it has.
         const COUNT: usize;
 
+        /// Writes its components' [`TypeId`]s to `out`, `COUNT` of them, in its order.
+        fn type_ids(out: &mut [TypeId]);
+
         /// Writes its components' ids to `ids`, `COUNT` of them, in its order.
         fn ids(components: &mut Components, ids: &mut [ComponentId]);
 
         /// Pushes its components onto their columns of `table`, whose ids are `ids`, in its order.
         fn push(self, table: &mut Table, ids: &[ComponentId]);
+
+        /// Pushes `first` followed by `rest` onto their columns of `table` at `positions`,
+        /// returning the number of rows pushed.
+        fn push_batch(
+            first: Self,
+            rest: impl Iterator<Item = Self>,
+            table: &mut Table,
+            positions: &[usize],
+        ) -> usize;
 
         /// [`World::register_all`].
         fn register(world: &mut World) -> Result<()>;
@@ -1381,12 +1601,33 @@ mod seal {
 impl<T: Writable> seal::Bundle for T {
     const COUNT: usize = 1;
 
+    fn type_ids(out: &mut [TypeId]) {
+        out[0] = TypeId::of::<T>();
+    }
+
     fn ids(components: &mut Components, ids: &mut [ComponentId]) {
         ids[0] = components.id::<T>();
     }
 
     fn push(self, table: &mut Table, ids: &[ComponentId]) {
         table.push(ids[0], self);
+    }
+
+    fn push_batch(
+        first: Self,
+        rest: impl Iterator<Item = Self>,
+        table: &mut Table,
+        positions: &[usize],
+    ) -> usize {
+        let col = table.columns_mut()[positions[0]].vec_mut::<T>();
+        col.reserve(1usize.saturating_add(rest.size_hint().0));
+        col.push(first);
+        let mut count = 1usize;
+        for item in rest {
+            col.push(item);
+            count += 1;
+        }
+        count
     }
 
     fn register(world: &mut World) -> Result<()> {
@@ -1399,9 +1640,15 @@ impl<T: Writable> Bundle for T {}
 impl seal::Bundle for () {
     const COUNT: usize = 0;
 
+    fn type_ids(_: &mut [TypeId]) {}
+
     fn ids(_: &mut Components, _: &mut [ComponentId]) {}
 
     fn push(self, _: &mut Table, _: &[ComponentId]) {}
+
+    fn push_batch(_: Self, rest: impl Iterator<Item = Self>, _: &mut Table, _: &[usize]) -> usize {
+        1 + rest.count()
+    }
 
     fn register(_: &mut World) -> Result<()> {
         Ok(())
@@ -1411,9 +1658,13 @@ impl seal::Bundle for () {
 impl Bundle for () {}
 
 macro_rules! tuple_bundle {
-    ($($T:ident $i:tt),+) => {
+    ($($T:ident $v:ident $i:tt),+) => {
         impl<$($T: Writable),+> seal::Bundle for ($($T,)+) {
             const COUNT: usize = <[&str]>::len(&[$(stringify!($T)),+]);
+
+            fn type_ids(out: &mut [TypeId]) {
+                $(out[$i] = TypeId::of::<$T>();)+
+            }
 
             fn ids(components: &mut Components, ids: &mut [ComponentId]) {
                 $(ids[$i] = components.id::<$T>();)+
@@ -1421,6 +1672,28 @@ macro_rules! tuple_bundle {
 
             fn push(self, table: &mut Table, ids: &[ComponentId]) {
                 $(table.push(ids[$i], self.$i);)+
+            }
+
+            fn push_batch(
+                first: Self,
+                rest: impl Iterator<Item = Self>,
+                table: &mut Table,
+                positions: &[usize],
+            ) -> usize {
+                let [$($v),+] = table
+                    .columns_mut()
+                    .get_disjoint_mut([$(positions[$i]),+])
+                    .expect("bundle has distinct component positions");
+                $(let $v = $v.vec_mut::<$T>();)+
+                let reserve = 1usize.saturating_add(rest.size_hint().0);
+                $($v.reserve(reserve);)+
+                $($v.push(first.$i);)+
+                let mut count = 1usize;
+                for item in rest {
+                    $($v.push(item.$i);)+
+                    count += 1;
+                }
+                count
             }
 
             fn register(world: &mut World) -> Result<()> {
@@ -1433,14 +1706,14 @@ macro_rules! tuple_bundle {
     };
 }
 
-tuple_bundle!(A 0);
-tuple_bundle!(A 0, B 1);
-tuple_bundle!(A 0, B 1, C 2);
-tuple_bundle!(A 0, B 1, C 2, D 3);
-tuple_bundle!(A 0, B 1, C 2, D 3, E 4);
-tuple_bundle!(A 0, B 1, C 2, D 3, E 4, F 5);
-tuple_bundle!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
-tuple_bundle!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+tuple_bundle!(A a 0);
+tuple_bundle!(A a 0, B b 1);
+tuple_bundle!(A a 0, B b 1, C c 2);
+tuple_bundle!(A a 0, B b 1, C c 2, D d 3);
+tuple_bundle!(A a 0, B b 1, C c 2, D d 3, E e 4);
+tuple_bundle!(A a 0, B b 1, C c 2, D d 3, E e 4, F f 5);
+tuple_bundle!(A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6);
+tuple_bundle!(A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6, H h 7);
 
 impl World {
     /// Frees vacant deleted-entity slots, drops kept undo values, and advances the world's serial
@@ -2528,5 +2801,264 @@ mod tests {
     #[should_panic(expected = "a bundle has `A` twice")]
     fn a_bundle_of_a_component_twice_is_a_bug() {
         World::default().spawn((A(0), B(0), A(1)));
+    }
+
+    #[test]
+    fn spawn_batch_matches_loop_spawn_exactly() {
+        // Empty iterator makes zero mutations.
+        let mut untouched = World::seeded(11);
+        let before = (
+            untouched.version(),
+            untouched.tables().len(),
+            untouched.slots(),
+            untouched.stream_state(),
+            untouched.types_revision(),
+        );
+        assert!(untouched.spawn_batch(iter::empty::<(A, B)>()).is_empty());
+        assert_eq!(
+            (
+                untouched.version(),
+                untouched.tables().len(),
+                untouched.slots(),
+                untouched.stream_state(),
+                untouched.types_revision(),
+            ),
+            before
+        );
+
+        // Duplicate component types panic even when the iterator is empty, with exact message.
+        let mut dup_world = World::seeded(12);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dup_world.spawn_batch(iter::empty::<(A, B, A)>())
+        }));
+        let payload = panicked.expect_err("duplicate component type must panic");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert_eq!(
+            message,
+            "a bundle has `A` twice, but an entity has one of each component"
+        );
+
+        // Mid-iterator panic rolls back pushed column elements cleanly.
+        let mut rollback_world = World::seeded(13);
+        let existing = rollback_world.spawn((A(10), B(20), D("keep".to_owned())));
+        let before_hash = rollback_world.hash();
+        let before_version = rollback_world.version();
+        let rolled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rollback_world.spawn_batch((0..5u32).map(|i| {
+                assert!(i < 3, "boom mid-batch");
+                (A(i), B(u64::from(i)), D(format!("item-{i}")))
+            }));
+        }));
+        assert!(rolled.is_err());
+        assert_eq!(rollback_world.version(), before_version);
+        assert_eq!(rollback_world.hash(), before_hash);
+        check_ids(&rollback_world);
+        let after = rollback_world.spawn((A(99), B(100), D("after".to_owned())));
+        assert_eq!(rollback_world.get::<A>(existing), Some(&A(10)));
+        assert_eq!(rollback_world.get::<D>(after), Some(&D("after".to_owned())));
+        check_ids(&rollback_world);
+
+        // Slot-cap boundary check matches `take_slot` (`0..u32::MAX` valid indices).
+        let cap = u32::MAX as usize;
+        assert_eq!(checked_slot_end(cap - 1, 0, 1), Some(cap));
+        assert_eq!(checked_slot_end(cap, 0, 1), None);
+        assert_eq!(checked_slot_end(cap, 3, 3), Some(cap));
+        assert_eq!(checked_slot_end(cap, 3, 4), None);
+        assert_eq!(checked_slot_end(1, 0, usize::MAX), None);
+
+        // Parity against loop `spawn` across free-slot reuse, resets, active hash cache,
+        // collisions/reseeds, and 0/1/multi-component bundles.
+        let setup = |seed: u64| {
+            let mut world = World::seeded(seed);
+            // Register in reverse order so tuple positions differ from column positions.
+            world.register::<D>().expect("registered");
+            world.register::<C>().expect("registered");
+            world.register::<B>().expect("registered");
+            world.register::<A>().expect("registered");
+            // Seed a living entity whose ID will collide with a later stream draw.
+            let mut probe = IdStream::new(seed);
+            for _ in 0..40 {
+                let _ = probe.draw();
+            }
+            let clash = probe.draw();
+            let scene = format!("(entities: {{\"{clash}\": (A: (7))}})\n");
+            world.load_scene(&scene).expect("loaded");
+            let initial: Vec<Entity> = (0..25)
+                .map(|i| world.spawn((A(i), B(u64::from(i)), C, D(format!("init-{i}")))))
+                .collect();
+            for &entity in initial.iter().step_by(3) {
+                world.reset_interpolation(entity).expect("alive");
+                world.despawn(entity).expect("alive");
+            }
+            // Populate `Hashed` on existing tables so `Hashed::push_many` is exercised.
+            let _ = world.hash();
+            world.advance();
+            world
+        };
+        let mut batched = setup(77);
+        let mut looped = setup(77);
+
+        let units_b = batched.spawn_batch(iter::repeat_n((), 30));
+        let units_l: Vec<Entity> = (0..30).map(|_| looped.spawn(())).collect();
+        assert_eq!(units_b, units_l);
+
+        let bare_b = batched.spawn_batch((0..40u32).map(A));
+        let bare_l: Vec<Entity> = (0..40u32).map(|i| looped.spawn(A(i))).collect();
+        assert_eq!(bare_b, bare_l);
+
+        let one_b = batched.spawn_batch((0..15u32).map(|i| (B(u64::from(i)),)));
+        let one_l: Vec<Entity> = (0..15u32)
+            .map(|i| looped.spawn((B(u64::from(i)),)))
+            .collect();
+        assert_eq!(one_b, one_l);
+
+        let tuple_b = batched
+            .spawn_batch((0..150u32).map(|i| (A(i), B(u64::from(i) * 3), C, D(format!("v-{i}")))));
+        let tuple_l: Vec<Entity> = (0..150u32)
+            .map(|i| looped.spawn((A(i), B(u64::from(i) * 3), C, D(format!("v-{i}")))))
+            .collect();
+        assert_eq!(tuple_b, tuple_l);
+
+        check_ids(&batched);
+        assert_eq!(batched.version().1, looped.version().1);
+        assert_eq!(batched.stream_state(), looped.stream_state());
+        assert_eq!(batched.hash(), looped.hash());
+        assert_eq!(batched.hash_afresh(None), batched.hash());
+        assert_eq!(batched.tables().len(), looped.tables().len());
+        for (tb, tl) in batched.tables().iter().zip(looped.tables()) {
+            assert_eq!(tb.entities(), tl.entities());
+            assert_eq!(tb.is_id_sorted(), tl.is_id_sorted());
+        }
+        for &entity in units_b.iter().chain(&bare_b).chain(&one_b).chain(&tuple_b) {
+            assert_eq!(batched.id(entity), looped.id(entity));
+            assert_eq!(Has::of(&batched, entity), Has::of(&looped, entity));
+            assert_eq!(
+                batched.reset_since(entity, 0),
+                looped.reset_since(entity, 0)
+            );
+            assert_eq!(
+                batched.slot_lived_since(entity.slot(), 0),
+                looped.slot_lived_since(entity.slot(), 0)
+            );
+        }
+    }
+
+    #[test]
+    fn table_id_sorted_tracks_appends_removals_and_copies() {
+        let mut world = World::seeded(19);
+        world.register::<A>().expect("registered");
+        world.register::<B>().expect("registered");
+
+        // Canonical ascending IDs load as sorted.
+        let scene = "(entities: {\
+            \"0000000000000001\": (A: (1)),\
+            \"0000000000000002\": (A: (2)),\
+            \"0000000000000003\": (A: (3)),\
+            \"0000000000000004\": (A: (4)),\
+            \"0000000000000005\": (A: (5)),\
+        })\n";
+        let loaded = world.load_scene(scene).expect("loaded");
+        let t_a = world.location(loaded[0]).expect("alive").table as usize;
+        assert!(world.tables()[t_a].is_id_sorted());
+
+        // Clone, clone_from, and copy_to_draw preserve `is_id_sorted`.
+        let cloned = world.clone();
+        assert!(cloned.tables()[t_a].is_id_sorted());
+        let mut draw_copy = World::default();
+        let drawn = draw_copy.copy_to_draw(&mut world, None);
+        assert!(draw_copy.tables()[t_a].is_id_sorted());
+
+        // Removing the tail keeps ascending order.
+        world.despawn(loaded[4]).expect("alive");
+        assert!(world.tables()[t_a].is_id_sorted());
+
+        // Removing the second-to-last row swaps the tail into its place, preserving order.
+        world.despawn(loaded[2]).expect("alive");
+        assert!(world.tables()[t_a].is_id_sorted());
+
+        // Appending a strictly greater ID keeps ascending order.
+        world
+            .load_scene("(entities: {\"000000000000000a\": (A: (10))})\n")
+            .expect("loaded");
+        assert!(world.tables()[t_a].is_id_sorted());
+
+        // Moving rows into another table in ascending ID order keeps destination sorted; moving
+        // an earlier row breaks source order.
+        world.insert(loaded[1], B(2)).expect("alive");
+        let t_ab = world.location(loaded[1]).expect("alive").table as usize;
+        assert!(world.tables()[t_ab].is_id_sorted());
+        // Source had [1, 2, 4, 10]; removing row 1 swapped 10 into row 1 -> [1, 10, 4] (unsorted).
+        assert!(!world.tables()[t_a].is_id_sorted());
+
+        // Packed save/load preserves sortedness flags (t_a is [1, 10, 4], t_ab is [2]).
+        let mut bytes = Vec::new();
+        world.save_packed(&mut bytes, None, false).expect("saved");
+        let mut restored = World::seeded(1);
+        restored.register::<A>().expect("registered");
+        restored.register::<B>().expect("registered");
+        restored.load_packed(&bytes, true).expect("loaded");
+        assert_eq!(
+            restored.tables()[t_a].is_id_sorted(),
+            world.tables()[t_a].is_id_sorted()
+        );
+        assert_eq!(
+            restored.tables()[t_ab].is_id_sorted(),
+            world.tables()[t_ab].is_id_sorted()
+        );
+
+        // `copy_to_draw` and `clone` propagate `false` for `t_a` and `true` for `t_ab`.
+        let drawn = draw_copy.copy_to_draw(&mut world, Some(drawn));
+        assert!(!draw_copy.tables()[t_a].is_id_sorted());
+        assert!(draw_copy.tables()[t_ab].is_id_sorted());
+        assert!(!world.clone().tables()[t_a].is_id_sorted());
+
+        // Moving a smaller ID after a larger ID into `t_ab` marks `t_ab` unsorted, and a
+        // same-shape `copy_to_draw` (`copy_stale`) propagates it.
+        world.insert(loaded[0], B(1)).expect("alive");
+        assert!(!world.tables()[t_ab].is_id_sorted());
+        let _ = draw_copy.copy_to_draw(&mut world, Some(drawn));
+        assert!(!draw_copy.tables()[t_a].is_id_sorted());
+        assert!(!draw_copy.tables()[t_ab].is_id_sorted());
+
+        // Shrinking an unsorted table down to 1 row and then 0 rows restores `is_id_sorted()`.
+        world.despawn(loaded[3]).expect("alive");
+        assert_eq!(world.tables()[t_a].entities().len(), 1);
+        assert!(world.tables()[t_a].is_id_sorted());
+        let last_a = world.tables()[t_a].entities()[0];
+        world.despawn(last_a).expect("alive");
+        assert!(world.tables()[t_a].entities().is_empty());
+        assert!(world.tables()[t_a].is_id_sorted());
+
+        // Large table (`>= 1024` rows) exercises `copy_on_jobs` and preserves `is_id_sorted()`.
+        let mut big = World::seeded(29);
+        big.register::<A>().expect("registered");
+        let mut text = String::from("(entities: {\n");
+        for i in 1..=1100u64 {
+            use std::fmt::Write as _;
+            writeln!(text, "    \"{i:016x}\": (A: ({i})),").expect("string");
+        }
+        text.push_str("})\n");
+        big.load_scene(&text).expect("loaded");
+        let t_big = big
+            .tables()
+            .iter()
+            .position(|t| t.entities().len() == 1100)
+            .expect("big table");
+        assert!(big.tables()[t_big].is_id_sorted());
+        let mut target = big.clone();
+        target.clone_from(&big);
+        assert!(target.tables()[t_big].is_id_sorted());
+        // Vacating row 0 via `Log` breaks sortedness and propagates via `copy_on_jobs`.
+        let first_id = EntityId::new(1).expect("non-zero");
+        let mut log = Log::default();
+        log.apply(&mut big, Operation::Delete { entity: first_id })
+            .expect("deleted");
+        assert!(!big.tables()[t_big].is_id_sorted());
+        target.clone_from(&big);
+        assert!(!target.tables()[t_big].is_id_sorted());
     }
 }

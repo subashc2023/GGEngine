@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use gg_core::math::Mat4;
 use gg_renderer::{Draws, Mesh, MeshDraw, Meshes, ModelMesh, PackedVertex};
+use gg_world::models::{ModelNodes, ModelNodesCache, Nodes};
 
-use crate::ecs::node_id;
 use crate::model::Made;
 use crate::placed::Placements;
-use crate::{Entity, ModelRoot, World};
+use crate::{Entity, Model, ModelRoot, World};
 
 /// The skinned entities' own meshes, kept from frame to frame.
 ///
@@ -24,6 +24,15 @@ use crate::{Entity, ModelRoot, World};
 /// only for an entity with none, when no copy is spare.
 #[derive(Default)]
 pub(crate) struct Skins {
+    copies: Copies,
+    /// Fallback node cache used only when `world` has no [`ModelNodes`] resource.
+    nodes: ModelNodesCache,
+}
+
+/// Per-entity skinned mesh copies and spare pool, split from [`Skins::nodes`] so fallback node
+/// resolution can borrow the cache while mutating copies.
+#[derive(Default)]
+struct Copies {
     /// Indexed by slot: the entity in that slot with a mesh of its own, if any.
     own: Vec<Option<Own>>,
     /// The slots `own` holds a mesh in.
@@ -94,53 +103,79 @@ impl Skins {
         meshes: &mut Meshes,
         draws: &mut Draws,
     ) {
-        self.frame += 1;
-        self.fresh.clear();
+        self.copies.frame += 1;
+        self.copies.fresh.clear();
         let assets = world.assets();
-        for (root, &ModelRoot(model)) in world.query::<(Entity, &ModelRoot)>() {
-            let (Some(nodes), Some(made), Some(id)) =
-                (assets.nodes(model), made.get(model.index()), world.id(root))
-            else {
-                continue;
-            };
-            if nodes.skins.is_empty() {
-                continue;
-            }
-            for (part, skinned) in nodes.parts.iter().enumerate() {
-                let (Some(skin), Some(primitive)) = (skinned.skin, skinned.primitive) else {
-                    continue;
-                };
-                let of = made.skinned.get(primitive).and_then(Option::as_ref);
-                let node = node_id(id, part).and_then(|node| world.entity(node));
-                let (Some(of), Some(entity)) = (of, node) else {
-                    continue;
-                };
-                // A part whose draw code changed to another mesh draws that, unskinned.
-                let model_mesh = made.meshes.get(primitive).map(|mesh| mesh.index());
-                let drawn = world.get::<MeshDraw>(entity).map(|draw| draw.parts().0);
-                let Some(place) = placed.drawn(world, entity).filter(|_| drawn == model_mesh)
+        let version = world.version();
+        if let Some(shared) = world.resource::<ModelNodes>() {
+            let mut read = shared.read();
+            for (root, &ModelRoot(model)) in world.query::<(Entity, &ModelRoot)>() {
+                let (Some(nodes), Some(made), Some(id)) =
+                    (assets.nodes(model), made.get(model.index()), world.id(root))
                 else {
                     continue;
                 };
-                let mesh = self.own(entity, of, (model.index(), primitive), meshes);
-                let into_mesh = place.matrix.inverse();
-                let skin = &nodes.skins[skin];
-                let joints =
-                    (skin.joints.iter().zip(&skin.inverse_binds)).map(|(&joint, &bind)| {
-                        let joint = node_id(id, joint as usize).and_then(|node| world.entity(node));
-                        // In `f64` up to the mesh's space. Near the mesh, `f32` holds.
-                        match joint.and_then(|joint| placed.drawn(world, joint)) {
-                            Some(joint) => {
-                                Mat4::from((into_mesh * joint.matrix).as_affine3a()) * bind
-                            }
-                            None => Mat4::IDENTITY,
-                        }
-                    });
-                draws.skin(mesh, joints);
+                if nodes.skins.is_empty() {
+                    continue;
+                }
+                let parts_len = nodes.parts.len();
+                if let Some(resolved) = read.get(version, root, model, parts_len) {
+                    Self::skin_root(
+                        &mut self.copies,
+                        (world, placed),
+                        (model, nodes, made),
+                        (meshes, draws),
+                        resolved,
+                    );
+                } else {
+                    drop(read);
+                    {
+                        let mut write = shared.write();
+                        write.sync(version);
+                        let resolved = write.resolve(world, root, id, model, parts_len);
+                        Self::skin_root(
+                            &mut self.copies,
+                            (world, placed),
+                            (model, nodes, made),
+                            (meshes, draws),
+                            resolved,
+                        );
+                    }
+                    read = shared.read();
+                }
+            }
+        } else {
+            self.nodes.sync(version);
+            for (root, &ModelRoot(model)) in world.query::<(Entity, &ModelRoot)>() {
+                let (Some(nodes), Some(made), Some(id)) =
+                    (assets.nodes(model), made.get(model.index()), world.id(root))
+                else {
+                    continue;
+                };
+                if nodes.skins.is_empty() {
+                    continue;
+                }
+                let resolved = self
+                    .nodes
+                    .resolve(world, root, id, model, nodes.parts.len());
+                Self::skin_root(
+                    &mut self.copies,
+                    (world, placed),
+                    (model, nodes, made),
+                    (meshes, draws),
+                    resolved,
+                );
             }
         }
-        let (own, spare, frame) = (&mut self.own, &mut self.spare, self.frame);
-        self.held.retain(|&slot| {
+        let Copies {
+            own,
+            held,
+            spare,
+            frame,
+            ..
+        } = &mut self.copies;
+        let frame = *frame;
+        held.retain(|&slot| {
             let found = own[slot as usize]
                 .as_ref()
                 .is_some_and(|own| own.found == frame);
@@ -164,6 +199,68 @@ impl Skins {
         });
     }
 
+    /// Skins one model root's skinned parts using its `resolved` node entities.
+    fn skin_root(
+        copies: &mut Copies,
+        (world, placed): (&World, &Placements),
+        (model, nodes, made): (Model, &Nodes, &Made),
+        (meshes, draws): (&mut Meshes, &mut Draws),
+        resolved: &[Option<Entity>],
+    ) {
+        for (part, skinned) in nodes.parts.iter().enumerate() {
+            let (Some(skin), Some(primitive)) = (skinned.skin, skinned.primitive) else {
+                continue;
+            };
+            let of = made.skinned.get(primitive).and_then(Option::as_ref);
+            let node = resolved.get(part).copied().flatten();
+            let (Some(of), Some(entity)) = (of, node) else {
+                continue;
+            };
+            // A part whose draw code changed to another mesh draws that, unskinned.
+            let model_mesh = made.meshes.get(primitive).map(|mesh| mesh.index());
+            let drawn = world.get::<MeshDraw>(entity).map(|draw| draw.parts().0);
+            let Some(place) = placed.drawn(world, entity).filter(|_| drawn == model_mesh) else {
+                continue;
+            };
+            let mesh = copies.own(entity, of, (model.index(), primitive), meshes);
+            let into_mesh = place.matrix.inverse();
+            let skin = &nodes.skins[skin];
+            let joints = (skin.joints.iter().zip(&skin.inverse_binds)).map(|(&joint, &bind)| {
+                let joint = resolved.get(joint as usize).copied().flatten();
+                // In `f64` up to the mesh's space. Near the mesh, `f32` holds.
+                match joint.and_then(|joint| placed.drawn(world, joint)) {
+                    Some(joint) => Mat4::from((into_mesh * joint.matrix).as_affine3a()) * bind,
+                    None => Mat4::IDENTITY,
+                }
+            });
+            draws.skin(mesh, joints);
+        }
+    }
+
+    /// `entity`'s `draw`, with the entity's own mesh in place of its model's, if it has one.
+    pub(crate) fn draw_of(&self, entity: Entity, draw: &MeshDraw) -> MeshDraw {
+        match self.copies.own.get(entity.slot()) {
+            Some(Some(own)) if own.entity == entity => draw.with_mesh(own.copy.mesh),
+            _ => *draw,
+        }
+    }
+
+    pub(crate) fn fresh(&self) -> &[Entity] {
+        &self.copies.fresh
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> (usize, usize) {
+        (self.copies.held.len(), self.copies.spare.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fallback_nodes(&self) -> &ModelNodesCache {
+        &self.nodes
+    }
+}
+
+impl Copies {
     /// `entity`'s own copy of `of`, marked found this frame.
     ///
     /// If `entity` has no copy, it gets a spare one, or one that `meshes` adds.
@@ -215,22 +312,5 @@ impl Skins {
                 mesh
             }
         }
-    }
-
-    /// `entity`'s `draw`, with the entity's own mesh in place of its model's, if it has one.
-    pub(crate) fn draw_of(&self, entity: Entity, draw: &MeshDraw) -> MeshDraw {
-        match self.own.get(entity.slot()) {
-            Some(Some(own)) if own.entity == entity => draw.with_mesh(own.copy.mesh),
-            _ => *draw,
-        }
-    }
-
-    pub(crate) fn fresh(&self) -> &[Entity] {
-        &self.fresh
-    }
-
-    #[cfg(test)]
-    pub(crate) fn held(&self) -> (usize, usize) {
-        (self.held.len(), self.spare.len())
     }
 }

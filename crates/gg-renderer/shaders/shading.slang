@@ -1797,22 +1797,16 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
             light_sum += reflected(lights, coat, lit, i, shadowing, shadow, solid);
         }
     } else {
-        // Through the lights' address, which the bits follow (`Clusters` says why), by a pointer
-        // made once: AMD's driver drops the address of an index past them made in the loop. A
-        // change here needs AMD's ISA checked again, under both slangc releases the build may use.
+        // Through the lights' address, which the cluster table follows (`Clusters` says why), by a
+        // pointer made once: AMD's driver drops the address of an index past them made in the loop.
+        // A change here needs AMD's ISA checked again, under both slangc releases the build may
+        // use.
         uint* at = (uint*)lights + frame.clusters.bits;
-        uint first = at[2 * found];
-        uint end = at[2 * found + 1];
-        uint words = 2 * frame.clusters.across * frame.clusters.down * frame.clusters.slices
+        uint count = at[found];
+        uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
             + found * frame.clusters.words;
-        for (uint word = first; word < end; word++) {
-            uint bits = at[words + word];
-            while (bits != 0) {
-                uint bit = firstbitlow(bits);
-                bits &= bits - 1;
-                light_sum += reflected(lights, coat, lit, everywhere + word * 32 + bit, shadowing,
-                                       shadow, solid);
-            }
+        for (uint k = 0; k < count; k++) {
+            light_sum += reflected(lights, coat, lit, at[base + k], shadowing, shadow, solid);
         }
     }
     float3 shown = light_sum * direct_scale + rest;

@@ -284,7 +284,7 @@ impl Planner<'_> {
     ) -> (IdsRaster, ImageId) {
         let graph = &mut *self.graph;
         let size = viewing.view_size;
-        let mut cull = (self.passes.meshes.cull_bounds(data.draws))
+        let mut cull = (self.passes.meshes.cull_bounds(data.draws, &viewing.lod))
             .map(|bounds| CullPlan::new(graph, bounds, 0));
         let hdr = graph.hdr("view colors", size);
         let ids = view_ids(graph, size, false);
@@ -355,7 +355,7 @@ impl Planner<'_> {
             });
             views.sum::<usize>() + usize::from(shadowed.passing)
         }) + usize::from(cover.is_some());
-        let cull = (passes.meshes.cull_bounds(data.draws))
+        let cull = (passes.meshes.cull_bounds(data.draws, &viewing.lod))
             .map(|bounds| CullPlan::new(graph, bounds, drawn));
         let runs_rt_reflections = viewing.rt_reflections && cull.is_some();
         let traced = (viewing.bounce.is_some() || runs_rt_reflections).then(|| {
@@ -866,20 +866,23 @@ fn plan_draws(
         .map(|_| graph.visibility("view visibility", size));
     let early = cull.is_some() && (occluded.is_some() || traced.is_some());
     let by_indices = (cull.as_ref()).is_some_and(CullPlan::by_indices);
-    let opaque_depth =
-        (early && (visibility.is_none() || by_indices)).then(|| graph.depth("opaque depth", size));
-    let forward_depth = opaque_depth.filter(|_| visibility.is_none());
-    let first = match (visibility, forward_depth) {
+    let by_indices_without_normals =
+        (cull.as_ref()).is_some_and(CullPlan::by_indices_without_normals);
+    let depth_first = early && visibility.is_none();
+    let depth_shared = depth_first || (early && by_indices && !by_indices_without_normals);
+    let opaque_depth = (early && visibility.is_some() && by_indices && by_indices_without_normals)
+        .then(|| graph.depth("opaque depth", size));
+    let first = match (visibility, depth_first) {
         (Some(visibility), _) => {
             let first = skinned(skin, graph.render(label!("view visibility")));
             let first = culled(cull.as_ref(), first);
             first.visibility(visibility).ids(ids).depth(depth)
         }
-        (None, Some(opaque_depth)) => {
+        (None, true) => {
             let first = skinned(skin, graph.render(label!("opaque depth")));
-            culled(cull.as_ref(), first).depth(opaque_depth)
+            culled(cull.as_ref(), first).depth(depth)
         }
-        (None, None) => {
+        (None, false) => {
             let first = reads.shading(graph.render(label!("view")), cull.as_ref(), [None; 4]);
             first
                 .clear(hdr, data.clear_color)
@@ -894,8 +897,8 @@ fn plan_draws(
     // pyramid. It draws what the culling's second pass kept. Without a visibility buffer, it also
     // draws the runs the culling doesn't cull.
     let second = cull.as_mut().map(|cull| {
-        cull.second_pass(graph, forward_depth.unwrap_or(depth), size);
-        match (visibility, forward_depth) {
+        cull.second_pass(graph, depth, size);
+        match (visibility, depth_first) {
             (Some(visibility), _) => {
                 let second = skinned(skin, graph.render(label!("view visibility second")));
                 cull.drawn(second)
@@ -904,19 +907,22 @@ fn plan_draws(
                     .keep(depth)
                     .add()
             }
-            (None, Some(opaque_depth)) => {
+            (None, true) => {
                 let label = label!("opaque depth second");
                 let second = cull.drawn(skinned(skin, graph.render(label)));
-                second.keep(opaque_depth).add()
+                second.keep(depth).add()
             }
-            (None, None) => shading(graph, label!("view second"), Some(&*cull), [None; 4]),
+            (None, false) => shading(graph, label!("view second"), Some(&*cull), [None; 4]),
         }
     });
     let cull = cull.as_ref();
     let early = early.then(|| {
-        let rest = visibility.zip(opaque_depth).map(|(_, opaque_depth)| {
-            let rest = skinned(skin, graph.render(label!("opaque depth")));
-            culled(cull, rest).depth(opaque_depth).add()
+        let rest = visibility.filter(|_| by_indices).map(|_| {
+            let rest = culled(cull, skinned(skin, graph.render(label!("opaque depth"))));
+            match opaque_depth {
+                Some(opaque_depth) => rest.depth(opaque_depth).add(),
+                None => rest.keep(depth).add(),
+            }
         });
         let normals =
             (visibility.filter(|_| traced.is_some()).zip(cull)).map(|(visibility, cull)| {
@@ -933,40 +939,68 @@ fn plan_draws(
             cull.shaded(find).overwrite(motion).add()
         });
         let opaque_motion = opaque_depth.map(|_| graph.motion("opaque motion", size));
-        let drawn_normals = opaque_depth
-            .filter(|_| traced.is_some())
-            .zip(opaque_motion)
-            .map(|(opaque_depth, opaque_motion)| {
+        let drawn_normals = if traced.is_some() {
+            if depth_first {
                 let normals = graph.normals("opaque normals", size);
-                let draw = skinned(skin, graph.render(label!("opaque normals")));
-                let draw = culled(cull, draw)
-                    .clear(normals, [0.0; 4])
-                    .motion(opaque_motion);
-                (draw.keep(opaque_depth).add(), normals)
-            });
-        let drawn_motion = opaque_depth
-            .filter(|_| occluded.is_some() && traced.is_none())
-            .zip(opaque_motion)
-            .map(|(opaque_depth, opaque_motion)| {
-                let draw = skinned(skin, graph.render(label!("opaque motion")));
-                culled(cull, draw)
-                    .clear(opaque_motion, [0.0; 4])
-                    .keep(opaque_depth)
-                    .add()
-            });
+                let draw = culled(cull, skinned(skin, graph.render(label!("opaque normals"))));
+                Some((
+                    draw.clear(normals, [0.0; 4])
+                        .motion(motion)
+                        .keep(depth)
+                        .add(),
+                    normals,
+                ))
+            } else if let Some(opaque_depth) = opaque_depth {
+                let opaque_motion = opaque_motion.expect("opaque motion pairs with opaque depth");
+                let normals = graph.normals("opaque normals", size);
+                let draw = culled(cull, skinned(skin, graph.render(label!("opaque normals"))));
+                Some((
+                    draw.clear(normals, [0.0; 4])
+                        .motion(opaque_motion)
+                        .keep(opaque_depth)
+                        .add(),
+                    normals,
+                ))
+            } else if by_indices {
+                let (_, shared_normals) = normals.expect("visibility normals built before drawn");
+                let draw = culled(cull, skinned(skin, graph.render(label!("opaque normals"))));
+                Some((
+                    draw.keep(shared_normals).keep(motion).keep(depth).add(),
+                    shared_normals,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let drawn_motion = if occluded.is_some() && traced.is_none() {
+            if depth_first {
+                let draw = culled(cull, skinned(skin, graph.render(label!("opaque motion"))));
+                Some(draw.clear(motion, [0.0; 4]).keep(depth).add())
+            } else if let Some(opaque_depth) = opaque_depth {
+                let opaque_motion = opaque_motion.expect("opaque motion pairs with opaque depth");
+                let draw = culled(cull, skinned(skin, graph.render(label!("opaque motion"))));
+                Some(draw.clear(opaque_motion, [0.0; 4]).keep(opaque_depth).add())
+            } else if by_indices {
+                let draw = culled(cull, skinned(skin, graph.render(label!("opaque motion"))));
+                Some(draw.keep_color(motion).keep(depth).add())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let back = traced.is_some().then(|| {
             let back = graph.depth("opaque back depth", size);
             let draw = skinned(skin, graph.render(label!("opaque back faces")));
             (culled(cull, draw).depth(back).add(), back)
         });
-        let alone = opaque_depth.unwrap_or(depth);
-        let depths = [if visibility.is_some() { depth } else { alone }, alone];
+        let depths = [depth, opaque_depth.unwrap_or(depth)];
         let early_motion = normals.is_some() || motion_pass.is_some();
-        let motions = match (early_motion, opaque_motion) {
-            (true, Some(opaque_motion)) => [Some(motion), Some(opaque_motion)],
-            (true, None) => [Some(motion), Some(motion)],
-            (false, Some(opaque_motion)) => [Some(opaque_motion), Some(opaque_motion)],
-            (false, None) => [None, None],
+        let motions = match opaque_motion {
+            Some(opaque_motion) => [Some(motion), Some(opaque_motion)],
+            None => [Some(motion), Some(motion)],
         };
         let ao = occluded.map(|_| {
             let against = occluded_against;
@@ -981,8 +1015,13 @@ fn plan_draws(
                 against,
             )
         });
-        // Each depth's, as they pair.
-        let found = [normals, drawn_normals].map(|pair| pair.map(|(_, normals)| normals));
+        // Each depth's, as they pair. When visibility shares its normals image with drawn runs,
+        // pass it once in slot 0 so `ReflectionPass::plan` doesn't attach the image twice.
+        let found = if depth_shared && visibility.is_some() {
+            [normals.map(|(_, normals)| normals), None]
+        } else {
+            [normals, drawn_normals].map(|pair| pair.map(|(_, normals)| normals))
+        };
         // The back faces are drawn whenever the view traces reflections.
         let reflections = back.map(|(_, back)| {
             let prev_fog_sums = traced
@@ -1023,6 +1062,7 @@ fn plan_draws(
             drawn_normals,
             drawn_motion,
             early_motion,
+            depth_shared,
             back,
             ao,
             reflections,
@@ -1059,7 +1099,7 @@ fn plan_draws(
         (None, Some(second), Some(early)) => {
             let view = reads.shading(graph.render(label!("view")), cull, sampled_early);
             let view = view.clear(hdr, data.clear_color).ids(ids).motion(motion);
-            let view = view.depth(depth).add();
+            let view = view.keep(depth).add();
             Opaque::DepthFirst {
                 first,
                 second,
@@ -1124,7 +1164,7 @@ fn plan_draws(
                 normals: back_normals,
             }
         });
-        let behind = behind::Plan::new(graph, hdr, depth, size, backs);
+        let behind = behind::Plan::new(graph, hdr, depth, size, backs, viewing.rough_glass);
         let pass = reads.shading(graph.render(label!("view glass")), cull, sampled_early);
         let fading = blended.as_ref().and_then(|blended| blended.distances);
         let glass_depth = blended.as_ref().and_then(|blended| blended.glass_depth);
@@ -1421,6 +1461,7 @@ mod tests {
             picks_read: false,
             number: 1,
             unjittered: Mat4::IDENTITY,
+            lod: crate::mesh::LodView::default(),
             view_projection: Mat4::IDENTITY,
             jitter: Vec2::ZERO,
             antialiased: true,
@@ -1434,7 +1475,7 @@ mod tests {
             baking: 0,
             read_light: false,
             atmosphere: None,
-            shining: &[],
+            fog_sun: None,
             image_sun: false,
             sky: None,
             tables,
@@ -1448,6 +1489,7 @@ mod tests {
             visibility_buffer: false,
             glassy: false,
             bends: false,
+            rough_glass: false,
             splits: false,
             occluded: None,
             occluded_against: None,

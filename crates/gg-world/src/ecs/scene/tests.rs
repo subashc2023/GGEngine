@@ -1573,3 +1573,37 @@ fn a_large_scene_streams_directly_into_columns_with_low_peak_memory() {
         "100k scene load peak live bytes {peak} exceeded 35 MiB"
     );
 }
+
+/// A canonical saved scene loads every populated table in strictly ascending entity ID order.
+#[test]
+fn canonical_loaded_scene_tables_are_id_sorted() {
+    let mut saved = World::seeded(55);
+    let mut roots = Vec::new();
+    for i in 0..200u32 {
+        let at = Transform::from_translation(DVec3::new(f64::from(i), 0.0, 0.0));
+        if i.is_multiple_of(2) {
+            roots.push(saved.spawn((at, Sprite::default())));
+        } else {
+            roots.push(saved.spawn(at));
+        }
+    }
+    let text = saved.save_scene(&roots).expect("saved");
+
+    let mut loaded = World::seeded(56);
+    loaded.register::<Transform>().expect("registered");
+    loaded.register::<Sprite>().expect("registered");
+    let got = loaded.load_scene(&text).expect("loaded");
+    assert_eq!(got.len(), 200);
+    assert!(
+        loaded.tables().iter().all(crate::ecs::Table::is_id_sorted),
+        "canonical scene loads every table in ascending ID order"
+    );
+    for table in loaded.tables() {
+        let ids: Vec<u64> = table
+            .entities()
+            .iter()
+            .map(|&e| loaded.id(e).expect("alive").get())
+            .collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]));
+    }
+}

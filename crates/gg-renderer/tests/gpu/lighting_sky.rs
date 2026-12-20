@@ -3150,3 +3150,90 @@ pub(crate) fn multi_wg_sun_search_handles_tiny_seam_and_pole_skies() {
     }
     shut_down(renderer);
 }
+
+/// A cluster overlapping 210 point lights keeps the brightest 128 deterministically.
+///
+/// Places 200 dim blue lights before 10 bright red lights at the same position above a white floor.
+/// The top-128 priority reduction keeps all 10 bright red lights plus 118 dim blue lights (capping
+/// the remaining 82 dim lights) and renders identical pixels across repeated frames.
+pub(crate) fn cluster_cap_keeps_brightest_lights_deterministically() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let white = stores.materials.add(&Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    });
+    let floor = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(20.0, Vec3::ZERO), &floor, 0);
+
+    let mut lights = Vec::with_capacity(210);
+    for _ in 0..200 {
+        lights.push(RenderLight {
+            kind: RenderLightKind::Point,
+            position: Vec3::new(0.0, 1.0, 0.0),
+            direction: Vec3::NEG_Y,
+            color: Vec3::new(0.0, 0.0, 0.01),
+            range: Some(8.0),
+            shadow_distance: None,
+        });
+    }
+    for _ in 0..10 {
+        lights.push(RenderLight {
+            kind: RenderLightKind::Point,
+            position: Vec3::new(0.0, 1.0, 0.0),
+            direction: Vec3::NEG_Y,
+            color: Vec3::new(2.0, 0.0, 0.0),
+            range: Some(8.0),
+            shadow_distance: None,
+        });
+    }
+    stores.lights = lights;
+
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 4.0, 0.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_2),
+        projection: Projection::Perspective {
+            fov: FRAC_PI_2,
+            near: 0.5,
+        },
+    };
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut render_once = |renderer: &mut Renderer| {
+        let data = RenderData {
+            exposure: 0.1,
+            tonemapper: Tonemapper::None,
+            antialiasing: Antialiasing::None,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(renderer, data);
+        frame_pixels(renderer)
+    };
+    let first = render_once(&mut renderer);
+    let second = render_once(&mut renderer);
+    assert_eq!(
+        first, second,
+        "clustered top-128 light selection must be bit-identical across frames"
+    );
+
+    let center = pixel_at(&first, SIZE, [SIZE / 2, SIZE / 2]);
+    let red = decoded(center[0]);
+    let blue = decoded(center[2]);
+    assert!(
+        red > 0.50,
+        "expected bright red lights to survive top-128 cap, got center={center:?} (linear r={red})"
+    );
+    assert_eq!(
+        center[1], 0,
+        "green channel should be zero, got center={center:?}"
+    );
+    assert!(
+        blue > 0.02 && blue < 0.05,
+        "expected 118 capped dim blue lights (~0.037 linear), got center={center:?} (linear b={blue})"
+    );
+    shut_down(renderer);
+}

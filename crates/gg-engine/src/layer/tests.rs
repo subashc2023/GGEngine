@@ -1032,6 +1032,410 @@ fn a_skinned_copy_of_an_entity_still_alive_goes_rather_than_being_spare() {
     assert_eq!(cx.gpu.meshes.kept(), kept);
 }
 
+/// Runs placement and skinning against `world` without modifying `world`'s resources.
+fn skin_world(
+    world: &World,
+    (past, placed, skins): (&mut Past, &mut Placements, &mut Skins),
+    made: &[crate::model::Made],
+    (meshes, draws): (&mut Meshes, &mut Draws),
+) {
+    draws.clear();
+    past.resolve(world);
+    let held = world.component::<MeshDraw>();
+    placed.place(world, held);
+    placed.draw(world, past, 1.0, 0, held);
+    skins.find(world, placed, made, meshes, draws);
+}
+
+/// `step_animation` resolves an animated model's nodes into the shared `ModelNodes` resource,
+/// `copy_to_draw` shares it with the drawn world, and `Skins::find` reads it under a shared lock
+/// without falling back or re-resolving.
+#[test]
+fn animated_skinning_shares_model_nodes_across_copy_to_draw() {
+    use gg_world::models::ModelNodes;
+
+    use crate::{WorldAnimation, step_animation};
+
+    let mut cx = Context::seeded(1);
+    let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox");
+    let model = cx
+        .add_model("fox", fox.join("Fox.gltf"))
+        .expect("the Fox reads");
+    let root = model.spawn(cx.world_mut(), Transform::IDENTITY);
+    let (clip, parts_len) = {
+        let nodes = cx.world().assets().nodes(model).expect("its nodes");
+        (nodes.clips[0].name.clone(), nodes.parts.len())
+    };
+    cx.world_mut().play(root, &clip, 0.0).expect("its clip");
+    for _ in 0..8 {
+        step_animation(cx.world_mut());
+    }
+    let version = cx.world().version();
+    assert!(
+        cx.world()
+            .resource::<ModelNodes>()
+            .expect("populated by step_animation")
+            .read()
+            .get(version, root, model, parts_len)
+            .is_some(),
+        "animated root cached in ModelNodes"
+    );
+
+    let mut draw_world = World::default();
+    let drawn = draw_world.copy_to_draw(cx.world_mut(), None);
+    assert_eq!(draw_world.version(), version);
+    let draw_rev = draw_world
+        .resource::<ModelNodes>()
+        .expect("copied to draw world")
+        .read()
+        .rev();
+
+    let (mut past, mut placed, mut skins, mut draws) = (
+        Past::default(),
+        Placements::default(),
+        Skins::default(),
+        Draws::default(),
+    );
+    skin_world(
+        &draw_world,
+        (&mut past, &mut placed, &mut skins),
+        &cx.project.loaded.made,
+        (&mut cx.gpu.meshes, &mut draws),
+    );
+    assert_eq!(
+        draw_world
+            .resource::<ModelNodes>()
+            .expect("still present")
+            .read()
+            .rev(),
+        draw_rev,
+        "Skins::find hit the shared ModelNodes under read lock"
+    );
+    assert_eq!(skins.fallback_nodes().occupied_len(), 0);
+    let skinned: Vec<Vec<Mat4>> = draws.skins().map(|(_, joints)| joints.to_vec()).collect();
+    let [joints] = &skinned[..] else {
+        panic!("one skinned root: {skinned:?}");
+    };
+    assert_eq!(joints.len(), 24);
+    assert!(
+        joints.iter().any(|j| !j.abs_diff_eq(Mat4::IDENTITY, 1e-4)),
+        "animated pose moved joints away from bind pose"
+    );
+
+    // Another animation tick with unchanged world version keeps `clone_from` an O(1) skip.
+    step_animation(cx.world_mut());
+    assert_eq!(cx.world().version(), version);
+    let _ = draw_world.copy_to_draw(cx.world_mut(), Some(drawn));
+    assert_eq!(
+        draw_world
+            .resource::<ModelNodes>()
+            .expect("still present")
+            .read()
+            .rev(),
+        draw_rev,
+        "unchanged ModelNodes skips clone_from work"
+    );
+}
+
+/// Non-animated skinned roots use `Skins`'s fallback cache when no `ModelNodes` resource exists,
+/// and populate the shared `ModelNodes` resource on a miss when one exists beside animated roots.
+#[test]
+fn non_animated_skinned_root_uses_fallback_or_shared_write_path() {
+    use gg_world::models::ModelNodes;
+
+    use crate::{WorldAnimation, step_animation};
+
+    // Case 1: no `ModelNodes` resource in the world -> fallback cache only, never mutates world.
+    let mut cx = Context::seeded(1);
+    let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox");
+    let model = cx
+        .add_model("fox", fox.join("Fox.gltf"))
+        .expect("the Fox reads");
+    let static_root = model.spawn(cx.world_mut(), Transform::IDENTITY);
+    let parts_len = cx
+        .world()
+        .assets()
+        .nodes(model)
+        .expect("its nodes")
+        .parts
+        .len();
+    assert!(cx.world().resource::<ModelNodes>().is_none());
+    cx.draw_world(1.0, 0.0, 0);
+    assert!(
+        cx.world().resource::<ModelNodes>().is_none(),
+        "Skins::find never inserts ModelNodes into the world"
+    );
+    assert_eq!(cx.drawing.skins.fallback_nodes().occupied_len(), 1);
+    assert_eq!(cx.frame.draws.skins().count(), 1);
+    let fallback_rev = cx.drawing.skins.fallback_nodes().rev();
+    cx.frame.draws.clear();
+    cx.draw_world(1.0, 0.0, 0);
+    assert_eq!(
+        cx.drawing.skins.fallback_nodes().rev(),
+        fallback_rev,
+        "second frame hits fallback cache"
+    );
+
+    // Case 2: animated root creates `ModelNodes`, non-animated root resolves via write upgrade
+    // and stays cached across steady `copy_to_draw` ticks.
+    let animated_root = model.spawn(cx.world_mut(), Transform::IDENTITY);
+    let clip = cx.world().assets().nodes(model).expect("its nodes").clips[0]
+        .name
+        .clone();
+    cx.world_mut()
+        .play(animated_root, &clip, 0.0)
+        .expect("its clip");
+    step_animation(cx.world_mut());
+    assert_eq!(
+        cx.world()
+            .resource::<ModelNodes>()
+            .expect("created by step_animation")
+            .read()
+            .occupied_len(),
+        1,
+        "only the animated root resolved during step_animation"
+    );
+
+    let mut draw_world = World::default();
+    let drawn = draw_world.copy_to_draw(cx.world_mut(), None);
+    let (mut past, mut placed, mut skins, mut draws) = (
+        Past::default(),
+        Placements::default(),
+        Skins::default(),
+        Draws::default(),
+    );
+    skin_world(
+        &draw_world,
+        (&mut past, &mut placed, &mut skins),
+        &cx.project.loaded.made,
+        (&mut cx.gpu.meshes, &mut draws),
+    );
+    assert_eq!(draws.skins().count(), 2);
+    assert_eq!(skins.fallback_nodes().occupied_len(), 0);
+    let version = draw_world.version();
+    let shared_rev = {
+        let cache = draw_world.resource::<ModelNodes>().expect("copied").read();
+        assert_eq!(cache.occupied_len(), 2);
+        assert!(
+            cache
+                .get(version, animated_root, model, parts_len)
+                .is_some()
+        );
+        assert!(cache.get(version, static_root, model, parts_len).is_some());
+        cache.rev()
+    };
+
+    // Next tick + copy_to_draw preserves both entries on `draw_world` without re-resolving.
+    step_animation(cx.world_mut());
+    let _ = draw_world.copy_to_draw(cx.world_mut(), Some(drawn));
+    skin_world(
+        &draw_world,
+        (&mut past, &mut placed, &mut skins),
+        &cx.project.loaded.made,
+        (&mut cx.gpu.meshes, &mut draws),
+    );
+    assert_eq!(draws.skins().count(), 2);
+    assert_eq!(
+        draw_world
+            .resource::<ModelNodes>()
+            .expect("copied")
+            .read()
+            .rev(),
+        shared_rev,
+        "both animated and non-animated roots hit under read lock"
+    );
+}
+
+/// Cached model nodes invalidate and re-resolve cleanly on `despawn`, `set_field(ModelRoot)`,
+/// `fit_model`, and `rewind`.
+#[test]
+fn model_nodes_cache_invalidates_on_despawn_set_field_fit_model_and_rewind() {
+    use gg_world::models::ModelNodes;
+
+    use crate::{WorldAnimation, step_animation};
+
+    let scratch = crate::dirs::tests::Scratch::new("model-nodes-invalidation");
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    let fox_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox");
+    for file in ["Fox.gltf", "Fox.bin", "Texture.png"] {
+        std::fs::copy(fox_dir.join(file), scratch.0.join(file)).expect("copied");
+    }
+
+    let mut cx = Context::seeded(1);
+    let fox = cx
+        .add_model("fox", fox_dir.join("Fox.gltf"))
+        .expect("the Fox reads");
+    let fox_alt = cx
+        .add_model("fox_alt", scratch.0.join("Fox.gltf"))
+        .expect("the second Fox reads");
+    assert_ne!(fox, fox_alt);
+
+    let root = fox.spawn(cx.world_mut(), Transform::IDENTITY);
+    let (clip, parts_len, leaf_part, leaf_joint_idx) = {
+        let world = cx.world();
+        let nodes = world.assets().nodes(fox).expect("its nodes");
+        let id = world.id(root).expect("alive");
+        let skin_idx = nodes
+            .parts
+            .iter()
+            .find_map(|p| p.skin.filter(|_| p.primitive.is_some()))
+            .expect("a skinned part");
+        let skin = &nodes.skins[skin_idx];
+        let (joint_idx, &part) = skin
+            .joints
+            .iter()
+            .enumerate()
+            .find(|&(_, &part)| {
+                let entity = crate::ecs::node_id(id, part as usize)
+                    .and_then(|nid| world.entity(nid))
+                    .expect("spawned");
+                world.children(entity).expect("alive").next().is_none()
+            })
+            .expect("a leaf joint");
+        (
+            nodes.clips[0].name.clone(),
+            nodes.parts.len(),
+            part as usize,
+            joint_idx,
+        )
+    };
+    cx.world_mut().play(root, &clip, 0.0).expect("its clip");
+    for _ in 0..8 {
+        step_animation(cx.world_mut());
+    }
+    cx.draw_world(1.0, 0.0, 0);
+    assert_eq!(cx.frame.draws.skins().count(), 1);
+    let snapshot = cx.world().clone();
+
+    // 1. Despawning a joint node invalidates the cache and skins that joint as identity.
+    let leaf_entity = {
+        let world = cx.world();
+        world
+            .resource::<ModelNodes>()
+            .expect("cached")
+            .read()
+            .get(world.version(), root, fox, parts_len)
+            .expect("resolved")[leaf_part]
+            .expect("leaf alive")
+    };
+    cx.world_mut().despawn(leaf_entity).expect("alive");
+    assert!(
+        cx.world()
+            .resource::<ModelNodes>()
+            .expect("cached")
+            .read()
+            .get(cx.world().version(), root, fox, parts_len)
+            .is_none(),
+        "despawn invalidates cached version"
+    );
+    cx.frame.draws.clear();
+    cx.draw_world(1.0, 0.0, 0);
+    let joints_despawned: Vec<Mat4> = cx
+        .frame
+        .draws
+        .skins()
+        .next()
+        .expect("still skinned")
+        .1
+        .to_vec();
+    assert_eq!(joints_despawned[leaf_joint_idx], Mat4::IDENTITY);
+    assert_eq!(
+        cx.world()
+            .resource::<ModelNodes>()
+            .expect("cached")
+            .read()
+            .get(cx.world().version(), root, fox, parts_len)
+            .expect("re-resolved")[leaf_part],
+        None
+    );
+
+    // 2. Rewinding restores the despawned joint and invalidates the cache via bumped version.
+    cx.world_mut().rewind(&snapshot);
+    assert!(
+        cx.world()
+            .resource::<ModelNodes>()
+            .expect("cached")
+            .read()
+            .get(cx.world().version(), root, fox, parts_len)
+            .is_none(),
+        "rewind bumps world.version() past both worlds"
+    );
+    cx.frame.draws.clear();
+    cx.draw_world(1.0, 0.0, 0);
+    assert!(
+        cx.world()
+            .resource::<ModelNodes>()
+            .expect("cached")
+            .read()
+            .get(cx.world().version(), root, fox, parts_len)
+            .expect("re-resolved after rewind")[leaf_part]
+            .is_some()
+    );
+
+    // 3. `set_field(ModelRoot)` switches to another model and re-resolves the new model's nodes.
+    let before_nodes = cx
+        .world()
+        .resource::<ModelNodes>()
+        .expect("cached")
+        .read()
+        .get(cx.world().version(), root, fox, parts_len)
+        .expect("resolved")
+        .to_vec();
+    cx.world_mut()
+        .set_field(root, "ModelRoot", "0", &Value::Model(fox_alt))
+        .expect("ModelRoot switches");
+    assert!(
+        cx.world()
+            .resource::<ModelNodes>()
+            .expect("cached")
+            .read()
+            .get(cx.world().version(), root, fox_alt, parts_len)
+            .is_none()
+    );
+    step_animation(cx.world_mut());
+    cx.frame.draws.clear();
+    cx.draw_world(1.0, 0.0, 0);
+    assert_eq!(cx.frame.draws.skins().count(), 1);
+    let after_nodes = cx
+        .world()
+        .resource::<ModelNodes>()
+        .expect("cached")
+        .read()
+        .get(cx.world().version(), root, fox_alt, parts_len)
+        .expect("re-resolved for fox_alt")
+        .to_vec();
+    assert_ne!(
+        after_nodes, before_nodes,
+        "new model spawned fresh node entities"
+    );
+
+    // 4. `fit_model` invalidates the cache even when no entity rows move.
+    #[cfg(feature = "dev")]
+    {
+        let was = cx.world().assets().nodes(fox_alt).expect("added").clone();
+        cx.world_mut().fit_model(fox_alt, &was);
+        assert!(
+            cx.world()
+                .resource::<ModelNodes>()
+                .expect("cached")
+                .read()
+                .get(cx.world().version(), root, fox_alt, parts_len)
+                .is_none(),
+            "fit_model bumps version and invalidates cached nodes"
+        );
+        cx.frame.draws.clear();
+        cx.draw_world(1.0, 0.0, 0);
+        assert!(
+            cx.world()
+                .resource::<ModelNodes>()
+                .expect("cached")
+                .read()
+                .get(cx.world().version(), root, fox_alt, parts_len)
+                .is_some()
+        );
+    }
+}
+
 /// A world's model draw naming a material past the run's draws nothing, and is warned of once.
 ///
 /// Text from a peer, a server or a snapshot can hold such a draw. An opaque one isn't held in the
@@ -5030,4 +5434,74 @@ fn multi_tick_batch_drains_side_effects_across_step_rewind() {
             "UI set not snapshotted into rewind ring"
         );
     }
+}
+
+/// Frustum-culling every finite local light still emits a zero-intensity directional sentinel so
+/// skyless scenes stay lit rather than flipping to full-bright unlit mode, whereas a world with no
+/// lights emits an empty list.
+#[test]
+fn frustum_culled_local_lights_emit_zero_intensity_sentinel_while_unlit_worlds_stay_empty() {
+    use gg_core::math::Quat;
+    use gg_renderer::RenderLightKind;
+    use gg_world::WorldInternal;
+
+    let viewpoint = Viewpoint {
+        position: DVec3::ZERO,
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+    };
+
+    // World with zero lights emits an empty light list (unlit mode).
+    let mut cx = Context::seeded(1);
+    cx.set_viewpoint(viewpoint);
+    let empty = handed_off(&mut cx);
+    assert!(empty.lights.is_empty());
+
+    // World with a finite-range point light behind the camera (outside the frustum) emits a single
+    // zero-intensity non-casting directional sentinel.
+    cx.world_mut().advance();
+    let light = cx.world_mut().spawn((
+        Transform {
+            translation: DVec3::new(0.0, 0.0, 50.0),
+            ..Transform::IDENTITY
+        },
+        crate::Light {
+            kind: crate::LightKind::Point,
+            color: Vec3::ONE,
+            intensity: 100.0,
+            range: Some(5.0),
+            shadows: false,
+            ..crate::Light::default()
+        },
+    ));
+    cx.set_viewpoint(viewpoint);
+    let culled = handed_off(&mut cx);
+    assert_eq!(culled.lights.len(), 1);
+    assert_eq!(culled.lights[0].kind, RenderLightKind::Directional);
+    assert_eq!(culled.lights[0].color, Vec3::ZERO);
+    assert_eq!(culled.lights[0].direction, Vec3::NEG_Z);
+    assert_eq!(culled.lights[0].range, None);
+    assert_eq!(culled.lights[0].shadow_distance, None);
+
+    // Moving the light into the frustum emits the real point light instead of the sentinel.
+    cx.world_mut().advance();
+    cx.world_mut()
+        .get_mut::<Transform>(light)
+        .expect("alive")
+        .translation = DVec3::new(0.0, 0.0, -5.0);
+    cx.set_viewpoint(viewpoint);
+    let visible = handed_off(&mut cx);
+    assert_eq!(visible.lights.len(), 1);
+    assert_eq!(visible.lights[0].kind, RenderLightKind::Point);
+    assert_eq!(visible.lights[0].color, Vec3::splat(100.0));
+
+    // Despawning the only light returns to an empty light list (unlit mode).
+    cx.world_mut().advance();
+    cx.world_mut().despawn(light).expect("alive");
+    cx.set_viewpoint(viewpoint);
+    let cleared = handed_off(&mut cx);
+    assert!(cleared.lights.is_empty());
 }

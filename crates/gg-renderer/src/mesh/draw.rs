@@ -11,7 +11,7 @@ use gg_gpu::Format;
 use gg_gpu::{Faces, Frame, Pass};
 
 use super::casters::Moves;
-use super::{CullPlan, FIRST, GpuMesh, GpuShader, Lods, MeshPass, drawable};
+use super::{CullPlan, FIRST, GpuMesh, GpuShader, Lods, MeshPass, RunSlot, drawable};
 use crate::draws::Run;
 use crate::particles::ParticleDraws;
 use crate::{DrawCounts, Draws};
@@ -171,7 +171,15 @@ impl MeshPass {
             let (run, culled_run) = match drawn_run {
                 Drawn::Frame(i) => {
                     let run = &draws.runs[i];
-                    let culled_run = culled.and_then(|_| self.culling.of_run(i));
+                    let culled_run = if culled.is_some() {
+                        match self.culling.run_slot(i) {
+                            RunSlot::Culled(idx) => Some(idx as usize),
+                            RunSlot::Merged => continue,
+                            RunSlot::Unculled => None,
+                        }
+                    } else {
+                        None
+                    };
                     ((run.mesh, run.shader, run.faces, Some(run)), culled_run)
                 }
                 Drawn::Scene(i) => {
@@ -250,7 +258,15 @@ impl MeshPass {
             // A run culled by meshlets draws by its shader's meshlet geometry.
             let by_meshlets = (culled.zip(culled_run))
                 .is_some_and(|(culled, run)| self.by_meshlets(culled, run, way));
-            let Some(variant) = shader.variant_for(way, by_meshlets, biased) else {
+            let depth_equal = matches!(
+                way,
+                Way::Shaded {
+                    depth_prepassed: true,
+                    ..
+                }
+            ) && stage == Stage::Culled
+                && shader.prepass_depth();
+            let Some(variant) = shader.variant_for(way, by_meshlets, biased, depth_equal) else {
                 continue;
             };
             let pipeline = shader.pipeline(variant);
@@ -428,8 +444,13 @@ pub(super) fn scissor(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Way {
     /// Into HDR colors: every run, or `part` of them. Beside a visibility buffer, every run except
-    /// those the buffer shades.
-    Shaded { beside_visibility: bool, part: Part },
+    /// those the buffer shades. When `depth_prepassed`, culled runs whose shader participates in
+    /// the depth prepass test `EQUAL` against the shared depth buffer.
+    Shaded {
+        beside_visibility: bool,
+        depth_prepassed: bool,
+        part: Part,
+    },
     /// Into a shadow map, by the shadow pipelines of runs that write depth: those `Casting`
     /// names.
     Shadows(Casting),
@@ -661,6 +682,47 @@ impl LodView {
         (lods.levels.iter())
             .rposition(|lod| lod.error <= allowed)
             .unwrap_or(0)
+    }
+
+    /// Estimates the screen-space area in pixels of an average LOD-0 triangle of an instance at
+    /// `transform`.
+    ///
+    /// Returns `0.0` when `mean_tri_area <= 0.0`, the view is degenerate, or the bounding sphere
+    /// lies wholly behind the camera plane (`w + extent <= 0.0`).
+    pub(super) fn tri_screen_area(&self, lods: &Lods, mean_tri_area: f32, transform: &Mat4) -> f32 {
+        if mean_tri_area <= 0.0
+            || !mean_tri_area.is_finite()
+            || self.pixels_per_unit <= 0.0
+            || !self.pixels_per_unit.is_finite()
+        {
+            return 0.0;
+        }
+        let mut s = [
+            transform.x_axis.truncate().length(),
+            transform.y_axis.truncate().length(),
+            transform.z_axis.truncate().length(),
+        ];
+        if s[0] < s[1] {
+            s.swap(0, 1);
+        }
+        if s[1] < s[2] {
+            s.swap(1, 2);
+        }
+        if s[0] < s[1] {
+            s.swap(0, 1);
+        }
+        let [s0, s1, _] = s;
+        let area_scale = s0 * s1;
+        let center = transform.transform_point3(lods.center);
+        let w = self.w.truncate().dot(center) + self.w.w;
+        let extent = lods.radius * s0 * self.w_slope;
+        if w + extent <= 0.0 || !w.is_finite() || !extent.is_finite() {
+            return 0.0;
+        }
+        let d = w.max(0.25 * extent).max(0.1);
+        let scale = self.pixels_per_unit / d;
+        let area = mean_tri_area * area_scale * scale * scale;
+        if area.is_finite() { area } else { 0.0 }
     }
 }
 
@@ -915,3 +977,85 @@ const _: () = {
     assert!(offset_of!(FrameData, sky_turn) == 1008);
     assert!(size_of::<FrameData>() == 1016);
 };
+
+#[cfg(test)]
+mod tests {
+    use gg_core::math::{DVec3, Mat4, Quat, Vec3};
+
+    use super::*;
+    use crate::{Lod, Projection, Viewpoint};
+
+    fn unit_lods(radius: f32) -> Lods {
+        Lods {
+            levels: vec![Lod {
+                start: 0,
+                count: 6,
+                error: 0.0,
+            }],
+            center: Vec3::ZERO,
+            radius,
+        }
+    }
+
+    #[test]
+    fn tri_screen_area_handles_scale_straddle_behind_and_ortho() {
+        let persp = Viewpoint {
+            position: DVec3::ZERO,
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: std::f32::consts::FRAC_PI_2,
+                near: 0.1,
+            },
+        };
+        let vp = persp.view_projection(1.0);
+        // 90 deg FOV on 1000x1000 => pixels_per_unit == 500.
+        let lod_view = LodView::new(&vp, [1000, 1000]);
+        let lods = unit_lods(1.0);
+
+        // Non-uniform scale (4, 0.5, 2): largest two column lengths are 4 and 2 => area_scale = 8.
+        let ahead = Mat4::from_translation(Vec3::new(0.0, 0.0, -10.0))
+            * Mat4::from_scale(Vec3::new(4.0, 0.5, 2.0));
+        let area = lod_view.tri_screen_area(&lods, 0.5, &ahead);
+        let scale = 500.0_f32 / 10.0;
+        let expected = 0.5 * 8.0 * scale * scale;
+        assert!((area - expected).abs() < 1e-2, "{area} vs {expected}");
+
+        // Straddling the camera plane: centered at origin with radius 20 => w = 0, extent = 20,
+        // d = max(0, 0.25 * 20, 0.1) = 5.
+        let straddle_lods = unit_lods(20.0);
+        let straddle = lod_view.tri_screen_area(&straddle_lods, 1.0, &Mat4::IDENTITY);
+        let scale = 500.0_f32 / 5.0;
+        let expected = 1.0 * scale * scale;
+        assert!(
+            (straddle - expected).abs() < 1e-1,
+            "{straddle} vs {expected}"
+        );
+
+        // Wholly behind the camera: w = -5, extent = 1 => w + extent = -4 <= 0 => 0.
+        let behind = Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0));
+        assert_eq!(lod_view.tri_screen_area(&lods, 1.0, &behind), 0.0);
+
+        // Orthographic view: w = 1, w_slope = 0 => d = 1, independent of Z distance.
+        let ortho = Viewpoint {
+            position: DVec3::ZERO,
+            rotation: Quat::IDENTITY,
+            projection: Projection::Orthographic {
+                height: 10.0,
+                near: -10.0,
+                far: 10.0,
+            },
+        };
+        let ortho_view = LodView::new(&ortho.view_projection(1.0), [1000, 1000]);
+        // pixels_per_unit = 1000 / 10 = 100.
+        let ortho_area = ortho_view.tri_screen_area(
+            &lods,
+            0.5,
+            &Mat4::from_translation(Vec3::new(0.0, 0.0, -50.0)),
+        );
+        let expected = 0.5 * 100.0 * 100.0;
+        assert!(
+            (ortho_area - expected).abs() < 1e-2,
+            "{ortho_area} vs {expected}"
+        );
+    }
+}

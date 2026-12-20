@@ -16,6 +16,7 @@ use crate::cluster::{ClusterPlan, Lighting};
 use crate::display::OutputLight;
 use crate::egui_frame::EguiFrame;
 use crate::exposure::Adapting;
+use crate::light::{EffectiveLights, LightSummary, effective_lights};
 use crate::mesh::{CullPlan, LodView, MeshPass};
 use crate::particles::{ParticlePass, ParticlePlan};
 use crate::passes::Passes;
@@ -30,9 +31,9 @@ use crate::upscale;
 use crate::view::{OutlinePlan, View};
 use crate::{
     AmbientOcclusion, Antialiasing, Channel, ColorGrading, DrawCounts, Fog, Hdr, ImagePlacement,
-    OFFSCREEN, Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind,
-    Renderer, ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field,
-    exposure, fog, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
+    OFFSCREEN, Output, Pixels, Projection, Reflections, RenderData, RenderLight, Renderer,
+    ViewMode, Viewpoint, Viewport, ao, atmosphere, behind, bloom, codes, depth_of_field, exposure,
+    fog, lens, mesh, motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -484,6 +485,9 @@ struct EarlyPasses {
     drawn_motion: Option<PassId>,
     /// Whether `Drawn::motion` was already written before `view shading` on the visibility path.
     early_motion: bool,
+    /// Whether forward opaque draws share the prepassed `"view depth"` and draw with `EQUAL`
+    /// depth compare (no depth clear or depth write).
+    depth_shared: bool,
     back: Option<(PassId, ImageId)>,
     ao: Option<ao::Plan>,
     reflections: Option<reflections::Plan>,
@@ -614,6 +618,9 @@ struct Viewing<'a> {
     /// goes by it, as if those frames weren't between.
     number: u64,
     unjittered: Mat4,
+    /// Unjittered main-view LOD basis at `size`, used for shadow LOD flooring and large-triangle
+    /// forward routing.
+    lod: LodView,
     view_projection: Mat4,
     jitter: Vec2,
     antialiased: bool,
@@ -634,7 +641,9 @@ struct Viewing<'a> {
     /// back, so never in a frame reading its view back.
     read_light: bool,
     atmosphere: Option<atmosphere::Seen>,
-    shining: &'a [RenderLight],
+    /// Brightest directional light lighting the fog, after atmosphere dimming or image-sky sun
+    /// replacement.
+    fog_sun: Option<RenderLight>,
     /// Whether the first of the lights shining is an image sky's sun, which paths traced take
     /// from the sky's image instead.
     image_sun: bool,
@@ -659,6 +668,9 @@ struct Viewing<'a> {
     glassy: bool,
     /// Whether the view draws glass that bends light, whose solids' back faces draw before it.
     bends: bool,
+    /// Whether any glass draw this frame has non-zero roughness and needs the `"behind glass"` mip
+    /// pyramid.
+    rough_glass: bool,
     /// Whether what blends splits at the view's glass: where it draws glass, and blends after the
     /// scene's place by shaders that split ([`Part::BehindGlass`](crate::mesh::Part::BehindGlass)).
     /// What blends then draws apart from what's opaque, after the depth of the nearest glass.
@@ -701,33 +713,6 @@ struct Recorder<'a> {
     /// The number of the last frame that read the view's light back.
     light_read: &'a mut u64,
     picks: &'a mut Picks,
-}
-
-/// The frame's lights: `lights`, or, under an atmosphere, its sun dimmed by the air toward the
-/// viewer, or the image sky's sun in place of the directional lights. `sunlit` holds them when
-/// they aren't `lights`.
-fn shining<'a>(
-    sunlit: &'a mut Vec<RenderLight>,
-    lights: &'a [RenderLight],
-    atmosphere: Option<&atmosphere::Seen>,
-    image_sun: Option<RenderLight>,
-) -> &'a [RenderLight] {
-    match (atmosphere, image_sun) {
-        (Some(seen), _) if seen.dims() => {
-            sunlit.clear();
-            sunlit.extend_from_slice(lights);
-            seen.dim(sunlit);
-            &sunlit[..]
-        }
-        (_, Some(sun)) => {
-            sunlit.clear();
-            sunlit.push(sun);
-            let others = (lights.iter()).filter(|light| light.kind != RenderLightKind::Directional);
-            sunlit.extend(others);
-            &sunlit[..]
-        }
-        _ => lights,
-    }
 }
 
 /// Ambient occlusion and reflections, as a frame takes them: see [`Viewing`]'s fields of the same
@@ -939,6 +924,7 @@ impl Renderer {
         // Only the atmosphere reads the viewpoint's altitude, which is the world's.
         let altitude = data.viewpoint;
         let data = self.rebased(data);
+        let light_summary = LightSummary::scan(data.lights);
         // egui sends each texture change once, so changes wait for a frame that renders.
         for (_, window) in windows.iter_mut() {
             self.passes.ui.queue(window);
@@ -1005,30 +991,36 @@ impl Renderer {
             atmosphere,
             sky,
             effects,
-        } = self.ready(&data, &decided, &altitude, unjittered, rendered, drawing)?;
+        } = self.ready(
+            &data,
+            &decided,
+            &altitude,
+            &light_summary,
+            unjittered,
+            rendered,
+            drawing,
+        )?;
         // The image sky's sun, once read back, shadows as far as the brightest directional light
         // would.
         let image_sun = sky.and_then(|(source, luminance)| {
-            let reach = shadow::caster(data.lights).map(|(_, _, distance)| distance);
+            let reach = light_summary.shadow_caster.map(|(_, _, distance)| distance);
             Some(self.sky_sun.of(&source)?.light(luminance, reach))
         });
-        let shining = shining(
-            &mut self.sunlit,
-            data.lights,
-            atmosphere.as_ref(),
-            image_sun,
-        );
+        let EffectiveLights {
+            sun_override,
+            caster: effective_caster,
+            fog_sun,
+            has_lights: has_shining_lights,
+        } = effective_lights(&light_summary, atmosphere.as_ref(), image_sun);
         if renders_view {
-            // Shadows are cast from the lights as they shine, an image sky's sun among them. Under
-            // a risen atmosphere they're cast from the lights before dimming instead. So the
-            // atmosphere's sun casts shadows while it's up, however dim, and none once it's set.
-            // Both lists hold the same lights in one order, so the caster's index is the same.
-            let casters = match &atmosphere {
-                Some(seen) if !seen.set() => data.lights,
-                _ => shining,
-            };
-            let caster = shadow::caster(casters);
-            self.passes.lighting.order(shining, caster, &data.viewpoint);
+            self.passes.lighting.order(
+                data.lights,
+                sun_override,
+                effective_caster,
+                &data.viewpoint,
+                data.origin,
+                data.forgets_history(),
+            );
             if path_traced {
                 self.passes.particles.forget();
             }
@@ -1149,6 +1141,14 @@ impl Renderer {
         let glassy = full_raster
             && !view_mode::shading(data.view_mode)
             && self.passes.meshes.passes_light(data.draws);
+        let bends = full_raster
+            && !view_mode::shading(data.view_mode)
+            && self.passes.meshes.bends(data.draws);
+        let rough_glass = glassy
+            && self
+                .passes
+                .meshes
+                .rough_glass(data.draws, &data.uploads.materials);
         let viewing = Viewing {
             size: rendered,
             view_size: size,
@@ -1158,6 +1158,7 @@ impl Renderer {
             picks_read: decided.picks_read,
             number: drawing,
             unjittered,
+            lod: shadow_lod,
             view_projection,
             jitter,
             antialiased,
@@ -1179,7 +1180,7 @@ impl Renderer {
             baking: self.passes.traced.as_ref().map_or(0, TracedScene::baking),
             read_light: self.read_light && !data.read_view,
             atmosphere,
-            shining,
+            fog_sun,
             image_sun: image_sun.is_some(),
             sky,
             tables: &tables,
@@ -1199,9 +1200,8 @@ impl Renderer {
             bounce_ao_spacing: effects.bounce_ao_spacing,
             visibility_buffer: self.visibility_buffer,
             glassy,
-            bends: full_raster
-                && !view_mode::shading(data.view_mode)
-                && self.passes.meshes.bends(data.draws),
+            bends,
+            rough_glass,
             splits: glassy && self.passes.meshes.splits(data.draws),
             occluded: effects.occluded,
             occluded_against: effects.occluded_against,
@@ -1301,6 +1301,7 @@ impl Renderer {
             &data,
             &decided,
             &viewing,
+            &light_summary,
             &planned,
             finish,
             ui,
@@ -1363,7 +1364,7 @@ impl Renderer {
         let bounce_readbacks = bounce_light::Readbacks::from_frame(&frame);
         // Reports the image sky's sun that frame found. That sun lights from the next frame on.
         if let (Some(sun), Some((_, luminance))) = (self.sky_sun.read(&frame), sky) {
-            sky::report(sun, luminance, data.lights);
+            sky::report(sun, luminance, &light_summary);
         }
         // What lit shading multiplies light by in this frame, as its view's exposure adapts.
         let adapting = &mut self.adapting[usize::from(data.from_viewport)];
@@ -1408,8 +1409,8 @@ impl Renderer {
             &mut self.passes.traced,
             gathered,
         ) {
-            // An image sky's sun lights paths from the sky's image, not as a light. `shining` puts
-            // it first among the lights, and their order keeps it first.
+            // An image sky's sun lights paths from the sky's image, not as a light. `Lighting::order`
+            // puts it first among the lights.
             let lights = self.passes.lighting.lights();
             let lights = &lights[usize::from(image_sun.is_some()).min(lights.len())..];
             let seen = trace::Seen {
@@ -1439,7 +1440,7 @@ impl Renderer {
             .traced
             .as_ref()
             .is_some_and(|traced| traced.emitter_count() > 0);
-        let bounce_lit = has_bounce_plan && (sky.is_some() || !shining.is_empty() || has_emitters);
+        let bounce_lit = has_bounce_plan && (sky.is_some() || has_shining_lights || has_emitters);
         let partial_after = self
             .passes
             .traced
@@ -1553,7 +1554,7 @@ impl Renderer {
                 camera: data.viewpoint.position.as_vec3(),
                 fog: data.fog,
                 fog_sky,
-                fog_sun: fog::sun_light(shining),
+                fog_sun,
                 fog_volumed: effects.volumed,
                 aerial_luminance: atmosphere
                     .as_ref()
@@ -1629,11 +1630,16 @@ impl Renderer {
     /// offset, the pipelines of the output's format, the atmosphere and sky the view shows, and its
     /// ambient occlusion and reflections. A frame rendering the view without some of these lets go
     /// of what they keep. `altitude` is the world's viewpoint, which only the atmosphere reads.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "prepares frame state from distinct per-frame inputs before planning"
+    )]
     fn ready(
         &mut self,
         data: &RenderData<'_>,
         decided: &Decided<'_>,
         altitude: &Viewpoint,
+        light_summary: &LightSummary,
         unjittered: Mat4,
         rendered: [u32; 2],
         drawing: u64,
@@ -1679,7 +1685,7 @@ impl Renderer {
             self.passes.depth_of_field.forget();
         }
         let atmosphere = (data.atmosphere.filter(|_| renders_view))
-            .map(|atmosphere| atmosphere::Seen::new(atmosphere, data.lights, altitude));
+            .map(|atmosphere| atmosphere::Seen::new(atmosphere, light_summary, altitude));
         // The source is the atmosphere, for a sun of illuminance 1, or the image sky while its slot
         // shows its own image. The image sky comes with that image's size and how many times the
         // slot has changed image.
@@ -1742,6 +1748,7 @@ impl Renderer {
             self.passes.taa.forget();
             self.passes.depth_of_field.forget();
             self.passes.skinning.forget();
+            self.passes.lighting.forget();
             self.carried.reflections.cut();
             self.carried.bounce.cut();
         }

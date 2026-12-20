@@ -136,13 +136,13 @@ struct Clusters {
     // How many of the frame's lights, the first, light everywhere, unbinned: directional lights and
     // those without a range. The rest are binned.
     uint everywhere;
-    // Words per cluster, a bit per binned light, its first the first word's lowest. 0 without
-    // clusters, where fragments shade by every light.
+    // Max binned light indices stored per cluster (at most 128). 0 without clusters, where
+    // fragments shade by every light.
     uint words;
-    // Where, in words from the lights' address, `(uint*)lights`, each cluster's first word holding
-    // a bit and the word past its last start, then each cluster's words, by index
-    // `(slice * down + y) * across + x`. They follow the lights in one buffer, through one address:
-    // AMD's driver (25.10.30) drops the address of a second pointer read from memory, as a
+    // Where, in words from the lights' address, `(uint*)lights`, each cluster's kept light count
+    // (`0..=words`) starts, followed by each cluster's `words` sorted shader light indices, by
+    // index `(slice * down + y) * across + x`. They follow the lights in one buffer, through one
+    // address: AMD's driver (25.10.30) drops the address of a second pointer read from memory, as a
     // fragment's loops over a cluster's lights read them, and reads through the index alone.
     uint bits;
     // A point `p`'s tile across and down from the view's top left, and its depth ahead of the view:

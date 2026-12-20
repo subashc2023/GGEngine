@@ -366,18 +366,29 @@ impl World {
         }
         rows.reserve_meta_exact(total);
         let first = rows.entities().len();
-        for (row, &slot) in packed.slots.iter().enumerate() {
+        let mut batch_sorted = true;
+        let mut first_id = 0u64;
+        let mut last_id = 0u64;
+        for (row, (&slot, &id)) in packed.slots.iter().zip(&packed.ids).enumerate() {
+            let raw = id.get();
+            if row == 0 {
+                first_id = raw;
+            } else if raw <= last_id {
+                batch_sorted = false;
+            }
+            last_id = raw;
             let entity = Entity {
                 index: slot,
                 generation: self.meta[slot as usize].generation,
             };
-            rows.push_entity(entity, tick);
+            rows.push_entity_raw(entity);
             let at = Location {
                 table: into,
                 row: (first + row) as u32,
             };
             self.meta[slot as usize].location = Some(at);
         }
+        rows.finish_bulk_push(first, total, batch_sorted, first_id, last_id, tick);
         self.lives += total as u64;
         self.version += 1;
         Ok(())

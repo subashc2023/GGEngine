@@ -302,6 +302,26 @@ impl Hashed {
         *self.moved.get_mut() = true;
     }
 
+    /// `count` rows pushed at once. Their terms are 0 until the next hash, which finds them by
+    /// their joins' marks.
+    pub(super) fn push_many(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let old_rows = self.held.len();
+        let new_rows = old_rows + count;
+        self.terms
+            .resize_with(new_rows * self.columns, || AtomicU64::new(0));
+        let none = Held::default().words();
+        self.held.resize_with(new_rows, || none.map(AtomicU64::new));
+        if !old_rows.is_multiple_of(BLOCK) {
+            *self.blocks[old_rows / BLOCK].flags.get_mut() |= MOVED;
+        }
+        self.blocks
+            .resize_with(new_rows.div_ceil(BLOCK), Block::new_moved);
+        *self.moved.get_mut() = true;
+    }
+
     /// Row `row` taken out, the last row taking its place with its term.
     ///
     /// The moved row's marks move with it in its table's change marks.

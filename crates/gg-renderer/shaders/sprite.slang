@@ -416,6 +416,32 @@ float4 sample_sprite(Texture2D texture, uint sampler_index, SharpCoord c, float4
     return color;
 }
 
+struct SampledSprite {
+    SharpCoord coord;
+    float2 across;
+    float2 down;
+    float lod;
+    float4 texel;
+};
+
+// Samples `sprite`'s base texture at `input.uv` with `push.frame.mip_bias`. Shared by `shown` and
+// `shadow_main` so cut-out depth prepasses under `EQUAL` reuse discard the exact same pixels,
+// including magnified nearest-filtered silhouettes.
+SampledSprite sample_main(Sprite sprite, Varyings input) {
+    // A draw's sprites sample their own textures, so the index can differ across it. Sampling
+    // decodes sRGB to linear.
+    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.texture))];
+    // Before any branch, so derivatives hold across 2x2 quads and lit maps sample at the same mip.
+    float bias = push.frame.mip_bias;
+    SampledSprite s;
+    s.across = ddx(input.uv) * exp2(bias);
+    s.down = ddy(input.uv) * exp2(bias);
+    s.lod = sprite_lod(sprite.top_left, sprite.bottom_right, input.tex_size, s.across, s.down);
+    s.coord = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
+    s.texel = sample_sprite(texture, sprite.sampler, s.coord, input.inside, input.tex_size, s.lod);
+    return s;
+}
+
 #if defined(CUT)
 // How much TAA takes of this frame at the pixel, from 0 to 1, as what blends marks it: 1 where the
 // texel `sprite` shows there differs from the one `before_texture` and `before_rect` show, or
@@ -464,22 +490,18 @@ float toksvig_spread(float r2) {
 
 MarkedTargets shown(Varyings input) {
     Sprite sprite = sprite_at(input.instance);
-    // A draw's sprites sample their own textures, so the index can differ across it. Sampling
-    // decodes sRGB to linear.
-    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.texture))];
-    // Before any branch, so derivatives hold across 2x2 quads and lit maps sample at the same mip.
-    float bias = push.frame.mip_bias;
-    float2 across = ddx(input.uv) * exp2(bias);
-    float2 down = ddy(input.uv) * exp2(bias);
-    float lod = sprite_lod(sprite.top_left, sprite.bottom_right, input.tex_size, across, down);
-    SharpCoord c = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
 #if defined(CUT)
+    // Before any branch or discard, so `before_uv`'s derivatives hold across 2x2 quads.
     SharpCoord before_c =
         sharp_coord(input.before_uv, input.before_inside, input.before_tex_size, sprite.sampler);
 #endif
-    float4 texel = sample_sprite(texture, sprite.sampler, c, input.inside, input.tex_size, lod);
-    float raw_alpha = texel.a;
-    float4 color = texel * sprite.color;
+    SampledSprite base = sample_main(sprite, input);
+    SharpCoord c = base.coord;
+    float2 across = base.across;
+    float2 down = base.down;
+    float lod = base.lod;
+    float raw_alpha = base.texel.a;
+    float4 color = base.texel * sprite.color;
 #if defined(CUT)
     // Writing depth, it loses early depth tests by discarding, as a masked model does.
     if (color.a < cutoff_of(sprite)) {
@@ -608,19 +630,12 @@ Targets canvas_main(Varyings input) {
 }
 
 #if defined(CUT)
-// A cut sprite's shadow: none below its cutoff, where it draws nothing.
+// A cut sprite's shadow and depth prepass: none below its cutoff, where `shown` draws nothing.
 [shader("fragment")]
 void shadow_main(Varyings input) {
     Sprite sprite = sprite_at(input.instance);
-    Texture2D texture = textures[NonUniformResourceIndex(texture_slot(sprite.texture))];
-    float bias = push.frame.mip_bias;
-    float2 across = ddx(input.uv) * exp2(bias);
-    float2 down = ddy(input.uv) * exp2(bias);
-    float lod = sprite_lod(sprite.top_left, sprite.bottom_right, input.tex_size, across, down);
-    SharpCoord c = sharp_coord(input.uv, input.inside, input.tex_size, sprite.sampler);
-    SamplerState linear_sampler = samplers[NonUniformResourceIndex(sprite.sampler & ~1u)];
-    // Biased as `shown` is, for the depth drawn before it shades to have its holes.
-    float alpha = texture.SampleLevel(linear_sampler, c.uv, lod).a * sprite.color.a;
+    // Sampled and biased identically to `shown`, so `EQUAL` depth reuse sees the exact same holes.
+    float alpha = sample_main(sprite, input).texel.a * sprite.color.a;
     if (alpha < cutoff_of(sprite)) {
         discard;
     }

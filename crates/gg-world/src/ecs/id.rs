@@ -251,6 +251,48 @@ impl World {
         self.by_id.get(&id).copied()
     }
 
+    /// Reserves room in `by_id` for `extra` more entities while keeping it at most half full
+    /// ([`find_by_id`](Self::find_by_id)).
+    pub(super) fn reserve_by_id(&mut self, extra: usize) {
+        if extra == 0 {
+            return;
+        }
+        let target = self.by_id.len().saturating_add(extra);
+        if target > self.id_room / 2 {
+            let need = target.saturating_mul(2).saturating_sub(self.by_id.len());
+            self.by_id.reserve(need);
+            self.id_room = self.by_id.capacity();
+        }
+    }
+
+    /// Draws a fresh ID for `entity` and inserts it into `by_id` in a single hash probe, assuming
+    /// `by_id` already has room from [`reserve_by_id`](Self::reserve_by_id).
+    pub(super) fn draw_id_reserved(&mut self, entity: Entity, given: &[EntityId]) -> EntityId {
+        use std::collections::hash_map::Entry;
+
+        let has_kept = !self.kept.is_empty();
+        loop {
+            let id = self.stream.draw();
+            if (has_kept && self.kept.contains_key(&id)) || given.contains(&id) {
+                let code = codes::ECS_RESEED.as_str();
+                tracing::debug!(code, id = %id, "Drew an ID that's taken");
+                self.stream.reseed();
+                continue;
+            }
+            match self.by_id.entry(id) {
+                Entry::Vacant(slot) => {
+                    slot.insert(entity);
+                    return id;
+                }
+                Entry::Occupied(_) => {
+                    let code = codes::ECS_RESEED.as_str();
+                    tracing::debug!(code, id = %id, "Drew an ID that's taken");
+                    self.stream.reseed();
+                }
+            }
+        }
+    }
+
     /// Finds `entity` by `id` from now on. Returns the entity `id` found before, like
     /// [`HashMap::insert`](std::collections::HashMap::insert).
     ///

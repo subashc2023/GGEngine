@@ -6,7 +6,7 @@ use bytemuck::NoUninit;
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{
     Antialiasing, Circle, ColorGrading, Lens, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
-    Shader, Shaders, Sprite, Tonemapper, Viewpoint, Viewport,
+    RenderLight, RenderLightKind, Shader, Shaders, Sprite, Tonemapper, Viewpoint, Viewport,
 };
 use gg_world::WorldInternal;
 use tracing::warn;
@@ -32,6 +32,7 @@ use crate::font::{Align, TextStyle};
 use crate::game_ui::{self, GameUi};
 use crate::grid::{self, Plane};
 use crate::interpolation::DrawnTransforms;
+use crate::light::{FrustumPlanes, LightQuery};
 #[cfg(doc)]
 use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};
 #[cfg(doc)]
@@ -769,13 +770,7 @@ impl Context {
         let is_camera = |entity| world.get::<Camera>(entity).is_some();
         let tie = &mut self.drawing.environment_tie;
         self.drawing.environment = environment::seen(world, camera, is_camera, tie);
-        (self.drawing.lit).find(
-            world,
-            past,
-            placed,
-            (alpha, self.view.origin),
-            self.drawing.tick_started,
-        );
+        (self.drawing.lit).sync(world, past, placed, alpha, self.drawing.tick_started);
         self.drawing.time = time;
         // Counts what each World overlay draws, for the tool API's `overlays`.
         #[cfg(feature = "dev")]
@@ -1121,8 +1116,6 @@ impl Context {
         frame.depth_of_field = (self.drawing.environment).and_then(|seen| seen.depth_of_field);
         frame.motion_blur = self.drawing.environment.and_then(|seen| seen.motion_blur);
         frame.lens = (self.drawing.environment).map_or(Lens::NONE, |seen| seen.lens);
-        frame.lights.clear();
-        frame.lights.extend_from_slice(self.drawing.lit.lights());
         frame.time = self.drawing.time;
         frame.viewport = viewport;
         self.view.area = (viewport.size[0] > 0 && viewport.size[1] > 0).then_some(viewport);
@@ -1200,6 +1193,29 @@ impl Context {
             // cut to.
             frame.from_viewport = matches!(seer, Seer::Viewport(_));
         }
+        let query = light_query(frame, viewport);
+        (self.drawing.lit).collect(frame.origin, Some(query), &mut frame.lights);
+        if frame.lights.is_empty() && !self.drawing.lit.is_empty() {
+            // Keep lighting active when every world light is frustum-culled; an empty light list
+            // tells the renderer to shade skyless scenes unlit.
+            frame.lights.push(RenderLight {
+                kind: RenderLightKind::Directional,
+                position: Vec3::ZERO,
+                direction: Vec3::NEG_Z,
+                color: Vec3::ZERO,
+                range: None,
+                shadow_distance: None,
+            });
+        }
+        #[cfg(feature = "dev")]
+        if !self.dev.viewport.bare
+            && (self.dev.viewport.skip.contains(&gg_api::Pass::Shadows)
+                || self.dev.overlays.skip.contains(&gg_api::Pass::Shadows))
+        {
+            for light in &mut frame.lights {
+                light.shadow_distance = None;
+            }
+        }
         frame.pixels = self.frame.shown;
         frame.pixels_placed = self.frame.shown_placed;
         if mem::take(&mut self.frame.shown_new) {
@@ -1257,6 +1273,46 @@ impl Context {
         }
         for pick in self.frame.unseen.drain(..) {
             self.frame.picked.push((pick, None));
+        }
+    }
+}
+
+/// Spatial query for gathering `frame`'s lights against `viewport`.
+fn light_query(frame: &Extracted, viewport: Viewport) -> LightQuery {
+    #[cfg(feature = "dev")]
+    let path_traced = matches!(
+        frame
+            .dev
+            .view_mode
+            .as_ref()
+            .map(crate::api::ViewMode::renderer),
+        Some(gg_renderer::ViewMode::PathTraced { .. })
+    );
+    #[cfg(not(feature = "dev"))]
+    let path_traced = false;
+    let has_bounce = frame
+        .bounce_light
+        .is_some_and(|b| b.spacing.is_finite() && b.spacing > 0.0);
+    let rt_refl_dist = frame
+        .reflections
+        .filter(|r| {
+            r.ray_traced && r.distance > 0.0 && r.thickness.is_finite() && r.thickness > 0.0
+        })
+        .map(|r| r.distance);
+    if path_traced
+        || has_bounce
+        || viewport.size[0] == 0
+        || viewport.size[1] == 0
+        || rt_refl_dist.is_some_and(|d| !d.is_finite())
+    {
+        LightQuery::Unbounded {
+            eye: frame.viewpoint.position,
+        }
+    } else {
+        LightQuery::Frustum {
+            frustum: FrustumPlanes::from_viewpoint(&frame.viewpoint, viewport.aspect()),
+            expand: f64::from(rt_refl_dist.unwrap_or(0.0)),
+            eye: frame.viewpoint.position,
         }
     }
 }

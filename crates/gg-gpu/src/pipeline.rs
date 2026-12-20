@@ -265,11 +265,11 @@ pub struct GraphicsDesc<'a> {
     ///   them at location 1, as two 32-bit unsigned integers. They replace what's there wherever
     ///   it draws, at any color blend.
     /// - Where they have motion, it binds at location 2 beside IDs, or at location 1 without IDs.
-    ///   A pipeline that writes depth, or has no IDs, writes motion as a float4 replacing what's
-    ///   there, because the motion belongs to what owns the depth. A pipeline beside IDs that
-    ///   doesn't write depth leaves the motion's XYZ as it was, and raises its W to the most its
-    ///   fragments return there. So W marks what blended over a pixel: TAA trusts that pixel's
-    ///   history less. A fragment returning 0 there changes nothing.
+    ///   A pipeline that writes depth, tests equal depth, or has no IDs, writes motion as a float4
+    ///   replacing what's there, because the motion belongs to what owns the depth. A pipeline
+    ///   beside IDs that neither writes nor equality-tests depth leaves the motion's XYZ as it was,
+    ///   and raises its W to the most its fragments return there. So W marks what blended over a
+    ///   pixel: TAA trusts that pixel's history less. A fragment returning 0 there changes nothing.
     ///
     /// lavapipe has a quirk once a command buffer has bound a pipeline without color targets.
     /// Every pipeline it binds after writes every target as it writes the color target, by its
@@ -283,6 +283,10 @@ pub struct GraphicsDesc<'a> {
     /// Whether it writes its depth where it draws, for later draws to test against. Only a
     /// pipeline whose targets have depth can.
     pub depth_write: bool,
+    /// Whether it tests depth with `EQUAL` instead of `GREATER_OR_EQUAL`, for passes drawing over
+    /// a depth prepass. Only a pipeline whose targets have depth can, and never beside
+    /// [`depth_write`](Self::depth_write).
+    pub depth_equal: bool,
     /// Whether it writes its IDs where it draws. Only a pipeline whose targets have IDs can.
     ///
     /// A pipeline that doesn't leaves the IDs under what it draws, so a pick there finds what's
@@ -331,6 +335,7 @@ impl<'a> GraphicsDesc<'a> {
             format,
             blend,
             depth_write: false,
+            depth_equal: false,
             ids_write: false,
             depth_bias: 0.0,
             depth_clamp: false,
@@ -356,7 +361,8 @@ impl Pipeline {
     ///
     /// # Panics
     ///
-    /// - It writes, biases or clamps depth for targets without it.
+    /// - It tests equal depth, writes, biases or clamps depth for targets without it.
+    /// - Both `depth_write` and `depth_equal` are set.
     /// - It writes IDs for targets without them.
     /// - It has no fragment shader but its targets have colors.
     /// - It blends into a visibility buffer.
@@ -385,8 +391,16 @@ impl Pipeline {
             "a pipeline of a mesh shader is made only on a device that draws through them"
         );
         assert!(
-            depth || !(desc.depth_write || desc.depth_bias != 0.0 || desc.depth_clamp),
-            "a pipeline writes, biases and clamps depth only for targets that have it"
+            depth
+                || !(desc.depth_write
+                    || desc.depth_equal
+                    || desc.depth_bias != 0.0
+                    || desc.depth_clamp),
+            "a pipeline tests equal, writes, biases and clamps depth only for targets that have it"
+        );
+        assert!(
+            !(desc.depth_write && desc.depth_equal),
+            "an EQUAL depth pass does not write depth"
         );
         assert!(
             desc.format.has_ids() || !desc.ids_write,
@@ -468,10 +482,11 @@ impl Pipeline {
             } else {
                 vk::ColorComponentFlags::empty()
             });
-        // Motion is written unblended where depth is written, or when no IDs are attached (such as
-        // early normals+motion passes testing prepass depth). Beside IDs without depth writes,
-        // motion keeps its XYZ and raises W to the max returned: what blended over the pixel.
-        let motion = if desc.depth_write || !desc.format.has_ids() {
+        // Motion is written unblended where depth is written or equality-tested against a prepass,
+        // or when no IDs are attached (such as early normals+motion passes testing prepass depth).
+        // Beside IDs without depth ownership, motion keeps its XYZ and raises W to the max
+        // returned: what blended over the pixel.
+        let motion = if desc.depth_write || desc.depth_equal || !desc.format.has_ids() {
             vk::PipelineColorBlendAttachmentState::default()
                 .color_write_mask(vk::ColorComponentFlags::RGBA)
         } else {
@@ -506,12 +521,17 @@ impl Pipeline {
         }
         let color_blend =
             vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments[..count]);
-        // Equal depth passes too, so later draws at one depth go over earlier ones: 2D games stack
-        // at one z.
+        // Equal depth passes too by default, so later draws at one depth go over earlier ones: 2D
+        // games stack at one z. Prepassed passes test EQUAL to shade only the nearest surface.
+        let compare_op = if desc.depth_equal {
+            vk::CompareOp::EQUAL
+        } else {
+            vk::CompareOp::GREATER_OR_EQUAL
+        };
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(depth)
             .depth_write_enable(desc.depth_write)
-            .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
+            .depth_compare_op(compare_op);
         let dynamic_states = [
             vk::DynamicState::VIEWPORT,
             vk::DynamicState::SCISSOR,

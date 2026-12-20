@@ -11,7 +11,7 @@ use gg_diag::About;
 use super::Playback;
 use super::skeleton::{Clip, Path};
 use crate::codes;
-use crate::ecs::node_id;
+use crate::models::ModelNodes;
 use crate::{AnimationStates, Component, Entity, ModelRoot, Reflect, Tick, Transform, World};
 
 /// What a model's root plays on its parts: clips of its model, each at a weight.
@@ -258,9 +258,9 @@ pub(super) fn named<'c>(clips: &'c [Clip], name: &str) -> Option<&'c Clip> {
 ///
 /// Then each part a play moves takes the plays' poses blended by weight. Translation or scale is
 /// their weighted mean. Rotation is their normalized sum, each the same way round as the first.
-/// A part is written only where it changed. Its node is found by the ID [`node_id`] mixes from the
-/// root's ID, without a map, so a tick allocates nothing. A state machine's plays that leave give
-/// their names to `spare`.
+/// A part is written only where it changed. Its node comes from the world's slot-indexed
+/// [`ModelNodes`] cache (invalidated by [`World::version`]), so steady ticks allocate nothing and
+/// share resolutions with skinning. A state machine's plays that leave give their names to `spare`.
 ///
 /// Each play's clip is found by name once a tick, and each channel by part and path in log time
 /// ([`Clip::moving`]). So a root costs channels times plays, not channels squared.
@@ -271,94 +271,103 @@ pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
     let mut roots = world.take_list();
     roots
         .extend((world.query::<(Entity, &AnimationPlayer, &ModelRoot)>()).map(|(root, _, _)| root));
-    for &root in &roots {
-        let (Some(&ModelRoot(model)), Some(id)) = (world.get::<ModelRoot>(root), world.id(root))
-        else {
-            continue;
-        };
-        let Some(clips) = world
-            .assets()
-            .nodes(model)
-            .map(|nodes| Arc::clone(&nodes.clips))
-        else {
-            continue;
-        };
-        let mut plays = match world.get_mut::<AnimationPlayer>(root) {
-            Some(player) => mem::take(&mut player.0),
-            None => continue,
-        };
-        let machine = world.get::<AnimationStates>(root).is_some();
-        plays.retain_mut(|play| match named(&clips, &play.clip) {
-            Some(clip) => {
-                play.advance(clip.duration, dt);
-                let stays = play.weight > 0.0 || play.target > 0.0;
-                if !stays && machine {
-                    spare.names.push(mem::take(&mut play.clip));
-                }
-                stays
-            }
-            None => {
-                tracing::warn!(
-                    code = codes::ANIMATION_NO_CLIP.as_str(),
-                    entity = %id,
-                    clip = play.clip,
-                    "Entity {id}'s animation player plays clip {:?}, which its model hasn't: it's left \
-                     out",
-                    play.clip
-                );
-                false
-            }
-        });
-        if machine {
-            held += plays.len();
-        }
-        // The shown plays' clips, weights and places in their clips, each clip found once.
-        let shown = &mut spare.shown;
-        shown.clear();
-        shown.extend((plays.iter()).filter(|play| play.weight > 0.0).map(|play| {
-            let at = (clips.iter()).position(|clip| clip.name == play.clip);
-            let at = at.expect("kept for its clip");
-            (at as u32, play.weight, play.clip_time(clips[at].duration))
-        }));
-        let shown = &spare.shown;
-        // The node last found, because a part's channels often come together.
-        let mut last: Option<(u32, Entity)> = None;
-        for (i, &(clip, _, _)) in shown.iter().enumerate() {
-            for channel in &clips[clip as usize].channels {
-                let (part, path) = (channel.part, channel.path);
-                // The part is blended at the first play that moves it.
-                let earlier = &shown[..i];
-                let moves = |&(clip, _, _): &(u32, f32, f32)| {
-                    clips[clip as usize].moving(part, path).is_some()
-                };
-                if earlier.iter().any(moves) {
-                    continue;
-                }
-                let value = blend(&clips, &shown[i..], part, path);
-                let node = match last {
-                    Some((was, node)) if was == part => Some(node),
-                    _ => node_id(id, part as usize).and_then(|node| world.entity(node)),
-                };
-                let Some(node) = node else {
-                    continue;
-                };
-                last = Some((part, node));
-                let Some(&transform) = world.get::<Transform>(node) else {
-                    continue;
-                };
-                let mut posed = transform;
-                channel.apply(&mut posed, value);
-                if posed != transform
-                    && let Some(placed) = world.get_mut::<Transform>(node)
-                {
-                    *placed = posed;
-                }
-            }
-        }
-        if let Some(player) = world.get_mut::<AnimationPlayer>(root) {
-            player.0 = plays;
-        }
+    if roots.is_empty() {
+        world.keep_list(roots);
+        spare.settle(held);
+        return;
     }
+    if world.resource::<ModelNodes>().is_none() {
+        world.insert_resource(ModelNodes::default());
+    }
+    world.resource_scope::<ModelNodes, _>(|world, model_nodes| {
+        let cache = model_nodes.get_mut();
+        cache.sync(world.version());
+        for &root in &roots {
+            let (Some(&ModelRoot(model)), Some(id)) =
+                (world.get::<ModelRoot>(root), world.id(root))
+            else {
+                continue;
+            };
+            let Some((clips, parts_len)) = world
+                .assets()
+                .nodes(model)
+                .map(|nodes| (Arc::clone(&nodes.clips), nodes.parts.len()))
+            else {
+                continue;
+            };
+            let mut plays = match world.get_mut::<AnimationPlayer>(root) {
+                Some(player) => mem::take(&mut player.0),
+                None => continue,
+            };
+            let machine = world.get::<AnimationStates>(root).is_some();
+            plays.retain_mut(|play| match named(&clips, &play.clip) {
+                Some(clip) => {
+                    play.advance(clip.duration, dt);
+                    let stays = play.weight > 0.0 || play.target > 0.0;
+                    if !stays && machine {
+                        spare.names.push(mem::take(&mut play.clip));
+                    }
+                    stays
+                }
+                None => {
+                    tracing::warn!(
+                        code = codes::ANIMATION_NO_CLIP.as_str(),
+                        entity = %id,
+                        clip = play.clip,
+                        "Entity {id}'s animation player plays clip {:?}, which its model hasn't: it's left \
+                         out",
+                        play.clip
+                    );
+                    false
+                }
+            });
+            if machine {
+                held += plays.len();
+            }
+            // The shown plays' clips, weights and places in their clips, each clip found once.
+            let shown = &mut spare.shown;
+            shown.clear();
+            shown.extend((plays.iter()).filter(|play| play.weight > 0.0).map(|play| {
+                let at = (clips.iter()).position(|clip| clip.name == play.clip);
+                let at = at.expect("kept for its clip");
+                (at as u32, play.weight, play.clip_time(clips[at].duration))
+            }));
+            let shown = &spare.shown;
+            if !shown.is_empty() {
+                let resolved = cache.resolve(world, root, id, model, parts_len);
+                for (i, &(clip, _, _)) in shown.iter().enumerate() {
+                    for channel in &clips[clip as usize].channels {
+                        let (part, path) = (channel.part, channel.path);
+                        // The part is blended at the first play that moves it.
+                        let earlier = &shown[..i];
+                        let moves = |&(clip, _, _): &(u32, f32, f32)| {
+                            clips[clip as usize].moving(part, path).is_some()
+                        };
+                        if earlier.iter().any(moves) {
+                            continue;
+                        }
+                        let value = blend(&clips, &shown[i..], part, path);
+                        let Some(node) = resolved.get(part as usize).copied().flatten() else {
+                            continue;
+                        };
+                        let Some(&transform) = world.get::<Transform>(node) else {
+                            continue;
+                        };
+                        let mut posed = transform;
+                        channel.apply(&mut posed, value);
+                        if posed != transform
+                            && let Some(placed) = world.get_mut::<Transform>(node)
+                        {
+                            *placed = posed;
+                        }
+                    }
+                }
+            }
+            if let Some(player) = world.get_mut::<AnimationPlayer>(root) {
+                player.0 = plays;
+            }
+        }
+    });
     world.keep_list(roots);
     spare.settle(held);
 }

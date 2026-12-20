@@ -3428,3 +3428,166 @@ pub fn glass_reflections_and_refracted_sky_in_fog_match_single_fog() {
         shut_down(renderer);
     }
 }
+
+/// The `"behind glass"` mip pyramid (`"behind glass 1..=6"`) is allocated only when a frame draws
+/// rough glass, including same-frame `Materials::replace` transitions between smooth and rough.
+pub(crate) fn behind_glass_mip_pyramid_builds_only_for_rough_glass() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.4; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    let floor_mat = stores.materials.add(&Material {
+        base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+        unlit: true,
+        ..Material::default()
+    });
+    let floor = MeshDraw::with_material(square, floor_mat, &stores.materials, &mut stores.shaders);
+
+    let smooth_pane = Material {
+        workflow: metallic(0.0, 0.0),
+        transmission: 0.9,
+        double_sided: true,
+        ..Material::default()
+    };
+    let smooth_solid = Material {
+        workflow: metallic(0.0, 0.0),
+        transmission: 0.9,
+        volume: Some(Volume {
+            attenuation_color: Vec3::ONE,
+            attenuation_distance: f32::INFINITY,
+        }),
+        ..Material::default()
+    };
+    let rough_pane = Material {
+        workflow: metallic(0.0, 0.4),
+        transmission: 0.9,
+        double_sided: true,
+        ..Material::default()
+    };
+    let rough_solid = Material {
+        workflow: metallic(0.0, 0.4),
+        ..smooth_solid
+    };
+
+    let pane_id = stores.materials.add(&smooth_pane);
+    let solid_id = stores.materials.add(&smooth_solid);
+    let rough_id = stores.materials.add(&rough_pane);
+    let pane_draw =
+        MeshDraw::with_material(square, pane_id, &stores.materials, &mut stores.shaders);
+    let solid_draw =
+        MeshDraw::with_material(square, solid_id, &stores.materials, &mut stores.shaders);
+    let rough_draw =
+        MeshDraw::with_material(square, rough_id, &stores.materials, &mut stores.shaders);
+
+    let make_draws = |glass: &MeshDraw| {
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::ZERO), &floor, 0);
+        draws.push_draw(facing_up(2.0, Vec3::new(0.0, 1.0, 0.0)), glass, 0);
+        draws
+    };
+    let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 4.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    let has_image =
+        |renderer: &Renderer, name: &str| renderer.images().iter().any(|image| image.name == name);
+    let render_listed = |renderer: &mut Renderer, stores: &mut Stores, draws: &Draws| {
+        let data = RenderData {
+            list_images: true,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+    };
+
+    // 1. Smooth thin pane (`shaders.glass()`): copies `"behind glass"` without `"behind glass 1"`.
+    let pane_draws = make_draws(&pane_draw);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &pane_draws);
+    render_listed(&mut renderer, &mut stores, &pane_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(!has_image(&renderer, "behind glass 1"));
+
+    // 2. `Materials::replace` toggling smooth thin pane <-> rough thin pane (without remaking
+    // `pane_draws`) must build and drop `"behind glass 1"` on the exact same frame.
+    stores.materials.replace(pane_id, &rough_pane);
+    render_listed(&mut renderer, &mut stores, &pane_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(
+        has_image(&renderer, "behind glass 1"),
+        "same-frame Materials::replace to rough thin pane must build mip pyramid"
+    );
+
+    stores.materials.replace(pane_id, &smooth_pane);
+    render_listed(&mut renderer, &mut stores, &pane_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(
+        !has_image(&renderer, "behind glass 1"),
+        "same-frame Materials::replace back to smooth thin pane must drop mip pyramid"
+    );
+
+    // 3. Smooth solid: refracts through `"behind glass"` without building `"behind glass 1"`.
+    let solid_draws = make_draws(&solid_draw);
+    render_listed(&mut renderer, &mut stores, &solid_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(!has_image(&renderer, "behind glass 1"));
+
+    // 4. Rough glass: builds `"behind glass 1"` mip pyramid.
+    let rough_draws = make_draws(&rough_draw);
+    render_listed(&mut renderer, &mut stores, &rough_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(has_image(&renderer, "behind glass 1"));
+
+    // 5. `Materials::replace` toggling smooth solid <-> rough solid takes effect on the same frame.
+    render_listed(&mut renderer, &mut stores, &solid_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(!has_image(&renderer, "behind glass 1"));
+
+    stores.materials.replace(solid_id, &rough_solid);
+    render_listed(&mut renderer, &mut stores, &solid_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(
+        has_image(&renderer, "behind glass 1"),
+        "same-frame Materials::replace to rough solid must build mip pyramid"
+    );
+
+    stores.materials.replace(solid_id, &smooth_solid);
+    render_listed(&mut renderer, &mut stores, &solid_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(
+        !has_image(&renderer, "behind glass 1"),
+        "same-frame Materials::replace back to smooth solid must drop mip pyramid"
+    );
+
+    // 6. Retained scene thin pane beside opaque scene geometry toggles `"behind glass 1"` on the
+    // same frame through run-scoped scene parameter scanning.
+    let mut scene_draws = Draws::default();
+    scene_draws.draw_scene();
+    stores.scene.set(0, facing_up(20.0, Vec3::ZERO), &floor, 1);
+    stores
+        .scene
+        .set(1, facing_up(2.0, Vec3::new(0.0, 1.0, 0.0)), &pane_draw, 2);
+    render_listed(&mut renderer, &mut stores, &scene_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(!has_image(&renderer, "behind glass 1"));
+
+    stores.materials.replace(pane_id, &rough_pane);
+    render_listed(&mut renderer, &mut stores, &scene_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(
+        has_image(&renderer, "behind glass 1"),
+        "same-frame Materials::replace on retained scene thin pane must build mip pyramid"
+    );
+
+    stores.materials.replace(pane_id, &smooth_pane);
+    render_listed(&mut renderer, &mut stores, &scene_draws);
+    assert!(has_image(&renderer, "behind glass"));
+    assert!(
+        !has_image(&renderer, "behind glass 1"),
+        "same-frame Materials::replace back to smooth on retained scene thin pane must drop mip pyramid"
+    );
+
+    shut_down(renderer);
+}

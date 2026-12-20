@@ -25,6 +25,7 @@ use gg_gpu::{
 use tracing::{info, warn};
 
 use crate::atmosphere::{self, Lit};
+use crate::light::{LUMINANCE, LightSummary};
 use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, codes, parallel, taa};
 
 pub(crate) static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
@@ -142,8 +143,7 @@ fn found(read: &[u8]) -> Option<Option<Found>> {
 /// It logs the sun's illuminance and how high it is, or that the sky has none. It warns of the
 /// directional lights among `lights` the sun lights in place of, by the brightest's angle from the
 /// sun and its illuminance.
-pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight]) {
-    let lux = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &LightSummary) {
     let Some(sun) = sun else {
         info!(
             code = codes::RENDERER_SKY_SUN.as_str(),
@@ -152,7 +152,7 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight])
         );
         return;
     };
-    let sky_lux = lux(sun.color) * luminance;
+    let sky_lux = sun.color.dot(LUMINANCE) * luminance;
     let elevation = to_degrees(libm::asinf(sun.way.y.clamp(-1.0, 1.0)));
     info!(
         code = codes::RENDERER_SKY_SUN.as_str(),
@@ -161,22 +161,14 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight])
         elevation,
         "the image sky's sun lights as a light"
     );
-    let shines = |light: &&RenderLight| {
-        light.kind == RenderLightKind::Directional
-            && light.color.cmpgt(Vec3::ZERO).any()
-            && light.direction.try_normalize().is_some()
-    };
-    let given_way = lights.iter().filter(shines).count();
-    let brightest =
-        (lights.iter().filter(shines)).max_by(|a, b| lux(a.color).total_cmp(&lux(b.color)));
-    if let Some(light) = brightest {
-        let toward = -light.direction.normalize();
+    if let Some(brightest) = lights.brightest_directional {
+        let toward = -brightest.direction;
         let off = to_degrees(libm::acosf(toward.dot(sun.way).clamp(-1.0, 1.0)));
         warn!(
             code = codes::RENDERER_SKY_SUN_REPLACES.as_str(),
-            lights = given_way,
+            lights = lights.shining_directional_count,
             off,
-            lux = lux(light.color),
+            lux = brightest.luminance,
             sky_lux,
             "directional lights under an image sky give way to its sun"
         );

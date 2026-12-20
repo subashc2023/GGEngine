@@ -358,6 +358,7 @@ impl Placements {
     }
 
     /// Whether `entity` is among [`changed`](Self::changed), found by its slot.
+    #[cfg(test)]
     pub(crate) fn placed_again(&self, entity: Entity) -> bool {
         let slot = entity.slot();
         self.placing != 0

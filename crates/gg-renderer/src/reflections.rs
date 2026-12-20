@@ -962,7 +962,7 @@ impl ReflectionPass {
         let prev_fog_base = FogData::new(
             prev.fog,
             prev.fog_sky,
-            prev.fog_sun.as_slice(),
+            prev.fog_sun,
             prev.exposure,
             (prev_fog_sums != 0).then_some(prev.clip_from_world),
         );

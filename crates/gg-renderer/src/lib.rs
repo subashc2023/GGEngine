@@ -219,9 +219,6 @@ pub struct Renderer {
     sky_sun: SkySun,
     /// The images frames carry from one to the next, kept apart from their passes.
     carried: Carried,
-    /// The frame's lights: an atmosphere's sun dimmed by the air, or an image sky's sun in place of
-    /// the directional lights. Kept across frames.
-    sunlit: Vec<RenderLight>,
     /// Declared afresh each frame, in the last frame's memory.
     graph: Graph,
     /// The UI passes into the other windows, in order.
@@ -412,7 +409,6 @@ impl Renderer {
             images: Vec::new(),
             sky_sun: SkySun::default(),
             carried: Carried::default(),
-            sunlit: Vec::new(),
             graph: Graph::default(),
             window_passes: Vec::new(),
             pixels: None,

@@ -111,17 +111,11 @@ float3 lamps(Frame* frame, float3 point, float3 way) {
     }
     // Through a pointer made once, as `lit` does for AMD's driver.
     uint* at = (uint*)lights + frame.clusters.bits;
-    uint first = at[2 * found];
-    uint end = at[2 * found + 1];
-    uint words = 2 * frame.clusters.across * frame.clusters.down * frame.clusters.slices
+    uint count = at[found];
+    uint base = frame.clusters.across * frame.clusters.down * frame.clusters.slices
         + found * frame.clusters.words;
-    for (uint word = first; word < end; word++) {
-        uint bits = at[words + word];
-        while (bits != 0) {
-            uint bit = firstbitlow(bits);
-            bits &= bits - 1;
-            sum += lamp(fog, lights, everywhere + word * 32 + bit, point, way);
-        }
+    for (uint k = 0; k < count; k++) {
+        sum += lamp(fog, lights, at[base + k], point, way);
     }
     return sum;
 }

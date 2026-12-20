@@ -48,8 +48,10 @@ use std::path::Path;
 
 use gg_core::{Error, Result};
 
+use super::hasher::Keyed;
 use super::id::{self, EntityId};
-use super::{Entity, Parent, World};
+use super::table::ComponentId;
+use super::{Entity, Location, Parent, World};
 use crate::ModelRoot;
 use crate::codes;
 use crate::reflect::{Meta, Show};
@@ -367,15 +369,15 @@ impl World {
             return Err(Error::new(codes::ECS_ID_TAKEN, message));
         }
         // In the order the parse predicted the handles in. `commit` spawns them in that order.
-        let handles: HashMap<Entity, Entity> = {
+        let mut handles: HashMap<Entity, Entity, Keyed> =
+            HashMap::with_capacity_and_hasher(parsed.entities.len(), Keyed::default());
+        {
             let mut slots = self.next_slots();
             let mut next = || slots.next().expect("there's always another slot");
-            parsed
-                .entities
-                .iter()
-                .map(|entity| (entity.handle, next()))
-                .collect()
-        };
+            for entity in &parsed.entities {
+                handles.insert(entity.handle, next());
+            }
+        }
         for entity in &mut parsed.entities {
             entity.handle = handles[&entity.handle];
         }
@@ -496,12 +498,23 @@ impl World {
         let mut target_tables = Vec::with_capacity(n);
         let mut table_counts: Vec<usize> = vec![0; self.tables.len()];
         let mut signature = mem::take(&mut self.scratch);
+        let mut prev_sig: Vec<ComponentId> = Vec::new();
+        let mut prev_table: Option<u32> = None;
         for entity in &parsed.entities {
             signature.clear();
             for &entry_idx in parsed.staging.entity_slice(entity) {
                 signature.push(parsed.staging.entries[entry_idx as usize].component);
             }
-            let table = self.table(&signature);
+            let table = if let Some(prev) = prev_table
+                && signature == prev_sig
+            {
+                prev
+            } else {
+                let table = self.table(&signature);
+                prev_sig.clone_from(&signature);
+                prev_table = Some(table);
+                table
+            };
             if table as usize >= table_counts.len() {
                 table_counts.resize(table as usize + 1, 0);
             }
@@ -509,6 +522,7 @@ impl World {
             target_tables.push(table);
         }
         self.scratch = signature;
+        drop(prev_sig);
 
         // Check which `(table, pos)` columns already hold rows `0..count` in exact commit order in
         // an empty target table, so they can swap in O(1) without allocating a second column.
@@ -579,6 +593,7 @@ impl World {
         drop(seen_in_table);
 
         self.reserve_slots(n);
+        let num_tables = table_counts.len();
         for (table_idx, &count) in table_counts.iter().enumerate() {
             if count > 0 {
                 self.tables[table_idx].reserve_meta_exact(count);
@@ -587,9 +602,29 @@ impl World {
         drop(table_counts);
 
         let handles: Vec<Entity> = parsed.entities.iter().map(|entity| entity.handle).collect();
+        self.take_slots_matching(&handles);
+
+        struct TableBatch {
+            old_len: usize,
+            count: usize,
+            sorted: bool,
+            first_id: u64,
+            last_id: u64,
+        }
+        let mut batches: Vec<TableBatch> = (0..num_tables)
+            .map(|t_idx| TableBatch {
+                old_len: self.tables[t_idx].entities().len(),
+                count: 0,
+                sorted: true,
+                first_id: 0,
+                last_id: 0,
+            })
+            .collect();
+
         let mut children = Vec::new();
         let mut roots = Vec::new();
         let mut custom_ids = ids.map(Vec::into_iter);
+        let mut max_slot = 0usize;
         for (entity, table) in parsed.entities.into_iter().zip(target_tables) {
             let up = entity.parent_index();
             let handle = entity.handle;
@@ -605,15 +640,58 @@ impl World {
                 }
                 (None, None) => roots.push((id, handle)),
             }
-            self.spawn_staged(id, handle, table, |_| {});
+            let given = self.by_id.insert(id, handle);
+            assert!(
+                given.is_none(),
+                "a scene gives ID {id}, which a living entity has"
+            );
+            let slot = handle.index as usize;
+            max_slot = max_slot.max(slot);
+            self.entity_ids[slot] = Some(id);
+            let t_idx = table as usize;
+            let batch = &mut batches[t_idx];
+            let row_at = (batch.old_len + batch.count) as u32;
+            let raw = id.get();
+            if batch.count == 0 {
+                batch.first_id = raw;
+            } else if raw <= batch.last_id {
+                batch.sorted = false;
+            }
+            batch.last_id = raw;
+            batch.count += 1;
+            self.tables[t_idx].push_entity_raw(handle);
+            self.meta[slot].location = Some(Location { table, row: row_at });
+        }
+        let tick = self.change_tick.now();
+        for (t_idx, batch) in batches.into_iter().enumerate() {
+            if batch.count > 0 {
+                self.tables[t_idx].finish_bulk_push(
+                    batch.old_len,
+                    batch.count,
+                    batch.sorted,
+                    batch.first_id,
+                    batch.last_id,
+                    tick,
+                );
+            }
+        }
+        self.lives += n as u64;
+        self.version += n as u64;
+        if n > 0 {
+            self.lived_batch(&handles, max_slot);
+            self.note_slot_life_batch(&handles, max_slot);
         }
         children.sort_unstable_by_key(|&(id, ..)| id);
         for (_, child, parent) in children {
             self.append(parent, child);
         }
-        for &handle in &handles {
-            if self.get::<ModelRoot>(handle).is_some() {
-                self.fit_nodes(handle, None);
+        if let Some(model_root) = self.component::<ModelRoot>()
+            && !self.tables_with(model_root).is_empty()
+        {
+            for &handle in &handles {
+                if self.get::<ModelRoot>(handle).is_some() {
+                    self.fit_nodes(handle, None);
+                }
             }
         }
         self.exclude_others(&handles);

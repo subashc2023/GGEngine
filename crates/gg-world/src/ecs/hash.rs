@@ -647,6 +647,38 @@ impl Hashes {
         self.noted += 1;
     }
 
+    /// Notes that each entity in `handles` (with greatest slot at most `max_slot`) died or came
+    /// back, preserving [`MOST_LIVED`] and `noted` semantics.
+    fn lived_batch(&mut self, handles: &[Entity], max_slot: usize) {
+        if handles.is_empty() {
+            return;
+        }
+        if self.lived.len() < MOST_LIVED {
+            if self.living.len() <= max_slot {
+                self.living.resize(max_slot + 1, false);
+            }
+            let room = (MOST_LIVED - self.lived.len()).min(handles.len());
+            self.lived.reserve(room);
+        }
+        for &entity in handles {
+            let slot = entity.index;
+            let at = slot as usize;
+            if self.living.get(at).copied().unwrap_or(false) {
+                self.noted += 1;
+                continue;
+            }
+            if self.lived.len() >= MOST_LIVED {
+                continue;
+            }
+            if self.living.len() <= at {
+                self.living.resize(at + 1, false);
+            }
+            self.living[at] = true;
+            self.lived.push(slot);
+            self.noted += 1;
+        }
+    }
+
     /// Forgets the slots noted, as a hash took them.
     fn hashed_lives(&mut self, lives: u64) {
         for &slot in &self.lived {
@@ -856,6 +888,15 @@ impl World {
     pub(super) fn lived(&mut self, slot: u32) {
         let hashes = self.hashes.get_mut();
         hashes.unwrap_or_else(PoisonError::into_inner).lived(slot);
+    }
+
+    /// Notes that each entity in `handles` (greatest slot at most `max_slot`) died or came back,
+    /// for the next hash.
+    pub(super) fn lived_batch(&mut self, handles: &[Entity], max_slot: usize) {
+        let hashes = self.hashes.get_mut();
+        hashes
+            .unwrap_or_else(PoisonError::into_inner)
+            .lived_batch(handles, max_slot);
     }
 
     /// Notes that slot `slot`'s children changed, for the next hash.

@@ -18,11 +18,12 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
-    AlphaMode, Antialiasing, AutoExposure, Births, Blend, Bursts, Circle, DrawCounts, Draws,
-    EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line, Lod, Lods, Material, MeshDraw,
-    Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Particles, PixelPick, Pixels, Projection,
-    RenderData, Renderer, Sampled, Sampler, Settings, Shaders, SkinVertex, Sprite, Texture,
-    ViewCallback, ViewMode, Viewpoint, Viewport, Wrap, codes,
+    AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, Births, Blend, Bursts, Circle,
+    DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line, Lod, Lods,
+    Material, MeshDraw, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Particles, PixelPick,
+    Pixels, Projection, Reflections, RenderData, Renderer, Sampled, Sampler, Settings, Shaders,
+    SkinVertex, SkyImage, Sprite, Texture, ViewCallback, ViewMode, Viewpoint, Viewport, Wrap,
+    codes,
 };
 
 use crate::support::*;
@@ -528,7 +529,7 @@ pub(crate) fn models_match_their_reference() {
         0
     };
     let drawn = DrawCounts {
-        draws: 7,
+        draws: 6,
         instances: 9,
         triangles: 18 - turned_away,
     };
@@ -2844,4 +2845,371 @@ pub(crate) fn capturing_needs_renderdoc() {
     let error = (Renderer::headless(vulkan(), &settings, 16, 16).err())
         .expect("a renderer that can't capture doesn't start");
     assert_eq!(error.code(), codes::RENDERER_NO_RENDERDOC, "{error:#}");
+}
+
+/// Forward opaque draws share `"view depth"` with `EQUAL` compare instead of allocating separate
+/// `"opaque depth"` and `"opaque motion"` targets, while discarding custom opaque shaders skip the
+/// prepass and masked scaled views match their `SCALED` depth prepass.
+pub(crate) fn forward_equal_depth_reuse_shares_depth_and_handles_discards() {
+    const SIZE: u32 = 64;
+    let has_image =
+        |renderer: &Renderer, name: &str| renderer.images().iter().any(|image| image.name == name);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 3.0),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([SIZE, SIZE]);
+
+    // 1. DepthFirst (`visibility_buffer: false` + AO + reflections) shares `"view depth"` and
+    // `"view motion"`, with no `"opaque depth"` or `"opaque motion"` targets, including at
+    // `render_scale = 0.75` with `model_masked`.
+    {
+        let depth_first = Settings {
+            visibility_buffer: false,
+            ..settings(None)
+        };
+        let mut renderer = Renderer::headless_on(&harness::instance(), &depth_first, SIZE, SIZE)
+            .expect("a renderer");
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.4; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.ambient_occlusion = Some(AmbientOcclusion::default());
+        stores.reflections = Some(Reflections::default());
+        let cutout = [
+            [255, 64, 64, 255],
+            [64, 64, 64, 20],
+            [255, 64, 64, 255],
+            [64, 64, 64, 20],
+        ];
+        let cutout = stores
+            .textures
+            .add("cutout", [2, 2], cutout.as_flattened(), Mipmaps::None)
+            .expect("a texture");
+        let square = model_square(&mut stores.meshes);
+        let back_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.1, 0.2, 0.85, 1.0),
+            unlit: true,
+            ..Material::default()
+        });
+        let masked_mat = stores.materials.add(&Material {
+            base_color: Vec4::ONE,
+            base_color_texture: Sampled {
+                texture: cutout,
+                nearest: true,
+                wrap: Wrap::Clamp,
+            },
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            unlit: true,
+            ..Material::default()
+        });
+        let back =
+            MeshDraw::with_material(square, back_mat, &stores.materials, &mut stores.shaders);
+        let masked =
+            MeshDraw::with_material(square, masked_mat, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0)) * Mat4::from_scale(Vec3::splat(4.0)),
+            &back,
+            0,
+        );
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * Mat4::from_scale(Vec3::splat(2.0)),
+            &masked,
+            0,
+        );
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..3 {
+            let data = RenderData {
+                list_images: true,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        assert!(has_image(&renderer, "view depth"));
+        assert!(has_image(&renderer, "opaque normals"));
+        assert!(!has_image(&renderer, "opaque depth"));
+        assert!(!has_image(&renderer, "opaque motion"));
+
+        // Scaled masked pass exercises `DepthScaled`, `NormalsScaled`, and `ShadedEqualScaled`.
+        for _ in 0..2 {
+            let data = RenderData {
+                render_scale: 0.75,
+                list_images: true,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        assert!(!has_image(&renderer, "opaque depth"));
+        assert!(!has_image(&renderer, "opaque motion"));
+        let scaled = frame_pixels(&mut renderer);
+        let left = pixel_at(&scaled, SIZE, [SIZE / 3, SIZE / 2]);
+        let right = pixel_at(&scaled, SIZE, [2 * SIZE / 3, SIZE / 2]);
+        assert!(
+            left[0] > 180 && left[2] < 140,
+            "masked solid left: {left:?}"
+        );
+        assert!(
+            right[2] > 180 && right[0] < 140,
+            "masked transparent right shows blue back: {right:?}"
+        );
+        shut_down(renderer);
+    }
+
+    // 2. Pure meshlet Visibility (`visibility_buffer: true` + AO + reflections) also has no
+    // `"opaque depth"` or `"opaque motion"` targets.
+    {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.4; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.ambient_occlusion = Some(AmbientOcclusion::default());
+        stores.reflections = Some(Reflections::default());
+        let (verts, idx) = sphere_of(0.8, 16, 32);
+        let mut packed = ModelMesh::pack("ball", &verts, idx, Vec::new()).expect("packed");
+        cut_meshlets(&mut packed);
+        let ball = stores.meshes.add_model("ball", &packed).expect("a mesh");
+        let mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+            workflow: metallic(0.0, 0.2),
+            ..Material::default()
+        });
+        let draw = MeshDraw::with_material(ball, mat, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        draws.push_draw(Mat4::IDENTITY, &draw, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..3 {
+            let data = RenderData {
+                list_images: true,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        assert!(has_image(&renderer, "view visibility"));
+        assert!(has_image(&renderer, "view depth"));
+        assert!(has_image(&renderer, "view normals"));
+        assert!(!has_image(&renderer, "opaque depth"));
+        assert!(!has_image(&renderer, "opaque motion"));
+        assert!(!has_image(&renderer, "opaque normals"));
+        shut_down(renderer);
+    }
+
+    // 3. Custom discarding opaque shader (without a shadow cutout) skips the early depth prepass
+    // and draws with `GREATER_OR_EQUAL` + depth write so background shows through its center hole
+    // in either draw order.
+    {
+        let shader_path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("discard_hole-{}.slang", std::process::id()));
+        fs::write(
+            &shader_path,
+            r#"
+struct Vertex { float3 position; };
+struct Params { float4 color; };
+struct Push {
+    float4x4 clip_from_world;
+    Vertex* vertices;
+    float4x4* transforms;
+    uint2* ids;
+    Params* params;
+};
+[[vk::push_constant]] ConstantBuffer<Push> push;
+struct Varyings {
+    float4 position : SV_Position;
+    float2 local;
+    nointerpolation uint instance;
+    nointerpolation uint2 id;
+};
+[shader("vertex")]
+Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
+    float3 p = push.vertices[index].position;
+    Varyings out;
+    out.position = mul(push.clip_from_world, mul(push.transforms[instance], float4(p, 1.0)));
+    out.local = p.xy;
+    out.instance = instance;
+    out.id = push.ids[instance];
+    return out;
+}
+struct Targets {
+    float4 color : SV_Target0;
+    uint2 id : SV_Target1;
+};
+[shader("fragment")]
+Targets fragment_main(Varyings input) {
+    if (abs(input.local.x) < 0.25 && abs(input.local.y) < 0.25) {
+        discard;
+    }
+    Targets out;
+    out.color = push.params[input.instance].color;
+    out.id = input.id;
+    return out;
+}
+"#,
+        )
+        .expect("write discard shader");
+        let depth_first = Settings {
+            visibility_buffer: false,
+            ..settings(None)
+        };
+        let mut renderer = Renderer::headless_on(&harness::instance(), &depth_first, SIZE, SIZE)
+            .expect("a renderer");
+        let mut stores = Stores::default();
+        let discard_shader = stores
+            .shaders
+            .add("discard hole", &shader_path, Blend::Opaque)
+            .expect("compile discard shader");
+        let _ = fs::remove_file(&shader_path);
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.3; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.ambient_occlusion = Some(AmbientOcclusion::default());
+        let front_mesh = square(&mut stores.meshes);
+        let back_mesh = model_square(&mut stores.meshes);
+        let green_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.1, 0.85, 0.15, 1.0),
+            unlit: true,
+            ..Material::default()
+        });
+        let back_draw =
+            MeshDraw::with_material(back_mesh, green_mat, &stores.materials, &mut stores.shaders);
+        let back_xform =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0)) * Mat4::from_scale(Vec3::splat(4.0));
+        let front_xform =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * Mat4::from_scale(Vec3::splat(2.0));
+        let red = Vec4::new(0.9, 0.1, 0.1, 1.0);
+
+        for front_first in [false, true] {
+            let mut draws = Draws::default();
+            if front_first {
+                draws.push(front_mesh, discard_shader, front_xform, red);
+                draws.push_draw(back_xform, &back_draw, 0);
+            } else {
+                draws.push_draw(back_xform, &back_draw, 0);
+                draws.push(front_mesh, discard_shader, front_xform, red);
+            }
+            settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+            render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+            let pixels = frame_pixels(&mut renderer);
+            let hole = pixel_at(&pixels, SIZE, [SIZE / 2, SIZE / 2]);
+            let border = pixel_at(&pixels, SIZE, [3 * SIZE / 4, SIZE / 2]);
+            assert!(
+                hole[1] > 180 && hole[0] < 120,
+                "front_first={front_first}: expected green through hole, got {hole:?}"
+            );
+            assert!(
+                border[0] > 180 && border[1] < 120,
+                "front_first={front_first}: expected red border, got {border:?}"
+            );
+        }
+        shut_down(renderer);
+    }
+}
+
+/// Eight interleaved unmirrored and mirrored opaque frame runs coalesce into two culled draws
+/// (`CCW` and `CW`) and produce pixel-identical output to grouped draws.
+pub(crate) fn interleaved_mirrored_opaque_draws_coalesce_into_two_draws() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 48;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 2.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    let mut items = Vec::with_capacity(8);
+    for i in 0..8usize {
+        let mirrored = i % 2 == 1;
+        let color = Vec4::new(
+            0.15 + 0.1 * i as f32,
+            0.9 - 0.1 * i as f32,
+            if mirrored { 0.85 } else { 0.2 },
+            1.0,
+        );
+        let mat = stores.materials.add(&Material {
+            base_color: color,
+            unlit: true,
+            ..Material::default()
+        });
+        let draw = MeshDraw::with_material(square, mat, &stores.materials, &mut stores.shaders);
+        let x = -2.8 + 0.8 * i as f32;
+        let scale = Vec3::new(if mirrored { -0.6 } else { 0.6 }, 0.6, 0.6);
+        let transform = Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(scale);
+        items.push((draw, transform, x));
+    }
+
+    let mut interleaved = Draws::default();
+    for (draw, transform, _) in &items {
+        interleaved.push_draw(*transform, draw, 0);
+    }
+    let mut grouped = Draws::default();
+    for i in [0, 2, 4, 6, 1, 3, 5, 7] {
+        grouped.push_draw(items[i].1, &items[i].0, 0);
+    }
+
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &interleaved,
+    );
+    render_without_ui(
+        &mut renderer,
+        stores.data(viewport, viewpoint, &interleaved),
+    );
+    let drew = drawn_again(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &interleaved,
+    );
+    assert_eq!(
+        drew,
+        DrawCounts {
+            draws: 2,
+            instances: 8,
+            triangles: 16,
+        }
+    );
+    let interleaved_pixels = frame_pixels(&mut renderer);
+
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &grouped));
+    let grouped_pixels = frame_pixels(&mut renderer);
+    assert_eq!(
+        interleaved_pixels, grouped_pixels,
+        "coalesced mirrored draws must match grouped draws pixel for pixel"
+    );
+
+    let mut seen = Vec::with_capacity(8);
+    for &(_, _, x) in &items {
+        let px = pixel_at(
+            &interleaved_pixels,
+            WIDTH,
+            pixel_of(viewpoint, [WIDTH, HEIGHT], Vec3::new(x, 0.0, 0.0)),
+        );
+        assert!(!close(px, CLEARED), "square at x={x} was not drawn");
+        assert!(!seen.contains(&px), "duplicate color {px:?} at x={x}");
+        seen.push(px);
+    }
+    shut_down(renderer);
 }

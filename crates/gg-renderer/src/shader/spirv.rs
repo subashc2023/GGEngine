@@ -71,9 +71,12 @@ const OP_SAMPLED_IMAGE: u32 = 86;
 const OP_BITCAST: u32 = 124;
 const OP_SELECT: u32 = 169;
 const OP_U_LESS_THAN: u32 = 176;
+const OP_KILL: u32 = 252;
 const OP_RETURN: u32 = 253;
 const OP_ATOMIC_STORE: u32 = 228;
 const OP_ATOMIC_FLAG_CLEAR: u32 = 319;
+const OP_TERMINATE_INVOCATION: u32 = 4416;
+const OP_DEMOTE_TO_HELPER_INVOCATION: u32 = 5380;
 #[cfg(test)]
 const OP_TYPE_RAY_QUERY: u32 = 4472;
 
@@ -431,6 +434,28 @@ fn string(words: &[u32]) -> Option<(String, usize)> {
     let end = bytes.iter().position(|&byte| byte == 0)?;
     let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
     Some((text, end / 4 + 1))
+}
+
+/// Whether `spirv` contains any fragment-discarding instruction (`OpKill`,
+/// `OpTerminateInvocation`, or `OpDemoteToHelperInvocation`).
+///
+/// Returns `false` if `spirv` cannot be read as SPIR-V.
+pub(crate) fn discards(spirv: &[u8]) -> bool {
+    let Some(words) = words(spirv) else {
+        return false;
+    };
+    for instruction in instructions(&words) {
+        let Some((_, opcode, _)) = instruction else {
+            return false;
+        };
+        if matches!(
+            opcode,
+            OP_KILL | OP_TERMINATE_INVOCATION | OP_DEMOTE_TO_HELPER_INVOCATION
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The capabilities `spirv` declares.
@@ -1069,5 +1094,33 @@ mod tests {
             breaches_of(3, &resource),
             "it binds a resource, %22, outside the descriptor sets",
         );
+    }
+
+    #[test]
+    fn discards_detects_discarding_opcodes_and_built_shaders() {
+        let module = |opcodes: &[u32]| -> Vec<u8> {
+            let mut words = vec![MAGIC, 0x0001_0500, 0, 16, 0];
+            for &opcode in opcodes {
+                words.push((1 << 16) | opcode);
+            }
+            words.iter().flat_map(|w| w.to_le_bytes()).collect()
+        };
+        assert!(!discards(&module(&[OP_RETURN])));
+        assert!(discards(&module(&[OP_KILL])));
+        assert!(discards(&module(&[OP_TERMINATE_INVOCATION])));
+        assert!(discards(&module(&[OP_DEMOTE_TO_HELPER_INVOCATION])));
+        assert!(!discards(b"not spirv"));
+        assert!(
+            discards(crate::model::MASKED_SPIRV),
+            "model_masked discards"
+        );
+        assert!(discards(crate::sprite::CUT_SPIRV), "sprite_cut discards");
+        assert!(
+            !discards(crate::model::OPAQUE_SPIRV),
+            "opaque model does not discard"
+        );
+        let flat = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/flat_color.slang");
+        let (spirv, _) = compile_shader("flat_color", &flat).expect("flat_color compiles");
+        assert!(!discards(&spirv), "flat_color does not discard");
     }
 }

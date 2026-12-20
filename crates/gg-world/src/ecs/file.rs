@@ -1538,9 +1538,10 @@ impl World {
             }
             narrow
         };
+        let id = self.entity_ids[entity.index as usize].expect("a loaded entity has an ID");
         let table_ref = &mut self.tables[target_table as usize];
         let row_at = table_ref.entities().len() as u32;
-        table_ref.push_entity(entity, tick);
+        table_ref.push_entity(entity, id, tick);
         self.meta[entity.index as usize].location = Some(Location {
             table: target_table,
             row: row_at,

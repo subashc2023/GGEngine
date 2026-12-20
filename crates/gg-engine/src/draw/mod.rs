@@ -70,6 +70,8 @@ fn item_looks(world: &World) -> Option<&ItemLooks> {
 pub(crate) struct Scratch {
     /// This frame's runs of rows at one depth, back to front.
     segments: Vec<Segment>,
+    /// Scratch buffer for zero-allocation LSD radix sort of `segments`.
+    segment_buf: Vec<Segment>,
     /// The segments `items` were sorted from, compared with each frame's.
     last: Vec<Segment>,
     /// The matrices of root tables' rows that draw between ticks, from the frame's origin. It keeps
@@ -79,6 +81,8 @@ pub(crate) struct Scratch {
     blends: Vec<Option<usize>>,
     /// Each row drawn, in draw order.
     items: Vec<Item>,
+    /// Scratch buffer for zero-allocation LSD radix sort of `items`.
+    item_buf: Vec<Item>,
     /// The rows of each z and kind, back to front.
     groups: Vec<Group>,
     /// The world and its version when `items` were sorted.
@@ -152,7 +156,7 @@ pub(crate) struct Scratch {
 }
 
 /// A run of one table's rows at one depth and kind.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Segment {
     /// How far toward the view, as [`depth`] gives it: its z, seen straight down.
     z: f64,
@@ -161,9 +165,19 @@ struct Segment {
     order: u32,
     kind: Kind,
     table: u32,
-    /// Its rows, or for [`By::Listed`], their range in the scratch's listed rows.
-    rows: Range<u32>,
+    /// First row (or index in `Scratch::listed` for [`By::Listed`]).
+    start: u32,
+    /// Exclusive end row (or index in `Scratch::listed` for [`By::Listed`]).
+    end: u32,
     by: By,
+}
+
+impl Segment {
+    /// Its rows, or for [`By::Listed`], their range in the scratch's listed rows.
+    #[inline]
+    fn rows(&self) -> Range<u32> {
+        self.start..self.end
+    }
 }
 
 /// What a segment's rows draw by.
@@ -185,13 +199,14 @@ impl PartialEq for Segment {
             && self.order == other.order
             && self.kind == other.kind
             && self.table == other.table
-            && self.rows == other.rows
+            && self.start == other.start
+            && self.end == other.end
             && self.by == other.by
     }
 }
 
 /// What a row draws. The variants are in draw order at one depth.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Tiles,
     TileWorld,
@@ -204,18 +219,31 @@ enum Kind {
     Particles,
 }
 
+const _: () = assert!((Kind::Particles as usize) < 16);
+
 /// A row drawn. Its entity's ID orders it among the rows of its z and kind, and is the ID it draws
 /// with.
+#[derive(Clone, Copy)]
 struct Item {
     id: EntityId,
     segment: u32,
     row: u32,
 }
 
-/// The rows of one z and kind: a range of the scratch's items.
+/// How a [`Group`]'s rows are reached when drawing.
+enum GroupSource {
+    /// Sorted row entries in `Scratch::items`.
+    Items(Range<u32>),
+    /// Segments `Group::segments` of one [`Table::is_id_sorted`] sprite table whose rows are
+    /// already in ascending ID order, drawn directly without building `Scratch::items`.
+    Direct { count: u32 },
+}
+
+/// The rows of one z and kind.
 struct Group {
     kind: Kind,
-    items: Range<u32>,
+    segments: Range<u32>,
+    source: GroupSource,
 }
 
 /// Draws into `draws` every entity of `world` that has a [`Transform`] and something to draw.
@@ -271,10 +299,10 @@ struct Group {
 /// because it moves the table's last row into the gap. At worst, with a depth per sprite (as a
 /// tilted view's ground gives), it sorts every sprite every frame.
 ///
-/// Each depth's rows stay sorted by ID in `scratch` while no entity's row and no depth changes. A
-/// frame that changes them re-sorts every row of a shared depth, O(n log n). The swarm's 100,000
-/// sprites at one z are such a case. Every frame then draws in that order, reading tables' rows out
-/// of order. A radix sort, or tables kept in ID order, waits for a game whose frames need the time.
+/// Each depth's rows stay sorted by ID in `scratch` while no entity's row and no depth changes.
+/// Segments and shared-depth items sort by zero-allocation LSD radix sort. A single-table group
+/// whose table is already in ascending ID order skips sorting, and sprite groups draw directly
+/// from the table without building `items`.
 ///
 /// [`OpaqueMeshes`]: crate::opaque::OpaqueMeshes
 #[expect(
@@ -575,8 +603,10 @@ impl Scratch {
     fn order(&mut self, world: &World) {
         let Self {
             segments,
+            segment_buf,
             last,
             items,
+            item_buf,
             groups,
             sorted,
             listed,
@@ -584,13 +614,10 @@ impl Scratch {
             ..
         } = self;
         // Back to front, then by kind, then as they were found.
-        segments.sort_unstable_by(|a, b| {
-            let z = a.z.total_cmp(&b.z);
-            z.then(a.kind.cmp(&b.kind)).then(a.order.cmp(&b.order))
-        });
+        radix_sort_segments(segments, segment_buf);
         if *sorted != Some(world.version()) || segments != last || listed != last_listed {
             let _zone = gg_core::zone!("sort");
-            sort(world, segments, listed, items, groups);
+            sort(world, segments, listed, items, item_buf, groups);
             *sorted = Some(world.version());
             last.clone_from(segments);
             last_listed.clone_from(listed);
@@ -653,6 +680,7 @@ impl Scratch {
         let epoch = chunks.kept_epoch;
         let copied = drawn_transforms.past.copied_at();
         for (index, indexed) in chunks.tables.iter_mut().enumerate() {
+            indexed.all_placed = false;
             if !indexed.on || indexed.listed.is_empty() {
                 continue;
             }
@@ -784,13 +812,22 @@ impl Scratch {
             keep_quads(&mut indexed.kept, 0, seen, &keep);
             // Records changed go to the renderer, in the order seen.
             if placed_here {
+                let mut all_placed = true;
                 for &row in seen {
                     let kept = &mut indexed.kept[row as usize];
-                    if let (false, Quad::Placed(record, slot)) = (kept.sent, &kept.quad) {
-                        kept_sprites.set(*slot, *record);
-                        kept.sent = true;
+                    match &kept.quad {
+                        Quad::Placed(record, slot) => {
+                            if !kept.sent {
+                                kept_sprites.set(*slot, *record);
+                                kept.sent = true;
+                            }
+                        }
+                        Quad::Drawn(..) => {
+                            all_placed = false;
+                        }
                     }
                 }
+                indexed.all_placed = all_placed;
             }
         }
     }
@@ -839,6 +876,7 @@ impl Scratch {
             line_offsets,
             map,
             tile_worlds,
+            listed,
             mapped,
             ..
         } = self;
@@ -856,6 +894,7 @@ impl Scratch {
             tables: drawn_transforms.world.tables(),
             columns,
             segments,
+            listed,
             blended,
             blends,
             indexed: &chunks.tables,
@@ -873,35 +912,56 @@ impl Scratch {
         let mut looks = None;
         let _zone = gg_core::zone!("items");
         for group in groups.iter() {
-            let group_items = &items[group.items.start as usize..group.items.end as usize];
-            match group.kind {
-                Kind::Tiles => ctx.draw_tiles(group_items, &mut at_hand.tiles, draws),
-                Kind::TileWorld => ctx.draw_tile_worlds(group_items, tile_worlds, draws),
-                Kind::Sand => ctx.draw_sands(group_items, &mut at_hand.sands, sand, draws),
-                Kind::Sprite => {
-                    ctx.draw_sprites(group_items, &mut at_hand.sprites, cut, draws, shaders);
+            match &group.source {
+                GroupSource::Direct { count } => {
+                    debug_assert_eq!(group.kind, Kind::Sprite);
+                    ctx.draw_sprites_direct(group.segments.clone(), *count, cut, draws, shaders);
                 }
-                Kind::Items => {
-                    ctx.draw_items(
-                        group_items,
-                        &mut at_hand.lines,
-                        &mut looks,
-                        cut,
-                        line_offsets,
-                        draws,
-                    );
-                }
-                Kind::Circle => {
-                    ctx.draw_circles(group_items, &mut at_hand.circles, draws, shaders);
-                }
-                Kind::Text => {
-                    ctx.draw_texts(group_items, &mut at_hand.texts, draws, shaders, fonts);
-                }
-                Kind::Mesh => {
-                    ctx.draw_meshes(group_items, &mut at_hand.meshes, draws, shaders);
-                }
-                Kind::Particles => {
-                    ctx.draw_particles(group_items, &mut at_hand.emitters, emitters, clock, draws);
+                GroupSource::Items(range) => {
+                    let group_items = &items[range.start as usize..range.end as usize];
+                    match group.kind {
+                        Kind::Tiles => ctx.draw_tiles(group_items, &mut at_hand.tiles, draws),
+                        Kind::TileWorld => ctx.draw_tile_worlds(group_items, tile_worlds, draws),
+                        Kind::Sand => ctx.draw_sands(group_items, &mut at_hand.sands, sand, draws),
+                        Kind::Sprite => {
+                            ctx.draw_sprites(
+                                group_items,
+                                group.segments.clone(),
+                                &mut at_hand.sprites,
+                                cut,
+                                draws,
+                                shaders,
+                            );
+                        }
+                        Kind::Items => {
+                            ctx.draw_items(
+                                group_items,
+                                &mut at_hand.lines,
+                                &mut looks,
+                                cut,
+                                line_offsets,
+                                draws,
+                            );
+                        }
+                        Kind::Circle => {
+                            ctx.draw_circles(group_items, &mut at_hand.circles, draws, shaders);
+                        }
+                        Kind::Text => {
+                            ctx.draw_texts(group_items, &mut at_hand.texts, draws, shaders, fonts);
+                        }
+                        Kind::Mesh => {
+                            ctx.draw_meshes(group_items, &mut at_hand.meshes, draws, shaders);
+                        }
+                        Kind::Particles => {
+                            ctx.draw_particles(
+                                group_items,
+                                &mut at_hand.emitters,
+                                emitters,
+                                clock,
+                                draws,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1009,6 +1069,7 @@ struct DrawCtx<'a> {
     tables: &'a [Table],
     columns: Columns,
     segments: &'a [Segment],
+    listed: &'a [u32],
     blended: &'a [Mat4],
     blends: &'a [Option<usize>],
     indexed: &'a [Indexed],
@@ -1223,14 +1284,272 @@ impl<'a> DrawCtx<'a> {
         draws.extend_sprites(grids);
     }
 
+    /// Draws sprites of one [`Table::is_id_sorted`] table directly from its segments without
+    /// building `Scratch::items`.
+    fn draw_sprites_direct(
+        &self,
+        seg_range: Range<u32>,
+        count: u32,
+        cut: &mut Vec<(Mat4, Sprite, u64)>,
+        draws: &mut Draws,
+        shaders: &mut Shaders,
+    ) {
+        let segs = &self.segments[seg_range.start as usize..seg_range.end as usize];
+        let count = count as usize;
+        if count == 0 {
+            return;
+        }
+        let first_seg = &segs[0];
+        let table_idx = first_seg.table as usize;
+        let by = first_seg.by;
+        let table = &self.tables[table_idx];
+        let entities = table.entities();
+
+        // GPU-placed `all_placed` fast path: stream entity slots directly without touching `Kept`.
+        if self.gpu_places
+            && by == By::Listed
+            && let Some(indexed) = self.indexed.get(table_idx)
+            && indexed.on
+            && indexed.all_placed
+        {
+            draws.set_kept_alpha(self.alpha);
+            for seg in segs {
+                let rows = &self.listed[seg.start as usize..seg.end as usize];
+                let slots = rows.iter().map(|&row| {
+                    let slot = entities[row as usize].slot() as u32;
+                    debug_assert!(matches!(
+                        indexed.kept[row as usize].quad,
+                        Quad::Placed(_, kept_slot) if kept_slot == slot
+                    ));
+                    slot
+                });
+                draws.extend_kept_sprites(shaders, slots);
+            }
+            return;
+        }
+
+        let sprite = self.columns.sprite.expect("a table has sprites");
+        let (_, transforms, drawn, tints) = self.placing(seg_range.start);
+        let sprites = table.column::<Sprite>(sprite).expect("it has sprites");
+        let flipbooks = self
+            .columns
+            .flipbook
+            .and_then(|id| table.column::<Flipbook>(id));
+        let billboards = billboards_of(table, self.columns.billboard);
+        let table_u32 = first_seg.table;
+
+        let quad_row = |row: usize| -> (Mat4, Sprite) {
+            if let Drawn::Kept(kept) = drawn {
+                return match kept[row].quad {
+                    Quad::Drawn(at, sprite) => (at, sprite),
+                    Quad::Placed(..) => unreachable!("the GPU places it"),
+                };
+            }
+            let mut sprite = sprites[row];
+            if let Some(flipbooks) = flipbooks {
+                sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
+            }
+            sprite.color *= self.tinted(tints, drawn, row);
+            let at = if self.hidden_at(table_u32, row) {
+                Mat4::ZERO
+            } else {
+                let unshifted = match drawn {
+                    Drawn::Transforms => transforms[row].matrix_from(self.origin),
+                    Drawn::Blended(blended) => blended[row],
+                    Drawn::Between(from) => {
+                        interpolation::between(&from[row], &transforms[row], self.alpha)
+                            .matrix_from(self.origin)
+                    }
+                    Drawn::Kept(kept) => kept[row].matrix(self.alpha),
+                    Drawn::Placed(entities) => {
+                        let place = self.placed.drawn(self.world, entities[row]);
+                        from_origin(place.expect("a drawn entity is placed").matrix, self.origin)
+                    }
+                };
+                match billboards {
+                    None => self.shifted_at(table_u32, row, unshifted),
+                    Some(billboards) => self.shifted_at(
+                        table_u32,
+                        row,
+                        billboards[row].turn(unshifted, self.facing),
+                    ),
+                }
+            };
+            if self.lights.any()
+                && let Some(light) = self.lights.at(at.w_axis.truncate().truncate())
+            {
+                sprite.color *= light.extend(1.0);
+            }
+            (at, sprite)
+        };
+
+        // Mixed placed and drawn rows in an indexed table (e.g., cut sprites or slots past cap).
+        if self.gpu_places
+            && by == By::Listed
+            && let Some(indexed) = self.indexed.get(table_idx)
+            && indexed.on
+        {
+            let kept = &indexed.kept;
+            for seg in segs {
+                let mut rest = &self.listed[seg.start as usize..seg.end as usize];
+                while !rest.is_empty() {
+                    let on_gpu = matches!(kept[rest[0] as usize].quad, Quad::Placed(..));
+                    let run_len = rest
+                        .iter()
+                        .position(|&row| {
+                            matches!(kept[row as usize].quad, Quad::Placed(..)) != on_gpu
+                        })
+                        .unwrap_or(rest.len());
+                    let (chunk, after) = rest.split_at(run_len);
+                    rest = after;
+                    if on_gpu {
+                        let slots = chunk.iter().map(|&row| match kept[row as usize].quad {
+                            Quad::Placed(_, slot) => slot,
+                            Quad::Drawn(..) => unreachable!("checked placed"),
+                        });
+                        draws.set_kept_alpha(self.alpha);
+                        draws.extend_kept_sprites(shaders, slots);
+                    } else {
+                        if chunk.len() >= 2 * ROWS {
+                            let mark = draws.mark();
+                            let slots = draws.sprite_slots(chunk.len());
+                            let fitting = &chunk[..slots.len()];
+                            if fill_sprites_direct_listed(
+                                fitting, entities, self.world, slots, &quad_row,
+                            ) == 0
+                            {
+                                continue;
+                            }
+                            draws.take_back(mark);
+                        }
+                        draws.extend_sprites(chunk.iter().filter_map(|&row| {
+                            let row = row as usize;
+                            let id = self.world.id(entities[row]).expect("alive").get();
+                            let (at, sprite) = quad_row(row);
+                            if sprite.cutoff.is_some() {
+                                cut.push((at, sprite, id));
+                                return None;
+                            }
+                            Some((at, sprite, id))
+                        }));
+                    }
+                }
+            }
+            return;
+        }
+
+        // Unindexed or CPU-drawn rows: fill in parallel when large, rolling back if any is cut.
+        if count >= 2 * ROWS {
+            let mark = draws.mark();
+            let mut slots = draws.sprite_slots(count);
+            let mut cut_found = 0usize;
+            for seg in segs {
+                if slots.is_empty() {
+                    break;
+                }
+                let seg_len = (seg.end - seg.start) as usize;
+                let take = seg_len.min(slots.len());
+                let (seg_slots, rest_slots) = slots.split_at(take);
+                slots = rest_slots;
+                cut_found += match by {
+                    By::Listed => {
+                        let rows = &self.listed[seg.start as usize..seg.start as usize + take];
+                        fill_sprites_direct_listed(rows, entities, self.world, seg_slots, &quad_row)
+                    }
+                    By::Roots | By::Children => fill_sprites_direct_range(
+                        seg.start as usize,
+                        entities,
+                        self.world,
+                        seg_slots,
+                        &quad_row,
+                    ),
+                };
+            }
+            if cut_found == 0 {
+                return;
+            }
+            draws.take_back(mark);
+        }
+
+        for seg in segs {
+            match by {
+                By::Listed => {
+                    let rows = &self.listed[seg.start as usize..seg.end as usize];
+                    draws.extend_sprites(rows.iter().filter_map(|&row| {
+                        let row = row as usize;
+                        let id = self.world.id(entities[row]).expect("alive").get();
+                        let (at, sprite) = quad_row(row);
+                        if sprite.cutoff.is_some() {
+                            cut.push((at, sprite, id));
+                            return None;
+                        }
+                        Some((at, sprite, id))
+                    }));
+                }
+                By::Roots | By::Children => {
+                    draws.extend_sprites((seg.start as usize..seg.end as usize).filter_map(
+                        |row| {
+                            let id = self.world.id(entities[row]).expect("alive").get();
+                            let (at, sprite) = quad_row(row);
+                            if sprite.cutoff.is_some() {
+                                cut.push((at, sprite, id));
+                                return None;
+                            }
+                            Some((at, sprite, id))
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
     fn draw_sprites(
         &self,
         items: &[Item],
+        seg_range: Range<u32>,
         at_hand: &mut AtHandSlot<SpriteCols<'a>>,
         cut: &mut Vec<(Mat4, Sprite, u64)>,
         draws: &mut Draws,
         shaders: &mut Shaders,
     ) {
+        if self.gpu_places && !items.is_empty() {
+            let segs = &self.segments[seg_range.start as usize..seg_range.end as usize];
+            let all_placed = segs.iter().all(|seg| {
+                seg.by == By::Listed
+                    && self
+                        .indexed
+                        .get(seg.table as usize)
+                        .is_some_and(|indexed| indexed.on && indexed.all_placed)
+            });
+            if all_placed {
+                draws.set_kept_alpha(self.alpha);
+                let first_table = segs[0].table;
+                if segs.iter().all(|seg| seg.table == first_table) {
+                    let entities = self.tables[first_table as usize].entities();
+                    let slots = items.iter().map(|item| {
+                        let slot = entities[item.row as usize].slot() as u32;
+                        debug_assert!(matches!(
+                            self.indexed[first_table as usize].kept[item.row as usize].quad,
+                            Quad::Placed(_, kept_slot) if kept_slot == slot
+                        ));
+                        slot
+                    });
+                    draws.extend_kept_sprites(shaders, slots);
+                } else {
+                    let slots = items.iter().map(|item| {
+                        let table = self.segments[item.segment as usize].table as usize;
+                        let slot = self.tables[table].entities()[item.row as usize].slot() as u32;
+                        debug_assert!(matches!(
+                            self.indexed[table].kept[item.row as usize].quad,
+                            Quad::Placed(_, kept_slot) if kept_slot == slot
+                        ));
+                        slot
+                    });
+                    draws.extend_kept_sprites(shaders, slots);
+                }
+                return;
+            }
+        }
         let sprite = self.columns.sprite.expect("a table has sprites");
         let columns = |index: u32| {
             let (table, transforms, drawn, tints) = self.placing(index);
@@ -1782,7 +2101,8 @@ fn cut(
             order,
             kind,
             table,
-            rows: rows.start as u32..rows.end as u32,
+            start: rows.start as u32,
+            end: rows.end as u32,
             by,
         });
     };
@@ -1917,6 +2237,77 @@ fn fill_sprites<T: Copy>(
     a + b
 }
 
+/// Fills `slots` with consecutive rows `start..start + slots.len()` of one table, returning how
+/// many are cut.
+fn fill_sprites_direct_range(
+    start: usize,
+    entities: &[Entity],
+    world: &World,
+    mut slots: SpriteSlots<'_>,
+    quad: &(impl Fn(usize) -> (Mat4, Sprite) + Sync),
+) -> usize {
+    let len = slots.len();
+    if len <= ROWS {
+        let _zone = (len == ROWS).then(|| gg_core::zone!("sprites"));
+        let mut cut = 0;
+        for offset in 0..len {
+            let row = start + offset;
+            let (at, sprite) = quad(row);
+            match sprite.cutoff {
+                Some(_) => cut += 1,
+                None => {
+                    let id = world.id(entities[row]).expect("alive").get();
+                    slots.set(offset, at, &sprite, id);
+                }
+            }
+        }
+        return cut;
+    }
+    let mid = len.div_ceil(ROWS) / 2 * ROWS;
+    let (slots_a, slots_b) = slots.split_at(mid);
+    let (a, b) = jobs::join(
+        || fill_sprites_direct_range(start, entities, world, slots_a, quad),
+        || fill_sprites_direct_range(start + mid, entities, world, slots_b, quad),
+    );
+    a + b
+}
+
+/// Fills `slots` with `rows` of one table, returning how many are cut.
+fn fill_sprites_direct_listed(
+    rows: &[u32],
+    entities: &[Entity],
+    world: &World,
+    mut slots: SpriteSlots<'_>,
+    quad: &(impl Fn(usize) -> (Mat4, Sprite) + Sync),
+) -> usize {
+    debug_assert_eq!(rows.len(), slots.len());
+    let len = rows.len();
+    if len <= ROWS {
+        let _zone = (len == ROWS).then(|| gg_core::zone!("sprites"));
+        let mut cut = 0;
+        for (slot, &row) in rows.iter().enumerate() {
+            let row = row as usize;
+            let (at, sprite) = quad(row);
+            match sprite.cutoff {
+                Some(_) => cut += 1,
+                None => {
+                    let id = world.id(entities[row]).expect("alive").get();
+                    slots.set(slot, at, &sprite, id);
+                }
+            }
+        }
+        return cut;
+    }
+    let mid = len.div_ceil(ROWS) / 2 * ROWS;
+    let (slots_a, slots_b) = slots.split_at(mid);
+    let (rows_a, rows_b) = rows.split_at(mid);
+    let (a, b) = jobs::join(
+        || fill_sprites_direct_listed(rows_a, entities, world, slots_a, quad),
+        || fill_sprites_direct_listed(rows_b, entities, world, slots_b, quad),
+    );
+    a + b
+}
+
 /// Runs `keep` on each of `rows`, ascending, with its kept quad: `kept` holds row `base`'s on.
 ///
 /// Splits rows in two, and `kept` at the second half's first row, for two jobs, until runs are
@@ -1952,20 +2343,233 @@ fn depth(z: f64) -> f64 {
     if z == 0.0 { 0.0 } else { z }
 }
 
-/// Puts the sorted `segments`' rows into `items`: a group per z and kind, each in ID order.
+/// Below this length, comparison sort beats radix sort's histogram setup.
+const RADIX_THRESHOLD: usize = 64;
+
+/// Maps `z` to a `u64` whose unsigned order matches [`f64::total_cmp`] across every finite value,
+/// signed zero, infinity and NaN payload.
+#[inline]
+fn sortable_f64(z: f64) -> u64 {
+    let bits = z.to_bits();
+    let mask = ((bits as i64) >> 63) as u64 | (1u64 << 63);
+    bits ^ mask
+}
+
+/// Sorts `segments` by `(z.total_cmp, kind, order)` using zero-allocation LSD radix sort.
+///
+/// Assumes `segments` arrives in ascending `order` (as [`cut()`] emits it), which LSD stability
+/// preserves across equal `(z, kind)` keys.
+fn radix_sort_segments(segments: &mut [Segment], buf: &mut Vec<Segment>) {
+    let len = segments.len();
+    if len < RADIX_THRESHOLD {
+        segments.sort_unstable_by(|a, b| {
+            let z = a.z.total_cmp(&b.z);
+            z.then(a.kind.cmp(&b.kind)).then(a.order.cmp(&b.order))
+        });
+        return;
+    }
+    debug_assert!(segments.windows(2).all(|w| w[0].order < w[1].order));
+
+    let mut kind_counts = [0usize; 16];
+    let mut z_counts = [[0usize; 256]; 8];
+    let mut already_sorted = true;
+    let first = &segments[0];
+    let mut prev_z = sortable_f64(first.z);
+    let mut prev_kind = first.kind as usize;
+    kind_counts[prev_kind] += 1;
+    for (pass, hist) in z_counts.iter_mut().enumerate() {
+        hist[((prev_z >> (pass * 8)) & 0xff) as usize] += 1;
+    }
+    for seg in &segments[1..] {
+        let z = sortable_f64(seg.z);
+        let k = seg.kind as usize;
+        if z < prev_z || (z == prev_z && k < prev_kind) {
+            already_sorted = false;
+        }
+        prev_z = z;
+        prev_kind = k;
+        kind_counts[k] += 1;
+        for (pass, hist) in z_counts.iter_mut().enumerate() {
+            hist[((z >> (pass * 8)) & 0xff) as usize] += 1;
+        }
+    }
+    if already_sorted {
+        return;
+    }
+
+    if buf.len() < len {
+        buf.resize(len, segments[0]);
+    }
+    let tmp = &mut buf[..len];
+    let mut in_tmp = false;
+
+    if kind_counts[segments[0].kind as usize] != len {
+        let mut offsets = [0usize; 16];
+        let mut sum = 0;
+        for (offset, &count) in offsets.iter_mut().zip(&kind_counts) {
+            *offset = sum;
+            sum += count;
+        }
+        for &seg in segments.iter() {
+            let b = seg.kind as usize;
+            tmp[offsets[b]] = seg;
+            offsets[b] += 1;
+        }
+        in_tmp = true;
+    }
+
+    for (pass, hist) in z_counts.iter().enumerate() {
+        let shift = pass * 8;
+        let sample = ((prev_z >> shift) & 0xff) as usize;
+        if hist[sample] == len {
+            continue;
+        }
+        let mut offsets = [0usize; 256];
+        let mut sum = 0;
+        for (offset, &count) in offsets.iter_mut().zip(hist) {
+            *offset = sum;
+            sum += count;
+        }
+        if in_tmp {
+            for &seg in tmp.iter() {
+                let b = ((sortable_f64(seg.z) >> shift) & 0xff) as usize;
+                segments[offsets[b]] = seg;
+                offsets[b] += 1;
+            }
+        } else {
+            for &seg in segments.iter() {
+                let b = ((sortable_f64(seg.z) >> shift) & 0xff) as usize;
+                tmp[offsets[b]] = seg;
+                offsets[b] += 1;
+            }
+        }
+        in_tmp = !in_tmp;
+    }
+
+    if in_tmp {
+        segments.copy_from_slice(tmp);
+    }
+}
+
+/// Sorts `items` by `item.id.get()` using zero-allocation LSD radix sort.
+fn radix_sort_items(items: &mut [Item], buf: &mut Vec<Item>) {
+    let len = items.len();
+    if len < RADIX_THRESHOLD {
+        items.sort_unstable_by_key(|item| item.id);
+        return;
+    }
+    let mut counts = [[0usize; 256]; 8];
+    let mut already_sorted = true;
+    let mut prev = items[0].id.get();
+    for (pass, hist) in counts.iter_mut().enumerate() {
+        hist[((prev >> (pass * 8)) & 0xff) as usize] += 1;
+    }
+    for item in &items[1..] {
+        let key = item.id.get();
+        if key < prev {
+            already_sorted = false;
+        }
+        prev = key;
+        for (pass, hist) in counts.iter_mut().enumerate() {
+            hist[((key >> (pass * 8)) & 0xff) as usize] += 1;
+        }
+    }
+    if already_sorted {
+        return;
+    }
+
+    if buf.len() < len {
+        buf.resize(len, items[0]);
+    }
+    let tmp = &mut buf[..len];
+    let mut in_tmp = false;
+
+    for (pass, hist) in counts.iter().enumerate() {
+        let shift = pass * 8;
+        let sample = ((prev >> shift) & 0xff) as usize;
+        if hist[sample] == len {
+            continue;
+        }
+        let mut offsets = [0usize; 256];
+        let mut sum = 0;
+        for (offset, &count) in offsets.iter_mut().zip(hist) {
+            *offset = sum;
+            sum += count;
+        }
+        if in_tmp {
+            for &item in tmp.iter() {
+                let b = ((item.id.get() >> shift) & 0xff) as usize;
+                items[offsets[b]] = item;
+                offsets[b] += 1;
+            }
+        } else {
+            for &item in items.iter() {
+                let b = ((item.id.get() >> shift) & 0xff) as usize;
+                tmp[offsets[b]] = item;
+                offsets[b] += 1;
+            }
+        }
+        in_tmp = !in_tmp;
+    }
+
+    if in_tmp {
+        items.copy_from_slice(tmp);
+    }
+}
+
+/// Puts the sorted `segments`' rows into `items` and `groups`: a group per z and kind, each in ID
+/// order.
+///
+/// Single-table groups whose table is [`Table::is_id_sorted`] skip sorting; sprite groups emit
+/// [`GroupSource::Direct`] and skip writing `items`.
 fn sort(
     world: &World,
     segments: &[Segment],
     listed: &[u32],
     items: &mut Vec<Item>,
+    item_buf: &mut Vec<Item>,
     groups: &mut Vec<Group>,
 ) {
     items.clear();
     groups.clear();
     let tables = world.tables();
-    let mut first = 0;
+    let mut first = 0u32;
     let same = |a: &Segment, b: &Segment| a.kind == b.kind && a.z.total_cmp(&b.z).is_eq();
     for group in segments.chunk_by(same) {
+        let seg_end = first + group.len() as u32;
+        let kind = group[0].kind;
+        let table_idx = group[0].table;
+        let table = &tables[table_idx as usize];
+        let single_sorted_table =
+            table.is_id_sorted() && group.iter().all(|seg| seg.table == table_idx);
+
+        if single_sorted_table && kind == Kind::Sprite {
+            let count: u32 = group.iter().map(|seg| seg.end - seg.start).sum();
+            debug_assert!({
+                let entities = table.entities();
+                let mut prev = 0u64;
+                group.iter().all(|seg| {
+                    seg.rows().all(|at| {
+                        let row = match seg.by {
+                            By::Listed => listed[at as usize],
+                            By::Roots | By::Children => at,
+                        };
+                        let id = world.id(entities[row as usize]).expect("alive").get();
+                        let ok = id > prev;
+                        prev = id;
+                        ok
+                    })
+                })
+            });
+            groups.push(Group {
+                kind,
+                segments: first..seg_end,
+                source: GroupSource::Direct { count },
+            });
+            first = seg_end;
+            continue;
+        }
+
         let start = items.len();
         for (index, segment) in (first..).zip(group) {
             let entities = tables[segment.table as usize].entities();
@@ -1973,7 +2577,7 @@ fn sort(
                 By::Listed => listed[at as usize],
                 By::Roots | By::Children => at,
             };
-            for row in segment.rows.clone().map(row) {
+            for row in segment.rows().map(row) {
                 let id = world.id(entities[row as usize]);
                 let id = id.expect("a table's rows are alive");
                 items.push(Item {
@@ -1983,14 +2587,19 @@ fn sort(
                 });
             }
         }
-        // IDs are unique, so the order is the same however it's sorted.
-        items[start..].sort_unstable_by_key(|item| item.id);
+        if single_sorted_table {
+            debug_assert!(items[start..].is_sorted_by_key(|item| item.id));
+        } else {
+            // IDs are unique, so the order is the same however it's sorted.
+            radix_sort_items(&mut items[start..], item_buf);
+        }
         let end = u32::try_from(items.len()).expect("fewer than 2^32 rows drawn");
         groups.push(Group {
-            kind: group[0].kind,
-            items: start as u32..end,
+            kind,
+            segments: first..seg_end,
+            source: GroupSource::Items(start as u32..end),
         });
-        first += group.len() as u32;
+        first = seg_end;
     }
 }
 
@@ -2041,13 +2650,15 @@ mod tests {
     }
 
     /// Where a scratch's buffers are and how big.
-    fn held(scratch: &Scratch) -> [(usize, usize); 14] {
+    fn held(scratch: &Scratch) -> [(usize, usize); 16] {
         let Scratch {
             segments,
+            segment_buf,
             last,
             blended,
             blends,
             items,
+            item_buf,
             groups,
             sorted: _,
             blending,
@@ -2083,10 +2694,12 @@ mod tests {
         let [history_last, history_now, befores] = cut_history.held();
         [
             (segments.as_ptr().addr(), segments.capacity()),
+            (segment_buf.as_ptr().addr(), segment_buf.capacity()),
             (last.as_ptr().addr(), last.capacity()),
             (blended.as_ptr().addr(), blended.capacity()),
             (blends.as_ptr().addr(), blends.capacity()),
             (items.as_ptr().addr(), items.capacity()),
+            (item_buf.as_ptr().addr(), item_buf.capacity()),
             (groups.as_ptr().addr(), groups.capacity()),
             (blending.as_ptr().addr(), blending.capacity()),
             (cut.as_ptr().addr(), cut.capacity()),
@@ -3983,5 +4596,388 @@ mod tests {
                 "scratch buffers unchanged, view={view:?}"
             );
         }
+    }
+
+    #[test]
+    fn radix_sort_matches_comparison_sort_across_edge_floats() {
+        let edge_floats = [
+            f64::from_bits(0xffff_ffff_ffff_ffff), // -NaN max payload
+            -f64::NAN,
+            f64::from_bits(0xfff0_0000_0000_0001), // -sNaN
+            f64::NEG_INFINITY,
+            -f64::MAX,
+            -1e100,
+            -1.0,
+            -f64::MIN_POSITIVE,
+            f64::from_bits(0x8000_0000_0000_0001), // -min subnormal
+            -0.0,
+            0.0,
+            f64::from_bits(0x0000_0000_0000_0001), // +min subnormal
+            f64::MIN_POSITIVE,
+            1e-9,
+            0.1,
+            1.0,
+            1e100,
+            f64::MAX,
+            f64::INFINITY,
+            f64::from_bits(0x7ff0_0000_0000_0001), // +sNaN
+            f64::NAN,
+            f64::from_bits(0x7fff_ffff_ffff_ffff), // +NaN max payload
+        ];
+        // Verify `sortable_f64` order matches `f64::total_cmp` for every ordered pair.
+        for &a in &edge_floats {
+            for &b in &edge_floats {
+                assert_eq!(sortable_f64(a).cmp(&sortable_f64(b)), a.total_cmp(&b));
+            }
+        }
+
+        let kinds = [
+            Kind::Tiles,
+            Kind::TileWorld,
+            Kind::Sand,
+            Kind::Sprite,
+            Kind::Items,
+            Kind::Circle,
+            Kind::Text,
+            Kind::Mesh,
+            Kind::Particles,
+        ];
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut next_u64 = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+
+        let mut seg_buf = Vec::new();
+        for case in 0..4 {
+            let len = 256usize;
+            let mut segs: Vec<Segment> = (0..len)
+                .map(|i| {
+                    let (z, kind) = match case {
+                        // Mixed edge floats + mixed kinds
+                        0 => (
+                            edge_floats[(next_u64() as usize) % edge_floats.len()],
+                            kinds[(next_u64() as usize) % kinds.len()],
+                        ),
+                        // Uniform z, varied kinds (tests kind-only pass)
+                        1 => (0.25, kinds[(len - 1 - i) % kinds.len()]),
+                        // Uniform kind, varied edge + random floats
+                        2 => (
+                            if i.is_multiple_of(3) {
+                                edge_floats[i % edge_floats.len()]
+                            } else {
+                                f64::from_bits(next_u64())
+                            },
+                            Kind::Sprite,
+                        ),
+                        // Already sorted
+                        _ => (
+                            edge_floats[i * edge_floats.len() / len],
+                            kinds[i * kinds.len() / len],
+                        ),
+                    };
+                    Segment {
+                        z,
+                        order: i as u32,
+                        kind,
+                        table: (i % 7) as u32,
+                        start: i as u32,
+                        end: i as u32 + 1,
+                        by: By::Roots,
+                    }
+                })
+                .collect();
+            let mut expected = segs.clone();
+            expected.sort_unstable_by(|a, b| {
+                a.z.total_cmp(&b.z)
+                    .then(a.kind.cmp(&b.kind))
+                    .then(a.order.cmp(&b.order))
+            });
+            radix_sort_segments(&mut segs, &mut seg_buf);
+            assert!(segs == expected, "segment sort mismatch in case {case}");
+        }
+
+        // Item radix sort across small (< threshold), large random, sequential (uniform high bytes),
+        // edge IDs, and already-sorted inputs.
+        let mut item_buf = Vec::new();
+        for len in [12usize, 300] {
+            for mode in 0..4 {
+                let mut items: Vec<Item> = (0..len)
+                    .map(|i| {
+                        let raw = match mode {
+                            0 => next_u64().max(1),
+                            1 => (len - i) as u64,
+                            2 => match i {
+                                0 => u64::MAX,
+                                1 => 1,
+                                2 => 1u64 << 63,
+                                3 => (1u64 << 63) - 1,
+                                _ => (next_u64() & 0xffff_0000_00ff).max(1),
+                            },
+                            _ => (i + 1) as u64,
+                        };
+                        Item {
+                            id: EntityId::new(raw).expect("non-zero"),
+                            segment: (i % 5) as u32,
+                            row: i as u32,
+                        }
+                    })
+                    .collect();
+                let mut expected = items.clone();
+                expected.sort_unstable_by_key(|item| item.id);
+                radix_sort_items(&mut items, &mut item_buf);
+                let got_ids: Vec<EntityId> = items.iter().map(|i| i.id).collect();
+                let want_ids: Vec<EntityId> = expected.iter().map(|i| i.id).collect();
+                assert_eq!(got_ids, want_ids, "item sort len={len} mode={mode}");
+            }
+        }
+
+        // Warm buffers allocate nothing on subsequent sorts.
+        let mut segs: Vec<Segment> = (0..128)
+            .map(|i| Segment {
+                z: edge_floats[(127 - i) % edge_floats.len()],
+                order: i as u32,
+                kind: kinds[i % kinds.len()],
+                table: 0,
+                start: i as u32,
+                end: i as u32 + 1,
+                by: By::Roots,
+            })
+            .collect();
+        let mut items: Vec<Item> = (0..128)
+            .map(|i| Item {
+                id: EntityId::new(next_u64().max(1)).expect("non-zero"),
+                segment: 0,
+                row: i as u32,
+            })
+            .collect();
+        let (allocated, ()) = crate::allocations::counted(|| {
+            radix_sort_segments(&mut segs, &mut seg_buf);
+            radix_sort_items(&mut items, &mut item_buf);
+        });
+        assert_eq!(allocated, 0, "radix sorts allocate nothing once warm");
+    }
+
+    #[test]
+    fn id_sorted_direct_and_all_placed_sprite_paths_match_general_path() {
+        let bits = |draws: &Draws| format!("{draws:?}");
+        let view = Some([Vec2::splat(-500.0), Vec2::splat(500.0)]);
+        let render = |world: &World,
+                      past: &Past,
+                      alpha: f32,
+                      view: Option<[Vec2; 2]>,
+                      quads_drawn: bool,
+                      scratch: &mut Scratch|
+         -> Draws {
+            scratch.view = view;
+            scratch.quads_drawn = quads_drawn;
+            scratch.cut_history = Default::default();
+            let mut draws = Draws::default();
+            let mut shaders = Shaders::default();
+            shaders.add_engine("sprite kept").expect("an engine shader");
+            draw_world(
+                world,
+                past,
+                &Placements::of(world, past, alpha),
+                (alpha, DVec3::ZERO),
+                None,
+                Quat::IDENTITY,
+                0,
+                &mut draws,
+                &mut shaders,
+                &mut Fonts::new(&mut Textures::default()),
+                scratch,
+            );
+            draws
+        };
+
+        // Helper: load a canonical scene so the sprite table is `is_id_sorted() == true`.
+        let make_sorted_world = |count: usize, alternating_z: bool, with_cut: bool| -> World {
+            let mut src = World::seeded(91);
+            let mut roots = Vec::with_capacity(count);
+            for i in 0..count {
+                let z = if alternating_z && !i.is_multiple_of(2) {
+                    0.2
+                } else {
+                    0.1
+                };
+                let at = Transform::from_translation(DVec3::new(
+                    (i % 64) as f64 * 0.5,
+                    (i / 64) as f64 * 0.5,
+                    z,
+                ));
+                let sprite = Sprite {
+                    color: Vec4::new((i % 17) as f32 / 17.0, 0.5, 0.75, 1.0),
+                    cutoff: (with_cut && i % 511 == 13).then_some(0.5),
+                    ..Sprite::default()
+                };
+                roots.push(src.spawn((at, sprite)));
+            }
+            let text = src.save_scene(&roots).expect("saved");
+            let mut dst = World::seeded(92);
+            dst.register::<Transform>().expect("registered");
+            dst.register::<Sprite>().expect("registered");
+            dst.load_scene(&text).expect("loaded");
+            assert!(dst.tables().iter().all(Table::is_id_sorted));
+            dst
+        };
+
+        // 1. Large single-segment sorted sprite table (`>= 2 * ROWS`) + alternating multi-segment +
+        //    mixed cut sprites: verify Direct GPU-placed, Direct culled CPU, and Direct unculled
+        //    parallel paths all match an identical unsorted general-path world bit for bit.
+        for (count, alternating_z, with_cut) in [
+            (2 * ROWS + 17, false, false),
+            (300, true, false),
+            (2 * ROWS + 17, false, true),
+        ] {
+            let world = make_sorted_world(count, alternating_z, with_cut);
+            let past = Past::default();
+
+            let mut scratch_gpu = Scratch::default();
+            let draws_gpu = render(&world, &past, 1.0, view, false, &mut scratch_gpu);
+            assert!(
+                scratch_gpu.items.is_empty(),
+                "sorted sprite table uses Direct path without populating Scratch::items"
+            );
+            let t_idx = world
+                .tables()
+                .iter()
+                .position(|t| t.entities().len() == count)
+                .expect("sprite table");
+            assert_eq!(
+                scratch_gpu.chunks.tables[t_idx].all_placed, !with_cut,
+                "all_placed tracks absence of cut sprites"
+            );
+
+            let mut scratch_cpu = Scratch::default();
+            let draws_cpu = render(&world, &past, 1.0, view, true, &mut scratch_cpu);
+            assert!(scratch_cpu.items.is_empty());
+
+            let mut scratch_unculled = Scratch::default();
+            let draws_unculled = render(&world, &past, 1.0, None, true, &mut scratch_unculled);
+            assert!(scratch_unculled.items.is_empty());
+
+            let expanded = draws_gpu.with_kept_drawn(&scratch_gpu.kept_sprites);
+            assert_eq!(
+                bits(&expanded),
+                bits(&draws_cpu),
+                "GPU-placed Direct matches CPU culled Direct (count={count}, alt={alternating_z}, cut={with_cut})"
+            );
+            assert_eq!(
+                bits(&draws_cpu),
+                bits(&draws_unculled),
+                "CPU culled Direct matches unculled Direct (count={count}, alt={alternating_z}, cut={with_cut})"
+            );
+
+            // Build an identical world whose sprite table is unsorted (`!is_id_sorted()`) so it
+            // takes the `GroupSource::Items` path, and verify bit-for-bit parity.
+            let mut unsorted = world.clone();
+            let first = world.tables()[t_idx].entities()[0];
+            let first_scene = world.save_scene(&[first]).expect("saved");
+            unsorted.despawn(first).expect("alive");
+            unsorted.load_scene(&first_scene).expect("loaded");
+            let u_idx = unsorted
+                .tables()
+                .iter()
+                .position(|t| t.entities().len() == count)
+                .expect("unsorted sprite table");
+            assert!(!unsorted.tables()[u_idx].is_id_sorted());
+
+            let mut scratch_u_gpu = Scratch::default();
+            let draws_u_gpu = render(&unsorted, &past, 1.0, view, false, &mut scratch_u_gpu);
+            assert!(!scratch_u_gpu.items.is_empty());
+            assert_eq!(scratch_u_gpu.chunks.tables[u_idx].all_placed, !with_cut);
+            let expanded_u = draws_u_gpu.with_kept_drawn(&scratch_u_gpu.kept_sprites);
+            assert_eq!(
+                bits(&expanded),
+                bits(&expanded_u),
+                "Direct GPU matches Items all_placed GPU (count={count}, alt={alternating_z}, cut={with_cut})"
+            );
+
+            let mut scratch_u_cpu = Scratch::default();
+            let draws_u_cpu = render(&unsorted, &past, 1.0, view, true, &mut scratch_u_cpu);
+            assert_eq!(
+                bits(&draws_cpu),
+                bits(&draws_u_cpu),
+                "Direct CPU matches Items CPU (count={count}, alt={alternating_z}, cut={with_cut})"
+            );
+        }
+
+        // 2. Multi-table `GroupSource::Items` with `all_placed == true` across two sprite tables at
+        //    one z matches `quads_drawn == true` bit for bit, and allocates 0 in steady state.
+        let mut multi = World::seeded(94);
+        for i in 0..120u32 {
+            let at = Transform::from_translation(DVec3::new(f64::from(i) * 0.5, 0.0, 0.1));
+            let sprite = Sprite {
+                color: Vec4::new(0.2, (i % 10) as f32 * 0.1, 0.8, 1.0),
+                ..Sprite::default()
+            };
+            if i.is_multiple_of(2) {
+                multi.spawn((at, sprite));
+            } else {
+                multi.spawn((at, sprite, Marked));
+            }
+        }
+        let past = Past::default();
+        let mut scratch_gpu = Scratch::default();
+        let mut scratch_cpu = Scratch::default();
+        let draws_gpu = render(&multi, &past, 1.0, view, false, &mut scratch_gpu);
+        let draws_cpu = render(&multi, &past, 1.0, view, true, &mut scratch_cpu);
+        assert_eq!(
+            bits(&draws_gpu.with_kept_drawn(&scratch_gpu.kept_sprites)),
+            bits(&draws_cpu),
+            "multi-table Items all_placed GPU matches CPU"
+        );
+
+        // Steady-state zero allocations on Direct GPU-placed path.
+        let world = make_sorted_world(200, false, false);
+        let mut scratch = Scratch::default();
+        let mut draws = Draws::default();
+        let mut shaders = Shaders::default();
+        shaders.add_engine("sprite kept").expect("an engine shader");
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        let placed = Placements::of(&world, &past, 1.0);
+        scratch.view = view;
+        for _ in 0..2 {
+            draws.clear();
+            draw_world(
+                &world,
+                &past,
+                &placed,
+                (1.0, DVec3::ZERO),
+                None,
+                Quat::IDENTITY,
+                0,
+                &mut draws,
+                &mut shaders,
+                &mut fonts,
+                &mut scratch,
+            );
+        }
+        let before = held(&scratch);
+        let (allocated, ()) = crate::allocations::counted(|| {
+            for _ in 0..10 {
+                draws.clear();
+                draw_world(
+                    &world,
+                    &past,
+                    &placed,
+                    (1.0, DVec3::ZERO),
+                    None,
+                    Quat::IDENTITY,
+                    0,
+                    &mut draws,
+                    &mut shaders,
+                    &mut fonts,
+                    &mut scratch,
+                );
+            }
+        });
+        assert_eq!(allocated, 0, "steady-state Direct draw allocates 0");
+        assert_eq!(held(&scratch), before, "scratch buffers unchanged");
     }
 }

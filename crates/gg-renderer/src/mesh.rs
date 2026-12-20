@@ -26,6 +26,7 @@ mod scene;
 mod streaming;
 mod visibility;
 
+use cull::RunSlot;
 #[cfg(test)]
 pub(crate) use cull::SPIRV as CULL_SPIRV;
 pub(crate) use cull::{COUNTS, CullBase, CullPlan, CullView, Culling, FIRST, counts};
@@ -232,6 +233,8 @@ pub(super) struct GpuShader {
     has_normals: bool,
     /// Whether this shader uses derivative-scaled variants on this device.
     scales: bool,
+    /// Whether this shader's fragment shader can discard fragments ([`shader::Added::discards`]).
+    discards: bool,
 }
 
 impl GpuShader {
@@ -240,6 +243,15 @@ impl GpuShader {
     /// Those of one that doesn't write depth, glass's, draw with what blends.
     pub(super) fn culled(&self) -> bool {
         self.writes_depth || self.has_through || self.has_backs
+    }
+
+    /// Whether its culled runs participate in early depth prepasses and `EQUAL` depth reuse.
+    ///
+    /// Shaders that write depth without discarding, and those with a matching cut-out shadow/depth
+    /// fragment shader (`model masked`, `sprite cut`), match their prepass depth exactly. Custom
+    /// opaque shaders that discard in `fragment_main` without a depth cutout skip the prepass.
+    pub(super) fn prepass_depth(&self) -> bool {
+        self.writes_depth && (!self.discards || self.has_shadow)
     }
 
     /// Whether it's the shader of glass that bends light, which draws its solids' back faces apart
@@ -259,9 +271,15 @@ impl GpuShader {
         self.has_through || self.has_backs
     }
 
-    /// Resolves the [`Variant`] drawn for `(way, by_meshlets, biased)`, or `None` if this shader
-    /// skips that draw.
-    pub(super) fn variant_for(&self, way: Way, by_meshlets: bool, biased: bool) -> Option<Variant> {
+    /// Resolves the [`Variant`] drawn for `(way, by_meshlets, biased, depth_equal)`, or `None` if
+    /// this shader skips that draw.
+    pub(super) fn variant_for(
+        &self,
+        way: Way,
+        by_meshlets: bool,
+        biased: bool,
+        depth_equal: bool,
+    ) -> Option<Variant> {
         let meshlets = by_meshlets && self.has_meshlets;
         let scaled = biased && self.scales;
         match way {
@@ -271,12 +289,21 @@ impl GpuShader {
                 if beside_visibility && meshlets {
                     return None;
                 }
-                Some(match (meshlets, scaled) {
-                    (false, false) => Variant::Shaded,
-                    (false, true) => Variant::ShadedScaled,
-                    (true, false) => Variant::MeshletShaded,
-                    (true, true) => Variant::MeshletShadedScaled,
-                })
+                if depth_equal && self.prepass_depth() {
+                    Some(match (meshlets, scaled) {
+                        (false, false) => Variant::ShadedEqual,
+                        (false, true) => Variant::ShadedEqualScaled,
+                        (true, false) => Variant::MeshletShadedEqual,
+                        (true, true) => Variant::MeshletShadedEqualScaled,
+                    })
+                } else {
+                    Some(match (meshlets, scaled) {
+                        (false, false) => Variant::Shaded,
+                        (false, true) => Variant::ShadedScaled,
+                        (true, false) => Variant::MeshletShaded,
+                        (true, true) => Variant::MeshletShadedScaled,
+                    })
+                }
             }
             Way::Shadows(_) => {
                 if !self.writes_depth {
@@ -289,7 +316,7 @@ impl GpuShader {
                 })
             }
             Way::Depth { beside_visibility } => {
-                if !self.writes_depth || (beside_visibility && meshlets) {
+                if !self.prepass_depth() || (beside_visibility && meshlets) {
                     return None;
                 }
                 let scaled_depth = scaled && self.has_shadow;
@@ -324,7 +351,7 @@ impl GpuShader {
                 })
             }
             Way::BackFaces => {
-                if !self.writes_depth {
+                if !self.prepass_depth() {
                     return None;
                 }
                 let scaled_depth = scaled && self.has_shadow;
@@ -398,6 +425,13 @@ struct GpuMesh {
     /// What the path tracer builds its hierarchy from, for such a mesh of a pass that keeps them
     /// ([`MeshPass::new`]), until the tracer takes it.
     source: Option<Box<Source>>,
+}
+
+impl GpuMesh {
+    /// Mean LOD-0 triangle area in mesh space, or `0.0` for non-model meshes.
+    pub(super) fn mean_tri_area(&self) -> f32 {
+        self.positions.map_or(0.0, |p| p.mean_tri_area)
+    }
 }
 
 /// What the pass holds for a mesh handle: nothing while it streams, what it draws with, or nothing
@@ -596,6 +630,65 @@ impl MeshPass {
         if let Some(Held::Ready(mesh)) = self.meshes.get_mut(index as usize) {
             mesh.source = None;
         }
+    }
+
+    /// Whether any glass draw in `draws` or the retained scene uses a rough glass material after
+    /// applying `pending` material changes.
+    pub(crate) fn rough_glass(&self, draws: &Draws, pending: &[model::Change]) -> bool {
+        let is_rough = |handle: u32| -> bool {
+            for change in pending.iter().rev() {
+                match change {
+                    model::Change::Set(index, entry) if *index == handle => {
+                        return entry.is_rough_glass();
+                    }
+                    model::Change::Removed(index) if *index == handle => return false,
+                    _ => {}
+                }
+            }
+            self.materials
+                .entry(handle)
+                .is_some_and(model::Entry::is_rough_glass)
+        };
+        let passes_light = |shader: u32| -> Option<&GpuShader> {
+            self.shaders
+                .get(shader as usize)
+                .and_then(Option::as_ref)
+                .filter(|s| s.passes_light())
+        };
+        for run in draws.runs.iter().filter(|run| run.particles.is_none()) {
+            let Some(shader) = passes_light(run.shader) else {
+                continue;
+            };
+            let stride = shader.params_size;
+            let count = run.instances.len();
+            if stride < 4 || run.params.len() != stride * count {
+                continue;
+            }
+            let params = &draws.params[run.params.clone()];
+            for i in 0..count {
+                let at = i * stride;
+                let handle = u32::from_ne_bytes(
+                    params[at..at + 4]
+                        .try_into()
+                        .expect("glass params hold a 4-byte material handle"),
+                );
+                if is_rough(handle) {
+                    return true;
+                }
+            }
+        }
+        for run in self.scene.runs() {
+            let Some(shader) = passes_light(run.shader) else {
+                continue;
+            };
+            if shader.params_size < 4 {
+                continue;
+            }
+            if self.scene.params(run).any(|params| is_rough(params[0])) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Returns shader `shader` if it is one of the engine's model shaders whose instances trace.

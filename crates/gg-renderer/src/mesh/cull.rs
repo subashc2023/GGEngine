@@ -11,12 +11,13 @@
 //! what it keeps indirectly: a draw per run and level, or one of a run's kept meshlets.
 
 use std::mem::offset_of;
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::label;
-use gg_core::math::{Mat3, Mat4, Vec3, Vec4};
+use gg_core::math::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use gg_gpu::{
     BufferId, Compute, ComputePass, ComputePipeline, Device, Faces, Frame, Graph, ImageId, Pass,
     PassId, RenderPass,
@@ -47,6 +48,16 @@ const MESHLET_ACROSS: u64 = 32_768;
 /// It is `VK_EXT_mesh_shader`'s least `maxMeshWorkGroupTotalCount`: `MESHLET_ACROSS` by 128 rows.
 /// Kept meshlets past it are dropped.
 const MOST_MESHLETS: u64 = 1 << 22;
+
+/// Most LOD-0 meshlets a large-triangle mesh can have and still route to forward rasterization.
+const MAX_FORWARD_MESHLETS: u32 = 8;
+
+/// Mean screen-space triangle area (in rendered pixels) at or above which a few-meshlet opaque
+/// run routes to forward rasterization instead of the visibility buffer.
+const LARGE_TRI_PIXELS: f32 = 8192.0;
+
+/// Most instances sampled per run when estimating mean screen-space triangle area.
+const LARGE_TRI_SAMPLES: usize = 64;
 
 /// The most meshlets a run's indexed draw takes per view.
 ///
@@ -270,6 +281,68 @@ pub(crate) struct CullBase {
     pyramid_reduce: ComputePipeline,
 }
 
+/// Where a frame draw run landed during GPU culling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunSlot {
+    /// Not culled (non-culled shader, unready/invalid run, or past culling budget).
+    Unculled,
+    /// Leader of a culled [`GpuRun`] at this index in [`Culling::runs`].
+    Culled(u32),
+    /// Coalesced into an earlier leader run's [`GpuRun`]; skipped when drawing.
+    Merged,
+}
+
+/// Key identifying frame opaque runs that can coalesce into one culled [`GpuRun`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupKey {
+    mesh: u32,
+    shader: u32,
+    faces: u8,
+    clip: Option<[u32; 4]>,
+}
+
+fn faces_key(faces: Faces) -> u8 {
+    match faces {
+        Faces::Both => 0,
+        Faces::CounterClockwise => 1,
+        Faces::Clockwise => 2,
+    }
+}
+
+fn clip_bits(clip: Option<[Vec2; 2]>) -> Option<[u32; 4]> {
+    clip.map(|[a, b]| [a.x.to_bits(), a.y.to_bits(), b.x.to_bits(), b.y.to_bits()])
+}
+
+/// One frame entry processed by [`MeshPass::cull_bounds`] and [`MeshPass::cull`] in leader order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FrameEntry {
+    /// One or more opaque/masked runs sharing `(mesh, shader, faces, clip)` coalesced into one
+    /// culled [`GpuRun`].
+    Group {
+        /// Lowest draw index among `members`, which becomes the [`RunSlot::Culled`] leader.
+        leader: usize,
+        /// Slice range inside [`Culling::group_members`] (in ascending draw-index order).
+        members: Range<usize>,
+        /// Total instances across all `members`.
+        instances: usize,
+        /// Total [`GpuCopy`] chunks needed by `gather` across all `members`.
+        copies: u64,
+        /// Whether this group routes to forward rasterization instead of the visibility buffer.
+        forward: bool,
+    },
+    /// A single non-coalesced culled run (glass, or an opaque run with empty/mismatched params).
+    Single { index: usize },
+}
+
+impl FrameEntry {
+    fn leader(&self) -> usize {
+        match *self {
+            Self::Group { leader, .. } => leader,
+            Self::Single { index } => index,
+        }
+    }
+}
+
 /// The culling and pyramid pipelines, and what a frame culls.
 ///
 /// They are kept so that a frame culling no more than the last frame allocates nothing.
@@ -278,7 +351,8 @@ pub(crate) struct Culling {
     meshlets: Option<ComputePipeline>,
     runs: Vec<GpuRun>,
     blocks: Vec<[u32; 2]>,
-    /// A block of a run each, as `blocks` has them.
+    /// Gather copy descriptors: one per block for single/scene runs, or per member chunk for
+    /// coalesced opaque groups.
     copies: Vec<GpuCopy>,
     levels: Vec<GpuLevel>,
     /// In slot order, with the second pass's last.
@@ -286,10 +360,21 @@ pub(crate) struct Culling {
     /// The views as the frame uploads them, in words: `views`, then the tiles of each view that
     /// draws only some ([`CullView::tiles`]), a word a row.
     view_words: Vec<u32>,
-    /// The index in `runs` of each of the draws' runs, if culled.
-    of_run: Vec<Option<u32>>,
-    /// Likewise for the scene's runs.
+    /// Where each frame draw run landed: unculled, culled leader, or merged into an earlier
+    /// leader.
+    of_run: Vec<RunSlot>,
+    /// The index in `runs` of each of the scene's runs, if culled.
     of_scene: Vec<Option<u32>>,
+    /// Per scene run: whether large-triangle forward routing suppressed meshlets this frame.
+    scene_forward: Vec<bool>,
+    /// Per frame draw run: whether large-triangle forward routing suppressed meshlets this frame.
+    run_forward: Vec<bool>,
+    /// Reusable sort scratch for coalescing frame opaque runs by [`GroupKey`].
+    group_sort: Vec<(GroupKey, usize)>,
+    /// Reusable flattened member run indices for [`FrameEntry::Group`].
+    group_members: Vec<usize>,
+    /// Reusable ordered frame culling plan shared between `cull_bounds` and `cull`.
+    frame_entries: Vec<FrameEntry>,
     /// Instances and parameter words of `runs`: each view's room.
     instances: u32,
     params_words: u32,
@@ -325,6 +410,11 @@ impl Culling {
             view_words: Vec::new(),
             of_run: Vec::new(),
             of_scene: Vec::new(),
+            scene_forward: Vec::new(),
+            run_forward: Vec::new(),
+            group_sort: Vec::new(),
+            group_members: Vec::new(),
+            frame_entries: Vec::new(),
             instances: 0,
             params_words: 0,
             pushed: None,
@@ -369,16 +459,84 @@ impl Culling {
         self.meshlets = Some(meshlets);
     }
 
-    pub(super) fn of_run(&self, run: usize) -> Option<usize> {
-        Some((*self.of_run.get(run)?)? as usize)
+    pub(super) fn run_slot(&self, run: usize) -> RunSlot {
+        self.of_run.get(run).copied().unwrap_or(RunSlot::Unculled)
     }
 
     pub(super) fn of_scene(&self, run: usize) -> Option<usize> {
         Some((*self.of_scene.get(run)?)? as usize)
     }
 
+    pub(super) fn scene_forward(&self, run: usize) -> bool {
+        self.scene_forward.get(run).copied().unwrap_or(false)
+    }
+
+    pub(super) fn run_forward(&self, run: usize) -> bool {
+        self.run_forward.get(run).copied().unwrap_or(false)
+    }
+
     pub(super) fn by_meshlets(&self, run: usize) -> bool {
         self.runs[run].meshlets != NO_MESHLETS
+    }
+
+    /// Coalesces frame opaque/masked runs sharing `(mesh, shader, faces, clip)` into
+    /// [`Self::frame_entries`], ordered by lowest member draw index.
+    fn build_frame_entries(&mut self, shaders: &[Option<GpuShader>], draws: &Draws) {
+        self.build_frame_entries_with(draws, |shader| {
+            let shader = culled_shader(shaders, shader)?;
+            Some((shader.writes_depth, shader.params_size))
+        });
+    }
+
+    fn build_frame_entries_with(
+        &mut self,
+        draws: &Draws,
+        mut culled_info: impl FnMut(u32) -> Option<(bool, usize)>,
+    ) {
+        self.group_sort.clear();
+        self.group_members.clear();
+        self.frame_entries.clear();
+        for (index, run) in draws.runs.iter().enumerate() {
+            let Some((writes_depth, params_size)) = culled_info(run.shader) else {
+                continue;
+            };
+            let count = run.instances.len();
+            let valid_params = run.params.len() == count.saturating_mul(params_size);
+            if writes_depth && count > 0 && valid_params {
+                let key = GroupKey {
+                    mesh: run.mesh,
+                    shader: run.shader,
+                    faces: faces_key(run.faces),
+                    clip: clip_bits(run.clip),
+                };
+                self.group_sort.push((key, index));
+            } else {
+                self.frame_entries.push(FrameEntry::Single { index });
+            }
+        }
+        // `(GroupKey, usize)` sorts identical keys with member indices in ascending draw order.
+        self.group_sort.sort_unstable();
+        for chunk in self.group_sort.chunk_by(|a, b| a.0 == b.0) {
+            let leader = chunk[0].1;
+            let start = self.group_members.len();
+            let mut instances = 0usize;
+            let mut copies = 0u64;
+            for &(_, index) in chunk {
+                self.group_members.push(index);
+                let len = draws.runs[index].instances.len();
+                instances += len;
+                copies += (len as u64).div_ceil(BLOCK);
+            }
+            let end = self.group_members.len();
+            self.frame_entries.push(FrameEntry::Group {
+                leader,
+                members: start..end,
+                instances,
+                copies,
+                forward: false,
+            });
+        }
+        self.frame_entries.sort_unstable_by_key(FrameEntry::leader);
     }
 
     /// Addresses of `views` views' kept instance arrays, in the graph buffer at `buffer`.
@@ -399,14 +557,17 @@ fn previous_of(slot: usize, views: usize) -> u32 {
     (views + usize::from(slot != FIRST)) as u32
 }
 
-/// The most a frame's culling takes: runs, instances, blocks of [`BLOCK`] and parameter words.
+/// The most a frame's culling takes: runs, instances, blocks of [`BLOCK`], gather copies, and
+/// parameter words.
 ///
-/// Each run's blocks are apart from other runs'.
+/// Each run's blocks are apart from other runs'. Coalesced opaque groups can emit more gather
+/// copies than blocks because each member run copies its own slice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Bounds {
     runs: u64,
     instances: u64,
     blocks: u64,
+    copies: u64,
     params_words: u64,
     /// Per view, [`meshlet_words`] of each run drawn by them, up to [`MOST_MESHLET_WORDS`].
     meshlet_words: u64,
@@ -416,6 +577,9 @@ pub(crate) struct Bounds {
     /// Runs writing depth drawn by indices: those without meshlets or past the meshlet or index
     /// room.
     by_indices: u64,
+    /// Whether any culled `by_indices` run participates in early depth prepass without a normals
+    /// entry point (`shader.prepass_depth() && !shader.has_normals`).
+    by_indices_without_normals: bool,
     /// Whether meshlets draw indexed through vertex shaders (when the device lacks mesh shaders).
     indexed_meshlets: bool,
     /// Whether the cascades also cull and draw by meshlets, which they do through mesh shaders.
@@ -428,7 +592,7 @@ pub(crate) struct Bounds {
 }
 
 impl Bounds {
-    /// Adds a run of `count` instances of `params_words` words each.
+    /// Adds a run of `count` instances (`copies` gather descriptors) of `params_words` words each.
     ///
     /// A run that `writes_depth` draws by `placed` meshlets as far as [`MOST_MESHLET_WORDS`] (and
     /// [`MOST_MESHLET_INDICES`] when [`Self::indexed_meshlets`]) holds, else by indices. Glass
@@ -436,13 +600,16 @@ impl Bounds {
     fn add(
         &mut self,
         count: u64,
+        copies: u64,
         params_words: u64,
         placed: Option<&PlacedMeshlets>,
         writes_depth: bool,
+        prepass_without_normals: bool,
     ) {
         self.runs += 1;
         self.instances += count;
         self.blocks += count.div_ceil(BLOCK);
+        self.copies += copies;
         self.params_words += count * params_words;
         match placed {
             Some(placed) if self.indexed_meshlets => {
@@ -455,25 +622,34 @@ impl Bounds {
                     self.meshlet_indices += run_indices;
                 } else {
                     self.by_indices += 1;
+                    self.by_indices_without_normals |= prepass_without_normals;
                 }
             }
             Some(placed) => {
                 let words = self.meshlet_words + meshlet_words(placed, count, false);
-                self.by_indices += u64::from(words > MOST_MESHLET_WORDS);
+                if words > MOST_MESHLET_WORDS {
+                    self.by_indices += 1;
+                    self.by_indices_without_normals |= prepass_without_normals;
+                }
                 self.meshlet_words = words.min(MOST_MESHLET_WORDS);
             }
-            None => self.by_indices += u64::from(writes_depth),
+            None => {
+                if writes_depth {
+                    self.by_indices += 1;
+                    self.by_indices_without_normals |= prepass_without_normals;
+                }
+            }
         }
     }
 
     /// What a frame's culling uploads to its arena, at most: each run and its levels, each
-    /// block and its copy, and `views` views.
+    /// block, each gather copy, and `views` views.
     fn upload_bytes(&self, views: u64) -> u64 {
         let run = size_of::<GpuRun>() + MAX_LEVELS * size_of::<GpuLevel>();
-        let block = size_of::<[u32; 2]>() + size_of::<GpuCopy>();
         // Five uploads, each from a multiple of 16. Each view's tiles follow the views.
         self.runs * run as u64
-            + self.blocks * block as u64
+            + self.blocks * size_of::<[u32; 2]>() as u64
+            + self.copies * size_of::<GpuCopy>() as u64
             + views * (size_of::<GpuView>() + TILE_WORDS * 4) as u64
             + 5 * 16
     }
@@ -777,10 +953,16 @@ impl CullPlan {
 
     /// Whether it may cull runs by indices, outside a visibility buffer.
     ///
-    /// Such runs are meshes without meshlets, meshes not drawable when planned, or meshlets past
-    /// the frame's room.
+    /// Such runs are meshes without meshlets, meshes not drawable when planned, large-triangle
+    /// runs routed forward, or meshlets past the frame's room.
     pub(crate) fn by_indices(&self) -> bool {
         self.bounds.by_indices > 0
+    }
+
+    /// Whether any culled `by_indices` run participates in early depth prepasses without a normals
+    /// entry point.
+    pub(crate) fn by_indices_without_normals(&self) -> bool {
+        self.bounds.by_indices_without_normals
     }
 
     /// Whether any run exceeded the culling budget and will draw unculled.
@@ -1254,41 +1436,212 @@ fn planes(clip_from_world: &Mat4, clamped: bool) -> [Vec4; 6] {
     [w + x, w - x, w + y, w - y, near, z]
 }
 
+/// Returns whether a meshlet-eligible mesh and shader can qualify for large-triangle forward
+/// routing, yielding its mean LOD-0 triangle area in mesh space if so.
+fn forward_candidate_area(mesh: &GpuMesh, shader: &GpuShader) -> Option<f32> {
+    if !shader.writes_depth || !shader.has_meshlets {
+        return None;
+    }
+    let mean_area = mesh.mean_tri_area();
+    if mean_area <= 0.0 {
+        return None;
+    }
+    let placed = mesh.meshlets.as_ref()?;
+    let lod0_meshlets = placed.levels.first().map_or(0, |level| level[1]);
+    (1..=MAX_FORWARD_MESHLETS)
+        .contains(&lod0_meshlets)
+        .then_some(mean_area)
+}
+
+/// Whether a scene run's mean positive screen-space triangle area meets [`LARGE_TRI_PIXELS`].
+fn route_forward_scene(
+    mesh: &GpuMesh,
+    shader: &GpuShader,
+    lod: &LodView,
+    transforms: impl Iterator<Item = Mat4>,
+    count: usize,
+) -> bool {
+    let Some(mean_area) = forward_candidate_area(mesh, shader) else {
+        return false;
+    };
+    if count == 0 {
+        return false;
+    }
+    let stride = (count / LARGE_TRI_SAMPLES).max(1);
+    let mut sum = 0.0f64;
+    let mut seen = 0u32;
+    for transform in transforms
+        .take(count)
+        .step_by(stride)
+        .take(LARGE_TRI_SAMPLES)
+    {
+        let area = lod.tri_screen_area(&mesh.lods, mean_area, &transform);
+        if area > 0.0 {
+            sum += f64::from(area);
+            seen += 1;
+        }
+    }
+    seen > 0 && sum / f64::from(seen) >= f64::from(LARGE_TRI_PIXELS)
+}
+
+/// Whether a coalesced frame group's mean positive screen-space triangle area meets
+/// [`LARGE_TRI_PIXELS`].
+fn route_forward_group(
+    mesh: &GpuMesh,
+    shader: &GpuShader,
+    lod: &LodView,
+    draws: &Draws,
+    members: &[usize],
+    total: usize,
+) -> bool {
+    let Some(mean_area) = forward_candidate_area(mesh, shader) else {
+        return false;
+    };
+    if total == 0 {
+        return false;
+    }
+    let stride = (total / LARGE_TRI_SAMPLES).max(1);
+    let mut sum = 0.0f64;
+    let mut seen = 0u32;
+    let mut sampled = 0usize;
+    let mut skip = 0usize;
+    'members: for &index in members {
+        let mut slice = &draws.transforms[draws.runs[index].instances.clone()];
+        while skip < slice.len() {
+            let area = lod.tri_screen_area(&mesh.lods, mean_area, &slice[skip]);
+            if area > 0.0 {
+                sum += f64::from(area);
+                seen += 1;
+            }
+            sampled += 1;
+            if sampled == LARGE_TRI_SAMPLES {
+                break 'members;
+            }
+            slice = &slice[skip + 1..];
+            skip = stride - 1;
+        }
+        skip -= slice.len();
+    }
+    seen > 0 && sum / f64::from(seen) >= f64::from(LARGE_TRI_PIXELS)
+}
+
 impl MeshPass {
     /// The most culling that `draws` and the scene take ([`Bounds::add`]).
     ///
-    /// It counts their runs with culled shaders ([`GpuShader::culled`]), the scene's first, within
-    /// [`MOST_CULLED`] and [`MOST_CULLED_BYTES`] ([`Budget`]). What's past them is warned of once
-    /// a run (`renderer.too_many_draws`). For the runs drawn by meshlets, it counts the meshlets of
-    /// meshes drawable now. `None` if no run is counted.
-    pub(crate) fn cull_bounds(&self, draws: &Draws) -> Option<Bounds> {
+    /// It coalesces frame opaque runs sharing `(mesh, shader, faces, clip)`, classifies
+    /// large-triangle few-meshlet runs for forward rasterization against `lod`, and counts all
+    /// culled runs (the scene's first) within [`MOST_CULLED`] and [`MOST_CULLED_BYTES`]
+    /// ([`Budget`]). What's past them is warned of once a run (`renderer.too_many_draws`). `None`
+    /// if no run is counted.
+    pub(crate) fn cull_bounds(&mut self, draws: &Draws, lod: &LodView) -> Option<Bounds> {
         let mut bounds = Bounds {
             indexed_meshlets: !self.device.mesh_shaders(),
             cascade_meshlets: self.device.mesh_shaders(),
             ..Bounds::default()
         };
         let mut budget = Budget::default();
-        // In the order `cull` takes them.
-        let scene = self.scene.runs().iter();
-        let scene = scene.map(|run| (run.mesh, run.shader, run.count as usize, true));
-        let frame = draws.runs.iter();
-        let frame = frame.map(|run| (run.mesh, run.shader, run.instances.len(), false));
-        for (mesh, shader, count, of_scene) in scene.chain(frame) {
-            let Some(shader) = culled_shader(&self.shaders, shader) else {
+        self.culling.build_frame_entries(&self.shaders, draws);
+        self.culling.scene_forward.clear();
+        self.culling
+            .scene_forward
+            .resize(self.scene.runs().len(), false);
+        self.culling.run_forward.clear();
+        self.culling.run_forward.resize(draws.runs.len(), false);
+        // Scene runs first, in the exact order `cull` takes them.
+        for (i, run) in self.scene.runs().iter().enumerate() {
+            let Some(shader) = culled_shader(&self.shaders, run.shader) else {
                 continue;
             };
-            // As `Budget::culls` takes it for `cull`.
-            let count = budget.take(count as u64, shader.params_size as u64, !of_scene);
+            let count = budget.take(u64::from(run.count), shader.params_size as u64, false);
             if count > 0 {
-                let mesh = self.meshes.get(mesh as usize).and_then(Held::ready);
-                let placed = mesh.and_then(|mesh| mesh.meshlets.as_ref());
-                let placed = placed.filter(|_| shader.has_meshlets);
+                let mesh = self.meshes.get(run.mesh as usize).and_then(Held::ready);
+                let forward = mesh.is_some_and(|mesh| {
+                    route_forward_scene(
+                        mesh,
+                        shader,
+                        lod,
+                        self.scene.transforms(run),
+                        count as usize,
+                    )
+                });
+                self.culling.scene_forward[i] = forward;
+                let placed = mesh
+                    .and_then(|mesh| mesh.meshlets.as_ref())
+                    .filter(|_| shader.has_meshlets && !forward);
                 bounds.add(
                     count,
+                    count.div_ceil(BLOCK),
                     (shader.params_size / 4) as u64,
                     placed,
                     shader.writes_depth,
+                    shader.prepass_depth() && !shader.has_normals,
                 );
+            }
+        }
+        // Frame entries next, in leader draw-index order.
+        for entry in &mut self.culling.frame_entries {
+            match entry {
+                FrameEntry::Group {
+                    leader,
+                    members,
+                    instances,
+                    copies,
+                    forward,
+                } => {
+                    let run = &draws.runs[*leader];
+                    let Some(shader) = culled_shader(&self.shaders, run.shader) else {
+                        continue;
+                    };
+                    let count = budget.take(*instances as u64, shader.params_size as u64, true);
+                    if count > 0 {
+                        let mesh = self.meshes.get(run.mesh as usize).and_then(Held::ready);
+                        let member_slice = &self.culling.group_members[members.clone()];
+                        let is_forward = mesh.is_some_and(|mesh| {
+                            route_forward_group(mesh, shader, lod, draws, member_slice, *instances)
+                        });
+                        *forward = is_forward;
+                        if is_forward {
+                            for &member in member_slice {
+                                self.culling.run_forward[member] = true;
+                            }
+                        }
+                        let placed = mesh
+                            .and_then(|mesh| mesh.meshlets.as_ref())
+                            .filter(|_| shader.has_meshlets && !is_forward);
+                        bounds.add(
+                            count,
+                            *copies,
+                            (shader.params_size / 4) as u64,
+                            placed,
+                            shader.writes_depth,
+                            shader.prepass_depth() && !shader.has_normals,
+                        );
+                    } else {
+                        *forward = false;
+                    }
+                }
+                FrameEntry::Single { index } => {
+                    let run = &draws.runs[*index];
+                    let Some(shader) = culled_shader(&self.shaders, run.shader) else {
+                        continue;
+                    };
+                    let count =
+                        budget.take(run.instances.len() as u64, shader.params_size as u64, true);
+                    if count > 0 {
+                        let mesh = self.meshes.get(run.mesh as usize).and_then(Held::ready);
+                        let placed = mesh
+                            .and_then(|mesh| mesh.meshlets.as_ref())
+                            .filter(|_| shader.has_meshlets);
+                        bounds.add(
+                            count,
+                            count.div_ceil(BLOCK),
+                            (shader.params_size / 4) as u64,
+                            placed,
+                            shader.writes_depth,
+                            shader.prepass_depth() && !shader.has_normals,
+                        );
+                    }
+                }
             }
         }
         bounds.has_unculled = budget.refused > 0;
@@ -1338,6 +1691,7 @@ impl MeshPass {
         culling.levels.clear();
         culling.views.clear();
         culling.of_run.clear();
+        culling.of_run.resize(draws.runs.len(), RunSlot::Unculled);
         culling.of_scene.clear();
         culling.pushed = None;
         culling.meshlets_pushed = None;
@@ -1350,26 +1704,79 @@ impl MeshPass {
         let mut budget = Budget::default();
         // The scene's runs come first, so that its instances' gathered places don't move as the
         // draws change. Those places keep what was unhidden.
-        for run in self.scene.runs() {
+        for (i, run) in self.scene.runs().iter().enumerate() {
             let source = Source::Scene { first: run.first };
             let count = budget.culls(&self.shaders, run.shader, run.count as usize, true);
-            let moves = (self.casters).moves(true, culling.of_scene.len());
+            let moves = self.casters.moves(true, i);
+            let forward = culling.scene_forward(i);
             let culled = count.and_then(|count| {
-                culling.add(registered, warned, (run, moves), count, source, &mut totals)
+                culling.add(
+                    registered,
+                    warned,
+                    (run, moves),
+                    (count, forward),
+                    source,
+                    &mut totals,
+                )
             });
             culling.of_scene.push(culled);
         }
-        for run in &draws.runs {
-            let source = Source::Frame {
-                first: run.instances.start as u32,
-                params: (run.params.start / 4) as u32,
-            };
-            let count = budget.culls(&self.shaders, run.shader, run.instances.len(), false);
-            let moves = (self.casters).moves(false, culling.of_run.len());
-            let culled = count.and_then(|count| {
-                culling.add(registered, warned, (run, moves), count, source, &mut totals)
-            });
-            culling.of_run.push(culled);
+        for entry_idx in 0..culling.frame_entries.len() {
+            match culling.frame_entries[entry_idx].clone() {
+                FrameEntry::Group {
+                    leader,
+                    members,
+                    instances,
+                    forward,
+                    ..
+                } => {
+                    let run = &draws.runs[leader];
+                    let count = budget.culls(&self.shaders, run.shader, instances, false);
+                    let moves = self.casters.moves(false, leader);
+                    let source = Source::Group {
+                        draws,
+                        members: members.clone(),
+                    };
+                    if let Some(run_index) = count.and_then(|count| {
+                        culling.add(
+                            registered,
+                            warned,
+                            (run, moves),
+                            (count, forward),
+                            source,
+                            &mut totals,
+                        )
+                    }) {
+                        culling.of_run[leader] = RunSlot::Culled(run_index);
+                        for &idx in &culling.group_members[members] {
+                            if idx != leader {
+                                culling.of_run[idx] = RunSlot::Merged;
+                            }
+                        }
+                    }
+                }
+                FrameEntry::Single { index } => {
+                    let run = &draws.runs[index];
+                    let source = Source::Frame {
+                        first: run.instances.start as u32,
+                        params: (run.params.start / 4) as u32,
+                    };
+                    let count = budget.culls(&self.shaders, run.shader, run.instances.len(), false);
+                    let moves = self.casters.moves(false, index);
+                    if let Some(culled) = count.and_then(|count| {
+                        culling.add(
+                            registered,
+                            warned,
+                            (run, moves),
+                            (count, false),
+                            source,
+                            &mut totals,
+                        )
+                    }) {
+                        culling.of_run[index] = RunSlot::Culled(culled);
+                    }
+                }
+            }
         }
         let Totals {
             instances,
@@ -1384,6 +1791,7 @@ impl MeshPass {
             culling.runs.len() as u64 <= bounds.runs
                 && u64::from(instances) <= bounds.instances
                 && culling.blocks.len() as u64 <= bounds.blocks
+                && culling.copies.len() as u64 <= bounds.copies
                 && u64::from(params_words) <= bounds.params_words
                 && u64::from(meshlet_words) <= bounds.meshlet_words
                 && u64::from(meshlet_indices) <= bounds.meshlet_indices,
@@ -1443,7 +1851,8 @@ impl MeshPass {
         let [scene, order] = self.scene.addresses();
         let number = frame.number();
         let mut address = |bytes: &[u8]| -> Result<u64> { Ok(frame.upload(bytes)?.address()) };
-        let groups = block_count.min(MOST_GROUPS) as u32;
+        let copy_count = culling.copies.len() as u64;
+        let gather_groups = copy_count.min(MOST_GROUPS) as u32;
         let gather = GatherPush {
             copies: address(bytemuck::cast_slice(&culling.copies))?,
             frame_transforms: uploaded.transforms,
@@ -1454,8 +1863,8 @@ impl MeshPass {
             transforms,
             ids,
             params,
-            copy_count: block_count as u32,
-            groups,
+            copy_count: copy_count as u32,
+            groups: gather_groups,
             frame: halves(number),
             instances,
             params_words,
@@ -1488,7 +1897,7 @@ impl MeshPass {
         let mut pass = frame.compute(plan.gather);
         pass.set_pipeline(&base.gather);
         pass.push_constants(bytemuck::bytes_of(&gather));
-        pass.dispatch([groups, 1, 1]);
+        pass.dispatch([gather_groups, 1, 1]);
         drop(pass);
         // Every view except the second pass's, which is the last.
         culling.dispatch(
@@ -1683,12 +2092,20 @@ impl MeshPass {
     }
 }
 
-/// Where the gather copies a culled run's instances from: the draws' first instance and parameter
-/// word, or the scene's first instance.
-#[derive(Clone, Copy)]
-enum Source {
-    Frame { first: u32, params: u32 },
-    Scene { first: u32 },
+/// Where the gather copies a culled run's instances from: a single frame run, a scene run, or a
+/// coalesced group of frame opaque runs.
+enum Source<'a> {
+    Frame {
+        first: u32,
+        params: u32,
+    },
+    Scene {
+        first: u32,
+    },
+    Group {
+        draws: &'a Draws,
+        members: Range<usize>,
+    },
 }
 
 /// Running totals of the culled runs.
@@ -1823,8 +2240,8 @@ impl Culling {
     ///
     /// The run has `count` instances at `source`, of which `moves` move. It's added only if it's
     /// [`drawable`] (warning through `warned`) and its shader culled; else this returns `None`. If
-    /// its mesh has meshlets and its shader draws them, the run is drawn by meshlets, given room
-    /// the frame planned.
+    /// its mesh has meshlets, its shader draws them, and `!forward`, the run is drawn by meshlets
+    /// given room the frame planned.
     ///
     /// # Panics
     ///
@@ -1834,8 +2251,8 @@ impl Culling {
         registered: (&[Held<GpuMesh>], &[Option<GpuShader>]),
         warned: &AtomicBool,
         (run, moves): (&impl Culled, Moves),
-        count: usize,
-        source: Source,
+        (count, forward): (usize, bool),
+        source: Source<'_>,
         totals: &mut Totals,
     ) -> Option<u32> {
         let parts = (run.mesh(), run.shader());
@@ -1846,9 +2263,9 @@ impl Culling {
         let GpuMesh { lods, .. } = mesh;
         let count =
             u32::try_from(count).expect("a run's instances fit the 32-bit count Vulkan takes");
-        // Drawn by meshlets where room was planned: its draw's start among each view's meshlets,
-        // and its room.
-        let placed = (mesh.meshlets.as_ref()).filter(|_| shader.has_meshlets);
+        // Drawn by meshlets where room was planned and not routed forward: its draw's start among
+        // each view's meshlets, and its room.
+        let placed = (mesh.meshlets.as_ref()).filter(|_| shader.has_meshlets && !forward);
         let drawn = placed.and_then(|placed| {
             totals.take_meshlets(
                 placed,
@@ -1870,21 +2287,61 @@ impl Culling {
             meshlet_indices,
         } = *totals;
         for block in 0..block_count {
-            let first = block * BLOCK as u32;
-            self.blocks.push([run_index, first]);
-            let (source, source_params) = match source {
-                Source::Frame { first: at, params } => (at + first, params + first * words),
-                // Its shader takes no more than an instance holds, as `drawable` checked.
-                Source::Scene { first: at } => (at + first, SCENE),
-            };
-            self.copies.push(GpuCopy {
-                dest: instances + first,
-                dest_params: params_words + first * words,
-                count: (count - first).min(BLOCK as u32),
-                params_words: words,
-                source,
-                source_params,
-            });
+            self.blocks.push([run_index, block * BLOCK as u32]);
+        }
+        match source {
+            Source::Frame { first: at, params } => {
+                for block in 0..block_count {
+                    let first = block * BLOCK as u32;
+                    self.copies.push(GpuCopy {
+                        dest: instances + first,
+                        dest_params: params_words + first * words,
+                        count: (count - first).min(BLOCK as u32),
+                        params_words: words,
+                        source: at + first,
+                        source_params: params + first * words,
+                    });
+                }
+            }
+            Source::Scene { first: at } => {
+                for block in 0..block_count {
+                    let first = block * BLOCK as u32;
+                    self.copies.push(GpuCopy {
+                        dest: instances + first,
+                        dest_params: params_words + first * words,
+                        count: (count - first).min(BLOCK as u32),
+                        params_words: words,
+                        // Its shader takes no more than an instance holds, as `drawable` checked.
+                        source: at + first,
+                        source_params: SCENE,
+                    });
+                }
+            }
+            Source::Group { draws, members } => {
+                let mut dest = instances;
+                let mut dest_params = params_words;
+                for &idx in &self.group_members[members] {
+                    let member = &draws.runs[idx];
+                    let member_count = u32::try_from(member.instances.len())
+                        .expect("a run's instances fit the 32-bit count Vulkan takes");
+                    let src_first = member.instances.start as u32;
+                    let src_params = (member.params.start / 4) as u32;
+                    let chunks = member_count.div_ceil(BLOCK as u32);
+                    for chunk in 0..chunks {
+                        let first = chunk * BLOCK as u32;
+                        self.copies.push(GpuCopy {
+                            dest: dest + first,
+                            dest_params: dest_params + first * words,
+                            count: (member_count - first).min(BLOCK as u32),
+                            params_words: words,
+                            source: src_first + first,
+                            source_params: src_params + first * words,
+                        });
+                    }
+                    dest += member_count;
+                    dest_params += member_count * words;
+                }
+            }
         }
         let first_level = self.levels.len();
         let meshlets_of = |level: usize| placed.map_or([0, 0], |placed| placed.levels[level]);
@@ -2038,24 +2495,27 @@ mod tests {
         // Each run takes a draw, and 2 words for each of 3 instances' 2 meshlets.
         let small_words = MESHLET_DRAW + 2 * 6;
         let mut bounds = Bounds::default();
-        bounds.add(3, 1, Some(&small), true);
-        bounds.add(3, 1, Some(&small), true);
+        bounds.add(3, 1, 1, Some(&small), true, false);
+        bounds.add(3, 1, 1, Some(&small), true, false);
         assert_eq!(bounds.by_indices, 0);
-        bounds.add(5, 1, None, true);
+        bounds.add(5, 1, 1, None, true, true);
         assert_eq!(bounds.meshlet_words, 2 * small_words, "each run's own");
         assert_eq!(bounds.by_indices, 1, "the run without meshlets");
+        assert!(bounds.by_indices_without_normals);
         // Glass draws by indices with what blends, outside the view's opaque passes.
-        bounds.add(4, 1, None, false);
+        bounds.add(4, 1, 1, None, false, false);
         assert_eq!((bounds.runs, bounds.by_indices), (4, 1));
         // Instances enough of the large mesh for the most meshlets a draw takes.
         let many = (MOST_MESHLETS / 64) as u32;
         let runs = [(&small, 3), (&large, many), (&small, 3), (&large, many)];
         let mut bounds = Bounds::default();
         for &(placed, count) in &runs {
-            bounds.add(u64::from(count), 1, Some(placed), true);
+            let count = u64::from(count);
+            bounds.add(count, count.div_ceil(BLOCK), 1, Some(placed), true, false);
         }
         assert_eq!(bounds.meshlet_words, MOST_MESHLET_WORDS);
         assert_eq!(bounds.by_indices, 3, "each run once the room is full");
+        assert!(!bounds.by_indices_without_normals);
         let mut totals = Totals::default();
         let drawn = runs.map(|(placed, count)| {
             totals.take_meshlets(placed, count, bounds.meshlet_words, 0, false)
@@ -2096,7 +2556,8 @@ mod tests {
             ..Bounds::default()
         };
         for &(placed, count) in &runs {
-            bounds.add(u64::from(count), 1, Some(placed), true);
+            let count = u64::from(count);
+            bounds.add(count, count.div_ceil(BLOCK), 1, Some(placed), true, false);
         }
         let w0 = MESHLET_DRAW + 2 * 6;
         let w2 = MESHLET_DRAW + 2 * 8;
@@ -2132,7 +2593,15 @@ mod tests {
         let mut fitted = 0u64;
         for _ in 0..10 {
             let before = bounds.by_indices;
-            bounds.add(u64::from(cap_count), 1, Some(&many_meshlets), true);
+            let count = u64::from(cap_count);
+            bounds.add(
+                count,
+                count.div_ceil(BLOCK),
+                1,
+                Some(&many_meshlets),
+                true,
+                false,
+            );
             if bounds.by_indices == before {
                 fitted += 1;
             }
@@ -2235,5 +2704,121 @@ mod tests {
             MOST_PYRAMID_LEVELS,
             "the most levels a view's sides make"
         );
+    }
+
+    /// Interleaved opaque frame runs sharing `(mesh, shader, faces, clip)` coalesce into single
+    /// groups in leader order, while glass, non-culled, clip-differing, and over-budget runs stay
+    /// separate or fall back cleanly.
+    #[test]
+    fn frame_entries_coalesce_mirrored_opaque_runs_and_respect_clips_glass_and_budget() {
+        let mut draws = Draws::default();
+        let mut push_run = |shader: u32, faces: Faces, clip: Option<[Vec2; 2]>, count: usize| {
+            let inst_start = draws.transforms.len();
+            draws.transforms.resize(inst_start + count, Mat4::IDENTITY);
+            draws.ids.resize(inst_start + count, [0, 0]);
+            let param_start = draws.params.len();
+            draws.params.resize(param_start + count * 32, 0);
+            draws.runs.push(crate::draws::Run {
+                mesh: 0,
+                shader,
+                faces,
+                clip,
+                instances: inst_start..inst_start + count,
+                params: param_start..param_start + count * 32,
+                particles: None,
+                slots: None,
+            });
+        };
+        let clip_a = Some([Vec2::ZERO, Vec2::ONE]);
+        // 0: opaque CCW (2)
+        push_run(0, Faces::CounterClockwise, None, 2);
+        // 1: opaque CW (3)
+        push_run(0, Faces::Clockwise, None, 3);
+        // 2: glass CCW (1) — must not coalesce
+        push_run(1, Faces::CounterClockwise, None, 1);
+        // 3: non-culled blended (1) — ignored by culling
+        push_run(2, Faces::Both, None, 1);
+        // 4: opaque CCW (4) — coalesces with run 0
+        push_run(0, Faces::CounterClockwise, None, 4);
+        // 5: opaque CW (5) — coalesces with run 1
+        push_run(0, Faces::Clockwise, None, 5);
+        // 6: opaque CCW clipped (2)
+        push_run(0, Faces::CounterClockwise, clip_a, 2);
+        // 7: opaque CCW clipped (65) — coalesces with run 6 (3 gather copies, 2 cull blocks)
+        push_run(0, Faces::CounterClockwise, clip_a, 65);
+        // 8: glass CCW (1) — must stay separate from run 2
+        push_run(1, Faces::CounterClockwise, None, 1);
+
+        let mut culling = Culling::new();
+        culling.build_frame_entries_with(&draws, |shader| match shader {
+            0 => Some((true, 32)),
+            1 => Some((false, 32)),
+            _ => None,
+        });
+        assert_eq!(culling.frame_entries.len(), 5);
+        match &culling.frame_entries[0] {
+            FrameEntry::Group {
+                leader,
+                members,
+                instances,
+                copies,
+                ..
+            } => {
+                assert_eq!(*leader, 0);
+                assert_eq!(&culling.group_members[members.clone()], &[0, 4]);
+                assert_eq!((*instances, *copies), (6, 2));
+            }
+            other @ FrameEntry::Single { .. } => panic!("expected CCW group at 0, got {other:?}"),
+        }
+        match &culling.frame_entries[1] {
+            FrameEntry::Group {
+                leader,
+                members,
+                instances,
+                copies,
+                ..
+            } => {
+                assert_eq!(*leader, 1);
+                assert_eq!(&culling.group_members[members.clone()], &[1, 5]);
+                assert_eq!((*instances, *copies), (8, 2));
+            }
+            other @ FrameEntry::Single { .. } => panic!("expected CW group at 1, got {other:?}"),
+        }
+        assert_eq!(culling.frame_entries[2], FrameEntry::Single { index: 2 });
+        match &culling.frame_entries[3] {
+            FrameEntry::Group {
+                leader,
+                members,
+                instances,
+                copies,
+                ..
+            } => {
+                assert_eq!(*leader, 6);
+                assert_eq!(&culling.group_members[members.clone()], &[6, 7]);
+                assert_eq!((*instances, *copies), (67, 3));
+            }
+            other @ FrameEntry::Single { .. } => {
+                panic!("expected clipped CCW group at 6, got {other:?}")
+            }
+        }
+        assert_eq!(culling.frame_entries[4], FrameEntry::Single { index: 8 });
+
+        // `Bounds::upload_bytes` prices gather copies separately from cull blocks.
+        let mut single_copy = Bounds::default();
+        single_copy.add(4, 1, 8, None, true, false);
+        let mut four_copies = Bounds::default();
+        four_copies.add(4, 4, 8, None, true, false);
+        assert_eq!(
+            four_copies.upload_bytes(2) - single_copy.upload_bytes(2),
+            3 * size_of::<GpuCopy>() as u64
+        );
+
+        // A coalesced group exceeding remaining `Budget` is refused whole so all members fall back
+        // to unculled, while a smaller following entry still fits.
+        let mut budget = Budget::default();
+        assert_eq!(budget.take(MOST_CULLED - 10, 32, true), MOST_CULLED - 10);
+        assert_eq!(budget.take(67, 32, true), 0);
+        assert_eq!(budget.take(6, 32, true), 6);
+        assert_eq!(budget.refused, 67);
     }
 }

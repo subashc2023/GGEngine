@@ -935,6 +935,15 @@ impl RenderPass<'_> {
         self.with(image, use_)
     }
 
+    /// Draws into `image` as the color target, over what its last use left there.
+    ///
+    /// Unlike [`keep`](Self::keep), which attaches a motion image as a secondary motion target,
+    /// this attaches it as the pass's primary color target at location 0, matching
+    /// [`Format::MOTION`](crate::Format::MOTION).
+    pub fn keep_color(self, image: ImageId) -> Self {
+        self.with(image, Use::Color(None))
+    }
+
     /// Draws into `visibility`, a graph visibility buffer, as the color target, cleared first to
     /// 0.
     pub fn visibility(self, visibility: ImageId) -> Self {
@@ -2077,6 +2086,14 @@ mod tests {
             graph.uses(standalone),
             [
                 (motion, Use::Color(Some([0.0; 4]))),
+                (depth, Use::Depth { kept: true }),
+            ]
+        );
+        let kept_standalone = graph.render(label()).keep_color(motion).keep(depth).add();
+        assert_eq!(
+            graph.uses(kept_standalone),
+            [
+                (motion, Use::Color(None)),
                 (depth, Use::Depth { kept: true }),
             ]
         );

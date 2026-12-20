@@ -24,6 +24,7 @@ use super::template::Expanding;
 use super::{MAX_DEPTH, NO_HINTS};
 use crate::codes;
 use crate::ecs::by_name::about;
+use crate::ecs::hasher::Keyed;
 use crate::ecs::id::Named;
 use crate::ecs::table::{AnyColumn, ComponentId, Components as WorldComponents, Row, Table};
 use crate::ecs::{Entity, EntityId, Parent, World};
@@ -193,7 +194,9 @@ impl Staging {
     }
 
     fn field_given(&self, entry_idx: usize, field_index: usize) -> bool {
-        if let Some(words) = self.wide_masks.get(&(entry_idx as u32)) {
+        if !self.wide_masks.is_empty()
+            && let Some(words) = self.wide_masks.get(&(entry_idx as u32))
+        {
             (words[field_index / 64] >> (field_index % 64)) & 1 != 0
         } else {
             field_index < 64 && (self.entries[entry_idx].given >> field_index) & 1 != 0
@@ -533,10 +536,10 @@ pub(super) fn prefab_assets(world: &World, out: &mut AssetRefs) {
 
 /// The rest of [`parse`]: finds each instance's entities by its prefab's template, adds those the
 /// text leaves out, fills missing fields from prefabs or defaults, and checks the hierarchy.
-fn resolve(
-    world: &World,
+fn resolve<'w>(
+    world: &'w World,
     text: &str,
-    load: Load<'_>,
+    load: Load<'w>,
     mut staging: Staging,
     expanding: &mut Expanding,
 ) -> Result<ParsedScene> {
@@ -548,6 +551,7 @@ fn resolve(
         first_items,
         mut parent_items,
         map,
+        mut comp_cache,
         ..
     } = load;
     let mut spawned: HashMap<u32, (usize, EntityId)> = HashMap::new();
@@ -659,14 +663,19 @@ fn resolve(
             let end = start + entity.entries_len as usize;
             for pos in start..end {
                 let e_idx = staging.entity_entries[pos] as usize;
-                if let Err((item, error)) =
-                    fill_entry(world, types, &mut staging, e_idx, None, None)
-                {
+                if let Err((item, error)) = fill_entry(
+                    world,
+                    types,
+                    &mut comp_cache,
+                    &mut staging,
+                    e_idx,
+                    None,
+                    None,
+                ) {
                     return refuse(item, error);
                 }
             }
-            staging.entity_entries[start..end]
-                .sort_unstable_by_key(|&e_idx| staging.entries[e_idx as usize].component);
+            sort_entity_entries(&mut staging.entity_entries[start..end], &staging.entries);
         }
     } else {
         // The instances' entities the text names nowhere take the handles after its own.
@@ -733,9 +742,15 @@ fn resolve(
                         .find(|&&(of, _)| of == component)
                         .map(|(_, column)| &**column)
                 });
-                if let Err((item, error)) =
-                    fill_entry(world, types, &mut staging, e_idx as usize, from, handle_map)
-                {
+                if let Err((item, error)) = fill_entry(
+                    world,
+                    types,
+                    &mut comp_cache,
+                    &mut staging,
+                    e_idx as usize,
+                    from,
+                    handle_map,
+                ) {
                     return refuse(item, error);
                 }
             }
@@ -784,8 +799,7 @@ fn resolve(
                     parent_items.insert(i as u32, roots[r].2);
                 }
             }
-            rebuilt[new_start as usize..]
-                .sort_unstable_by_key(|&e_idx| staging.entries[e_idx as usize].component);
+            sort_entity_entries(&mut rebuilt[new_start as usize..], &staging.entries);
             entities[i].entries_start = new_start;
             entities[i].entries_len = rebuilt.len() as u32 - new_start;
         }
@@ -872,12 +886,28 @@ fn check_prefab_roots(
     }
 }
 
+/// Sorts an entity's staged entry indices by [`ComponentId`], specializing the 0/1/2-component
+/// cases that cover most scene entities.
+#[inline]
+fn sort_entity_entries(slice: &mut [u32], entries: &[StagedEntry]) {
+    match slice.len() {
+        0 | 1 => {}
+        2 => {
+            if entries[slice[0] as usize].component > entries[slice[1] as usize].component {
+                slice.swap(0, 1);
+            }
+        }
+        _ => slice.sort_unstable_by_key(|&e_idx| entries[e_idx as usize].component),
+    }
+}
+
 /// Completes a staged top-level component entry: fills ungiven named-struct fields from `from` (a
 /// prefab template's one-row column) or `types.set_field_default_in_place`, checks deferred
 /// `unmakeable` opaque errors, and validates the whole value.
-fn fill_entry(
-    world: &World,
-    types: &Types,
+fn fill_entry<'w>(
+    world: &'w World,
+    types: &'w Types,
+    comp_cache: &mut Vec<Option<CachedComp<'w>>>,
     staging: &mut Staging,
     entry_idx: usize,
     from: Option<&dyn AnyColumn>,
@@ -886,78 +916,73 @@ fn fill_entry(
     let component = staging.entries[entry_idx].component;
     let item = staging.items[entry_idx];
     let row = staging.entries[entry_idx].row as usize;
-    let unmakeable = staging.unmakeable.remove(&(entry_idx as u32));
-    let ty = world.components.ty(component);
-    let fields = match ty {
-        Type::Named(index) => match &types.info(index).shape {
-            Shape::Struct {
-                fields,
-                tuple: false,
-            } => &fields[..],
-            _ => {
-                if let Some(error) = unmakeable {
-                    return Err((item, error));
-                }
-                return Ok(());
-            }
-        },
-        _ => {
-            if let Some(error) = unmakeable {
-                return Err((item, error));
-            }
-            return Ok(());
+    let unmakeable = if staging.unmakeable.is_empty() {
+        None
+    } else {
+        staging.unmakeable.remove(&(entry_idx as u32))
+    };
+    let cached = cached_comp(world, types, comp_cache, component);
+    let Some(fields) = cached.struct_fields else {
+        if let Some(error) = unmakeable {
+            return Err((item, error));
         }
+        return Ok(());
     };
 
-    for (f, field) in fields.iter().enumerate() {
-        if staging.field_given(entry_idx, f) || field.ty.is_opaque(types) {
-            continue;
-        }
-        if unmakeable.is_some() {
-            if from.is_none() {
-                types.field_default(field).map_err(|error| {
-                    (
-                        item,
-                        Error::new(
-                            codes::REFLECT_MISSING_FIELD,
-                            format!(
-                                "field `{}` isn't given, and has no default to start from: {error}",
-                                field.name
-                            ),
-                        ),
-                    )
-                })?;
+    let all_given = cached
+        .non_opaque_mask
+        .is_some_and(|mask| (staging.entries[entry_idx].given & mask) == mask);
+    if !all_given {
+        for (f, field) in fields.iter().enumerate() {
+            if staging.field_given(entry_idx, f) || field.ty.is_opaque(types) {
+                continue;
             }
-            continue;
-        }
-        let dst = staging
-            .column_mut(component)
-            .part_mut(row, f as u32)
-            .expect("a non-opaque struct field has a part");
-        if let Some(from_col) = from
-            && let Some(src) = from_col.part(0, f as u32)
-        {
-            dst.copy_from_reflected(src)
-                .map_err(|error| (item, reflect::within(error, &field.name)))?;
-            let hmap = handles.expect("a template's column is an instance's");
-            dst.entities_mut(&mut |entity| {
-                *entity = hmap.get(entity).copied().unwrap_or(Entity::DEAD);
-            });
-        } else {
-            types
-                .set_field_default_in_place(dst, field)
-                .map_err(|error| {
-                    (
-                        item,
-                        Error::new(
-                            codes::REFLECT_MISSING_FIELD,
-                            format!(
-                                "field `{}` isn't given, and has no default to start from: {error}",
-                                field.name
+            if unmakeable.is_some() {
+                if from.is_none() {
+                    types.field_default(field).map_err(|error| {
+                        (
+                            item,
+                            Error::new(
+                                codes::REFLECT_MISSING_FIELD,
+                                format!(
+                                    "field `{}` isn't given, and has no default to start from: {error}",
+                                    field.name
+                                ),
                             ),
-                        ),
-                    )
-                })?;
+                        )
+                    })?;
+                }
+                continue;
+            }
+            let dst = staging
+                .column_mut(component)
+                .part_mut(row, f as u32)
+                .expect("a non-opaque struct field has a part");
+            if let Some(from_col) = from
+                && let Some(src) = from_col.part(0, f as u32)
+            {
+                dst.copy_from_reflected(src)
+                    .map_err(|error| (item, reflect::within(error, &field.name)))?;
+                let hmap = handles.expect("a template's column is an instance's");
+                dst.entities_mut(&mut |entity| {
+                    *entity = hmap.get(entity).copied().unwrap_or(Entity::DEAD);
+                });
+            } else {
+                types
+                    .set_field_default_in_place(dst, field)
+                    .map_err(|error| {
+                        (
+                            item,
+                            Error::new(
+                                codes::REFLECT_MISSING_FIELD,
+                                format!(
+                                    "field `{}` isn't given, and has no default to start from: {error}",
+                                    field.name
+                                ),
+                            ),
+                        )
+                    })?;
+            }
         }
     }
     if let Some(error) = unmakeable {
@@ -1046,7 +1071,7 @@ pub fn cells_folders(text: &str) -> Result<Vec<String>> {
 }
 
 /// The `Parent` item of an entity that would be its own ancestor, if any.
-fn cycle(entities: &[Loaded], parent_items: &HashMap<u32, u32>) -> Option<u32> {
+fn cycle(entities: &[Loaded], parent_items: &HashMap<u32, u32, Keyed>) -> Option<u32> {
     if parent_items.is_empty() {
         return None;
     }
@@ -1170,20 +1195,85 @@ enum Collect {
     Refs(AssetRefs),
 }
 
+/// Cached per-component reflection metadata for one scene parse, indexed by `ComponentId.0`.
+#[derive(Clone, Copy)]
+struct CachedComp<'w> {
+    /// Named non-tuple struct fields, if this component is one.
+    struct_fields: Option<&'w [Field]>,
+    /// Bitmask of non-opaque fields when `struct_fields` has at most 64 fields.
+    non_opaque_mask: Option<u64>,
+    /// Whether this component has already passed opaque / `ModelNode` / read-only checks.
+    opaque_or_ro_checked: bool,
+}
+
+fn cached_comp<'w>(
+    world: &'w World,
+    types: &'w Types,
+    cache: &mut Vec<Option<CachedComp<'w>>>,
+    component: ComponentId,
+) -> CachedComp<'w> {
+    let idx = component.0 as usize;
+    if idx < cache.len()
+        && let Some(cached) = cache[idx]
+    {
+        return cached;
+    }
+    if cache.len() <= idx {
+        cache.resize(idx + 1, None);
+    }
+    let struct_fields = match world.components.ty(component) {
+        Type::Named(index) => match &types.info(index).shape {
+            Shape::Struct {
+                fields,
+                tuple: false,
+            } => Some(&fields[..]),
+            _ => None,
+        },
+        _ => None,
+    };
+    let non_opaque_mask = struct_fields.and_then(|fields| {
+        if fields.len() > 64 {
+            return None;
+        }
+        let mut mask = 0u64;
+        for (i, field) in fields.iter().enumerate() {
+            if !field.ty.is_opaque(types) {
+                mask |= 1u64 << i;
+            }
+        }
+        Some(mask)
+    });
+    let cached = CachedComp {
+        struct_fields,
+        non_opaque_mask,
+        opaque_or_ro_checked: false,
+    };
+    cache[idx] = Some(cached);
+    cached
+}
+
 struct Load<'w> {
     world: &'w World,
     types: &'w Types,
+    /// Cached [`Parent`] component id.
+    parent_id: ComponentId,
+    /// Cached [`ModelNode`] component id, if registered.
+    model_node_id: Option<ComponentId>,
+    /// Cached per-component reflection metadata, indexed by `ComponentId.0`.
+    comp_cache: Vec<Option<CachedComp<'w>>>,
+    /// Small linear cache of validated component names checked before `world.named(name)`.
+    name_cache: Vec<(&'w str, ComponentId)>,
     /// Whether the IDs are a prefab's own, which the world may have too.
     prefab: bool,
     /// The handles the next spawns take.
     slots: Box<dyn Iterator<Item = Entity> + 'w>,
     entities: Vec<Loaded>,
     /// Each entity's index in `entities`; looked up, never iterated.
-    by_id: HashMap<EntityId, usize>,
+    by_id: HashMap<EntityId, usize, Keyed>,
     /// The item each entity was first named at, parallel to `entities`.
     first_items: Vec<u32>,
     /// The `Parent` item of each entity that has a parent, keyed by entity index.
-    parent_items: HashMap<u32, u32>,
+    parent_items: HashMap<u32, u32, Keyed>,
     /// The entity the last reference named: what a `Parent` names.
     referenced: usize,
     /// The count of keys and values entered so far, which numbers each.
@@ -1207,12 +1297,18 @@ impl<'w> Load<'w> {
         Self {
             world,
             types: world.types(),
+            parent_id: world
+                .component::<Parent>()
+                .expect("every world has registered `Parent`"),
+            model_node_id: world.component::<ModelNode>(),
+            comp_cache: Vec::new(),
+            name_cache: Vec::new(),
             prefab,
             slots: Box::new(world.next_slots()),
             entities: Vec::new(),
-            by_id: HashMap::new(),
+            by_id: HashMap::default(),
             first_items: Vec::new(),
-            parent_items: HashMap::new(),
+            parent_items: HashMap::default(),
             referenced: 0,
             items: 0,
             map: 0,
@@ -1232,12 +1328,18 @@ impl<'w> Load<'w> {
         Self {
             world,
             types: world.types(),
+            parent_id: world
+                .component::<Parent>()
+                .expect("every world has registered `Parent`"),
+            model_node_id: world.component::<ModelNode>(),
+            comp_cache: Vec::new(),
+            name_cache: Vec::new(),
             prefab: true,
             slots: Box::new(world.next_slots()),
             entities: Vec::new(),
-            by_id: HashMap::new(),
+            by_id: HashMap::default(),
             first_items: Vec::new(),
-            parent_items: HashMap::new(),
+            parent_items: HashMap::default(),
             referenced: 0,
             items: 0,
             map: 0,
@@ -1247,6 +1349,10 @@ impl<'w> Load<'w> {
             collect: Collect::Refs(AssetRefs::default()),
             prefabs: Vec::new(),
         }
+    }
+
+    fn cached_comp(&mut self, component: ComponentId) -> CachedComp<'w> {
+        cached_comp(self.world, self.types, &mut self.comp_cache, component)
     }
 
     fn take_missing(&mut self) -> Vec<Asset<String>> {
@@ -1541,11 +1647,7 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let id = self.load.entities[self.index].id;
-        let parent = self
-            .load
-            .world
-            .component::<Parent>()
-            .expect("every world has registered `Parent`");
+        let parent = self.load.parent_id;
         let start = u32::try_from(self.staging.entity_entries.len())
             .expect("fewer than 2^32 staged components");
         loop {
@@ -1601,11 +1703,16 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let item = self.load.enter()?;
-        let world = self.load.world;
-        let types = self.load.types;
-        let prefab = self.load.prefab;
         let id = self.id;
+        let load = self.load;
         let found = deserializer.deserialize_identifier(Text(|name: &str| {
+            if let Some(&(cached_name, component)) =
+                load.name_cache.iter().find(|&&(n, _)| n == name)
+            {
+                return Ok((component, cached_name));
+            }
+            let world = load.world;
+            let types = load.types;
             let about = |error| about(error, "load", Named::Id(id), name, "");
             let component = world.named(name).map_err(|error| {
                 let message = format!(
@@ -1614,28 +1721,41 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
                 );
                 about(error.with_message(message))
             })?;
-            if world.components.ty(component).is_opaque(types) {
-                let error = Error::new(
-                    codes::REFLECT_OPAQUE,
-                    "it's opaque, so scenes leave it out, and code gives it",
-                );
-                return Err(about(error));
+            let entry = load.cached_comp(component);
+            let canonical = world.components.name(component);
+            if !entry.opaque_or_ro_checked {
+                if world.components.ty(component).is_opaque(types) {
+                    let error = Error::new(
+                        codes::REFLECT_OPAQUE,
+                        "it's opaque, so scenes leave it out, and code gives it",
+                    );
+                    return Err(about(error));
+                }
+                if Some(component) == load.model_node_id {
+                    let error = Error::new(
+                        codes::REFLECT_READ_ONLY,
+                        "the world keeps it, as it spawns a model's nodes under the model's root, \
+                         which a scene names alone",
+                    );
+                    return Err(about(error));
+                }
+                if load.prefab
+                    && let Some(kept) = world.components.read_only(component)
+                {
+                    return Err(about(Error::new(codes::REFLECT_READ_ONLY, kept.set)));
+                }
+                load.comp_cache[component.0 as usize]
+                    .as_mut()
+                    .expect("populated above")
+                    .opaque_or_ro_checked = true;
+                if load.name_cache.len() < 32 {
+                    load.name_cache.push((canonical, component));
+                }
             }
-            if Some(component) == world.component::<ModelNode>() {
-                let error = Error::new(
-                    codes::REFLECT_READ_ONLY,
-                    "the world keeps it, as it spawns a model's nodes under the model's root, \
-                     which a scene names alone",
-                );
-                return Err(about(error));
-            }
-            if prefab && let Some(kept) = world.components.read_only(component) {
-                return Err(about(Error::new(codes::REFLECT_READ_ONLY, kept.set)));
-            }
-            Ok(component)
+            Ok((component, canonical))
         }))?;
-        let component = found.map_err(|error| self.load.refuse(item, error))?;
-        Ok((component, world.components.name(component), item))
+        let (component, canonical) = found.map_err(|error| load.refuse(item, error))?;
+        Ok((component, canonical, item))
     }
 }
 
@@ -1652,7 +1772,6 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let item = self.load.enter()?;
         let world = self.load.world;
-        let ty = world.components.ty(self.component);
         let entry_idx =
             u32::try_from(self.staging.entries.len()).expect("fewer than 2^32 staged components");
         let skip = self.load.skip_storage();
@@ -1663,12 +1782,8 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
                 .push_placeholder_row(self.component, &world.components)
         };
 
-        if let Type::Named(index) = ty
-            && let Shape::Struct {
-                fields,
-                tuple: false,
-            } = &self.load.types.info(index).shape
-        {
+        let cached = self.load.cached_comp(self.component);
+        if let Some(fields) = cached.struct_fields {
             // Entered like `Read` enters it, a level deep.
             self.load.enter()?;
             let mut target = if skip || unmakeable.is_some() {
@@ -1690,6 +1805,7 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
             return Ok((entry_idx, item));
         }
 
+        let ty = world.components.ty(self.component);
         let target = if skip || unmakeable.is_some() {
             None
         } else {
@@ -1836,7 +1952,6 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_, '_, '_> {
                     item,
                     ty,
                     meta,
-                    depth,
                 };
                 deserializer.deserialize_tuple(vector.len(), vector)
             }
@@ -2139,13 +2254,98 @@ impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
     }
 }
 
+/// Concrete `f32` vector-component seed bypassing `Read` / `dyn Reflect` while preserving item
+/// numbering and range checks.
+struct ScalarF32<'m, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    meta: &'f Meta,
+}
+
+impl<'de> DeserializeSeed<'de> for ScalarF32<'_, '_, '_> {
+    type Value = f32;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<f32, D::Error> {
+        let item = self.load.enter()?;
+        deserializer.deserialize_f32(ScalarF32Visitor {
+            load: self.load,
+            meta: self.meta,
+            item,
+        })
+    }
+}
+
+struct ScalarF32Visitor<'m, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    meta: &'f Meta,
+    item: u32,
+}
+
+impl Visitor<'_> for ScalarF32Visitor<'_, '_, '_> {
+    type Value = f32;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a value of F32")
+    }
+
+    fn visit_f32<E: de::Error>(self, x: f32) -> Result<f32, E> {
+        if (self.meta.min.is_some() || self.meta.max.is_some())
+            && let Err(error) = reflect::check(self.load.types, &F32, self.meta, &Value::F32(x))
+        {
+            return Err(self.load.refuse(self.item, error));
+        }
+        Ok(x)
+    }
+}
+
+/// Concrete `f64` vector-component seed bypassing `Read` / `dyn Reflect` while preserving item
+/// numbering and range checks.
+struct ScalarF64<'m, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    meta: &'f Meta,
+}
+
+impl<'de> DeserializeSeed<'de> for ScalarF64<'_, '_, '_> {
+    type Value = f64;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<f64, D::Error> {
+        let item = self.load.enter()?;
+        deserializer.deserialize_f64(ScalarF64Visitor {
+            load: self.load,
+            meta: self.meta,
+            item,
+        })
+    }
+}
+
+struct ScalarF64Visitor<'m, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    meta: &'f Meta,
+    item: u32,
+}
+
+impl Visitor<'_> for ScalarF64Visitor<'_, '_, '_> {
+    type Value = f64;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a value of F64")
+    }
+
+    fn visit_f64<E: de::Error>(self, x: f64) -> Result<f64, E> {
+        if (self.meta.min.is_some() || self.meta.max.is_some())
+            && let Err(error) = reflect::check(self.load.types, &F64, self.meta, &Value::F64(x))
+        {
+            return Err(self.load.refuse(self.item, error));
+        }
+        Ok(x)
+    }
+}
+
 struct Vector<'m, 't, 'f, 'w> {
     load: &'m mut Load<'w>,
     target: Option<&'t mut dyn Reflect>,
     item: u32,
     ty: &'f Type,
     meta: &'f Meta,
-    depth: u32,
 }
 
 impl Vector<'_, '_, '_, '_> {
@@ -2177,25 +2377,22 @@ impl<'de> Visitor<'de> for Vector<'_, '_, '_, '_> {
         if *self.ty == Type::DVec3 {
             let mut xs = [0.0f64; 3];
             for (i, x) in xs.iter_mut().enumerate() {
-                let read = Read {
+                let seed = ScalarF64 {
                     load: &mut *self.load,
-                    target: Some(x),
-                    ty: &F64,
                     meta: self.meta,
-                    depth: self.depth,
                 };
                 let step = reflect::COMPONENTS[i];
-                if seq
-                    .next_element_seed(read)
+                let Some(val) = seq
+                    .next_element_seed(seed)
                     .inspect_err(within!(self.load, step))?
-                    .is_none()
-                {
+                else {
                     let error = Error::new(
                         codes::REFLECT_WRONG_LENGTH,
                         format!("{what} has {len} components, but it's given {i}"),
                     );
                     return Err(self.load.refuse(self.item, error));
-                }
+                };
+                *x = val;
             }
             seq.next_element_seed(Extra(&mut *self.load, || {
                 Error::new(
@@ -2214,25 +2411,22 @@ impl<'de> Visitor<'de> for Vector<'_, '_, '_, '_> {
         // Read directly as f32 so each component's text rounds once.
         let mut xs = [0.0f32; 4];
         for (i, x) in xs[..len].iter_mut().enumerate() {
-            let read = Read {
+            let seed = ScalarF32 {
                 load: &mut *self.load,
-                target: Some(x),
-                ty: &F32,
                 meta: self.meta,
-                depth: self.depth,
             };
             let step = reflect::COMPONENTS[i];
-            if seq
-                .next_element_seed(read)
+            let Some(val) = seq
+                .next_element_seed(seed)
                 .inspect_err(within!(self.load, step))?
-                .is_none()
-            {
+            else {
                 let error = Error::new(
                     codes::REFLECT_WRONG_LENGTH,
                     format!("{what} has {len} components, but it's given {i}"),
                 );
                 return Err(self.load.refuse(self.item, error));
-            }
+            };
+            *x = val;
         }
         seq.next_element_seed(Extra(&mut *self.load, || {
             Error::new(
@@ -2458,14 +2652,17 @@ impl<'de> Visitor<'de> for Fields<'_, '_, '_, '_, '_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut given = FieldMask::new(self.fields.len());
+        let mut next_field = 0usize;
         loop {
             let key = FieldKey {
                 load: &mut *self.load,
                 fields: self.fields,
+                hint: next_field,
             };
             let Some((i, item)) = map.next_key_seed(key)? else {
                 break;
             };
+            next_field = i + 1;
             let field = &self.fields[i];
             if given.set(i) {
                 // An alias counts as the field's name.
@@ -2500,6 +2697,7 @@ impl<'de> Visitor<'de> for Fields<'_, '_, '_, '_, '_> {
 struct FieldKey<'a, 'w> {
     load: &'a mut Load<'w>,
     fields: &'a [Field],
+    hint: usize,
 }
 
 impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
@@ -2507,9 +2705,13 @@ impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(usize, u32), D::Error> {
         let item = self.load.enter()?;
-        let (types, fields) = (self.load.types, self.fields);
+        let (types, fields, hint) = (self.load.types, self.fields, self.hint);
         let found = deserializer.deserialize_identifier(Text(|name: &str| {
-            let named = fields.iter().position(|field| field.name == name);
+            let named = fields
+                .get(hint)
+                .is_some_and(|field| field.name == name)
+                .then_some(hint)
+                .or_else(|| fields.iter().position(|field| field.name == name));
             let aliased = || {
                 fields
                     .iter()

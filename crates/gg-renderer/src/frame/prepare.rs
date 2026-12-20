@@ -17,13 +17,14 @@ use crate::egui_frame::EguiFrame;
 use crate::exposure::ExposurePass;
 use crate::fog::FogPass;
 use crate::lens::LensPass;
+use crate::light::LightSummary;
 use crate::mesh::{Culling, MeshPass, Variant, VariantRequest, make_variant};
 use crate::motion_blur::MotionBlurPass;
 use crate::parallel::{self, Making};
 use crate::particles::ParticlePass;
 use crate::passes::Passes;
 use crate::reflections::ReflectionPass;
-use crate::shadow::{self, TILES};
+use crate::shadow::TILES;
 use crate::skin::Skinning;
 use crate::sky::SkyPass;
 use crate::smaa::SmaaPass;
@@ -71,6 +72,7 @@ impl Need {
     const VIEW_SHADING: u32 = 1 << 27;
     const VIEW_NORMALS: u32 = 1 << 28;
     const VIEW_MOTION: u32 = 1 << 29;
+    const BEHIND_DOWN: u32 = 1 << 30;
 
     fn set(&mut self, bit: u32) {
         self.0 |= bit;
@@ -117,8 +119,7 @@ impl<const N: usize> FormatSet<N> {
     }
 }
 
-/// Disjoint borrows of `Renderer` needed to prepare missing pipelines while `self.sunlit` stays
-/// borrowed by `viewing`.
+/// Disjoint borrows of `Renderer` needed to prepare missing pipelines before frame acquisition.
 pub(super) struct Preparer<'a> {
     pub(super) device: &'a std::sync::Arc<Device>,
     pub(super) passes: &'a mut Passes,
@@ -144,6 +145,7 @@ impl Preparer<'_> {
         data: &RenderData<'_>,
         decided: &Decided<'_>,
         viewing: &Viewing<'_>,
+        light_summary: &LightSummary,
         planned: &ViewPlan<'_>,
         finish: Option<&Finish>,
         ui: Option<&EguiFrame<'_>>,
@@ -245,6 +247,7 @@ impl Preparer<'_> {
                         biased: false,
                         visibility: false,
                         shaded: false,
+                        depth_prepassed: false,
                         depth_first: false,
                         early_depth: false,
                         early_normals: false,
@@ -290,6 +293,7 @@ impl Preparer<'_> {
                             biased: false,
                             visibility: false,
                             shaded: true,
+                            depth_prepassed: false,
                             depth_first: false,
                             early_depth: false,
                             early_normals: false,
@@ -371,8 +375,19 @@ impl Preparer<'_> {
                         {
                             need.set(Need::PARTICLE_DISTANCES);
                         }
-                        if full.drawn.glass.is_some() && self.passes.behind.is_none() {
-                            need.set(Need::BEHIND);
+                        if full.drawn.glass.is_some() {
+                            if self.passes.behind.is_none() {
+                                need.set(Need::BEHIND);
+                            }
+                            if viewing.rough_glass
+                                && !self
+                                    .passes
+                                    .behind
+                                    .as_ref()
+                                    .is_some_and(BehindPass::has_down)
+                            {
+                                need.set(Need::BEHIND_DOWN);
+                            }
                         }
                         if full.post.taa.is_some() && !self.passes.taa.has_pipeline() {
                             need.set(Need::TAA);
@@ -446,6 +461,7 @@ impl Preparer<'_> {
                             biased,
                             visibility: matches!(full.drawn.opaque, Opaque::Visibility { .. }),
                             shaded: true,
+                            depth_prepassed: early.is_some_and(|e| e.depth_shared),
                             depth_first: matches!(full.drawn.opaque, Opaque::DepthFirst { .. }),
                             early_depth: early.is_some_and(|e| e.depth.is_some()),
                             early_normals: early.is_some_and(|e| e.drawn_normals.is_some()),
@@ -470,7 +486,7 @@ impl Preparer<'_> {
                             uploads_assets: data.uploads.uploads_assets(),
                             anticipate_visibility: self.visibility_buffer,
                             anticipate_back_faces: will_reflect,
-                            anticipate_shadows: shadow::caster(data.lights).is_some(),
+                            anticipate_shadows: light_summary.shadow_caster.is_some(),
                         };
                         let has_meshlet_runs = self.passes.meshes.collect_needed_variants(
                             &req,
@@ -577,6 +593,9 @@ impl Preparer<'_> {
             let behind = need
                 .has(Need::BEHIND)
                 .then(|| parallel::make(scope, || BehindPass::new(device)));
+            let behind_down = need
+                .has(Need::BEHIND_DOWN)
+                .then(|| parallel::make(scope, || BehindPass::make_down(device)));
             let exposure = need
                 .has(Need::EXPOSURE)
                 .then(|| parallel::make(scope, || ExposurePass::new(device)));
@@ -702,6 +721,7 @@ impl Preparer<'_> {
                 reflections: reflections.map(Making::made).transpose()?,
                 reflections_rt: reflections_rt.map(Making::made).transpose()?,
                 behind: behind.map(Making::made).transpose()?,
+                behind_down: behind_down.map(Making::made).transpose()?,
                 exposure: exposure.map(Making::made).transpose()?,
                 lens: lens.map(Making::made).transpose()?,
                 outline: outline.map(Making::made).transpose()?,
@@ -762,6 +782,13 @@ impl Preparer<'_> {
         }
         if let Some(pass) = built.behind {
             self.passes.behind = Some(pass);
+        }
+        if let Some(down) = built.behind_down {
+            self.passes
+                .behind
+                .as_mut()
+                .expect("behind pass installed before downsample pipeline")
+                .install_down(down);
         }
         if let Some(pass) = built.exposure {
             self.passes.exposure = Some(pass);
@@ -861,6 +888,7 @@ struct BuiltPipelines {
     reflections: Option<ReflectionPass>,
     reflections_rt: Option<gg_gpu::ComputePipeline>,
     behind: Option<BehindPass>,
+    behind_down: Option<gg_gpu::ComputePipeline>,
     exposure: Option<ExposurePass>,
     lens: Option<LensPass>,
     outline: Option<OutlinePass>,

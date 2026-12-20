@@ -158,6 +158,8 @@ pub(crate) struct Info {
     pub(crate) claimant: Option<Entity>,
     /// Its haul's place in `Board::hauls`, or [`NO_HAUL`] for a job that isn't one.
     pub(crate) haul: u32,
+    /// Whether the job was open to a new claim as scanned.
+    pub(crate) open: bool,
 }
 
 /// No haul: a job that isn't one.
@@ -200,6 +202,8 @@ struct Indexed {
     at: [i64; 2],
     /// The last scan that found it.
     seen: u64,
+    /// Whether its level's `open_by_kind` currently counts this job.
+    open: bool,
 }
 
 impl Indexed {
@@ -210,7 +214,16 @@ impl Indexed {
         kind: 0,
         at: [0, 0],
         seen: 0,
+        open: false,
     };
+}
+
+/// A haul job linked onto its source stock's list for mid-tick open-count refreshes.
+#[derive(Clone, Copy)]
+struct HaulLink {
+    stock: Entity,
+    job: Entity,
+    next: u32,
 }
 
 /// The jobs of one grid and priority in the board's index.
@@ -221,11 +234,31 @@ struct Level {
     jobs: u32,
     /// Its non-empty chunks, each once.
     chunks: Vec<ChunkKey>,
-    /// The kinds among its jobs, a bit each, and its jobs' least and most chunk keys each way.
-    /// Each holds what its jobs have, and may hold more: they only grow.
-    kinds: u64,
+    /// Open jobs held per kind (0..64).
+    open_by_kind: [u32; 64],
+    /// Bit `k` is set iff `open_by_kind[k] > 0`.
+    open_kinds: u64,
+    /// Its jobs' least and most chunk keys each way: they only grow.
     least: ChunkKey,
     most: ChunkKey,
+}
+
+impl Level {
+    fn add_open(&mut self, kind: u32) {
+        if let Some(count) = self.open_by_kind.get_mut(kind as usize) {
+            *count += 1;
+            self.open_kinds |= 1u64 << kind;
+        }
+    }
+
+    fn sub_open(&mut self, kind: u32) {
+        if let Some(count) = self.open_by_kind.get_mut(kind as usize) {
+            *count = count.checked_sub(1).expect("open job count underflow");
+            if *count == 0 {
+                self.open_kinds &= !(1u64 << kind);
+            }
+        }
+    }
 }
 
 /// The world's jobs, scanned as each tick starts, and indexed by grid, priority and chunk for
@@ -253,6 +286,12 @@ pub(crate) struct Board {
     free: Vec<u32>,
     /// The levels by grid, then highest priority first.
     levels: Vec<Level>,
+    /// Each source stock slot's first link in `haul_links`, or [`NO_ENTRY`].
+    stock_head: Vec<u32>,
+    /// Slots of `stock_head` currently pointing into `haul_links`.
+    stock_used: Vec<u32>,
+    /// Intrusive links from source stocks to their haul jobs, rebuilt each scan.
+    haul_links: Vec<HaulLink>,
     scans: u64,
     /// Jobs put in the index and taken out, for tests.
     pub(crate) moved: u64,
@@ -289,6 +328,7 @@ impl Board {
         for (entity, job) in world.query::<(Entity, &Job)>() {
             let grid = job.grid.unwrap_or(default);
             let slot = entity.slot();
+            let base_open = !job.done && !held(world, entity, job.claimant);
             self.slots[slot] = self.infos.len() as u32;
             self.infos.push(Info {
                 entity,
@@ -299,6 +339,7 @@ impl Board {
                 done: job.done,
                 claimant: job.claimant,
                 haul: NO_HAUL,
+                open: base_open,
             });
             let cell = chunk_of(job.at).map(|(chunk, _)| (grid, job.priority, chunk));
             let kept = &mut self.indexed[slot];
@@ -326,13 +367,15 @@ impl Board {
                 at: job.at,
                 links: [NO_ENTRY; 2],
             };
+            let placed = self.put_in(cell, entry);
             self.indexed[slot] = Indexed {
                 entity,
                 cell,
-                entry: self.put_in(cell, entry),
+                entry: placed,
                 kind: job.kind,
                 at: job.at,
                 seen: scan,
+                open: false,
             };
         }
         // Jobs no longer found leave.
@@ -348,18 +391,105 @@ impl Board {
             self.held.swap_remove(at);
         }
         self.scan_hauls(world);
+        for i in 0..self.infos.len() {
+            let info = self.infos[i];
+            let slot = info.entity.slot();
+            if self.indexed[slot].open != info.open {
+                self.set_open(slot, info.open);
+            }
+        }
     }
 
-    /// Notes each haul's ends on its job's info.
+    /// Notes each haul's ends on its job's info, gates openness on readiness, and links each haul
+    /// onto its source stock for mid-tick refreshes.
     fn scan_hauls(&mut self, world: &World) {
         self.hauls.clear();
+        for &slot in &self.stock_used {
+            self.stock_head[slot as usize] = NO_ENTRY;
+        }
+        self.stock_used.clear();
+        self.haul_links.clear();
         if world.component::<super::Haul>().is_none() {
             return;
         }
+        if self.stock_head.len() < world.slots() {
+            self.stock_head.resize(world.slots(), NO_ENTRY);
+        }
         for (entity, _, haul) in world.query::<(Entity, &Job, &super::Haul)>() {
             let at = self.slots[entity.slot()] as usize;
+            let ends = Ends::of(world, haul);
             self.infos[at].haul = u32::try_from(self.hauls.len()).expect("fewer than 2^32 jobs");
-            self.hauls.push(Ends::of(world, haul));
+            self.infos[at].open &= ends.ready();
+            self.hauls.push(ends);
+            if let Some(from) = haul.from {
+                let stock_slot = from.slot();
+                if stock_slot < self.stock_head.len() {
+                    let next = self.stock_head[stock_slot];
+                    if next == NO_ENTRY {
+                        self.stock_used.push(stock_slot as u32);
+                    }
+                    let link = u32::try_from(self.haul_links.len()).expect("fewer than 2^32 hauls");
+                    self.haul_links.push(HaulLink {
+                        stock: from,
+                        job: entity,
+                        next,
+                    });
+                    self.stock_head[stock_slot] = link;
+                }
+            }
+        }
+    }
+
+    /// Updates `slot`'s open flag and its level's per-kind open count.
+    fn set_open(&mut self, slot: usize, is_open: bool) {
+        let Indexed {
+            cell, kind, open, ..
+        } = self.indexed[slot];
+        if open == is_open {
+            return;
+        }
+        let Some((grid, priority, _)) = cell else {
+            return;
+        };
+        let order = |level: &Level| (level.grid, std::cmp::Reverse(level.priority));
+        let level_at = self
+            .levels
+            .binary_search_by_key(&(grid, std::cmp::Reverse(priority)), order)
+            .expect("an indexed job's level");
+        if is_open {
+            self.levels[level_at].add_open(kind);
+        } else {
+            self.levels[level_at].sub_open(kind);
+        }
+        self.indexed[slot].open = is_open;
+    }
+
+    /// Updates `job`'s open count in the board from its current state in `world`.
+    pub(crate) fn refresh(&mut self, world: &World, job: Entity) {
+        let slot = job.slot();
+        if self
+            .indexed
+            .get(slot)
+            .is_none_or(|indexed| indexed.entity != job)
+        {
+            return;
+        }
+        let is_open = open(world, job);
+        self.set_open(slot, is_open);
+    }
+
+    /// Updates the open count of every haul job whose source stock is `stock`.
+    pub(crate) fn refresh_stock(&mut self, world: &World, stock: Entity) {
+        let Some(&head) = self.stock_head.get(stock.slot()) else {
+            return;
+        };
+        let mut at = head;
+        while at != NO_ENTRY {
+            let link = self.haul_links[at as usize];
+            at = link.next;
+            if link.stock == stock {
+                self.refresh(world, link.job);
+            }
         }
     }
 
@@ -396,7 +526,8 @@ impl Board {
                     priority,
                     jobs: 0,
                     chunks: Vec::new(),
-                    kinds: 0,
+                    open_by_kind: [0; 64],
+                    open_kinds: 0,
                     least: chunk,
                     most: chunk,
                 };
@@ -412,7 +543,6 @@ impl Board {
             self.cells.insert(cell, CellHead { first: at, place });
         }
         level.jobs += 1;
-        level.kinds |= 1u64.checked_shl(entry.kind).unwrap_or(0);
         level.least = [level.least[0].min(chunk[0]), level.least[1].min(chunk[1])];
         level.most = [level.most[0].max(chunk[0]), level.most[1].max(chunk[1])];
         at
@@ -421,7 +551,14 @@ impl Board {
     /// Takes slot `slot`'s indexed job out of its cell and level. A cell left empty leaves the
     /// map, so the map holds only the cells that have jobs.
     fn take_out(&mut self, slot: usize) {
-        let Indexed { cell, entry, .. } = self.indexed[slot];
+        let Indexed {
+            cell,
+            entry,
+            kind,
+            open,
+            ..
+        } = self.indexed[slot];
+        self.indexed[slot].open = false;
         let Some(cell) = cell else { return };
         self.moved += 1;
         let (grid, priority, _) = cell;
@@ -453,6 +590,9 @@ impl Board {
             }
         }
         self.free.push(entry);
+        if open {
+            self.levels[level_at].sub_open(kind);
+        }
         self.levels[level_at].jobs -= 1;
     }
 
@@ -480,7 +620,7 @@ impl Board {
                 .min(u64::from(u32::MAX / 2)) as u32
         };
         for level in self.levels.iter().filter(|level| level.grid == grid) {
-            if level.jobs == 0 || level.kinds & kinds == 0 {
+            if level.jobs == 0 || level.open_kinds & kinds == 0 {
                 continue;
             }
             let [lx, ly] = level.least.map(i64::from);
@@ -573,7 +713,52 @@ impl Board {
             + self.free.capacity() * 4
             + self.cells.capacity() * (size_of::<(Cell, CellHead)>() + 1)
             + self.levels.capacity() * size_of::<Level>()
+            + self.stock_head.capacity() * 4
+            + self.stock_used.capacity() * 4
+            + self.haul_links.capacity() * size_of::<HaulLink>()
             + chunks
+    }
+
+    /// Asserts that every level's `open_by_kind` and `open_kinds` match `world` exactly.
+    #[cfg(test)]
+    pub(crate) fn assert_open_counts(&self, world: &World, default: Entity) {
+        let mut expected: HashMap<(Entity, i32), [u32; 64]> = HashMap::new();
+        for (entity, job) in world.query::<(Entity, &Job)>() {
+            let slot = entity.slot();
+            let indexed = self.indexed.get(slot).copied().unwrap_or(Indexed::NONE);
+            assert_eq!(indexed.entity, entity, "job indexed at its slot");
+            let is_open = indexed.cell.is_some() && open(world, entity);
+            assert_eq!(indexed.open, is_open, "indexed.open matches world");
+            if is_open && (job.kind as usize) < 64 {
+                let grid = job.grid.unwrap_or(default);
+                expected.entry((grid, job.priority)).or_insert([0; 64])[job.kind as usize] += 1;
+            }
+        }
+        for level in &self.levels {
+            let want = expected
+                .remove(&(level.grid, level.priority))
+                .unwrap_or([0; 64]);
+            assert_eq!(
+                level.open_by_kind, want,
+                "level {:?} priority {} open_by_kind mismatch",
+                level.grid, level.priority
+            );
+            let mut want_mask = 0u64;
+            for (k, &c) in want.iter().enumerate() {
+                if c > 0 {
+                    want_mask |= 1u64 << k;
+                }
+            }
+            assert_eq!(
+                level.open_kinds, want_mask,
+                "level {:?} priority {} open_kinds mismatch",
+                level.grid, level.priority
+            );
+        }
+        assert!(
+            expected.is_empty(),
+            "open jobs present without matching level: {expected:?}"
+        );
     }
 }
 

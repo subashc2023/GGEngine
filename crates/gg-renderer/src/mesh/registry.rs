@@ -261,12 +261,53 @@ pub(crate) struct Added {
 /// A model mesh's packed positions, as acceleration structures read them in place.
 ///
 /// There are `count` of them, from the buffer's first vertex, after the header. Each is at
-/// `offset + step * counts`.
+/// `offset + step * counts`. `mean_tri_area` is the mean LOD-0 triangle area in mesh space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Positions {
     pub(crate) offset: Vec3,
     pub(crate) step: f32,
     pub(crate) count: u32,
+    pub(crate) mean_tri_area: f32,
+}
+
+/// Computes the mean LOD-0 triangle area of `model` in mesh space.
+///
+/// Uses `f64` accumulation over quantized vertex positions scaled by `packing.step`. Returns `0.0`
+/// if LOD 0 has no triangles or the result is not finite.
+pub(crate) fn mean_tri_area(model: &ModelMesh) -> f32 {
+    let Some(lod0) = model.lods.levels.first() else {
+        return 0.0;
+    };
+    let start = lod0.start as usize;
+    let triangles = lod0.count as usize / 3;
+    if triangles == 0 {
+        return 0.0;
+    }
+    let Some(indices) = model.indices.get(start..start + triangles * 3) else {
+        return 0.0;
+    };
+    let step = f64::from(model.packing.step);
+    let mut area_steps_sq = 0.0f64;
+    for tri in indices.as_chunks::<3>().0 {
+        let [Some(a), Some(b), Some(c)] = [
+            model.vertices.get(tri[0] as usize),
+            model.vertices.get(tri[1] as usize),
+            model.vertices.get(tri[2] as usize),
+        ] else {
+            return 0.0;
+        };
+        let a = a.position.map(f64::from);
+        let b = b.position.map(f64::from);
+        let c = c.position.map(f64::from);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cx = ab[1] * ac[2] - ab[2] * ac[1];
+        let cy = ab[2] * ac[0] - ab[0] * ac[2];
+        let cz = ab[0] * ac[1] - ab[1] * ac[0];
+        area_steps_sq += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+    }
+    let mean = (area_steps_sq * step * step / triangles as f64) as f32;
+    if mean.is_finite() { mean } else { 0.0 }
 }
 
 /// What culls a mesh's meshlets, kept apart from its buffer.
@@ -300,6 +341,7 @@ impl Added {
                 offset: model.packing.offset,
                 step: model.packing.step,
                 count: vertices,
+                mean_tri_area: mean_tri_area(model),
             })),
         }
     }
@@ -739,5 +781,73 @@ impl Default for Meshes {
             .expect("the quad is whole triangles of its own corners");
         assert_eq!(quad.index, sprite::QUAD.index, "the quad comes first");
         meshes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_core::math::{Vec2, Vec3, Vec4};
+
+    use super::*;
+    use crate::ModelVertex;
+
+    fn vertex(position: Vec3) -> ModelVertex {
+        ModelVertex {
+            position,
+            uv: Vec2::ZERO,
+            color: Vec4::ONE,
+            normal: Vec3::Z,
+            tangent: Vec4::X,
+        }
+    }
+
+    #[test]
+    fn mean_tri_area_computes_lod0_average_area() {
+        // Unit square (area 1.0) split into two triangles (mean area 0.5), offset far from origin.
+        let origin = Vec3::new(100.0, -50.0, 25.0);
+        let corners = [
+            vertex(origin),
+            vertex(origin + Vec3::X),
+            vertex(origin + Vec3::new(1.0, 1.0, 0.0)),
+            vertex(origin + Vec3::Y),
+        ];
+        let model =
+            ModelMesh::pack("quad", &corners, vec![0, 1, 2, 0, 2, 3], Vec::new()).expect("packs");
+        let area = mean_tri_area(&model);
+        assert!((area - 0.5).abs() < 1e-3, "got {area}");
+
+        // LOD 1 triangles do not bias LOD 0 mean area: LOD 0 is one 4x2 right triangle (area 4),
+        // LOD 1 is a 1x1 right triangle (area 0.5).
+        let verts = [
+            vertex(Vec3::ZERO),
+            vertex(Vec3::new(4.0, 0.0, 0.0)),
+            vertex(Vec3::new(0.0, 2.0, 0.0)),
+            vertex(Vec3::new(1.0, 0.0, 0.0)),
+            vertex(Vec3::new(0.0, 1.0, 0.0)),
+        ];
+        let lods = vec![
+            Lod {
+                start: 0,
+                count: 3,
+                error: 0.0,
+            },
+            Lod {
+                start: 3,
+                count: 3,
+                error: 1.0,
+            },
+        ];
+        let multi = ModelMesh::pack("multi", &verts, vec![0, 1, 2, 0, 3, 4], lods).expect("packs");
+        let area = mean_tri_area(&multi);
+        assert!((area - 4.0).abs() < 1e-2, "got {area}");
+
+        // Degenerate collinear triangle has 0 area.
+        let flat = [
+            vertex(Vec3::ZERO),
+            vertex(Vec3::X),
+            vertex(Vec3::new(2.0, 0.0, 0.0)),
+        ];
+        let degen = ModelMesh::pack("degen", &flat, vec![0, 1, 2], Vec::new()).expect("packs");
+        assert_eq!(mean_tri_area(&degen), 0.0);
     }
 }

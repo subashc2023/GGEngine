@@ -407,7 +407,9 @@ impl Drawn {
         let glass = material.transmission > 0.0 && !material.unlit;
         let rough = match material.workflow {
             Workflow::MetallicRoughness { roughness, .. } => roughness > 0.0,
-            Workflow::SpecularGlossiness { glossiness, .. } => glossiness < 1.0,
+            Workflow::SpecularGlossiness { glossiness, .. } => {
+                glossiness < 1.0 || material.metallic_roughness_texture.texture != Texture::WHITE
+            }
         };
         Self {
             alpha: material.alpha,
@@ -560,6 +562,19 @@ impl Entry {
     /// Whether paths traced find light it gives off: it's unlit, or it emits.
     pub(crate) fn glows(&self) -> bool {
         self.flags & UNLIT != 0 || self.emissive.max_element() > 0.0
+    }
+
+    /// Whether it's lit glass whose roughness may be above 0, needing the behind-glass mip
+    /// pyramid (`shaders/behind.slang`).
+    pub(crate) fn is_rough_glass(&self) -> bool {
+        if self.transmission <= 0.0 || self.flags & UNLIT != 0 {
+            return false;
+        }
+        if self.flags & SPECULAR_GLOSSINESS != 0 {
+            self.glossiness < 1.0 || self.textures[1][0] != Texture::WHITE.index
+        } else {
+            self.roughness > 0.0
+        }
     }
 
     pub(crate) fn new(material: &Material) -> Self {
@@ -1172,5 +1187,72 @@ mod tests {
             ..Sampled::WHITE
         };
         assert_eq!(filtered.sampler(), Wrap::Mirror.anisotropic());
+    }
+
+    #[test]
+    fn rough_glass_predicate_matches_workflow_and_drawn_routing() {
+        let map = Sampled::of(Texture { index: 5 });
+        let smooth_mr = Material {
+            transmission: 1.0,
+            workflow: Workflow::MetallicRoughness {
+                metallic: 0.0,
+                roughness: 0.0,
+            },
+            metallic_roughness_texture: map,
+            ..Material::default()
+        };
+        assert!(!Entry::new(&smooth_mr).is_rough_glass());
+        assert!(!Drawn::of(&smooth_mr).bends);
+
+        let rough_mr = Material {
+            workflow: Workflow::MetallicRoughness {
+                metallic: 0.0,
+                roughness: 0.25,
+            },
+            ..smooth_mr
+        };
+        assert!(Entry::new(&rough_mr).is_rough_glass());
+        assert!(Drawn::of(&rough_mr).bends);
+
+        let smooth_sg = Material {
+            transmission: 1.0,
+            workflow: Workflow::SpecularGlossiness {
+                specular: Vec3::splat(0.04),
+                glossiness: 1.0,
+            },
+            metallic_roughness_texture: Sampled::WHITE,
+            ..Material::default()
+        };
+        assert!(!Entry::new(&smooth_sg).is_rough_glass());
+        assert!(!Drawn::of(&smooth_sg).bends);
+
+        let mapped_sg = Material {
+            metallic_roughness_texture: map,
+            ..smooth_sg
+        };
+        assert!(Entry::new(&mapped_sg).is_rough_glass());
+        assert!(Drawn::of(&mapped_sg).bends);
+
+        let rough_sg = Material {
+            workflow: Workflow::SpecularGlossiness {
+                specular: Vec3::splat(0.04),
+                glossiness: 0.8,
+            },
+            ..smooth_sg
+        };
+        assert!(Entry::new(&rough_sg).is_rough_glass());
+        assert!(Drawn::of(&rough_sg).bends);
+
+        let unlit_rough = Material {
+            unlit: true,
+            ..rough_mr
+        };
+        assert!(!Entry::new(&unlit_rough).is_rough_glass());
+
+        let opaque_rough = Material {
+            transmission: 0.0,
+            ..rough_mr
+        };
+        assert!(!Entry::new(&opaque_rough).is_rough_glass());
     }
 }

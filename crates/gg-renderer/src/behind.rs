@@ -148,7 +148,8 @@ impl SplitData {
 
 pub(crate) struct BehindPass {
     copy: ComputePipeline,
-    down: ComputePipeline,
+    /// Built lazily on the first frame that draws rough glass.
+    down: Option<ComputePipeline>,
 }
 
 /// The back faces of solids' glass that bends light, drawn alone in a frame's graph
@@ -170,6 +171,8 @@ pub(crate) struct Plan {
     pub(crate) backs: Option<Backs>,
     /// The copy, into the first level and the depth.
     copy: PassId,
+    /// Active levels: `1` for smooth glass, or `levels(size)` for rough glass.
+    levels: usize,
     colors: [Option<ImageId>; LEVELS],
     depth: ImageId,
     /// Each later level, from the one before.
@@ -178,15 +181,16 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// Declares in `graph` what's behind glass, in a view `size` pixels drawn into `hdr` and
-    /// `view_depth`, after `backs`.
+    /// `view_depth`, after `backs`. Builds only level 0 unless `rough` is true.
     pub(crate) fn new(
         graph: &mut Graph,
         hdr: ImageId,
         view_depth: ImageId,
         size: [u32; 2],
         backs: Option<Backs>,
+        rough: bool,
     ) -> Self {
-        let count = levels(size);
+        let count = if rough { levels(size) } else { 1 };
         let mut colors = [None; LEVELS];
         for (i, (level, size)) in colors.iter_mut().zip(sizes(size)).take(count).enumerate() {
             *level = Some(graph.hdr(NAMES[i], size));
@@ -212,6 +216,7 @@ impl Plan {
             view_depth,
             backs,
             copy,
+            levels: count,
             colors,
             depth,
             downs,
@@ -241,10 +246,11 @@ impl Plan {
             .backs
             .map(|backs| (sampled(backs.depth), sampled(backs.normals)));
         let (backs, back_normals) = backs.unwrap_or_default();
+        let first = sampled(self.colors[0].expect("a first level"));
         BehindData {
             world_from_clip: clip_from_world.inverse(),
-            colors: self.colors.map(|level| level.map_or(0, &sampled)),
-            levels: self.colors.iter().flatten().count() as u32,
+            colors: self.colors.map(|level| level.map_or(first, &sampled)),
+            levels: self.levels as u32,
             depth: sampled(self.depth),
             backs,
             back_normals,
@@ -254,15 +260,28 @@ impl Plan {
 }
 
 impl BehindPass {
+    /// Builds the copy pipeline; [`make_down`](Self::make_down) builds the blur pyramid pipeline
+    /// lazily when rough glass appears.
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
         Ok(Self {
-            copy: pipeline("behind glass", c"copy_main")?,
-            down: pipeline("behind glass level", c"down_main")?,
+            copy: ComputePipeline::new(device, "behind glass", SPIRV, c"copy_main")?,
+            down: None,
         })
     }
 
-    /// Records `plan`'s copy and levels as the frame's next passes.
+    pub(crate) fn has_down(&self) -> bool {
+        self.down.is_some()
+    }
+
+    pub(crate) fn make_down(device: &Arc<Device>) -> Result<ComputePipeline> {
+        ComputePipeline::new(device, "behind glass level", SPIRV, c"down_main")
+    }
+
+    pub(crate) fn install_down(&mut self, down: ComputePipeline) {
+        self.down = Some(down);
+    }
+
+    /// Records `plan`'s copy and any blur levels as the frame's next passes.
     pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan) {
         let dispatch = |size: [u32; 2]| [size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1];
         let first = plan.colors[0].expect("a first level");
@@ -279,6 +298,13 @@ impl BehindPass {
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.dispatch(dispatch(plan.size));
         drop(pass);
+        if plan.downs[0].is_none() {
+            return;
+        }
+        let down_pipeline = self
+            .down
+            .as_ref()
+            .expect("behind down pipeline prepared before frame");
         let mut finer_size = plan.size;
         for (i, (down, size)) in plan.downs.iter().zip(sizes(plan.size).skip(1)).enumerate() {
             let Some(down) = *down else {
@@ -294,7 +320,7 @@ impl BehindPass {
                 target: pass.storage(coarser, 0),
                 ..Push::default()
             };
-            pass.set_pipeline(&self.down);
+            pass.set_pipeline(down_pipeline);
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(dispatch(size));
             finer_size = size;

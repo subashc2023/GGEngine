@@ -101,6 +101,8 @@ pub(super) struct Indexed {
     pub(super) listed: Range<u32>,
     /// Each row's quad as last drawn, by row.
     pub(super) kept: Vec<Kept>,
+    /// Whether every row in `listed` is currently [`Quad::Placed`].
+    pub(super) all_placed: bool,
 }
 
 /// Where a row is indexed.
@@ -248,6 +250,7 @@ impl Chunks {
                     }
                     let gone = &mut self.tables[index];
                     gone.on = false;
+                    gone.all_placed = false;
                     gone.places.clear();
                     gone.slots.clear();
                     gone.kept.clear();
@@ -532,6 +535,7 @@ impl Chunks {
     pub(super) fn ungather(&mut self) {
         for indexed in &mut self.tables {
             indexed.listed = 0..0;
+            indexed.all_placed = false;
         }
         self.seen.clear();
     }

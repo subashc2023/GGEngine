@@ -441,9 +441,15 @@ impl World {
         let Some(field) = self.components.exclusive(component) else {
             return;
         };
+        if self.tables_with(component).is_empty() {
+            return;
+        }
         let name = self.components.name(component).to_owned();
         let true_on = |world: &World, entity| {
-            matches!(world.get_field(entity, &name, field), Ok(Value::Bool(true)))
+            world
+                .location(entity)
+                .is_some_and(|at| world.tables[at.table as usize].has(component))
+                && matches!(world.get_field(entity, &name, field), Ok(Value::Bool(true)))
         };
         if !keeping.iter().any(|&entity| true_on(self, entity)) {
             return;
