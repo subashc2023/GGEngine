@@ -400,9 +400,11 @@ pub(crate) fn model_mesh(name: &str, primitive: &mut Primitive) -> Result<ModelM
 /// Packs model `name`'s `primitive` from its vertices and indices, as runs from glTF and the
 /// cooker both draw it.
 ///
-/// - Its triangles are optimized in place, with levels of detail among them
-///   ([`optimize::optimize`]). They keep their order where its material blends.
-/// - Its vertices are packed with those indices ([`pack_levels`]).
+/// - Identical raw vertices merge and unused ones drop ([`optimize::dedup`]), so unused vertices
+///   from shared glTF accessors don't stretch the packing grid.
+/// - Its vertices are packed onto the grid ([`pack_levels`]).
+/// - Its triangles are optimized in place over the unpacked grid positions, with levels of detail
+///   among them ([`optimize::optimize`]). They keep their order where its material blends.
 /// - Its levels are cut into meshlets ([`optimize::cut`]), except where it blends or is skinned.
 ///   What blends draws its triangles in order, through its indices. What's skinned does too,
 ///   because its joints would move it out of its meshlets' bounds.
@@ -419,8 +421,9 @@ pub(crate) fn pack(name: &str, primitive: &mut Primitive) -> Result<ModelMesh> {
         joints: &mut primitive.joints,
         weights: &mut primitive.weights,
     };
-    let levels = optimize::optimize(vertices, &mut primitive.indices, blends);
-    let mut mesh = pack_levels(name, primitive, levels)?;
+    optimize::dedup(vertices, &mut primitive.indices);
+    let mut mesh = pack_levels(name, primitive, Vec::new())?;
+    optimize::optimize(&mut mesh, blends);
     if !blends && mesh.skin.is_empty() {
         optimize::cut(&mut mesh);
     }
@@ -1224,6 +1227,90 @@ pub(crate) mod tests {
                 refused(reloaded.expect_err("refused"));
                 assert_eq!(owned.counts(), counts, "nothing added");
             }
+        }
+    }
+
+    /// A UV sphere whose closing seam carries floating-point residual (like `sin(2π)`) stays
+    /// watertight across every simplified level of detail.
+    ///
+    /// Before packing, `u = 0` (`z = -0.0`) and `u = 1` (`z ≈ 1.2e-16`) differ in f32 bits; once
+    /// packed onto the grid they share the same position so the simplifier treats them as a seam
+    /// rather than two open borders that tear apart.
+    #[test]
+    fn a_uv_sphere_with_inexact_seam_stays_watertight_across_lods() {
+        use std::collections::HashMap;
+        use std::f64::consts::PI;
+
+        use gg_core::math::libm::{cos, sin};
+
+        let (slices, stacks) = (48usize, 24usize);
+        let mut positions = Vec::new();
+        let mut uvs = Vec::new();
+        let mut normals = Vec::new();
+        let mut tangents = Vec::new();
+        for stack in 0..=stacks {
+            let v = stack as f64 / stacks as f64;
+            let phi = PI * v;
+            let (sin_phi, cos_phi) = (sin(phi), cos(phi));
+            for slice in 0..=slices {
+                let u = slice as f64 / slices as f64;
+                let theta = 2.0 * PI * u;
+                let (sin_theta, cos_theta) = (sin(theta), cos(theta));
+                // Matches a standard UV sphere generator where sin(2π) leaves ~-2.45e-16 in Z.
+                let nx = (sin_phi * cos_theta) as f32;
+                let ny = cos_phi as f32;
+                let nz = (-sin_phi * sin_theta) as f32;
+                positions.push([0.5 * nx, 0.5 * ny, 0.5 * nz]);
+                uvs.push([u as f32, v as f32]);
+                normals.push([nx, ny, nz]);
+                tangents.push([(-sin_theta) as f32, 0.0, (-cos_theta) as f32, 1.0]);
+            }
+        }
+        let row = (slices + 1) as u32;
+        let mut indices = Vec::new();
+        for stack in 0..stacks as u32 {
+            for slice in 0..slices as u32 {
+                let a = stack * row + slice;
+                let b = a + 1;
+                let c = (stack + 1) * row + slice;
+                let d = c + 1;
+                indices.extend([a, b, c, b, d, c]);
+            }
+        }
+        let count = positions.len();
+        let mut primitive = Primitive {
+            name: "sphere/0".into(),
+            positions,
+            uvs,
+            colors: vec![[1.0; 4]; count],
+            normals,
+            tangents,
+            joints: Vec::new(),
+            weights: Vec::new(),
+            reach: None,
+            indices,
+            material: gltf::Material::default(),
+            mesh: None,
+        };
+        let mesh = pack("sphere", &mut primitive).expect("packs");
+        assert!(mesh.lods.levels.len() > 1, "sphere gets coarser levels");
+        for (level, lod) in mesh.lods.levels.iter().enumerate() {
+            let start = lod.start as usize;
+            let tris = &mesh.indices[start..start + lod.count as usize];
+            let mut edges: HashMap<[[u16; 3]; 2], usize> = HashMap::new();
+            for corners in tris.as_chunks::<3>().0 {
+                let p = corners.map(|i| mesh.vertices[i as usize].position);
+                // Degenerate pole triangles collapse two corners onto one packed position.
+                if p[0] == p[1] || p[1] == p[2] || p[2] == p[0] {
+                    continue;
+                }
+                for (u, v) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+                    let edge = if u <= v { [u, v] } else { [v, u] };
+                    *edges.entry(edge).or_default() += 1;
+                }
+            }
+            let open = edges.values().filter(|&&uses| uses == 1).count();
+            assert_eq!(open, 0, "level {level} tore open {open} boundary edges");
         }
     }
 }

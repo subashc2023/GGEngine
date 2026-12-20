@@ -1,11 +1,11 @@
 //! A model primitive's triangles, optimized for drawing with meshoptimizer.
 //!
-//! - Identical vertices are merged.
-//! - Triangles and vertices are ordered for the GPU's caches.
-//! - Coarser levels of detail share the same vertices. A draw picks a level by its size on screen.
-//!
-//! Once packed, each level is cut into meshlets, which views cull and draw apart. Runs from glTF
-//! and the cooker do both alike, so a run draws the same mesh from either.
+//! - Identical vertices are merged and unused ones dropped before packing.
+//! - Once packed, triangles and vertices are ordered for the GPU's caches, and coarser levels of
+//!   detail are simplified over the unpacked grid positions. A draw picks a level by its size on
+//!   screen.
+//! - Each level is then cut into meshlets, which views cull and draw apart. Runs from glTF and the
+//!   cooker do both alike, so a run draws the same mesh from either.
 
 use std::ops::Range;
 
@@ -87,34 +87,15 @@ impl Vertices<'_> {
     }
 }
 
-/// Optimizes a primitive's triangles in place, and returns its levels of detail, finest first.
+/// Merges identical raw vertices and drops unused ones in place.
 ///
-/// - Vertices identical in every attribute, joints and weights too, merge. Vertices no triangle
-///   uses go.
-/// - Level 0 has the input's triangles and windings, in the order and from the corners the vertex
-///   cache and overdraw optimizers choose.
-/// - Each coarser level is the one before simplified toward half its triangles, then ordered for
-///   the vertex cache. The simplifier moves no vertex and keeps attribute seams: edges where
-///   vertices of one position differ in another attribute, like hard edges' normals.
-/// - The chain ends at [`MAX_LEVELS`], or before a level that would shed less than [`MIN_SHED`].
-///   No level is simplified toward fewer than [`MIN_TRIANGLES`], though the simplifier may land a
-///   few short.
+/// Runs before packing so unused vertices from shared glTF accessors don't stretch the packing
+/// grid, and duplicate vertices aren't packed twice.
 ///
-/// Afterwards `indices` holds level 0's triangles, then each coarser level's, over the same
-/// vertices. Those are in order of first use from the coarsest level to the finest, so a coarser
-/// level reads a shorter range of them. Level 0 uses every vertex.
+/// # Panics
 ///
-/// `keep_order` is for a primitive whose material blends, so its triangles cover each other in
-/// draw order. No level is then ordered for the vertex cache or overdraw. Level 0 keeps the input's
-/// order, and coarser levels keep the simplifier's.
-///
-/// Panics if the vertex arrays differ in length, or `indices` aren't whole triangles within them,
-/// which the glTF reader rules out. Also panics if all levels' indices pass what 32 bits count.
-pub(super) fn optimize(
-    mut vertices: Vertices<'_>,
-    indices: &mut Vec<u32>,
-    keep_order: bool,
-) -> Vec<Lod> {
+/// - The vertex arrays differ in length, or `indices` aren't whole triangles within them.
+pub(super) fn dedup(mut vertices: Vertices<'_>, indices: &mut Vec<u32>) {
     let len = vertices.positions.len();
     let skinned = !vertices.joints.is_empty();
     // meshoptimizer's release build has no assertions. It reads past the vertices for an index
@@ -132,10 +113,6 @@ pub(super) fn optimize(
             && indices.iter().all(|&index| (index as usize) < len),
         "a primitive's vertex arrays are of one length, and its indices whole triangles within them"
     );
-
-    // The simplifier follows topology, so identical vertices left apart would be seams it can't
-    // collapse across (the README's basic simplification). Attributes compare bit for bit, as the
-    // shader reads them.
     let mut streams = vec![
         VertexStream::new(vertices.positions.as_ptr()),
         VertexStream::new(vertices.uvs.as_ptr()),
@@ -150,14 +127,71 @@ pub(super) fn optimize(
     let (count, remap) = generate_vertex_remap_multi(len, &streams, Some(indices));
     *indices = remap_index_buffer(Some(indices.as_slice()), len, &remap);
     vertices.remap(count, &remap);
+}
 
-    if !keep_order {
-        optimize_vertex_cache_in_place(indices, count);
-        // This runs after the vertex cache optimizer, because it takes that optimizer's output.
-        optimize_overdraw_in_place_decoder(indices, vertices.positions, OVERDRAW_THRESHOLD);
+/// Optimizes a packed mesh's triangles in place, and builds its levels of detail, finest first.
+///
+/// - Vertices identical in every packed attribute, skin too, merge. Vertices no triangle uses go.
+/// - Level 0 has the input's triangles and windings, in the order and from the corners the vertex
+///   cache and overdraw optimizers choose.
+/// - Each coarser level is the one before simplified toward half its triangles over the unpacked
+///   grid positions, then ordered for the vertex cache. Running on the grid positions ensures
+///   coincident seam vertices that differed by floating-point noise (such as `sin(2π)`) share one
+///   exact position, so the simplifier keeps them welded as a seam instead of tearing them apart as
+///   two open borders.
+/// - The chain ends at [`MAX_LEVELS`], or before a level that would shed less than [`MIN_SHED`].
+///   No level is simplified toward fewer than [`MIN_TRIANGLES`], though the simplifier may land a
+///   few short.
+///
+/// Afterwards `mesh.indices` holds level 0's triangles, then each coarser level's, over the same
+/// vertices. Those are in order of first use from the coarsest level to the finest, so a coarser
+/// level reads a shorter range of them. Level 0 uses every vertex.
+///
+/// `keep_order` is for a primitive whose material blends, so its triangles cover each other in
+/// draw order. No level is then ordered for the vertex cache or overdraw. Level 0 keeps the input's
+/// order, and coarser levels keep the simplifier's.
+///
+/// # Panics
+///
+/// - `mesh.skin` is neither empty nor as long as `mesh.vertices`, or `mesh.indices` aren't whole
+///   triangles within `mesh.vertices`.
+/// - All levels' indices pass what 32 bits count.
+pub(super) fn optimize(mesh: &mut ModelMesh, keep_order: bool) {
+    let len = mesh.vertices.len();
+    let skinned = !mesh.skin.is_empty();
+    // meshoptimizer's release build has no assertions. It reads past the vertices for an index
+    // that is past them.
+    assert!(
+        (!skinned || mesh.skin.len() == len)
+            && mesh.indices.len().is_multiple_of(3)
+            && mesh.indices.iter().all(|&index| (index as usize) < len),
+        "a mesh's vertices and skin are of one length, and its indices whole triangles within them"
+    );
+
+    // Merge vertices that became identical once packed onto the grid, and drop unused ones.
+    // Both `PackedVertex` and `SkinVertex` are padding-free `NoUninit` structs.
+    let mut streams = vec![VertexStream::new(mesh.vertices.as_ptr())];
+    if skinned {
+        streams.push(VertexStream::new(mesh.skin.as_ptr()));
+    }
+    let (count, remap) = generate_vertex_remap_multi(len, &streams, Some(&mesh.indices));
+    mesh.indices = remap_index_buffer(Some(mesh.indices.as_slice()), len, &remap);
+    mesh.vertices = remap_vertex_buffer(&mesh.vertices, count, &remap);
+    if skinned {
+        mesh.skin = remap_vertex_buffer(&mesh.skin, count, &remap);
     }
 
-    let mut finer = new_lod(0, indices.len(), 0.0);
+    let positions: Vec<[f32; 3]> = (mesh.positions().iter())
+        .map(|position| position.to_array())
+        .collect();
+
+    if !keep_order {
+        optimize_vertex_cache_in_place(&mut mesh.indices, count);
+        // This runs after the vertex cache optimizer, because it takes that optimizer's output.
+        optimize_overdraw_in_place_decoder(&mut mesh.indices, &positions, OVERDRAW_THRESHOLD);
+    }
+
+    let mut finer = new_lod(0, mesh.indices.len(), 0.0);
     let mut lods = vec![finer];
     while lods.len() < MAX_LEVELS {
         let triangles = finer.count as usize / 3;
@@ -173,8 +207,8 @@ pub(super) fn optimize(
         // mesh stuck above the target. Without Prune, a mesh stuck in part sheds the rest.
         let mut step = 0.0;
         let mut level = simplify_decoder(
-            &indices[range(&finer)],
-            vertices.positions,
+            &mesh.indices[range(&finer)],
+            &positions,
             (triangles / 2).max(MIN_TRIANGLES) * 3,
             f32::MAX,
             SimplifyOptions::ErrorAbsolute | SimplifyOptions::Sparse,
@@ -190,25 +224,28 @@ pub(super) fn optimize(
         if !keep_order {
             optimize_vertex_cache_in_place(&mut level, count);
         }
-        finer = new_lod(indices.len(), level.len(), error);
+        finer = new_lod(mesh.indices.len(), level.len(), error);
         lods.push(finer);
-        indices.extend(level);
+        mesh.indices.extend(level);
     }
 
     // Levels share vertices. The README orders each level only for the vertex cache, then runs one
     // vertex fetch pass over all their indices from the coarsest on. So a coarser level's vertices
     // are a short range at the start. GPUs that transform only a sequential range of vertices need
     // that, and on any GPU, a distant instance's draw reads less memory.
-    let mut by_use = Vec::with_capacity(indices.len());
+    let mut by_use = Vec::with_capacity(mesh.indices.len());
     for lod in lods.iter().rev() {
-        by_use.extend_from_slice(&indices[range(lod)]);
+        by_use.extend_from_slice(&mesh.indices[range(lod)]);
     }
     let remap = optimize_vertex_fetch_remap(&by_use, count);
     // meshopt cuts the table to the vertices used. That's all of them, because level 0 uses each.
     assert_eq!(remap.len(), count, "level 0 uses every vertex");
-    *indices = remap_index_buffer(Some(indices.as_slice()), count, &remap);
-    vertices.remap(count, &remap);
-    lods
+    mesh.indices = remap_index_buffer(Some(mesh.indices.as_slice()), count, &remap);
+    mesh.vertices = remap_vertex_buffer(&mesh.vertices, count, &remap);
+    if skinned {
+        mesh.skin = remap_vertex_buffer(&mesh.skin, count, &remap);
+    }
+    mesh.lods.levels = lods;
 }
 
 /// How much the meshlet builder weighs facing a meshlet's triangles one way against filling it.
@@ -279,8 +316,8 @@ mod tests {
         indices: Vec<u32>,
     }
 
-    /// A vertex as its fields' bits, so vertices compare and sort in any order.
-    type Key = [u32; 16];
+    /// A vertex as its packed bytes, so vertices compare and sort in any order.
+    type Key = [u8; size_of::<gg_renderer::PackedVertex>()];
 
     /// A flat mesh's normal and tangent, facing +Z.
     const FACING: ([f32; 3], [f32; 4]) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]);
@@ -304,11 +341,7 @@ mod tests {
             }
         }
 
-        fn optimize(&mut self) -> Vec<Lod> {
-            self.optimize_keeping(false)
-        }
-
-        fn optimize_keeping(&mut self, keep_order: bool) -> Vec<Lod> {
+        fn pack_raw(&mut self) -> gg_core::Result<ModelMesh> {
             let vertices = Vertices {
                 positions: &mut self.positions,
                 uvs: &mut self.uvs,
@@ -318,38 +351,48 @@ mod tests {
                 joints: &mut Vec::new(),
                 weights: &mut Vec::new(),
             };
-            optimize(vertices, &mut self.indices, keep_order)
-        }
-
-        fn key(&self, index: u32) -> Key {
-            let i = index as usize;
-            let bits = [
-                &self.positions[i][..],
-                &self.uvs[i],
-                &self.colors[i],
-                &self.normals[i],
-                &self.tangents[i],
-            ];
-            let mut key = [0; 16];
-            for (key, value) in key.iter_mut().zip(bits.into_iter().flatten()) {
-                *key = value.to_bits();
-            }
-            key
-        }
-
-        /// The triangles of `indices`, sorted: a set of triangles, whatever order they and their
-        /// corners come in. Each triangle is its vertices' keys from the least, keeping winding.
-        fn triangles(&self, indices: &[u32]) -> Vec<[Key; 3]> {
-            let mut triangles: Vec<[Key; 3]> = (indices.as_chunks::<3>().0.iter())
-                .map(|corners| {
-                    let keys = corners.map(|corner| self.key(corner));
-                    let least = (0..3).min_by_key(|&i| keys[i]).unwrap();
-                    [0, 1, 2].map(|i| keys[(least + i) % 3])
+            dedup(vertices, &mut self.indices);
+            let vertices: Vec<_> = (0..self.positions.len())
+                .map(|i| gg_renderer::ModelVertex {
+                    position: self.positions[i].into(),
+                    uv: self.uvs[i].into(),
+                    color: self.colors[i].into(),
+                    normal: self.normals[i].into(),
+                    tangent: self.tangents[i].into(),
                 })
                 .collect();
-            triangles.sort_unstable();
-            triangles
+            ModelMesh::pack("test", &vertices, self.indices.clone(), Vec::new())
         }
+
+        fn optimize(&mut self) -> ModelMesh {
+            self.optimize_keeping(false)
+        }
+
+        fn optimize_keeping(&mut self, keep_order: bool) -> ModelMesh {
+            let mut packed = self.pack_raw().expect("packs");
+            optimize(&mut packed, keep_order);
+            packed
+        }
+    }
+
+    fn key(mesh: &ModelMesh, index: u32) -> Key {
+        *bytemuck::bytes_of(&mesh.vertices[index as usize])
+            .first_chunk()
+            .expect("packed vertex bytes")
+    }
+
+    /// The triangles of `indices`, sorted: a set of triangles, whatever order they and their
+    /// corners come in. Each triangle is its vertices' keys from the least, keeping winding.
+    fn triangles(mesh: &ModelMesh, indices: &[u32]) -> Vec<[Key; 3]> {
+        let mut tris: Vec<[Key; 3]> = (indices.as_chunks::<3>().0.iter())
+            .map(|corners| {
+                let keys = corners.map(|corner| key(mesh, corner));
+                let least = (0..3).min_by_key(|&i| keys[i]).unwrap();
+                [0, 1, 2].map(|i| keys[(least + i) % 3])
+            })
+            .collect();
+        tris.sort_unstable();
+        tris
     }
 
     /// A grid of `n` by `n` quads, two triangles each, over a hill with a ripple, so that no
@@ -460,16 +503,17 @@ mod tests {
                 faceted.tangents.push(FACING.1);
             }
         }
-        let triangles = faceted.triangles(&faceted.indices);
-        let lods = faceted.optimize();
-        check("faceted by normals", &faceted, &lods);
+        let raw = faceted.clone().pack_raw().expect("packs");
+        let input_tris = triangles(&raw, &raw.indices);
+        let packed = faceted.optimize();
+        check("faceted by normals", &packed);
         assert_eq!(
-            faceted.triangles(&faceted.indices[range(&lods[0])]),
-            triangles
+            triangles(&packed, &packed.indices[range(&packed.lods.levels[0])]),
+            input_tris
         );
-        for lod in &lods {
-            for triangle in faceted.indices[range(lod)].as_chunks::<3>().0 {
-                let normal = |i: u32| faceted.normals[i as usize];
+        for lod in &packed.lods.levels {
+            for triangle in packed.indices[range(lod)].as_chunks::<3>().0 {
+                let normal = |i: u32| packed.vertices[i as usize].normal;
                 assert!(
                     normal(triangle[0]) == normal(triangle[1])
                         && normal(triangle[1]) == normal(triangle[2]),
@@ -481,20 +525,17 @@ mod tests {
 
     /// Checks what holds of any output.
     ///
-    /// - The arrays are of one length.
     /// - Levels' indices run one after another to the end, whole triangles within the vertices.
     /// - Level 0 uses every vertex. Each level uses a range of the vertices from 0, in the order of
     ///   first use from the coarsest.
     /// - Errors are finite, 0 for level 0, and not falling.
-    fn check(name: &str, mesh: &Mesh, lods: &[Lod]) {
-        let vertices = mesh.positions.len();
-        let others = [
-            mesh.uvs.len(),
-            mesh.colors.len(),
-            mesh.normals.len(),
-            mesh.tangents.len(),
-        ];
-        assert_eq!(others, [vertices; 4], "{name}");
+    fn check(name: &str, mesh: &ModelMesh) {
+        let vertices = mesh.vertices.len();
+        let lods = &mesh.lods.levels;
+        assert!(
+            mesh.skin.is_empty() || mesh.skin.len() == vertices,
+            "{name}"
+        );
         assert!(
             mesh.indices
                 .iter()
@@ -532,16 +573,18 @@ mod tests {
     #[test]
     fn a_grid_gets_a_chain_of_levels() {
         let mut mesh = grid(64);
-        let input = mesh.triangles(&mesh.indices);
-        let lods = mesh.optimize();
-        check("grid", &mesh, &lods);
+        let raw = mesh.clone().pack_raw().expect("packs");
+        let input = triangles(&raw, &raw.indices);
+        let packed = mesh.optimize();
+        check("grid", &packed);
+        let lods = &packed.lods.levels;
         assert_eq!(lods.len(), MAX_LEVELS);
         assert_eq!(lods[0].count as usize, 64 * 64 * 6);
         for pair in lods.windows(2) {
             assert!(pair[1].count < pair[0].count, "{lods:?}");
             assert!(pair[1].error > pair[0].error, "{lods:?}");
         }
-        assert_eq!(mesh.triangles(&mesh.indices[range(&lods[0])]), input);
+        assert_eq!(triangles(&packed, &packed.indices[range(&lods[0])]), input);
     }
 
     /// A small grid's chain ends at the floor, before the cap.
@@ -551,8 +594,9 @@ mod tests {
     fn a_small_mesh_stops_at_the_floor() {
         for n in [8, 5] {
             let mut mesh = grid(n);
-            let lods = mesh.optimize();
-            check("small grid", &mesh, &lods);
+            let packed = mesh.optimize();
+            check("small grid", &packed);
+            let lods = &packed.lods.levels;
             assert!(lods.len() > 1 && lods.len() < MAX_LEVELS, "{lods:?}");
             let triangles: Vec<usize> = lods.iter().map(|lod| lod.count as usize / 3).collect();
             let (last, finer) = triangles.split_last().unwrap();
@@ -569,10 +613,11 @@ mod tests {
         let mut small = grid(32);
         let mut large = small.clone();
         large.positions.iter_mut().flatten().for_each(|c| *c *= 8.0);
-        let (small_lods, large_lods) = (small.optimize(), large.optimize());
+        let (small, large) = (small.optimize(), large.optimize());
+        let (small_lods, large_lods) = (&small.lods.levels, &large.lods.levels);
         assert!(small_lods.len() > 2, "{small_lods:?}");
         assert_eq!(small_lods.len(), large_lods.len());
-        for (small, large) in small_lods.iter().zip(&large_lods) {
+        for (small, large) in small_lods.iter().zip(large_lods) {
             assert_eq!(small.count, large.count);
             assert!(
                 (large.error - 8.0 * small.error).abs() <= 1e-5 * large.error,
@@ -608,12 +653,13 @@ mod tests {
             vec![[1.0; 4]; 7],
             vec![0, 1, 2, 4, 5, 3],
         );
-        let input = mesh.triangles(&mesh.indices);
-        let lods = mesh.optimize();
-        check("square", &mesh, &lods);
-        assert_eq!(mesh.positions.len(), 4);
-        assert!(!mesh.positions.contains(&[5.0, 5.0, 5.0]));
-        assert_eq!(mesh.triangles(&mesh.indices), input);
+        let raw = mesh.clone().pack_raw().expect("packs");
+        let input = triangles(&raw, &raw.indices);
+        let packed = mesh.optimize();
+        check("square", &packed);
+        assert_eq!(packed.vertices.len(), 4);
+        assert!(!packed.positions().contains(&Vec3::splat(5.0)));
+        assert_eq!(triangles(&packed, &packed.indices), input);
     }
 
     /// A primitive that blends keeps level 0's triangles in order, each from its first corner.
@@ -621,20 +667,22 @@ mod tests {
     #[test]
     fn a_primitive_that_blends_keeps_its_triangles_order() {
         let input = grid(16);
+        let raw = input.clone().pack_raw().expect("packs");
         let mut mesh = input.clone();
-        let lods = mesh.optimize_keeping(true);
-        check("blended grid", &mesh, &lods);
-        let keys = |mesh: &Mesh, indices: &[u32]| -> Vec<Key> {
-            indices.iter().map(|&index| mesh.key(index)).collect()
+        let packed = mesh.optimize_keeping(true);
+        check("blended grid", &packed);
+        let keys = |mesh: &ModelMesh, indices: &[u32]| -> Vec<Key> {
+            indices.iter().map(|&index| key(mesh, index)).collect()
         };
-        let finest = &mesh.indices[range(&lods[0])];
-        assert_eq!(keys(&mesh, finest), keys(&input, &input.indices));
+        let lods = &packed.lods.levels;
+        let finest = &packed.indices[range(&lods[0])];
+        assert_eq!(keys(&packed, finest), keys(&raw, &raw.indices));
         assert!(lods.len() > 1, "{lods:?}");
         // A mesh ordered for the GPU's caches changes its order.
-        let mut ordered = input.clone();
-        let lods = ordered.optimize();
-        let finest = &ordered.indices[range(&lods[0])];
-        assert_ne!(keys(&ordered, finest), keys(&input, &input.indices));
+        let mut ordered = input;
+        let ordered = ordered.optimize();
+        let finest = &ordered.indices[range(&ordered.lods.levels[0])];
+        assert_ne!(keys(&ordered, finest), keys(&raw, &raw.indices));
     }
 
     /// A triangle has one level, all of it, with no error.
@@ -646,18 +694,19 @@ mod tests {
             vec![[1.0, 0.5, 0.25, 1.0]; 3],
             vec![2, 1, 0],
         );
-        let input = mesh.triangles(&mesh.indices);
-        let lods = mesh.optimize();
-        check("triangle", &mesh, &lods);
+        let raw = mesh.clone().pack_raw().expect("packs");
+        let input = triangles(&raw, &raw.indices);
+        let packed = mesh.optimize();
+        check("triangle", &packed);
         assert_eq!(
-            lods,
+            packed.lods.levels,
             [Lod {
                 start: 0,
                 count: 3,
                 error: 0.0
             }]
         );
-        assert_eq!(mesh.triangles(&mesh.indices), input);
+        assert_eq!(triangles(&packed, &packed.indices), input);
     }
 
     /// A cube's edges are seams.
@@ -666,20 +715,29 @@ mod tests {
     #[test]
     fn a_cube_keeps_its_seams() {
         let mut mesh = cube(1);
-        let lods = mesh.optimize();
-        check("cube", &mesh, &lods);
-        assert_eq!(mesh.positions.len(), 24, "four to a face, none shared");
-        assert_eq!(lods.len(), 1, "12 triangles are under the floor");
+        let packed = mesh.optimize();
+        check("cube", &packed);
+        assert_eq!(packed.vertices.len(), 24, "four to a face, none shared");
+        assert_eq!(
+            packed.lods.levels.len(),
+            1,
+            "12 triangles are under the floor"
+        );
 
         let mut mesh = cube(8);
         let vertices = mesh.positions.len();
-        let lods = mesh.optimize();
-        check("fine cube", &mesh, &lods);
-        assert_eq!(mesh.positions.len(), vertices, "no seam welded");
+        let packed = mesh.optimize();
+        check("fine cube", &packed);
+        assert_eq!(packed.vertices.len(), vertices, "no seam welded");
+        let lods = &packed.lods.levels;
         assert!(lods.len() > 1, "{lods:?}");
-        for lod in &lods {
-            for triangle in mesh.indices[range(lod)].as_chunks::<3>().0 {
-                let face = |i: u32| mesh.uvs[i as usize][0].floor();
+        for lod in lods {
+            for triangle in packed.indices[range(lod)].as_chunks::<3>().0 {
+                let face = |i: u32| {
+                    let u = packed.packing.uv_offset.x
+                        + packed.packing.uv_scale.x * f32::from(packed.vertices[i as usize].uv[0]);
+                    (u + 0.01).floor()
+                };
                 assert!(
                     face(triangle[0]) == face(triangle[1])
                         && face(triangle[1]) == face(triangle[2]),
@@ -693,57 +751,39 @@ mod tests {
     #[test]
     fn a_mesh_that_cant_be_simplified_has_one_level() {
         let mut mesh = unwelded(&grid(16), |_| false);
-        let lods = mesh.optimize();
-        check("faceted", &mesh, &lods);
-        assert_eq!(lods.len(), 1, "{lods:?}");
+        let packed = mesh.optimize();
+        check("faceted", &packed);
+        assert_eq!(packed.lods.levels.len(), 1, "{:?}", packed.lods.levels);
     }
 
     /// A mesh stuck in part, such as a half-faceted grid, still gets levels of the rest.
     #[test]
     fn a_mesh_stuck_in_part_still_gets_levels() {
         let mut mesh = unwelded(&grid(32), |corner| corner[0] < 0.5);
-        let lods = mesh.optimize();
-        check("half faceted", &mesh, &lods);
-        assert!(lods.len() > 1, "{lods:?}");
+        let packed = mesh.optimize();
+        check("half faceted", &packed);
+        assert!(packed.lods.levels.len() > 1, "{:?}", packed.lods.levels);
     }
 
     /// The same input gives the same output, down to the bit.
     #[test]
     fn the_same_input_gives_the_same_output() {
         let run = || {
-            let mut mesh = grid(48);
-            let lods = mesh.optimize();
-            let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-            let error_bits: Vec<u32> = lods.iter().map(|lod| lod.error.to_bits()).collect();
-            (
-                lods.iter()
-                    .map(|lod| (lod.start, lod.count))
-                    .collect::<Vec<_>>(),
-                error_bits,
-                mesh.indices,
-                bits(&mesh.positions.concat()),
-                bits(&mesh.uvs.concat()),
-                bits(&mesh.colors.concat()),
-                bits(&mesh.normals.concat()),
-                bits(&mesh.tangents.concat()),
-            )
+            let packed = grid(48).optimize();
+            let error_bits: Vec<u32> = packed
+                .lods
+                .levels
+                .iter()
+                .map(|lod| lod.error.to_bits())
+                .collect();
+            (packed, error_bits)
         };
         assert!(run() == run());
     }
 
-    /// `mesh` optimized into levels, packed, and cut into meshlets.
+    /// `mesh` packed, optimized into levels, and cut into meshlets.
     fn cut_mesh(mut mesh: Mesh) -> ModelMesh {
-        let lods = mesh.optimize();
-        let vertices: Vec<_> = (0..mesh.positions.len())
-            .map(|i| gg_renderer::ModelVertex {
-                position: mesh.positions[i].into(),
-                uv: mesh.uvs[i].into(),
-                color: mesh.colors[i].into(),
-                normal: mesh.normals[i].into(),
-                tangent: mesh.tangents[i].into(),
-            })
-            .collect();
-        let mut packed = ModelMesh::pack("cut", &vertices, mesh.indices, lods).expect("a mesh");
+        let mut packed = mesh.optimize();
         cut(&mut packed);
         packed
     }
@@ -894,8 +934,10 @@ mod tests {
         for (name, edit) in cases {
             let mut mesh = grid(16);
             edit(&mut mesh);
-            let lods = mesh.optimize();
-            check(name, &mesh, &lods);
+            if let Ok(mut packed) = mesh.pack_raw() {
+                optimize(&mut packed, false);
+                check(name, &packed);
+            }
         }
     }
 }
