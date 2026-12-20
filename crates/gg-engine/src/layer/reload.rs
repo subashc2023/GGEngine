@@ -165,7 +165,8 @@ impl Context {
             return;
         }
         let named = assets::name_of(self.project.root.as_deref(), path);
-        let (base_texels, normals) = self.texture_texels(path);
+        let base_texels = self.texture_texels(path);
+        let normals = self.paired_normals(path, &image);
         let mut texels = image.texels(base_texels);
         let Image {
             size,

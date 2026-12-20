@@ -275,7 +275,7 @@ fn blocks([width, height]: [u32; 2]) -> usize {
 /// Fails with `asset.bad_texture` if:
 ///
 /// - the file can't be read, isn't a regular file, or doesn't read as any of those;
-/// - the package lacks it as a texture, or holds one not written as the cooker writes colors.
+/// - the package lacks it as a texture, or holds one whose format doesn't match its colors or map.
 pub(crate) fn load_image(name: &str, path: &Path, files: &Files) -> Result<Image> {
     let zone = gg_core::zone!();
     zone.text(path.display());
@@ -289,10 +289,13 @@ pub(crate) fn load_image(name: &str, path: &Path, files: &Files) -> Result<Image
     let bytes = (files.read_as(path, Kind::Texture, MAX_FILE + 1))
         .map_err(|error| bad("can't be read".to_owned()).with_source(error))?;
     if files.packaged().is_some() {
-        let read = read_ktx2(bytes).and_then(|image| match image.compressed() {
-            Some(Compressed::Bc7Srgb | Compressed::Bc6h) => Ok(image),
-            None if matches!(image.format, Format::Ktx2Rgba8 { .. }) => Ok(image),
-            other => Err(format!("it holds {other:?}, where a texture holds colors")),
+        let map = crate::sheet::map_kind(path);
+        let read = read_ktx2(bytes).and_then(|image| match (map, image.compressed()) {
+            (Some(map), Some(compressed)) if compressed.holds(Texels::Map(map)) => Ok(image),
+            (None, Some(Compressed::Bc7Srgb | Compressed::Bc6h)) => Ok(image),
+            (_, None) if matches!(image.format, Format::Ktx2Rgba8 { .. }) => Ok(image),
+            (Some(map), other) => Err(format!("it holds {other:?}, where a texture holds {map:?}")),
+            (None, other) => Err(format!("it holds {other:?}, where a texture holds colors")),
         });
         return read.map_err(|problem| bad(format!("doesn't read as a cooked texture: {problem}")));
     }

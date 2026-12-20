@@ -224,7 +224,8 @@ impl Context {
                 let read_at = SystemTime::now();
                 let image = image::load_image(name, path, &self.project.files)?;
                 let size = image.size;
-                let (texels, normals) = self.texture_texels(path);
+                let texels = self.texture_texels(path);
+                let normals = self.paired_normals(path, &image);
                 let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
                 let texture = loader.load_paired(textures, name, path, image, texels, normals)?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
@@ -246,33 +247,37 @@ impl Context {
         Ok(texture)
     }
 
-    /// What texels a texture loaded from `path` holds, and its sibling normal map when it's a
-    /// surface map whose mip levels widen by the normals' spread.
+    /// What texels a texture loaded from `path` holds.
     ///
     /// - `<name>.normal.<ext>` loads as UNORM [`Map::Normal`] with its mip chain.
-    /// - `<name>.surface.<ext>` loads as UNORM [`Map::MetallicRoughness`] with its mip chain,
-    ///   paired with `<name>.normal.<ext>` when present.
+    /// - `<name>.surface.<ext>` loads as UNORM [`Map::MetallicRoughness`] with its mip chain.
     /// - A baked sheet (`<name>.sheet` beside `<name>.png`) loads as [`Mipmaps::AlphaWeighted`].
     /// - Any other texture loads as [`Mipmaps::None`].
-    pub(super) fn texture_texels(&self, path: &Path) -> (Texels, Option<(Image, f32)>) {
+    pub(super) fn texture_texels(&self, path: &Path) -> Texels {
         if let Some(map) = sheet::map_kind(path) {
-            let normals = if map == Map::MetallicRoughness {
-                sheet::normal_beside(path)
-                    .and_then(|file| {
-                        image::load_image("normal map", &file, &self.project.files).ok()
-                    })
-                    .map(|image| (image, 1.0))
-            } else {
-                None
-            };
-            return (Texels::Map(map), normals);
+            return Texels::Map(map);
         }
         let mipmaps = if self.has_sheet(path) {
             Mipmaps::AlphaWeighted
         } else {
             Mipmaps::None
         };
-        (Texels::Color(mipmaps), None)
+        Texels::Color(mipmaps)
+    }
+
+    /// The sibling normal map for an uncompressed `<name>.surface.<ext>` whose mip levels widen by
+    /// the normals' spread.
+    ///
+    /// Returns `None` when `image` is already compressed (the cooker already widened its mip
+    /// chain) or when the sibling normal map is absent or compressed.
+    pub(super) fn paired_normals(&self, path: &Path, image: &Image) -> Option<(Image, f32)> {
+        if image.compressed().is_some() || sheet::map_kind(path) != Some(Map::MetallicRoughness) {
+            return None;
+        }
+        sheet::normal_beside(path)
+            .and_then(|file| image::load_image("normal map", &file, &self.project.files).ok())
+            .filter(|normals| normals.compressed().is_none())
+            .map(|normals| (normals, 1.0))
     }
 
     /// Whether a baked sheet description (`<name>.sheet`) sits beside the colors at `path`.

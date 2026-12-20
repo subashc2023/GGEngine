@@ -2244,10 +2244,14 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
             lamp.to_vec(),
         )
         .unwrap();
-    // A baked sheet: its colors, a normal map, and its description cooked.
-    for map in ["art/rock.png", "art/rock.normal.png"] {
-        writer.add(map, None, Kind::Texture, block([1, 1])).unwrap();
-    }
+    // A baked sheet: its colors (BC7 sRGB), normal map (BC5), and description cooked.
+    writer
+        .add("art/rock.png", None, Kind::Texture, block([1, 1]))
+        .unwrap();
+    let normal_block = ktx2(Compressed::Bc5.vulkan(), [1, 1], &[vec![0; 16]], true);
+    writer
+        .add("art/rock.normal.png", None, Kind::Texture, normal_block)
+        .unwrap();
     let maps = ["color", "normal"].map(String::from);
     let cells = crate::sheet::SheetCells::from_parts(
         [[68, 132], [64, 128]],
@@ -5005,27 +5009,32 @@ fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
     let mut cx = Context::seeded(1);
     cx.project.root = Some(dir.0.clone());
 
+    let uncompressed = crate::image::Image {
+        size: [4, 1],
+        pixels: Vec::new(),
+        format: crate::image::Format::Rgba8,
+    };
     assert_eq!(
-        cx.texture_texels(&dir.0.join("tile.png")).0,
+        cx.texture_texels(&dir.0.join("tile.png")),
         gg_renderer::Texels::Color(gg_renderer::Mipmaps::AlphaWeighted)
     );
     assert_eq!(
-        cx.texture_texels(&dir.0.join("plain.png")).0,
+        cx.texture_texels(&dir.0.join("plain.png")),
         gg_renderer::Texels::Color(gg_renderer::Mipmaps::None)
     );
-    let (normal_texels, normal_pair) = cx.texture_texels(&dir.0.join("tile.normal.png"));
+    let normal_path = dir.0.join("tile.normal.png");
     assert_eq!(
-        normal_texels,
+        cx.texture_texels(&normal_path),
         gg_renderer::Texels::Map(gg_renderer::Map::Normal)
     );
-    assert!(normal_pair.is_none());
-    let (surface_texels, surface_pair) = cx.texture_texels(&dir.0.join("tile.surface.png"));
+    assert!(cx.paired_normals(&normal_path, &uncompressed).is_none());
+    let surface_path = dir.0.join("tile.surface.png");
     assert_eq!(
-        surface_texels,
+        cx.texture_texels(&surface_path),
         gg_renderer::Texels::Map(gg_renderer::Map::MetallicRoughness)
     );
     assert!(
-        surface_pair.is_some(),
+        cx.paired_normals(&surface_path, &uncompressed).is_some(),
         "surface map pairs with sibling normal map"
     );
 
@@ -5047,6 +5056,212 @@ fn baked_sheets_and_sprite_maps_load_as_unorm_maps_and_reload_cleanly() {
     };
     cx.reload_texture(normal, &dir.0.join("tile.normal.png"), decoded_normal);
     cx.reload_texture(surface, &dir.0.join("tile.surface.png"), decoded_surface);
+}
+
+/// Baked sheets in a cooked `.ggpk` load mipmapped BC7 sRGB colors, BC5 normal maps, BC7 UNORM
+/// surface maps, and `exact` RGBA8 UNORM maps, while mismatched cooked formats are refused.
+#[test]
+fn baked_sheet_loads_cooked_maps_from_package() {
+    use crate::image::Compressed;
+    use crate::image::tests::ktx2;
+    use crate::package::{Files, Kind, Package, Writer};
+    use crate::sheet::SheetCells;
+    use gg_renderer::{Map, Texels};
+
+    let dir = crate::dirs::tests::Scratch::new("cooked-sprite-maps");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let pkg_path = dir.0.join("game.ggpk");
+    let mut writer = Writer::new("assets", None, None);
+
+    let levels = [vec![1; 16], vec![2; 16], vec![3; 16]];
+    let maps = ["color", "normal", "surface"].map(String::from);
+    let cells = SheetCells::from_parts(
+        [[4, 4], [4, 4]],
+        (0, 1),
+        (Some(1.0), 1.0),
+        [0.0, 0.0],
+        &maps,
+    )
+    .cooked();
+
+    // Compressed baked sheet: BC7 sRGB colors + BC5 normal + BC7 UNORM surface.
+    writer
+        .add("textures/tile.sheet", None, Kind::Sheet, cells.clone())
+        .unwrap();
+    writer
+        .add(
+            "textures/tile.png",
+            None,
+            Kind::Texture,
+            ktx2(Compressed::Bc7Srgb.vulkan(), [4, 4], &levels, true),
+        )
+        .unwrap();
+    writer
+        .add(
+            "textures/tile.normal.png",
+            None,
+            Kind::Texture,
+            ktx2(Compressed::Bc5.vulkan(), [4, 4], &levels, true),
+        )
+        .unwrap();
+    writer
+        .add(
+            "textures/tile.surface.png",
+            None,
+            Kind::Texture,
+            ktx2(Compressed::Bc7Unorm.vulkan(), [4, 4], &levels, true),
+        )
+        .unwrap();
+
+    // Exact baked sheet: RGBA8 sRGB colors + RGBA8 UNORM normal and surface maps.
+    let rgba8_unorm = 37;
+    let rgba8_srgb = 43;
+    let rgba = [vec![128; 4 * 4 * 4]];
+    writer
+        .add("textures/exact.sheet", None, Kind::Sheet, cells)
+        .unwrap();
+    writer
+        .add(
+            "textures/exact.png",
+            None,
+            Kind::Texture,
+            ktx2(rgba8_srgb, [4, 4], &rgba, true),
+        )
+        .unwrap();
+    writer
+        .add(
+            "textures/exact.normal.png",
+            None,
+            Kind::Texture,
+            ktx2(rgba8_unorm, [4, 4], &rgba, true),
+        )
+        .unwrap();
+    writer
+        .add(
+            "textures/exact.surface.png",
+            None,
+            Kind::Texture,
+            ktx2(rgba8_unorm, [4, 4], &rgba, true),
+        )
+        .unwrap();
+
+    // Mismatched formats must still be refused.
+    for (path, format) in [
+        ("textures/bad_color_bc5.png", Compressed::Bc5.vulkan()),
+        (
+            "textures/bad_color_unorm.png",
+            Compressed::Bc7Unorm.vulkan(),
+        ),
+        (
+            "textures/bad_normal.normal.png",
+            Compressed::Bc7Srgb.vulkan(),
+        ),
+        (
+            "textures/bad_surface_bc5.surface.png",
+            Compressed::Bc5.vulkan(),
+        ),
+        (
+            "textures/bad_surface_srgb.surface.png",
+            Compressed::Bc7Srgb.vulkan(),
+        ),
+    ] {
+        writer
+            .add(
+                path,
+                None,
+                Kind::Texture,
+                ktx2(format, [4, 4], &levels, true),
+            )
+            .unwrap();
+    }
+
+    writer.write(&pkg_path).unwrap();
+    let package = Package::open(&pkg_path).unwrap();
+    let mut cx = Context::seeded(1);
+    cx.project.root = Some(dir.0.clone());
+    cx.project.files = Files::package(Arc::new(package), dir.0.clone());
+
+    let tile = cx
+        .add_texture("tile", "textures/tile.png")
+        .expect("cooked sheet loads");
+    let described = cx.project.assets.sheet(tile).expect("sheet described");
+    assert!(
+        described.normal.is_some(),
+        "cooked BC5 normal map loads with baked sheet"
+    );
+    assert!(
+        described.surface.is_some(),
+        "cooked BC7 UNORM surface map loads with baked sheet"
+    );
+
+    let normal_img = image::load_image(
+        "normal",
+        &dir.0.join("textures/tile.normal.png"),
+        &cx.project.files,
+    )
+    .expect("BC5 normal reads");
+    assert_eq!(
+        normal_img.texels(Texels::Map(Map::Normal)),
+        Texels::CompressedMap {
+            map: Map::Normal,
+            bc5: true,
+            mipmapped: true,
+        }
+    );
+    let surface_img = image::load_image(
+        "surface",
+        &dir.0.join("textures/tile.surface.png"),
+        &cx.project.files,
+    )
+    .expect("BC7 UNORM surface reads");
+    assert_eq!(
+        surface_img.texels(Texels::Map(Map::MetallicRoughness)),
+        Texels::CompressedMap {
+            map: Map::MetallicRoughness,
+            bc5: false,
+            mipmapped: true,
+        }
+    );
+    assert!(
+        cx.paired_normals(&dir.0.join("textures/tile.surface.png"), &surface_img)
+            .is_none(),
+        "cooked compressed surface maps skip redundant sibling normal reads"
+    );
+
+    let exact = cx
+        .add_texture("exact", "textures/exact.png")
+        .expect("exact cooked sheet loads");
+    let described = cx
+        .project
+        .assets
+        .sheet(exact)
+        .expect("exact sheet described");
+    assert!(described.normal.is_some(), "exact UNORM normal map loads");
+    assert!(described.surface.is_some(), "exact UNORM surface map loads");
+    let exact_surface = image::load_image(
+        "exact surface",
+        &dir.0.join("textures/exact.surface.png"),
+        &cx.project.files,
+    )
+    .expect("exact UNORM surface reads");
+    assert!(
+        cx.paired_normals(&dir.0.join("textures/exact.surface.png"), &exact_surface)
+            .is_some(),
+        "exact uncompressed surface map pairs with sibling exact normal map"
+    );
+
+    for path in [
+        "textures/bad_color_bc5.png",
+        "textures/bad_color_unorm.png",
+        "textures/bad_normal.normal.png",
+        "textures/bad_surface_bc5.surface.png",
+        "textures/bad_surface_srgb.surface.png",
+    ] {
+        let error = cx
+            .add_texture(path, path)
+            .expect_err(&format!("{path} must be refused"));
+        assert_eq!(error.code(), crate::codes::ASSET_BAD_TEXTURE, "{path}");
+    }
 }
 
 #[test]
