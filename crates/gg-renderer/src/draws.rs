@@ -444,7 +444,7 @@ impl Draws {
     ///   billboard casts as it faces the view.
     /// - Each moves under TAA from where its frame before drew it ([`CutBefore`]). Without one, it
     ///   moves only with the view, and all its pixels take each frame fast, as what blends does:
-    ///   they shimmer at the view's offsets.
+    ///   they shimmer at the view's offsets while moving or before a still view locks.
     /// - The view's culling keeps every one. It makes room and joins a run once for all.
     pub fn extend_cut_sprites(
         &mut self,

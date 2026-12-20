@@ -2285,7 +2285,7 @@ pub(crate) fn smaa_blends_light_up_to_a_half_floats_brightest() {
 /// - Saturated HDR blue (`B > 10`) stays finite and accurate under `history_scale != 1.0`, where
 ///   Rec. 709 weighing pushed YCoCg Y past 1.
 /// - Still lit thin bars keep `repeats` locked across a 0.5%-per-frame exposure ramp (`4%` per
-///   8-frame cycle, well past `SAME = 0.2%`) because `seen_first` and `seen_second` rescale.
+///   8-frame cycle, past `TOLD = 2%`) because `seen` rescales.
 /// - Panning dark lit slats hold steady during a gradual exposure ramp without truncating negative
 ///   `swing` / `unsettled` deltas.
 pub(crate) fn antialiasing_keeps_hdr_blue_and_thin_bars_steady_under_exposure_ramp() {
@@ -2669,7 +2669,7 @@ pub(crate) fn antialiasing_steadies_glossy_thin_edges_under_a_non_uniform_sky() 
 ///
 /// The back wall and thin bars face perpendicular to the directional light so all their light
 /// arrives through DDGI probes. Freezing settled static probes keeps bounce-lit surfaces within
-/// TAA's `SAME` (0.2%) window.
+/// TAA's `TOLD` (2%) window.
 pub(crate) fn antialiasing_steadies_bounce_lit_thin_bars() {
     const SIZE: u32 = 64;
     const MAX_BOUNCE_SETTLE: usize = 120;
@@ -3310,6 +3310,319 @@ pub(crate) fn antialiasing_biases_texture_mips_under_taa() {
             canvas_taa[0] <= 5 && canvas_taa[1] >= 250 && canvas_taa[2] <= 5,
             "canvas under TAA (visibility_buffer={visibility_buffer}) should stay unbiased green, \
              got {canvas_taa:?}"
+        );
+    }
+}
+
+/// Static thin glass, blended overlays, and SSR-coupled glossy detail settle cleanly under TAA.
+///
+/// Reactive coverage in `motion.w` keeps moving blended geometry trail-free, while still views
+/// lock onto repeating Halton cycles within `TOLD` (floored at 0.01 weighed luma) so static glass
+/// panes, decals, and mutually reflecting glossy surfaces settle instead of oscillating. Also
+/// verifies a moving dark bar seen through static glass leaves no trail once settled.
+pub(crate) fn antialiasing_steadies_still_glass_and_blended_detail() {
+    const SIZE: u32 = 64;
+    const SETTLE: usize = 160;
+    const FRAMES: usize = 16;
+    let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
+
+    // Case 1 & 2: Static thin glass and static AlphaMode::Blend overlay over sub-pixel thin bars.
+    for (label, material) in [
+        (
+            "thin glass",
+            Material {
+                base_color: Vec4::new(0.95, 0.95, 0.95, 1.0),
+                workflow: metallic(0.0, 0.0),
+                double_sided: true,
+                transmission: 0.9,
+                ..Material::default()
+            },
+        ),
+        (
+            "blended overlay",
+            Material {
+                base_color: Vec4::new(0.2, 0.3, 0.4, 0.5),
+                alpha: AlphaMode::Blend,
+                unlit: true,
+                ..Material::default()
+            },
+        ),
+    ] {
+        let mut renderer = renderer(SIZE, SIZE);
+        // A light is required so thin glass transmits rather than falling back to unlit opaque.
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Directional,
+                position: Vec3::ZERO,
+                direction: Vec3::new(0.0, -0.5, -1.0).normalize(),
+                color: Vec3::splat(1.0),
+                range: None,
+                shadow_distance: None,
+            }],
+            ..Stores::default()
+        };
+        let mut draws = thin_bars(&mut stores);
+        let pane_mesh = model_square(&mut stores.meshes);
+        let pane_mat = stores.materials.add(&material);
+        let pane_draw =
+            MeshDraw::with_material(pane_mesh, pane_mat, &stores.materials, &mut stores.shaders);
+        let pane_at =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.2)) * Mat4::from_scale(Vec3::splat(3.5));
+        draws.push_draw(pane_at, &pane_draw, 1);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let mut drawn = Vec::with_capacity(FRAMES);
+        for frame in 0..SETTLE + FRAMES {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame >= SETTLE {
+                drawn.push(frame_pixels(&mut renderer));
+            }
+        }
+        shut_down(renderer);
+        let (mut worst, mut at, mut moving) = (0u8, 0usize, 0usize);
+        for channel in (0..(SIZE * SIZE * 4) as usize).filter(|c| c % 4 != 3) {
+            let values = drawn.iter().map(|frame| frame[channel]);
+            let range = values.clone().max().unwrap_or(0) - values.min().unwrap_or(0);
+            if range > 2 {
+                moving += 1;
+            }
+            if range > worst {
+                (worst, at) = (range, channel / 4);
+            }
+        }
+        let at = [at as u32 % SIZE, at as u32 / SIZE];
+        assert!(
+            worst <= 2,
+            "{label}: pixel at {at:?} moved {worst} levels over {FRAMES} still frames ({moving} \
+             channels > 2)"
+        );
+    }
+
+    // Case 3: Moving opaque bar seen behind settled static thin glass leaves no trail.
+    {
+        const STILL: usize = 32;
+        const MOVES: usize = 18;
+        const SPEED: f32 = 2.5;
+        const HALF: f32 = 0.15;
+        let unit = SIZE as f32 / (2.0 * 3.9 * math::libm::tanf(PI / 8.0));
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Directional,
+                position: Vec3::ZERO,
+                direction: Vec3::new(0.0, -0.5, -1.0).normalize(),
+                color: Vec3::splat(1.0),
+                range: None,
+                shadow_distance: None,
+            }],
+            ..Stores::default()
+        };
+        let flat = flat_shader(&mut stores.shaders);
+        let bg_square = square(&mut stores.meshes);
+        let pane_mesh = model_square(&mut stores.meshes);
+        let glass_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.95, 0.95, 0.95, 1.0),
+            workflow: metallic(0.0, 0.0),
+            double_sided: true,
+            transmission: 0.9,
+            ..Material::default()
+        });
+        let glass_draw =
+            MeshDraw::with_material(pane_mesh, glass_mat, &stores.materials, &mut stores.shaders);
+        let pane_at =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.25)) * Mat4::from_scale(Vec3::splat(3.5));
+        let x_at = |frame: usize| -1.1 + SPEED * frame as f32 / unit;
+        let drawing = |frame: Option<usize>| {
+            let mut draws = Draws::default();
+            bright_plate(&mut draws, bg_square, flat);
+            if let Some(frame) = frame {
+                let placed = Mat4::from_translation(Vec3::new(x_at(frame), 0.0, 0.1))
+                    * Mat4::from_scale(Vec3::splat(2.0 * HALF));
+                draws.push(bg_square, flat, placed, Vec4::new(0.02, 0.02, 0.02, 1.0));
+            }
+            draws.push_draw(pane_at, &glass_draw, 2);
+            draws
+        };
+        let empty = drawing(None);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &empty);
+        for _ in 0..STILL {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &empty)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let background = pixel_at(&frame_pixels(&mut renderer), SIZE, [SIZE / 2, SIZE / 2]);
+        for frame in (0..STILL).map(|_| 0).chain(0..=MOVES) {
+            let draws = drawing(Some(frame));
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        let center_x = SIZE as f32 / 2.0 + x_at(MOVES) * unit;
+        let reach = HALF * unit + 3.5;
+        let trailing: Vec<[u32; 2]> = (0..SIZE * SIZE)
+            .map(|i| [i % SIZE, i / SIZE])
+            .filter(|&[x, y]| {
+                (x as f32 + 0.5 - center_x).abs() > reach
+                    && !close(pixel_at(&pixels, SIZE, [x, y]), background)
+            })
+            .collect();
+        assert!(
+            trailing.is_empty(),
+            "moving bar behind static glass at x={center_x:.1} trailed at {trailing:?}"
+        );
+    }
+
+    // Case 4: Two facing glossy corner walls with sub-pixel detail and thin glass settle cleanly
+    // under SSR + TAA instead of oscillating through `reflections kept` when `seen` uses `TOLD`
+    // with its dark floor.
+    {
+        const SSR_SETTLE: usize = 160;
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores {
+            lights: vec![RenderLight {
+                kind: RenderLightKind::Directional,
+                position: Vec3::ZERO,
+                direction: Vec3::new(0.0, -0.3, -1.0).normalize(),
+                color: Vec3::splat(2.0),
+                range: None,
+                shadow_distance: None,
+            }],
+            ..Stores::default()
+        };
+        let plate = model_square(&mut stores.meshes);
+        let sky = sky_texture(&mut stores.textures, [32, 16], |x, _| {
+            if x % 4 < 2 {
+                [8.0, 8.0, 8.0]
+            } else {
+                [0.02, 0.02, 0.02]
+            }
+        });
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        let dark_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.01, 0.01, 0.01, 1.0),
+            workflow: metallic(0.0, 0.95),
+            specular: 0.0,
+            ..Material::default()
+        });
+        let glossy_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
+            workflow: metallic(1.0, 0.04),
+            ..Material::default()
+        });
+        let glass_mat = stores.materials.add(&Material {
+            base_color: Vec4::new(0.95, 0.95, 0.95, 1.0),
+            workflow: metallic(0.0, 0.04),
+            double_sided: true,
+            transmission: 0.9,
+            ..Material::default()
+        });
+        let dark_draw =
+            MeshDraw::with_material(plate, dark_mat, &stores.materials, &mut stores.shaders);
+        let glossy_draw =
+            MeshDraw::with_material(plate, glossy_mat, &stores.materials, &mut stores.shaders);
+        let glass_draw =
+            MeshDraw::with_material(plate, glass_mat, &stores.materials, &mut stores.shaders);
+
+        let mut draws = Draws::default();
+        // Facing dark corner walls covered with sub-pixel glossy bars that reflect each other
+        // through `reflections kept`, plus thin glass in front.
+        let left_rot = Quat::from_rotation_y(0.96);
+        let right_rot = Quat::from_rotation_y(-0.96);
+        let left_wall = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.2, 2.4, 1.0),
+            left_rot,
+            Vec3::new(-0.65, 0.0, -0.1),
+        );
+        let right_wall = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.2, 2.4, 1.0),
+            right_rot,
+            Vec3::new(0.65, 0.0, -0.1),
+        );
+        draws.push_draw(left_wall, &dark_draw, 0);
+        draws.push_draw(right_wall, &dark_draw, 0);
+        for i in 0..9 {
+            let t = -0.8 + 0.2 * i as f32;
+            let l_bar = left_wall
+                * Mat4::from_translation(Vec3::new(t * 0.45, 0.0, 0.02))
+                * Mat4::from_rotation_z(0.15)
+                * Mat4::from_scale(Vec3::new(0.012, 0.95, 1.0));
+            let r_bar = right_wall
+                * Mat4::from_translation(Vec3::new(t * 0.45, 0.0, 0.02))
+                * Mat4::from_rotation_z(-0.15)
+                * Mat4::from_scale(Vec3::new(0.012, 0.95, 1.0));
+            draws.push_draw(l_bar, &glossy_draw, 0);
+            draws.push_draw(r_bar, &glossy_draw, 0);
+        }
+        let pane_at = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.8, 2.4, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 0.0, 0.9),
+        );
+        draws.push_draw(pane_at, &glass_draw, 1);
+
+        let ssr_view = Viewpoint {
+            position: DVec3::new(0.0, 0.0, 3.2),
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+            ..Viewpoint::default()
+        };
+        settle(&mut renderer, &mut stores, viewport, ssr_view, &draws);
+        let mut drawn = Vec::with_capacity(FRAMES);
+        for frame in 0..SSR_SETTLE + FRAMES {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                reflections: Some(Reflections::default()),
+                ..stores.data(viewport, ssr_view, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            if frame >= SSR_SETTLE {
+                drawn.push(frame_pixels(&mut renderer));
+            }
+        }
+        shut_down(renderer);
+        let right_brightest = (0..SIZE)
+            .flat_map(|y| (SIZE / 2 + 2..SIZE - 2).map(move |x| [x, y]))
+            .map(|p| {
+                let c = pixel_at(drawn.last().expect("frames"), SIZE, p);
+                c[0].max(c[1]).max(c[2])
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            right_brightest > 25,
+            "expected SSR reflection of left bars on right glossy wall, got max {right_brightest}"
+        );
+        let (mut worst_range, mut at, mut moving) = (0u8, 0usize, 0usize);
+        for channel in (0..(SIZE * SIZE * 4) as usize).filter(|c| c % 4 != 3) {
+            let values = drawn.iter().map(|frame| frame[channel]);
+            let range = values.clone().max().unwrap_or(0) - values.min().unwrap_or(0);
+            if range > 2 {
+                moving += 1;
+            }
+            if range > worst_range {
+                (worst_range, at) = (range, channel / 4);
+            }
+        }
+        let at = [at as u32 % SIZE, at as u32 / SIZE];
+        assert!(
+            worst_range <= 2,
+            "still SSR corner + glass: pixel at {at:?} moved {worst_range} levels over {FRAMES} \
+             still frames ({moving} channels > 2)"
         );
     }
 }

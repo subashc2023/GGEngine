@@ -33,8 +33,10 @@
 // - The history is scaled by the exposure's change.
 // - What blends marks the motion's W by how much it covers (mesh.slang's `MarkedTargets`). The
 //   history follows what's opaque behind it, which doesn't move with it. So a covered pixel takes
-//   up to `CURRENT_COVERED` of this frame, isn't still, and isn't taken to flicker (FSR 2's
-//   reactive mask).
+//   up to `CURRENT_COVERED` of this frame and isn't taken to flicker (FSR 2's reactive mask). A
+//   still covered pixel still tracks each offset in `seen`: when every offset repeats within
+//   `TOLD` (static glass or decals), it settles on their mean; any moving blended geometry or
+//   reflection breaks the match on the first frame and falls straight back to `CURRENT_COVERED`.
 // - No history, off the frame before, behind its camera, or disoccluded against the previous
 //   frame's depth: this frame's color alone (or clamped 12-tap Catmull-Rom when scaled).
 //
@@ -136,10 +138,6 @@ static const float2 OFFSET_TABLE[MAX_OFFSETS] = {
 // Added to a kept luminance: the least normal half float, so black isn't 0, which marks none kept.
 static const float KEPT_BLACK = 1.0 / 16384.0;
 
-// How near, relative, an offset's luminance must come to a cycle before's to match: two half-float
-// steps, as a still view's offsets draw exactly as they did.
-static const float SAME = 2.0 / 1024.0;
-
 // The most a still pixel may move between frames, in pixels: a still view's reprojection rounding.
 static const float STILL = 0.01;
 
@@ -147,8 +145,8 @@ static const float STILL = 0.01;
 // in is plain to measure as the next frame's clamp takes it back.
 static const float TRIED = 0.25;
 
-// The least push that tells anything, relative to the luminance pushed: smaller counts as neither
-// flicker nor change.
+// The least relative luminance change that tells anything (2%): smaller counts as neither flicker
+// nor change, and still-view `seen` cycles match within `TOLD * max(drew, 0.01)`.
 static const float TOLD = 0.02;
 
 // The evidence that a pixel flickers:
@@ -627,7 +625,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 if (!any(isnan(history))) {
                     float pixels = length(motion * size * 0.5);
                     taken = true;
-                    still = pixels <= STILL && covered == 0.0;
+                    still = pixels <= STILL;
                     share = max(lerp(CURRENT_STILL, CURRENT_MOVED, saturate(pixels)),
                                 max(1.0 / (float(resolve->held) + 1.0), CURRENT_COVERED * covered));
                     from = uv;
@@ -744,11 +742,9 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     float mean_drawn = 0.0;
     if (still) {
         bool rescaled = resolve->history_scale != 1.0;
-        // Continuous exposure ramps rescale `seen` in fp16 every frame across a cycle and introduce
-        // a small Jensen gap (~1% on high-contrast edges) between `relit(avg(weighed))` and
-        // `avg(weighed(scale * c))`; allow `TOLD` (2%) when rescaled so steady ramps keep `repeats`
-        // locked while real changes still break it immediately.
-        float same_tol = rescaled ? TOLD : SAME;
+        // Allow `TOLD` (2%, floored at 0.01 weighed luma) between cycles so continuous exposure
+        // ramps (fp16 rescaling + Jensen gap) and SSR reading converging history keep `repeats`
+        // locked while real scene changes still break it immediately.
         repeats = true;
         float weighted_sum = 0.0;
         float weight_total = 0.0;
@@ -767,11 +763,9 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 if (img == phase_img && ch == phase_ch) {
                     float before = abs(phase_hi == 0u ? pair.x : pair.y);
                     float delta = abs(before - drew);
-                    bool same = delta <= same_tol * drew;
-                    // Keep `same` tight for exact `repeats`, but require a change past `TOLD`
-                    // before wiping flicker `evidence` so sub-percent rounding or stochastic
-                    // residual doesn't strip flicker protection.
-                    changed = before != 0.0 && delta > TOLD * max(drew, 0.01);
+                    float tol = TOLD * max(drew, 0.01);
+                    bool same = before != 0.0 && delta <= tol;
+                    changed = before != 0.0 && delta > tol;
                     float now = same ? drew : -drew;
                     if (phase_hi == 0u) {
                         pair.x = now;

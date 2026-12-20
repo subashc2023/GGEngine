@@ -2807,8 +2807,9 @@ fn most_change(frames: usize, mut frame: impl FnMut() -> Vec<u8>) -> u8 {
 /// changing.
 ///
 /// Its texels are 5.4 pixels across, so their edges fall within pixels and the view's offsets move
-/// them. Drawn with its frame before, TAA keeps it. Drawn without, it takes half of each frame, and
-/// its edges shimmer at the offsets: the walking traveler's face in the showcase's diorama.
+/// them. Drawn with its frame before, TAA keeps it steady without taking half of each frame. Drawn
+/// without, its edges shimmer at the offsets before a still view locks two offset cycles, then
+/// settle too: the walking traveler's face in the showcase's diorama.
 pub(crate) fn a_still_cut_sprite_settles_under_antialiasing() {
     const SIZE: u32 = 48;
     let mut renderer = renderer(SIZE, SIZE);
@@ -2832,7 +2833,8 @@ pub(crate) fn a_still_cut_sprite_settles_under_antialiasing() {
         transform: place,
         shown: (sprite.texture, sprite.rect),
     };
-    let mut changes = Vec::new();
+    let mut early = Vec::new();
+    let mut settled = Vec::new();
     for tracked in [Some(before), None] {
         let mut draws = Draws::default();
         let drawn = [(place, sprite, 1, tracked)];
@@ -2846,20 +2848,37 @@ pub(crate) fn a_still_cut_sprite_settles_under_antialiasing() {
             render_without_ui(&mut renderer, data);
             frame_pixels(&mut renderer)
         };
-        for _ in 0..40 {
+        // First Halton cycle builds history; the second measures shimmer before still pixels lock.
+        for _ in 0..8 {
             frame();
         }
-        changes.push(most_change(16, frame));
+        early.push(most_change(8, &mut frame));
+        for _ in 0..24 {
+            frame();
+        }
+        settled.push(most_change(16, &mut frame));
     }
     shut_down(renderer);
-    let [tracked, untracked] = [changes[0], changes[1]];
+    let [early_tracked, early_untracked] = [early[0], early[1]];
+    let [settled_tracked, settled_untracked] = [settled[0], settled[1]];
     assert!(
-        tracked <= 2,
-        "settled, a channel still changes by {tracked} from frame to frame"
+        early_untracked > 20,
+        "without its frame before, it changes by only {early_untracked} before locking: the test \
+         can't see shimmer"
     );
     assert!(
-        untracked > 20,
-        "without its frame before, it changes by only {untracked}: the test can't see shimmer"
+        early_tracked < early_untracked,
+        "with its frame before, it changed by {early_tracked} before locking vs {early_untracked} \
+         without"
+    );
+    assert!(
+        settled_tracked <= 2,
+        "settled, a tracked channel still changes by {settled_tracked} from frame to frame"
+    );
+    assert!(
+        settled_untracked <= 2,
+        "settled, an untracked still channel still changes by {settled_untracked} from frame to \
+         frame"
     );
 }
 

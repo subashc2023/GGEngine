@@ -341,6 +341,7 @@ fn main() -> ExitCode {
         antialiasing::antialiasing_steadies_glossy_thin_edges_under_a_non_uniform_sky,
         antialiasing::antialiasing_steadies_bounce_lit_thin_bars,
         antialiasing::antialiasing_leaves_no_trail_behind_blended_models_and_lines,
+        antialiasing::antialiasing_steadies_still_glass_and_blended_detail,
         antialiasing::antialiasing_upscaling_cut_frame_is_smooth,
         antialiasing::antialiasing_upscaling_rejects_disoccluded_history_over_stripes,
         antialiasing::antialiasing_biases_texture_mips_under_taa,
