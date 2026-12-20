@@ -95,7 +95,7 @@ impl Passes {
         device: &Arc<Device>,
         format: Format,
         settings: &Settings<'_>,
-    ) -> Result<Self> {
+    ) -> Result<Box<Self>> {
         let upload_budget = settings.upload_budget;
         let traces = settings.traces();
         // Without ray queries, the path tracer and bounce light build each mesh's hierarchy from
@@ -122,7 +122,7 @@ impl Passes {
                 ))
             })?
         };
-        Ok(Self {
+        Ok(Box::new(Self {
             meshes,
             view: ViewPass::new(device),
             bloom: None,
@@ -153,6 +153,6 @@ impl Passes {
             shadow_copies: Vec::new(),
             missing_variants: Vec::new(),
             wanted_variants: Vec::new(),
-        })
+        }))
     }
 }

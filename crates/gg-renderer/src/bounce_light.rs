@@ -1489,8 +1489,8 @@ impl BounceLightPass {
         );
         let pending = self.static_tracker.evaluate(static_eligible, signature);
         self.pending_static = Some(pending);
-        // Skip probe ray tracing and integration when frozen on static scenes or when initial
-        // TLAS creation deferred on OOM (`tlas.address() == 0`), avoiding bogus all-sky misses.
+        // Skip probe ray tracing and integration when frozen on static scenes or when TLAS
+        // creation/rebuild deferred on OOM (`tree_address() == 0`), avoiding bogus or stale hits.
         if pending.frozen || missing_tlas {
             base_update.pair_budget = 0;
         }

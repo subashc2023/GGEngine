@@ -192,14 +192,14 @@ fn halves(id: u64) -> [u32; 2] {
 
 /// Renders frames into a window or an offscreen image, and egui's UI into the app's other windows.
 pub struct Renderer {
-    frames: Frames,
+    frames: Box<Frames>,
     output: Output,
     /// The last frame's [`RenderData::origin`]. What's kept across frames is relative to it.
     origin: DVec3,
     /// The other windows' keys, in `windows`' order.
     window_keys: Vec<u64>,
     windows: Vec<Swapchain>,
-    passes: Passes,
+    passes: Box<Passes>,
     /// The last image name the frame couldn't find and warned of.
     missing: Option<String>,
     /// The paths a pixel took in the last frame, if it traced.
@@ -222,7 +222,7 @@ pub struct Renderer {
     /// Tracks which image sky showing has reported its sun.
     sky_sun: SkySun,
     /// The images frames carry from one to the next, kept apart from their passes.
-    carried: Carried,
+    carried: Box<Carried>,
     /// Declared afresh each frame, in the last frame's memory.
     graph: Graph,
     /// The UI passes into the other windows, in order.
@@ -296,6 +296,9 @@ const _: () = {
     const fn send<T: Send>() {}
     send::<Renderer>();
     send::<Uploads>();
+    // Keep `Renderer` small on the stack so Windows' 1 MiB debug main thread stack never overflows
+    // when callers construct, move, or hold multiple renderers.
+    assert!(size_of::<Renderer>() <= 4096);
 };
 
 impl Renderer {
@@ -390,7 +393,7 @@ impl Renderer {
         if let Some(data) = settings.pipeline_cache {
             device.load_pipeline_cache(data, settings.pipeline_cache_file)?;
         }
-        let frames = Frames::new(device)?;
+        let frames = Box::new(Frames::new(device)?);
         let passes = Passes::new(device, output.format(), settings)?;
         Ok(Self {
             frames,
@@ -409,7 +412,7 @@ impl Renderer {
             bounce_settling: false,
             images: Vec::new(),
             sky_sun: SkySun::default(),
-            carried: Carried::default(),
+            carried: Box::default(),
             graph: Graph::default(),
             window_passes: Vec::new(),
             pixels: None,

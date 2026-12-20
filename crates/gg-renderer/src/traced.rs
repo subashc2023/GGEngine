@@ -3217,20 +3217,18 @@ impl TracedScene {
         table_address(&self.emitter_table)
     }
 
-    /// Returns the TLAS or walked scene-BVH root address, or 0 before the first successful build.
+    /// Returns the TLAS or walked scene-BVH root address, or 0 before the first successful build
+    /// or while a pending TLAS build/refit is deferred (for example after a mid-frame GPU OOM).
     pub(crate) fn tree_address(&self) -> u64 {
-        if let Some(tlas) = self.tlas() {
-            tlas.address()
-        } else {
-            self.walked_parts().map_or(0, |walked| walked.nodes)
-        }
-    }
-
-    /// Returns the hardware TLAS when tracing through ray queries.
-    pub(crate) fn tlas(&self) -> Option<&Tlas> {
         match &self.scene {
-            Scene::Queried(queried) => Some(&queried.tlas),
-            Scene::Walked(_) => None,
+            Scene::Queried(queried) => {
+                if queried.tlas_action != TlasAction::None {
+                    0
+                } else {
+                    queried.tlas.address()
+                }
+            }
+            Scene::Walked(_) => self.walked_parts().map_or(0, |walked| walked.nodes),
         }
     }
 

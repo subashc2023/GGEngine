@@ -3370,3 +3370,136 @@ pub(crate) fn path_traced_skinned_mesh_follows_animated_pose() {
     );
     shut_down(renderer);
 }
+
+/// A hardware TLAS rebuild deferred on GPU OOM pauses tracing until memory frees.
+///
+/// Replaces a traced mesh (retiring its BLAS) and grows the instance count past the existing TLAS
+/// capacity under a 1-byte headroom cap. Tracing must output black rather than querying the stale
+/// TLAS against overwritten hit-table rows or freed BLASes, then recover once memory frees.
+pub(crate) fn tlas_oom_after_scene_change_pauses_tracing_and_recovers() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores {
+        lights: vec![RenderLight {
+            color: Vec3::splat(PI),
+            ..sun(Vec3::NEG_Z, None)
+        }],
+        ..Stores::default()
+    };
+    let m1 = model_square(&mut stores.meshes);
+    let m2 = model_square(&mut stores.meshes);
+    let red = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.02, 0.02, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        double_sided: true,
+        ..Material::default()
+    });
+    let green = stores.materials.add(&Material {
+        base_color: Vec4::new(0.02, 0.9, 0.02, 1.0),
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        double_sided: true,
+        ..Material::default()
+    });
+    let red_draw = MeshDraw::with_material(m1, red, &stores.materials, &mut stores.shaders);
+    let green_draw = MeshDraw::with_material(m2, green, &stores.materials, &mut stores.shaders);
+    let fill = Mat4::from_scale(Vec3::new(4.0, 4.0, 1.0));
+    let offscreen = Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0));
+    stores.scene.set(0, fill, &red_draw, 1);
+    stores.scene.set(1, offscreen, &green_draw, 2);
+
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    let viewport = filling([SIZE, SIZE]);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        projection: Projection::Orthographic {
+            height: 2.0,
+            near: 0.1,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let trace_frame = |renderer: &mut Renderer, stores: &mut Stores| {
+        let data = RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: Some(4),
+                bounces: 1,
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        assert!(
+            renderer.render(data).expect("traced frame"),
+            "traced frame should not skip"
+        );
+    };
+    // Warm up with 2 instances so `tlas.room == 2` while hit/instance tables hold 64 rows.
+    for _ in 0..4 {
+        trace_frame(&mut renderer, &mut stores);
+    }
+    let initial = frame_pixels(&mut renderer);
+    let center = pixel_at(&initial, SIZE, [SIZE / 2, SIZE / 2]);
+    assert!(
+        center[0] > 180 && center[1] < 60,
+        "initial traced scene should be red, got {center:?}"
+    );
+
+    // Replace `m1` (retiring its BLAS) and expand to 32 `m2` instances (0 emitters) so
+    // `traced_table`, `queried.table`, `emitter_table`, and the emitter tree need zero growth
+    // while `build_tlas` must grow past `room == 2` and OOMs.
+    stores.scene.remove(0);
+    stores.scene.remove(1);
+    stores.meshes.remove(m1);
+    for slot in 0..32u32 {
+        let place = if slot == 0 {
+            fill
+        } else {
+            Mat4::from_translation(Vec3::new(100.0 + slot as f32 * 2.0, 0.0, 0.0))
+        };
+        stores
+            .scene
+            .set(slot, place, &green_draw, u64::from(slot) + 10);
+    }
+
+    // First OOM frame: must pause tracing (black output) instead of tracing the stale TLAS.
+    renderer.limit_memory(1);
+    trace_frame(&mut renderer, &mut stores);
+    renderer.limit_memory(u64::MAX);
+    let paused = frame_pixels(&mut renderer);
+    let center = pixel_at(&paused, SIZE, [SIZE / 2, SIZE / 2]);
+    assert_eq!(
+        center,
+        [0, 0, 0, 255],
+        "expected black while TLAS rebuild deferred on OOM, got {center:?}"
+    );
+
+    // Stay paused across enough frames for `m1`'s retired BLAS to be destroyed by the device.
+    renderer.limit_memory(1);
+    for _ in 0..4 {
+        trace_frame(&mut renderer, &mut stores);
+    }
+    renderer.limit_memory(u64::MAX);
+    let still_paused = frame_pixels(&mut renderer);
+    let center = pixel_at(&still_paused, SIZE, [SIZE / 2, SIZE / 2]);
+    assert_eq!(
+        center,
+        [0, 0, 0, 255],
+        "expected black across continued TLAS OOM after BLAS retirement, got {center:?}"
+    );
+
+    // Once memory frees, the deferred TLAS rebuild succeeds and traces the green `m2` scene.
+    for _ in 0..4 {
+        trace_frame(&mut renderer, &mut stores);
+    }
+    let recovered = frame_pixels(&mut renderer);
+    let center = pixel_at(&recovered, SIZE, [SIZE / 2, SIZE / 2]);
+    assert!(
+        center[1] > 180 && center[0] < 60,
+        "recovered traced scene should be green, got {center:?}"
+    );
+    shut_down(renderer);
+}

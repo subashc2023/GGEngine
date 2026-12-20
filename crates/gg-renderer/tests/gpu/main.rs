@@ -426,6 +426,7 @@ fn main() -> ExitCode {
     run!(
         tests,
         path_tracing::walked_paths_find_what_ray_queries_find,
+        path_tracing::tlas_oom_after_scene_change_pauses_tracing_and_recovers,
         bounce_light::walked_bounce_light_matches_queried,
         occlusion_reflections::rt_reflections_match_between_queried_and_walked,
     );
