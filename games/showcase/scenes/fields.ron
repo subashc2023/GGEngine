@@ -213,7 +213,6 @@
             Worker: (
                 kinds: 1,
                 job: None,
-                worked: 0,
                 idle_since: 0,
                 skip: None,
                 skip_until: 0,
@@ -339,6 +338,7 @@
                     (
                         x: 0,
                         y: 0,
+                        base: None,
                         temperature: [],
                         gas: [],
                         liquid: [

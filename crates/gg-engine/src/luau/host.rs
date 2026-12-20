@@ -1,7 +1,7 @@
 //! A VM of scripts: making it, collecting its garbage, and loading and running scripts.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::{mem, ptr};
 
 use gg_core::math::{DVec3, Quat, libm};
@@ -25,8 +25,8 @@ use super::compile::{Compiled, compiled, compiler};
 #[cfg(feature = "dev")]
 use super::debugger;
 use super::fields::{
-    component, declare, describe, fill_handles, handle, quat_of, read, unknown_type, vec3_of,
-    vector_of, vector3_of, write,
+    component, declare, describe, fill_handles, handle, init_metas, quat_of, read, unknown_type,
+    vec3_of, vector_of, vector3_of, write,
 };
 use super::hooks::Code;
 use super::{
@@ -91,6 +91,7 @@ impl Host {
         let vm =
             |error: mlua::Error| Error::new(codes::SCRIPT_VM, format!("Luau can't start: {error}"));
         let lua = Self::vm(held.is_none()).map_err(vm)?;
+        init_metas(&lua).map_err(vm)?;
         let (held, limit) = held.unzip();
         let limit = limit.unwrap_or(GAME_MEMORY);
         let whole = match held {
@@ -101,7 +102,7 @@ impl Host {
         let mut host = Self {
             shared: Shared {
                 world: RefCell::new(World::default()),
-                fields: RefCell::new(Vec::new()),
+                fields: RefCell::new(BTreeMap::new()),
                 named: RefCell::default(),
                 limit: Cell::new(limit),
                 outside: Cell::new(0),
@@ -135,6 +136,10 @@ impl Host {
             resolved: None,
             goal: 0,
             gone: Gone::default(),
+            event_order: Vec::new(),
+            happening_order: Vec::new(),
+            matched: Vec::new(),
+            entities: Vec::new(),
         };
         host.collect(true);
         Ok(host)
@@ -572,12 +577,16 @@ impl Host {
             scripts,
             lua,
             gone,
+            event_order,
+            happening_order,
+            matched,
+            entities,
             ..
         } = self;
         // A mod's calls this tick share one budget, one spawn cap and one deadline.
         shared.refill();
         if let Some(held) = &shared.held {
-            held.starts();
+            held.begin_tick();
         }
         shared.room.start();
         shared.fresh.borrow_mut().clear();
@@ -585,6 +594,47 @@ impl Host {
         // only with `read` of the whole world.
         let receives =
             (shared.held.as_ref()).is_none_or(|held| held.grant.has(&Capability::Read(None)));
+        event_order.clear();
+        if receives {
+            let n_events = world.received_events();
+            let needs_index = n_events > 0
+                && scripts.iter().any(|s| {
+                    s.received.is_some()
+                        && s.id
+                            .is_some_and(|id| should_index(world.rows_of(id) as usize, n_events))
+                });
+            if needs_index {
+                ensure_room(event_order, n_events);
+                ensure_room(matched, n_events);
+                for at in 0..n_events {
+                    if let Some((entity, ..)) = world.received_event(at) {
+                        event_order.push((entity.to_bits(), at));
+                    }
+                }
+                event_order.sort_unstable();
+            }
+        }
+        happening_order.clear();
+        {
+            let n_happenings = world.happenings();
+            let needs_index = n_happenings > 0
+                && scripts.iter().any(|s| {
+                    s.heard.any()
+                        && s.id.is_some_and(|id| {
+                            should_index(world.rows_of(id) as usize, n_happenings)
+                        })
+                });
+            if needs_index {
+                ensure_room(happening_order, n_happenings);
+                ensure_room(matched, n_happenings);
+                for at in 0..n_happenings {
+                    if let Some(happening) = world.happening(at) {
+                        happening_order.push((happening.entity().to_bits(), at));
+                    }
+                }
+                happening_order.sort_unstable();
+            }
+        }
         lent(shared, world, || {
             // Past its deadline, no other hook of a mod runs.
             'pass: for script in scripts.iter_mut() {
@@ -672,103 +722,220 @@ impl Host {
                     }
                 }
                 // The events sent the tick before, read by place: those sent now go to the next.
-                // A mod pays first for its type's walk of them all, which past its budget leaves
-                // them undelivered this tick.
-                let walked = || {
-                    let events = shared.world.borrow().received_events() as u64;
-                    super::charge(lua, hooks::passed(events))
-                };
-                let receives = receives
-                    && received.is_some()
-                    && match shared.held.as_ref().map(|_| walked()) {
-                        Some(Err(error)) => {
-                            failing(shared, path, failed, None, Err(error));
-                            false
-                        }
-                        _ => true,
+                // Skip in O(1) when there are no events or no entities with this component; pick
+                // binary search over `event_order` when `n_rows < n_events`, else scan directly.
+                if receives && let Some(received) = received.as_ref() {
+                    let (n_events, n_rows) = {
+                        let world = shared.world.borrow();
+                        (world.received_events(), world.rows_of(id) as usize)
                     };
-                if let Some(received) = received.as_ref().filter(|_| receives) {
-                    let mut at = 0;
-                    loop {
-                        if shared.off() {
-                            break 'pass;
-                        }
-                        let entity = {
-                            let world = shared.world.borrow();
-                            let Some((entity, ..)) = world.received_event(at) else {
-                                break;
-                            };
-                            at += 1;
-                            if !world.has(entity, id) || entities::fresh(shared, entity, id) {
-                                continue;
+                    if n_events > 0 && n_rows > 0 {
+                        let paid = match shared.held.as_ref() {
+                            Some(_) => {
+                                let walked =
+                                    super::charge(lua, hooks::passed(n_rows.min(n_events) as u64));
+                                let failed_walk = walked.is_err();
+                                failing(shared, path, failed, None, walked);
+                                !failed_walk
                             }
-                            entity
+                            None => true,
                         };
-                        if !start(shared, path, added.as_ref(), failed, entity, id) {
-                            continue;
+                        if paid {
+                            let mut deliver = |at: usize| -> bool {
+                                if shared.off() {
+                                    return false;
+                                }
+                                let entity = {
+                                    let world = shared.world.borrow();
+                                    let Some((entity, ..)) = world.received_event(at) else {
+                                        return true;
+                                    };
+                                    if !world.has(entity, id) || entities::fresh(shared, entity, id)
+                                    {
+                                        return true;
+                                    }
+                                    entity
+                                };
+                                if !start(shared, path, added.as_ref(), failed, entity, id) {
+                                    return true;
+                                }
+                                // The call pays for its event's table from its budget, before it's
+                                // made.
+                                calling(shared);
+                                let event = {
+                                    let world = shared.world.borrow();
+                                    let sent = world.received_event(at);
+                                    let (_, name, event) =
+                                        sent.expect("a pass reads the events by place");
+                                    events::delivered(lua, name, event)
+                                };
+                                let ran = event.and_then(|(name, event)| {
+                                    received.call::<()>((handle(entity.to_bits()), name, event))
+                                });
+                                failing(shared, path, failed, Some(entity), ran);
+                                true
+                            };
+                            if should_index(n_rows, n_events) {
+                                if event_order.is_empty() {
+                                    ensure_room(event_order, n_events);
+                                    ensure_room(matched, n_events);
+                                    let world = shared.world.borrow();
+                                    for at in 0..n_events {
+                                        if let Some((entity, ..)) = world.received_event(at) {
+                                            event_order.push((entity.to_bits(), at));
+                                        }
+                                    }
+                                    event_order.sort_unstable();
+                                }
+                                entities.clear();
+                                ensure_room(entities, n_rows);
+                                {
+                                    let world = shared.world.borrow();
+                                    let tables = world.tables();
+                                    for table_idx in world.non_empty_tables_with(id) {
+                                        entities.extend_from_slice(
+                                            tables[table_idx as usize].entities(),
+                                        );
+                                    }
+                                }
+                                matched.clear();
+                                for &entity in entities.iter() {
+                                    if entities::fresh(shared, entity, id) {
+                                        continue;
+                                    }
+                                    let target = entity.to_bits();
+                                    let pos = event_order.partition_point(|&(b, _)| b < target);
+                                    for &(b, at) in &event_order[pos..] {
+                                        if b != target {
+                                            break;
+                                        }
+                                        matched.push(at);
+                                    }
+                                }
+                                matched.sort_unstable();
+                                for &at in matched.iter() {
+                                    if !deliver(at) {
+                                        break 'pass;
+                                    }
+                                }
+                            } else {
+                                for at in 0..n_events {
+                                    if !deliver(at) {
+                                        break 'pass;
+                                    }
+                                }
+                            }
                         }
-                        // The call pays for its event's table from its budget, before it's made.
-                        calling(shared);
-                        let event = {
-                            let world = shared.world.borrow();
-                            let sent = world.received_event(at - 1);
-                            let (_, name, event) = sent.expect("a pass reads the events by place");
-                            events::delivered(lua, name, event)
-                        };
-                        let ran = event.and_then(|(name, event)| {
-                            received.call::<()>((handle(entity.to_bits()), name, event))
-                        });
-                        failing(shared, path, failed, Some(entity), ran);
                     }
                 }
-                // What the factory and colony did the tick before, read by place, as events are. A
-                // mod pays first for its type's walk of them all, as for events.
-                let hears = heard.any()
-                    && match shared.held.as_ref() {
-                        Some(_) => {
-                            let happenings = shared.world.borrow().happenings() as u64;
-                            let walked = super::charge(lua, hooks::passed(happenings));
-                            let failed_walk = walked.is_err();
-                            failing(shared, path, failed, None, walked);
-                            !failed_walk
-                        }
-                        None => true,
+                // What the factory and colony did the tick before, using the same two-branch index.
+                if heard.any() {
+                    let (n_happenings, n_rows) = {
+                        let world = shared.world.borrow();
+                        (world.happenings(), world.rows_of(id) as usize)
                     };
-                if hears {
-                    let mut at = 0;
-                    loop {
-                        if shared.off() {
-                            break 'pass;
-                        }
-                        let Some(happening) = shared.world.borrow().happening(at) else {
-                            break;
-                        };
-                        at += 1;
-                        let hook = match happening {
-                            Happening::Crafted { .. } => heard.crafted.as_ref(),
-                            Happening::Arrived { .. } => heard.arrived.as_ref(),
-                            Happening::JobDone { .. } => heard.job_done.as_ref(),
-                        };
-                        let entity = happening.entity();
-                        let Some(hook) = hook.filter(|_| {
-                            let world = shared.world.borrow();
-                            world.has(entity, id) && !entities::fresh(shared, entity, id)
-                        }) else {
-                            continue;
-                        };
-                        if !start(shared, path, added.as_ref(), failed, entity, id) {
-                            continue;
-                        }
-                        calling(shared);
-                        let at_entity = handle(entity.to_bits());
-                        let ran = match happening {
-                            Happening::Crafted { .. } => hook.call::<()>(at_entity),
-                            Happening::Arrived { kind, .. } => hook.call::<()>((at_entity, kind)),
-                            Happening::JobDone { worker, .. } => {
-                                hook.call::<()>((at_entity, handle(worker.to_bits())))
+                    if n_happenings > 0 && n_rows > 0 {
+                        let paid = match shared.held.as_ref() {
+                            Some(_) => {
+                                let walked = super::charge(
+                                    lua,
+                                    hooks::passed(n_rows.min(n_happenings) as u64),
+                                );
+                                let failed_walk = walked.is_err();
+                                failing(shared, path, failed, None, walked);
+                                !failed_walk
                             }
+                            None => true,
                         };
-                        failing(shared, path, failed, Some(entity), ran);
+                        if paid {
+                            let mut deliver = |at: usize| -> bool {
+                                if shared.off() {
+                                    return false;
+                                }
+                                let Some(happening) = shared.world.borrow().happening(at) else {
+                                    return true;
+                                };
+                                let hook = match happening {
+                                    Happening::Crafted { .. } => heard.crafted.as_ref(),
+                                    Happening::Arrived { .. } => heard.arrived.as_ref(),
+                                    Happening::JobDone { .. } => heard.job_done.as_ref(),
+                                };
+                                let entity = happening.entity();
+                                let Some(hook) = hook.filter(|_| {
+                                    let world = shared.world.borrow();
+                                    world.has(entity, id) && !entities::fresh(shared, entity, id)
+                                }) else {
+                                    return true;
+                                };
+                                if !start(shared, path, added.as_ref(), failed, entity, id) {
+                                    return true;
+                                }
+                                calling(shared);
+                                let at_entity = handle(entity.to_bits());
+                                let ran = match happening {
+                                    Happening::Crafted { .. } => hook.call::<()>(at_entity),
+                                    Happening::Arrived { kind, .. } => {
+                                        hook.call::<()>((at_entity, kind))
+                                    }
+                                    Happening::JobDone { worker, .. } => {
+                                        hook.call::<()>((at_entity, handle(worker.to_bits())))
+                                    }
+                                };
+                                failing(shared, path, failed, Some(entity), ran);
+                                true
+                            };
+                            if should_index(n_rows, n_happenings) {
+                                if happening_order.is_empty() {
+                                    ensure_room(happening_order, n_happenings);
+                                    ensure_room(matched, n_happenings);
+                                    let world = shared.world.borrow();
+                                    for at in 0..n_happenings {
+                                        if let Some(happening) = world.happening(at) {
+                                            happening_order
+                                                .push((happening.entity().to_bits(), at));
+                                        }
+                                    }
+                                    happening_order.sort_unstable();
+                                }
+                                entities.clear();
+                                ensure_room(entities, n_rows);
+                                {
+                                    let world = shared.world.borrow();
+                                    let tables = world.tables();
+                                    for table_idx in world.non_empty_tables_with(id) {
+                                        entities.extend_from_slice(
+                                            tables[table_idx as usize].entities(),
+                                        );
+                                    }
+                                }
+                                matched.clear();
+                                for &entity in entities.iter() {
+                                    if entities::fresh(shared, entity, id) {
+                                        continue;
+                                    }
+                                    let target = entity.to_bits();
+                                    let pos = happening_order.partition_point(|&(b, _)| b < target);
+                                    for &(b, at) in &happening_order[pos..] {
+                                        if b != target {
+                                            break;
+                                        }
+                                        matched.push(at);
+                                    }
+                                }
+                                matched.sort_unstable();
+                                for &at in matched.iter() {
+                                    if !deliver(at) {
+                                        break 'pass;
+                                    }
+                                }
+                            } else {
+                                for at in 0..n_happenings {
+                                    if !deliver(at) {
+                                        break 'pass;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 shared.world.borrow().list_with(id, &mut list);
@@ -795,7 +962,7 @@ impl Host {
         });
         world.keep_list(list);
         if let Some(held) = &self.shared.held {
-            held.ends(world.now());
+            held.end_tick(world.now());
             held.ticked();
         }
         self.collect(false);
@@ -1014,7 +1181,7 @@ impl Host {
     /// Another world, restored or loaded, may give other ids. A redeclared type may give other
     /// field places.
     fn resolve(&mut self, world: &World) {
-        for field in self.shared.fields.get_mut() {
+        for field in self.shared.fields.get_mut().values_mut() {
             let found = world.component_named(&field.component).and_then(|id| {
                 let mut fields = world.fields_of(id).iter();
                 let at = fields.position(|found| {
@@ -1260,6 +1427,27 @@ impl Host {
                 .map(|(_, chunk)| chunk.clone());
             self.shared.hooked.restore_script(path, prev_chunk);
         }
+    }
+}
+
+/// Whether building a sorted entity index pays off over a linear scan of `items`.
+///
+/// Sorting and binary-searching costs more per item than a direct `world.has` lookup, so only
+/// switch once `items` reaches at least twice the script's row count.
+fn should_index(rows: usize, items: usize) -> bool {
+    rows > 0 && rows.saturating_mul(2) <= items
+}
+
+/// Grows `buf` geometrically with headroom (at least 512 slots on first use) so phase-alignment
+/// spikes in steady-state ticks do not trigger reallocations.
+fn ensure_room<T>(buf: &mut Vec<T>, needed: usize) {
+    if buf.capacity() < needed {
+        let target = needed
+            .saturating_mul(2)
+            .max(512)
+            .checked_next_power_of_two()
+            .unwrap_or(needed);
+        buf.reserve(target.saturating_sub(buf.len()));
     }
 }
 

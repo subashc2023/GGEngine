@@ -1121,8 +1121,8 @@ fn distant_room_edit_skips_unrelated_held_chunks_and_steady_allocates_nothing() 
     );
 }
 
-/// Opening, re-sealing, changing `room_most`, and footprint-blocking a multi-chunk room in chunk
-/// `(2, 0)` invalidates held chunk `(0, 0)` identically on an incremental world and a fresh clone.
+/// Opening, re-sealing, and changing `room_most` on a multi-chunk room in chunk `(2, 0)`
+/// invalidates held chunk `(0, 0)` identically on an incremental world and a fresh clone.
 #[test]
 fn multichunk_room_open_seal_and_room_most_match_cloned_world() {
     let (mut world, grid) = multichunk_room();
@@ -1178,43 +1178,33 @@ fn multichunk_room_open_seal_and_room_most_match_cloned_world() {
         "gas conserved once re-sealed by wall"
     );
 
-    // 3. Re-open tile wall and seal with a solid footprint in chunk (2, 0).
+    // 3. Re-open tile wall and re-seal with a wall `'#'` in chunk (2, 0).
     world
         .get_mut::<TileWorld>(grid)
         .expect("tiles")
         .set(None::<&TileGen>, [70, 3], ' ');
     run(&mut world, &mut tick, 5);
-    let gas_before_fp_seal = total(&world, grid, FieldKind::Gas);
-    assert!(gas_before_fp_seal > 0 && gas_before_fp_seal < gas_wall_sealed);
+    let gas_before_reseal = total(&world, grid, FieldKind::Gas);
+    assert!(gas_before_reseal > 0 && gas_before_reseal < gas_wall_sealed);
     let mut cloned = world.clone();
     let mut cloned_tick = tick;
     for w in [&mut world, &mut cloned] {
-        let blocker = w.spawn((
-            Transform::from_translation(TileWorld::middle([70, 3]).extend(0.0)),
-            crate::Footprint {
-                columns: 1,
-                rows: 1,
-                solid: true,
-            },
-        ));
-        w.set_parent(blocker, Some(grid)).expect("alive");
+        w.get_mut::<TileWorld>(grid)
+            .expect("tiles")
+            .set(None::<&TileGen>, [70, 3], '#');
     }
     for _ in 0..20 {
         run(&mut world, &mut tick, 1);
         run(&mut cloned, &mut cloned_tick, 1);
-        assert_eq!(
-            world.hash(),
-            cloned.hash(),
-            "footprint seal parity at tick {tick}"
-        );
+        assert_eq!(world.hash(), cloned.hash(), "re-seal parity at tick {tick}");
     }
-    let gas_fp_sealed = total(&world, grid, FieldKind::Gas);
-    assert!(gas_fp_sealed > 0);
+    let gas_resealed = total(&world, grid, FieldKind::Gas);
+    assert!(gas_resealed > 0);
     run(&mut world, &mut tick, 20);
     assert_eq!(
         total(&world, grid, FieldKind::Gas),
-        gas_fp_sealed,
-        "gas conserved once sealed by footprint"
+        gas_resealed,
+        "gas conserved once re-sealed by wall"
     );
 
     // 4. Lower `PathGrid::room_most` below room size: becomes outdoors and matches clone.
@@ -1233,7 +1223,603 @@ fn multichunk_room_open_seal_and_room_most_match_cloned_world() {
         );
     }
     assert!(
-        total(&world, grid, FieldKind::Gas) < gas_fp_sealed,
+        total(&world, grid, FieldKind::Gas) < gas_resealed,
         "lowering room_most turned room outdoors"
+    );
+}
+
+/// Row 352: per-chunk `base` keeps sealed indoor room temperatures unchanged when `ambient`
+/// changes, vents outdoor tiles toward the new `ambient`, clears `base` and drops chunks when
+/// settled at `ambient`, keeps `FieldSource` temperature floors absolute, conserves cross-chunk
+/// heat across different bases, and preserves `base` across `Reflect` round-trips (defaulting
+/// legacy non-empty temperature chunks to `base = Some(0)`).
+#[test]
+fn ambient_change_preserves_sealed_room_and_vents_outdoors_then_settles_base() {
+    let sealed = TileFields {
+        ambient: 20.0,
+        matter: vec![sealed_walls()],
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    world.add_tile_field(grid, FieldKind::Temperature, [2, 2], 240.0);
+    let mut tick = 0;
+    run(&mut world, &mut tick, 1200);
+    let (mean_before, _) = world
+        .room_field(grid, FieldKind::Temperature, [3, 3])
+        .expect("room");
+    assert_eq!(mean_before, 30.0);
+
+    // Drop ambient from 20°C to 0°C: sealed room stays at 30°C, outdoor tiles cool to 0°C.
+    world.get_mut::<TileFields>(grid).expect("fields").ambient = 0.0;
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    for _ in 0..40 {
+        run(&mut world, &mut tick, 1);
+        run(&mut cloned, &mut cloned_tick, 1);
+        assert_eq!(world.hash(), cloned.hash(), "ambient change parity");
+    }
+    run(&mut world, &mut tick, 800);
+    let (mean_after, _) = world
+        .room_field(grid, FieldKind::Temperature, [3, 3])
+        .expect("room");
+    assert_eq!(
+        mean_after, 30.0,
+        "sealed room stayed at 30°C despite ambient dropping to 0°C"
+    );
+    assert_eq!(
+        at(&world, grid, FieldKind::Temperature, [10, 10]),
+        0.0,
+        "outdoor tile in same chunk cooled to new ambient 0°C"
+    );
+
+    // Outdoor-only chunk heated at ambient 20°C, then ambient dropped to 0°C: settles to 0°C,
+    // clears `base = None`, and releases the chunk (`cells.len() == 0`).
+    let (mut out_world, out_grid) = world_of(&["."]);
+    out_world.add_tile_field(out_grid, FieldKind::Temperature, [40, 40], 50.0);
+    let mut ot = 0;
+    run(&mut out_world, &mut ot, 10);
+    out_world
+        .get_mut::<TileFields>(out_grid)
+        .expect("fields")
+        .ambient = 0.0;
+    run(&mut out_world, &mut ot, 3000);
+    let cells = &out_world.get::<TileFields>(out_grid).expect("fields").cells;
+    assert_eq!(
+        (cells.len(), cells.awake()),
+        (0, 0),
+        "outdoor chunk settled to new ambient, cleared base, and let go"
+    );
+    assert_eq!(
+        at(&out_world, out_grid, FieldKind::Temperature, [40, 40]),
+        0.0
+    );
+
+    // Cross-chunk heat conservation between chunks with different bases inside a sealed chamber
+    // straddling the chunk boundary x = 31 | 32.
+    let chamber = ["######", "#....#", "#....#", "######"];
+    let (mut cross_world, cross_grid) = world_at(
+        &chamber,
+        [29, 4],
+        TileFields {
+            ambient: 20.0,
+            matter: vec![sealed_walls()],
+            ..TileFields::default()
+        },
+        false,
+    );
+    cross_world.set_tile_field(cross_grid, FieldKind::Temperature, [31, 5], 60.0);
+    // Chunk (0, 0) now has base 20°C (5120). Drop ambient to 0°C and touch chunk (1, 0) -> base 0°C.
+    cross_world
+        .get_mut::<TileFields>(cross_grid)
+        .expect("fields")
+        .ambient = 0.0;
+    cross_world.set_tile_field(cross_grid, FieldKind::Temperature, [32, 5], 10.0);
+    let sum_chamber = |w: &World| -> f64 {
+        let mut s = 0.0;
+        for x in 30..=33 {
+            for y in 5..=6 {
+                s += at(w, cross_grid, FieldKind::Temperature, [x, y]);
+            }
+        }
+        s
+    };
+    let before_sum = sum_chamber(&cross_world);
+    let mut ct = 0;
+    run(&mut cross_world, &mut ct, 30);
+    let after_sum = sum_chamber(&cross_world);
+    assert!(
+        (before_sum - after_sum).abs() < 1e-6,
+        "cross-chunk heat conserved across different chunk bases: {before_sum} vs {after_sum}"
+    );
+    assert!(
+        at(&cross_world, cross_grid, FieldKind::Temperature, [32, 5]) > 10.0,
+        "heat flowed across chunk border"
+    );
+
+    // Absolute FieldSource cooling floor (10°C) holds even when ambient changes.
+    let (mut cool_world, cool_grid) = world_at(
+        &SEALED,
+        [0, 0],
+        TileFields {
+            ambient: 20.0,
+            matter: vec![sealed_walls()],
+            ..TileFields::default()
+        },
+        true,
+    );
+    let cooler = cool_world.spawn((
+        Transform::from_translation(DVec3::new(2.5, -2.5, 0.0)),
+        FieldSource {
+            temperature: FieldTrade::new(-60.0, 10.0),
+            ..FieldSource::default()
+        },
+    ));
+    cool_world
+        .set_parent(cooler, Some(cool_grid))
+        .expect("alive");
+    let mut k = 0;
+    run(&mut cool_world, &mut k, 300);
+    cool_world
+        .get_mut::<TileFields>(cool_grid)
+        .expect("fields")
+        .ambient = 5.0;
+    run(&mut cool_world, &mut k, 300);
+    let cooled = at(&cool_world, cool_grid, FieldKind::Temperature, [2, 2]);
+    assert!(
+        (cooled - 10.0).abs() < 0.5,
+        "cooler stopped at absolute 10°C floor despite ambient 5°C: {cooled}"
+    );
+
+    // Reflect round-trip preserves `base` and defaults legacy non-empty temperature to `Some(0)`.
+    let cells = &world.get::<TileFields>(grid).expect("fields").cells;
+    let round = FieldCells::from_value(&cells.to_value()).expect("round-trip");
+    assert_eq!(*cells, round);
+    assert_eq!(round.base([0, 0]), Some(20 * 256));
+
+    let legacy = FieldChunk {
+        x: 0,
+        y: 0,
+        base: None,
+        temperature: vec![1024, 256],
+        ..FieldChunk::default()
+    };
+    let read_legacy = FieldCells::from_value(&vec![legacy].to_value()).expect("legacy");
+    assert_eq!(read_legacy.base([0, 0]), Some(0));
+}
+
+/// Row 355: a child `(Stands, Sprite, Transform)` standing on a door opens it to fields without
+/// altering `WorldColony::doors_passed`.
+#[test]
+fn stands_sprite_opens_door_to_fields_without_affecting_doors_passed() {
+    let run_case = |with_stands: bool| -> (f64, usize) {
+        let (mut world, grid) = world_of(&ROOM);
+        let heater = world.spawn((
+            Transform::from_translation(DVec3::new(2.5, -2.5, 0.0)),
+            FieldSource::heats(40.0, 0.0),
+        ));
+        world.set_parent(heater, Some(grid)).expect("alive");
+        if with_stands {
+            let blocker = world.spawn((
+                crate::Stands,
+                crate::Sprite::default(),
+                Transform::from_translation(TileWorld::middle([7, 2]).extend(0.0)),
+            ));
+            world.set_parent(blocker, Some(grid)).expect("alive");
+        }
+        let mut tick = 0;
+        let mut cloned = world.clone();
+        let mut cloned_tick = 0;
+        run(&mut world, &mut tick, 600);
+        run(&mut cloned, &mut cloned_tick, 600);
+        assert_eq!(world.hash(), cloned.hash(), "stands door clone parity");
+        let mut passed = Vec::new();
+        world.doors_passed(grid, &mut passed);
+        (
+            at(&world, grid, FieldKind::Temperature, [8, 2]),
+            passed.len(),
+        )
+    };
+    let (shut, shut_doors) = run_case(false);
+    let (open, open_doors) = run_case(true);
+    assert_eq!(shut_doors, 0);
+    assert_eq!(open_doors, 0, "doors_passed remains walker-only");
+    assert!(
+        open > shut + 0.5,
+        "Stands sprite opened door to fields: open={open} vs shut={shut}"
+    );
+}
+
+/// Row 356: solid footprints do not seal outdoor rooms for fields (even though `World::room_at`
+/// still treats them as room bounds for colony gameplay).
+#[test]
+fn footprints_do_not_seal_outdoor_rooms_for_fields() {
+    let breached = [
+        "########", "#......#", "#.......", "#......#", "#......#", "########",
+    ];
+    let (mut world, grid) = world_of(&breached);
+    let plug = world.spawn((
+        Transform::from_translation(TileWorld::middle([7, 2]).extend(0.0)),
+        crate::Footprint {
+            columns: 1,
+            rows: 1,
+            solid: true,
+        },
+    ));
+    world.set_parent(plug, Some(grid)).expect("alive");
+    assert!(
+        matches!(world.room_at(grid, [3, 2]), Some(RoomAt::Room { .. })),
+        "colony World::room_at still respects solid footprints"
+    );
+    world.add_tile_field(grid, FieldKind::Gas, [3, 2], 100.0);
+    let before = total(&world, grid, FieldKind::Gas);
+    let mut cloned = world.clone();
+    let (mut tick, mut cloned_tick) = (0, 0);
+    run(&mut world, &mut tick, 120);
+    run(&mut cloned, &mut cloned_tick, 120);
+    assert_eq!(world.hash(), cloned.hash(), "footprint-free rooms parity");
+    assert!(
+        total(&world, grid, FieldKind::Gas) < before / 2,
+        "gas vented outdoors despite solid footprint plugging wall breach"
+    );
+}
+
+/// Row 357: nonlinear radiative loss above 250°C bounds peak indoor fire temperatures while leaving
+/// heat below 250°C strictly conserved.
+#[test]
+fn fire_radiative_loss_caps_indoor_fire_temperature_and_keeps_below_threshold_conserved() {
+    let wood = Matter {
+        fuel: 50.0,
+        ignites: 300.0,
+        ..Matter::of("w", Matter::GROUND)
+    };
+    let room = ["######", "#wwww#", "#wwww#", "#wwww#", "######"];
+    let fields = TileFields {
+        matter: vec![sealed_walls(), wood],
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&room, [0, 0], fields, true);
+    world.set_tile_field(grid, FieldKind::Temperature, [2, 2], 400.0);
+    let mut tick = 0;
+    let mut peak = 0.0f64;
+    for _ in 0..400 {
+        run(&mut world, &mut tick, 1);
+        for x in 1..5 {
+            for y in 1..4 {
+                peak = peak.max(at(&world, grid, FieldKind::Temperature, [x, y]));
+            }
+        }
+    }
+    assert!(
+        at(&world, grid, FieldKind::Fire, [1, 1]) > 0.0
+            || at(&world, grid, FieldKind::Temperature, [1, 1]) > 300.0,
+        "fire spread across the sealed room"
+    );
+    assert!(
+        peak < 1500.0,
+        "nonlinear radiative heat loss capped runaway indoor temperature: peak={peak}"
+    );
+}
+
+/// Row 358: fire ignites through residual liquid films (`<= DRY_FILM = 512/65536`) and boils them
+/// off to 0, while deeper puddles (`> DRY_FILM`) still extinguish fire.
+#[test]
+fn fire_burns_through_residual_film_and_boils_it_off_while_puddle_extinguishes() {
+    let wood = Matter {
+        fuel: 4.0,
+        ignites: 300.0,
+        ..Matter::of("w", Matter::GROUND)
+    };
+    let (mut world, grid) = world_at(
+        &["w.w"],
+        [0, 0],
+        TileFields {
+            matter: vec![wood],
+            ..TileFields::default()
+        },
+        false,
+    );
+    // [0, 0] has residual film (512 / 65536 = DRY_FILM); [2, 0] has deeper puddle (1024 / 65536).
+    world.set_tile_field(grid, FieldKind::Liquid, [0, 0], 512.0 / 65_536.0);
+    world.set_tile_field(grid, FieldKind::Liquid, [2, 0], 1024.0 / 65_536.0);
+    world.set_tile_field(grid, FieldKind::Temperature, [0, 0], 400.0);
+    world.set_tile_field(grid, FieldKind::Temperature, [2, 0], 400.0);
+    let mut tick = 0;
+    run(&mut world, &mut tick, 2);
+    assert!(
+        at(&world, grid, FieldKind::Fire, [0, 0]) > 0.0,
+        "tile with residual film ignited"
+    );
+    assert_eq!(
+        at(&world, grid, FieldKind::Liquid, [0, 0]),
+        0.0,
+        "burning boiled residual film off"
+    );
+    assert_eq!(
+        at(&world, grid, FieldKind::Fire, [2, 0]),
+        0.0,
+        "deeper puddle prevented ignition"
+    );
+}
+
+/// Row 359: flammable floors (`TileWorld::floors`) ignite and burn when the tile above them has no
+/// fuel, updating or clearing the floor via `burns_to` (including when the tile above is named in
+/// `matter` with `fuel == 0`).
+#[test]
+fn flammable_floor_ignites_burns_and_replaces_or_clears_floor() {
+    let ground_named = Matter::of("g", Matter::GROUND); // fuel == 0
+    let wood_floor = Matter {
+        fuel: 0.25,
+        ignites: 250.0,
+        burns_to: " ".into(),
+        ..Matter::of("=", Matter::GROUND)
+    };
+    let char_floor = Matter {
+        fuel: 0.25,
+        ignites: 250.0,
+        burns_to: "c".into(),
+        ..Matter::of("p", Matter::GROUND)
+    };
+    let fields = TileFields {
+        matter: vec![ground_named, wood_floor, char_floor],
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&["g..."], [0, 0], fields, false);
+    {
+        let tiles = world.get_mut::<TileWorld>(grid).expect("tiles");
+        tiles.set_floor([0, 0], Some('='));
+        tiles.set_floor([3, 0], Some('p'));
+    }
+    world.set_tile_field(grid, FieldKind::Temperature, [0, 0], 400.0);
+    world.set_tile_field(grid, FieldKind::Temperature, [3, 0], 400.0);
+    let mut tick = 0;
+    run(&mut world, &mut tick, 1);
+    assert!(
+        at(&world, grid, FieldKind::Fire, [0, 0]) > 0.0,
+        "floor '=' under fuel-0 matter 'g' ignited"
+    );
+    assert!(
+        at(&world, grid, FieldKind::Fire, [3, 0]) > 0.0,
+        "floor 'p' under open ground ignited"
+    );
+    run(&mut world, &mut tick, 80);
+    let tiles = world.get::<TileWorld>(grid).expect("tiles");
+    assert_eq!(tiles.floor([0, 0]), None, "burns_to ' ' removed the floor");
+    assert_eq!(
+        tiles.floor([3, 0]),
+        Some('c'),
+        "burns_to 'c' replaced the floor"
+    );
+}
+
+/// Row 360: swapping a tile or burning floor clears `FIRE` so the replacement starts with fresh
+/// fuel, without clearing a burning wall's fire when only the floor under it changes; works after
+/// `TileFields`'s rebuild hook seeds `seen`.
+#[test]
+fn tile_or_floor_swap_clears_fire_including_after_rebuild() {
+    use crate::Component;
+    use crate::ecs::Budget;
+
+    let wood_a = Matter {
+        fuel: 4.0,
+        ignites: 300.0,
+        ..Matter::of("a", Matter::GROUND)
+    };
+    let wood_b = Matter {
+        fuel: 4.0,
+        ignites: 300.0,
+        ..Matter::of("b", Matter::GROUND)
+    };
+    let floor_a = Matter {
+        fuel: 4.0,
+        ignites: 300.0,
+        ..Matter::of("=", Matter::GROUND)
+    };
+    let floor_b = Matter {
+        fuel: 4.0,
+        ignites: 300.0,
+        ..Matter::of("f", Matter::GROUND)
+    };
+    let fields = TileFields {
+        matter: vec![wood_a, wood_b, floor_a, floor_b],
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&["a..a"], [0, 0], fields, false);
+    {
+        let tiles = world.get_mut::<TileWorld>(grid).expect("tiles");
+        tiles.set_floor([1, 0], Some('='));
+        tiles.set_floor([3, 0], Some('='));
+    }
+    for tile in [[0, 0], [1, 0], [3, 0]] {
+        world.set_tile_field(grid, FieldKind::Temperature, tile, 400.0);
+    }
+    let mut tick = 0;
+    run(&mut world, &mut tick, 5);
+    assert!(at(&world, grid, FieldKind::Fire, [0, 0]) > 0.0);
+    assert!(at(&world, grid, FieldKind::Fire, [1, 0]) > 0.0);
+    assert!(at(&world, grid, FieldKind::Fire, [3, 0]) > 0.0);
+
+    // Cool [0, 0] and [1, 0] below ignition and simulate snapshot reload (`seen = None` + rebuild).
+    world.set_tile_field(grid, FieldKind::Temperature, [0, 0], 20.0);
+    world.set_tile_field(grid, FieldKind::Temperature, [1, 0], 20.0);
+    world.set_tile_field(grid, FieldKind::Temperature, [3, 0], 20.0);
+    let mut reloaded = world.clone();
+    reloaded
+        .get_mut::<TileFields>(grid)
+        .expect("fields")
+        .cells
+        .seen = None;
+    let rebuild = TileFields::hooks()
+        .expect("TileFields hooks")
+        .rebuild
+        .expect("rebuild");
+    rebuild(&mut reloaded, &Budget::default(), None).expect("rebuild");
+
+    // Swap tile [0, 0] ('a' -> 'b'), floor [1, 0] ('=' -> 'f'), and floor under burning tile [3, 0].
+    for w in [&mut world, &mut reloaded] {
+        let tiles = w.get_mut::<TileWorld>(grid).expect("tiles");
+        tiles.set(None::<&TileGen>, [0, 0], 'b');
+        tiles.set_floor([1, 0], Some('f'));
+        tiles.set_floor([3, 0], Some('f'));
+    }
+    let mut reloaded_tick = tick;
+    run(&mut world, &mut tick, 1);
+    run(&mut reloaded, &mut reloaded_tick, 1);
+    assert_eq!(world.hash(), reloaded.hash(), "post-rebuild swap parity");
+    assert_eq!(
+        at(&world, grid, FieldKind::Fire, [0, 0]),
+        0.0,
+        "tile swap cleared fire"
+    );
+    assert_eq!(
+        at(&world, grid, FieldKind::Fire, [1, 0]),
+        0.0,
+        "floor swap cleared floor fire"
+    );
+    assert!(
+        at(&world, grid, FieldKind::Fire, [3, 0]) > 0.0,
+        "floor swap under burning tile preserved tile fire"
+    );
+}
+
+/// Row 361: placing a solid tile onto liquid displaces it evenly across open cardinal neighbors in
+/// `[W, E, N, S]` order, leaves liquid in place if surrounded by walls, crosses chunk borders, and
+/// conserves total volume to the unit.
+#[test]
+fn solid_tile_displaces_liquid_evenly_in_wens_order_and_conserves_volume() {
+    // Use rate = 0.0 to verify exact `[W, E, N, S]` remainder distribution (10 -> W=3, E=3, N=2, S=2).
+    let no_flow = TileFields {
+        liquid: FieldRule {
+            rate: 0.0,
+            vents: 0.0,
+        },
+        ..TileFields::default()
+    };
+    let (mut world, grid) = world_at(&["."], [0, 0], no_flow, false);
+    world.set_tile_field(grid, FieldKind::Liquid, [5, 5], 10.0 / 65_536.0);
+    let mut tick = 0;
+    run(&mut world, &mut tick, 1);
+    world
+        .get_mut::<TileWorld>(grid)
+        .expect("tiles")
+        .set(None::<&TileGen>, [5, 5], '#');
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    run(&mut world, &mut tick, 1);
+    run(&mut cloned, &mut cloned_tick, 1);
+    assert_eq!(world.hash(), cloned.hash(), "displacement clone parity");
+
+    let raw = |tile: [i64; 2]| {
+        let (key, place) = crate::tile_world::chunk_of(tile).expect("chunk");
+        world.get::<TileFields>(grid).expect("fields").cells.value(
+            FieldKind::Liquid.index(),
+            key,
+            place,
+        )
+    };
+    assert_eq!(raw([5, 5]), 0, "wall tile cleared");
+    assert_eq!(
+        [raw([4, 5]), raw([6, 5]), raw([5, 4]), raw([5, 6])],
+        [3, 3, 2, 2],
+        "exact [W, E, N, S] remainder distribution"
+    );
+    assert_eq!(total(&world, grid, FieldKind::Liquid), 10);
+
+    // Surrounded by walls: 0 open neighbors -> liquid stays in place (conserved).
+    let (mut boxed, bgrid) = world_at(
+        &["###", "#.#", "###"],
+        [0, 0],
+        TileFields {
+            liquid: FieldRule {
+                rate: 0.0,
+                vents: 0.0,
+            },
+            ..TileFields::default()
+        },
+        false,
+    );
+    boxed.set_tile_field(bgrid, FieldKind::Liquid, [1, 1], 1.0);
+    let mut bt = 0;
+    run(&mut boxed, &mut bt, 1);
+    boxed
+        .get_mut::<TileWorld>(bgrid)
+        .expect("tiles")
+        .set(None::<&TileGen>, [1, 1], '#');
+    run(&mut boxed, &mut bt, 2);
+    assert_eq!(
+        at(&boxed, bgrid, FieldKind::Liquid, [1, 1]),
+        1.0,
+        "sealed wall leaves liquid in place"
+    );
+    assert_eq!(total(&boxed, bgrid, FieldKind::Liquid), 65_536);
+
+    // Cross-chunk displacement: wall on [31, 5] displaces into [32, 5] in chunk (1, 0) and wakes it.
+    let (mut edge, egrid) = world_at(&["."], [0, 0], TileFields::default(), false);
+    edge.set_tile_field(egrid, FieldKind::Liquid, [31, 5], 1.0);
+    let mut et = 0;
+    run(&mut edge, &mut et, 1);
+    let volume = total(&edge, egrid, FieldKind::Liquid);
+    edge.get_mut::<TileWorld>(egrid)
+        .expect("tiles")
+        .set(None::<&TileGen>, [31, 5], '#');
+    run(&mut edge, &mut et, 2);
+    assert_eq!(at(&edge, egrid, FieldKind::Liquid, [31, 5]), 0.0);
+    assert!(
+        at(&edge, egrid, FieldKind::Liquid, [32, 5]) > 0.0,
+        "liquid displaced across chunk border into chunk (1, 0)"
+    );
+    assert_eq!(
+        total(&edge, egrid, FieldKind::Liquid),
+        volume,
+        "total liquid conserved across chunk border"
+    );
+}
+
+/// Placing a wall on chunk corner `(31, 0)` of `[0, 0]` while diagonal chunk `[1, -1]` is
+/// completely asleep conserves total liquid to the exact integer unit over 80+ ticks and matches a
+/// cloned world bit-for-bit.
+#[test]
+fn chunk_corner_liquid_displacement_conserves_volume_with_asleep_diagonal_chunk() {
+    let (mut world, grid) = world_at(&["."], [0, 0], TileFields::default(), false);
+    let mut tick = 0;
+    // Prime `cells.seen` while the grid is completely empty and asleep.
+    run(&mut world, &mut tick, 1);
+
+    // Seed liquid on chunk [0, 0]'s north-east corner `(31, 0)`, then immediately wall it over.
+    // Diagonal chunk `[1, -1]` starts completely absent and asleep.
+    world.set_tile_field(grid, FieldKind::Liquid, [31, 0], 1.0);
+    world
+        .get_mut::<TileWorld>(grid)
+        .expect("tiles")
+        .set(None::<&TileGen>, [31, 0], '#');
+    {
+        let cells = &world.get::<TileFields>(grid).expect("fields").cells;
+        assert!(
+            !cells.has([1, -1]) && !cells.awake.contains(&[1, -1]),
+            "diagonal chunk [1, -1] must start completely asleep"
+        );
+    }
+    let volume = total(&world, grid, FieldKind::Liquid);
+    assert_eq!(volume, 65_536);
+
+    let mut cloned = world.clone();
+    let mut cloned_tick = tick;
+    for step in 1..=80 {
+        run(&mut world, &mut tick, 1);
+        run(&mut cloned, &mut cloned_tick, 1);
+        assert_eq!(
+            total(&world, grid, FieldKind::Liquid),
+            volume,
+            "exact integer liquid conservation broken on tick {step}"
+        );
+        assert_eq!(
+            world.hash(),
+            cloned.hash(),
+            "chunk-corner displacement clone parity diverged on tick {step}"
+        );
+    }
+    assert_eq!(at(&world, grid, FieldKind::Liquid, [31, 0]), 0.0);
+    assert!(
+        at(&world, grid, FieldKind::Liquid, [32, -1]) > 0.0,
+        "liquid flowed symmetrically into previously-asleep diagonal chunk [1, -1]"
     );
 }

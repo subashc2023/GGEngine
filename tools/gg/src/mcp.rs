@@ -1751,6 +1751,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                         Failure::new(codes::GG_ARGS, message)
                     })?,
             };
+            arguments.insert("children".to_owned(), json!(most));
             validate_api_args(name, &arguments)?;
             let answer = game::call(pick, name, Value::Object(arguments))?;
             let answer = game::fewer_children(answer.get(), name == "entity", most);
@@ -2346,21 +2347,8 @@ mod tests {
             ),
             ("input", "input", fields!(gg_api::Input), &[], &[]),
             ("press", "press", fields!(gg_api::Press), &[], &[]),
-            // gg cuts each entity's child IDs to `children`.
-            (
-                "entities",
-                "entities",
-                fields!(gg_api::Entities),
-                &[],
-                &["children"],
-            ),
-            (
-                "entity",
-                "entity",
-                fields!(gg_api::Entity),
-                &[],
-                &["children"],
-            ),
+            ("entities", "entities", fields!(gg_api::Entities), &[], &[]),
+            ("entity", "entity", fields!(gg_api::Entity), &[], &[]),
             ("get", "get", fields!(gg_api::Field), &[], &[]),
             ("types", "types", fields!(gg_api::Describe), &[], &[]),
             ("assets", "assets", fields!(gg_api::Assets), &[], &[]),
@@ -2475,7 +2463,7 @@ mod tests {
     #[test]
     fn fields_are_listed_as_serde_refuses_an_unknown_one() {
         assert_eq!(fields!(gg_api::Step), ["ticks"]);
-        assert_eq!(fields!(gg_api::Entity), ["id"]);
+        assert_eq!(fields!(gg_api::Entity), ["id", "children"]);
         assert_eq!(set_fields(), ["id", "component", "path", "value"]);
     }
 

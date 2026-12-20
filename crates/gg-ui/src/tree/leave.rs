@@ -77,6 +77,7 @@ pub(super) fn depart(ui: &mut UiState) {
                     end: leaving.nodes.len() as u32,
                     before: gone.end,
                     opacity: opacity(old, at),
+                    scale: layout::scale_above(old, at as usize),
                     done: false,
                 },
                 home: (node.parent).map(|parent| old.nodes[parent as usize].ident),
@@ -155,7 +156,12 @@ fn moved(old: &Tree, top: u32) -> Vec2 {
         return layout::moved_above(old, at);
     }
     let own = old.glide[at] + old.shown[at].offset;
-    old.rects[at].middle() - old.base[at].middle() - own
+    let scale = layout::scale_above(old, at);
+    if scale > 1e-6 {
+        old.rects[at].middle() / scale - old.base[at].middle() - own
+    } else {
+        Vec2::ZERO
+    }
 }
 
 /// Appends the nodes `gone` of `old` to `leaving`, with how each goes to `going`.
@@ -236,6 +242,14 @@ fn copy(
             append(&mut leaving.wrapped, lines)
         });
         leaving.lines.push(lines);
+        let old_soft = &old.line_soft[at];
+        let soft_start = leaving.soft_breaks.len() as u32;
+        leaving
+            .soft_breaks
+            .extend_from_slice(&old.soft_breaks[old_soft.start as usize..old_soft.end as usize]);
+        leaving
+            .line_soft
+            .push(soft_start..leaving.soft_breaks.len() as u32);
     }
 }
 
@@ -272,6 +286,8 @@ pub(super) fn sweep(ui: &mut UiState) {
         text,
         wrapped,
         lines,
+        soft_breaks,
+        line_soft,
         highlights,
         binds,
         ..
@@ -286,9 +302,22 @@ pub(super) fn sweep(ui: &mut UiState) {
     }
     keep(nodes, &swept);
     keep(lines, &swept);
+    keep(line_soft, &swept);
     let texts = nodes.iter_mut().map(|node| &mut node.text);
     pack(text, &mut binds.spare, texts);
     pack(wrapped, &mut binds.spare, lines.iter_mut().flatten());
+    let mut write = 0usize;
+    for range in line_soft.iter_mut() {
+        let src = range.start as usize..range.end as usize;
+        let len = src.len();
+        debug_assert!(src.start >= write);
+        if len > 0 {
+            soft_breaks.copy_within(src, write);
+        }
+        *range = write as u32..(write + len) as u32;
+        write += len;
+    }
+    soft_breaks.truncate(write);
     highlights.retain(|highlight| swept[highlight.node as usize] != DROPPED);
     for (which, highlight) in highlights.iter_mut().enumerate() {
         place(&mut highlight.node);

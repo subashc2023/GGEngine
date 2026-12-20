@@ -63,11 +63,17 @@ mod imp {
     /// The most entities a page of the list asks for, which is the most `entities` lists.
     pub(super) const PAGE: usize = 10_000;
 
+    /// The per-entity child ID cap `Ask::List` sends to protocol >= 9 engines; overflow children
+    /// are reconstructed from `parent` links once all pages arrive.
+    const LIST_CHILDREN: usize = 64;
+
     /// A game's world, as the tool API gives it, with what's been asked of it.
     pub(in super::super) struct Remote {
         /// The client it is to the game, the author of its edits.
         client: String,
         connection: Option<Connection>,
+        /// The tool API protocol revision the connected game speaks, if known.
+        protocol: Option<u32>,
         /// Why the world isn't shown (`None` once connected).
         ///
         /// `troubles` holds why the last read of each [`Of`] kind failed, until one of that kind
@@ -154,9 +160,10 @@ mod imp {
         heard: Receiver<Heard>,
     }
 
-    /// What the connection's thread hears: it connected, or couldn't, or an answer.
+    /// What the connection's thread hears: it connected (with its protocol revision), or couldn't,
+    /// or an answer.
     enum Heard {
-        Connected,
+        Connected(Option<u32>),
         Failed(Failure),
         Answer(Result<String, Failure>),
     }
@@ -303,6 +310,7 @@ mod imp {
             Self {
                 client: client.to_owned(),
                 connection: None,
+                protocol: None,
                 state: Some(NOT_SERVING.to_owned()),
                 troubles: Default::default(),
                 types: Types::default(),
@@ -352,6 +360,7 @@ mod imp {
             self.gestures = gestures;
             self.generation = generation + 1;
             if let Some(session) = session {
+                self.protocol = session.protocol;
                 self.connection = Some(connect(session, self.client.clone()));
                 self.state = Some("Reaching the game".to_owned());
             }
@@ -396,7 +405,10 @@ mod imp {
             }
             while let Some(connection) = &self.connection {
                 match connection.heard.try_recv() {
-                    Ok(Heard::Connected) => self.state = None,
+                    Ok(Heard::Connected(protocol)) => {
+                        self.protocol = protocol;
+                        self.state = None;
+                    }
                     Ok(Heard::Failed(failure)) => {
                         self.state = Some(format!("Can't reach the game: {failure}"));
                         self.connection = None;
@@ -675,6 +687,7 @@ mod imp {
             };
             // Entities coming and going between pages may move one to the next page: list it once.
             let mut seen = HashSet::new();
+            let mut capped = Vec::new();
             for listed in read {
                 let Ok(id) = listed.id.parse::<EntityId>() else {
                     continue;
@@ -688,7 +701,11 @@ mod imp {
                     list.root_at.insert(id, list.roots.len());
                     list.roots.push(id);
                 }
-                list.by_id.insert(id, list.entities.len());
+                let index = list.entities.len();
+                if listed.children_more > 0 {
+                    capped.push(index);
+                }
+                list.by_id.insert(id, index);
                 list.entities.push(Known {
                     id,
                     name: listed.name,
@@ -700,6 +717,36 @@ mod imp {
                     bounds: None,
                     instance: None,
                 });
+            }
+            if !capped.is_empty() {
+                let mut prefixes: HashMap<usize, HashSet<EntityId>> = capped
+                    .iter()
+                    .map(|&index| {
+                        let existing: HashSet<EntityId> =
+                            list.entities[index].children.iter().copied().collect();
+                        (index, existing)
+                    })
+                    .collect();
+                let links: Vec<(usize, EntityId)> = list
+                    .entities
+                    .iter()
+                    .filter_map(|entity| {
+                        let parent = entity.parent?;
+                        let &parent_index = list.by_id.get(&parent)?;
+                        prefixes
+                            .contains_key(&parent_index)
+                            .then_some((parent_index, entity.id))
+                    })
+                    .collect();
+                for (parent_index, child_id) in links {
+                    if prefixes
+                        .get_mut(&parent_index)
+                        .expect("checked above")
+                        .insert(child_id)
+                    {
+                        list.entities[parent_index].children.push(child_id);
+                    }
+                }
             }
             let described = |name: &String| self.types.find(name).is_some();
             let mut named = list.entities.iter().flat_map(|entity| &entity.components);
@@ -1213,15 +1260,24 @@ mod imp {
             match ask {
                 Ask::Types => Some(("types".to_owned(), JsonValue::Null)),
                 Ask::List { skip } => {
-                    let params = match (skip, self.list_revision) {
+                    let mut params = match (skip, self.list_revision) {
                         (0, revision) if revision != 0 => {
                             json!({"skip": 0, "take": PAGE, "since": revision})
                         }
                         _ => json!({"skip": skip, "take": PAGE}),
                     };
+                    if self.protocol.is_some_and(|protocol| protocol >= 9) {
+                        params["children"] = json!(LIST_CHILDREN);
+                    }
                     Some(("entities".to_owned(), params))
                 }
-                Ask::Entity(of) => Some(("entity".to_owned(), json!({"id": id(of)}))),
+                Ask::Entity(of) => {
+                    let mut params = json!({"id": id(of)});
+                    if self.protocol.is_some_and(|protocol| protocol >= 9) {
+                        params["children"] = json!(0);
+                    }
+                    Some(("entity".to_owned(), params))
+                }
                 Ask::Edits => Some(("edits".to_owned(), json!({"author": self.client}))),
                 &Ask::Set {
                     ref sets,
@@ -1409,7 +1465,18 @@ mod imp {
         }
 
         fn children(&self, id: EntityId) -> Box<dyn Iterator<Item = EntityId> + '_> {
-            let children = self.known(id).map(|entity| entity.children.iter().copied());
+            // Prefer the entity list over `picked` because protocol >= 9 `entity` asks for
+            // `children: 0`, while the list holds the full (reconstructed) hierarchy.
+            let entity = self
+                .list
+                .by_id
+                .get(&id)
+                .map(|&at| &self.list.entities[at])
+                .or_else(|| match &self.picked {
+                    Some((of, Some(entity))) if *of == id => Some(entity),
+                    _ => None,
+                });
+            let children = entity.map(|entity| entity.children.iter().copied());
             Box::new(children.into_iter().flatten())
         }
 
@@ -1535,7 +1602,8 @@ mod imp {
                 let _ = hear.send(Heard::Failed(failure));
                 return;
             }
-            if hear.send(Heard::Connected).is_err() {
+            let protocol = connection.welcome().protocol;
+            if hear.send(Heard::Connected(protocol)).is_err() {
                 return;
             }
             for (method, params) in asked {
@@ -1619,6 +1687,7 @@ mod imp {
                         .iter()
                         .map(|&child| id(child).to_string())
                         .collect(),
+                    children_more: 0,
                     components: Vec::new(),
                     fields: serde_json::Map::new(),
                 });
@@ -2443,6 +2512,91 @@ mod imp {
             remote.queued.push_back(Ask::Step(Step::Undo));
             remote.send(Pass::default(), &mut inspector);
             assert!(link.idle(), "never to be sent");
+        }
+
+        /// On protocol >= 9, `Ask::List` sends `children: 64`, `Ask::Entity` sends `children: 0`,
+        /// `Remote::listed` reconstructs overflow children from `parent` links without duplicating
+        /// the prefix, and `Remote::children` prefers the list over `picked`.
+        #[test]
+        fn protocol_9_caps_children_and_reconstructs_overflow_from_parent_links() {
+            let mut remote = Remote::new("editor");
+            // Older protocol (< 9): omits `children` on both `entities` and `entity`.
+            remote.protocol = Some(8);
+            assert_eq!(
+                remote.request(&Ask::List { skip: 0 }),
+                Some(("entities".to_owned(), json!({"skip": 0, "take": PAGE})))
+            );
+            assert_eq!(
+                remote.request(&Ask::Entity(id(1))),
+                Some(("entity".to_owned(), json!({"id": id(1).to_string()})))
+            );
+
+            // Protocol >= 9: sends `children: 64` for `entities` and `children: 0` for `entity`.
+            remote.protocol = Some(9);
+            assert_eq!(
+                remote.request(&Ask::List { skip: 0 }),
+                Some((
+                    "entities".to_owned(),
+                    json!({"skip": 0, "take": PAGE, "children": LIST_CHILDREN})
+                ))
+            );
+            assert_eq!(
+                remote.request(&Ask::Entity(id(1))),
+                Some((
+                    "entity".to_owned(),
+                    json!({"id": id(1).to_string(), "children": 0})
+                ))
+            );
+
+            // Server sends parent with only 2 of its 5 children and `children_more: 3`.
+            let parent = id(1);
+            let mut entities = vec![gg_api::Listed {
+                id: parent.to_string(),
+                name: Some("Root".to_owned()),
+                parent: None,
+                children: vec![id(4).to_string(), id(2).to_string()],
+                children_more: 3,
+                components: Vec::new(),
+                fields: serde_json::Map::new(),
+            }];
+            for n in 2..=6 {
+                entities.push(gg_api::Listed {
+                    id: id(n).to_string(),
+                    name: None,
+                    parent: Some(parent.to_string()),
+                    children: Vec::new(),
+                    children_more: 0,
+                    components: Vec::new(),
+                    fields: serde_json::Map::new(),
+                });
+            }
+            let list = gg_api::EntityList {
+                total: entities.len(),
+                entities,
+                types: 0,
+                revision: 3,
+                unchanged: false,
+            };
+            remote.listed(0, Ok(serde_json::to_string(&list).expect("json")));
+            assert_eq!(
+                remote.request(&Ask::List { skip: 0 }),
+                Some((
+                    "entities".to_owned(),
+                    json!({"skip": 0, "take": PAGE, "since": 3, "children": LIST_CHILDREN})
+                ))
+            );
+            // Server prefix order [4, 2] is preserved and remaining children [3, 5, 6] are appended.
+            let got: Vec<EntityId> = remote.children(parent).collect();
+            assert_eq!(got, [id(4), id(2), id(3), id(5), id(6)]);
+
+            // Even after `entity` returns `children: []` for the picked entity, `children()` still
+            // returns the full list hierarchy.
+            let picked_json = format!(
+                r#"{{"id":"{parent}","name":"Root","parent":null,"children":[],"children_more":5,"components":{{}}}}"#
+            );
+            remote.entity(parent, Ok(picked_json), Some(parent));
+            let got_after_pick: Vec<EntityId> = remote.children(parent).collect();
+            assert_eq!(got_after_pick, [id(4), id(2), id(3), id(5), id(6)]);
         }
     }
 }

@@ -1,5 +1,6 @@
 //! The log of the edits applied to a world: what undo and redo step through.
 
+use std::collections::VecDeque;
 use std::iter;
 use std::sync::Arc;
 
@@ -19,6 +20,14 @@ use crate::reflect::Value;
 /// Past it, the oldest goes with what it kept, as other editors' undo stacks drop theirs. So a long
 /// session's log, and the entities its entries keep, don't grow without bound.
 pub(crate) const MOST_DONE: usize = 1_000;
+
+/// The most content bytes of done entries a log retains before dropping the oldest done entries
+/// (while always keeping the newest done entry).
+pub(crate) const MOST_DONE_BYTES: u64 = 64 << 20;
+
+/// Fixed content-only overhead constants for deterministic log byte accounting.
+const ENTRY_HEADER_BYTES: u64 = 128;
+const FIELD_MARK_BASE_BYTES: u64 = 48;
 
 /// The edits applied to a world, in order, each with its operations and what undoes them.
 ///
@@ -66,7 +75,11 @@ pub(crate) const MOST_DONE: usize = 1_000;
 /// So the author whose value it puts back can still undo theirs.
 pub struct Log {
     /// Applied and not undone, the first applied first.
-    done: Vec<Entry>,
+    done: VecDeque<Entry>,
+    /// Deterministic content bytes retained across `done`.
+    done_bytes: u64,
+    /// Byte ceiling for `done` past which oldest entries are evicted while `done.len() > 1`.
+    most_bytes: u64,
     /// Undone, the last undone last.
     undone: Vec<Entry>,
     /// Whether the last entry done is a gesture still going. [`amend`](Self::amend) merges sets
@@ -76,7 +89,8 @@ pub struct Log {
     id: u64,
     /// How refusals name it, if it has a name.
     name: Option<Arc<str>>,
-    /// How many entries done went for [`MOST_DONE`], the oldest first ([`first`](Self::first)).
+    /// How many entries done went for [`MOST_DONE`] or [`MOST_DONE_BYTES`], the oldest first
+    /// ([`first`](Self::first)).
     dropped: usize,
 }
 
@@ -84,7 +98,9 @@ impl Default for Log {
     /// An empty log, which refusals name as another author.
     fn default() -> Self {
         Log {
-            done: Vec::new(),
+            done: VecDeque::new(),
+            done_bytes: 0,
+            most_bytes: MOST_DONE_BYTES,
             undone: Vec::new(),
             open: false,
             id: authored::next_log(),
@@ -113,6 +129,32 @@ struct Entry {
     /// Each field it set, in applied order, with the mark the field had before. Its undo puts that
     /// mark back.
     fields: Vec<(Field, Option<Mark>)>,
+    /// Deterministic content bytes retained by this entry.
+    bytes: u64,
+}
+
+impl Entry {
+    /// Deterministic content-only byte estimate for this entry, reading no capacities or host sizes.
+    fn retained_bytes(&self, world: &World) -> u64 {
+        let ops = self
+            .operations
+            .iter()
+            .fold(0u64, |acc, op| acc.saturating_add(ops::operation_bytes(op)));
+        let inverses = self.inverses.iter().fold(0u64, |acc, inv| {
+            acc.saturating_add(ops::inverse_bytes(inv, world))
+        });
+        let of = (self.of.len() as u64).saturating_mul(8);
+        let fields = self.fields.iter().fold(0u64, |acc, (field, _)| {
+            acc.saturating_add(FIELD_MARK_BASE_BYTES)
+                .saturating_add(field.component.len() as u64)
+                .saturating_add(field.path.len() as u64)
+        });
+        ENTRY_HEADER_BYTES
+            .saturating_add(ops)
+            .saturating_add(inverses)
+            .saturating_add(of)
+            .saturating_add(fields)
+    }
 }
 
 impl Log {
@@ -124,10 +166,24 @@ impl Log {
         }
     }
 
+    /// Deterministic content bytes currently retained by the log's done entries.
+    #[doc(hidden)]
+    pub fn done_bytes(&self) -> u64 {
+        self.done_bytes
+    }
+
+    /// Sets the byte limit for done entries, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_byte_limit(&mut self, most_bytes: u64) {
+        self.most_bytes = most_bytes;
+    }
+
     /// An empty log of the same author, which marks fields as this one does.
     fn sibling(&self) -> Self {
         Log {
-            done: Vec::new(),
+            done: VecDeque::new(),
+            done_bytes: 0,
+            most_bytes: self.most_bytes,
             undone: Vec::new(),
             open: false,
             id: self.id,
@@ -260,6 +316,7 @@ impl Log {
                 since,
                 ticks: world.ticks_begun(),
                 fields,
+                bytes: 0,
             },
         );
         self.open = false;
@@ -281,7 +338,7 @@ impl Log {
     /// Fails like [`apply_all`](Self::apply_all).
     #[doc(hidden)]
     pub fn append(&mut self, world: &mut World, operations: Vec<Operation>) -> Result<()> {
-        let Some(last) = self.done.last() else {
+        let Some(last) = self.done.back() else {
             return self.apply_all(world, operations);
         };
         if last.since != world.author_steps() || last.ticks != world.ticks_begun() {
@@ -293,11 +350,12 @@ impl Log {
             );
             return Err(Error::new(codes::OPS_LATE_APPEND, message));
         }
-        let mut last = self.done.pop().expect("an entry, as above");
+        let mut last = self.done.pop_back().expect("an entry, as above");
+        self.done_bytes = self.done_bytes.saturating_sub(last.bytes);
         let mut rest = self.sibling();
         match rest.apply_all(world, operations) {
             Ok(()) => {
-                if let Some(entry) = rest.done.pop() {
+                if let Some(entry) = rest.done.pop_back() {
                     let before = last.operations.len();
                     last.operations.extend(entry.operations);
                     last.inverses.extend(entry.inverses);
@@ -306,7 +364,10 @@ impl Log {
                     // Another append may follow at once. No other log's set came between.
                     (last.since, last.ticks) = (entry.since, entry.ticks);
                 }
-                self.done.push(last);
+                last.bytes = last.retained_bytes(world);
+                self.done_bytes = self.done_bytes.saturating_add(last.bytes);
+                self.done.push_back(last);
+                self.trim_done(world);
                 self.open = false;
                 Ok(())
             }
@@ -327,7 +388,9 @@ impl Log {
                             "can't roll back {operation} as an append to its edit is refused: \
                              {refused:#}; the edit stays applied and logged"
                         );
-                        self.done.push(last);
+                        last.bytes = last.retained_bytes(world);
+                        self.done_bytes = self.done_bytes.saturating_add(last.bytes);
+                        self.done.push_back(last);
                     }
                 }
                 Err(error)
@@ -373,7 +436,7 @@ impl Log {
         let joins = self.open
             && field.is_some()
             && !relinks
-            && self.done.last().is_some_and(|entry| {
+            && self.done.back().is_some_and(|entry| {
                 // Joining would lose another author's later set of a field the entry sets or
                 // makes false to both undos. The gesture's undo would put back what came before
                 // it, and theirs what the gesture had set.
@@ -416,7 +479,7 @@ impl Log {
             log: self.id,
             step: world.author_step(),
         };
-        let entry = self.done.last_mut().expect("an entry joined");
+        let entry = self.done.back_mut().expect("an entry joined");
         for (operation, later) in operations.into_iter().zip(laters) {
             let field = ops::field_of(&operation).expect("a gesture's sets");
             for field in iter::once(field).chain(later.excluded()) {
@@ -441,6 +504,11 @@ impl Log {
                 }
             }
         }
+        let prev = entry.bytes;
+        let updated = entry.retained_bytes(world);
+        entry.bytes = updated;
+        self.done_bytes = self.done_bytes.saturating_sub(prev).saturating_add(updated);
+        self.trim_done(world);
         Ok(())
     }
 
@@ -491,7 +559,7 @@ impl Log {
 
     /// The operations of the edit [`undo`](Self::undo) undoes next.
     pub fn undoable(&self) -> Option<&[Operation]> {
-        self.done.last().map(|entry| entry.operations.as_slice())
+        self.done.back().map(|entry| entry.operations.as_slice())
     }
 
     /// The operations of the edit [`redo`](Self::redo) redoes next.
@@ -526,21 +594,21 @@ impl Log {
     #[cfg(any(feature = "dev", test))]
     #[doc(hidden)]
     pub fn copied(&self) -> Log {
-        let copied = |entries: &[Entry]| -> Vec<Entry> {
-            let entry = |entry: &Entry| Entry {
-                operations: entry.operations.clone(),
-                inverses: entry.inverses.iter().map(Inverse::copied).collect(),
-                of: entry.of.clone(),
-                scenes: entry.scenes,
-                since: entry.since,
-                ticks: entry.ticks,
-                fields: entry.fields.clone(),
-            };
-            entries.iter().map(entry).collect()
+        let copy_entry = |entry: &Entry| Entry {
+            operations: entry.operations.clone(),
+            inverses: entry.inverses.iter().map(Inverse::copied).collect(),
+            of: entry.of.clone(),
+            scenes: entry.scenes,
+            since: entry.since,
+            ticks: entry.ticks,
+            fields: entry.fields.clone(),
+            bytes: entry.bytes,
         };
         Log {
-            done: copied(&self.done),
-            undone: copied(&self.undone),
+            done: self.done.iter().map(copy_entry).collect(),
+            done_bytes: self.done_bytes,
+            most_bytes: self.most_bytes,
+            undone: self.undone.iter().map(copy_entry).collect(),
             open: self.open,
             id: self.id,
             name: self.name.clone(),
@@ -562,6 +630,7 @@ impl Log {
 
     /// Drops every entry, and what they kept, from `world`, which they were applied to.
     pub fn clear(&mut self, world: &mut World) {
+        self.done_bytes = 0;
         for dropped in self.done.drain(..).chain(self.undone.drain(..)) {
             release(world, dropped);
         }
@@ -574,16 +643,16 @@ impl Log {
     /// done. Unless `force`d, it's refused where another log set what it changes since.
     fn step(&mut self, world: &mut World, step: Step, force: bool) -> Result<bool> {
         self.open = false;
-        let from = match step {
-            Step::Undo => &mut self.done,
-            Step::Redo => &mut self.undone,
-        };
         let (doing, code, done) = match step {
             Step::Undo => ("undo", codes::OPS_UNDONE, "Undid an operation"),
             Step::Redo => ("redo", codes::OPS_REDONE, "Redid an operation"),
         };
         let scenes = world.scene_changes();
-        if let Some(entry) = from.last()
+        let peek = match step {
+            Step::Undo => self.done.back(),
+            Step::Redo => self.undone.last(),
+        };
+        if let Some(entry) = peek
             && entry.scenes != scenes
         {
             let operation = &entry.operations[0];
@@ -593,13 +662,20 @@ impl Log {
             );
             return Err(Error::new(codes::OPS_SCENE_CHANGED, message));
         }
-        let Some(entry) = from.last() else {
+        let Some(entry) = peek else {
             return Ok(false);
         };
         if !force && let Some((field, mark)) = overwritten(world, self.id, entry) {
             return Err(overwrites(world, doing, &entry.operations[0], &field, mark));
         }
-        let mut entry = from.pop().expect("an entry, as above");
+        let mut entry = match step {
+            Step::Undo => {
+                let entry = self.done.pop_back().expect("an entry, as above");
+                self.done_bytes = self.done_bytes.saturating_sub(entry.bytes);
+                entry
+            }
+            Step::Redo => self.undone.pop().expect("an entry, as above"),
+        };
         // Inverses are undone last first and redone first first. So each finds the world as the
         // one after it (or before it) left it.
         let order: Vec<usize> = match step {
@@ -637,7 +713,13 @@ impl Log {
                 entry.inverses.iter_mut().for_each(Inverse::settle);
             }
             let error = overwrites(world, doing, &entry.operations[0], &field, mark);
-            from.push(entry);
+            match step {
+                Step::Undo => {
+                    self.done_bytes = self.done_bytes.saturating_add(entry.bytes);
+                    self.done.push_back(entry);
+                }
+                Step::Redo => self.undone.push(entry),
+            }
             return Err(error);
         }
         // Exclusive fields forced over another log's set hold this step's mark, like its own
@@ -689,6 +771,10 @@ impl Log {
             }
             Step::Redo => self.push_done(world, entry),
         }
+        debug_assert_eq!(
+            self.done_bytes,
+            self.done.iter().map(|e| e.bytes).sum::<u64>()
+        );
         Ok(true)
     }
 
@@ -724,16 +810,42 @@ impl Log {
     /// Pushes `entry` as the last done, which keeps its roll-back data. The entry before lets its
     /// own data go, because no append rolls it back.
     ///
-    /// Past [`MOST_DONE`], the oldest entry done goes, and what it kept is released from `world`.
-    fn push_done(&mut self, world: &mut World, entry: Entry) {
-        if let Some(before) = self.done.last_mut() {
+    /// Past [`MOST_DONE`] or [`MOST_DONE_BYTES`] (keeping at least the newest entry), the oldest
+    /// entries done go, and what they kept is released from `world`.
+    fn push_done(&mut self, world: &mut World, mut entry: Entry) {
+        if let Some(before) = self.done.back_mut() {
             before.inverses.iter_mut().for_each(Inverse::settle);
+            let settled = before.retained_bytes(world);
+            self.done_bytes = self
+                .done_bytes
+                .saturating_sub(before.bytes)
+                .saturating_add(settled);
+            before.bytes = settled;
         }
-        self.done.push(entry);
-        if self.done.len() > MOST_DONE {
-            release(world, self.done.remove(0));
+        entry.bytes = entry.retained_bytes(world);
+        self.done_bytes = self.done_bytes.saturating_add(entry.bytes);
+        self.done.push_back(entry);
+        self.trim_done(world);
+    }
+
+    /// Evicts oldest done entries while exceeding [`MOST_DONE`] or (with more than one entry)
+    /// `self.most_bytes`.
+    fn trim_done(&mut self, world: &mut World) {
+        while self.done.len() > MOST_DONE
+            || (self.done.len() > 1 && self.done_bytes > self.most_bytes)
+        {
+            let oldest = self
+                .done
+                .pop_front()
+                .expect("at least one entry past the limit");
+            self.done_bytes = self.done_bytes.saturating_sub(oldest.bytes);
+            release(world, oldest);
             self.dropped += 1;
         }
+        debug_assert_eq!(
+            self.done_bytes,
+            self.done.iter().map(|e| e.bytes).sum::<u64>()
+        );
     }
 }
 
@@ -2186,5 +2298,173 @@ pub(super) mod tests {
         log.clear(&mut x.world);
         x.world.clear();
         assert!(!x.world.marked(c), "cleared");
+    }
+
+    #[test]
+    fn log_evicts_oldest_entries_past_byte_limit_while_keeping_newest_and_bumping_author_releases()
+    {
+        use crate::Name;
+
+        let run = || {
+            let mut world = World::seeded(41);
+            world.register::<Name>().expect("Name");
+            world.register::<Transform>().expect("Transform");
+            let mut log = Log::named("`editor`");
+            // Small byte cap: big enough for ~2 entries with 4 KiB names, too small for 3.
+            log.set_byte_limit(10_000);
+            assert_eq!(log.done_bytes(), 0);
+
+            let mut spawned_ids = Vec::new();
+            for i in 0..4usize {
+                let e = world.spawn((
+                    Name(format!("{i}:{}", "x".repeat(4096))),
+                    Transform::IDENTITY,
+                ));
+                spawned_ids.push(world.id(e).expect("id"));
+            }
+
+            // Delete #0 and #1: both fit within 10_000 bytes (no eviction yet).
+            log.apply(
+                &mut world,
+                Operation::Delete {
+                    entity: spawned_ids[0],
+                },
+            )
+            .expect("delete 0");
+            let one_entry_bytes = log.done_bytes();
+            assert!(one_entry_bytes >= 4096);
+            assert_eq!(log.first(), 0);
+            assert_eq!(world.author_releases(), 0);
+            assert_eq!(vacated(&world), 1);
+
+            log.apply(
+                &mut world,
+                Operation::Delete {
+                    entity: spawned_ids[1],
+                },
+            )
+            .expect("delete 1");
+            assert_eq!(log.edits().len(), 2);
+            assert_eq!(log.first(), 0);
+            assert!(log.done_bytes() <= 10_000);
+            assert_eq!(world.author_releases(), 0);
+            assert_eq!(vacated(&world), 2);
+
+            // Delete #2 pushes `done_bytes > 10_000`: oldest entry (#0) is evicted and released,
+            // bumping `author_releases` WITHOUT extra `author_steps` beyond the apply itself.
+            let steps_before = world.author_steps();
+            let releases_before = world.author_releases();
+            log.apply(
+                &mut world,
+                Operation::Delete {
+                    entity: spawned_ids[2],
+                },
+            )
+            .expect("delete 2");
+            assert_eq!(log.first(), 1, "oldest entry evicted");
+            assert_eq!(log.edits().len(), 2);
+            assert!(log.done_bytes() <= 10_000);
+            assert_eq!(vacated(&world), 2, "evicted delete released its slot");
+            assert!(world.author_releases() > releases_before);
+            assert_eq!(
+                world.author_steps(),
+                steps_before + 1,
+                "release did not bump author_steps"
+            );
+
+            // A single entry larger than `most_bytes` is still kept (newest entry never evicted).
+            let huge = world.spawn((Name("y".repeat(20_000)), Transform::IDENTITY));
+            let huge_id = world.id(huge).expect("id");
+            let releases_before = world.author_releases();
+            log.apply(&mut world, Operation::Delete { entity: huge_id })
+                .expect("delete huge");
+            assert_eq!(log.edits().len(), 1, "newest oversized entry stays");
+            assert!(log.done_bytes() > 10_000);
+            assert_eq!(log.first(), 3);
+            assert!(world.author_releases() > releases_before);
+            assert_eq!(vacated(&world), 1);
+
+            // Undo moves the entry to `undone`, dropping `done_bytes` to 0; redo brings it back
+            // with the exact same byte accounting.
+            let before_undo_bytes = log.done_bytes();
+            assert!(log.undo(&mut world).expect("undone"));
+            assert_eq!(log.done_bytes(), 0);
+            assert!(log.redo(&mut world).expect("redone"));
+            assert_eq!(log.done_bytes(), before_undo_bytes);
+
+            // `append` and `amend` update `done_bytes` accurately and trigger eviction when
+            // exceeding the cap across multiple entries.
+            let a = world.spawn((Name("short".into()), Transform::IDENTITY));
+            let a_id = world.id(a).expect("id");
+            log.apply(
+                &mut world,
+                Operation::Set {
+                    entity: a_id,
+                    component: "Name".into(),
+                    path: "0".into(),
+                    value: Value::String("small".into()),
+                },
+            )
+            .expect("set small");
+            // The oversized previous entry was evicted once a second entry was pushed.
+            assert_eq!(log.edits().len(), 1);
+            assert!(log.done_bytes() < 10_000);
+            let after_small = log.done_bytes();
+            log.amend(
+                &mut world,
+                Operation::Set {
+                    entity: a_id,
+                    component: "Name".into(),
+                    path: "0".into(),
+                    value: Value::String("z".repeat(12_000)),
+                },
+            )
+            .expect("amend big");
+            assert!(log.done_bytes() > after_small);
+            assert_eq!(log.edits().len(), 1);
+
+            log.append(
+                &mut world,
+                vec![Operation::Set {
+                    entity: a_id,
+                    component: "Name".into(),
+                    path: "0".into(),
+                    value: Value::String("w".repeat(100)),
+                }],
+            )
+            .expect("append");
+            assert_eq!(log.edits().len(), 1);
+            assert!(log.done_bytes() > 12_000);
+
+            // `copied` preserves `done_bytes` and `most_bytes`.
+            let copy = log.copied();
+            assert_eq!(copy.done_bytes(), log.done_bytes());
+            assert_eq!(copy.most_bytes, log.most_bytes);
+
+            // Deleting #3 then calling `clear` drops `done_bytes` to 0 and bumps `author_releases`.
+            let releases_before = world.author_releases();
+            log.apply(
+                &mut world,
+                Operation::Delete {
+                    entity: spawned_ids[3],
+                },
+            )
+            .expect("delete 3");
+            let summary = (
+                log.done_bytes(),
+                log.first(),
+                log.edits().len(),
+                world.author_releases(),
+                world.hash(),
+            );
+            log.clear(&mut world);
+            assert_eq!(log.done_bytes(), 0);
+            assert!(world.author_releases() > releases_before);
+            check_ids(&world);
+            check_links(&world);
+            summary
+        };
+
+        assert_eq!(run(), run(), "byte-bounded eviction is 100% deterministic");
     }
 }

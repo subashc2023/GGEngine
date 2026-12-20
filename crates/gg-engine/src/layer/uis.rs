@@ -215,9 +215,21 @@ impl Context {
             }
             error
         });
+        if set.is_ok() {
+            self.check_theme_sounds();
+        }
         #[cfg(feature = "dev")]
         self.watch_uis(Instant::now());
         set
+    }
+
+    /// Validates every sound asset referenced by the active theme and loaded UI files without
+    /// opening audio output, warning once for each missing sound.
+    fn check_theme_sounds(&mut self) {
+        for sound in self.ui.uis.theme_sounds() {
+            let checked = self.check_ui_sound(&sound);
+            self.tell_unloaded(AssetKind::Sound, &sound, checked);
+        }
     }
 
     /// Reads the engine's own UI files, the first time, and the theme the run starts with, the
@@ -480,9 +492,11 @@ impl Context {
     ///
     /// [`Uis::reload`]: game_ui::Uis::reload
     #[cfg(feature = "dev")]
-    pub(super) fn reload_ui(&mut self, watch: usize, text: &str) {
+    pub(crate) fn reload_ui(&mut self, watch: usize, text: &str) {
         let (files, root) = (&self.project.files, self.project.root.as_deref());
-        self.ui.uis.reload(watch, text, files, root);
+        if self.ui.uis.reload(watch, text, files, root) {
+            self.check_theme_sounds();
+        }
         self.watch_uis(Instant::now());
     }
 }

@@ -216,11 +216,7 @@ impl Fields<'_> {
                 Some(Value::F32(x as f32))
             }
             (Type::F64, &Value::F64(x)) => float(ui, x, meta, false).map(Value::F64),
-            (Type::String, Value::String(text)) => {
-                let mut text = text.clone();
-                let changed = ui.text_edit_singleline(&mut text).changed();
-                changed.then_some(Value::String(text))
-            }
+            (Type::String, Value::String(text)) => self.string(ui, text, path),
             (Type::Vec2, &Value::Vec2(v)) => {
                 let v = self.vector(ui, slot, v.as_dvec2().to_array(), path, whole, true)?;
                 Some(Value::Vec2(Vec2::from(v.map(|x| x as f32))))
@@ -258,6 +254,45 @@ impl Fields<'_> {
             }
             _ => opaque(ui),
         }
+    }
+
+    /// Draws a string field inline up to [`MAX_INLINE_STRING`](super::MAX_INLINE_STRING) bytes,
+    /// or as a collapsed single-line preview with an opt-in full editor for longer strings.
+    fn string(&self, ui: &mut egui::Ui, text: &str, path: &str) -> Option<Value> {
+        if text.len() <= super::MAX_INLINE_STRING {
+            let mut text = text.to_owned();
+            let changed = ui.text_edit_singleline(&mut text).changed();
+            return changed.then_some(Value::String(text));
+        }
+        let state_id = egui::Id::unique(("inspector_long_string", self.component, path));
+        let expanded = ui
+            .ctx()
+            .data(|data| data.get_temp::<Option<EntityId>>(state_id))
+            .flatten()
+            == Some(self.entity);
+        if !expanded {
+            let preview = super::preview_string(text, super::MAX_INLINE_STRING);
+            let single = preview.replace("\r\n", " ").replace(['\n', '\r'], " ");
+            let shown = format!("{single} ({} bytes)", text.len());
+            ui.horizontal(|ui| {
+                if ui.button("Edit full").clicked() {
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(state_id, Some(self.entity)));
+                }
+                ui.add(egui::Label::new(shown).truncate());
+            });
+            return None;
+        }
+        let mut owned = text.to_owned();
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            if ui.button("Collapse").clicked() {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp::<Option<EntityId>>(state_id, None));
+            }
+            changed = ui.text_edit_singleline(&mut owned).changed();
+        });
+        changed.then_some(Value::String(owned))
     }
 
     /// Draws `given`, the values of `fields` at `path`, a row each, with the doc on the name.
@@ -1058,5 +1093,153 @@ fn makeable(made: Value) -> Result<Value, String> {
             reflect::make_opaque(&made).map_err(|error| reflect::within(error, &at).to_string())
         }
         None => Ok(made),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::World;
+    use crate::inspector::entities::row_label;
+    use crate::inspector::{MAX_INLINE_STRING, preview_string};
+
+    #[test]
+    fn preview_string_truncates_on_utf8_char_boundaries() {
+        let short = "hello world";
+        assert!(matches!(
+            preview_string(short, MAX_INLINE_STRING),
+            Cow::Borrowed(s) if s == short
+        ));
+
+        // 1 ASCII byte + 100 4-byte emoji => byte 256 falls inside a 4-byte char (253..257).
+        let long = format!("a{}", "🦀".repeat(100));
+        let preview = preview_string(&long, MAX_INLINE_STRING);
+        assert!(matches!(preview, Cow::Owned(_)));
+        let stripped = preview.strip_suffix('…').expect("ends with ellipsis");
+        assert_eq!(stripped.len(), 253);
+        assert_eq!(stripped, &long[..253]);
+
+        // Entity row_label truncates before collapsing newlines.
+        let mut world = World::default();
+        let entity = world.spawn(crate::Name(format!("line1\n{}", "b".repeat(500))));
+        let id = world.id(entity).expect("alive");
+        let label = row_label(&world, id).text().to_owned();
+        assert!(!label.contains('\n'), "{label:?}");
+        assert!(label.ends_with('…'), "{label:?}");
+        assert!(label.len() <= MAX_INLINE_STRING + '…'.len_utf8());
+    }
+
+    #[test]
+    fn long_string_field_defaults_collapsed_and_toggles_expand_collapse_and_resets_on_entity_switch()
+     {
+        let world = World::default();
+        let types = Types::default();
+        let entity_a = EntityId::new(1).expect("nonzero");
+        let entity_b = EntityId::new(2).expect("nonzero");
+        let long = Value::String("x".repeat(MAX_INLINE_STRING + 64));
+        let meta = Meta::default();
+        let slot = Slot {
+            ty: &Type::String,
+            meta: &meta,
+            default: None,
+        };
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 200.0));
+        let run_pass = |entity: EntityId, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut edits = Vec::new();
+            let mut ops = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut fields = Fields {
+                    world: &world,
+                    types: &types,
+                    entity,
+                    component: "Note",
+                    refusals: &[],
+                    edits: &mut edits,
+                    waiting: &[],
+                    overridden: &[],
+                    prefab: "",
+                    operations: &mut ops,
+                };
+                egui::Area::new(egui::Id::unique("test_fields"))
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_max_width(500.0);
+                        let _ = fields.value(ui, slot, &long, "body", false);
+                    });
+            });
+            output.textures_delta.clear();
+            crate::testing::painted(&output.shapes)
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let click = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+
+        // Two warm-up passes so the Area sizes and places its widgets.
+        let _ = run_pass(entity_a, Vec::new());
+        let texts = run_pass(entity_a, Vec::new());
+        let edit_pos = texts
+            .iter()
+            .find(|(text, _)| text == "Edit full")
+            .map(|(_, rect)| rect.center())
+            .expect("collapsed default shows Edit full");
+        assert!(
+            texts.iter().any(|(text, _)| text.contains("bytes)")),
+            "preview shows byte count: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(text, _)| text == "Collapse"),
+            "not expanded yet: {texts:?}"
+        );
+
+        // Clicking "Edit full" expands the full text edit and shows "Collapse".
+        let _ = run_pass(entity_a, click(edit_pos));
+        let texts = run_pass(entity_a, Vec::new());
+        let collapse_pos = texts
+            .iter()
+            .find(|(text, _)| text == "Collapse")
+            .map(|(_, rect)| rect.center())
+            .expect("expanded state shows Collapse");
+        assert!(!texts.iter().any(|(text, _)| text == "Edit full"));
+
+        // Switching to another entity auto-collapses.
+        let texts_b = run_pass(entity_b, Vec::new());
+        assert!(texts_b.iter().any(|(text, _)| text == "Edit full"));
+        assert!(!texts_b.iter().any(|(text, _)| text == "Collapse"));
+
+        // Returning to entity A still shows Collapse until explicitly collapsed.
+        let _ = run_pass(entity_a, Vec::new());
+        let _ = run_pass(entity_a, click(collapse_pos));
+        let texts = run_pass(entity_a, Vec::new());
+        assert!(texts.iter().any(|(text, _)| text == "Edit full"));
+        assert!(!texts.iter().any(|(text, _)| text == "Collapse"));
     }
 }

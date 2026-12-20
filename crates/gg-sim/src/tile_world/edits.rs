@@ -102,6 +102,38 @@ fn digest(key: ChunkKey, tiles: &[(u16, char)]) -> u64 {
     })
 }
 
+/// Calls `visit(place)` for every tile whose edit differs between two sorted chunk slices.
+fn diff_tiles(now: &[(u16, char)], was: &[(u16, char)], mut visit: impl FnMut(u16)) {
+    let (mut i, mut j) = (0, 0);
+    while i < now.len() && j < was.len() {
+        let (ap, ac) = now[i];
+        let (bp, bc) = was[j];
+        match ap.cmp(&bp) {
+            std::cmp::Ordering::Less => {
+                visit(ap);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                visit(bp);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                if ac != bc {
+                    visit(ap);
+                }
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    for &(place, _) in &now[i..] {
+        visit(place);
+    }
+    for &(place, _) in &was[j..] {
+        visit(place);
+    }
+}
+
 /// Stable-sorts `tiles` by place and collapses duplicate places, keeping the last symbol for each.
 fn compact_tiles(tiles: &mut Vec<(u16, char)>) {
     tiles.sort_by_key(|&(place, _)| place);
@@ -261,6 +293,63 @@ impl TileEdits {
                     std::cmp::Ordering::Equal => {
                         if !Arc::ptr_eq(x, y) && x.tiles != y.tiles {
                             out.push(a.key());
+                        }
+                        now.next();
+                        was.next();
+                    }
+                },
+            }
+        }
+    }
+
+    /// Calls `visit(key, place)` for every tile whose edit differs between `self` and `before`, in
+    /// chunk order and place order, without allocating.
+    pub(crate) fn for_each_changed_place(
+        &self,
+        before: &Self,
+        mut visit: impl FnMut(ChunkKey, u16),
+    ) {
+        if Arc::ptr_eq(&self.chunks, &before.chunks) {
+            return;
+        }
+        let mut now = self.chunks.iter().peekable();
+        let mut was = before.chunks.iter().peekable();
+        loop {
+            match (now.peek(), was.peek()) {
+                (None, None) => break,
+                (Some(&(key, delta)), None) => {
+                    let key = key.key();
+                    for &(place, _) in &delta.tiles {
+                        visit(key, place);
+                    }
+                    now.next();
+                }
+                (None, Some(&(key, delta))) => {
+                    let key = key.key();
+                    for &(place, _) in &delta.tiles {
+                        visit(key, place);
+                    }
+                    was.next();
+                }
+                (Some(&(a, x)), Some(&(b, y))) => match a.cmp(b) {
+                    std::cmp::Ordering::Less => {
+                        let key = a.key();
+                        for &(place, _) in &x.tiles {
+                            visit(key, place);
+                        }
+                        now.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        let key = b.key();
+                        for &(place, _) in &y.tiles {
+                            visit(key, place);
+                        }
+                        was.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if !Arc::ptr_eq(x, y) {
+                            let key = a.key();
+                            diff_tiles(&x.tiles, &y.tiles, |place| visit(key, place));
                         }
                         now.next();
                         was.next();

@@ -2305,7 +2305,7 @@ fn a_sort_of_strings_allocates_only_as_its_list_outgrows_those_before() {
 fn a_read_by_a_string_names_its_first_bytes() {
     let lua = mlua::Lua::new();
     let key = Lua_::String(lua.create_string("k".repeat(1 << 20)).expect("a string"));
-    let Err(error) = super::fields::field_of(&[], &key) else {
+    let Err(error) = super::fields::field_of(&std::collections::BTreeMap::new(), &key) else {
         panic!("a string is no field's handle")
     };
     let message = error.to_string();
@@ -2390,7 +2390,7 @@ fn a_type_s_handles_share_one_copy_of_its_name() {
     // How many handles `host` keeps, and how many copies of their types' names.
     let kept = |host: &Host| {
         let fields = host.shared.fields.borrow();
-        let names: std::collections::BTreeSet<*const u8> = (fields.iter())
+        let names: std::collections::BTreeSet<*const u8> = (fields.values())
             .map(|field| field.component.as_ptr())
             .collect();
         (fields.len(), names.len())
@@ -2706,7 +2706,7 @@ fn errors_name_declared_types_and_fields_by_their_first_bytes() {
     globals.raw_set("F", far.as_str()).expect("a global");
     let kept = called::<()>(&mut host, &mut world, "W = gg.component(w)", ());
     kept.expect("reached");
-    for field in host.shared.fields.get_mut() {
+    for field in host.shared.fields.get_mut().values_mut() {
         field.id = None;
     }
     let text = "local ok, error = pcall(function() e[W[F]] = 1 end)\nreturn ok, tostring(error)";
@@ -4017,8 +4017,8 @@ fn tables_of_a_type_s_handles_share_its_names() {
     let list = named.values().next().expect("one list");
     assert_eq!(
         std::sync::Arc::strong_count(list),
-        18,
-        "one list, 17 tables'"
+        2,
+        "one list, one shared metatable"
     );
 }
 
@@ -7118,11 +7118,9 @@ fn a_load_pays_for_its_save() {
 }
 
 /// `gg.find` and `gg.each` pay as if their index were made afresh at each pass: for a sort of
-/// what they read after the world's rows changed. A loop that spawns and then finds or lists among
-/// 10,000 entities runs past its budget, and finds and lists in a pass where nothing changed cost
-/// little.
-///
-/// Where they paid for the name alone, each loop sorted or scanned 10,000 entities 100 times.
+/// what they read after the relevant component changed. A loop that spawns a named entity and
+/// calls `gg.find`, or spawns a `Crowd` and calls `gg.each`, among 10,000 entities runs past its
+/// budget, while spawning unnamed `Crowd` entities leaves `gg.find` cheap.
 #[test]
 fn finding_after_a_change_pays_for_a_sort() {
     use crate::Name;
@@ -7136,11 +7134,17 @@ fn finding_after_a_change_pays_for_a_sort() {
         world.spawn((Crowd, Name(format!("n{i}"))));
     }
     let mut host = Host::new(None).expect("Luau starts");
-    for call in ["local e = gg.find(\"n7\")", "local l = gg.each(\"Crowd\")"] {
-        let looped = format!("for i = 1, 100 do gg.spawn({{ Crowd = {{}} }}) {call} end");
+    for (spawn, call) in [
+        ("{ Name = \"x\" }", "local e = gg.find(\"n7\")"),
+        ("{ Crowd = {} }", "local l = gg.each(\"Crowd\")"),
+    ] {
+        let looped = format!("for i = 1, 100 do gg.spawn({spawn}) {call} end");
         let ran = called::<()>(&mut host, &mut world, &looped, ());
         assert!(over(&ran), "{call}: {ran:?}");
     }
+    let unnamed_finds = "for i = 1, 100 do gg.spawn({ Crowd = {} }) local e = gg.find(\"n7\") end";
+    called::<()>(&mut host, &mut world, unnamed_finds, ())
+        .expect("unnamed spawns do not invalidate gg.find");
     let finds = "for i = 1, 2000 do local e = gg.find(\"n7\") end";
     called::<()>(&mut host, &mut world, finds, ()).expect("unchanged finds fit");
     let lists = "for i = 1, 2 do local l = gg.each(\"Crowd\") end";
@@ -7855,9 +7859,8 @@ fn drawn_and_undrawn_worlds_pay_alike() {
     }
 }
 
-/// A mod's type that hears happenings pays first for its walk of the tick's, as one that receives
-/// events does: a mod's hundred types with `crafted`, among 50,000 crafts none of them made, run
-/// past the mod's budget. Where the walks were unpaid, they compared 5 million happenings.
+/// A mod's type that hears happenings skips in O(1) when it has no entities, and when populated
+/// pays deterministically for `min(n_rows, n_happenings)` before matching.
 #[test]
 fn a_mod_s_walk_of_happenings_pays_first() {
     use crate::grant::Grant;
@@ -7880,6 +7883,24 @@ fn a_mod_s_walk_of_happenings_pays_first() {
         world.happened(Happening::Crafted { machine });
     }
     world.turn_happenings();
+    let _ = logged.codes.try_iter().count();
+    modded.run(&mut world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.is_empty(), "zero-row types skip in O(1): {codes:?}");
+    assert_eq!(modded.shared.budget.get(), BUDGET);
+
+    // Populated types pay `hooks::passed(min(n_rows, n_happenings))` and fail past budget.
+    for _ in 0..40 {
+        let holder = world.spawn(());
+        for t in 0..100 {
+            world.add_default(holder, &format!("H{t}")).expect("added");
+        }
+    }
+    for _ in 0..50_000 {
+        world.happened(Happening::Crafted { machine });
+    }
+    world.turn_happenings();
+    modded.shared.whole = 500;
     let _ = logged.codes.try_iter().count();
     modded.run(&mut world);
     let codes: Vec<String> = logged.codes.try_iter().collect();
@@ -7930,7 +7951,8 @@ fn deliveries_pay_where_they_re_made() {
         .expect("a field");
     assert_eq!(heard, Value::Bool(false));
 
-    // A mod's types walking events sent to none of them.
+    // A mod's types walking events sent to none of them: 0-row types skip in O(1), while
+    // populated types pay `hooks::passed(min(n_rows, n_events))` and fail past budget.
     let mut world = World::default();
     let grant = Grant::parse(["read"]).expect("a grant");
     let held = Held::new("listener".to_owned(), grant);
@@ -7949,9 +7971,25 @@ fn deliveries_pay_where_they_re_made() {
     world.turn_events();
     let _ = codes();
     modded.run(&mut world);
+    assert!(codes().is_empty(), "zero-row types skip in O(1)");
+    assert_eq!(modded.shared.budget.get(), BUDGET);
+    for _ in 0..40 {
+        let holder = world.spawn(());
+        for t in 0..100 {
+            world.add_default(holder, &format!("R{t}")).expect("added");
+        }
+    }
+    for _ in 0..50_000 {
+        let sent = world.send_value(other, "e", Value::Struct(Vec::new()));
+        sent.expect("sent");
+    }
+    world.turn_events();
+    modded.shared.whole = 500;
+    let _ = codes();
+    modded.run(&mut world);
     assert!(
         codes().contains(&"script.error".to_owned()),
-        "a mod's walks"
+        "populated mod walks pay first"
     );
 
     // A mod's wide type leaving entities.
@@ -8640,5 +8678,492 @@ fn hosts_take_resolves_mutual_scripts_and_failed_load_files_rolls_back() {
     assert!(
         batch_scripts.host.borrow().scripts.is_empty(),
         "host scripts rolled back"
+    );
+}
+
+/// Repeated `gg.component` calls share the exact same read-only metatable per component type,
+/// while reloading or redeclaring the component with different fields invalidates the cached
+/// metatable cleanly.
+#[test]
+fn handle_table_metatables_are_shared_and_invalidated_on_reload() {
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let v1 = "local Spin = gg.declare(\"Spin\", { speed = 1.5 })\n\
+              function Spin.tick(entity, dt) end\n\
+              return Spin";
+    host.load(&mut world, "scripts/spin.luau", v1.to_owned())
+        .expect("loads v1");
+
+    // Repeated `gg.component` calls share the exact same metatable.
+    let (same, old_spin): (bool, mlua::Table) = called(
+        &mut host,
+        &mut world,
+        "local a = gg.component(\"Spin\")\n\
+         local b = gg.component(\"Spin\")\n\
+         return getmetatable(a) == getmetatable(b), a",
+        (),
+    )
+    .expect("checked");
+    assert!(same, "repeated gg.component shares one metatable");
+
+    // Reloading `Spin` with a new field replaces `Shared::named` and invalidates the registry cache.
+    let v2 = "local Spin = gg.declare(\"Spin\", { speed = 1.5, drag = 0.2 })\n\
+              function Spin.tick(entity, dt) end\n\
+              return Spin";
+    host.reload(&mut world, "scripts/spin.luau", v2.to_owned())
+        .expect("reloads v2");
+
+    let (changed, reused, err_msg): (bool, bool, String) = called(
+        &mut host,
+        &mut world,
+        "local old_spin = ...\n\
+         local c = gg.component(\"Spin\")\n\
+         local d = gg.component(\"Spin\")\n\
+         local ok, err = pcall(function() return c.missing end)\n\
+         assert(not ok)\n\
+         return getmetatable(old_spin) ~= getmetatable(c), \
+                getmetatable(c) == getmetatable(d), \
+                tostring(err)",
+        old_spin,
+    )
+    .expect("after reload");
+    assert!(changed, "reload invalidated old cached metatable");
+    assert!(reused, "new metatable is shared across subsequent calls");
+    assert!(
+        err_msg.contains("drag") && err_msg.contains("speed"),
+        "updated metatable lists new fields: {err_msg}"
+    );
+}
+
+/// Ordered map field handles scale cleanly past 5,000 handles and preserve deterministic
+/// collision stepping (including wrapping `u32::MAX` past `0`).
+#[test]
+fn ordered_field_handle_map_scales_and_steps_collisions_deterministically() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::fields::{Handled, bits, field_of, handle_of};
+
+    let mut world = World::default();
+    world.register::<Mover>().expect("registered");
+    let id = world.component::<Mover>().expect("id");
+    let mut fields: BTreeMap<u32, FieldRef> = BTreeMap::new();
+    let mut handled: Handled = BTreeMap::new();
+    let component: Arc<str> = Arc::from("Massive");
+
+    // Insert 5,500 handles and verify every one resolves back cleanly.
+    let mut created = Vec::with_capacity(5_500);
+    for i in 0..5_500u32 {
+        let name = format!("field_{i:05}");
+        let (h, _) = handle_of(
+            (&mut fields, &mut handled),
+            &component,
+            id,
+            (i, &name, Field::F64),
+            (true, true),
+        );
+        created.push((h, name, i));
+    }
+    assert_eq!(fields.len(), 5_500);
+    for (h, name, index) in &created {
+        let f = field_of(&fields, &Lua_::LightUserData(*h)).expect("found");
+        assert_eq!(&*f.name, name.as_str());
+        assert_eq!(f.index, *index);
+    }
+
+    // Determinism across fresh maps & collision stepping skipping 0 on wraparound.
+    let sentinel = |comp: &Arc<str>, n: &str| FieldRef {
+        component: Arc::clone(comp),
+        id: Some(id),
+        index: 0,
+        name: Arc::from(n),
+        ty: Field::Bool,
+        reads: true,
+        writes: true,
+    };
+    let mut a: BTreeMap<u32, FieldRef> = BTreeMap::new();
+    let mut b: BTreeMap<u32, FieldRef> = BTreeMap::new();
+    // Compute the uncollided hash for ("Massive", "wrap_test", Field::Bool) first.
+    let mut probe_fields = BTreeMap::new();
+    let mut probe_handled = BTreeMap::new();
+    let (base_h, _) = handle_of(
+        (&mut probe_fields, &mut probe_handled),
+        &component,
+        id,
+        (0, "wrap_test", Field::Bool),
+        (true, true),
+    );
+    let base_bits = bits(base_h) as u32;
+    // Occupy `base_bits` and `base_bits.wrapping_add(1)` in both maps, plus `u32::MAX` to test
+    // stepping deterministically.
+    for map in [&mut a, &mut b] {
+        map.insert(base_bits, sentinel(&component, "occ0"));
+        map.insert(base_bits.wrapping_add(1), sentinel(&component, "occ1"));
+        map.insert(u32::MAX, sentinel(&component, "max"));
+    }
+    let (mut ha, mut hb) = (BTreeMap::new(), BTreeMap::new());
+    let (h1, _) = handle_of(
+        (&mut a, &mut ha),
+        &component,
+        id,
+        (7, "wrap_test", Field::Bool),
+        (true, true),
+    );
+    let (h2, _) = handle_of(
+        (&mut b, &mut hb),
+        &component,
+        id,
+        (7, "wrap_test", Field::Bool),
+        (true, true),
+    );
+    assert_eq!(bits(h1), bits(h2));
+    assert_ne!(bits(h1), 0);
+    let mut expected = base_bits.wrapping_add(2);
+    if expected == 0 {
+        expected = 1;
+    }
+    if expected == u32::MAX {
+        expected = 1;
+    }
+    assert_eq!(bits(h1) as u32, expected);
+}
+
+/// Multi-entity event and happening dispatch preserves exact original send/happening order across
+/// both `n_rows < n_events` (indexed binary search) and `n_events <= n_rows` (direct scan)
+/// regimes, and respects mid-delivery despawns.
+#[test]
+fn event_and_happening_index_preserves_order_in_both_regimes() {
+    use crate::happenings::Happening;
+
+    #[derive(Clone, Component)]
+    struct Log {
+        seq: String,
+    }
+
+    let script = "local Log = gg.component(\"Log\")\n\
+                  local Tag = gg.declare(\"Tag\", { label = \"\", kill = gg.entity })\n\
+                  function Tag.received(entity, name, event)\n\
+                      local log = gg.each(\"Log\")[1]\n\
+                      log[Log.seq] = log[Log.seq] .. entity[Tag.label] .. \":\" .. name .. \",\"\n\
+                      if name == \"boom\" and gg.alive(entity[Tag.kill]) then\n\
+                          gg.despawn(entity[Tag.kill])\n\
+                      end\n\
+                  end\n\
+                  function Tag.crafted(entity)\n\
+                      local log = gg.each(\"Log\")[1]\n\
+                      log[Log.seq] = log[Log.seq] .. entity[Tag.label] .. \":c,\"\n\
+                  end\n\
+                  function Tag.arrived(entity, kind)\n\
+                      local log = gg.each(\"Log\")[1]\n\
+                      log[Log.seq] = log[Log.seq] .. entity[Tag.label] .. \":a\" .. kind .. \",\"\n\
+                  end\n\
+                  function Tag.job_done(entity, worker)\n\
+                      local log = gg.each(\"Log\")[1]\n\
+                      log[Log.seq] = log[Log.seq] .. entity[Tag.label] .. \":j,\"\n\
+                  end\n\
+                  return Tag";
+
+    let mut world = World::default();
+    world.register::<Log>().expect("described");
+    let mut host = Host::new(None).expect("Luau starts");
+    host.load(&mut world, "scripts/tag.luau", script.to_owned())
+        .expect("loads");
+    let log = world.spawn(Log { seq: String::new() });
+    let noise = world.spawn(());
+    let worker = world.spawn(());
+
+    let spawn_tag = |world: &mut World, label: &str| {
+        let e = world.spawn(());
+        world.add_default(e, "Tag").expect("added");
+        world
+            .set_field(e, "Tag", "label", &Value::String(label.to_owned()))
+            .expect("label");
+        e
+    };
+    let a = spawn_tag(&mut world, "A");
+    let b = spawn_tag(&mut world, "B");
+    let c = spawn_tag(&mut world, "C");
+    // Prime `added` / `start` and enable happenings.
+    host.run(&mut world);
+
+    // Regime 1: `n_rows (3) < n_events (20)` and `n_rows (3) < n_happenings (20)`.
+    // Include mid-delivery despawn of `c` when `a` receives `"boom"`.
+    world
+        .set_field(
+            a,
+            "Tag",
+            "kill",
+            &Value::Option(Some(Box::new(Value::Entity(c)))),
+        )
+        .expect("kill");
+    let empty = || Value::Struct(Vec::new());
+    for (target, name) in [
+        (noise, "n0"),
+        (b, "e1"),
+        (a, "e2"),
+        (c, "e3"),
+        (noise, "n1"),
+        (a, "boom"),
+        (c, "dead_should_skip"),
+        (b, "e4"),
+        (a, "e5"),
+    ] {
+        world.send_value(target, name, empty()).expect("sent");
+    }
+    for i in 0..12 {
+        world
+            .send_value(noise, &format!("pad{i}"), empty())
+            .expect("pad");
+    }
+    world.turn_events();
+
+    for h in [
+        Happening::Crafted { machine: noise },
+        Happening::Crafted { machine: b },
+        Happening::Arrived { line: a, kind: 7 },
+        Happening::JobDone { job: b, worker },
+        Happening::Crafted { machine: a },
+    ] {
+        world.happened(h);
+    }
+    for _ in 0..16 {
+        world.happened(Happening::Crafted { machine: noise });
+    }
+    world.turn_happenings();
+
+    host.run(&mut world);
+    assert_eq!(
+        world.get::<Log>(log).expect("log").seq,
+        "B:e1,A:e2,C:e3,A:boom,B:e4,A:e5,B:c,A:a7,B:j,A:c,"
+    );
+
+    // Regime 2: `n_events (4) <= n_rows (12)` and `n_happenings (3) <= n_rows (12)`.
+    world.turn_events();
+    world.turn_happenings();
+    world.get_mut::<Log>(log).expect("log").seq.clear();
+    for i in 0..10 {
+        spawn_tag(&mut world, &format!("X{i}"));
+    }
+    host.run(&mut world);
+    for (target, name) in [(b, "r1"), (a, "r2"), (noise, "n"), (b, "r3")] {
+        world.send_value(target, name, empty()).expect("sent");
+    }
+    world.turn_events();
+    for h in [
+        Happening::Arrived { line: b, kind: 3 },
+        Happening::Crafted { machine: a },
+        Happening::JobDone { job: a, worker },
+    ] {
+        world.happened(h);
+    }
+    world.turn_happenings();
+
+    host.run(&mut world);
+    assert_eq!(
+        world.get::<Log>(log).expect("log").seq,
+        "B:r1,A:r2,B:r3,B:a3,A:c,A:j,"
+    );
+}
+
+/// Removing `Transform` from a down-scaled `NavMeshVolume` entity or ancestor charges the baked
+/// navmesh column growth against the mod's world room and restores the `Transform` when full.
+#[test]
+fn removing_transform_charges_navmesh_room_and_reverts_when_full() {
+    use crate::{NavMeshVolume, NavMeshVolume2D, Transform};
+
+    let mut world = World::default();
+    world
+        .register_all::<(Transform, NavMeshVolume, NavMeshVolume2D)>()
+        .expect("described");
+    let mut host =
+        Host::new(Some((Held::new("nav".to_owned(), Grant::all()), 1 << 26))).expect("Luau starts");
+    // 16 MiB room: fits down-scaled volumes (~8 KiB), refuses unscaled 512x8x512 (64 MiB).
+    host.shared.room.limit(16 << 20);
+
+    // Direct entity: spawn down-scaled 512x8x512 volume, then try removing its Transform.
+    let spawn_direct = "return gg.spawn({\n\
+        Transform = { scale = vector.create(0.01, 0.01, 0.01) },\n\
+        NavMeshVolume = { size = vector.create(512, 8, 512) },\n\
+    })";
+    let direct: mlua::LightUserData =
+        called(&mut host, &mut world, spawn_direct, ()).expect("down-scaled fits");
+    let direct_entity = Entity::from_bits(direct.0 as usize as u64).expect("entity");
+    let remove = "local e = ...\ngg.remove(e, \"Transform\")";
+    let ran = called::<()>(&mut host, &mut world, remove, direct);
+    assert_eq!(code_of(&ran), Some("script.world_full"));
+    assert_eq!(
+        world
+            .get::<Transform>(direct_entity)
+            .expect("restored")
+            .scale,
+        Vec3::splat(0.01)
+    );
+
+    // Parent/child: down-scaled parent holding a 512x8x512 child volume.
+    host.shared.room.start();
+    let parent = world.spawn(Transform::IDENTITY.with_scale(Vec3::splat(0.01)));
+    let spawn_child = "local parent = ...\n\
+        return gg.spawn({\n\
+            Transform = {},\n\
+            NavMeshVolume = { size = vector.create(512, 8, 512) },\n\
+        }, { parent = parent })";
+    let _child: mlua::LightUserData =
+        called(&mut host, &mut world, spawn_child, of(parent)).expect("child under scaled parent");
+    let ran = called::<()>(&mut host, &mut world, remove, of(parent));
+    assert_eq!(code_of(&ran), Some("script.world_full"));
+    assert_eq!(
+        world
+            .get::<Transform>(parent)
+            .expect("parent restored")
+            .scale,
+        Vec3::splat(0.01)
+    );
+
+    // 2D volume on a down-scaled entity also charges and restores.
+    host.shared.room.start();
+    let spawn_2d = "return gg.spawn({\n\
+        Transform = { scale = vector.create(0.01, 0.01, 1) },\n\
+        NavMeshVolume2D = { size = vector.create(512, 512, 0) },\n\
+    })";
+    let vol_2d: mlua::LightUserData =
+        called(&mut host, &mut world, spawn_2d, ()).expect("2d down-scaled fits");
+    let vol_2d_entity = Entity::from_bits(vol_2d.0 as usize as u64).expect("entity");
+    let ran = called::<()>(&mut host, &mut world, remove, vol_2d);
+    assert_eq!(code_of(&ran), Some("script.world_full"));
+    assert_eq!(
+        world
+            .get::<Transform>(vol_2d_entity)
+            .expect("2d restored")
+            .scale,
+        Vec3::new(0.01, 0.01, 1.0)
+    );
+
+    // With room for the unscaled volume, removing Transform succeeds.
+    host.shared.room.limit(128 << 20);
+    host.shared.room.start();
+    called::<()>(&mut host, &mut world, remove, direct).expect("fits with 128 MiB room");
+    assert!(world.get::<Transform>(direct_entity).is_none());
+}
+
+/// When every script uses the linear-scan branch (`n_rows >= n_events` and `n_rows >= n_happenings`),
+/// `Host::run` neither sorts `event_order`/`happening_order` nor reserves `entities`, while still
+/// lazily building the index if an earlier script drops a later script's row count mid-pass.
+#[test]
+fn linear_scan_skips_index_sorting_and_entity_reservation() {
+    use crate::happenings::Happening;
+
+    #[derive(Clone, Component)]
+    struct Log {
+        seq: String,
+    }
+
+    let killer = "local AA = gg.declare(\"AA\", { drop = false })\n\
+                  local ZZ = gg.component(\"ZZ\")\n\
+                  function AA.tick(entity)\n\
+                      if not entity[AA.drop] then return end\n\
+                      entity[AA.drop] = false\n\
+                      for _, target in ipairs(gg.each(\"ZZ\")) do\n\
+                          local label = target[ZZ.label]\n\
+                          if label ~= \"Z0\" and label ~= \"Z1\" then\n\
+                              gg.despawn(target)\n\
+                          end\n\
+                      end\n\
+                  end\n\
+                  return AA";
+    let receiver = "local ZZ = gg.declare(\"ZZ\", { label = \"\" })\n\
+                    local Log = gg.component(\"Log\")\n\
+                    function ZZ.received(entity, name)\n\
+                        local log = gg.each(\"Log\")[1]\n\
+                        log[Log.seq] = log[Log.seq] .. entity[ZZ.label] .. \":\" .. name .. \",\"\n\
+                    end\n\
+                    function ZZ.crafted(entity)\n\
+                        local log = gg.each(\"Log\")[1]\n\
+                        log[Log.seq] = log[Log.seq] .. entity[ZZ.label] .. \":c,\"\n\
+                    end\n\
+                    return ZZ";
+
+    let mut world = World::default();
+    world.register::<Log>().expect("described");
+    let mut host = Host::new(None).expect("Luau starts");
+    host.load(&mut world, "scripts/zz.luau", receiver.to_owned())
+        .expect("loads ZZ");
+    host.load(&mut world, "scripts/aa.luau", killer.to_owned())
+        .expect("loads AA");
+
+    let log = world.spawn(Log { seq: String::new() });
+    let aa = world.spawn(());
+    world.add_default(aa, "AA").expect("AA");
+
+    let mut zs = Vec::new();
+    for i in 0..5 {
+        let e = world.spawn(());
+        world.add_default(e, "ZZ").expect("ZZ");
+        world
+            .set_field(e, "ZZ", "label", &Value::String(format!("Z{i}")))
+            .expect("label");
+        zs.push(e);
+    }
+    // Prime scripts and enable happenings.
+    host.run(&mut world);
+    assert_eq!(host.entities.capacity(), 0);
+    assert_eq!(host.event_order.capacity(), 0);
+    assert_eq!(host.happening_order.capacity(), 0);
+    assert_eq!(host.matched.capacity(), 0);
+
+    // Linear-scan regime: 3 events and 2 happenings vs 5 ZZ rows -> zero index sorting/reservation.
+    let empty = || Value::Struct(Vec::new());
+    world.send_value(zs[1], "e1", empty()).expect("sent");
+    world.send_value(zs[0], "e2", empty()).expect("sent");
+    world.send_value(zs[2], "e3", empty()).expect("sent");
+    world.turn_events();
+    world.happened(Happening::Crafted { machine: zs[0] });
+    world.happened(Happening::Crafted { machine: zs[1] });
+    world.turn_happenings();
+
+    host.run(&mut world);
+    assert_eq!(
+        world.get::<Log>(log).expect("log").seq,
+        "Z1:e1,Z0:e2,Z2:e3,Z0:c,Z1:c,"
+    );
+    assert_eq!(
+        host.entities.capacity(),
+        0,
+        "linear scan must not reserve entities"
+    );
+    assert_eq!(
+        host.event_order.capacity(),
+        0,
+        "linear scan must not sort event_order"
+    );
+    assert_eq!(
+        host.happening_order.capacity(),
+        0,
+        "linear scan must not sort happening_order"
+    );
+    assert_eq!(
+        host.matched.capacity(),
+        0,
+        "linear scan must not reserve matched"
+    );
+
+    // Mid-pass transition: start tick with 5 ZZ rows >= 4 events, AA despawns 3 ZZ rows -> 2 < 4,
+    // triggering lazy `event_order` construction and accurate delivery to the 2 survivors.
+    world.get_mut::<Log>(log).expect("log").seq.clear();
+    world
+        .set_field(aa, "AA", "drop", &Value::Bool(true))
+        .expect("arm AA");
+    let noise = world.spawn(());
+    world.send_value(noise, "n0", empty()).expect("sent");
+    world.send_value(zs[1], "m1", empty()).expect("sent");
+    world.send_value(noise, "n1", empty()).expect("sent");
+    world.send_value(zs[0], "m2", empty()).expect("sent");
+    world.turn_events();
+    world.turn_happenings();
+
+    host.run(&mut world);
+    assert_eq!(world.get::<Log>(log).expect("log").seq, "Z1:m1,Z0:m2,");
+    assert!(
+        !host.event_order.is_empty(),
+        "lazy fallback built event_order after mid-pass shrink"
     );
 }

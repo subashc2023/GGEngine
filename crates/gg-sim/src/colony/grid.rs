@@ -1,11 +1,14 @@
 //! A path grid: the tiles of a tile map or a tile world that walkers walk, read as blocked, open or
 //! door, and what changed in them since the colony last looked.
 
-use crate::ecs::{ComponentId, Writable};
+use crate::ecs::{Budget, ComponentId, Hooks, Writable};
 use crate::tile_gen::{Generator, Maker, mix};
 use crate::tile_map::{Lookup, row_chars};
 use crate::tile_world::{AREA, ChunkKey, SIDE, TileEdits, chunk_corner, chunk_of, maker};
-use crate::{Component, Entity, Reflect, TileMap, TileWorld, World};
+use crate::{
+    BoxCollider2D, CircleCollider2D, Component, Entity, Reflect, RigidBody2D, TileMap, TileWorld,
+    Transform, World,
+};
 
 /// A tile walkers can't enter: solid, or off a tile map.
 pub(crate) const BLOCKED: u8 = 0;
@@ -78,9 +81,88 @@ impl Component for PathGrid {
     fn makes() -> bool {
         true
     }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
 }
 
 impl Writable for PathGrid {}
+
+/// What colonies do beside the ECS: a load of another run's world charges each path grid's solid
+/// footprints against the load's budget unless 2D physics already does ([`rebuild`]).
+static HOOKS: Hooks = Hooks {
+    name: "colony",
+    saved: None,
+    rebuild: Some(rebuild),
+    cleared: None,
+};
+
+/// Whether 2D physics's rebuild links `entity` and streams its tile world's footprints against
+/// the load budget (matching `physics::dim2::take_in` and `world_tiles::stream_with`).
+fn physics_charges_footprints(world: &World, entity: Entity) -> bool {
+    if world.get::<TileWorld>(entity).is_none() || !matches!(world.parent(entity), Ok(None)) {
+        return false;
+    }
+    let Some(transform) = world.get::<Transform>(entity) else {
+        return false;
+    };
+    if !(transform.translation.is_finite()
+        && transform.rotation.is_finite()
+        && transform.scale.is_finite())
+    {
+        return false;
+    }
+    let side = transform.scale.x.abs().min(transform.scale.y.abs());
+    if !(side.is_finite() && side > 0.0) {
+        return false;
+    }
+    let Some(body) = world.get::<RigidBody2D>(entity) else {
+        return false;
+    };
+    if !(body.velocity.is_finite() && body.angular_velocity.is_finite()) {
+        return false;
+    }
+    if let Some(boxed) = world.get::<BoxCollider2D>(entity) {
+        let finite = boxed.offset.is_finite()
+            && boxed.size.is_finite()
+            && boxed.density.is_finite()
+            && boxed.friction.is_finite()
+            && boxed.restitution.is_finite();
+        if !finite {
+            return false;
+        }
+    }
+    if let Some(circle) = world.get::<CircleCollider2D>(entity) {
+        let finite = circle.offset.is_finite()
+            && circle.radius.is_finite()
+            && circle.density.is_finite()
+            && circle.friction.is_finite()
+            && circle.restitution.is_finite();
+        if !finite {
+            return false;
+        }
+    }
+    crate::footprint::digest_on(world, entity) != 0
+}
+
+/// Charges `budget` for the solid footprints each [`PathGrid`] blocks when a loaded world builds
+/// its colony index, skipping root tile worlds that 2D physics already charges.
+fn rebuild(world: &mut World, budget: &Budget, _before: Option<&World>) -> gg_core::Result<()> {
+    if world.component::<PathGrid>().is_none() {
+        return Ok(());
+    }
+    let place = || "colony footprints made again from the world's components".to_owned();
+    for (entity, _) in world.query::<(Entity, &PathGrid)>() {
+        if physics_charges_footprints(world, entity) {
+            continue;
+        }
+        for bytes in crate::footprint::blocked_bytes(world, entity) {
+            budget.charge(bytes as u64, place)?;
+        }
+    }
+    Ok(())
+}
 
 /// What each character of a grid is: blocked, open or a door.
 #[derive(Clone)]

@@ -740,7 +740,7 @@ mod tests {
         assert_eq!(changes, [Change::Axis2(steer, Vec2::ZERO)], "let go");
         let let_go = crate::player_input::PlayerInput::Action {
             player: 0,
-            action: "Steer".to_owned(),
+            action: "Steer".into(),
             value: Vec2::ZERO,
         };
         assert_eq!(cx.player.queued, [let_go], "scripts read it");

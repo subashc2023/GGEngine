@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gg_core::{Error, Result};
 
 use super::id::{self, EntityId};
-use super::{Entity, World};
+use super::{Entity, MAX_HIERARCHY_DEPTH, World};
 use crate::codes;
 use crate::models::Nodes;
 use crate::{Light, Model, ModelNode, ModelRoot, Name, Transform};
@@ -222,17 +222,31 @@ impl World {
         let mut spawned = self.take_list();
         for (i, part) in nodes.parts.iter().enumerate() {
             let parent = part.parent.map_or(root, |parent| spawned[parent]);
-            let free = node_id(id, i).filter(|node| !self.by_id.contains_key(node));
-            let (true, Some(node_id)) = (parent != Entity::DEAD, free) else {
-                if parent != Entity::DEAD {
-                    tracing::warn!(
-                        code = codes::ECS_ID_TAKEN.as_str(),
-                        root = %id,
-                        part = i,
-                        "Part {i} of the model that entity {id} is the root of isn't spawned, nor \
-                         what's under it: another entity has its ID"
-                    );
-                }
+            if parent == Entity::DEAD {
+                spawned.push(Entity::DEAD);
+                continue;
+            }
+            if self.ancestor_depth(parent.index) >= MAX_HIERARCHY_DEPTH {
+                tracing::warn!(
+                    code = codes::ECS_PARENT_TOO_DEEP.as_str(),
+                    root = %id,
+                    part = i,
+                    max_depth = MAX_HIERARCHY_DEPTH,
+                    "Part {i} of the model that entity {id} is the root of isn't spawned, nor \
+                     what's under it: the hierarchy would be deeper than {MAX_HIERARCHY_DEPTH} \
+                     levels"
+                );
+                spawned.push(Entity::DEAD);
+                continue;
+            }
+            let Some(node_id) = node_id(id, i).filter(|node| !self.by_id.contains_key(node)) else {
+                tracing::warn!(
+                    code = codes::ECS_ID_TAKEN.as_str(),
+                    root = %id,
+                    part = i,
+                    "Part {i} of the model that entity {id} is the root of isn't spawned, nor \
+                     what's under it: another entity has its ID"
+                );
                 spawned.push(Entity::DEAD);
                 continue;
             };

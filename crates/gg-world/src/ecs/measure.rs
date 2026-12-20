@@ -22,6 +22,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use super::declared::{Declared, Kind, Slot};
+use super::hasher::Mixed;
+use super::query_cache::{DenseCursor, TableBits};
 use super::scene::Expanding;
 use super::table::{ComponentId, Table};
 use super::{Entity, Events, Gone, Parent, Spawns, World, hash};
@@ -88,8 +90,10 @@ pub struct Measured {
     of: Option<(u64, u64)>,
     /// What each component type's value measures, as types are met.
     types: BTreeMap<ComponentId, Cost>,
-    /// By each table's place: the table's component types, and each column's rows as last walked.
-    tables: Vec<Seen>,
+    /// By each table's index: the table's component types, and each column's rows as last walked.
+    tables: HashMap<u32, Seen, Mixed>,
+    /// Non-empty tables seen on the previous measure.
+    active: TableBits,
     /// How many rows measures have walked, for tests of what a measure costs.
     #[cfg(any(test, feature = "testing"))]
     walked: u64,
@@ -247,7 +251,11 @@ impl Measured {
                 let changed: Vec<ComponentId> = self.types.iter().filter_map(changed).collect();
                 for id in changed {
                     self.types.remove(&id);
-                    for seen in &mut self.tables {
+                    #[expect(
+                        clippy::iter_over_hash_type,
+                        reason = "each table entry clears its own cached column independently"
+                    )]
+                    for seen in self.tables.values_mut() {
                         let at = seen.components.iter().position(|&of| of == id);
                         if let Some(at) = at {
                             seen.columns[at] = None;
@@ -258,6 +266,7 @@ impl Measured {
             _ => {
                 self.types.clear();
                 self.tables.clear();
+                self.active.clear_all();
             }
         }
         self.of = Some(of);
@@ -311,18 +320,41 @@ impl World {
         }
         kept.fit(self);
         let now = self.change_tick.take();
-        kept.tables.truncate(self.tables.len());
-        let mut total = 0u64;
-        for (at, table) in self.tables.iter().enumerate() {
-            match kept.tables.get_mut(at) {
-                Some(seen) if *seen.components == *table.components() => {}
-                Some(seen) => *seen = Seen::of(table),
-                None => kept.tables.push(Seen::of(table)),
+        let mut total = (self.tables.len() as u64)
+            .saturating_mul(TABLE_BYTES)
+            .saturating_add(self.total_table_columns.saturating_mul(COLUMN_BYTES));
+
+        let mut emptied = DenseCursor::default();
+        while let Some(idx) = emptied.next_and_not(&kept.active, &self.non_empty) {
+            let key = idx as u32;
+            if idx >= self.tables.len() {
+                kept.tables.remove(&key);
+            } else if let Some(seen) = kept.tables.get_mut(&key) {
+                for walked in seen.columns.iter_mut().flatten() {
+                    walked.rows.clear();
+                    walked.sum = 0;
+                    walked.at = 0;
+                }
+            }
+        }
+
+        let content = kept.content;
+        let mut cursor = DenseCursor::default();
+        while let Some(at) = cursor.next_one(&self.non_empty) {
+            let table = &self.tables[at];
+            let key = at as u32;
+            match kept.tables.entry(key) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if *entry.get().components != *table.components() {
+                        entry.insert(Seen::of(table));
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Seen::of(table));
+                }
             }
             let rows = table.entities().len() as u64;
-            total = total.saturating_add(table_bytes(table.components().len()));
             total = total.saturating_add(rows.saturating_mul(ENTITY_BYTES));
-            let content = kept.content;
             for (position, &id) in table.components().iter().enumerate() {
                 let Cost {
                     size, walks, holds, ..
@@ -333,7 +365,8 @@ impl World {
                 if !walks {
                     continue;
                 }
-                let column = kept.tables[at].columns[position].get_or_insert_with(Walked::default);
+                let seen = kept.tables.get_mut(&key).expect("inserted above");
+                let column = seen.columns[position].get_or_insert_with(Walked::default);
                 total = total.saturating_add(column.walk(table, id, self, now, content));
                 #[cfg(any(test, feature = "testing"))]
                 {
@@ -341,14 +374,14 @@ impl World {
                 }
             }
         }
+        kept.active.clone_from(&self.non_empty);
         let events = self.resource::<Events>().map_or(0, Events::bytes);
         let gone = self.resource::<Gone>().map_or(0, Gone::bytes);
         // A copy holds every slot, those its entities left too, which a world reuses as it spawns.
         // The slots are saved, so their count is alike on every peer.
         let free = match kept.content {
             true => {
-                let living = self.tables.iter().map(|table| table.entities().len());
-                let free = self.meta.len().saturating_sub(living.sum());
+                let free = self.meta.len().saturating_sub(self.by_id.len());
                 (free as u64).saturating_mul(FREE_SLOT_BYTES)
             }
             false => 0,

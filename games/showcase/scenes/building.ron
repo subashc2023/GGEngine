@@ -54,6 +54,7 @@
             Stock: (
                 kind: 2,
                 count: 40,
+                reserved: 0,
             ),
             Transform: (
                 translation: (21.5, -15.5, 0.0),
@@ -152,6 +153,7 @@
             Stock: (
                 kind: 1,
                 count: 40,
+                reserved: 0,
             ),
             Transform: (
                 translation: (20.5, -15.5, 0.0),
@@ -209,7 +211,6 @@
             Worker: (
                 kinds: 3,
                 job: None,
-                worked: 0,
                 idle_since: 0,
                 skip: None,
                 skip_until: 0,
@@ -268,7 +269,6 @@
             Worker: (
                 kinds: 3,
                 job: None,
-                worked: 0,
                 idle_since: 0,
                 skip: None,
                 skip_until: 0,
@@ -505,7 +505,6 @@
             Worker: (
                 kinds: 3,
                 job: None,
-                worked: 0,
                 idle_since: 0,
                 skip: None,
                 skip_until: 0,

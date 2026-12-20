@@ -233,7 +233,7 @@ mod tests {
     fn act(player: u8, action: &str, value: Vec2) -> PlayerInput {
         PlayerInput::Action {
             player,
-            action: action.to_owned(),
+            action: action.into(),
             value,
         }
     }

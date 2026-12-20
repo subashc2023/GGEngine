@@ -120,6 +120,9 @@ pub struct Taken {
 #[derive(Debug, Default)]
 pub(crate) struct PlayerBindings {
     own: Vec<Own>,
+    /// Slots cleared to `None` when another slot took their source in this run, kept in memory so
+    /// resetting the taking slot restores them if they are still empty and the source is free.
+    displaced: Vec<Displaced>,
     /// Counts the changes, so actions know when to look again.
     revision: u32,
     /// The layers' actions, with the player's bindings over the game's.
@@ -128,6 +131,16 @@ pub(crate) struct PlayerBindings {
     stale: bool,
     /// Counts the listings.
     listed: u32,
+}
+
+/// A slot cleared to `None` when `(by_action, by_was)` took `source` from `(lost_action, lost_was)`.
+#[derive(Debug, Clone, PartialEq)]
+struct Displaced {
+    by_action: String,
+    by_was: Source,
+    lost_action: String,
+    lost_was: Source,
+    source: Source,
 }
 
 /// A source the player changed: where the game bound `action` to `was`, the player has `now`.
@@ -289,6 +302,7 @@ impl PlayerBindings {
             return Ok(Vec::new());
         }
         let mut taken = Vec::new();
+        let mut cleared = Vec::new();
         for (other, action) in self.bound.iter().enumerate() {
             for (index, held) in action.slots.iter().enumerate() {
                 let has = held.source.map(control) == Some(control(source));
@@ -300,16 +314,80 @@ impl PlayerBindings {
                         label: action.label.clone(),
                         slot: index,
                     });
+                    cleared.push((
+                        action.name.clone(),
+                        held.made,
+                        held.source.expect("matched `has`"),
+                    ));
                 }
             }
         }
-        for lost in &taken {
-            let action = self.bound.iter().find(|action| action.name == lost.name);
-            let made = action.expect("just found").slots[lost.slot].made;
-            self.set(&lost.name, made, None);
+        let made = target.made;
+        self.displaced.retain(|entry| {
+            !(entry.lost_action == name && entry.lost_was == made)
+                && !(entry.by_action == name && entry.by_was == made)
+        });
+        for (lost_action, lost_was, lost_source) in cleared {
+            self.set(&lost_action, lost_was, None);
+            self.displaced.push(Displaced {
+                by_action: name.to_owned(),
+                by_was: made,
+                lost_action,
+                lost_was,
+                source: lost_source,
+            });
         }
-        self.set(name, target.made, Some(source));
+        self.set(name, made, Some(source));
         self.changed();
+        Ok(taken)
+    }
+
+    /// Resets slot `slot` of `name` to what the game bound there, restoring any slots cleared by
+    /// this slot in this run that are still unbound and whose displaced source is now free.
+    fn reset_binding(&mut self, name: &str, slot: usize) -> Result<Vec<Taken>> {
+        let action = (self.bound.iter()).find(|bound| bound.name == name);
+        let Some(&target) = action.and_then(|action| action.slots.get(slot)) else {
+            let message = format!("no layer binds a slot {slot} of `{name}`");
+            return Err(Error::new(codes::ACTION_NO_SLOT, message));
+        };
+        let made = target.made;
+        if target.fixed {
+            let message =
+                format!("slot {slot} of `{name}` can't be bound to {made:?}: it stays {made:?}");
+            return Err(Error::new(codes::ACTION_CANT_BIND, message));
+        }
+        let restore: Vec<Displaced> = self
+            .displaced
+            .extract_if(.., |entry| entry.by_action == name && entry.by_was == made)
+            .collect();
+        let taken = self.rebind(name, slot, made)?;
+        // Evaluate eligibility against `self.bound` before mutating so slots that shared one
+        // displaced control restore together while never colliding with a currently occupied one.
+        let eligible: Vec<Displaced> = restore
+            .into_iter()
+            .filter(|entry| {
+                let still_empty = self.bound.iter().any(|action| {
+                    action.name == entry.lost_action
+                        && action
+                            .slots
+                            .iter()
+                            .any(|bound| bound.made == entry.lost_was && bound.source.is_none())
+                });
+                let occupied = self.bound.iter().any(|action| {
+                    action
+                        .slots
+                        .iter()
+                        .any(|bound| bound.source.map(control) == Some(control(entry.source)))
+                });
+                still_empty && !occupied
+            })
+            .collect();
+        if !eligible.is_empty() {
+            for entry in eligible {
+                self.set(&entry.lost_action, entry.lost_was, Some(entry.source));
+            }
+            self.changed();
+        }
         Ok(taken)
     }
 
@@ -494,18 +572,20 @@ impl Context {
     }
 
     /// Binds slot `slot` of action `name` to what the game bound there, like
-    /// [`rebind`](Self::rebind): a slot that has it now loses it.
+    /// [`rebind`](Self::rebind): a slot that has it now loses it, and any slot this slot cleared
+    /// in this run gets its binding back if it is still empty and that source is now free.
     pub(crate) fn reset_binding(&mut self, name: &str, slot: usize) -> Result<Vec<Taken>> {
-        let action = (self.player.bindings.bound.iter()).find(|bound| bound.name == name);
-        let Some(bound) = action.and_then(|action| action.slots.get(slot)) else {
-            let message = format!("no layer binds a slot {slot} of `{name}`");
-            return Err(Error::new(codes::ACTION_NO_SLOT, message));
-        };
-        self.rebind(name, slot, bound.made)
+        let before = self.player.bindings.revision;
+        let taken = self.player.bindings.reset_binding(name, slot)?;
+        if self.player.bindings.revision != before {
+            self.keep_bindings();
+        }
+        Ok(taken)
     }
 
     /// Goes back to the game's own bindings, and keeps none of the player's.
     pub fn reset_bindings(&mut self) {
+        self.player.bindings.displaced.clear();
         if self.player.bindings.own.is_empty() {
             return;
         }
@@ -923,5 +1003,165 @@ mod tests {
         assert!(changes.is_empty(), "J dashes only as the player bound it");
         made.event_as_made(&event(SHIFT, true), |change| changes.push(change));
         assert_eq!(changes, [Change::Pressed(Act::Dash)]);
+    }
+
+    /// Resetting a slot that stole another action's binding restores the displaced slot when it
+    /// is still empty and its source is free, persisting the restored state to `bindings.ron`.
+    #[test]
+    fn resetting_a_slot_restores_the_binding_it_displaced() {
+        let scratch = Scratch::new("bindings-restore-direct");
+        let (mut stack, mut cx, changes) = run(&scratch.0);
+        cx.rebind("Jump", 0, SHIFT).expect("bound");
+        assert_eq!(
+            (slot(&cx, "Jump", 0), slot(&cx, "Dash", 0)),
+            (Some(SHIFT), None)
+        );
+
+        assert_eq!(cx.reset_binding("Jump", 0).expect("reset"), []);
+        assert_eq!(
+            (slot(&cx, "Jump", 0), slot(&cx, "Dash", 0)),
+            (Some(SPACE), Some(SHIFT))
+        );
+        assert_eq!(tap(&mut stack, &mut cx, &changes, SHIFT), [Act::Dash]);
+        assert!(cx.player.bindings.own.is_empty());
+
+        // A fresh run reading `bindings.ron` sees both restored.
+        let (_, cx, _) = run(&scratch.0);
+        assert_eq!(
+            (slot(&cx, "Jump", 0), slot(&cx, "Dash", 0)),
+            (Some(SPACE), Some(SHIFT))
+        );
+    }
+
+    /// Resetting a slot that displaced a custom binding puts back that custom source rather than
+    /// the displaced slot's default.
+    #[test]
+    fn resetting_a_slot_restores_a_custom_displaced_source() {
+        let scratch = Scratch::new("bindings-restore-custom");
+        let (_, mut cx, _) = run(&scratch.0);
+        cx.rebind("Dash", 0, J).expect("custom dash");
+        cx.rebind("Jump", 0, J).expect("jump steals J");
+        assert_eq!(
+            (slot(&cx, "Jump", 0), slot(&cx, "Dash", 0)),
+            (Some(J), None)
+        );
+
+        cx.reset_binding("Jump", 0).expect("reset jump");
+        assert_eq!(
+            (slot(&cx, "Jump", 0), slot(&cx, "Dash", 0)),
+            (Some(SPACE), Some(J))
+        );
+
+        let (_, cx, _) = run(&scratch.0);
+        assert_eq!(
+            (slot(&cx, "Jump", 0), slot(&cx, "Dash", 0)),
+            (Some(SPACE), Some(J))
+        );
+    }
+
+    /// Resetting does not overwrite a displaced slot that was rebound in the meantime, nor steal
+    /// back a source that another action has since taken.
+    #[test]
+    fn resetting_does_not_overwrite_rebound_slot_or_occupied_source() {
+        let scratch = Scratch::new("bindings-restore-guarded");
+        let (_, mut cx, _) = run(&scratch.0);
+        let k = Source::Key(Key::KeyK);
+        // Case 1: displaced slot was rebound to another key.
+        cx.rebind("Jump", 0, SHIFT).expect("steal");
+        cx.rebind("Dash", 0, k).expect("rebind displaced");
+        cx.reset_binding("Jump", 0).expect("reset");
+        assert_eq!(
+            (slot(&cx, "Jump", 0), slot(&cx, "Dash", 0)),
+            (Some(SPACE), Some(k))
+        );
+
+        // Case 2: displaced source was taken by a third action (`Move` slot 0 takes `SHIFT`).
+        cx.reset_bindings();
+        assert!(cx.player.bindings.displaced.is_empty());
+        cx.rebind("Jump", 0, SHIFT)
+            .expect("jump steals shift from dash");
+        cx.rebind("Move", 0, SHIFT)
+            .expect("move steals shift from jump");
+        assert_eq!(
+            (
+                slot(&cx, "Move", 0),
+                slot(&cx, "Jump", 0),
+                slot(&cx, "Dash", 0)
+            ),
+            (Some(SHIFT), None, None)
+        );
+        cx.reset_binding("Jump", 0).expect("reset jump");
+        assert_eq!(
+            (
+                slot(&cx, "Move", 0),
+                slot(&cx, "Jump", 0),
+                slot(&cx, "Dash", 0)
+            ),
+            (Some(SHIFT), Some(SPACE), None),
+            "Move keeps SHIFT; Dash is not restored over it"
+        );
+    }
+
+    /// Stealing a source shared by multiple slots and then resetting restores every displaced
+    /// shared slot together.
+    #[test]
+    fn resetting_a_multi_slot_steal_restores_all_displaced_slots() {
+        let scratch = Scratch::new("bindings-restore-multi");
+        let (_, mut cx, _) = run(&scratch.0);
+        // Both Jump and Choose default to SPACE.
+        let lost = cx.rebind("Dash", 0, SPACE).expect("steal both");
+        assert_eq!(lost.len(), 2, "both Jump and Choose lost SPACE");
+        assert_eq!(
+            (
+                slot(&cx, "Dash", 0),
+                slot(&cx, "Jump", 0),
+                slot(&cx, "Choose", 0)
+            ),
+            (Some(SPACE), None, None)
+        );
+
+        cx.reset_binding("Dash", 0).expect("reset dash");
+        assert_eq!(
+            (
+                slot(&cx, "Dash", 0),
+                slot(&cx, "Jump", 0),
+                slot(&cx, "Choose", 0)
+            ),
+            (Some(SHIFT), Some(SPACE), Some(SPACE))
+        );
+        assert!(cx.player.bindings.own.is_empty());
+    }
+
+    /// Resetting a slot never restores a displaced slot onto a source currently held by another
+    /// action, even when that action shares the displaced slot's default control.
+    #[test]
+    fn resetting_does_not_restore_over_a_shared_default_action_holding_the_source() {
+        let scratch = Scratch::new("bindings-restore-shared-occupied");
+        let (_, mut cx, _) = run(&scratch.0);
+        let k = Source::Key(Key::KeyK);
+        // Jump and Choose share default SPACE.
+        cx.rebind("Jump", 0, k).expect("jump bound to K");
+        cx.rebind("Dash", 0, k).expect("dash steals K from jump");
+        cx.rebind("Choose", 0, k)
+            .expect("choose steals K from dash");
+        assert_eq!(
+            (
+                slot(&cx, "Choose", 0),
+                slot(&cx, "Dash", 0),
+                slot(&cx, "Jump", 0)
+            ),
+            (Some(k), None, None)
+        );
+
+        cx.reset_binding("Dash", 0).expect("reset dash");
+        assert_eq!(
+            (
+                slot(&cx, "Choose", 0),
+                slot(&cx, "Dash", 0),
+                slot(&cx, "Jump", 0)
+            ),
+            (Some(k), Some(SHIFT), None),
+            "Jump must stay None instead of colliding with Choose on K"
+        );
     }
 }

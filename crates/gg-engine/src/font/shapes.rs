@@ -274,6 +274,8 @@ pub(crate) struct Scratch {
     pieces: Vec<Piece>,
     /// What each byte's cluster advances the pen, as [`Fonts::wrap`] reads a text.
     pub(super) advances: Vec<f32>,
+    /// Sorted unique cluster start byte offsets for a line, reused by [`Fonts::selection`].
+    pub(super) cluster_starts: Vec<u32>,
 }
 
 /// Bytes of a line in one face, one script and one direction.
@@ -290,24 +292,54 @@ impl Shaper<'_> {
     pub(super) fn shape(&mut self, text: &str, into: (&mut Vec<Shaped>, &mut Vec<f32>)) -> bool {
         let (glyphs, widths) = into;
         let rtl = super::right_to_left(text);
-        let mut start = 0;
-        for (number, line) in (0..).zip(text.split('\n')) {
-            let line_start = start;
-            start += line.len() + 1;
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            self.pieces(line, rtl);
-            let mut width = 0.0;
-            for at in 0..self.scratch.pieces.len() {
-                width += self.shape_piece(line, at, (&mut *glyphs, (line_start, number)));
+        let way = match rtl {
+            true => gg_bidi::Direction::RightToLeft,
+            false => gg_bidi::Direction::LeftToRight,
+        };
+        let mut para_start = 0usize;
+        let mut number = 0u32;
+        for raw_para in text.split('\n') {
+            let para_offset = para_start;
+            para_start += raw_para.len() + 1;
+            let paragraph = raw_para.strip_suffix('\r').unwrap_or(raw_para);
+            if !paragraph.contains('\u{2028}') {
+                self.pieces(paragraph, way);
+                let mut width = 0.0;
+                for at in 0..self.scratch.pieces.len() {
+                    width += self.shape_piece(paragraph, at, (&mut *glyphs, (para_offset, number)));
+                }
+                widths.push(width);
+                number += 1;
+                continue;
             }
-            widths.push(width);
+            // Whole-paragraph UAX #9 resolution through rule I2, then per-visual-line L1/L2
+            // reordering and shaping bounded to each visual line so Arabic letters do not join
+            // across wrapped lines.
+            self.scratch.bidi.resolve_paragraphs(paragraph, Some(way));
+            let mut v_start = 0usize;
+            let sep_len = '\u{2028}'.len_utf8();
+            for visual in paragraph.split('\u{2028}') {
+                let v_end = v_start + visual.len();
+                self.pieces_for_visual_line(visual, v_start..v_end);
+                let mut width = 0.0;
+                for at in 0..self.scratch.pieces.len() {
+                    width += self.shape_piece(
+                        visual,
+                        at,
+                        (&mut *glyphs, (para_offset + v_start, number)),
+                    );
+                }
+                widths.push(width);
+                number += 1;
+                v_start = v_end + sep_len;
+            }
         }
         rtl
     }
 
-    /// Splits `line` into pieces, in the order they're shown, in a text running right to left if
-    /// `rtl`.
-    fn pieces(&mut self, line: &str, rtl: bool) {
+    /// Splits `line` into pieces, in the order they're shown, in a paragraph with base direction
+    /// `way`.
+    fn pieces(&mut self, line: &str, way: gg_bidi::Direction) {
         let Scratch {
             bidi,
             faces,
@@ -325,10 +357,6 @@ impl Shaper<'_> {
         });
         scripts.clear();
         gg_bidi::script_runs(line, |bytes, script| scripts.push((bytes.start, script)));
-        let way = match rtl {
-            true => gg_bidi::Direction::RightToLeft,
-            false => gg_bidi::Direction::LeftToRight,
-        };
         bidi.resolve(line, Some(way));
         for run in bidi.runs() {
             let (from, rtl) = (pieces.len(), run.level % 2 == 1);
@@ -337,6 +365,50 @@ impl Shaper<'_> {
                 let (face, face_end) = run_at(faces, at, line.len());
                 let (script, script_end) = run_at(scripts, at, line.len());
                 let end = face_end.min(script_end).min(run.bytes.end);
+                pieces.push(Piece {
+                    bytes: at..end,
+                    face,
+                    script,
+                    rtl,
+                });
+                at = end;
+            }
+            // A right-to-left run shows its pieces from its end.
+            if rtl {
+                pieces[from..].reverse();
+            }
+        }
+    }
+
+    /// Splits a soft-wrapped `visual` line (`v_range` in the last `bidi.resolve_paragraphs`
+    /// paragraph) into pieces in display order, with `Piece::bytes` relative to `visual`.
+    fn pieces_for_visual_line(&mut self, visual: &str, v_range: Range<usize>) {
+        let Scratch {
+            bidi,
+            faces,
+            scripts,
+            pieces,
+            ..
+        } = &mut *self.scratch;
+        pieces.clear();
+        if visual.is_empty() {
+            return;
+        }
+        faces.clear();
+        itemize(self.faces, &self.chain, visual, |at, face| {
+            faces.push((at, face))
+        });
+        scripts.clear();
+        gg_bidi::script_runs(visual, |bytes, script| scripts.push((bytes.start, script)));
+        for run in bidi.line_runs(v_range.clone()) {
+            let (from, rtl) = (pieces.len(), run.level % 2 == 1);
+            let run_start = run.bytes.start - v_range.start;
+            let run_end = run.bytes.end - v_range.start;
+            let mut at = run_start;
+            while at < run_end {
+                let (face, face_end) = run_at(faces, at, visual.len());
+                let (script, script_end) = run_at(scripts, at, visual.len());
+                let end = face_end.min(script_end).min(run_end);
                 pieces.push(Piece {
                     bytes: at..end,
                     face,

@@ -427,6 +427,9 @@ pub(in crate::physics) fn touching_now(
         }
     };
     let own_colliders = colliders(entity, own);
+    if own_colliders.is_empty() {
+        return;
+    }
     let others = (physics.links.linked.iter()).map(|it| (it.entity, it.body));
     let others = others.chain((physics.characters.linked.iter()).map(|it| (it.entity, it.body)));
     for (other_entity, other) in others {
@@ -460,6 +463,17 @@ pub(super) struct Changed {
 
 #[cfg(feature = "dev")]
 impl Changed {
+    /// A body or character that lost its transform, body/controller component, or root status
+    /// since the last step, so it has no colliders now.
+    pub(super) fn gone(entity: Entity) -> Self {
+        Self {
+            entity,
+            at: Pose::IDENTITY,
+            held: Vec::new(),
+            made: Vec::new(),
+        }
+    }
+
     /// Its colliders, each with where it is now.
     fn colliders<'a>(&'a self, rapier: &'a Rapier) -> Vec<(&'a Collider, Pose)> {
         let held = (self.held.iter()).filter_map(|&handle| rapier.colliders.get(handle));

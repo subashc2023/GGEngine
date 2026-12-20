@@ -18,9 +18,17 @@ pub(crate) struct Handed {
     cursor: Option<egui::Pos2>,
     /// The modifier keys the handed keys hold down.
     modifiers: egui::Modifiers,
+    /// Whether the main window runs inside a dockspace, where the view's own widget senses presses
+    /// beside the view's edge.
+    dockspace: bool,
 }
 
 impl Handed {
+    /// Sets whether the main window runs inside a dockspace.
+    pub(crate) fn set_dockspace(&mut self, dockspace: bool) {
+        self.dockspace = dockspace;
+    }
+
     /// Queues `given` for egui's next pass, a cursor at `origin` in the window as the layers get
     /// it.
     ///
@@ -28,6 +36,7 @@ impl Handed {
     ///
     /// - a press or a scroll over one of egui's areas except the background, or while egui drags;
     /// - a press while an egui menu is open, which the press closes;
+    /// - a press within a widget's interact radius outside a dockspace;
     /// - a key's press or text while an egui widget has the keys.
     ///
     /// Releases and cursor moves reach the layers either way, like a window's do.
@@ -66,10 +75,12 @@ impl Handed {
                     modifiers: self.modifiers,
                 };
                 // A press while a menu is open closes the menu, like a window's press does.
-                (
-                    event,
-                    pressed && (over(self.cursor) || egui::Popup::is_any_open(egui)),
-                )
+                // Outside a dockspace, a press within a widget's interact radius is egui's too.
+                let keeps = pressed
+                    && (over(self.cursor)
+                        || egui::Popup::is_any_open(egui)
+                        || (!self.dockspace && crate::dock::senses_press(egui, pos)));
+                (event, keeps)
             }
             InputEvent::Scroll(scroll) => {
                 // Both say which way the content moves, like winit does.
@@ -262,5 +273,62 @@ mod tests {
         assert!(!egui::Popup::is_any_open(&egui), "the menu closed");
         let after = click([300.0, 200.0]).map(|event| handed.hand(&event, [0, 0]));
         assert_eq!(after, [false; 3], "a click reaches the layers again");
+    }
+
+    /// Outside a dockspace, a press just off an area yet within a widget's interact radius is
+    /// kept by egui; inside a dockspace it reaches the layers.
+    #[test]
+    fn a_handed_press_within_interact_radius_is_kept_outside_a_dockspace() {
+        let egui = egui::Context::default();
+        let mut handed = Handed::default();
+        let panel_pass = |handed: &mut Handed| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                ..Default::default()
+            };
+            handed.take(&egui, &mut input);
+            let mut rect = egui::Rect::NOTHING;
+            let mut output = egui.run_ui(input, |root| {
+                let area = egui::Area::new(egui::Id::unique("bar"))
+                    .fixed_pos(egui::pos2(0.0, 0.0))
+                    .interactable(false)
+                    .show(root, |ui| {
+                        let response = ui.button("Menu");
+                        rect = response.rect;
+                    });
+                let _ = area;
+            });
+            output.textures_delta.clear();
+            rect
+        };
+        let _ = panel_pass(&mut handed);
+        let rect = panel_pass(&mut handed);
+        let pos = egui::pos2(rect.max.x + 2.0, rect.center().y);
+        assert!(
+            egui.layer_id_at(pos)
+                .is_none_or(|layer| layer.order == egui::Order::Background),
+            "test point {pos:?} must lie off interactive areas"
+        );
+        assert!(
+            crate::dock::senses_press(&egui, pos),
+            "test point {pos:?} must lie within interact radius"
+        );
+        let at = [f64::from(pos.x), f64::from(pos.y)];
+        let outside = click(at).map(|event| handed.hand(&event, [0, 0]));
+        assert_eq!(
+            outside,
+            [false, true, false],
+            "press within interact radius is kept when not in a dockspace"
+        );
+
+        handed.set_dockspace(true);
+        let inside = click(at).map(|event| handed.hand(&event, [0, 0]));
+        assert_eq!(
+            inside, [false; 3],
+            "press within interact radius is not kept inside a dockspace"
+        );
     }
 }

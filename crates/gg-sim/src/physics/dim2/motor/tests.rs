@@ -63,7 +63,7 @@ fn tick(world: &mut World, actions: &[(&str, Vec2)]) -> Vec<String> {
     let mut input: Vec<PlayerInput> = (actions.iter())
         .map(|&(action, value)| PlayerInput::Action {
             player: 0,
-            action: action.to_owned(),
+            action: action.into(),
             value,
         })
         .collect();
@@ -622,7 +622,7 @@ fn the_motor_allocates_nothing_over_1000_ticks() {
             let (action, value) = script[(number / 8) as usize % script.len()];
             input.push(PlayerInput::Action {
                 player: 0,
-                action: action.to_owned(),
+                action: action.into(),
                 value,
             });
         }

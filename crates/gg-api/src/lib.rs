@@ -310,8 +310,9 @@
 //!   find. With `since` equal to the world's current `revision` (and no filters or `fields`),
 //!   answers `unchanged: true` with an empty `entities` page; refused with `api.bad_params` beside
 //!   any filter or `fields`.
-//! - `entity` answers an object with `id`, `name`, `parent`, `children`, `components`
-//!   (`{"Transform":{...},...}`), `space` (`{"matrix":[...],"rotation":[...]}`) and `touching`.
+//! - `entity` answers an object with `id`, `name`, `parent`, `children` (with `children_more`
+//!   when capped by [`Entity::children`]), `components` (`{"Transform":{...},...}`), `space`
+//!   (`{"matrix":[...],"rotation":[...]}`) and `touching`.
 //!   It also has `bounds`, `box` and `instance` where they apply:
 //!   - `name`: as [`Listed`] has it. `components`: in their types' registration order;
 //!   - `space`: where its `Transform`'s space sits in the world, as the last tick left it. That is

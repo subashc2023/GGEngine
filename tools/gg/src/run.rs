@@ -83,15 +83,7 @@ impl Run {
     /// Whether the game restores from the file at `path`: the last `--restore` the arguments give,
     /// as `--restore PATH` or `--restore=PATH`, names it, as gg-engine reads them.
     fn restores(&self, path: &Path) -> bool {
-        let mut restore = None;
-        let mut args = self.args.iter().map(String::as_str);
-        while let Some(arg) = args.next() {
-            if arg == "--restore" {
-                restore = args.next();
-            } else if let Some(value) = arg.strip_prefix("--restore=") {
-                restore = Some(value);
-            }
-        }
+        let restore = restore_arg(&self.args);
         // Relative to the directory gg and the game run in, or through a link, it's the same file.
         let same = |restore: &str| match (fs::canonicalize(restore), fs::canonicalize(path)) {
             (Ok(restore), Ok(path)) => restore == path,
@@ -99,6 +91,29 @@ impl Run {
         };
         restore.is_some_and(same)
     }
+}
+
+/// The path given to the last `--restore PATH` or `--restore=PATH` in `args`.
+fn restore_arg(args: &[String]) -> Option<&str> {
+    let mut restore = None;
+    let mut iter = args.iter().map(String::as_str);
+    while let Some(arg) = iter.next() {
+        if arg == "--restore" {
+            restore = iter.next();
+        } else if let Some(value) = arg.strip_prefix("--restore=") {
+            restore = Some(value);
+        }
+    }
+    restore
+}
+
+/// The initial `--restore` path if it is a `.restoring` recovery snapshot, removed once this run
+/// writes its first snapshot.
+fn restoring_path(args: &[String]) -> Option<PathBuf> {
+    let path = PathBuf::from(restore_arg(args)?);
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("restoring"))
+        .then_some(path)
 }
 
 /// What `gg check` runs.
@@ -325,6 +340,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     let mut supervisor = Supervisor {
         run,
         args: run.args.clone(),
+        restoring: restoring_path(&run.args),
         peers,
         exe,
         dir,
@@ -637,6 +653,8 @@ struct Supervisor<'a> {
     /// Game arguments passed to each launch; any initial `--restore` flags are stripped after the
     /// first launch so `gg rebuild --fresh` and `Happened::Refused` start cleanly afresh.
     args: Vec<String>,
+    /// Initial `.restoring` recovery snapshot, removed once this run writes its first snapshot.
+    restoring: Option<PathBuf>,
     exe: PathBuf,
     peers: Vec<Peer>,
     /// Where the game writes its logs and session files.
@@ -730,6 +748,7 @@ impl Supervisor<'_> {
                     if let Some(game) = games.get_mut(peer) {
                         game.snapshotted = true;
                     }
+                    self.clear_restoring();
                 }
             } else if self.restarts && watch.rebuilt(stamp(&self.exe), now) {
                 event(&json!({"event": "rebuilt", "exe": self.exe}));
@@ -769,6 +788,10 @@ impl Supervisor<'_> {
                 patches.settle();
                 for (peer, taken) in patches.taken() {
                     self.peers[peer].latest = Some(taken);
+                    if let Some(game) = games.get_mut(peer) {
+                        game.snapshotted = true;
+                    }
+                    self.clear_restoring();
                 }
             }
             // The rest stop, snapshotted first so they restart with the one that ended. On
@@ -1329,6 +1352,13 @@ impl Supervisor<'_> {
         Ok(ended.flatten().map(|taken| (taken, sent)))
     }
 
+    /// Removes the initial `.restoring` snapshot once this run has written a snapshot of its own.
+    fn clear_restoring(&mut self) {
+        if let Some(path) = self.restoring.take() {
+            ops::remove_if_present(&path);
+        }
+    }
+
     /// Notes a snapshot, which restarts start from, or its failure. A failure is printed unless
     /// the last failure had its code.
     fn note(&mut self, peer: usize, game: &mut Game, taken: Result<Snapshotted, Failure>) {
@@ -1337,6 +1367,7 @@ impl Supervisor<'_> {
                 game.snapshotted = true;
                 self.peers[peer].latest = Some(taken);
                 self.failed = None;
+                self.clear_restoring();
             }
             Err(failure) => {
                 if self.failed.as_ref() != Some(&failure.code) {
@@ -2516,6 +2547,7 @@ mod tests {
         let mut supervisor = Supervisor {
             run: &run,
             args: run.args.clone(),
+            restoring: None,
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
@@ -2601,6 +2633,7 @@ mod tests {
             let supervisor = Supervisor {
                 run: &run,
                 args: run.args.clone(),
+                restoring: None,
                 exe: dir.join("gg-sandbox"),
                 peers: vec![Peer {
                     args: Vec::new(),
@@ -2924,6 +2957,7 @@ mod tests {
         let mut supervisor = Supervisor {
             run: &run,
             args: run.args.clone(),
+            restoring: None,
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
@@ -3124,6 +3158,7 @@ mod tests {
         let mut supervisor = Supervisor {
             run: &run,
             args: run.args.clone(),
+            restoring: None,
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: vec!["--supervised".to_owned()],
@@ -3202,6 +3237,111 @@ mod tests {
                 latest.path.to_str().expect("UTF-8"),
             ]
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `.restoring` recovery snapshot passed via `--restore` is kept while no snapshot has
+    /// succeeded (including after a failed snapshot) and removed once the first snapshot succeeds.
+    /// Regular `.snapshot` files passed to `--restore` are never removed.
+    #[test]
+    fn restoring_snapshot_is_removed_only_after_first_snapshot_succeeds() {
+        let dir = std::env::temp_dir().join(format!("gg-restoring-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("a directory");
+
+        let restoring = dir.join("sandbox.restoring");
+        let regular = dir.join("user.snapshot");
+        fs::write(&restoring, "recovery bytes").expect("written");
+        fs::write(&regular, "user bytes").expect("written");
+
+        let to_vec = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            restoring_path(&to_vec(&["--restore", restoring.to_str().expect("utf8")])),
+            Some(restoring.clone())
+        );
+        assert_eq!(
+            restoring_path(&to_vec(&[&format!("--restore={}", restoring.display())])),
+            Some(restoring.clone())
+        );
+        assert_eq!(
+            restoring_path(&to_vec(&["--restore", regular.to_str().expect("utf8")])),
+            None
+        );
+
+        let restoring_arg = restoring.to_str().expect("utf8");
+        let run = run(&["--stopped", "--restore", restoring_arg], 5);
+        let mut supervisor = Supervisor {
+            run: &run,
+            args: run.args.clone(),
+            restoring: restoring_path(&run.args),
+            exe: dir.join("gg-sandbox"),
+            peers: vec![Peer {
+                args: Vec::new(),
+                copy: dir.join("gg-sandbox-running"),
+                snapshot: dir.join("sandbox-1.snapshot"),
+                latest: None,
+            }],
+            dir: dir.clone(),
+            serves: true,
+            restarts: true,
+            served: true,
+            scan_told: false,
+            failed: None,
+            patches: None,
+            closed: None,
+            told: None,
+            crash: None,
+            ended: Vec::new(),
+        };
+        let mut game = Game {
+            child: std::process::Command::new(std::env::current_exe().expect("exe"))
+                .arg("--help")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("child"),
+            pid: 1,
+            restored: None,
+            session: None,
+            client: None,
+            frames: 1,
+            launched: Instant::now(),
+            moved: Instant::now(),
+            pinged: Instant::now(),
+            waiting: None,
+            loading: None,
+            snapped: Instant::now(),
+            snapshotted: false,
+            snapshotting: None,
+        };
+        let _ = game.child.wait();
+
+        // A failed snapshot leaves `.restoring` on disk.
+        supervisor.note(
+            0,
+            &mut game,
+            Err(Failure::new(gg_api::codes::API_TIMEOUT, "timed out")),
+        );
+        assert!(!game.snapshotted);
+        assert!(restoring.exists(), ".restoring kept before first snapshot");
+
+        // The first successful snapshot marks `snapshotted` and removes `.restoring`.
+        supervisor.note(
+            0,
+            &mut game,
+            Ok(Snapshotted {
+                path: dir.join("sandbox-1.snapshot"),
+                ticks: 10,
+                entities: 3,
+                bytes: 42,
+            }),
+        );
+        assert!(game.snapshotted);
+        assert!(
+            !restoring.exists(),
+            ".restoring removed after first snapshot"
+        );
+        assert!(regular.exists(), "regular .snapshot untouched");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -51,7 +51,7 @@ use gg_core::{Error, Result};
 use super::hasher::Keyed;
 use super::id::{self, EntityId};
 use super::table::ComponentId;
-use super::{Entity, Location, Parent, World};
+use super::{Entity, Location, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::ModelRoot;
 use crate::codes;
 use crate::reflect::{Meta, Show};
@@ -451,6 +451,24 @@ impl World {
             self.locate(parent)?;
         }
         let parsed = read::parse(self, text, true, &mut Expanding::default())?;
+        if let Some(parent) = parent {
+            let parent_depth = self.ancestor_depth(parent.index);
+            if parent_depth
+                .saturating_add(1)
+                .saturating_add(parsed.max_depth)
+                > MAX_HIERARCHY_DEPTH
+            {
+                let parent_name = self.name_of(parent);
+                let error = Error::new(
+                    codes::ECS_PARENT_TOO_DEEP,
+                    format!(
+                        "can't place the prefab under entity {parent_name}: the hierarchy would \
+                         be deeper than {MAX_HIERARCHY_DEPTH} levels"
+                    ),
+                );
+                return Err(error.with_about(parent_name.about()));
+            }
+        }
         // Drawn once the prefab is known to be placed, so that a refusal draws nothing.
         let ids = loop {
             let instance = self.stream.draw();
@@ -674,6 +692,8 @@ impl World {
                     tick,
                 );
                 self.non_empty.set(t_idx);
+                self.sync_table_room(t_idx);
+                self.note_rows_added(t_idx, batch.count as u64);
             }
         }
         self.lives += n as u64;

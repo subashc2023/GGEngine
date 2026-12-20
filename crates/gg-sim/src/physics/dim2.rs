@@ -832,6 +832,11 @@ impl Saved for Physics2D {
             let about = id.map_or_else(About::default, |id| About::default().entity(id.get()));
             Error::new(codes::PHYSICS_LOAD, format!("{who}'s body {what}")).with_about(about)
         };
+        for it in &linked {
+            if !it.tiles.valid() {
+                return Err(refused(it.entity, "has malformed tile collider bands"));
+            }
+        }
         let rapier = &mut saved.rapier;
         let body_of = |it: &Linked| -> Claim {
             let [boxed, round] = it.colliders;
@@ -1136,8 +1141,14 @@ impl Changed {
 #[cfg(feature = "dev")]
 fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
     let entity = linked.entity;
+    let Some(&transform) = world.get::<Transform>(entity) else {
+        return Some(Changed::gone(entity));
+    };
+    if world.get::<RigidBody2D>(entity).is_none() || !matches!(world.parent(entity), Ok(None)) {
+        return Some(Changed::gone(entity));
+    }
     let was = linked.transform;
-    let transform = kept(*world.get::<Transform>(entity)?, was);
+    let transform = kept(transform, was);
     let box_collider = world.get::<BoxCollider2D>(entity).copied();
     let box_collider = kept_collider(box_collider, linked.box_collider);
     let circle_collider = world.get::<CircleCollider2D>(entity).copied();
@@ -1182,7 +1193,15 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
 #[cfg(feature = "dev")]
 fn changed_character(rapier: &Rapier, character: &Character, world: &World) -> Option<Changed> {
     let entity = character.entity;
-    let transform = kept(*world.get::<Transform>(entity)?, character.transform);
+    let Some(&transform) = world.get::<Transform>(entity) else {
+        return Some(Changed::gone(entity));
+    };
+    if world.get::<CharacterController2D>(entity).is_none()
+        || !matches!(world.parent(entity), Ok(None))
+    {
+        return Some(Changed::gone(entity));
+    }
+    let transform = kept(transform, character.transform);
     let was = (character.box_collider, character.circle_collider);
     let (boxed, round) = character::taken(world, entity, was);
     let same = (boxed, round) == was;
@@ -2461,11 +2480,10 @@ mod tests {
         }
     }
 
-    /// A ragged tile map from another run, whose chunk grid would pass the load's budget, is
-    /// refused before the grid is made (`snapshot.too_large`). Its text is a few megabytes: a row
-    /// of 640,000 tiles over 640,000 empty rows. Its grid would be 400 million chunks.
+    /// A ragged tile map of one long row over 640,000 empty rows builds under the load budget
+    /// because band-scoped colliders allocate slots only for bands with tiles.
     #[test]
-    fn a_ragged_tile_map_past_the_budget_is_refused_unmade() {
+    fn a_ragged_tile_map_builds_band_scoped_under_the_budget() {
         let mut world = World::seeded(3);
         let mut tiles = vec!["#".repeat(640_000)];
         tiles.extend(std::iter::repeat_n(String::new(), 640_000));
@@ -2478,14 +2496,151 @@ mod tests {
             body_type: BodyType::Static,
             ..RigidBody2D::default()
         };
-        world.spawn((Transform::IDENTITY, body, map));
+        let entity = world.spawn((Transform::IDENTITY, body, map));
         let budget = Budget::another_run();
+        let (made, result) =
+            crate::allocations::bytes(|| crate::physics::rebuild(&mut world, &budget, None));
+        result.expect("ragged map fits band-scoped under budget");
+        let physics = world.resource::<Physics2D>().expect("rebuilt");
+        let linked = physics.links.get(entity).expect("linked");
+        assert!(linked.tiles.valid());
+        assert_eq!(linked.tiles.across, 0);
+        assert_eq!(linked.tiles.starts.len(), 20_002);
+        assert_eq!(linked.tiles.chunks.len(), 20_000);
+        assert!(made < 128 << 20, "made {made} bytes");
+    }
+
+    /// A ragged tile map whose band offsets and slots pass a tight budget is refused before its
+    /// chunk slots or colliders are made (`snapshot.too_large`).
+    #[test]
+    fn a_ragged_tile_map_past_the_budget_is_refused_unmade() {
+        let mut world = World::seeded(3);
+        let mut tiles = vec!["#".repeat(640_000)];
+        tiles.extend(std::iter::repeat_n(String::new(), 640_000));
+        let map = TileMap {
+            tiles,
+            legend: vec![crate::Tile::new('#', 0).solid()].into(),
+            ..TileMap::default()
+        };
+        let copy_charge = copied_bytes(&map);
+        let body = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        world.spawn((Transform::IDENTITY, body, map));
+        // Budget covers the resource, body, and map copy, but not the band offsets + 20,000 slots.
+        let tight = MADE_PHYSICS + 3 * size_of::<u32>() * world.slots() + MADE_BODY + copy_charge;
+        let budget = Budget::new((tight + 32 * 1024) as u64);
         let (made, refused) = crate::allocations::bytes(|| {
             crate::physics::rebuild(&mut world, &budget, None).expect_err("past the budget")
         });
         assert_eq!(refused.code(), "snapshot.too_large", "{refused}");
         assert!(made < 64 << 20, "made {made} bytes");
         assert!(world.resource::<Physics2D>().is_none(), "none made");
+    }
+
+    /// A legacy v1 snapshot storing rectangular `across > 0` without `starts` loads, restores its
+    /// stripped shapes, steps bit-for-bit like the original, and upgrades to band-scoped on edit.
+    #[test]
+    fn legacy_rectangular_tile_colliders_load_and_step_alike() {
+        let mut world = World::seeded(9);
+        let entity = rock(&mut world, 64, 40);
+        crate_at(&mut world, 20.0, 2.0, 0.2);
+        step(&mut world, 30);
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        let text = physics.save(&world).expect("saved");
+        let mut saved: SavedPhysics<Rapier> = ron::from_str(&text).expect("read");
+        assert!(saved.stripped);
+        let body = saved
+            .linked
+            .iter_mut()
+            .find(|it| it.chunks.is_some())
+            .expect("tile map body");
+        let chunks = body.chunks.as_mut().expect("chunks");
+        assert_eq!(chunks.across, 0);
+        assert_eq!(chunks.starts, [0, 2, 4]);
+        chunks.across = 2;
+        chunks.starts.clear();
+        let legacy_text = ron::to_string(&saved).expect("written");
+        assert!(!legacy_text.contains("starts:"), "{legacy_text}");
+
+        let loaded = Physics2D::load(&legacy_text, &world).expect("legacy v1 loads");
+        let mut copy = world.clone();
+        copy.insert_resource(loaded);
+        step(&mut world, 60);
+        step(&mut copy, 60);
+        assert_eq!(copy.hash(), world.hash(), "legacy v1 steps alike");
+
+        // An edit upgrades the legacy rectangular layout to band-scoped CSR.
+        assert!(crate::set_world_tile(&mut copy, Vec2::new(5.5, -5.5), ' '));
+        step(&mut copy, 1);
+        let tiles = &copy
+            .resource::<Physics2D>()
+            .expect("stepped")
+            .links
+            .get(entity)
+            .expect("linked")
+            .tiles;
+        assert!(tiles.valid());
+        assert_eq!(tiles.across, 0);
+        assert_eq!(tiles.starts, [0, 2, 4]);
+    }
+
+    /// Malformed `TileColliders` layouts in a snapshot file are refused on load (`physics.load`)
+    /// before touching handles or rebuilding shapes.
+    #[test]
+    fn malformed_tile_collider_bands_are_refused_on_load() {
+        let mut world = World::seeded(9);
+        rock(&mut world, 64, 40);
+        step(&mut world, 1);
+        let text = world
+            .resource::<Physics2D>()
+            .expect("stepped")
+            .save(&world)
+            .expect("saved");
+        let cases: [fn(&mut TileColliders); 7] = [
+            // Band-scoped `starts` paired with non-zero legacy `across`.
+            |t| t.across = 2,
+            // Fewer than 2 entries in `starts`.
+            |t| t.starts = vec![0],
+            // Non-zero first offset.
+            |t| {
+                t.starts[0] = 1;
+            },
+            // Non-monotonic offsets.
+            |t| {
+                t.starts = vec![0, 4, 2, 4];
+            },
+            // Final offset does not match `chunks.len()`.
+            |t| {
+                *t.starts.last_mut().expect("last") = 99;
+            },
+            // Legacy v1 `chunks.len()` not a multiple of `across`.
+            |t| {
+                t.starts.clear();
+                t.across = 3;
+            },
+            // v0 whole-map with more than one chunk.
+            |t| {
+                t.starts.clear();
+                t.across = 0;
+            },
+        ];
+        for (i, corrupt) in cases.into_iter().enumerate() {
+            let mut saved: SavedPhysics<Rapier> = ron::from_str(&text).expect("read");
+            let chunks = saved.linked[0].chunks.as_mut().expect("chunks");
+            corrupt(chunks);
+            let bad = ron::to_string(&saved).expect("written");
+            let err = Physics2D::load(&bad, &world)
+                .err()
+                .unwrap_or_else(|| panic!("case {i} loaded"));
+            assert_eq!(err.code(), "physics.load", "case {i}: {err}");
+            assert!(
+                err.to_string()
+                    .contains("has malformed tile collider bands"),
+                "case {i}: {err}"
+            );
+        }
     }
 
     /// A rebuild whose joints pass its budget makes nothing after: 20,000 joints, of which the
@@ -3097,6 +3252,102 @@ mod tests {
         assert_eq!(touching(&world, dropped), []);
         assert_eq!(touching(&world, floor), []);
         assert_eq!(touching(&world, zone), []);
+    }
+
+    /// `touching` drops stale contacts immediately when a 2D body or character loses its
+    /// `Transform`, `RigidBody2D`, or `CharacterController2D`, or is reparented, queried from both
+    /// sides before the next step.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn touching_drops_stale_contacts_on_component_removal_or_reparent() {
+        let touching = |world: &World, entity| crate::physics::touching(world, entity);
+        let overlap_sensor = |world: &mut World| {
+            let at = Transform {
+                translation: DVec3::new(0.0, 1.0, 0.0),
+                scale: Vec3::new(4.0, 1.0, 1.0),
+                ..Transform::IDENTITY
+            };
+            let body = RigidBody2D {
+                body_type: BodyType::Static,
+                ..RigidBody2D::default()
+            };
+            let sensor = BoxCollider2D {
+                sensor: true,
+                ..BoxCollider2D::default()
+            };
+            world.spawn((at, body, sensor))
+        };
+
+        // Dynamic body resting on a floor and overlapping a sensor.
+        let body_world = || {
+            let mut world = World::default();
+            let ground = floor(&mut world);
+            let sensor = overlap_sensor(&mut world);
+            let dropped = crate_at(&mut world, 0.0, 1.0, 0.0);
+            step(&mut world, 30);
+            assert!(touching(&world, dropped).contains(&(ground, false)));
+            assert!(touching(&world, dropped).contains(&(sensor, true)));
+            assert_eq!(touching(&world, ground), [(dropped, false)]);
+            assert_eq!(touching(&world, sensor), [(dropped, true)]);
+            (world, ground, sensor, dropped)
+        };
+        for case in 0..3 {
+            let (mut world, ground, sensor, dropped) = body_world();
+            match case {
+                0 => {
+                    world.remove::<Transform>(dropped).expect("alive");
+                }
+                1 => {
+                    world.remove::<RigidBody2D>(dropped).expect("alive");
+                }
+                _ => {
+                    let parent = world.spawn(Transform::IDENTITY);
+                    world.set_parent(dropped, Some(parent)).expect("alive");
+                }
+            }
+            assert_eq!(touching(&world, dropped), [], "body case {case}");
+            assert_eq!(touching(&world, ground), [], "floor case {case}");
+            assert_eq!(touching(&world, sensor), [], "sensor case {case}");
+        }
+
+        // Character standing on a floor and overlapping a sensor.
+        let char_world = || {
+            let mut world = World::default();
+            let ground = floor(&mut world);
+            let sensor = overlap_sensor(&mut world);
+            let at = Transform::from_translation(DVec3::new(0.0, 1.0, 0.0));
+            let walker = world.spawn((
+                at,
+                CharacterController2D::default(),
+                BoxCollider2D::default(),
+            ));
+            step(&mut world, 30);
+            assert!(touching(&world, walker).contains(&(ground, false)));
+            assert!(touching(&world, walker).contains(&(sensor, true)));
+            assert_eq!(touching(&world, ground), [(walker, false)]);
+            assert_eq!(touching(&world, sensor), [(walker, true)]);
+            (world, ground, sensor, walker)
+        };
+        for case in 0..3 {
+            let (mut world, ground, sensor, walker) = char_world();
+            match case {
+                0 => {
+                    world.remove::<Transform>(walker).expect("alive");
+                }
+                1 => {
+                    world
+                        .remove::<CharacterController2D>(walker)
+                        .expect("alive");
+                }
+                _ => {
+                    let parent = world.spawn(Transform::IDENTITY);
+                    world.set_parent(walker, Some(parent)).expect("alive");
+                }
+            }
+            assert_eq!(touching(&world, walker), [], "character case {case}");
+            assert_eq!(touching(&world, ground), [], "char floor case {case}");
+            assert_eq!(touching(&world, sensor), [], "char sensor case {case}");
+        }
     }
 
     /// A static box 4 units wide around (0, 4), a sensor.

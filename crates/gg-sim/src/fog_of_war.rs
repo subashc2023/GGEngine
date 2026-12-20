@@ -163,6 +163,26 @@ pub fn size(map: &TileMap) -> (usize, usize) {
     (columns.unwrap_or(0), map.tiles.len())
 }
 
+/// Remaining bytes [`explore`] would add to `fog`'s [`explored`](FogOfWar::explored) grid over
+/// `map`, or `0` if `map` is empty or past [`MOST_TILES`].
+#[doc(hidden)]
+pub fn made_bytes(map: &TileMap, fog: &FogOfWar) -> u64 {
+    let (columns, rows) = size(map);
+    let Some(tiles) = columns.checked_mul(rows) else {
+        return 0;
+    };
+    if tiles == 0 || tiles > MOST_TILES {
+        return 0;
+    }
+    let target = (rows as u64).saturating_mul((columns as u64).saturating_add(8));
+    let held = fog
+        .explored
+        .iter()
+        .take(rows)
+        .fold(0u64, |sum, row| sum.saturating_add(8 + row.len() as u64));
+    target.saturating_sub(held)
+}
+
 /// Marks in each [`FogOfWar`]'s `explored` the tiles its sights see, where the tick leaves them.
 ///
 /// A fog is written only when a tile is newly explored, so a fog no sight explores further stays
@@ -282,5 +302,36 @@ fn write(fog: &mut FogOfWar, states: &[u8], columns: usize, rows: usize) {
                 text.replace_range(column..=column, "#");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod made_bytes_tests {
+    use super::*;
+
+    #[test]
+    fn made_bytes_accounts_for_unexplored_grid_and_caps_at_most_tiles() {
+        let empty = TileMap::default();
+        let mut fog = FogOfWar::default();
+        assert_eq!(made_bytes(&empty, &fog), 0);
+
+        // Sparse map: row 0 is 2048 wide, remaining 2047 rows are empty -> 2048 * 2048 == MOST_TILES.
+        let mut sparse = TileMap::default();
+        sparse.tiles.push(".".repeat(2048));
+        sparse.tiles.resize(2048, String::new());
+        let expected = 2048u64 * (2048 + 8);
+        assert_eq!(made_bytes(&sparse, &fog), expected);
+
+        // Partially explored reduces remaining bytes; fully explored drops to 0.
+        fog.explored.push("#".repeat(2048));
+        assert_eq!(made_bytes(&sparse, &fog), expected - (2048 + 8));
+        fog.explored = vec!["#".repeat(2048); 2048];
+        assert_eq!(made_bytes(&sparse, &fog), 0);
+
+        // Past MOST_TILES: explore skips it, so made_bytes is 0.
+        let mut huge = TileMap::default();
+        huge.tiles.push(".".repeat(2049));
+        huge.tiles.resize(2048, String::new());
+        assert_eq!(made_bytes(&huge, &FogOfWar::default()), 0);
     }
 }

@@ -70,8 +70,22 @@ pub(super) enum Closing {
     Checking(bool),
     /// Vetoed until the prompt is answered or the save its Save chose is done.
     Prompting,
-    /// Granted. The UI asks the main window to close, and the resulting close goes ahead.
+    /// Granted, discarding unsaved edits (or after saving them).
     Granted,
+    /// Granted, keeping unsaved edits for recovery on the next launch.
+    Kept,
+}
+
+impl Closing {
+    /// Whether the close or project switch goes ahead.
+    pub(super) fn closes(self) -> bool {
+        matches!(self, Self::Granted | Self::Kept)
+    }
+
+    /// Whether ending `gg run` discards unsaved edits.
+    pub(super) fn discards(self) -> bool {
+        self == Self::Granted
+    }
 }
 
 impl Game {
@@ -237,6 +251,10 @@ impl Game {
                 self.then = Some(action);
                 self.save();
             }
+            Choice::Keep if action == Action::Close && self.talker.is_none() => {
+                self.closing = Closing::Kept;
+            }
+            Choice::Keep => self.prompt = Some(action),
             Choice::DontSave => match action.scene(true) {
                 Some(scene) => self.request(scene),
                 None => self.closing = Closing::Granted,
@@ -387,7 +405,7 @@ impl Game {
     /// - A switch to another project goes the same way, as [`switch_to`](Self::switch_to) says.
     pub(super) fn close(&mut self) -> ControlFlow<()> {
         match self.closing {
-            Closing::Granted => return ControlFlow::Continue(()),
+            Closing::Granted | Closing::Kept => return ControlFlow::Continue(()),
             Closing::Checking(_) | Closing::Prompting => return ControlFlow::Break(()),
             Closing::No if !self.served => return ControlFlow::Continue(()),
             Closing::No => {}
@@ -399,7 +417,7 @@ impl Game {
         if self.talker.is_none() || self.debugger.stopped() {
             self.settle_close();
         }
-        if self.closing == Closing::Granted {
+        if self.closing.closes() {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())
@@ -617,6 +635,31 @@ mod close_tests {
         // Don't Save grants the close.
         game.answer(Choice::DontSave);
         assert_eq!(game.closing, Closing::Granted);
+        assert_eq!(game.close(), ControlFlow::Continue(()));
+    }
+
+    /// Closing with unsaved edits while no game serves offers `KeepForRecovery`, and choosing
+    /// `Choice::Keep` closes without discarding the recovery snapshot.
+    #[test]
+    fn closing_while_no_game_serves_offers_keep_for_recovery() {
+        let mut game = serving_game();
+        game.unsaved = true;
+        game.disconnect();
+        assert!(game.talker.is_none());
+
+        assert_eq!(game.close(), ControlFlow::Break(()));
+        assert_eq!(game.closing, Closing::Prompting);
+        assert_eq!(game.prompt, Some(Action::Close));
+        assert!(matches!(
+            game.prompt_save_mode(&Action::Close),
+            crate::file::SaveMode::KeepForRecovery(_)
+        ));
+
+        game.answer(Choice::Keep);
+        assert_eq!(game.closing, Closing::Kept);
+        assert!(game.closing.closes());
+        assert!(!game.closing.discards());
+        assert!(!game.discards());
         assert_eq!(game.close(), ControlFlow::Continue(()));
     }
 }

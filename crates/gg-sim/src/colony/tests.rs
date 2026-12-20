@@ -1044,7 +1044,14 @@ fn footprints_fit_open_tiles_alone() {
 /// A stock of `count` items of `kind` standing at `at`, a child of `grid`.
 fn stock(world: &mut World, grid: Entity, at: [i64; 2], kind: u32, count: u32) -> Entity {
     let middle = crate::TileWorld::middle(at).extend(0.0);
-    let entity = world.spawn((Transform::from_translation(middle), Stock { kind, count }));
+    let entity = world.spawn((
+        Transform::from_translation(middle),
+        Stock {
+            kind,
+            count,
+            reserved: 0,
+        },
+    ));
     world.set_parent(entity, Some(grid)).expect("parented");
     entity
 }
@@ -1229,7 +1236,17 @@ fn a_haul_whose_end_goes_frees_its_worker_and_puts_its_load_down() {
         .filter(|&(entity, _)| entity != source)
         .map(|(entity, stock)| (entity, *stock))
         .collect();
-    let [(pile, Stock { kind: 1, count: 4 })] = put[..] else {
+    let [
+        (
+            pile,
+            Stock {
+                kind: 1,
+                count: 4,
+                reserved: 0,
+            },
+        ),
+    ] = put[..]
+    else {
         panic!("{put:?}");
     };
     assert_eq!(world.parent(pile).expect("alive"), Some(grid));
@@ -1268,7 +1285,12 @@ fn a_haul_whose_end_goes_frees_its_worker_and_puts_its_load_down() {
     world.despawn(job).expect("cancelled");
     tick(&mut world, &mut number, 1);
     assert_eq!(carrying(&world, first), 0);
-    assert_eq!(world.query::<&Stock>().count(), 4, "a second pile");
+    assert_eq!(
+        world.query::<&Stock>().count(),
+        3,
+        "merged into existing pile on the same tile"
+    );
+    assert_eq!(world.get::<Stock>(pile).expect("pile").count, 6);
     assert_eq!(items(&world, 1), 10);
     // Two hauls of 3 from a stock of 3: the second worker there finds none, and lets go.
     let second = worker(&mut world, [6, 2]);
@@ -1304,11 +1326,14 @@ fn a_haul_whose_end_goes_frees_its_worker_and_puts_its_load_down() {
 /// source does, on 4 threads against one. Loads put down where a destination went are alike too.
 #[test]
 fn hauls_go_alike_from_one_seed_and_on_copies() {
-    // The third destination goes as a load is first carried to it.
+    // The third destination goes while a load is being carried to it away from its source.
     let carried_to = |world: &World, into: Entity| {
-        world.query::<&Worker>().any(|worker| {
+        world.query::<(&Worker, &Walker)>().any(|(worker, walker)| {
+            let job = worker.job.and_then(|job| world.get::<Job>(job));
             let haul = worker.job.and_then(|job| world.get::<Haul>(job));
-            worker.load > 0 && haul.is_some_and(|haul| haul.into == Some(into))
+            worker.load > 0
+                && haul.is_some_and(|haul| haul.into == Some(into))
+                && job.is_some_and(|job| walker.tile != job.at)
         })
     };
     let run = |world: &mut World,
@@ -2054,4 +2079,926 @@ fn block_pool_shares_peak_across_lows_and_handles_stamp_wraparound() {
     assert!(colony.pool.len() >= 40, "pool grew to serve long corridor");
     assert!(colony.pool.len() < LOWS * 40);
     assert!(colony.bytes() >= colony.pool.bytes());
+}
+
+/// Claimed hauls reserve `haul.count` on `from.reserved` so idle workers don't over-claim,
+/// mid-tick pickup/release/contest/deliver keep reservations and open counts exact, and external
+/// despawns or corrupt reservations reconcile cleanly at tick start with zero steady allocations.
+#[test]
+fn haul_reservations_prevent_overclaiming_and_reconcile_leaks() {
+    let make_worker = |world: &mut World, g: Entity, at| {
+        let walker = Walker {
+            speed: 64,
+            ..Walker::on(Some(g), at)
+        };
+        world.spawn((Transform::IDENTITY, walker, Worker::of(1)))
+    };
+    let (mut world, g) = grid(&ROOMS);
+    let w1 = make_worker(&mut world, g, [1, 1]);
+    let w2 = make_worker(&mut world, g, [6, 1]);
+    let w3 = make_worker(&mut world, g, [6, 3]);
+    let from = stock(&mut world, g, [3, 2], 1, 5);
+    let into1 = stock(&mut world, g, [1, 3], 1, 0);
+    let into2 = stock(&mut world, g, [7, 2], 1, 0);
+    let into3 = stock(&mut world, g, [8, 3], 1, 0);
+    let h1 = haul(&mut world, [(from, [3, 2]), (into1, [1, 3])], 3);
+    let h2 = haul(&mut world, [(from, [3, 2]), (into2, [7, 2])], 3);
+    let h3 = haul(&mut world, [(from, [3, 2]), (into3, [8, 3])], 3);
+    let mut number = 0;
+
+    // 5 items available with hauls of 3: 1st claims (reserved 3 < 5), 2nd claims (reserved 6 >= 5),
+    // 3rd is blocked by reservation. Both claimants keep holding while walking (`count > 0`).
+    tick(&mut world, &mut number, 1);
+    assert_eq!(world.get::<Stock>(from).expect("stock").reserved, 6);
+    let claimed = [h1, h2, h3]
+        .into_iter()
+        .filter(|&h| world.get::<Job>(h).expect("job").claimant.is_some())
+        .count();
+    assert_eq!(claimed, 2, "only 2 hauls claimed; 3rd blocked by reserved");
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+
+    // Clone parity while reservations are active.
+    let mut cloned = world.clone();
+    let mut cloned_number = number;
+    tick(&mut world, &mut number, 2);
+    tick(&mut cloned, &mut cloned_number, 2);
+    assert_eq!(world.hash(), cloned.hash(), "reservation clone parity");
+    assert_eq!(world.get::<Stock>(from).expect("stock").reserved, 6);
+
+    // External leak scenarios: despawn one claimant and corrupt `reserved`, plus mark a live
+    // haul `done = true` while another live claim stays active -> reconciles accurately.
+    let active: Vec<(Entity, Entity)> = [h1, h2, h3]
+        .into_iter()
+        .filter_map(|h| Some((h, world.get::<Job>(h).expect("job").claimant?)))
+        .collect();
+    assert_eq!(active.len(), 2);
+    let (dropped_job, dropped_worker) = active[0];
+    let (kept_job, kept_worker) = active[1];
+    world.despawn(dropped_worker).expect("alive");
+    world.get_mut::<Stock>(from).expect("stock").reserved = 999;
+    // Also mark a fresh haul done with claimant to ensure Ask::LetGo doesn't double-subtract.
+    world.get_mut::<Job>(dropped_job).expect("job").done = true;
+    // Wake the third worker so we also verify board refresh opens the third haul once reconciled.
+    let idle = [w1, w2, w3]
+        .into_iter()
+        .find(|&w| w != dropped_worker && w != kept_worker)
+        .expect("third worker");
+    world.wake(idle).expect("alive");
+    tick(&mut world, &mut number, 1);
+    let _ = kept_job;
+    let expected_reserved: u32 = [h1, h2, h3]
+        .into_iter()
+        .filter(|&h| {
+            let j = world.get::<Job>(h).expect("job");
+            !j.done
+                && j.claimant
+                    .and_then(|w| world.get::<Worker>(w))
+                    .is_some_and(|w| w.job == Some(h) && w.load == 0)
+        })
+        .count() as u32
+        * 3;
+    assert_eq!(
+        world.get::<Stock>(from).expect("stock").reserved,
+        expected_reserved,
+        "reconciled against live claims"
+    );
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+
+    // Mid-tick Ask::LetGo (destination despawned while walking unpicked) frees `from.reserved`
+    // in the same tick so a waiting idle worker can claim another haul from `from`.
+    let (mut world, g) = grid(&ROOMS);
+    let a = make_worker(&mut world, g, [1, 1]);
+    let b = make_worker(&mut world, g, [6, 3]);
+    let s = stock(&mut world, g, [3, 2], 1, 3);
+    let d1 = stock(&mut world, g, [1, 3], 1, 0);
+    let d2 = stock(&mut world, g, [8, 3], 1, 0);
+    let j1 = haul(&mut world, [(s, [3, 2]), (d1, [1, 3])], 3);
+    let j2 = haul(&mut world, [(s, [3, 2]), (d2, [8, 3])], 3);
+    let mut n = 0;
+    tick(&mut world, &mut n, 1);
+    assert_eq!(world.get::<Stock>(s).expect("s").reserved, 3);
+    let (first_job, first_dest, other_job) = if world.get::<Job>(j1).expect("j1").claimant.is_some()
+    {
+        (j1, d1, j2)
+    } else {
+        (j2, d2, j1)
+    };
+    let idle_w = if world.get::<Job>(first_job).expect("j").claimant == Some(a) {
+        b
+    } else {
+        a
+    };
+    world.despawn(first_dest).expect("alive");
+    world.wake(idle_w).expect("alive");
+    tick(&mut world, &mut n, 1);
+    assert_eq!(
+        world.get::<Job>(other_job).expect("other").claimant,
+        Some(idle_w),
+        "idle worker claimed other haul in the same tick after LetGo freed reserved"
+    );
+    assert_eq!(world.get::<Stock>(s).expect("s").reserved, 3);
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+
+    // Mid-tick deliver into a stock with `count == reserved > 0` refreshes board so a haul from
+    // that stock becomes claimable in the same tick.
+    let (mut world, g) = grid(&ROOMS);
+    let courier = make_worker(&mut world, g, [2, 2]);
+    let holder = make_worker(&mut world, g, [8, 3]);
+    let taker = make_worker(&mut world, g, [6, 1]);
+    let hub = stock(&mut world, g, [3, 2], 1, 3);
+    let dst1 = stock(&mut world, g, [7, 3], 1, 0);
+    let dst2 = stock(&mut world, g, [7, 1], 1, 0);
+    let src = stock(&mut world, g, [1, 2], 1, 3);
+    let deliver_job = Job {
+        at: [1, 2],
+        touch: true,
+        work: 1,
+        claimant: Some(courier),
+        ..Job::default()
+    };
+    let deliver_haul = Haul {
+        from: Some(src),
+        into: Some(hub),
+        to: [3, 2],
+        count: 3,
+    };
+    let dj = world.spawn((deliver_job, deliver_haul));
+    {
+        let w = world.get_mut::<Worker>(courier).expect("courier");
+        (w.job, w.load, w.load_kind) = (Some(dj), 3, 1);
+        let wk = world.get_mut::<Walker>(courier).expect("courier");
+        (wk.goal, wk.touch, wk.planned, wk.planned_touch, wk.arrived) =
+            (Some([3, 2]), true, Some([3, 2]), true, true);
+    }
+    let out1 = haul(&mut world, [(hub, [3, 2]), (dst1, [7, 3])], 3);
+    world.get_mut::<Job>(out1).expect("out1").claimant = Some(holder);
+    world.get_mut::<Worker>(holder).expect("holder").job = Some(out1);
+    let out2 = haul(&mut world, [(hub, [3, 2]), (dst2, [7, 1])], 3);
+    let mut n = 0;
+    tick(&mut world, &mut n, 1);
+    assert!(world.get::<Job>(dj).expect("dj").done);
+    assert_eq!(world.get::<Stock>(hub).expect("hub").count, 6);
+    assert_eq!(
+        world.get::<Job>(out2).expect("out2").claimant,
+        Some(taker),
+        "deliver into non-empty fully-reserved stock opened out2 in the same tick"
+    );
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+
+    // Mid-tick Contest: contester carrying load displaces unpicked holder -> releases reserved.
+    let (mut world, g) = grid(&ROOMS);
+    let mut workers = [
+        make_worker(&mut world, g, [1, 1]),
+        make_worker(&mut world, g, [2, 1]),
+    ];
+    workers.sort_by_key(|&w| world.id(w).expect("alive"));
+    let [low_id, high_id] = workers;
+    let s = stock(&mut world, g, [3, 2], 1, 3);
+    let d = stock(&mut world, g, [7, 3], 1, 0);
+    let j = haul(&mut world, [(s, [3, 2]), (d, [7, 3])], 3);
+    world.get_mut::<Job>(j).expect("j").claimant = Some(high_id);
+    world.get_mut::<Worker>(high_id).expect("high").job = Some(j);
+    let low_w = world.get_mut::<Worker>(low_id).expect("low");
+    (low_w.job, low_w.load, low_w.load_kind) = (Some(j), 3, 1);
+    let mut n = 0;
+    tick(&mut world, &mut n, 1);
+    assert_eq!(world.get::<Job>(j).expect("j").claimant, Some(low_id));
+    assert_eq!(
+        world.get::<Stock>(s).expect("s").reserved,
+        0,
+        "carrying contester displaced unpicked holder and released reserved"
+    );
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+
+    // Steady ticks with active reservations allocate nothing.
+    let (mut world, g) = grid(&ROOMS);
+    let _w = make_worker(&mut world, g, [1, 1]);
+    let s = stock(&mut world, g, [8, 3], 1, 6);
+    let d = stock(&mut world, g, [1, 3], 1, 0);
+    let _j = haul(&mut world, [(s, [8, 3]), (d, [1, 3])], 3);
+    let mut n = 0;
+    tick(&mut world, &mut n, 3);
+    let (allocated, ()) = crate::allocations::counted(|| tick(&mut world, &mut n, 5));
+    assert_eq!(allocated, 0, "steady reservation ticks allocate nothing");
+}
+
+/// `Job::worked` lives on `Job`, persists when another worker takes over a dropped job, resets to
+/// 0 on completion (including repeating jobs), and matches clones mid-work.
+#[test]
+fn job_worked_persists_across_worker_handoff_and_resets_on_done() {
+    let (mut world, grid) = grid(&ROOMS);
+    let w1 = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 256,
+            ..Walker::on(Some(grid), [2, 2])
+        },
+        Worker::of(1),
+    ));
+    let job = world.spawn(Job {
+        at: [2, 2],
+        work: 10,
+        ..Job::default()
+    });
+    let mut number = 0;
+    // Tick 1: w1 claims job; walk arrives immediately at [2, 2].
+    tick(&mut world, &mut number, 1);
+    // 4 ticks of work -> job.worked == 4.
+    tick(&mut world, &mut number, 4);
+    assert_eq!(world.get::<Job>(job).expect("job").worked, 4);
+    assert!(!world.get::<Job>(job).expect("job").done);
+
+    // Despawn w1 and spawn w2 on [2, 2]: w2 resumes from worked == 4 and finishes in 6 more ticks.
+    world.despawn(w1).expect("alive");
+    let _w2 = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 256,
+            ..Walker::on(Some(grid), [2, 2])
+        },
+        Worker::of(1),
+    ));
+    // 1 tick to claim + arrive, 5 ticks -> worked == 9 (not done), 1 more tick -> done + worked == 0.
+    tick(&mut world, &mut number, 6);
+    assert_eq!(world.get::<Job>(job).expect("job").worked, 9);
+    assert!(!world.get::<Job>(job).expect("job").done);
+    let mut cloned = world.clone();
+    let mut cloned_number = number;
+    tick(&mut world, &mut number, 1);
+    tick(&mut cloned, &mut cloned_number, 1);
+    assert_eq!(world.hash(), cloned.hash(), "completion parity");
+    let done = world.get::<Job>(job).expect("job");
+    assert!(done.done && done.times == 1 && done.worked == 0);
+
+    // Repeating job resets `worked` to 0 after each completion.
+    let rep = world.spawn(Job {
+        at: [2, 2],
+        work: 4,
+        repeat: true,
+        ..Job::default()
+    });
+    tick(&mut world, &mut number, 12);
+    let found = world.get::<Job>(rep).expect("rep");
+    assert!(!found.done && found.times >= 2 && found.worked < found.work);
+}
+
+/// `haul::put_down` merges into the lowest-ID eligible pile of the same kind on the walker's tile,
+/// skips ineligible stocks, and refreshes the board when merging into a haul source.
+#[test]
+fn put_down_merges_into_eligible_pile_and_skips_ineligible() {
+    let (mut world, grid) = grid(&ROOMS);
+    let spawn_carrier = |world: &mut World, tile: [i64; 2], kind: u32, load: u32| {
+        let mut worker = Worker::of(1);
+        (worker.load, worker.load_kind) = (load, kind);
+        world.spawn((Transform::IDENTITY, Walker::on(Some(grid), tile), worker))
+    };
+
+    // Two eligible piles on [2, 2]: merges into the one with least EntityId.
+    let p_a = stock(&mut world, grid, [2, 2], 1, 5);
+    let p_b = stock(&mut world, grid, [2, 2], 1, 7);
+    let (first_pile, second_pile) = if world.id(p_a) < world.id(p_b) {
+        (p_a, p_b)
+    } else {
+        (p_b, p_a)
+    };
+    let carrier = spawn_carrier(&mut world, [2, 2], 1, 4);
+    let merged = haul::put_down(&mut world, carrier, grid);
+    assert_eq!(merged, Some(first_pile), "merged into least-ID pile");
+    assert_eq!(
+        world.get::<Stock>(first_pile).expect("first").count,
+        if first_pile == p_a { 9 } else { 11 }
+    );
+    assert_eq!(
+        world.get::<Stock>(second_pile).expect("second").count,
+        if second_pile == p_b { 7 } else { 5 }
+    );
+    assert_eq!(world.query::<&Stock>().count(), 2, "no new pile spawned");
+
+    // Ineligible stocks on [3, 2]: wrong kind, empty, overflow, Footprint, Machine, Job, live Haul::into.
+    let tile = [3, 2];
+    let wrong_kind = stock(&mut world, grid, tile, 2, 5);
+    let empty = stock(&mut world, grid, tile, 1, 0);
+    let full = stock(&mut world, grid, tile, 1, u32::MAX - 1);
+    let with_fp = stock(&mut world, grid, tile, 1, 5);
+    world
+        .insert(with_fp, crate::Footprint::default())
+        .expect("alive");
+    let with_machine = stock(&mut world, grid, tile, 1, 5);
+    world
+        .insert(with_machine, crate::Machine::default())
+        .expect("alive");
+    let with_job = stock(&mut world, grid, tile, 1, 5);
+    world.insert(with_job, Job::default()).expect("alive");
+    let live_into = stock(&mut world, grid, tile, 1, 5);
+    let _live_haul = haul(&mut world, [(p_a, [2, 2]), (live_into, tile)], 2);
+    let stocks_before = world.query::<&Stock>().count();
+    let carrier2 = spawn_carrier(&mut world, tile, 1, 3);
+    assert_eq!(haul::put_down(&mut world, carrier2, grid), None);
+    assert_eq!(
+        world.query::<&Stock>().count(),
+        stocks_before + 1,
+        "none eligible -> spawned a fresh pile"
+    );
+    for (e, want) in [
+        (wrong_kind, 5),
+        (empty, 0),
+        (full, u32::MAX - 1),
+        (with_fp, 5),
+        (with_machine, 5),
+        (with_job, 5),
+        (live_into, 5),
+    ] {
+        assert_eq!(world.get::<Stock>(e).expect("s").count, want);
+    }
+
+    // A done haul targeting `done_into` does NOT disqualify it from merging.
+    let tile2 = [4, 2];
+    let done_into = stock(&mut world, grid, tile2, 1, 5);
+    let done_haul = haul(&mut world, [(p_a, [2, 2]), (done_into, tile2)], 2);
+    world.get_mut::<Job>(done_haul).expect("job").done = true;
+    let carrier3 = spawn_carrier(&mut world, tile2, 1, 2);
+    assert_eq!(haul::put_down(&mut world, carrier3, grid), Some(done_into));
+    assert_eq!(world.get::<Stock>(done_into).expect("s").count, 7);
+
+    // Merging into a fully-reserved haul source during `Ask::Pick` refreshes the board so an idle
+    // worker claims a waiting haul in the same tick.
+    let (mut world, g) = self::grid(&ROOMS);
+    let pile = stock(&mut world, g, [2, 2], 1, 3);
+    let dst1 = stock(&mut world, g, [7, 2], 1, 0);
+    let dst2 = stock(&mut world, g, [7, 3], 1, 0);
+    let holder = world.spawn((
+        Transform::IDENTITY,
+        Walker::on(Some(g), [8, 3]),
+        Worker::of(1),
+    ));
+    let j1 = haul(&mut world, [(pile, [2, 2]), (dst1, [7, 2])], 3);
+    world.get_mut::<Job>(j1).expect("j1").claimant = Some(holder);
+    world.get_mut::<Worker>(holder).expect("holder").job = Some(j1);
+    let j2 = haul(&mut world, [(pile, [2, 2]), (dst2, [7, 3])], 3);
+    let mut dropper_w = Worker::of(1);
+    (dropper_w.load, dropper_w.load_kind) = (3, 1);
+    let dropper = world.spawn((Transform::IDENTITY, Walker::on(Some(g), [2, 2]), dropper_w));
+    let mut n = 0;
+    tick(&mut world, &mut n, 1);
+    assert_eq!(world.get::<Stock>(pile).expect("pile").count, 6);
+    assert_eq!(
+        world.get::<Job>(j2).expect("j2").claimant,
+        Some(dropper),
+        "merged load opened j2 for claiming in the same tick"
+    );
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+}
+
+/// Walkers spawned or externally teleported onto blocked tiles escape even when the grid has no
+/// tile changes, and externally teleported walkers whose paths hit walls reroute.
+#[test]
+fn external_walker_spawn_and_teleport_onto_blocked_tile_escapes() {
+    let rows = ["#######", "#.....#", "#..#..#", "#.....#", "#######"];
+    let (mut world, grid) = grid(&rows);
+    let mut number = 0;
+    // Step once with 0 walkers so `state.all` becomes false while `walker_seen == 0`.
+    tick(&mut world, &mut number, 1);
+
+    // Spawn the very first walker directly onto the blocked tile [3, 2].
+    let first = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 128,
+            ..Walker::on(Some(grid), [3, 2])
+        },
+    ));
+    tick(&mut world, &mut number, 4);
+    let tile = world.get::<Walker>(first).expect("alive").tile;
+    assert_ne!(tile, [3, 2], "first spawned walker escaped blocked tile");
+    assert_eq!(tile, [4, 2], "east tie-break without goal");
+
+    // Grid is now idle (`walker_seen != 0`, `state.changed` empty): externally teleport onto [3, 2].
+    world.get_mut::<Walker>(first).expect("alive").tile = [3, 2];
+    tick(&mut world, &mut number, 4);
+    assert_eq!(
+        world.get::<Walker>(first).expect("alive").tile,
+        [4, 2],
+        "externally teleported walker escaped blocked tile"
+    );
+
+    // Spawn a second walker directly onto [3, 2] while grid is idle.
+    let second = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 128,
+            ..Walker::on(Some(grid), [3, 2])
+        },
+    ));
+    tick(&mut world, &mut number, 4);
+    assert_eq!(
+        world.get::<Walker>(second).expect("alive").tile,
+        [4, 2],
+        "newly spawned walker escaped blocked tile on idle grid"
+    );
+}
+
+/// Blocked-tile escape prefers the neighbor minimizing octile distance to `goal`, uses bounded
+/// cardinal BFS when all four neighbors are blocked, matches clones mid-escape, and returns `None`
+/// cleanly when sealed in more than 256 solid tiles.
+#[test]
+fn blocked_tile_escape_is_goal_directed_and_bfs_escapes_deep_walls_with_clone_parity() {
+    // 1. Goal-directed 1-step escape: west goal picks west [2, 2], not east [4, 2].
+    let rows = ["#######", "#.....#", "#..#..#", "#.....#", "#######"];
+    let (mut world, grid) = grid(&rows);
+    let w = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 128,
+            goal: Some([1, 2]),
+            ..Walker::on(Some(grid), [3, 2])
+        },
+    ));
+    let mut number = 0;
+    tick(&mut world, &mut number, 1);
+    assert_eq!(
+        world.get::<Walker>(w).expect("alive").moving,
+        Some(4),
+        "stepped west toward goal [1, 2]"
+    );
+    tick(&mut world, &mut number, 4);
+    assert_eq!(world.get::<Walker>(w).expect("alive").tile, [1, 2]);
+    assert!(world.get::<Walker>(w).expect("alive").arrived);
+
+    // 2. Deep 5x5 solid block: walker at center [5, 5] with south goal [5, 9] escapes south
+    // step-by-step and matches a world cloned mid-escape on every tick.
+    let deep_rows = [
+        "###########",
+        "#.........#",
+        "#.........#",
+        "#..#####..#",
+        "#..#####..#",
+        "#..#####..#",
+        "#..#####..#",
+        "#..#####..#",
+        "#.........#",
+        "#.........#",
+        "###########",
+    ];
+    let (mut world, g) = self::grid(&deep_rows);
+    let trapped = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 128,
+            goal: Some([5, 9]),
+            ..Walker::on(Some(g), [5, 5])
+        },
+    ));
+    let mut number = 0;
+    // Tick 1: starts stepping south (dir = 2) onto blocked [5, 6], progress = 128.
+    tick(&mut world, &mut number, 1);
+    let mid = world.get::<Walker>(trapped).expect("alive");
+    assert_eq!(mid.tile, [5, 5]);
+    assert_eq!(mid.moving, Some(2), "BFS chose south toward goal [5, 9]");
+    assert!(mid.path.is_empty(), "path stays empty during deep escape");
+
+    // Clone right in the middle of the blocked-to-blocked escape step!
+    let mut cloned = world.clone();
+    let mut cloned_number = number;
+    for _ in 0..20 {
+        tick(&mut world, &mut number, 1);
+        tick(&mut cloned, &mut cloned_number, 1);
+        assert_eq!(
+            world.hash(),
+            cloned.hash(),
+            "mid-escape clone parity at tick {number}"
+        );
+    }
+    let arrived = world.get::<Walker>(trapped).expect("alive");
+    assert_eq!(arrived.tile, [5, 9], "escaped 5x5 block and reached goal");
+    assert!(arrived.arrived);
+    assert!(
+        world
+            .resource::<Colony>()
+            .expect("colony")
+            .escaping
+            .is_empty(),
+        "dropped from escaping once on walkable tile"
+    );
+
+    // 3. Sealed in a >256-tile solid square (19x19 = 361 solid tiles): bounded BFS stops cleanly.
+    let wall_row = "#".repeat(19);
+    let sealed_rows: Vec<&str> = (0..19).map(|_| wall_row.as_str()).collect();
+    let (mut world, g) = self::grid(&sealed_rows);
+    let entombed = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 128,
+            goal: Some([0, 0]),
+            ..Walker::on(Some(g), [9, 9])
+        },
+    ));
+    let mut number = 0;
+    tick(&mut world, &mut number, 4);
+    let left = world.get::<Walker>(entombed).expect("alive");
+    assert_eq!((left.tile, left.moving), ([9, 9], None));
+}
+
+/// `PathGrid`'s rebuild hook charges solid footprints against the load `Budget`, skipping only
+/// root tile worlds that 2D physics (`TileWorld + RigidBody2D + Transform` at root) already charges.
+#[test]
+fn path_grid_rebuild_charges_footprint_budget_unless_physics_charges_it() {
+    use crate::ecs::Budget;
+    use crate::{Component, RigidBody2D};
+
+    let rebuild = PathGrid::hooks()
+        .expect("PathGrid hooks")
+        .rebuild
+        .expect("rebuild hook");
+
+    let add_fp = |world: &mut World, grid: Entity| {
+        let fp = world.spawn((
+            Transform::from_translation(crate::TileWorld::middle([2, 2]).extend(0.0)),
+            crate::Footprint {
+                columns: 4,
+                rows: 4,
+                solid: true,
+            },
+        ));
+        world.set_parent(fp, Some(grid)).expect("alive");
+    };
+
+    // 1. TileMap + PathGrid with solid footprint: charges budget and rejects tiny budget.
+    let (mut map_world, map_grid) = grid(&ROOMS);
+    add_fp(&mut map_world, map_grid);
+    let tiny = Budget::new(10);
+    assert!(
+        rebuild(&mut map_world, &tiny, None).is_err(),
+        "TileMap PathGrid charges footprint bytes"
+    );
+    assert!(rebuild(&mut map_world, &Budget::new(1 << 20), None).is_ok());
+
+    // 2. TileWorld + PathGrid without RigidBody2D: charges budget.
+    let (mut tw_world, tw_grid) = tile_world(&ROOMS);
+    add_fp(&mut tw_world, tw_grid);
+    assert!(
+        rebuild(&mut tw_world, &Budget::new(10), None).is_err(),
+        "TileWorld without RigidBody2D charges footprint bytes"
+    );
+
+    // 3. Root TileWorld + PathGrid + RigidBody2D + Transform: skipped (physics charges it).
+    tw_world
+        .insert(tw_grid, RigidBody2D::default())
+        .expect("alive");
+    assert!(
+        rebuild(&mut tw_world, &Budget::new(0), None).is_ok(),
+        "root TileWorld with RigidBody2D skipped because 2D physics charges it"
+    );
+
+    // 4. Child TileWorld + PathGrid + RigidBody2D + Transform (non-root): NOT skipped.
+    let parent = tw_world.spawn(Transform::IDENTITY);
+    tw_world.set_parent(tw_grid, Some(parent)).expect("alive");
+    assert!(
+        rebuild(&mut tw_world, &Budget::new(10), None).is_err(),
+        "child TileWorld with RigidBody2D is not charged by physics, so colony charges it"
+    );
+}
+
+/// Untrusted root `(TileWorld, PathGrid, RigidBody2D, Transform)` entities that 2D physics skips
+/// linking or streaming (zero scale, non-finite transform/body/colliders) are still charged by
+/// `PathGrid`'s rebuild hook and refused with `snapshot.too_large` under a tight `Budget`.
+#[test]
+fn path_grid_rebuild_charges_when_physics_skips_body_or_streaming() {
+    use crate::ecs::Budget;
+    use crate::{BoxCollider2D, CircleCollider2D, Component, RigidBody2D};
+    use gg_core::math::Vec3;
+
+    let rebuild = PathGrid::hooks()
+        .expect("PathGrid hooks")
+        .rebuild
+        .expect("rebuild hook");
+
+    let make_case = || {
+        let (mut world, grid) = tile_world(&ROOMS);
+        world.insert(grid, RigidBody2D::default()).expect("alive");
+        let huge_fp = world.spawn((
+            Transform::from_translation(crate::TileWorld::middle([2, 2]).extend(0.0)),
+            crate::Footprint {
+                columns: 64,
+                rows: 64,
+                solid: true,
+            },
+        ));
+        world.set_parent(huge_fp, Some(grid)).expect("alive");
+        (world, grid)
+    };
+
+    let assert_refused = |world: &mut World, label: &str| {
+        let err = rebuild(world, &Budget::new(1024), None)
+            .expect_err(&format!("{label} must be charged and refused"));
+        assert_eq!(
+            err.code(),
+            gg_world::codes::SNAPSHOT_TOO_LARGE,
+            "{label}: {err}"
+        );
+    };
+
+    // Zero scale (`Vec3::ZERO`) is skipped by `world_tiles::stream_with`.
+    let (mut world, grid) = make_case();
+    world.get_mut::<Transform>(grid).expect("transform").scale = Vec3::ZERO;
+    assert_refused(&mut world, "zero scale");
+
+    // Zero on a single XY axis (`side == 0.0`) is also skipped by `world_tiles::stream_with`.
+    let (mut world, grid) = make_case();
+    world.get_mut::<Transform>(grid).expect("transform").scale = Vec3::new(0.0, 1.0, 1.0);
+    assert_refused(&mut world, "zero X scale");
+
+    // Non-finite Transform is refused by `physics::dim2::take_in`.
+    let (mut world, grid) = make_case();
+    world
+        .get_mut::<Transform>(grid)
+        .expect("transform")
+        .translation
+        .x = f64::NAN;
+    assert_refused(&mut world, "non-finite Transform");
+
+    // Non-finite RigidBody2D is refused by `physics::dim2::take_in`.
+    let (mut world, grid) = make_case();
+    world.get_mut::<RigidBody2D>(grid).expect("body").velocity.x = f32::INFINITY;
+    assert_refused(&mut world, "non-finite RigidBody2D");
+
+    // Non-finite BoxCollider2D is refused by `physics::dim2::take_in`.
+    let (mut world, grid) = make_case();
+    world
+        .insert(
+            grid,
+            BoxCollider2D {
+                density: f32::NAN,
+                ..BoxCollider2D::default()
+            },
+        )
+        .expect("alive");
+    assert_refused(&mut world, "non-finite BoxCollider2D");
+
+    // Non-finite CircleCollider2D is refused by `physics::dim2::take_in`.
+    let (mut world, grid) = make_case();
+    world
+        .insert(
+            grid,
+            CircleCollider2D {
+                radius: f32::NAN,
+                ..CircleCollider2D::default()
+            },
+        )
+        .expect("alive");
+    assert_refused(&mut world, "non-finite CircleCollider2D");
+
+    // Valid finite root entity with positive XY scale is charged by physics, so colony skips it.
+    let (mut world, grid) = make_case();
+    world.insert(grid, BoxCollider2D::default()).expect("alive");
+    world
+        .insert(grid, CircleCollider2D::default())
+        .expect("alive");
+    assert!(
+        rebuild(&mut world, &Budget::new(0), None).is_ok(),
+        "valid root TileWorld + RigidBody2D + finite colliders skipped for physics to charge"
+    );
+}
+
+/// When a lower-ID worker contests a haul on the same tick its higher-ID claimant emits
+/// `Ask::LetGo`, the source stock's `reserved` transfers or releases cleanly without double
+/// reservation so sibling hauls stay claimable in `Colony::pick` on that same tick.
+#[test]
+fn contest_against_same_tick_let_go_does_not_double_reserve() {
+    let make_worker = |world: &mut World, g: Entity, at| {
+        world.spawn((Transform::IDENTITY, Walker::on(Some(g), at), Worker::of(1)))
+    };
+
+    // Case 1: unpicked lower-ID W1 contests unpicked higher-ID W2 on the tick W2 lets go (stuck).
+    let (mut world, g) = grid(&ROOMS);
+    let mut pair = [
+        make_worker(&mut world, g, [1, 1]),
+        make_worker(&mut world, g, [2, 1]),
+    ];
+    pair.sort_by_key(|&w| world.id(w).expect("alive"));
+    let [w1, w2] = pair;
+    let w3 = make_worker(&mut world, g, [6, 1]);
+    let s = stock(&mut world, g, [3, 2], 1, 6);
+    let d1 = stock(&mut world, g, [7, 2], 1, 0);
+    let d2 = stock(&mut world, g, [7, 3], 1, 0);
+    let j1 = haul(&mut world, [(s, [3, 2]), (d1, [7, 2])], 3);
+    let j2 = haul(&mut world, [(s, [3, 2]), (d2, [7, 3])], 3);
+    world.get_mut::<Job>(j1).expect("j1").claimant = Some(w2);
+    world.get_mut::<Worker>(w2).expect("w2").job = Some(j1);
+    {
+        let wk2 = world.get_mut::<Walker>(w2).expect("wk2");
+        (
+            wk2.goal,
+            wk2.touch,
+            wk2.planned,
+            wk2.planned_touch,
+            wk2.stuck,
+        ) = (Some([3, 2]), true, Some([3, 2]), true, true);
+    }
+    world.get_mut::<Worker>(w1).expect("w1").job = Some(j1);
+
+    let mut cloned = world.clone();
+    let (mut n, mut cn) = (0, 0);
+    tick(&mut world, &mut n, 1);
+    tick(&mut cloned, &mut cn, 1);
+    assert_eq!(
+        world.hash(),
+        cloned.hash(),
+        "same-tick contest/let-go parity"
+    );
+    assert_eq!(world.get::<Job>(j1).expect("j1").claimant, Some(w1));
+    assert_eq!(world.get::<Worker>(w1).expect("w1").job, Some(j1));
+    assert_eq!(world.get::<Worker>(w2).expect("w2").job, None);
+    assert_eq!(
+        world.get::<Job>(j2).expect("j2").claimant,
+        Some(w3),
+        "idle worker w3 must not be blocked by double reservation on the same tick"
+    );
+    assert_eq!(
+        world.get::<Stock>(s).expect("s").reserved,
+        6,
+        "exact reservation: 3 for w1 on j1 + 3 for w3 on j2"
+    );
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+
+    // Case 2: carrying lower-ID W1 contests unpicked higher-ID W2 on the tick W2 lets go -> W2's
+    // reservation is released so idle W3 claims j2 from a 3-item stock on the same tick.
+    let (mut world, g) = grid(&ROOMS);
+    let mut pair = [
+        make_worker(&mut world, g, [1, 1]),
+        make_worker(&mut world, g, [2, 1]),
+    ];
+    pair.sort_by_key(|&w| world.id(w).expect("alive"));
+    let [w1, w2] = pair;
+    let w3 = make_worker(&mut world, g, [6, 1]);
+    let s = stock(&mut world, g, [3, 2], 1, 3);
+    let d1 = stock(&mut world, g, [7, 2], 1, 0);
+    let d2 = stock(&mut world, g, [7, 3], 1, 0);
+    let j1 = haul(&mut world, [(s, [3, 2]), (d1, [7, 2])], 3);
+    let j2 = haul(&mut world, [(s, [3, 2]), (d2, [7, 3])], 3);
+    world.get_mut::<Job>(j1).expect("j1").claimant = Some(w2);
+    world.get_mut::<Worker>(w2).expect("w2").job = Some(j1);
+    {
+        let wk2 = world.get_mut::<Walker>(w2).expect("wk2");
+        (
+            wk2.goal,
+            wk2.touch,
+            wk2.planned,
+            wk2.planned_touch,
+            wk2.stuck,
+        ) = (Some([3, 2]), true, Some([3, 2]), true, true);
+    }
+    {
+        let wrk1 = world.get_mut::<Worker>(w1).expect("w1");
+        (wrk1.job, wrk1.load, wrk1.load_kind) = (Some(j1), 3, 1);
+    }
+
+    let mut n = 0;
+    tick(&mut world, &mut n, 1);
+    assert_eq!(world.get::<Job>(j1).expect("j1").claimant, Some(w1));
+    assert_eq!(
+        world.get::<Job>(j2).expect("j2").claimant,
+        Some(w3),
+        "releasing W2's reservation opened j2 on the exact same tick"
+    );
+    assert_eq!(world.get::<Stock>(s).expect("s").reserved, 3);
+    world
+        .resource::<Colony>()
+        .expect("colony")
+        .board
+        .assert_open_counts(&world, g);
+}
+
+/// A walker performing multi-step BFS escape out of a 3x3 thick wall never sets `walker.stuck` on
+/// intermediate blocked hops and consumes 0 path search budget while escaping.
+#[test]
+fn multi_step_bfs_escape_never_marks_stuck_or_spends_search_budget() {
+    let thick_wall = [
+        "#########",
+        "#.......#",
+        "#..###..#",
+        "#..###..#",
+        "#..###..#",
+        "#.......#",
+        "#.......#",
+        "#########",
+    ];
+    for speed in [256u32, 128u32] {
+        let (mut world, g) = grid(&thick_wall);
+        world.get_mut::<PathGrid>(g).expect("grid").searches = 1;
+        let trapped = world.spawn((
+            Transform::IDENTITY,
+            Walker {
+                speed,
+                goal: Some([4, 6]),
+                ..Walker::on(Some(g), [4, 3])
+            },
+        ));
+        let mut number = 0;
+        let mut cloned: Option<(World, u64)> = None;
+        let mut saw_intermediate_blocked = false;
+        for _ in 0..24 {
+            tick(&mut world, &mut number, 1);
+            if let Some((ref mut c, ref mut cn)) = cloned {
+                tick(c, cn, 1);
+                assert_eq!(
+                    world.hash(),
+                    c.hash(),
+                    "speed {speed} tick {number} clone parity"
+                );
+            }
+            let w = world.get::<Walker>(trapped).expect("alive");
+            let in_wall = (3..=5).contains(&w.tile[0]) && (2..=4).contains(&w.tile[1]);
+            assert!(
+                !w.stuck,
+                "speed {speed} tick {number}: never stuck while escaping"
+            );
+            if in_wall && w.tile != [4, 3] {
+                saw_intermediate_blocked = true;
+                if cloned.is_none() {
+                    cloned = Some((world.clone(), number));
+                }
+            }
+            if in_wall && w.moving.is_none() {
+                assert_eq!(
+                    world.resource::<Colony>().expect("colony").counts.searched,
+                    0,
+                    "speed {speed} tick {number}: 0 searches spent while still on blocked tile"
+                );
+            }
+            if w.arrived {
+                break;
+            }
+        }
+        assert!(
+            saw_intermediate_blocked,
+            "speed {speed}: traversed intermediate blocked tile"
+        );
+        let done = world.get::<Walker>(trapped).expect("alive");
+        assert!(
+            done.arrived && done.tile == [4, 6],
+            "speed {speed}: {done:?}"
+        );
+    }
+
+    // With `searches == 1`, an escaping walker finishing a blocked hop does not steal the search
+    // budget from a real open-ground walker requesting a path on the same tick.
+    let (mut world, g) = grid(&thick_wall);
+    world.get_mut::<PathGrid>(g).expect("grid").searches = 1;
+    let escaping = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 256,
+            goal: Some([4, 6]),
+            ..Walker::on(Some(g), [4, 3])
+        },
+    ));
+    let open_walker = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            speed: 0,
+            goal: Some([7, 6]),
+            ..Walker::on(Some(g), [1, 1])
+        },
+    ));
+    let mut number = 0;
+    tick(&mut world, &mut number, 1);
+    let esc = world.get::<Walker>(escaping).expect("alive");
+    assert_eq!(esc.tile, [4, 4], "landed on intermediate blocked tile");
+    assert!(!esc.stuck, "escaping walker not marked stuck");
+    let open = world.get::<Walker>(open_walker).expect("alive");
+    assert!(
+        !open.path.is_empty(),
+        "open walker got its path despite searches == 1"
+    );
+    let counts = world.resource::<Colony>().expect("colony").counts;
+    assert_eq!(counts.searched, 1, "only the open walker ran a search");
+    assert_eq!(counts.waited, 0, "escaping walker consumed zero budget");
 }

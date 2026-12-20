@@ -1368,7 +1368,7 @@ fn rollback_peers_hold_a_joiner_s_action_alike() {
     for x in [1.0, 0.0] {
         joiner.cx.player.queued.push(PlayerInput::Action {
             player: 1,
-            action: "Walk".to_owned(),
+            action: "Walk".into(),
             value: Vec2::new(x, 0.0),
         });
         until(&mut host, &mut joiner, |_, joiner| {
@@ -1538,7 +1538,7 @@ fn rollback_peers_play_a_joiner_s_rewind_back_alike() {
     for x in [1.0, 0.0] {
         joiner.cx.player.queued.push(PlayerInput::Action {
             player: 1,
-            action: "Rewind".to_owned(),
+            action: "Rewind".into(),
             value: Vec2::new(x, 0.0),
         });
         until(&mut host, &mut joiner, |_, joiner| {
@@ -4749,7 +4749,7 @@ fn actions_hold_on_both_peers_as_their_player_s() {
     let logged = crate::testing::logged();
     let walk = |player, x| PlayerInput::Action {
         player,
-        action: "Walk".to_owned(),
+        action: "Walk".into(),
         value: Vec2::new(x, 0.0),
     };
     let mut host = Peer::host(Context::seeded(1), Game::default(), 0);
@@ -6982,7 +6982,7 @@ fn walkers() -> (Peer, Peer) {
 fn walks(x: f32) -> crate::player_input::PlayerInput {
     crate::player_input::PlayerInput::Action {
         player: 1,
-        action: "Walk".to_owned(),
+        action: "Walk".into(),
         value: gg_core::math::Vec2::new(x, 0.0),
     }
 }

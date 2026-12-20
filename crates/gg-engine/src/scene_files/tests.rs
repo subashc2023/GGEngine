@@ -1655,7 +1655,7 @@ fn restored_from(dir: &Path, sent: &Context, run: &Run) -> Context {
         scripts: &[],
         mods: &[],
         seen: None,
-        took: false,
+        took: true,
         sent: false,
         exposure: None,
     };
@@ -2549,4 +2549,123 @@ fn hot_reload_watches_ron_scenes_and_cells_with_single_shared_text() {
     cx.stream_stopped();
     cx.stream_stopped();
     assert_eq!(xs(cx.world()), [0, 1, 2, 3]);
+}
+
+/// A local snapshot preserves external scene files' paths while rooting project scenes under the
+/// asset root; sent snapshots, took snapshots, and stacks that took another run's world enforce
+/// rooting and clear external paths.
+#[test]
+fn local_snapshot_preserves_external_scene_paths_while_sent_and_took_root_them() {
+    let dir = Scratch::new("scene-local-external");
+    project(&dir.0, 1);
+    let main = dir.0.join("scenes").join("main.ron");
+    let elsewhere = Scratch::new("scene-local-external-file");
+    fs::create_dir_all(&elsewhere.0).expect("a directory");
+    let outside = elsewhere.0.join("outside.ron");
+    let mut outside_world = World::seeded(9);
+    let e = outside_world.spawn(Transform::IDENTITY);
+    save(&outside, &outside_world.save_scene(&[e]).expect("saved"), 0);
+
+    let mut saved = started(&dir.0);
+    saved.load_scene_file(&outside).expect("external scene");
+    let outside_author = saved
+        .scene
+        .scenes
+        .files
+        .iter()
+        .find(|file| file.path == outside)
+        .expect("external file recorded")
+        .author
+        .clone();
+    assert!(!scene_name(&outside_author), "{outside_author}");
+
+    // Local snapshot (`took: false`, not sent) preserves external `file.path` in both the playing
+    // world and the held edited world, while rooting `scenes/main.ron` under `dir`.
+    let held = Run::Held {
+        world: Box::new(saved.world().clone()),
+        scenes: saved.scene.scenes.files.clone(),
+        open: saved.scene.scenes.open.clone(),
+        ticks: 0,
+    };
+    let of_local = snapshot::Of {
+        world: saved.world(),
+        scenes: &saved.scene.scenes.files,
+        cached: &saved.scene.scenes.cached,
+        open: &saved.scene.scenes.open,
+        scripts: &[],
+        mods: &[],
+        seen: None,
+        took: false,
+        sent: false,
+        exposure: None,
+    };
+    let local_bytes = snapshot::write(&of_local, &held, "Tested", &[], 3).expect("written");
+    let local_snap = Snapshot::parse(local_bytes, "local".to_owned(), "Tested").expect("read");
+    let mut restored_local = Context::seeded(10).project(&dir.0).expect("project");
+    Stack::default()
+        .restore(&mut restored_local, &local_snap, true)
+        .expect("restored");
+    let find_path = |files: &[SceneFile], author: &str| {
+        files
+            .iter()
+            .find(|file| file.author == author)
+            .expect("present")
+            .path
+            .clone()
+    };
+    assert_eq!(
+        find_path(&restored_local.scene.scenes.files, "scenes/main.ron"),
+        main
+    );
+    assert_eq!(
+        find_path(&restored_local.scene.scenes.files, &outside_author),
+        outside,
+        "local restore preserves external scene path"
+    );
+    let edited = restored_local.dev.edited.as_ref().expect("held world");
+    assert_eq!(
+        find_path(&edited.scenes, &outside_author),
+        outside,
+        "local restore preserves external scene path in held edited world"
+    );
+
+    // Sent snapshot (`Snapshot::sent`) enforces rooting and clears external paths.
+    let sent_bytes = snapshot::write(&of_local, &Run::Playing, "Tested", &[], 3).expect("written");
+    let sent_snap = Snapshot::sent(sent_bytes, "host".to_owned(), "Tested").expect("read");
+    let mut restored_sent = Context::seeded(11).project(&dir.0).expect("project");
+    Stack::default()
+        .restore(&mut restored_sent, &sent_snap, true)
+        .expect("restored");
+    assert_eq!(
+        find_path(&restored_sent.scene.scenes.files, "scenes/main.ron"),
+        main
+    );
+    assert_eq!(
+        find_path(&restored_sent.scene.scenes.files, &outside_author),
+        PathBuf::new(),
+        "sent snapshot clears external scene path"
+    );
+
+    // Took snapshot (`took: true`) also enforces rooting and clears external paths.
+    let of_took = snapshot::Of {
+        took: true,
+        ..of_local
+    };
+    let took_bytes = snapshot::write(&of_took, &held, "Tested", &[], 3).expect("written");
+    let took_snap = Snapshot::parse(took_bytes, "took".to_owned(), "Tested").expect("read");
+    let mut restored_took = Context::seeded(12).project(&dir.0).expect("project");
+    Stack::default()
+        .restore(&mut restored_took, &took_snap, true)
+        .expect("restored");
+    assert_eq!(
+        find_path(&restored_took.scene.scenes.files, &outside_author),
+        PathBuf::new(),
+        "took snapshot clears external scene path"
+    );
+    let edited_took = restored_took.dev.edited.as_ref().expect("held world");
+    assert_eq!(
+        find_path(&edited_took.scenes, &outside_author),
+        PathBuf::new(),
+        "took snapshot clears external scene path in held edited world"
+    );
 }

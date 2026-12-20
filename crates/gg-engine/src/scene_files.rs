@@ -65,7 +65,7 @@ fn read_scene_within(path: &Path, files: &Files, most: u64) -> Result<String> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SceneFile {
-    /// As the game named it, or from its author for a file restored with a world ([`rooted`]).
+    /// As the game named it, or from its author for a file restored with a world ([`restored`]).
     ///
     /// The empty path is a sentinel: it names no file, so nothing reads or writes it.
     pub(crate) path: PathBuf,
@@ -425,13 +425,32 @@ pub(crate) fn path_of(root: Option<&Path>, author: &str) -> PathBuf {
 /// outside the project. Its authors stay, so scene changes read the same texts on every peer.
 /// When `pin` is true, each restored entry is pinned so cell eviction never replaces host or
 /// replay texts with local files.
+#[cfg(test)]
 pub(crate) fn rooted(files: &[SceneFile], root: Option<&Path>, pin: bool) -> Vec<SceneFile> {
-    let rooted = files.iter().map(|file| SceneFile {
-        path: path_of(root, &file.author),
+    restored(files, root, pin, true)
+}
+
+/// `files` restored from a snapshot, rooting project scenes under `root`.
+///
+/// Clears external paths when `enforce_root` is true (host, server, or `took` snapshots) while
+/// preserving external `file.path` values for local snapshots. When `pin` is true, each restored
+/// entry is pinned so cell eviction never replaces host or replay texts with local files.
+pub(crate) fn restored(
+    files: &[SceneFile],
+    root: Option<&Path>,
+    pin: bool,
+    enforce_root: bool,
+) -> Vec<SceneFile> {
+    let restored = files.iter().map(|file| SceneFile {
+        path: if enforce_root || scene_name(&file.author) {
+            path_of(root, &file.author)
+        } else {
+            file.path.clone()
+        },
         pinned: file.pinned || pin,
         ..file.clone()
     });
-    rooted.collect()
+    restored.collect()
 }
 
 /// The open scene for a snapshot written before open scenes existed.

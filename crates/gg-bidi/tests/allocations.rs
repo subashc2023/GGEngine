@@ -113,6 +113,21 @@ fn a_paragraph_no_longer_than_one_before_allocates_nothing() {
                 black_box(bidi.runs());
             });
             assert_eq!(allocations, 0, "{} bytes, {given:?}", text.len());
+            let line_allocations = counted(|| {
+                bidi.resolve_paragraphs(text, given);
+                let mid = text
+                    .char_indices()
+                    .nth(text.chars().count() / 2)
+                    .map_or(0, |(i, _)| i);
+                black_box(bidi.line_runs(0..mid));
+                black_box(bidi.line_runs(mid..text.len()));
+            });
+            assert_eq!(
+                line_allocations,
+                0,
+                "line_runs {} bytes, {given:?}",
+                text.len()
+            );
         }
     }
 }

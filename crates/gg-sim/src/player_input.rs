@@ -27,9 +27,12 @@
 //! (`net.bad_command`), like any command. A scene is everyone's, so it comes only from the run that
 //! has the world: a server refuses its clients', and a host its joiner's.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::{self, Debug, Write as _};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use gg_world::WorldInternal;
+use gg_world::{Entity, WorldInternal};
 
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
@@ -37,10 +40,279 @@ use gg_ui::{key_of, number_of};
 
 use crate::ecs::Saved;
 use crate::happenings::WorldHappenings;
-use crate::reflect::Reflect;
 use crate::reflect::text::{self, Text};
+use crate::reflect::{Digest, Reflect, Type, Types, Value, downcast_ref, wrong_kind};
 use crate::sealed::Sealed;
 use crate::{World, WorldSleep};
+
+/// An interned action name, compact and `Copy`, so queuing and reading actions allocates nothing.
+///
+/// Reflection describes, serializes, and digests it identically to `String`, never exposing its
+/// process-local ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[doc(hidden)]
+pub struct ActionSymbol(u32);
+
+/// Maximum distinct action names kept by the process interner.
+const MAX_ACTION_SYMBOLS: usize = 4_096;
+
+/// Maximum total UTF-8 bytes kept across all interned action names.
+const MAX_ACTION_NAME_BYTES: usize = 1 << 20;
+
+/// Maximum UTF-8 byte length of a single interned action name.
+const MAX_SINGLE_ACTION_BYTES: usize = 4_096;
+
+#[derive(Default)]
+struct ActionNames {
+    names: Vec<Arc<str>>,
+    by_name: HashMap<Arc<str>, u32>,
+    total_bytes: usize,
+}
+
+impl ActionNames {
+    fn try_intern_within(
+        &mut self,
+        name: &str,
+        max_symbols: usize,
+        max_bytes: usize,
+    ) -> Result<ActionSymbol> {
+        if let Some(&id) = self.by_name.get(name) {
+            return Ok(ActionSymbol(id));
+        }
+        if name.len() > MAX_SINGLE_ACTION_BYTES {
+            return Err(Error::new(
+                gg_world::codes::REFLECT_OUT_OF_RANGE,
+                format!(
+                    "action name is {} bytes, past the limit of {MAX_SINGLE_ACTION_BYTES}",
+                    name.len()
+                ),
+            ));
+        }
+        if self.names.len() >= max_symbols {
+            return Err(Error::new(
+                gg_world::codes::REFLECT_OUT_OF_RANGE,
+                format!("more than {max_symbols} distinct action names interned"),
+            ));
+        }
+        let next_bytes = self
+            .total_bytes
+            .checked_add(name.len())
+            .filter(|&bytes| bytes <= max_bytes)
+            .ok_or_else(|| {
+                Error::new(
+                    gg_world::codes::REFLECT_OUT_OF_RANGE,
+                    format!("interned action names exceed {max_bytes} bytes"),
+                )
+            })?;
+        let id = u32::try_from(self.names.len()).map_err(|_| {
+            Error::new(
+                gg_world::codes::REFLECT_OUT_OF_RANGE,
+                "more than u32::MAX distinct action names interned",
+            )
+        })?;
+        let shared: Arc<str> = Arc::from(name);
+        self.names.push(Arc::clone(&shared));
+        self.by_name.insert(shared, id);
+        self.total_bytes = next_bytes;
+        Ok(ActionSymbol(id))
+    }
+}
+
+static ACTION_NAMES: OnceLock<RwLock<ActionNames>> = OnceLock::new();
+
+fn action_names() -> &'static RwLock<ActionNames> {
+    ACTION_NAMES.get_or_init(|| RwLock::new(ActionNames::default()))
+}
+
+/// Formats `action` with `Debug` into a stack buffer (falling back to a reused thread-local
+/// `String` for names longer than 64 bytes) and passes the formatted slice to `f`.
+fn with_debug<R>(action: impl Debug, f: impl FnOnce(&str) -> R) -> R {
+    struct StackBuf {
+        buf: [u8; 64],
+        len: usize,
+    }
+
+    impl fmt::Write for StackBuf {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            let end = self.len.checked_add(s.len()).ok_or(fmt::Error)?;
+            if end > self.buf.len() {
+                return Err(fmt::Error);
+            }
+            self.buf[self.len..end].copy_from_slice(s.as_bytes());
+            self.len = end;
+            Ok(())
+        }
+    }
+
+    let mut stack = StackBuf {
+        buf: [0; 64],
+        len: 0,
+    };
+    if write!(stack, "{action:?}").is_ok() {
+        let text = std::str::from_utf8(&stack.buf[..stack.len]).expect("UTF-8 written");
+        return f(text);
+    }
+    thread_local! {
+        static FALLBACK: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+    FALLBACK.with(|cell| {
+        let mut text = cell.borrow_mut();
+        text.clear();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "writing to String cannot fail"
+        )]
+        let _ = write!(text, "{action:?}");
+        f(&text)
+    })
+}
+
+impl ActionSymbol {
+    /// Interns `name`, returning its compact symbol.
+    ///
+    /// # Errors
+    ///
+    /// - `reflect.out_of_range` if `name` is longer than 4,096 bytes or would exceed the
+    ///   process interner's symbol or total-byte cap.
+    pub fn try_intern(name: &str) -> Result<Self> {
+        let names = action_names();
+        if let Some(&id) = names
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_name
+            .get(name)
+        {
+            return Ok(Self(id));
+        }
+        names
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_intern_within(name, MAX_ACTION_SYMBOLS, MAX_ACTION_NAME_BYTES)
+    }
+
+    /// Interns `name`, returning its compact symbol.
+    ///
+    /// # Panics
+    ///
+    /// - `name` exceeds the action interner's length, symbol-count, or total-byte cap.
+    pub fn intern(name: &str) -> Self {
+        Self::try_intern(name).unwrap_or_else(|error| panic!("cannot intern action name: {error}"))
+    }
+
+    /// Interns `action`'s `Debug` output as a symbol.
+    pub fn intern_debug(action: impl Debug) -> Self {
+        with_debug(action, Self::intern)
+    }
+
+    /// Looks up `name` without interning it or allocating.
+    pub fn find(name: &str) -> Option<Self> {
+        let table = ACTION_NAMES
+            .get()?
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        table.by_name.get(name).copied().map(Self)
+    }
+
+    /// Looks up the symbol matching `action`'s `Debug` output without steady-state allocation.
+    pub fn find_debug(action: impl Debug) -> Option<Self> {
+        ACTION_NAMES.get()?;
+        with_debug(action, Self::find)
+    }
+
+    /// Passes this symbol's name to `f` without allocating.
+    pub fn with_name<R>(self, f: impl FnOnce(&str) -> R) -> R {
+        // Clone the Arc (atomic bump, zero heap allocation) so the lock drops before `f` runs.
+        let shared = {
+            let table = action_names()
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(&table.names[self.0 as usize])
+        };
+        f(&shared)
+    }
+}
+
+impl From<&str> for ActionSymbol {
+    fn from(name: &str) -> Self {
+        Self::intern(name)
+    }
+}
+
+impl From<String> for ActionSymbol {
+    fn from(name: String) -> Self {
+        Self::intern(&name)
+    }
+}
+
+impl Reflect for ActionSymbol {
+    fn describe(_: &mut Types) -> Result<Type> {
+        Ok(Type::String)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::String(self.with_name(str::to_owned))
+    }
+
+    fn from_value(value: &Value) -> Result<Self> {
+        match value {
+            Value::String(text) => Self::try_intern(text),
+            other => Err(wrong_kind("String", other)),
+        }
+    }
+
+    fn with_value(&self, value: &Value) -> Result<Self> {
+        Self::from_value(value)
+    }
+
+    fn set_value(&mut self, value: &Value) -> Result<()> {
+        *self = self.with_value(value)?;
+        Ok(())
+    }
+
+    fn part(&self, _: u32) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn part_mut(&mut self, _: u32) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    fn digest(&self, to: &mut Digest<'_>) {
+        self.with_name(|text| {
+            let bytes = text.as_bytes();
+            if to.measuring() {
+                to.count(8 + bytes.len() as u64);
+                return;
+            }
+            to.word(bytes.len() as u64);
+            for chunk in bytes.chunks(8) {
+                let mut word = [0; 8];
+                word[..chunk.len()].copy_from_slice(chunk);
+                to.word(u64::from_le_bytes(word));
+            }
+        });
+    }
+
+    fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Self::try_intern("")
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+
+    fn set_str(&mut self, text: &str) -> Result<usize> {
+        *self = Self::try_intern(text)?;
+        Ok(text.len())
+    }
+}
 
 /// What a player did: to node `node` of a UI a layer added as `ui`, or to an action.
 ///
@@ -87,7 +359,7 @@ pub enum PlayerInput {
     /// axis's value in `x`, a pair of axes' value, or a point's x and y in the world.
     Action {
         player: u8,
-        action: String,
+        action: ActionSymbol,
         value: Vec2,
     },
     /// Chose the scene at this path from the asset root.
@@ -186,7 +458,7 @@ pub struct Acting {
 #[derive(Clone, Debug, PartialEq, Reflect)]
 struct Acted {
     player: u8,
-    action: String,
+    action: ActionSymbol,
     value: Vec2,
     /// Whether this tick's input moved it from rest.
     pressed: bool,
@@ -315,8 +587,11 @@ impl WorldInput for World {
     }
 
     fn action_state(&self, player: u8, action: impl Debug) -> ActionState {
+        let Some(symbol) = ActionSymbol::find_debug(action) else {
+            return ActionState::default();
+        };
         let acted = acted(self, |acted| {
-            acted.player == player && named(&action, &acted.action)
+            acted.player == player && acted.action == symbol
         });
         acted.map_or_else(ActionState::default, |acted| ActionState {
             value: acted.value,
@@ -382,12 +657,12 @@ impl WorldInputInternal for World {
                 self.change_scene(scene);
             }
         }
-        let actions = inputs.iter().filter_map(|input| match input {
+        let actions = inputs.iter().filter_map(|input| match *input {
             PlayerInput::Action {
                 player,
                 action,
                 value,
-            } => Some((*player, action, *value)),
+            } => Some((player, action, value)),
             _ => None,
         });
         let mut actions = actions.peekable();
@@ -420,41 +695,56 @@ impl WorldInputInternal for World {
     }
 
     fn action(&self, player: u8, action: &str) -> Vec2 {
+        let Some(symbol) = ActionSymbol::find(action) else {
+            return Vec2::ZERO;
+        };
         let acted = acted(self, |acted| {
-            acted.player == player && acted.action == action
+            acted.player == player && acted.action == symbol
         });
         acted.map_or(Vec2::ZERO, |acted| acted.value)
     }
 
     fn action_point(&self, player: u8, action: &str) -> Option<Vec2> {
+        let symbol = ActionSymbol::find(action)?;
         let acted = acted(self, |acted| {
-            acted.player == player && acted.action == action
+            acted.player == player && acted.action == symbol
         });
         acted.map(|acted| acted.value)
     }
 
     fn action_held_by_any(&self, action: &str) -> bool {
-        let held = |acted: &Acted| acted.action == action && acted.value != Vec2::ZERO;
+        let Some(symbol) = ActionSymbol::find(action) else {
+            return false;
+        };
+        let held = |acted: &Acted| acted.action == symbol && acted.value != Vec2::ZERO;
         acted(self, held).is_some()
     }
 
     fn action_pressed(&self, action: &str) -> Option<u8> {
-        let acted = acted(self, |acted| acted.pressed && acted.action == action);
+        let symbol = ActionSymbol::find(action)?;
+        let acted = acted(self, |acted| acted.pressed && acted.action == symbol);
         acted.map(|acted| acted.player)
     }
 
     fn action_released(&self, action: &str) -> Option<u8> {
-        let acted = acted(self, |acted| acted.released && acted.action == action);
+        let symbol = ActionSymbol::find(action)?;
+        let acted = acted(self, |acted| acted.released && acted.action == symbol);
         acted.map(|acted| acted.player)
     }
 
     fn action_pressed_by(&self, action: &str, player: u8) -> bool {
-        let by = |acted: &Acted| acted.pressed && acted.player == player && acted.action == action;
+        let Some(symbol) = ActionSymbol::find(action) else {
+            return false;
+        };
+        let by = |acted: &Acted| acted.pressed && acted.player == player && acted.action == symbol;
         acted(self, by).is_some()
     }
 
     fn action_released_by(&self, action: &str, player: u8) -> bool {
-        let by = |acted: &Acted| acted.released && acted.player == player && acted.action == action;
+        let Some(symbol) = ActionSymbol::find(action) else {
+            return false;
+        };
+        let by = |acted: &Acted| acted.released && acted.player == player && acted.action == symbol;
         acted(self, by).is_some()
     }
 }
@@ -499,7 +789,7 @@ impl Acting {
     ///
     /// From rest it's pressed, and back to rest it's released. A press and its release in one
     /// tick are both kept, so a tap between ticks isn't lost.
-    fn act(&mut self, player: u8, action: &str, value: Vec2) {
+    fn act(&mut self, player: u8, action: ActionSymbol, value: Vec2) {
         let at = self
             .acted
             .iter()
@@ -509,7 +799,7 @@ impl Acting {
             None => {
                 self.acted.push(Acted {
                     player,
-                    action: action.to_owned(),
+                    action,
                     value: Vec2::ZERO,
                     pressed: false,
                     released: false,
@@ -523,11 +813,11 @@ impl Acting {
         acted.value = value;
     }
 
-    /// The actions player `player` holds away from rest, named as `Debug` writes them.
-    pub fn held(&self, player: u8) -> impl Iterator<Item = &str> {
+    /// The actions player `player` holds away from rest.
+    pub fn held(&self, player: u8) -> impl Iterator<Item = ActionSymbol> + '_ {
         let held = self.acted.iter();
         let held = held.filter(move |acted| acted.player == player && acted.value != Vec2::ZERO);
-        held.map(|acted| acted.action.as_str())
+        held.map(|acted| acted.action)
     }
 }
 
@@ -556,7 +846,7 @@ mod tests {
     fn action(player: u8, action: &str, value: Vec2) -> PlayerInput {
         PlayerInput::Action {
             player,
-            action: action.to_owned(),
+            action: ActionSymbol::intern(action),
             value,
         }
     }
@@ -704,12 +994,132 @@ mod tests {
         };
         let steer = PlayerInput::Action {
             player: 1,
-            action: "Steer".to_owned(),
+            action: ActionSymbol::intern("Steer"),
             value: Vec2::new(0.6, -0.8),
         };
         for input in [pressed(0, "play"), number(1, 0.75), text, choice, steer] {
             let back = PlayerInput::from_value(&input.to_value()).expect("a command");
             assert_eq!(back, input);
         }
+    }
+
+    /// `ActionSymbol` reflects as `Type::String` with identical text serialization to `String`
+    /// and supports both short stack lookups and long (>64-byte) fallback lookups.
+    #[test]
+    fn action_symbol_reflects_as_string_and_finds_short_and_long_debug_names() {
+        let mut types = Types::default();
+        assert_eq!(
+            ActionSymbol::describe(&mut types).expect("type"),
+            Type::String
+        );
+
+        let world = World::default();
+        let input = PlayerInput::Action {
+            player: 1,
+            action: ActionSymbol::intern("Steer"),
+            value: Vec2::new(0.5, -0.25),
+        };
+        let mut written = String::new();
+        text::write(&mut written, &input.to_value(), &world);
+        assert_eq!(
+            written,
+            r#"Variant("Action", [("player", UInt(1)), ("action", String("Steer")), ("value", Vec2(0.5, -0.25))])"#
+        );
+        let parsed = Text::parse(&written, 1)
+            .and_then(|parsed| PlayerInput::from_value(&parsed.value(&world)))
+            .expect("round-trip");
+        assert_eq!(parsed, input);
+
+        // Short name (<= 64 bytes) and long name (> 64 bytes) both look up without interning misses.
+        #[derive(Debug)]
+        #[expect(dead_code, reason = "only its Debug output is inspected")]
+        struct LongName<'a>(&'a str);
+        let uninterned = "NeverInternedActionNameForRow154Check";
+        assert_eq!(ActionSymbol::find(uninterned), None);
+        assert_eq!(ActionSymbol::find_debug(LongName(uninterned)), None);
+
+        let long_inner = "x".repeat(80);
+        let long_debug = format!("{:?}", LongName(&long_inner));
+        assert!(long_debug.len() > 64);
+        assert_eq!(ActionSymbol::find_debug(LongName(&long_inner)), None);
+        let long_sym = ActionSymbol::intern_debug(LongName(&long_inner));
+        assert_eq!(
+            ActionSymbol::find_debug(LongName(&long_inner)),
+            Some(long_sym)
+        );
+        assert_eq!(long_sym.with_name(str::to_owned), long_debug);
+    }
+
+    /// `ActionNames::try_intern_within` enforces symbol count, total byte, and single-name byte
+    /// limits while still resolving already-interned names when full, and `Reflect` surfaces the
+    /// limit cleanly without polluting the global interner.
+    #[test]
+    fn action_interner_enforces_symbol_and_byte_bounds_and_resolves_existing_when_full() {
+        // Symbol-count cap: 2 distinct names allowed; 3rd fails; existing names still resolve.
+        let mut by_count = ActionNames::default();
+        let jump = by_count.try_intern_within("Jump", 2, 1024).expect("first");
+        let dash = by_count.try_intern_within("Dash", 2, 1024).expect("second");
+        assert_ne!(jump, dash);
+        let over_count = by_count
+            .try_intern_within("Fire", 2, 1024)
+            .expect_err("past symbol cap");
+        assert_eq!(over_count.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
+        assert_eq!(
+            by_count
+                .try_intern_within("Jump", 2, 1024)
+                .expect("existing resolves when full"),
+            jump
+        );
+        assert_eq!(
+            by_count
+                .try_intern_within("Dash", 2, 1024)
+                .expect("existing resolves when full"),
+            dash
+        );
+        assert_eq!(by_count.names.len(), 2);
+        assert_eq!(by_count.total_bytes, 8);
+
+        // Total-byte cap: 10 bytes total; next name pushing total past 10 fails; existing resolves.
+        let mut by_bytes = ActionNames::default();
+        let a = by_bytes.try_intern_within("abcdef", 16, 10).expect("6 B");
+        let b = by_bytes.try_intern_within("ghij", 16, 10).expect("4 B");
+        assert_eq!(by_bytes.total_bytes, 10);
+        let over_bytes = by_bytes
+            .try_intern_within("k", 16, 10)
+            .expect_err("past byte cap");
+        assert_eq!(over_bytes.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
+        assert_eq!(
+            by_bytes
+                .try_intern_within("abcdef", 16, 10)
+                .expect("existing resolves at byte cap"),
+            a
+        );
+        assert_eq!(
+            by_bytes
+                .try_intern_within("ghij", 16, 10)
+                .expect("existing resolves at byte cap"),
+            b
+        );
+        // Empty name adds 0 bytes and still fits when symbol cap allows.
+        let empty = by_bytes.try_intern_within("", 16, 10).expect("0 B fits");
+        assert_ne!(empty, a);
+
+        // Single-name byte cap enforced by both local table and Reflection entrypoints without
+        // inserting into the process-global table.
+        let oversized = "x".repeat(MAX_SINGLE_ACTION_BYTES + 1);
+        let err = by_bytes
+            .try_intern_within(&oversized, 16, 1 << 20)
+            .expect_err("single name past limit");
+        assert_eq!(err.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
+
+        let err = ActionSymbol::from_value(&Value::String(oversized.clone()))
+            .expect_err("from_value rejects oversized action name");
+        assert_eq!(err.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
+        let mut sym = ActionSymbol::intern("Steer");
+        let err = sym
+            .set_str(&oversized)
+            .expect_err("set_str rejects oversized action name");
+        assert_eq!(err.code(), gg_world::codes::REFLECT_OUT_OF_RANGE);
+        assert_eq!(ActionSymbol::find(&oversized), None);
     }
 }

@@ -3,11 +3,9 @@
 //! The world's half, which ticks read and the layer stack starts and ends each tick with, is
 //! gg-sim's `player_input`.
 
-use std::fmt::Debug;
-
 use gg_core::math::{DVec3, Vec2, Vec3};
 
-use crate::player_input::{Acting, PlayerInput, WorldInputInternal, named};
+use crate::player_input::{Acting, ActionSymbol, PlayerInput, WorldInputInternal};
 #[cfg(doc)]
 use crate::{Actions, GameUi, World, WorldInput};
 use crate::{Context, Event, Tick, Ticks};
@@ -25,8 +23,8 @@ impl Context {
     /// one queued since the last.
     ///
     /// So a tick takes one point an action however many frames came between, and a world held
-    /// queues no more. Only the tick's first allocates, for the action's name.
-    pub(crate) fn queue_point(&mut self, player: u8, action: &impl Debug, at: Vec2) {
+    /// queues no more. Queuing allocates nothing.
+    pub(crate) fn queue_point(&mut self, player: u8, action: ActionSymbol, at: Vec2) {
         let queued = self
             .player
             .queued
@@ -37,14 +35,14 @@ impl Context {
                     player: of,
                     action: name,
                     value,
-                } if *of == player && named(action, name) => Some(value),
+                } if *of == player && *name == action => Some(value),
                 _ => None,
             });
         match queued {
             Some(value) => *value = at,
             None => self.queue_input(PlayerInput::Action {
                 player,
-                action: format!("{action:?}"),
+                action,
                 value: at,
             }),
         }
@@ -106,7 +104,7 @@ impl Context {
         };
         let let_go = acting.held(player).map(|action| PlayerInput::Action {
             player,
-            action: action.to_owned(),
+            action,
             value: Vec2::ZERO,
         });
         let let_go: Vec<PlayerInput> = let_go.collect();
@@ -125,7 +123,7 @@ mod tests {
     fn action(player: u8, action: &str, value: Vec2) -> PlayerInput {
         PlayerInput::Action {
             player,
-            action: action.to_owned(),
+            action: ActionSymbol::intern(action),
             value,
         }
     }

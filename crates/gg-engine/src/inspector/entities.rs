@@ -708,8 +708,14 @@ fn locate(row: usize, spans: &[(usize, usize)]) -> Place {
 /// "Entity", faintly. Line breaks show as spaces, because `show_rows` treats each row as a line.
 pub(super) fn row_label(world: &dyn Inspected, id: EntityId) -> egui::WidgetText {
     match world.name(id).filter(|name| !name.trim().is_empty()) {
-        Some(name) if name.contains(['\n', '\r']) => one_line(&name).into(),
-        Some(name) => name.into(),
+        Some(name) => {
+            let preview = super::preview_string(&name, super::MAX_INLINE_STRING);
+            if preview.contains(['\n', '\r']) {
+                one_line(&preview).into()
+            } else {
+                preview.into_owned().into()
+            }
+        }
         None => egui::RichText::new("Entity").weak().into(),
     }
 }

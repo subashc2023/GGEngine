@@ -14,7 +14,7 @@ use gg_diag::About;
 
 use super::scene::{Expanding, Template};
 use super::table::{AnyColumn, ComponentId};
-use super::{Entity, EntityId, Parent, World};
+use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
 use crate::reflect::{Shape, Type, Value};
 use crate::{ModelRoot, Prefab, PrefabRoot, Transform};
@@ -588,6 +588,11 @@ impl World {
         instance: &Instance,
     ) -> (Vec<ComponentId>, Vec<EntityId>) {
         let template = &instance.template;
+        debug_assert!(
+            self.ancestor_depth(root.index)
+                .saturating_add(template.max_depth)
+                <= MAX_HIERARCHY_DEPTH
+        );
         let mut handles = vec![root];
         for &id in &instance.ids[1..] {
             let entity = self.take_slot();
@@ -781,15 +786,38 @@ impl World {
         // Each part comes after its parent, so a parent is placed before it's asked about.
         let downward = new.template.downward();
         // Parts the prefab gives now that no living entity has, under a parent that's alive or
-        // comes with them.
+        // comes with them, within `MAX_HIERARCHY_DEPTH`.
+        let mut depths: Vec<Option<u32>> = vec![None; new.ids.len()];
+        if let Some(root_entity) = self.entity(new.ids[0]) {
+            depths[0] = Some(self.ancestor_depth(root_entity.index));
+        }
         let mut fresh = vec![false; new.ids.len()];
         for &part in &downward[1..] {
+            let id = new.ids[part];
+            if let Some(existing) = self.entity(id) {
+                depths[part] = Some(self.ancestor_depth(existing.index));
+                continue;
+            }
             let up = new.template.parts[part]
                 .parent
                 .expect("a part but the root has a parent");
             let placed = fresh[up] || self.entity(new.ids[up]).is_some();
-            let id = new.ids[part];
-            fresh[part] = !old_parts.contains_key(&id) && self.entity(id).is_none() && placed;
+            if !old_parts.contains_key(&id) && placed {
+                let parent_depth = depths[up].expect("placed parent has depth");
+                let child_depth = parent_depth.saturating_add(1);
+                if child_depth > MAX_HIERARCHY_DEPTH {
+                    tracing::warn!(
+                        code = codes::ECS_PARENT_TOO_DEEP.as_str(),
+                        entity = %id,
+                        max_depth = MAX_HIERARCHY_DEPTH,
+                        "Entity {id} from the refitted prefab isn't spawned, nor what's under it: \
+                         the hierarchy would be deeper than {MAX_HIERARCHY_DEPTH} levels"
+                    );
+                    continue;
+                }
+                fresh[part] = true;
+                depths[part] = Some(child_depth);
+            }
         }
         let mut exclusive: Vec<(ComponentId, Entity)> = Vec::new();
         if fresh.contains(&true) {

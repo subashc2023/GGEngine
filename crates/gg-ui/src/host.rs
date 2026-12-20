@@ -34,6 +34,21 @@ pub trait Measure {
     /// The size of `text`'s box in canvas units, its lines broken only at `\n`.
     fn measure(&mut self, text: &str, font: FontId, size: f32, tracking: f32, line: f32) -> Vec2;
 
+    /// The size of `text`'s box in canvas units, where byte offsets in `soft_breaks` are soft
+    /// line wraps (replacing spaces with `\n`) rather than hard paragraph breaks.
+    fn measure_wrapped(
+        &mut self,
+        text: &str,
+        soft_breaks: &[u32],
+        font: FontId,
+        size: f32,
+        tracking: f32,
+        line: f32,
+    ) -> Vec2 {
+        let _ = soft_breaks;
+        self.measure(text, font, size, tracking, line)
+    }
+
     /// Appends `text` to `into` with spaces made `\n` so no line is wider than `width`.
     ///
     /// It keeps every byte's place, so a byte of `text` is the same byte of what it appends.
@@ -52,6 +67,32 @@ pub trait Measure {
 
     /// The byte of a line of text whose caret is nearest `x` canvas units across.
     fn byte_at(&mut self, text: &str, font: FontId, size: f32, tracking: f32, x: f32) -> usize;
+
+    /// Appends the horizontal `(start, end)` visual highlight spans in canvas units for byte range
+    /// `range` of a single-line `text`.
+    ///
+    /// Clears `into` first. Bidirectional text can split one logical range into multiple disjoint
+    /// visual spans.
+    fn selection(
+        &mut self,
+        text: &str,
+        font: FontId,
+        size: f32,
+        tracking: f32,
+        range: Range<usize>,
+        into: &mut Vec<(f32, f32)>,
+    ) {
+        into.clear();
+        if range.start >= range.end {
+            return;
+        }
+        let a = self.caret(text, font, size, tracking, range.start);
+        let b = self.caret(text, font, size, tracking, range.end);
+        let (lo, hi) = (a.min(b), a.max(b));
+        if hi > lo {
+            into.push((lo, hi));
+        }
+    }
 
     /// Whether `text` runs right to left, by its first strong character.
     ///
@@ -514,8 +555,12 @@ pub struct Paint {
     pub pieces: Vec<Piece>,
     /// The pieces' texts, one after another.
     pub text: String,
+    /// Soft-break byte offsets for wrapped [`Piece::Text`]s, each relative to its own text slice.
+    pub soft_breaks: Vec<u32>,
     /// What the UIs painted into it since the last [`clear`](Self::clear) hold at most, added up.
     pub most: Most,
+    /// Maximum soft-break entries across the painted UIs, so scrolling wrapped text allocates nothing.
+    pub(crate) most_soft: usize,
 }
 
 impl Paint {
@@ -523,7 +568,9 @@ impl Paint {
     pub fn clear(&mut self) {
         self.pieces.clear();
         self.text.clear();
+        self.soft_breaks.clear();
         self.most = Most::default();
+        self.most_soft = 0;
     }
 }
 
@@ -587,6 +634,8 @@ pub enum Piece {
         rest: (Vec2, f32),
         /// Its bytes of [`Paint::text`].
         text: Range<u32>,
+        /// Its soft-break offsets in [`Paint::soft_breaks`], each relative to `text`.
+        soft_breaks: Range<u32>,
         font: FontId,
         size: f32,
         align: [Align; 2],

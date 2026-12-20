@@ -366,6 +366,77 @@ impl Fonts {
         })
     }
 
+    /// Appends the horizontal `(left, right)` visual selection spans in `style.size` units for
+    /// bytes in `range` of `text`'s first line, coalescing adjacent spans.
+    ///
+    /// Clears `into` first. Bidirectional text can split a single logical byte range into multiple
+    /// disjoint visual spans. Allocates nothing once `into` and scratch buffers have grown.
+    ///
+    /// # Panics
+    ///
+    /// - If `style`'s font is another context's.
+    pub(crate) fn selection(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        tracking: f32,
+        range: Range<usize>,
+        into: &mut Vec<(f32, f32)>,
+    ) {
+        into.clear();
+        let text = self.cut(text, 0);
+        let (_, line_bytes) = line_of(text, 0);
+        let sel_start = range.start.max(line_bytes.start).min(line_bytes.end);
+        let sel_end = range.end.max(line_bytes.start).min(line_bytes.end);
+        if sel_start >= sel_end {
+            return;
+        }
+        let mut starts = mem::take(&mut self.scratch.cluster_starts);
+        self.read(text, style, |read| {
+            let glyphs = read.line(0);
+            starts.clear();
+            starts.extend(glyphs.iter().map(|glyph| glyph.at));
+            starts.sort_unstable();
+            starts.dedup();
+            for cluster in clusters(glyphs, tracking) {
+                let c_start = cluster.at;
+                let next_idx = starts.partition_point(|&start| start <= c_start as u32);
+                let c_end = starts.get(next_idx).map_or(line_bytes.end, |&start| {
+                    (start as usize).min(line_bytes.end)
+                });
+                let o_start = sel_start.max(c_start);
+                let o_end = sel_end.min(c_end);
+                if o_start >= o_end || c_end <= c_start {
+                    continue;
+                }
+                let len = (c_end - c_start) as f32;
+                let f0 = (o_start - c_start) as f32 / len;
+                let f1 = (o_end - c_start) as f32 / len;
+                let width = cluster.right - cluster.left;
+                let (lo, hi) = if !cluster.rtl {
+                    (cluster.left + width * f0, cluster.left + width * f1)
+                } else {
+                    (cluster.right - width * f1, cluster.right - width * f0)
+                };
+                if hi <= lo {
+                    continue;
+                }
+                if let Some((_, prev_hi)) = into.last_mut()
+                    && (lo - *prev_hi).abs() <= 1e-4
+                {
+                    *prev_hi = (*prev_hi).max(hi);
+                } else {
+                    into.push((lo, hi));
+                }
+            }
+        });
+        self.scratch.cluster_starts = starts;
+        for (lo, hi) in into.iter_mut() {
+            *lo *= style.size;
+            *hi *= style.size;
+        }
+    }
+
     /// Writes `text` into `into` with a space made a line break wherever the line would be wider
     /// than `width` canvas units in `style`, with `tracking` ems more between letters.
     ///
@@ -401,7 +472,9 @@ impl Fonts {
             *pen += advances[passed.min(end)..end].iter().sum::<f32>();
             passed = passed.max(end);
         };
-        let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
+        let ends = text
+            .match_indices([' ', '\n', '\u{2028}'])
+            .map(|(at, _)| at);
         for end in ends.chain([text.len()]) {
             pass(&mut pen, end);
             if pen - tracking > width
@@ -411,8 +484,8 @@ impl Fonts {
                 // The word may be too wide still: it's alone on its line now, and overflows it.
                 pen -= past;
             }
-            match text.as_bytes().get(end) {
-                Some(b'\n') => (pen, space) = (0.0, None),
+            match text[end..].chars().next() {
+                Some('\n' | '\u{2028}') => (pen, space) = (0.0, None),
                 Some(_) => {
                     pass(&mut pen, end + 1);
                     space = Some((end, pen));
@@ -462,13 +535,16 @@ fn start_side(align: Align, rtl: bool) -> Align {
 /// The number of `text`'s line that byte `at` is on, and its bytes, without a `\r` before its
 /// `\n`.
 fn line_of(text: &str, at: usize) -> (u32, Range<usize>) {
-    let bytes = text.as_bytes();
-    let start = bytes[..at].iter().rposition(|&byte| byte == b'\n');
-    let start = start.map_or(0, |end| end + 1);
-    let line = bytes[..start].iter().filter(|&&byte| byte == b'\n').count();
-    let end = bytes[start..].iter().position(|&byte| byte == b'\n');
-    let end = end.map_or(text.len(), |end| start + end);
-    let end = end - usize::from(bytes[start..end].ends_with(b"\r"));
+    let at = text.floor_char_boundary(at.min(text.len()));
+    let start = text[..at].rfind(['\n', '\u{2028}']).map_or(0, |pos| {
+        pos + text[pos..].chars().next().map_or(1, char::len_utf8)
+    });
+    let line = text[..start].matches(['\n', '\u{2028}']).count();
+    let end = text[start..]
+        .find(['\n', '\u{2028}'])
+        .map_or(text.len(), |off| start + off);
+    let end =
+        end - usize::from(text[start..end].ends_with('\r') && !text[end..].starts_with('\u{2028}'));
     (line as u32, start..end)
 }
 
@@ -658,5 +734,102 @@ mod tests {
                 assert_eq!(glyph.color.w, fade[0]);
             }
         }
+    }
+
+    /// Soft line breaks (`\u{2028}`) preserve whole-paragraph UAX #9 BiDi context while keeping
+    /// shaping context bounded per visual line so Arabic letters do not join across lines.
+    #[test]
+    fn soft_breaks_preserve_bidi_context_without_cross_line_joining() {
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        let style = TextStyle {
+            font: None,
+            size: 20.0,
+            color: Vec4::ONE,
+            align: [Align::Start; 2],
+        };
+
+        // RLE spanning a soft break keeps line 1's Latin run at even level 2 (after an LTR base)
+        // and preserves paragraph context, while `Shaped::at` holds whole-text byte offsets.
+        let soft = "\u{202B}abc \u{2028}def\u{202C}";
+        let hard = "\u{202B}abc \ndef\u{202C}";
+        let at_soft = fonts.shaped(soft, &style);
+        let at_hard = fonts.shaped(hard, &style);
+        let sep_soft = soft.find('\u{2028}').unwrap();
+        let line1_start = sep_soft + '\u{2028}'.len_utf8();
+        let soft_glyphs: Vec<_> = {
+            let shape = &fonts.shapes.entries[at_soft as usize];
+            fonts.shapes.glyphs[shape.glyphs.clone()]
+                .iter()
+                .map(|g| (g.line, g.at, g.rtl))
+                .collect()
+        };
+        assert!(soft_glyphs.iter().any(|&(l, _, _)| l == 0));
+        assert!(
+            soft_glyphs
+                .iter()
+                .any(|&(l, at, _)| l == 1 && at == line1_start as u32),
+            "line 1 glyph offsets must be paragraph-relative: {soft_glyphs:?}"
+        );
+        // `line_of` splits on both `\n` and `\u{2028}`.
+        assert_eq!(line_of(soft, 0), (0, 0..sep_soft));
+        assert_eq!(line_of(soft, line1_start), (1, line1_start..soft.len()));
+        assert_eq!(line_of(hard, 0).0, 0);
+
+        // Two Arabic behs separated by `\u{2028}` must shape identically to `\n` (isolated forms),
+        // never joining across the visual line break as `"بب"` does.
+        let joined = fonts.shaped("بب", &style);
+        let soft_ar = fonts.shaped("ب\u{2028}ب", &style);
+        let hard_ar = fonts.shaped("ب\nب", &style);
+        let glyph_ids = |entry: u32| -> Vec<Option<u32>> {
+            let shape = &fonts.shapes.entries[entry as usize];
+            fonts.shapes.glyphs[shape.glyphs.clone()]
+                .iter()
+                .map(|g| g.glyph)
+                .collect()
+        };
+        assert_eq!(glyph_ids(soft_ar), glyph_ids(hard_ar));
+        assert_ne!(glyph_ids(soft_ar), glyph_ids(joined));
+        let _ = at_hard;
+    }
+
+    /// `Fonts::selection` emits coalesced spans per visual run, splitting mixed BiDi selections
+    /// across the visual discontinuity and allocating nothing once warm.
+    #[test]
+    fn selection_splits_bidi_runs_and_allocates_nothing_when_warm() {
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        let style = TextStyle {
+            font: None,
+            size: 20.0,
+            color: Vec4::ONE,
+            align: [Align::Start; 2],
+        };
+        let mut spans = Vec::new();
+
+        // Pure LTR collapses into one contiguous span matching `caret`.
+        let ltr = "hello world";
+        fonts.selection(ltr, &style, 0.0, 2..7, &mut spans);
+        assert_eq!(spans.len(), 1);
+        let c0 = fonts.caret(ltr, &style, 0.0, 2);
+        let c1 = fonts.caret(ltr, &style, 0.0, 7);
+        assert!((spans[0].0 - c0).abs() < 1e-3, "{spans:?} vs {c0}");
+        assert!((spans[0].1 - c1).abs() < 1e-3, "{spans:?} vs {c1}");
+
+        // Mixed LTR + Hebrew: visual order is "abc " | "גבא". Selecting logical "bc אב"
+        // (bytes 1..8) selects "bc " on the left and "בא" on the right, skipping "ג" in between.
+        let mixed = "abc אבג";
+        let end_bet = "abc אב".len();
+        fonts.selection(mixed, &style, 0.0, 1..end_bet, &mut spans);
+        assert_eq!(spans.len(), 2, "two disjoint visual runs: {spans:?}");
+        assert!(spans[0].0 < spans[0].1);
+        assert!(spans[0].1 < spans[1].0, "unselected ג leaves a visual gap");
+        assert!(spans[1].0 < spans[1].1);
+
+        // Warmed selection allocates nothing.
+        let (allocations, ()) = crate::allocations::counted(|| {
+            fonts.selection(mixed, &style, 0.0, 1..end_bet, &mut spans);
+        });
+        assert_eq!(allocations, 0);
     }
 }

@@ -459,7 +459,7 @@ fn entities_cache_only_reserializes_when_list_state_changes() {
     let fetch =
         |cache: &mut EntitiesCache, world: &crate::World, since: Option<u64>| -> EntityList {
             let json = cache
-                .list(world, &all, 0, 100, &[], since)
+                .list(world, &all, 0, 100, &[], since, None)
                 .expect("entities listed");
             serde_json::from_str(&json).expect("valid EntityList JSON")
         };
@@ -6025,7 +6025,7 @@ fn a_cast_hits_2d_colliders_and_an_entity_says_what_it_touches_and_its_box() {
     let above = cast(Some([50.0, 20.0]), None);
     assert_eq!(above.id, Some(crate_.to_string()));
     let answer = |id| {
-        let text = super::world::entity(cx.world(), cx.meshes(), id).expect("an entity");
+        let text = super::world::entity(cx.world(), cx.meshes(), id, None).expect("an entity");
         serde_json::from_str::<Value>(&text).expect("JSON")
     };
     let touching =
@@ -6074,7 +6074,7 @@ fn a_pick_within_a_model_is_answered_with_its_node_drawn_there() {
     let (seat, back) = (part(world, 1), part(world, 3));
     assert_eq!(listed(cx.world(), seat).name.as_deref(), Some("seat"));
     let seat_id = cx.world().id(seat).expect("alive");
-    let answered = entity(cx.world(), cx.meshes(), seat_id).expect("an entity");
+    let answered = entity(cx.world(), cx.meshes(), seat_id, None).expect("an entity");
     let answered: Value = serde_json::from_str(&answered).expect("JSON");
     assert_eq!(answered["name"], "seat");
     let world = cx.world_mut();
@@ -6171,11 +6171,12 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         from: Among::All,
         name: None,
         since: None,
+        children: None,
     };
     let given = json!({"with": "Sprite"});
     assert_eq!(parse(&request("entities", given)), Ok(entities));
     assert_eq!(
-        parse(&request("entities", json!({"since": 4}))),
+        parse(&request("entities", json!({"since": 4, "children": 64}))),
         Ok(Call::Entities {
             with: None,
             skip: 0,
@@ -6184,7 +6185,12 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
             from: Among::All,
             name: None,
             since: Some(4),
+            children: Some(64),
         })
+    );
+    assert_eq!(
+        parse(&request("entity", json!({"id": "Hero", "children": 0}))),
+        Ok(Call::Entity(Subject::Name("Hero".to_owned()), Some(0)))
     );
     for invalid in [
         json!({"since": 4, "with": "Sprite"}),
@@ -7193,4 +7199,262 @@ fn a_point_action_requires_the_view_grant() {
         "denied batch must hand no preceding events: {held_after_batch:?}"
     );
     assert_eq!(button_ok.held, ["Space"]);
+}
+
+/// While stopped, `input` from the `"editor"` client is dropped without reaching the layers,
+/// whereas non-editor clients (such as CLI/MCP `"test"`) still deliver input while stopped.
+#[test]
+fn editor_input_is_dropped_while_stopped_but_other_clients_still_deliver() {
+    let (mut api, session) = started("Api Editor Stopped Input");
+    let mut cx = Context::seeded(1);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("attached");
+    let mut stepper = Stepper::default();
+    stepper.stop();
+    let other = session.clone();
+
+    let (editor_stopped, cli_stopped, editor_playing) = serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        move |mut cli| {
+            let mut editor = Client::connect(&other, "editor", DEADLINE).expect("editor connects");
+            let press_w = json!({"events": [{"key": {"key": "KeyW", "pressed": true}}]});
+            let press_d = json!({"events": [{"key": {"key": "KeyD", "pressed": true}}]});
+            let editor_stopped: gg_api::Handed = editor
+                .call_as("input", press_w.clone())
+                .expect("editor input answered");
+            let cli_stopped: gg_api::Handed =
+                cli.call_as("input", press_d).expect("cli input answered");
+            cli.call("play", Value::Null).expect("play");
+            let editor_playing: gg_api::Handed = editor
+                .call_as("input", press_w)
+                .expect("editor input while playing");
+            (editor_stopped, cli_stopped, editor_playing)
+        },
+        |_, _, _| {},
+    );
+    assert!(
+        editor_stopped.held.is_empty(),
+        "editor press while stopped must be dropped: {editor_stopped:?}"
+    );
+    assert!(editor_stopped.already_down.is_empty());
+    assert_eq!(
+        cli_stopped.held,
+        ["KeyD"],
+        "non-editor client still delivers while stopped"
+    );
+    assert!(
+        editor_playing.held.contains(&"KeyW".to_owned()),
+        "editor delivers once playing: {editor_playing:?}"
+    );
+}
+
+/// While stopped, `"editor"` drops new presses but still delivers release events and
+/// `Focused(false)` so keys and buttons held before Stop never stay stuck across Stop -> Play.
+#[test]
+fn editor_releases_and_unfocus_still_deliver_while_stopped() {
+    let (mut api, session) = started("Api Editor Stopped Releases");
+    let mut cx = Context::seeded(1);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("attached");
+    let mut stepper = Stepper::default();
+    let other = session.clone();
+
+    let (while_playing, after_release, after_unfocus, after_play) = serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        move |mut cli| {
+            let mut editor = Client::connect(&other, "editor", DEADLINE).expect("editor connects");
+            let while_playing: gg_api::Handed = editor
+                .call_as(
+                    "input",
+                    json!({"events": [
+                        {"key": {"key": "KeyA", "pressed": true}},
+                        {"key": {"key": "KeyB", "pressed": true}},
+                        {"button": {"button": "left", "pressed": true}},
+                    ]}),
+                )
+                .expect("presses while playing");
+            cli.call("stop", Value::Null).expect("stop");
+            // New press (`KeyC`) must drop, while explicit key/button releases must still deliver.
+            let after_release: gg_api::Handed = editor
+                .call_as(
+                    "input",
+                    json!({"events": [
+                        {"key": {"key": "KeyC", "pressed": true}},
+                        {"key": {"key": "KeyA", "pressed": false}},
+                        {"button": {"button": "left", "pressed": false}},
+                    ]}),
+                )
+                .expect("releases while stopped");
+            // New press (`KeyW`) must drop, while `Focused(false)` clears remaining held `KeyB`.
+            let after_unfocus: gg_api::Handed = editor
+                .call_as(
+                    "input",
+                    json!({"events": [
+                        {"key": {"key": "KeyW", "pressed": true}},
+                        {"focused": false},
+                    ]}),
+                )
+                .expect("unfocus while stopped");
+            cli.call("play", Value::Null).expect("play");
+            let after_play: gg_api::Handed = editor
+                .call_as("input", json!({"events": []}))
+                .expect("empty input after play");
+            (while_playing, after_release, after_unfocus, after_play)
+        },
+        |_, _, _| {},
+    );
+    assert_eq!(while_playing.held, ["KeyA", "KeyB", "mouse left"]);
+    assert_eq!(
+        after_release.held,
+        ["KeyB"],
+        "KeyC press dropped; KeyA and mouse left released: {after_release:?}"
+    );
+    assert!(
+        after_unfocus.held.is_empty(),
+        "KeyW press dropped; Focused(false) cleared KeyB: {after_unfocus:?}"
+    );
+    assert!(
+        after_play.held.is_empty(),
+        "no key or button stuck after Play: {after_play:?}"
+    );
+    for key in [Key::KeyA, Key::KeyB, Key::KeyC, Key::KeyW] {
+        assert!(!cx.raw_input().key_down(key), "{key:?} must not be stuck");
+    }
+    assert!(!cx.raw_input().button_down(MouseButton::Left));
+}
+
+/// `serve_paused` (minimized window) accepts a `patch` with `restart`, writes the snapshot, and
+/// exposes `api.take_restart()` rather than refusing it for paused frames.
+#[test]
+fn serve_paused_accepts_restart_in_place() {
+    let dir = Scratch::new("api-paused-restart");
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let (mut api, session) = started("Api Paused Restart");
+    api.written.hot = true;
+    let path = dir.0.join("minimized.snapshot");
+    let lib = dir.0.join("patch.dylib");
+    let ask_path = path.clone();
+    let table = json!({
+        "lib": lib,
+        "map": {},
+        "aslr_reference": 0x1000,
+        "new_base_address": 0x2000,
+        "ifunc_count": 0,
+    });
+    let mut cx = Context::seeded(7);
+    let mut stack = Stack::default();
+    let mut stepper = Stepper::default();
+    stepper.start_at(5);
+
+    let handle = std::thread::spawn(move || {
+        let mut client = Client::connect(&session, "test", DEADLINE).expect("connects");
+        client.call_as::<gg_api::Patched>("patch", json!({ "table": table, "restart": ask_path }))
+    });
+
+    let mut held = None;
+    let deadline = std::time::Instant::now() + DEADLINE;
+    while !handle.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        assert!(!api.serve_paused(&mut cx, &mut stack, &mut stepper));
+        if let Some(restart) = api.take_restart() {
+            let file = std::fs::read(&restart.snapshot).expect("snapshot written while paused");
+            assert!(file.starts_with(b"gg-snapshot "));
+            held = Some(restart.snapshot);
+            let restarted = gg_api::Restarted {
+                snapshot_ms: restart.snapshot_ms,
+                teardown_ms: 1,
+                apply_ms: 2,
+                build_ms: 3,
+                restore_ms: 4,
+                loaded: Some(0x4000),
+            };
+            api.restarted(Ok(restarted), stepper.ticks);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let answered = handle.join().expect("client finished");
+    if crate::patch::aslr_reference() == 0 {
+        // Without an exported `main`, `patch::refusal` rejects with `api.patch`, NOT `api.restart`.
+        assert_eq!(answered.expect_err("refused").code, "api.patch");
+    } else {
+        let patched = answered.expect("restarted while paused");
+        assert_eq!(held, Some(path));
+        assert!(patched.restarted.is_some());
+    }
+}
+
+/// Server-side `children` cap truncates child IDs, emits `children_more` only when truncated, and
+/// isolates cached `EntitiesCache` payloads across distinct caps.
+#[test]
+fn entities_and_entity_cap_children_with_cache_isolation() {
+    let mut world = crate::World::default();
+    let root = world.spawn((Transform::IDENTITY, Name("Root".to_owned())));
+    let root_id = world.id(root).expect("alive");
+    let mut child_ids = Vec::new();
+    for i in 0..5 {
+        let child = world.spawn((Transform::IDENTITY, Name(format!("C{i}"))));
+        world.set_parent(child, Some(root)).expect("alive");
+        child_ids.push(world.id(child).expect("alive").to_string());
+    }
+    let all = Which {
+        with: None,
+        from: &Among::All,
+        name: None,
+    };
+    let mut cache = EntitiesCache::default();
+
+    // Cap of 2: returns first 2 children and `children_more: 3`.
+    let capped_json = cache
+        .list(&world, &all, 0, 100, &[], None, Some(2))
+        .expect("capped");
+    let capped: EntityList = serde_json::from_str(&capped_json).expect("json");
+    let root_capped = capped
+        .entities
+        .iter()
+        .find(|e| e.id == root_id.to_string())
+        .expect("root listed");
+    assert_eq!(root_capped.children, child_ids[..2]);
+    assert_eq!(root_capped.children_more, 3);
+
+    // Distinct cap (`None`, all children) must not hit the cap=2 cache entry.
+    let full_json = cache
+        .list(&world, &all, 0, 100, &[], None, None)
+        .expect("full");
+    let full: EntityList = serde_json::from_str(&full_json).expect("json");
+    let root_full = full
+        .entities
+        .iter()
+        .find(|e| e.id == root_id.to_string())
+        .expect("root listed");
+    assert_eq!(root_full.children, child_ids);
+    assert_eq!(root_full.children_more, 0);
+    assert!(
+        !full_json.contains("children_more"),
+        "omit children_more when 0: {full_json}"
+    );
+
+    // `entity` with `children: Some(0)` returns empty children and `children_more: 5`.
+    let meshes = gg_renderer::Meshes::default();
+    let one_zero: Value = serde_json::from_str(
+        &super::world::entity(&world, &meshes, root_id, Some(0)).expect("entity"),
+    )
+    .expect("json");
+    assert_eq!(one_zero["children"], json!([]));
+    assert_eq!(one_zero["children_more"], json!(5));
+
+    // `entity` with `children: Some(5)` omits `children_more`.
+    let one_exact: Value = serde_json::from_str(
+        &super::world::entity(&world, &meshes, root_id, Some(5)).expect("entity"),
+    )
+    .expect("json");
+    assert_eq!(one_exact["children"], json!(child_ids));
+    assert!(one_exact.get("children_more").is_none());
 }

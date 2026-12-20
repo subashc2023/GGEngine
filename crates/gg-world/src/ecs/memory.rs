@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering::Relaxed;
 
 use super::declared::Column;
 use super::measure::{COLUMN_BYTES, TABLE_BYTES};
@@ -143,13 +144,14 @@ impl World {
     /// compare.
     #[doc(hidden)]
     pub fn room_bytes(&self) -> u64 {
-        let tables = self.tables.iter();
-        let tables: usize = tables.map(|table| table.room_bytes(&self.components)).sum();
+        let tables = self
+            .table_room_bytes
+            .saturating_add(self.hashed_room_bytes.load(Relaxed));
         let slots = self.meta.capacity() * size_of::<Meta>()
             + self.entity_ids.capacity() * size_of::<Option<EntityId>>()
             + self.resets.capacity() * size_of::<u64>()
             + self.free.capacity() * size_of::<u32>();
-        (tables + slots) as u64
+        tables.saturating_add(slots as u64)
     }
 
     /// What its memory holds, in bytes, by table and component, and what it keeps beside them.
@@ -199,8 +201,11 @@ impl World {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .room_bytes();
-        let ids =
-            map_bytes(&self.by_id) + map_bytes(&self.kept) + self.non_empty.room_bytes() + cache;
+        let ids = map_bytes(&self.by_id)
+            + map_bytes(&self.kept)
+            + self.non_empty.room_bytes()
+            + self.room_tables.room_bytes()
+            + cache;
         [slots, ids]
     }
 
@@ -209,15 +214,15 @@ impl World {
     /// less the measure's `TABLE_BYTES` and `COLUMN_BYTES`.
     ///
     /// So a copy's measure, the world's measure and this, counts each table once, at the larger
-    /// cost. A mod's k own types can make up to 2^k tables. It walks the tables, not their rows,
+    /// cost. A mod's k own types can make up to 2^k tables. It reads incremental counters in O(1)
     /// and reads no capacity.
     #[doc(hidden)]
     pub fn tables_unmeasured(&self) -> u64 {
-        let columns: usize = (self.tables.iter())
-            .map(|table| table.components().len())
-            .sum();
         (self.tables.len() as u64)
             .saturating_mul(TABLE_ROOM - TABLE_BYTES)
-            .saturating_add((columns as u64).saturating_mul(COLUMN_ROOM - COLUMN_BYTES))
+            .saturating_add(
+                self.total_table_columns
+                    .saturating_mul(COLUMN_ROOM - COLUMN_BYTES),
+            )
     }
 }

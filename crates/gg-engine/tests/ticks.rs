@@ -44,17 +44,18 @@ use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 
 use gg_engine::ecs::Without;
-use gg_engine::math::{DVec2, DVec3, Quat, Vec3};
+use gg_engine::math::{DVec2, DVec3, Quat, Vec2, Vec3};
 use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt, BlendPoint,
-    BodyType, BoxCollider3D, Component, Context, Curve, Data, DeferredSleep, Entity, Flipbook,
-    GameMod, Grant, Haul, Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs,
-    Neighbors, ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D,
-    Script, Scripts, Sprite, StateMotion, StateTransition, Stock, StreamingSource, Tick, Ticker,
-    Tile, TileGen, TileMap, TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker,
-    World, WorldAnimation, WorldChunks, WorldInput, run_scripts, step_animation, step_belts,
-    step_colony, step_machines, step_navigation, step_networks, wake_due,
+    Actions, AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt,
+    Binding, BlendPoint, BodyType, BoxCollider3D, Component, Context, Curve, Data, DeferredSleep,
+    Entity, Event, Flipbook, GameMod, Grant, Haul, Job, Key, Layer, Machine, Model, Mods, NavAgent,
+    NavMeshVolume, Need, Needs, Neighbors, ParamCondition, ParamTest, ParamValue, PathGrid, Pipe,
+    Playback, Power, RigidBody3D, Script, Scripts, Source, Sprite, StateMotion, StateTransition,
+    Stock, StreamingSource, Tick, Ticker, Ticks, Tile, TileGen, TileMap, TileRule, TileRules,
+    TileWorld, Transform, Tween, Walker, Worker, World, WorldAnimation, WorldChunks, WorldInput,
+    run_scripts, step_animation, step_belts, step_colony, step_machines, step_navigation,
+    step_networks, wake_due,
 };
 
 use crate::common::Counted;
@@ -443,7 +444,11 @@ impl Colonists {
             world.spawn(eat);
         }
         let ends = [7, 400].map(|n| {
-            let stock = Stock { kind: 5, count: 40 };
+            let stock = Stock {
+                kind: 5,
+                count: 40,
+                reserved: 0,
+            };
             (world.spawn((Transform::default(), stock)), Self::spot(n))
         });
         for [(from, at), (into, to)] in [ends, [ends[1], ends[0]]] {
@@ -1284,4 +1289,54 @@ fn main() {
         "{CHURNED} ticks that each replaced {REPLACED} of {SUBTREES} parents and their children \
          allocated nothing"
     );
+
+    // Steady-state shared action queuing (`Binding::Pointer` moving every tick + button toggles)
+    // and `World::action_state` reads allocate nothing after warm-up.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SharedAct {
+        Aim,
+        Fire,
+    }
+    let mut action_cx = Context::seeded(1);
+    let mut actions = Actions::default();
+    actions
+        .bind_all([
+            (SharedAct::Aim, Binding::Pointer),
+            (SharedAct::Fire, Binding::Button(Source::Key(Key::Space))),
+        ])
+        .expect("bound");
+    let mut action_ticks = Ticks::each(|world, _| {
+        black_box(world.action_state(0, SharedAct::Aim));
+        black_box(world.action_state(0, SharedAct::Fire));
+    });
+    let mut step_actions = |i: u64| {
+        let p0 = Event::Pointed {
+            at: Vec2::new(i as f32, -(i as f32)),
+        };
+        let p1 = Event::Pointed {
+            at: Vec2::new(i as f32 + 0.5, -(i as f32) - 0.5),
+        };
+        let fire = Event::Key {
+            key: Key::Space,
+            pressed: i.is_multiple_of(2),
+            repeat: false,
+        };
+        actions.event_shared(&mut action_cx, &p0, |_| {});
+        actions.event_shared(&mut action_cx, &fire, |_| {});
+        actions.event_shared(&mut action_cx, &p1, |_| {});
+        action_cx.tick_with(&mut action_ticks, Tick { number: i });
+    };
+    for i in 0..8 {
+        step_actions(i);
+    }
+    let counted = allocations(|| {
+        for i in 8..8 + COUNTED {
+            step_actions(i);
+        }
+    });
+    assert_eq!(
+        counted.allocations, 0,
+        "{COUNTED} ticks with shared pointer and button actions allocated {counted}"
+    );
+    println!("{COUNTED} ticks with shared pointer and button actions allocated nothing");
 }

@@ -280,6 +280,7 @@ fn check_nodes(tree: &Tree) {
         tree.scales.len(),
         tree.opacities.len(),
         tree.lines.len(),
+        tree.line_soft.len(),
         tree.measured.len(),
     ];
     assert!(lengths.iter().all(|length| *length == count), "{lengths:?}");
@@ -1497,6 +1498,7 @@ fn what_leaves_is_copied_whole() {
         end: leaving.nodes.len() as u32,
         before: bench.ui.0.tree.nodes.len() as u32 - 1,
         opacity: 0.5,
+        scale: 1.0,
         done: false,
     };
     // Before the scroll's own bar, its last child.

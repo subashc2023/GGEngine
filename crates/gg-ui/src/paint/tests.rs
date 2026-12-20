@@ -100,6 +100,7 @@ fn leave(ui: &mut UiState, node: usize, before: u32) {
         to.scales.push(1.0);
         to.opacities.push(1.0);
         to.lines.push(None);
+        to.line_soft.push(0..0);
         to.measured.push(from.measured[at]);
     }
     ui.departures.push(Leaving {
@@ -107,6 +108,7 @@ fn leave(ui: &mut UiState, node: usize, before: u32) {
         end: to.nodes.len() as u32,
         before,
         opacity: 1.0,
+        scale: 1.0,
         done: false,
     });
 }
@@ -899,4 +901,166 @@ fn light_is_in_nits_whatever_the_paper_white() {
     // The most is 10,000 nits, and a light that data gives is held to it.
     let ui = laid("stack { width: 10; height: 10; fill: #ffffff; light: 10000 }");
     assert_eq!(ui.tree.shown[0].light, 10_000.0);
+}
+
+/// Six nested fading scrolls compound every scroll's fade (not capped at four) and paint with zero
+/// allocations once warm.
+#[test]
+fn six_nested_fading_scrolls_compound_and_allocate_nothing() {
+    // Each scroll `s0..s5` is 200px tall with fade 100 and scrolled by 100 (`past[0] == 1.0`),
+    // putting `item` at y = 50..100 inside every scroll's top fade.
+    let scroll_names = ["s0", "s1", "s2", "s3", "s4", "s5"];
+    let mut ui = laid(
+        "scroll s0 { anchor: start start; width: 200; height: 200; fade: 100
+             stack { width: 200; height: 100 }
+             scroll s1 { width: 200; height: 200; fade: 100
+                 stack { width: 200; height: 100 }
+                 scroll s2 { width: 200; height: 200; fade: 100
+                     stack { width: 200; height: 100 }
+                     scroll s3 { width: 200; height: 200; fade: 100
+                         stack { width: 200; height: 100 }
+                         scroll s4 { width: 200; height: 200; fade: 100
+                             stack { width: 200; height: 100 }
+                             scroll s5 { width: 200; height: 200; fade: 100
+                                 stack { width: 200; height: 150 }
+                                 stack item { width: 100; height: 50; fill: #ffffff }
+                                 stack { width: 200; height: 200 }
+                             }
+                             stack { width: 200; height: 200 }
+                         }
+                         stack { width: 200; height: 200 }
+                     }
+                     stack { width: 200; height: 200 }
+                 }
+                 stack { width: 200; height: 200 }
+             }
+             stack { width: 200; height: 200 }
+         }",
+    );
+    for name in scroll_names {
+        let at = named(&ui, name);
+        let Widget::Scroll { at: pos, to, .. } = &mut ui.tree.nodes[at].widget else {
+            panic!("scroll {name}");
+        };
+        *pos = 100.0;
+        *to = 100.0;
+    }
+    settle(&mut ui.tree, 1.0);
+    // Every scroll `s0..s5` sits at y = 0..200 and is scrolled by 100 (`past[0] == 1.0`).
+    // `item` sits at y = 50..100 inside every scroll's 0..100 top fade: top alpha is 0.5 per
+    // scroll, compounded across all 6 scrolls to 0.5^6 = 1/64, and bottom alpha is 1.0.
+    let mut paint = Paint::default();
+    super::paint(&ui, &mut paint);
+    let expected_top = 1.0_f32 / 64.0;
+    let item_panel = paint
+        .pieces
+        .iter()
+        .find_map(|piece| match piece {
+            Piece::Panel { colors, .. } => Some(*colors),
+            _ => None,
+        })
+        .expect("item panel");
+    assert_near(
+        item_panel.map(|c| c.w),
+        [expected_top, expected_top, 1.0, 1.0],
+        "6-deep compounded scroll fade",
+    );
+
+    // Warmed paint allocates nothing.
+    let (allocations, ()) = counted(|| {
+        paint.clear();
+        super::paint(&ui, &mut paint);
+    });
+    assert_eq!(allocations, 0);
+}
+
+/// Multi-span bidirectional selections paint one panel per visual span with `drew_within` intact
+/// and zero steady-state allocations.
+#[test]
+fn multi_span_selection_paints_each_visual_run_without_allocating() {
+    struct SplitMeasure(Host);
+    impl crate::host::Measure for SplitMeasure {
+        fn measure(
+            &mut self,
+            text: &str,
+            font: FontId,
+            size: f32,
+            tracking: f32,
+            line: f32,
+        ) -> Vec2 {
+            self.0.measure(text, font, size, tracking, line)
+        }
+        fn wrap(
+            &mut self,
+            text: &str,
+            font: FontId,
+            size: f32,
+            tracking: f32,
+            width: f32,
+            into: &mut String,
+        ) {
+            self.0.wrap(text, font, size, tracking, width, into);
+        }
+        fn caret(&mut self, text: &str, font: FontId, size: f32, tracking: f32, at: usize) -> f32 {
+            self.0.caret(text, font, size, tracking, at)
+        }
+        fn byte_at(&mut self, text: &str, font: FontId, size: f32, tracking: f32, x: f32) -> usize {
+            self.0.byte_at(text, font, size, tracking, x)
+        }
+        fn selection(
+            &mut self,
+            _text: &str,
+            _font: FontId,
+            _size: f32,
+            _tracking: f32,
+            range: std::ops::Range<usize>,
+            into: &mut Vec<(f32, f32)>,
+        ) {
+            into.clear();
+            if range.start < range.end {
+                into.push((10.0, 30.0));
+                into.push((60.0, 90.0));
+            }
+        }
+    }
+
+    let mut ui = grow(
+        "style f { text.size: 20; part selection { fill: #3366ff } }
+         field it \"abc אבג\" { style: f; width: 200; anchor: start start }",
+    );
+    ui.tree.nodes[0].states = ui.tree.nodes[0]
+        .states
+        .with(crate::node::States::FOCUS, true);
+    let Widget::Field { caret, from, .. } = &mut ui.tree.nodes[0].widget else {
+        panic!("a field");
+    };
+    *from = 1;
+    *caret = 5;
+    let mut measure = SplitMeasure(Host::default());
+    lay_out(&mut ui.tree, &mut measure, Vec2::new(1920.0, 1080.0));
+    settle(&mut ui.tree, 1.0);
+
+    let mut paint = Paint::default();
+    super::paint(&ui, &mut paint);
+    let sel_rects: Vec<Rect> = paint
+        .pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::Panel { rect, colors, .. } if colors[0].z > 0.5 && colors[0].x < 0.3 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sel_rects.len(), 2, "two disjoint visual selection boxes");
+    assert_eq!(sel_rects[0].at.x, 10.0);
+    assert_eq!(sel_rects[0].size.x, 20.0);
+    assert_eq!(sel_rects[1].at.x, 60.0);
+    assert_eq!(sel_rects[1].size.x, 30.0);
+
+    let (allocations, ()) = counted(|| {
+        paint.clear();
+        super::paint(&ui, &mut paint);
+    });
+    assert_eq!(allocations, 0);
 }

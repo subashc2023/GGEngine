@@ -24,6 +24,8 @@ const MAX_PREFAB_DEPTH: usize = 64;
 /// The root comes first, then the rest in first-named order, then those of the instances in it.
 pub(crate) struct Template {
     pub(crate) parts: Vec<Part>,
+    /// Maximum parent-edge depth from the root (`0`) down to any part.
+    pub(crate) max_depth: u32,
 }
 
 /// An entity of a prefab, as its [`Template`] holds it.
@@ -55,6 +57,7 @@ impl Template {
                 parent: None,
                 row: Vec::new(),
             }],
+            max_depth: 0,
         }
     }
 
@@ -93,7 +96,10 @@ impl Template {
                 row,
             });
         }
-        Self { parts }
+        Self {
+            parts,
+            max_depth: parsed.max_depth,
+        }
     }
 
     /// Its parts' places, the root's first and each part's after its parent's. The parts' own order

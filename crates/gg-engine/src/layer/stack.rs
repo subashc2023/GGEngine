@@ -1092,8 +1092,15 @@ impl Stack {
                 world.share_assets(&cx.project.assets);
                 cx.pin_non_streamed_in(&world);
                 let start = cx.project.start.as_deref();
-                // At their authors' paths, like the run's own world's.
-                let scenes = scene_files::rooted(&held.scenes, cx.project.root.as_deref(), false);
+                // At their authors' paths for project scenes and snapshots from other runs; local
+                // snapshots keep external scene file paths.
+                let enforce_root = self.took_world || snapshot.took || snapshot.is_sent();
+                let scenes = scene_files::restored(
+                    &held.scenes,
+                    cx.project.root.as_deref(),
+                    false,
+                    enforce_root,
+                );
                 let open =
                     (held.open.clone()).unwrap_or_else(|| scene_files::opened(start, &scenes));
                 let queued = self.queued_in(snapshot, &world);
@@ -1301,8 +1308,8 @@ impl Stack {
     /// Puts `snapshot`'s world in `cx`'s place once the layers loaded.
     ///
     /// The world comes with its scene files and open scene (the start scene's file if it holds
-    /// none). Each file is at its author's path under the run's own asset root
-    /// ([`scene_files::rooted`]), because a host's or a server's world may name any path.
+    /// none). Project scenes root under the run's own asset root, and host, server, or taken
+    /// worlds clear external paths ([`scene_files::restored`]).
     /// Scripts' components take the shape the layers' scripts declare. Each layer picks up from
     /// the world, bottom up. Returns the ticks run when the snapshot was taken.
     ///
@@ -1312,12 +1319,18 @@ impl Stack {
         // The restore keeps the world's unsaved resources, which a rewind's copies are: they're
         // the world before's.
         crate::rewind::forget(&mut cx.world);
-        cx.scene.scenes.files =
-            scene_files::rooted(&snapshot.scenes, cx.project.root.as_deref(), false);
-        cx.scene.scenes.cached = scene_files::rooted(
+        let enforce_root = self.took_world || snapshot.took || snapshot.is_sent();
+        cx.scene.scenes.files = scene_files::restored(
+            &snapshot.scenes,
+            cx.project.root.as_deref(),
+            false,
+            enforce_root,
+        );
+        cx.scene.scenes.cached = scene_files::restored(
             &snapshot.cached,
             cx.project.root.as_deref(),
             cx.session.follows,
+            enforce_root,
         );
         cx.seen_scene();
         cx.pin_non_streamed_assets();

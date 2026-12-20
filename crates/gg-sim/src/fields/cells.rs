@@ -28,7 +28,9 @@ pub struct FieldChunk {
     pub x: i32,
     /// The chunk's row of chunks, down: it holds the rows from 32 times it.
     pub y: i32,
-    /// Its tiles' heat past the ambient temperature's, in 256ths of a degree of open ground.
+    /// Base temperature for this chunk's temperature field, in 256ths of a degree.
+    pub base: Option<i32>,
+    /// Its tiles' heat past `base`, in 256ths of a degree of open ground.
     pub temperature: Vec<i32>,
     /// Its tiles' gas, in 256ths.
     pub gas: Vec<i32>,
@@ -43,13 +45,17 @@ pub struct FieldChunk {
 /// plus its column.
 #[derive(Clone)]
 pub(crate) struct Values {
+    /// Base temperature for this chunk's temperature field, in 256ths of a degree, or `None` when
+    /// untouched (tracking ambient).
+    pub(crate) base: Option<i32>,
     pub(crate) fields: [[i32; AREA]; FIELDS],
-    /// Of its key and values ([`digest`]): 0 while every value is 0.
+    /// Of its key, base and values ([`digest`]): 0 while `base` is `None` and every value is 0.
     digest: u64,
 }
 
 impl Values {
     const ZERO: Self = Self {
+        base: None,
         fields: [[0; AREA]; FIELDS],
         digest: 0,
     };
@@ -77,13 +83,17 @@ pub(crate) fn order(key: &ChunkKey) -> (i32, i32) {
     (key[1], key[0])
 }
 
-/// The digest of chunk `key`'s `fields`: 0 while each is 0, otherwise odd.
-fn digest(key: ChunkKey, fields: &[[i32; AREA]; FIELDS]) -> u64 {
-    if fields.iter().flatten().all(|&value| value == 0) {
+/// The digest of chunk `key`'s `base` and `fields`: 0 while `base` is `None` and each field is 0,
+/// otherwise odd.
+fn digest(key: ChunkKey, base: Option<i32>, fields: &[[i32; AREA]; FIELDS]) -> u64 {
+    if base.is_none() && fields.iter().flatten().all(|&value| value == 0) {
         return 0;
     }
     let [x, y] = key.map(|it| u64::from(it as u32));
     let mut state = mix(0x243f_6a88_85a3_08d3 ^ mix(x << 32 | y));
+    if let Some(base) = base {
+        state = mix(state ^ (u64::from(base as u32) | (1u64 << 32)));
+    }
     for field in fields {
         let folded = field.iter().fold(state, |state, &value| {
             (state.rotate_left(5) ^ u64::from(value as u32)).wrapping_mul(0x517c_c1b7_2722_0a95)
@@ -98,11 +108,13 @@ fn digest(key: ChunkKey, fields: &[[i32; AREA]; FIELDS]) -> u64 {
 pub(crate) struct Seen {
     /// The tiles changed from the generator's.
     pub(crate) edits: TileEdits,
+    /// The floors laid on the tile world.
+    pub(crate) floors: TileEdits,
     /// What reads the tiles as matter: the legend, the doors, the generator, the matter and rules.
     pub(crate) shape: u64,
-    /// What rooms are flooded from: every tile, the footprints and the decks.
+    /// What rooms are flooded from: every tile and the decks.
     pub(crate) rooms: u64,
-    /// The doors walkers passed, in order of rows, then columns.
+    /// The doors walkers or standing sprites opened, in order of rows, then columns.
     pub(crate) doors: Vec<[i64; 2]>,
 }
 
@@ -155,6 +167,11 @@ impl FieldCells {
             .map_or(0, |values| values.fields[field][usize::from(place)])
     }
 
+    /// Chunk `key`'s base temperature, in 256ths of a degree, if temperature was written there.
+    pub(crate) fn base(&self, key: ChunkKey) -> Option<i32> {
+        self.get(key).and_then(|values| values.base)
+    }
+
     /// Chunk `key`'s values, if it's held.
     pub(crate) fn get(&self, key: ChunkKey) -> Option<&Values> {
         self.chunks.get(&Ordered::of(key)).map(|values| &**values)
@@ -175,20 +192,20 @@ impl FieldCells {
         self.chunks.keys().map(|key| key.key())
     }
 
-    /// Changes chunk `key`'s fields by `change`, holding it if it isn't, and keeps its digest.
-    /// Returns what `change` returned.
+    /// Changes chunk `key`'s base and fields by `change`, holding it if it isn't, and keeps its
+    /// digest. Returns what `change` returned.
     pub(crate) fn change<R>(
         &mut self,
         key: ChunkKey,
-        change: impl FnOnce(&mut [[i32; AREA]; FIELDS]) -> R,
+        change: impl FnOnce(&mut Option<i32>, &mut [[i32; AREA]; FIELDS]) -> R,
     ) -> R {
         let chunks = Arc::make_mut(&mut self.chunks);
         let values = chunks
             .entry(Ordered::of(key))
             .or_insert_with(|| Arc::new(Values::ZERO));
         let values = Arc::make_mut(values);
-        let changed = change(&mut values.fields);
-        let digest = digest(key, &values.fields);
+        let changed = change(&mut values.base, &mut values.fields);
+        let digest = digest(key, values.base, &values.fields);
         if digest != values.digest {
             self.sum = self.sum.wrapping_sub(values.digest).wrapping_add(digest);
             self.held = self.held + usize::from(digest != 0) - usize::from(values.digest != 0);
@@ -242,6 +259,7 @@ impl FieldCells {
         held.map(|(key, values)| FieldChunk {
             x: key.x,
             y: key.y,
+            base: values.base,
             temperature: runs(&values.fields[0]),
             gas: runs(&values.fields[1]),
             liquid: runs(&values.fields[2]),
@@ -296,8 +314,11 @@ impl FieldCells {
                 return Err(refused("have runs short of the chunk"));
             }
         }
+        values.base = chunk
+            .base
+            .or_else(|| (!chunk.temperature.is_empty()).then_some(0));
         let key = [chunk.x, chunk.y];
-        values.digest = digest(key, &values.fields);
+        values.digest = digest(key, values.base, &values.fields);
         if values.digest == 0 {
             return Ok(());
         }
@@ -321,7 +342,7 @@ impl PartialEq for FieldCells {
         }
         held(self)
             .zip(held(other))
-            .all(|((a, x), (b, y))| a == b && x.fields == y.fields)
+            .all(|((a, x), (b, y))| a == b && x.base == y.base && x.fields == y.fields)
     }
 }
 
@@ -427,6 +448,7 @@ impl ReflectList for FieldCellsList<'_> {
     fn push(&mut self) -> Result<&mut dyn Reflect> {
         self.scratch.x = 0;
         self.scratch.y = 0;
+        self.scratch.base = None;
         self.scratch.temperature.clear();
         self.scratch.gas.clear();
         self.scratch.liquid.clear();
@@ -444,6 +466,7 @@ impl ReflectList for FieldCellsList<'_> {
     }
 
     fn pop(&mut self) {
+        self.scratch.base = None;
         self.scratch.temperature.clear();
         self.scratch.gas.clear();
         self.scratch.liquid.clear();

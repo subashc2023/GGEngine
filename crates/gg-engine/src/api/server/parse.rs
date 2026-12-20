@@ -126,8 +126,10 @@ pub(super) enum Call {
         name: Option<String>,
         /// An earlier list revision: short-circuits with `unchanged: true` when it matches.
         since: Option<u64>,
+        /// At most this many child IDs per entity; `None` lists all children.
+        children: Option<usize>,
     },
-    Entity(Subject),
+    Entity(Subject, Option<usize>),
     Get {
         id: Subject,
         component: String,
@@ -782,6 +784,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 parent,
                 name,
                 since,
+                children,
             } = self::take(method, params)?;
             let from = match (roots, parent) {
                 (false, None) => Among::All,
@@ -826,11 +829,12 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 from,
                 name: name.map(|name| name.to_lowercase()),
                 since,
+                children,
             }
         }
         "entity" => {
-            let gg_api::Entity { id } = take(method, params)?;
-            Call::Entity(Subject::of(&id))
+            let gg_api::Entity { id, children } = take(method, params)?;
+            Call::Entity(Subject::of(&id), children)
         }
         "assets" => {
             let gg_api::Assets { kind, skip, take } = self::take(method, params)?;

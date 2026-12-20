@@ -166,3 +166,96 @@ fn classes_are_as_documented() {
         }
     }
 }
+
+/// Whole-paragraph resolution carries embeddings, isolates and bracket pairs across soft wraps,
+/// while applying rule L1 independently to each visual line.
+#[test]
+fn line_runs_preserve_paragraph_context_across_soft_wraps() {
+    let mut bidi = Bidi::default();
+
+    // RLE spanning a soft break keeps the second visual line at level 2.
+    let emb = "\u{202B}abc \u{2028}def\u{202C}";
+    let sep = emb.find('\u{2028}').unwrap();
+    assert_eq!(bidi.resolve_paragraphs(emb, Some(LeftToRight)), LeftToRight);
+    let line1: Vec<_> = bidi
+        .line_runs(0..sep)
+        .iter()
+        .map(|run| (&emb[run.bytes.clone()], run.level))
+        .collect();
+    // Trailing space on line 1 resets to paragraph level 0 by L1.
+    assert_eq!(line1, [("\u{202B}", 0), ("abc", 2), (" ", 0)]);
+    let line2: Vec<_> = bidi
+        .line_runs((sep + '\u{2028}'.len_utf8())..emb.len())
+        .iter()
+        .map(|run| (&emb[run.bytes.clone()], run.level))
+        .collect();
+    assert_eq!(line2, [("def\u{202C}", 2)]);
+
+    // Bracket pair spanning a soft break still pairs by N0 in RTL context.
+    let br = "אב (\u{2028}cd) גד";
+    let sep = br.find('\u{2028}').unwrap();
+    assert_eq!(bidi.resolve_paragraphs(br, None), RightToLeft);
+    let line1: Vec<_> = bidi
+        .line_runs(0..sep)
+        .iter()
+        .map(|run| (&br[run.bytes.clone()], run.level))
+        .collect();
+    assert_eq!(line1, [("אב (", 1)]);
+    let line2: Vec<_> = bidi
+        .line_runs((sep + '\u{2028}'.len_utf8())..br.len())
+        .iter()
+        .map(|run| (&br[run.bytes.clone()], run.level))
+        .collect();
+    assert_eq!(line2, [(") גד", 1), ("cd", 2)]);
+
+    // Empty range clears runs and returns an empty slice.
+    assert!(bidi.line_runs(sep..sep).is_empty());
+    assert!(bidi.line_runs(0..0).is_empty());
+}
+
+/// Mid-character byte boundaries in `line_runs` never emit a run reaching outside `bytes`.
+#[test]
+fn line_runs_stays_within_mid_character_byte_ranges() {
+    let mut bidi = Bidi::default();
+    // 'a' = 0..1, 'א' = 1..3 (2 bytes), 'b' = 3..4, '\u{2028}' = 4..7 (3 bytes), 'ג' = 7..9.
+    let text = "aאb\u{2028}ג";
+    bidi.resolve_paragraphs(text, None);
+
+    // Mid-character `bytes.end` inside 'א' (at byte 2) floors to 'a' (0..1).
+    let runs = bidi.line_runs(0..2);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].bytes, 0..1);
+    assert_eq!(&text[runs[0].bytes.clone()], "a");
+
+    // Range strictly inside a multi-byte character emits no runs.
+    assert!(bidi.line_runs(1..2).is_empty());
+    assert!(bidi.line_runs(2..3).is_empty());
+    assert!(bidi.line_runs(4..6).is_empty());
+
+    // Mid-character `bytes.start` skips the straddling character, leaving only complete ones.
+    let runs = bidi.line_runs(2..4);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].bytes, 3..4);
+    assert_eq!(&text[runs[0].bytes.clone()], "b");
+
+    // Past-end `bytes.end` clamps cleanly to the resolved text length.
+    let full: Vec<_> = bidi.line_runs(0..text.len()).to_vec();
+    let clamped: Vec<_> = bidi.line_runs(0..(text.len() + 10)).to_vec();
+    assert_eq!(clamped, full);
+
+    // Exhaustive check across all start/end pairs including mid-UTF-8 and past-end bounds.
+    for start in 0..=(text.len() + 2) {
+        for end in 0..=(text.len() + 2) {
+            for run in bidi.line_runs(start..end) {
+                assert!(
+                    run.bytes.start >= start && run.bytes.end <= end,
+                    "run {:?} escaped {:?} for {text:?}",
+                    run.bytes,
+                    start..end
+                );
+                assert!(text.is_char_boundary(run.bytes.start));
+                assert!(text.is_char_boundary(run.bytes.end));
+            }
+        }
+    }
+}

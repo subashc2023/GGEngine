@@ -288,5 +288,44 @@ fn navigation_in_2d_hashes_as_its_reference_says() {
         );
     }
     let content = world.hash().content;
-    assert_eq!(content, 0x0941_804b_f4af_b258, "{content:#018x}");
+    assert_eq!(content, 0x7b1c_76bb_4e1f_3ece, "{content:#018x}");
+}
+
+/// Disconnected 2D rooms short-circuit A* in a single search step via `islands`.
+#[test]
+fn disconnected_2d_islands_short_circuit_in_one_search_step() {
+    const SPLIT: [&str; 9] = [
+        "###############",
+        "#  #   #      #",
+        "#      #      #",
+        "#  #   #      #",
+        "#      #      #",
+        "#  #   #      #",
+        "#      #      #",
+        "#  #   #      #",
+        "###############",
+    ];
+    let mut world = rooms(&SPLIT);
+    let mesh = baked(&mut world);
+    assert_eq!(mesh.islands.len(), mesh.polygons.len());
+    let left = Vec3::new(1.5, -1.5, 0.0);
+    let right = Vec3::new(11.5, -4.5, 0.0);
+    let mut snap_steps = 0;
+    let (lp, _) = mesh
+        .nearest_counted(to_nav(left), mesh.height, &mut snap_steps)
+        .expect("left on mesh");
+    let (rp, _) = mesh
+        .nearest_counted(to_nav(right), mesh.height, &mut snap_steps)
+        .expect("right on mesh");
+    assert_ne!(mesh.islands[lp as usize], mesh.islands[rp as usize]);
+    let left_polys = mesh
+        .islands
+        .iter()
+        .filter(|&&id| id == mesh.islands[lp as usize])
+        .count();
+    assert!(left_polys >= 5, "left island has {left_polys} polygons");
+
+    let (path, steps) = world.find_path_within(left, right, false, None);
+    assert_eq!(path, None);
+    assert_eq!(steps, snap_steps + 1);
 }

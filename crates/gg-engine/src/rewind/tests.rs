@@ -1114,3 +1114,41 @@ fn navmesh_accounting_across_rewind_and_diverging_rebake() {
     assert_eq!(kept_res.mesh_slotted, b1 + b2 + b3);
     assert_eq!(kept_res.unshared_slotted_mesh(live_mesh(&world)), b1 + b2);
 }
+
+/// Releasing a log entry that kept vacated entities increments `author_releases` without changing
+/// `author_steps`, and causes `step_rewind` to drop kept copies so rewinding cannot resurrect
+/// freed slots or IDs.
+#[test]
+fn releasing_a_log_drops_kept_rewind_copies_without_bumping_author_steps() {
+    let (mut world, mover) = rewinding(64);
+    let gone = world.spawn((Transform::IDENTITY,));
+    let id = world.id(gone).expect("alive");
+    tick(&mut world, mover, None);
+    let mut log = Log::default();
+    log.apply(&mut world, Operation::Delete { entity: id })
+        .expect("deleted");
+    assert!(world.keeps_id(id), "vacated slot kept for undo");
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    assert!(rewind(&world).kept > 0.0, "copies kept after delete");
+
+    let steps_before = world.author_steps();
+    let releases_before = world.author_releases();
+    log.clear(&mut world);
+    assert_eq!(
+        world.author_steps(),
+        steps_before,
+        "releasing a log does not bump author_steps"
+    );
+    assert_eq!(
+        world.author_releases(),
+        releases_before + 1,
+        "releasing vacated entities bumps author_releases"
+    );
+    assert!(!world.keeps_id(id), "vacated slot released");
+
+    // Trying to rewind drops kept copies instead of stepping back across the release.
+    tick(&mut world, mover, Some(true));
+    assert_eq!(rewind(&world).kept, 0.0, "kept copies dropped on release");
+    assert!(world.entity(id).is_none(), "freed ID stays gone");
+}

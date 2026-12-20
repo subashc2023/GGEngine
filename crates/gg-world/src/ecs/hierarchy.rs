@@ -120,6 +120,9 @@ impl GlobalTransform {
     };
 }
 
+/// Maximum parent edges from a root entity (`0`) down to any descendant (`256`).
+pub const MAX_HIERARCHY_DEPTH: u32 = 256;
+
 /// No slot.
 const NONE: u32 = u32::MAX;
 
@@ -164,8 +167,11 @@ impl World {
     /// - Spawning a child from code is spawning, then setting its parent. Setting the parent moves
     ///   the child to another table.
     ///
-    /// Fails, changing nothing, with `ecs.no_entity` if `child` or `parent` isn't alive, and
-    /// `ecs.parent_cycle` if `parent` is `child` or a descendant.
+    /// Fails, changing nothing, with:
+    ///
+    /// - `ecs.no_entity` if `child` or `parent` isn't alive;
+    /// - `ecs.parent_cycle` if `parent` is `child` or a descendant;
+    /// - `ecs.parent_too_deep` if the resulting hierarchy would exceed [`MAX_HIERARCHY_DEPTH`].
     pub fn set_parent(&mut self, child: Entity, parent: Option<Entity>) -> Result<Option<Entity>> {
         let name = self.name_of(child);
         let refused = |error: Error| {
@@ -182,6 +188,7 @@ impl World {
         }
         if let Some(parent) = parent {
             let mut at = parent.index;
+            let mut parent_depth = 0u32;
             while let Some(up) = some(at) {
                 if up == child.index {
                     let what = if parent == child {
@@ -200,6 +207,21 @@ impl World {
                     return Err(error.with_about(name.about()));
                 }
                 at = self.meta[up as usize].links.parent;
+                if some(at).is_some() {
+                    parent_depth = parent_depth.saturating_add(1);
+                }
+            }
+            let limit = MAX_HIERARCHY_DEPTH.checked_sub(parent_depth.saturating_add(1));
+            if limit.is_none_or(|limit| self.subtree_height_within(child.index, limit).is_none()) {
+                let parent = self.name_of(parent);
+                let error = Error::new(
+                    codes::ECS_PARENT_TOO_DEEP,
+                    format!(
+                        "can't make entity {name} a child of {parent}: the hierarchy would be \
+                         deeper than {MAX_HIERARCHY_DEPTH} levels"
+                    ),
+                );
+                return Err(error.with_about(name.about()));
             }
         }
         self.unlink(child.index);
@@ -481,6 +503,49 @@ impl World {
         links.parent = NONE;
         links.prev = NONE;
         links.next = NONE;
+    }
+
+    /// Number of parent edges from slot `slot` up to its root (`0` for a root).
+    pub(super) fn ancestor_depth(&self, mut slot: u32) -> u32 {
+        let mut depth = 0u32;
+        while let Some(up) = some(self.meta[slot as usize].links.parent) {
+            depth = depth.saturating_add(1);
+            slot = up;
+        }
+        depth
+    }
+
+    /// Maximum edge height of slot `root`'s subtree if it does not exceed `limit`, or `None` if a
+    /// descendant lies deeper than `limit`. Walks intrusive links iteratively without allocating.
+    pub(super) fn subtree_height_within(&self, root: u32, limit: u32) -> Option<u32> {
+        let mut cur = root;
+        let mut depth = 0u32;
+        let mut max_depth = 0u32;
+        loop {
+            if let Some(first) = some(self.meta[cur as usize].links.first) {
+                depth += 1;
+                if depth > limit {
+                    return None;
+                }
+                max_depth = max_depth.max(depth);
+                cur = first;
+                continue;
+            }
+            loop {
+                if cur == root {
+                    return Some(max_depth);
+                }
+                let links = self.meta[cur as usize].links;
+                let parent = links.parent;
+                let first = self.meta[parent as usize].links.first;
+                if links.next != first {
+                    cur = links.next;
+                    break;
+                }
+                cur = parent;
+                depth -= 1;
+            }
+        }
     }
 
     /// Makes slot `child`, a root, the last of slot `parent`'s children.
@@ -813,8 +878,8 @@ pub(super) mod tests {
         check_links(&world);
     }
 
-    /// Global transforms and despawns work at any depth. They walk the lineage and never call per
-    /// level, because a call per level would overflow the stack in a chain some thousands deep.
+    /// Global transforms and despawns work up to [`MAX_HIERARCHY_DEPTH`] (past `NEAR = 32`), and
+    /// deeper parenting is refused with `ecs.parent_too_deep`.
     #[test]
     fn a_global_transform_is_found_however_deep_its_entity_is() {
         let mut world = World::default();
@@ -822,16 +887,24 @@ pub(super) mod tests {
             translation: DVec3::X,
             ..Transform::IDENTITY
         };
-        // Each is made the parent of the last root, so no reparent walks the chain.
+        // Build a chain of `MAX_HIERARCHY_DEPTH` edges (`MAX_HIERARCHY_DEPTH + 1` entities).
         let deepest = world.spawn(step);
         let mut root = deepest;
-        for _ in 1..25_000 {
+        for _ in 0..MAX_HIERARCHY_DEPTH {
             let parent = world.spawn(step);
-            world.set_parent(root, Some(parent)).expect("no cycle");
+            world.set_parent(root, Some(parent)).expect("within limit");
             root = parent;
         }
+        let extra = world.spawn(step);
+        let err = world
+            .set_parent(root, Some(extra))
+            .expect_err("past MAX_HIERARCHY_DEPTH");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
         let global = world.global_transform(deepest).expect("alive");
-        assert_eq!(global.matrix.translation, DVec3::new(25_000.0, 0.0, 0.0));
+        assert_eq!(
+            global.matrix.translation,
+            DVec3::new((MAX_HIERARCHY_DEPTH + 1) as f64, 0.0, 0.0)
+        );
         world.despawn(root).expect("alive");
         assert!(!world.contains(deepest));
     }
@@ -881,5 +954,338 @@ pub(super) mod tests {
             let alone = vec![Operation::Reparent { entity, parent }];
             assert_eq!(world.reparent_in_place(entity, parent), alone);
         }
+    }
+
+    /// Builds a chain of `depth` edges (`depth + 1` entities) and returns `(root, deepest)`.
+    fn build_chain(world: &mut World, depth: u32) -> (Entity, Entity) {
+        let root = world.spawn(Transform::IDENTITY);
+        let mut tip = root;
+        for _ in 0..depth {
+            let child = world.spawn(Transform::IDENTITY);
+            world.set_parent(child, Some(tip)).expect("within depth");
+            tip = child;
+        }
+        (root, tip)
+    }
+
+    /// Builds a scene text with a single chain of `depth` edges (`depth + 1` entities).
+    fn chain_scene(depth: u32) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::from("(entities: {\n");
+        for i in 1..=(depth + 1) {
+            if i == 1 {
+                writeln!(out, "  \"{i:016x}\": (Transform: ()),").expect("string");
+            } else {
+                let p = i - 1;
+                writeln!(
+                    out,
+                    "  \"{i:016x}\": (Parent: (\"{p:016x}\"), Transform: ()),"
+                )
+                .expect("string");
+            }
+        }
+        out.push_str("})\n");
+        out
+    }
+
+    #[test]
+    fn hierarchy_depth_bound_is_enforced_across_entry_points() {
+        use std::sync::Arc;
+
+        use crate::WorldInternal;
+        use crate::ecs::Log;
+        use crate::models::{Nodes, Part};
+        use crate::{ModelRoot, PrefabRoot};
+
+        // 1. `set_parent`: leaf past MAX_HIERARCHY_DEPTH and multi-level subtree height overflow.
+        let mut world = World::seeded(31);
+        let (_root, at_255) = build_chain(&mut world, MAX_HIERARCHY_DEPTH - 1);
+        let at_256 = world.spawn(Transform::IDENTITY);
+        world
+            .set_parent(at_256, Some(at_255))
+            .expect("depth 256 allowed");
+        let leaf = world.spawn(Transform::IDENTITY);
+        let err = world
+            .set_parent(leaf, Some(at_256))
+            .expect_err("depth 257 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+
+        // Multi-level subtree (height 1) under depth 255 -> max depth 257 (refused).
+        let sub_root = world.spawn(Transform::IDENTITY);
+        let sub_child = world.spawn(Transform::IDENTITY);
+        world
+            .set_parent(sub_child, Some(sub_root))
+            .expect("sub child");
+        let err = world
+            .set_parent(sub_root, Some(at_255))
+            .expect_err("255 + 1 + 1 = 257 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+        // Same subtree under depth 254 -> max depth 256 (allowed).
+        let at_254 = world.parent(at_255).expect("alive").expect("depth 254");
+        world
+            .set_parent(sub_root, Some(at_254))
+            .expect("254 + 1 + 1 = 256 allowed");
+        check_links(&world);
+
+        // 2. `load_scene`: chain of 256 passes, chain of 257 fails with `ecs.parent_too_deep`.
+        let mut scene_world = World::seeded(32);
+        scene_world.register::<Transform>().expect("Transform");
+        assert_eq!(
+            scene_world
+                .load_scene(&chain_scene(MAX_HIERARCHY_DEPTH))
+                .expect("256 allowed")
+                .len(),
+            1
+        );
+        scene_world.clear();
+        let err = scene_world
+            .load_scene(&chain_scene(MAX_HIERARCHY_DEPTH + 1))
+            .expect_err("257 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+
+        // 3. `place_prefab`: 2-level prefab (height 1) refused at depth 255, allowed at 254.
+        let two_level_prefab = concat!(
+            "(entities: {\n",
+            "  \"0000000000000001\": (Transform: ()),\n",
+            "  \"0000000000000002\": (Parent: (\"0000000000000001\"), Transform: ()),\n",
+            "})\n",
+        );
+        let err = world
+            .place_prefab(two_level_prefab, Some(at_255))
+            .expect_err("prefab height 1 under 255 -> 257 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+        world
+            .place_prefab(two_level_prefab, Some(at_254))
+            .expect("prefab height 1 under 254 -> 256 allowed");
+
+        // 4. `Operation::Create`: plain child under 256 refused, prefab child under 255 refused.
+        world.register::<PrefabRoot>().expect("PrefabRoot");
+        let prefab = world.assets_mut().add_prefab(
+            "prefabs/two.scene".into(),
+            "prefabs/two.scene".into(),
+            Some(two_level_prefab.into()),
+        );
+        let mut log = Log::default();
+        let id_256 = world.id(at_256).expect("id");
+        let id_255 = world.id(at_255).expect("id");
+        let err = log
+            .apply(
+                &mut world,
+                Operation::Create {
+                    entity: None,
+                    parent: Some(id_256),
+                    components: vec![("Transform".into(), Transform::IDENTITY.to_value())],
+                },
+            )
+            .expect_err("create under 256 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+        let err = log
+            .apply(
+                &mut world,
+                Operation::Create {
+                    entity: None,
+                    parent: Some(id_255),
+                    components: vec![("PrefabRoot".into(), PrefabRoot(prefab).to_value())],
+                },
+            )
+            .expect_err("prefab create height 1 under 255 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+
+        // 5. `Operation::Add` (`PrefabRoot`) / `relink`: relinking 2-level prefab onto depth-256
+        // entity refused, onto depth-255 entity allowed.
+        let err = log
+            .apply(
+                &mut world,
+                Operation::Add {
+                    entity: id_256,
+                    component: "PrefabRoot".into(),
+                    value: PrefabRoot(prefab).to_value(),
+                },
+            )
+            .expect_err("relink height 1 onto depth 256 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+        let link_target = world.spawn(Transform::IDENTITY);
+        world
+            .set_parent(link_target, Some(at_254))
+            .expect("depth 255");
+        let link_target_id = world.id(link_target).expect("id");
+        log.apply(
+            &mut world,
+            Operation::Add {
+                entity: link_target_id,
+                component: "PrefabRoot".into(),
+                value: PrefabRoot(prefab).to_value(),
+            },
+        )
+        .expect("relink height 1 onto depth 255 -> child at 256 allowed");
+
+        // 6. `spawn_nodes`: 2-level `Nodes` on depth-256 warns & skips without panicking, and on
+        // depth-255 spawns only part 0 (depth 256) and skips part 1 (depth 257).
+        let nodes = Nodes {
+            parts: vec![
+                Part {
+                    name: Some("p0".into()),
+                    transform: Transform::IDENTITY,
+                    parent: None,
+                    primitive: None,
+                    light: None,
+                    skin: None,
+                },
+                Part {
+                    name: Some("p1".into()),
+                    transform: Transform::IDENTITY,
+                    parent: Some(0),
+                    primitive: None,
+                    light: None,
+                    skin: None,
+                },
+            ],
+            draws: Vec::new(),
+            surfaces: Arc::new(Vec::new()),
+            skins: Arc::new(Vec::new()),
+            clips: Arc::new(Vec::new()),
+        };
+        let model =
+            world
+                .assets_mut()
+                .add_model("models/deep.glb".into(), "models/deep.glb".into(), nodes);
+        let model_at_256 = world.spawn(Transform::IDENTITY);
+        world
+            .set_parent(model_at_256, Some(at_255))
+            .expect("depth 256");
+        world.put(model_at_256, ModelRoot(model)).expect("alive");
+        world.fit_nodes(model_at_256, None);
+        assert_eq!(world.children(model_at_256).expect("alive").count(), 0);
+
+        let model_at_255 = world.spawn(Transform::IDENTITY);
+        world
+            .set_parent(model_at_255, Some(at_254))
+            .expect("depth 255");
+        world.put(model_at_255, ModelRoot(model)).expect("alive");
+        world.fit_nodes(model_at_255, None);
+        let direct_nodes: Vec<Entity> = world.children(model_at_255).expect("alive").collect();
+        assert_eq!(direct_nodes.len(), 1);
+        assert_eq!(world.children(direct_nodes[0]).expect("alive").count(), 0);
+        check_links(&world);
+
+        // 7. `load_whole` / `build_world`: crafted 257-deep snapshot fails with `snapshot.bad`.
+        let mut snap_world = World::seeded(33);
+        let (_sroot, sat_256) = build_chain(&mut snap_world, MAX_HIERARCHY_DEPTH);
+        let extra = snap_world.spawn(Transform::IDENTITY);
+        let sat_256_id = snap_world.id(sat_256).expect("id");
+        let extra_id = snap_world.id(extra).expect("id");
+        // Snapshot the valid depth-256 world, then edit `extra`'s row in the snapshot to have
+        // `Parent(sat_256)` — or construct a depth-256 chain where one extra entity has Parent.
+        let mut whole = String::new();
+        snap_world.save_whole(&mut whole).expect("saved");
+        // Put `extra` in the same `(Parent, Transform)` table as the other children by starting
+        // with `extra` parented to `_sroot`, then replacing `_sroot`'s ID in `extra`'s Parent slot
+        // with `sat_256`'s ID.
+        snap_world.set_parent(extra, Some(_sroot)).expect("depth 1");
+        whole.clear();
+        snap_world.save_whole(&mut whole).expect("saved");
+        let root_id_str = snap_world.id(_sroot).expect("id").to_string();
+        let leaf_id_str = sat_256_id.to_string();
+        let extra_id_str = extra_id.to_string();
+        // Find the line for `extra` and rewrite its `Parent` reference from root to leaf (depth 257).
+        let patched: String = whole
+            .lines()
+            .map(|line| {
+                if line.contains(&extra_id_str) && line.contains(&root_id_str) {
+                    line.replacen(&root_id_str, &leaf_id_str, 1)
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        assert_ne!(patched, whole, "patched extra entity's parent to depth 257");
+        let mut loader = World::seeded(34);
+        loader.register::<Transform>().expect("Transform");
+        let err = loader
+            .load_whole(patched.lines().enumerate().map(|(i, l)| (i + 1, l)), false)
+            .expect_err("depth 257 snapshot refused");
+        assert_eq!(err.code(), codes::SNAPSHOT_BAD);
+
+        // 8. `refit_prefab` (`dev`): growing a prefab at depth 255 to add a grandchild (depth 257)
+        // warns & skips the deep part instead of panicking.
+        #[cfg(feature = "dev")]
+        {
+            let v1 = two_level_prefab;
+            let v2: Arc<str> = concat!(
+                "(entities: {\n",
+                "  \"0000000000000001\": (Transform: ()),\n",
+                "  \"0000000000000002\": (Parent: (\"0000000000000001\"), Transform: ()),\n",
+                "  \"0000000000000003\": (Parent: (\"0000000000000002\"), Transform: ()),\n",
+                "})\n",
+            )
+            .into();
+            let refit_pf = world.assets_mut().add_prefab(
+                "prefabs/grow.scene".into(),
+                "prefabs/grow.scene".into(),
+                Some(v1.into()),
+            );
+            let inst_root = world.spawn(Transform::IDENTITY);
+            world
+                .set_parent(inst_root, Some(at_254))
+                .expect("depth 255");
+            let inst_id = world.id(inst_root).expect("id");
+            log.apply(
+                &mut world,
+                Operation::Add {
+                    entity: inst_id,
+                    component: "PrefabRoot".into(),
+                    value: PrefabRoot(refit_pf).to_value(),
+                },
+            )
+            .expect("linked at depth 255");
+            let refits = world.refits(refit_pf, &v2).expect("refits");
+            world
+                .assets_mut()
+                .set_prefab_text(refit_pf, Arc::clone(&v2));
+            world.refit_prefab(refits);
+            let children: Vec<Entity> = world.children(inst_root).expect("alive").collect();
+            assert_eq!(children.len(), 1, "part 2 stays at depth 256");
+            assert_eq!(
+                world.children(children[0]).expect("alive").count(),
+                0,
+                "grandchild at depth 257 was skipped"
+            );
+            check_links(&world);
+        }
+
+        // 9. `Log::undo` (`can_restore`): delete a 2-level subtree under `A`, move `A` to depth
+        // 255, then undo is refused with `ecs.parent_too_deep`.
+        let mut undo_world = World::seeded(35);
+        let (_uroot, u_254) = build_chain(&mut undo_world, MAX_HIERARCHY_DEPTH - 2);
+        let holder = undo_world.spawn(Transform::IDENTITY);
+        let del_root = undo_world.spawn(Transform::IDENTITY);
+        let del_child = undo_world.spawn(Transform::IDENTITY);
+        undo_world
+            .set_parent(del_root, Some(holder))
+            .expect("under holder");
+        undo_world
+            .set_parent(del_child, Some(del_root))
+            .expect("subtree height 1");
+        let del_root_id = undo_world.id(del_root).expect("id");
+        let mut undo_log = Log::default();
+        undo_log
+            .apply(
+                &mut undo_world,
+                Operation::Delete {
+                    entity: del_root_id,
+                },
+            )
+            .expect("deleted");
+        // Move `holder` to depth 255 -> restoring `del_root` (256) + `del_child` (257) overflows!
+        undo_world
+            .set_parent(holder, Some(u_254))
+            .expect("holder at depth 255");
+        let err = undo_log
+            .undo(&mut undo_world)
+            .expect_err("undo past depth 256 refused");
+        assert_eq!(err.code(), codes::ECS_PARENT_TOO_DEEP);
+        check_links(&undo_world);
     }
 }

@@ -379,29 +379,56 @@ pub(crate) fn place_caret(tree: &mut Tree, measure: &mut dyn Measure, i: usize) 
         return;
     };
     let face = Face::of(tree, label);
-    let text = said(tree, label);
-    let [at, other] = [*caret, *from].map(|at| face.caret(measure, text, at as usize));
+    let (caret_byte, from_byte) = (*caret as usize, *from as usize);
+    let at = face.caret(measure, said(tree, label), caret_byte);
     let wide = tree.measured[label].natural.x.max(at);
-    let label = tree.base[label];
-    let start = label.at.x - tree.base[i].at.x;
+    let label_rect = tree.base[label];
+    let start = label_rect.at.x - tree.base[i].at.x;
     let mut thick = CARET;
     if let Some(caret) = child(tree, i, Part::Caret) {
         let mut size = sized(tree, caret, CARET);
         if !matches!(tree.boxes[caret].size[1], Size::Fixed(_)) {
-            size.y = label.size.y;
+            size.y = label_rect.size.y;
         }
         thick = size.x;
         tree.base[caret] = Rect {
-            at: Vec2::new(label.at.x + at, label.middle().y - size.y / 2.0),
+            at: Vec2::new(label_rect.at.x + at, label_rect.middle().y - size.y / 2.0),
             size,
         };
     }
     if let Some(selection) = child(tree, i, Part::Selection) {
-        let tall = sized(tree, selection, label.size.y).y;
-        tree.base[selection] = Rect {
-            at: Vec2::new(label.at.x + at.min(other), label.middle().y - tall / 2.0),
-            size: Vec2::new((at - other).abs(), tall),
-        };
+        let tall = sized(tree, selection, label_rect.size.y).y;
+        let y = label_rect.middle().y - tall / 2.0;
+        let mut scratch = std::mem::take(&mut tree.laid.selection_scratch);
+        let (lo, hi) = (caret_byte.min(from_byte), caret_byte.max(from_byte));
+        face.selection(measure, said(tree, label), lo..hi, &mut scratch);
+        let span_start = tree.laid.selection_spans.len() as u32;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for &(s0, s1) in &scratch {
+            let x0 = label_rect.at.x + s0;
+            let x1 = label_rect.at.x + s1;
+            min_x = min_x.min(x0);
+            max_x = max_x.max(x1);
+            tree.laid.selection_spans.push(Rect {
+                at: Vec2::new(x0, y),
+                size: Vec2::new(x1 - x0, tall),
+            });
+        }
+        let span_end = tree.laid.selection_spans.len() as u32;
+        tree.laid.selection_ranges[selection] = span_start..span_end;
+        tree.laid.selection_scratch = scratch;
+        if span_end > span_start {
+            tree.base[selection] = Rect {
+                at: Vec2::new(min_x, y),
+                size: Vec2::new((max_x - min_x).max(0.0), tall),
+            };
+        } else {
+            tree.base[selection] = Rect {
+                at: Vec2::new(label_rect.at.x + at, y),
+                size: Vec2::new(0.0, tall),
+            };
+        }
     }
     let room = (tree.base[i].size.x - thick).max(0.0);
     if let Widget::Field { scroll, .. } = &mut tree.nodes[field].widget {
@@ -941,6 +968,7 @@ mod tests {
             tree.scales.push(1.0);
             tree.opacities.push(1.0);
             tree.lines.push(None);
+            tree.line_soft.push(0..0);
             tree.measured.push(Measured::default());
         }
         let compiled = ui.compiled.clone();

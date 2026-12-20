@@ -1035,6 +1035,7 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                     "`--roots` lists roots, which have no `--parent`".to_owned()
                 ));
             }
+            let children = parsed.number("--children", game::MOST_CHILDREN)?;
             let entities = gg_api::Entities {
                 with,
                 skip,
@@ -1044,8 +1045,8 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 parent,
                 name: parsed.value("--name"),
                 since: None,
+                children: Some(children),
             };
-            let children = parsed.number("--children", game::MOST_CHILDREN)?;
             let params = serde_json::to_value(entities).expect("JSON");
             shown_as(parsed, "entities", params, Shown::Entities(children))?
         }
@@ -1136,7 +1137,12 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 .positional(1, 1, "entity <ENTITY> [--children <N>]")?
                 .remove(0);
             let children = parsed.number("--children", game::MOST_CHILDREN)?;
-            shown_as(parsed, "entity", json!({"id": id}), Shown::Entity(children))?
+            shown_as(
+                parsed,
+                "entity",
+                json!({"id": id, "children": children}),
+                Shown::Entity(children),
+            )?
         }
         "get" => {
             let mut given = parsed.positional(2, 3, "get <ENTITY> <COMPONENT>[.<PATH>]")?;
@@ -1449,7 +1455,10 @@ mod tests {
         ]) else {
             panic!("a call");
         };
-        assert_eq!(params, json!({"with": "Sprite", "skip": 0, "take": 5}));
+        assert_eq!(
+            params,
+            json!({"with": "Sprite", "skip": 0, "take": 5, "children": 16})
+        );
         let fields = [
             "entities",
             "--fields",
@@ -1839,11 +1848,11 @@ mod tests {
             ),
             (
                 &["entities", "--roots", "--name", "wall"],
-                json!({"with": null, "skip": 0, "take": 100, "roots": true, "name": "wall"}),
+                json!({"with": null, "skip": 0, "take": 100, "roots": true, "name": "wall", "children": 16}),
             ),
             (
                 &["entities", "--parent", "Level", "--children", "4"],
-                json!({"with": null, "skip": 0, "take": 100, "parent": "Level"}),
+                json!({"with": null, "skip": 0, "take": 100, "parent": "Level", "children": 4}),
             ),
             (
                 &["capture", "--rect", "0,0,64,32", "--most-side", "16"],

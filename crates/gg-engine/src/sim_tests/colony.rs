@@ -31,7 +31,14 @@ fn yard(world: &mut World) -> Entity {
     }
     let mut stock = |at: [i64; 2], count| {
         let placed = Transform::from_translation(TileWorld::middle(at).extend(0.0));
-        let entity = world.spawn((placed, Stock { kind: 2, count }));
+        let entity = world.spawn((
+            placed,
+            Stock {
+                kind: 2,
+                count,
+                reserved: 0,
+            },
+        ));
         world.set_parent(entity, Some(grid)).expect("parented");
         entity
     };
@@ -56,11 +63,20 @@ fn yard(world: &mut World) -> Entity {
     middle
 }
 
-/// Whether a worker carries a load into `into`.
+/// Whether a worker carries a load into `into` past its source tile, so dropping it spawns a new
+/// pile rather than merging back into the source stock.
 fn carried_to(world: &World, into: Entity) -> bool {
-    world.query::<&Worker>().any(|worker| {
-        let haul = worker.job.and_then(|job| world.get::<Haul>(job));
-        worker.load > 0 && haul.is_some_and(|haul| haul.into == Some(into))
+    world.query::<(&Walker, &Worker)>().any(|(walker, worker)| {
+        let Some(job_entity) = worker.job else {
+            return false;
+        };
+        let Some(haul) = world.get::<Haul>(job_entity) else {
+            return false;
+        };
+        let Some(job) = world.get::<Job>(job_entity) else {
+            return false;
+        };
+        worker.load > 0 && haul.into == Some(into) && walker.tile != job.at
     })
 }
 

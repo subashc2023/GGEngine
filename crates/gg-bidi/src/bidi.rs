@@ -53,6 +53,12 @@ pub struct Bidi {
     brackets: Vec<u32>,
     /// Each character's bytes in UTF-8.
     widths: Vec<u8>,
+    /// Each character's starting byte offset in the resolved text, plus the total byte length.
+    offsets: Vec<usize>,
+    /// Each paragraph's character range and base embedding level.
+    para_ranges: Vec<(Range<usize>, u8)>,
+    /// A single wrapped line's levels after rule L1, copied from `levels`.
+    line_levels: Vec<u8>,
     /// Each character's type, as the rules change it: its class, with each FSI as LRI or RLI.
     types: Vec<Class>,
     /// Each character's embedding level: the explicit rules', then the implicit ones', then L1's.
@@ -83,7 +89,20 @@ impl Bidi {
     /// A paragraph separator before the end starts another paragraph of the same direction, where
     /// embeddings, isolates and bracket pairs start again.
     pub fn resolve(&mut self, text: &str, direction: Option<Direction>) -> Direction {
+        let direction = self.resolve_paragraphs(text, direction);
+        self.apply_l1_all();
+        direction
+    }
+
+    /// Resolves the levels of `text` through rule I2, before rule L1, and returns its direction.
+    ///
+    /// Pair with [`Bidi::line_runs`] to reorder wrapped visual lines with rule L1 applied to each
+    /// line independently while preserving whole-paragraph embeddings, isolates and bracket pairs.
+    /// `direction` `None` finds the paragraph's by rules P2 and P3, left to right without a strong
+    /// character.
+    pub fn resolve_paragraphs(&mut self, text: &str, direction: Option<Direction>) -> Direction {
         self.clear(text.len());
+        let mut offset = 0usize;
         for character in text.chars() {
             let class = crate::class(character);
             let bracket = if class == Class::ON {
@@ -91,11 +110,15 @@ impl Bidi {
             } else {
                 0
             };
+            let width = character.len_utf8() as u8;
             self.classes.push(class);
             self.brackets.push(bracket);
-            self.widths.push(character.len_utf8() as u8);
+            self.widths.push(width);
+            self.offsets.push(offset);
+            offset += usize::from(width);
         }
-        self.paragraphs(direction)
+        self.offsets.push(offset);
+        self.paragraphs_until_i2(direction)
     }
 
     /// Resolves a paragraph of `classes` alone, without brackets, as BidiTest.txt's cases are.
@@ -109,10 +132,14 @@ impl Bidi {
         self.classes.extend_from_slice(classes);
         self.brackets.resize(classes.len(), 0);
         self.widths.resize(classes.len(), 1);
-        self.paragraphs(direction)
+        self.offsets.extend(0..=classes.len());
+        let direction = self.paragraphs_until_i2(direction);
+        self.apply_l1_all();
+        direction
     }
 
-    /// Each character's level, in text order, after rule L1.
+    /// Each character's level, in text order, after rule L1 (or after rule I2 following
+    /// [`Bidi::resolve_paragraphs`]).
     ///
     /// A character that rule X9 removes, such as an embedding's initiator, takes the level of the
     /// character before it, or the paragraph's at the start: so it never splits a run.
@@ -126,44 +153,62 @@ impl Bidi {
     /// byte is in exactly one run. A right-to-left run's characters display in reverse. Empty text
     /// has none.
     pub fn runs(&mut self) -> &[Run] {
-        self.runs.clear();
-        let mut start = 0;
-        let mut end = 0;
-        for (index, (&level, &width)) in self.levels.iter().zip(&self.widths).enumerate() {
-            if index > 0 && level != self.levels[index - 1] {
-                let level = self.levels[index - 1];
-                self.runs.push(Run {
-                    bytes: start..end,
-                    level,
-                });
-                start = end;
+        build_runs(&self.levels, &self.widths, 0, &mut self.runs);
+        &self.runs
+    }
+
+    /// The runs of the visual line `bytes` in the last [`Bidi::resolve_paragraphs`] text, in
+    /// visual order from left to right.
+    ///
+    /// Applies rule L1 to the slice without mutating the paragraph's resolved levels, then
+    /// reorders runs by rule L2. Returned byte ranges are relative to the resolved text and stay
+    /// within `bytes`, excluding any character straddling `bytes.start` or `bytes.end`. An empty
+    /// range clears the runs buffer and returns `&[]`.
+    pub fn line_runs(&mut self, bytes: Range<usize>) -> &[Run] {
+        if bytes.is_empty() || self.levels.is_empty() {
+            self.runs.clear();
+            return &self.runs;
+        }
+        let len = self.levels.len();
+        let c_start = self
+            .offsets
+            .binary_search(&bytes.start)
+            .unwrap_or_else(|i| i)
+            .min(len);
+        let c_end = self
+            .offsets
+            .binary_search(&bytes.end)
+            .unwrap_or_else(|i| i.saturating_sub(1))
+            .min(len);
+        if c_start >= c_end {
+            self.runs.clear();
+            return &self.runs;
+        }
+        self.line_levels.clear();
+        self.line_levels
+            .extend_from_slice(&self.levels[c_start..c_end]);
+        let first_para = self
+            .para_ranges
+            .partition_point(|(range, _)| range.end <= c_start);
+        for &(ref range, para_level) in &self.para_ranges[first_para..] {
+            if range.start >= c_end {
+                break;
             }
-            end += usize::from(width);
+            let lo = range.start.max(c_start);
+            let hi = range.end.min(c_end);
+            let local = (lo - c_start)..(hi - c_start);
+            apply_l1(
+                &self.classes[lo..hi],
+                &mut self.line_levels[local],
+                para_level,
+            );
         }
-        if let Some(&level) = self.levels.last() {
-            self.runs.push(Run {
-                bytes: start..end,
-                level,
-            });
-        }
-        // L2: from the highest level to the lowest odd one, each stretch of runs at that level or
-        // above reverses.
-        let lowest = self.levels.iter().copied().min().unwrap_or(0);
-        let highest = self.levels.iter().copied().max().unwrap_or(0);
-        for level in ((lowest | 1)..=highest).rev() {
-            let mut index = 0;
-            while index < self.runs.len() {
-                if self.runs[index].level < level {
-                    index += 1;
-                    continue;
-                }
-                let from = index;
-                while index < self.runs.len() && self.runs[index].level >= level {
-                    index += 1;
-                }
-                self.runs[from..index].reverse();
-            }
-        }
+        build_runs(
+            &self.line_levels,
+            &self.widths[c_start..c_end],
+            self.offsets[c_start],
+            &mut self.runs,
+        );
         &self.runs
     }
 
@@ -175,6 +220,12 @@ impl Bidi {
         self.brackets.reserve(length);
         self.widths.clear();
         self.widths.reserve(length);
+        self.offsets.clear();
+        self.offsets.reserve(length + 1);
+        self.para_ranges.clear();
+        self.para_ranges.reserve(length);
+        self.line_levels.clear();
+        self.line_levels.reserve(length);
         self.types.clear();
         self.types.reserve(length);
         self.levels.clear();
@@ -196,8 +247,9 @@ impl Bidi {
         self.runs.reserve(length);
     }
 
-    /// Resolves the characters' levels, each paragraph's apart, and returns their direction.
-    fn paragraphs(&mut self, direction: Option<Direction>) -> Direction {
+    /// Resolves the characters' levels through rule I2, each paragraph's apart, and returns their
+    /// direction.
+    fn paragraphs_until_i2(&mut self, direction: Option<Direction>) -> Direction {
         let direction = direction
             .or_else(|| first_strong(self.classes.iter().copied()))
             .unwrap_or(Direction::LeftToRight);
@@ -215,15 +267,25 @@ impl Bidi {
                 .iter()
                 .position(|&class| class == Class::B);
             let end = separator.map_or(length, |separator| start + separator + 1);
-            self.paragraph(start..end, level);
+            self.para_ranges.push((start..end, level));
+            self.paragraph_until_i2(start..end, level);
             start = end;
         }
         direction
     }
 
-    /// Resolves the levels of the paragraph of `characters`, whose only paragraph separator can be
-    /// its last character.
-    fn paragraph(&mut self, characters: Range<usize>, level: u8) {
+    /// Applies rule L1 in place to every resolved paragraph.
+    fn apply_l1_all(&mut self) {
+        for index in 0..self.para_ranges.len() {
+            let (ref range, level) = self.para_ranges[index];
+            let range = range.clone();
+            apply_l1(&self.classes[range.clone()], &mut self.levels[range], level);
+        }
+    }
+
+    /// Resolves the levels of the paragraph of `characters` through rule I2, whose only paragraph
+    /// separator can be its last character.
+    fn paragraph_until_i2(&mut self, characters: Range<usize>, level: u8) {
         self.match_isolates(characters.clone());
         self.explicit(characters.clone(), level);
         self.find_level_runs(characters.clone());
@@ -235,8 +297,7 @@ impl Bidi {
             }
             self.isolating_run_sequence(run, level);
         }
-        self.implicit(characters.clone());
-        self.line(characters, level);
+        self.implicit(characters);
     }
 
     /// Matches isolate initiators with PDIs, BD9, and takes each FSI as LRI or RLI, X5c.
@@ -491,35 +552,78 @@ impl Bidi {
             self.levels[index] = level + raise;
         }
     }
+}
 
-    /// Rule L1, the paragraph taken as one line, then the levels of the characters X9 removed.
-    ///
-    /// Separators take the paragraph's level, and so does whitespace before them and at the line's
-    /// end, by the characters' classes. Characters X9 removed are part of that whitespace.
-    fn line(&mut self, characters: Range<usize>, paragraph: u8) {
-        let mut trailing = true;
-        for index in characters.clone().rev() {
-            match self.classes[index] {
-                Class::S | Class::B => {
-                    self.levels[index] = paragraph;
-                    trailing = true;
-                }
-                Class::WS | Class::LRI | Class::RLI | Class::FSI | Class::PDI => {
-                    if trailing {
-                        self.levels[index] = paragraph;
-                    }
-                }
-                class if removed(class) => {}
-                _ => trailing = false,
+/// Rule L1 over a single line slice, then the levels of the characters X9 removed.
+///
+/// Separators take `paragraph`, and so does whitespace before them and at the slice's end, by the
+/// characters' classes. Characters X9 removed are part of that whitespace, and elsewhere take the
+/// level of the character before them (or `paragraph` at the slice's start).
+fn apply_l1(classes: &[Class], levels: &mut [u8], paragraph: u8) {
+    let mut trailing = true;
+    for index in (0..classes.len()).rev() {
+        match classes[index] {
+            Class::S | Class::B => {
+                levels[index] = paragraph;
+                trailing = true;
             }
+            Class::WS | Class::LRI | Class::RLI | Class::FSI | Class::PDI => {
+                if trailing {
+                    levels[index] = paragraph;
+                }
+            }
+            class if removed(class) => {}
+            _ => trailing = false,
         }
-        for index in characters {
-            if removed(self.classes[index]) {
-                self.levels[index] = match index.checked_sub(1) {
-                    Some(before) => self.levels[before],
-                    None => paragraph,
-                };
+    }
+    for index in 0..classes.len() {
+        if removed(classes[index]) {
+            levels[index] = match index.checked_sub(1) {
+                Some(before) => levels[before],
+                None => paragraph,
+            };
+        }
+    }
+}
+
+/// Groups `levels` into runs starting at `start_byte` and reorders them by rule L2.
+fn build_runs(levels: &[u8], widths: &[u8], start_byte: usize, runs: &mut Vec<Run>) {
+    runs.clear();
+    let mut start = start_byte;
+    let mut end = start_byte;
+    for (index, (&level, &width)) in levels.iter().zip(widths).enumerate() {
+        if index > 0 && level != levels[index - 1] {
+            let level = levels[index - 1];
+            runs.push(Run {
+                bytes: start..end,
+                level,
+            });
+            start = end;
+        }
+        end += usize::from(width);
+    }
+    if let Some(&level) = levels.last() {
+        runs.push(Run {
+            bytes: start..end,
+            level,
+        });
+    }
+    // L2: from the highest level to the lowest odd one, each stretch of runs at that level or
+    // above reverses.
+    let lowest = levels.iter().copied().min().unwrap_or(0);
+    let highest = levels.iter().copied().max().unwrap_or(0);
+    for level in ((lowest | 1)..=highest).rev() {
+        let mut index = 0;
+        while index < runs.len() {
+            if runs[index].level < level {
+                index += 1;
+                continue;
             }
+            let from = index;
+            while index < runs.len() && runs[index].level >= level {
+                index += 1;
+            }
+            runs[from..index].reverse();
         }
     }
 }

@@ -90,33 +90,56 @@ pub fn shortcut(events: &mut Vec<egui::Event>) -> Option<Item> {
 pub enum Choice {
     /// Save the open scene first, then go on.
     Save,
+    /// Close or switch without discarding the recovery snapshot, so the next launch can recover.
+    Keep,
     /// Go on, discarding the open scene's unsaved edits.
     DontSave,
     /// Go back, doing nothing.
     Cancel,
 }
 
+/// How the save-first prompt offers its first action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveMode<'a> {
+    /// Save is enabled.
+    Enabled,
+    /// Save is disabled, with hover text saying why.
+    Disabled(&'a str),
+    /// No game serves on close; offer "Keep for recovery" with hover text saying what it keeps.
+    KeepForRecovery(&'a str),
+}
+
 /// Shows the save-first prompt, `title` and `text`, blocking clicks to the UI.
 ///
-/// Its buttons are Save (disabled with hover text `why` when `no_save` is `Some(why)`), Don't
-/// Save and Cancel. Escape or a click outside also chooses Cancel. Returns this frame's choice.
+/// Its buttons are Save (or Keep for recovery when `save_mode` is
+/// [`SaveMode::KeepForRecovery`], or disabled Save when [`SaveMode::Disabled`]), Don't Save and
+/// Cancel. Escape or a click outside also chooses Cancel. Returns this frame's choice.
 pub fn prompt(
     egui: &egui::Context,
     title: &str,
     text: &str,
-    no_save: Option<&str>,
+    save_mode: SaveMode<'_>,
 ) -> Option<Choice> {
     let shown = Modal::new(Id::unique("editor prompt")).show(egui, |ui| {
         ui.set_max_width(WIDTH);
         ui.heading(title);
         ui.label(text);
         let buttons = ui.horizontal(|ui| {
-            let mut save = ui.add_enabled(no_save.is_none(), Button::new("Save"));
-            if let Some(why) = no_save {
-                save = save.on_disabled_hover_text(why);
-            }
+            let first = match save_mode {
+                SaveMode::Enabled => (ui.button("Save"), Choice::Save),
+                SaveMode::Disabled(why) => {
+                    let save = ui
+                        .add_enabled(false, Button::new("Save"))
+                        .on_disabled_hover_text(why);
+                    (save, Choice::Save)
+                }
+                SaveMode::KeepForRecovery(why) => {
+                    let keep = ui.button("Keep for recovery").on_hover_text(why);
+                    (keep, Choice::Keep)
+                }
+            };
             let buttons = [
-                (save, Choice::Save),
+                first,
                 (ui.button("Don't Save"), Choice::DontSave),
                 (ui.button("Cancel"), Choice::Cancel),
             ];
@@ -281,7 +304,8 @@ mod tests {
             let mut shown = None;
             let mut output = ctx.run_ui(input, |ui| {
                 shown = Some(if prompting {
-                    prompt(ui.ctx(), "Save arena.ron?", "Or not", None) == Some(Choice::Cancel)
+                    prompt(ui.ctx(), "Save arena.ron?", "Or not", SaveMode::Enabled)
+                        == Some(Choice::Cancel)
                 } else {
                     message.show(ui.ctx())
                 });
@@ -373,5 +397,60 @@ mod tests {
                 .collect();
             assert_eq!(answers, [want]);
         }
+    }
+
+    /// With `SaveMode::KeepForRecovery`, clicking the first button chooses `Choice::Keep`.
+    #[test]
+    fn keep_for_recovery_mode_chooses_keep() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let ctx = egui::Context::default();
+        let frame = |event: Option<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events: event.into_iter().collect(),
+                ..egui::RawInput::default()
+            };
+            let mut answer = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                answer = prompt(
+                    ui.ctx(),
+                    "Save?",
+                    "No game serves.",
+                    SaveMode::KeepForRecovery("Keep snapshot for next launch"),
+                );
+            });
+            output.textures_delta.clear();
+            answer
+        };
+        assert_eq!(frame(None), None);
+        assert_eq!(frame(None), None);
+        let mut buttons: Vec<egui::Pos2> = ctx.viewport(|viewport| {
+            let widgets = viewport.prev_pass.widgets.layers();
+            let widgets = widgets.flat_map(|(_, widgets)| widgets);
+            let clicked = widgets.filter(|widget| {
+                widget.sense.senses_click() && widget.rect.width() < screen.width() / 2.0
+            });
+            clicked.map(|widget| widget.rect.center()).collect()
+        });
+        let bottom = buttons.iter().map(|at| at.y).fold(f32::MIN, f32::max);
+        buttons.retain(|at| at.y == bottom);
+        buttons.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(buttons.len(), 3, "{buttons:?}");
+        let at = buttons[0];
+        let answers: Vec<_> = [
+            egui::Event::PointerMoved(at),
+            click(at, true),
+            click(at, false),
+        ]
+        .into_iter()
+        .filter_map(|event| frame(Some(event)))
+        .collect();
+        assert_eq!(answers, [Choice::Keep]);
     }
 }

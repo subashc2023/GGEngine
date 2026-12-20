@@ -822,9 +822,9 @@ later.
   - The set is kept when the file reloads, while the file declares the name with the same type.
   - A table or a list with a value that the data can't take sets nothing of it
     (`script.bad_argument`).
-- `focus` finds the nodes that the UI has now, or that a list set in the same tick brings. A node that
-  an `if` makes is there once the UI has drawn. So have the file take the focus as it shows, by
-  `focus: group trap`, or call `focus` in a later tick.
+- `focus` finds the nodes that the UI has now, or defers until the next update when data or a list
+  changed in the same tick (such as opening a page or toggling an `if` branch). If the node is still
+  absent after the update, `ui.no_node` warns once.
 - What a UI shows belongs to the run, never the world.
   - Each lockstep peer shows what its own ticks set.
   - A script can't read it, so a tick runs alike with or without a UI, headless included.

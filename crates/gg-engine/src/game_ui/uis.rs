@@ -10,7 +10,7 @@ use std::time::Duration;
 use gg_core::math::Vec2;
 #[cfg(feature = "dev")]
 use gg_core::{Error, Result};
-use gg_renderer::Viewport;
+use gg_renderer::{Draws, Room, Shaders, Viewport};
 use gg_ui::{
     AssetKind, DEFAULT_THEME, Diagnostic, FileId, Frame, LIBRARY, Library, Paint, SoundId, UiEvent,
     UiInstance, Way,
@@ -21,6 +21,7 @@ use gg_ui::{Data, InspectedData, InspectedNode, Key, Kind, Rect, UiValue};
 use serde_json::Value;
 use tracing::warn;
 
+use super::draw;
 use super::events::{Holds, Told, cursor_on, types};
 use super::fields::Structs;
 #[cfg(any(feature = "dev", test))]
@@ -31,6 +32,7 @@ use super::{GameUi, UiData, UiListWriter};
 use crate::Event;
 #[cfg(feature = "dev")]
 use crate::canvas::CANVAS_HEIGHT;
+use crate::canvas::{Canvas, Drawn};
 #[cfg(feature = "dev")]
 use crate::codes;
 #[cfg(feature = "dev")]
@@ -41,6 +43,20 @@ use crate::reflect::Reflect;
 /// The longest frame that moves a UI by its whole time, in seconds. A longer one, such as the one a
 /// level loads in, would end what's arriving before it's seen.
 const LONGEST: f32 = 0.1;
+
+/// A contiguous segment of canvas draws recorded during a frame so UIs can re-layout on resize
+/// without disturbing interleaved non-UI canvas draws.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CanvasEntry {
+    /// Non-UI canvas draws (from [`crate::Context::canvas`] or minimaps) in canvas part `part`.
+    Canvas(usize),
+    /// Consecutive [`GameUi::draw`] calls `drawn_uis[start..end]` painted into canvas part `part`.
+    Uis {
+        part: usize,
+        start: usize,
+        end: usize,
+    },
+}
 
 /// The UIs a context's layers added.
 #[derive(Default)]
@@ -63,6 +79,20 @@ pub(crate) struct Uis {
     pub(crate) paint: Paint,
     /// Where texts are wrapped, kept for its room.
     wrapped: String,
+    /// Reusable buffer for marking soft-wrapped line breaks before drawing text.
+    text_scratch: String,
+    /// Ordered non-UI and UI canvas segments recorded this frame.
+    pub(crate) canvas_order: Vec<CanvasEntry>,
+    /// UIs drawn this frame, indexed by [`CanvasEntry::Uis`].
+    pub(crate) drawn_uis: Vec<GameUi>,
+    /// Extra canvas parts for `part >= 1` (`part == 0` is `Frame::canvas`).
+    pub(crate) extra_canvas: Vec<Drawn>,
+    /// Number of canvas parts allocated so far this frame.
+    used_parts: usize,
+    /// Reusable scratch draws for clearing and compositing canvas parts.
+    pub(crate) canvas_scratch: Draws,
+    /// Total reserved room across UI parts this frame for multi-segment compositing.
+    pub(crate) canvas_room: Room,
     /// The sounds that input asked for, until the context plays them.
     pub(crate) sounds: Vec<SoundId>,
     /// Frames handed off, to tell whether a UI drew in the last frame.
@@ -375,6 +405,99 @@ impl Uis {
         named.map(|(kind, name)| (kind, name.to_owned())).collect()
     }
 
+    /// Every sound asset referenced by the active theme's `sound.*` tokens and all loaded UI
+    /// files, sorted and deduplicated.
+    pub(crate) fn theme_sounds(&self) -> Vec<String> {
+        let Some(library) = &self.library else {
+            return Vec::new();
+        };
+        library
+            .theme_sounds()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Returns the canvas part for a non-UI canvas draw, reusing the active `Canvas` segment or
+    /// opening a new part after a `Uis` segment.
+    pub(crate) fn open_canvas_part(&mut self) -> usize {
+        if let Some(&CanvasEntry::Canvas(part)) = self.canvas_order.last() {
+            return part;
+        }
+        let part = self.alloc_canvas_part();
+        self.canvas_order.push(CanvasEntry::Canvas(part));
+        part
+    }
+
+    /// Records that `ui` is drawn this frame, returning the canvas part to paint into.
+    pub(crate) fn record_ui_draw(&mut self, ui: GameUi) -> usize {
+        let index = self.drawn_uis.len();
+        self.drawn_uis.push(ui);
+        if let Some(CanvasEntry::Uis { part, end, .. }) = self.canvas_order.last_mut() {
+            *end = index + 1;
+            return *part;
+        }
+        let part = self.alloc_canvas_part();
+        self.canvas_order.push(CanvasEntry::Uis {
+            part,
+            start: index,
+            end: index + 1,
+        });
+        part
+    }
+
+    fn alloc_canvas_part(&mut self) -> usize {
+        let part = self.used_parts;
+        self.used_parts += 1;
+        if part > 0 && self.extra_canvas.len() < part {
+            self.extra_canvas.resize_with(part, Drawn::default);
+        }
+        part
+    }
+
+    /// Paints `ui` into canvas part `part` (`0` = `part0`, `>= 1` = `self.extra_canvas[part - 1]`).
+    pub(crate) fn paint_into(
+        &mut self,
+        ui: GameUi,
+        part: usize,
+        part0: &mut Drawn,
+        lent: &mut Lent<'_>,
+        shaders: &mut Shaders,
+    ) {
+        let Self {
+            states,
+            names,
+            paint,
+            extra_canvas,
+            text_scratch,
+            canvas_room,
+            ..
+        } = self;
+        paint.clear();
+        let state = states
+            .get_mut(ui.0 as usize)
+            .unwrap_or_else(|| panic!("{ui:?} is a UI of another context"));
+        state.ui.paint(paint);
+        let target = if part == 0 {
+            part0
+        } else {
+            &mut extra_canvas[part - 1]
+        };
+        let (view, cursor) = (lent.view, lent.input.cursor());
+        let mut canvas = Canvas::new(target, lent.fonts, shaders, draw::ANCHOR, view, cursor);
+        let (runs, room) = draw::draw(paint, &mut canvas, lent.assets, names, text_scratch);
+        state.runs = runs;
+        canvas_room.glyphs += room.glyphs;
+        canvas_room.texts += room.texts;
+        canvas_room.panels += room.panels;
+        canvas_room.sprites += room.sprites;
+    }
+
+    /// Sets the recorded canvas run count for `ui`.
+    pub(crate) fn set_runs(&mut self, ui: GameUi, runs: usize) {
+        self.state(ui).runs = runs;
+    }
+
     /// Has every UI ask for its assets and its texts' sizes again at its next draw.
     pub(crate) fn refresh(&mut self) {
         if let Some(library) = &mut self.library {
@@ -404,6 +527,10 @@ impl Uis {
     /// Counts a frame handed off, after its layers drew, and warns of what code set wrongly in it.
     pub(crate) fn handed_off(&mut self) {
         self.frames += 1;
+        self.canvas_order.clear();
+        self.drawn_uis.clear();
+        self.used_parts = 0;
+        self.canvas_room = Room::default();
         for state in &mut self.states {
             let name = &*state.name;
             for found in state.ui.warnings() {
@@ -833,6 +960,14 @@ impl Uis {
         self.files.len()
     }
 
+    /// The watch index for `key`, if watched.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn watch_of(&self, key: &str) -> Option<usize> {
+        self.watches
+            .iter()
+            .position(|watch| !watch.engines && self.reads.key(watch.read).as_ref() == key)
+    }
+
     /// The library's revision, which moves with each file and theme it takes.
     #[cfg(feature = "dev")]
     pub(crate) fn revision(&self) -> u64 {
@@ -871,9 +1006,16 @@ impl Uis {
     /// it: `UI reloaded` for each file that took its saved text's place, and what's wrong with each
     /// that didn't.
     ///
-    /// Every UI that uses a file taken follows it at its next draw, and keeps its state.
+    /// Returns whether any file or theme reload succeeded. Every UI that uses a file taken follows
+    /// it at its next draw, and keeps its state.
     #[cfg(feature = "dev")]
-    pub(crate) fn reload(&mut self, watch: usize, text: &str, files: &Files, root: Option<&Path>) {
+    pub(crate) fn reload(
+        &mut self,
+        watch: usize,
+        text: &str,
+        files: &Files,
+        root: Option<&Path>,
+    ) -> bool {
         let Self {
             library,
             embedded,
@@ -882,7 +1024,7 @@ impl Uis {
             ..
         } = self;
         let (Some(library), Watch { read, engines }) = (library.as_mut(), watches[watch]) else {
-            return;
+            return false;
         };
         let mut disk = Disk {
             files,
@@ -891,7 +1033,7 @@ impl Uis {
             read: Vec::new(),
         };
         if engines && disk.replaces(reads.key(read)) {
-            return;
+            return false;
         }
         let saved = reads.saved(read, text, library, &mut disk);
         for tried in disk.read {
@@ -917,10 +1059,12 @@ impl Uis {
         });
         let found: Vec<Diagnostic> = found.collect();
         warn_refused(&found, "the UIs stay as they were");
-        if !saved.took.is_empty() {
+        let took = !saved.took.is_empty();
+        if took {
             self.names.retry();
             self.misspelled.0 = true;
         }
+        took
     }
 
     /// Where the file that the library has at `key` is now, from the asset root.

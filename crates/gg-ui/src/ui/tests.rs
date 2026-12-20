@@ -490,3 +490,118 @@ fn a_text_on_its_way_to_a_size_allocates_nothing() {
     }
     assert_eq!([turn(false), turn(true)], [0, 0]);
 }
+
+/// Removing a child from a scaled parent keeps the parent's scale on the leaving departure all the
+/// way through `UiInstance::update` and `UiInstance::paint`.
+#[test]
+fn leaving_child_under_scaled_parent_keeps_size_and_scale() {
+    let library = library(
+        "data { show_child: true }
+         style gone {
+             width: 100; height: 50; fill: #ff0000
+             leave { opacity: 0; motion: ease 0.5 }
+         }
+         stack parent { anchor: start start; width: 200; height: 100; align: start start; scale: 2
+             if show_child {
+                 stack child { style: gone }
+             }
+         }",
+    );
+    let file = library.file("test.ui").expect("loaded");
+    let mut ui = UiInstance::new(&library, file, "test");
+    let mut host = Host::default();
+    let mut paint = Paint::default();
+    frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+    ui.paint(&mut paint);
+    let initial = paint
+        .pieces
+        .iter()
+        .find_map(|p| match p {
+            Piece::Panel { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("child panel");
+    assert_eq!(initial.size, Vec2::new(200.0, 100.0));
+
+    // Remove the child so it departs into `ui.leaving` and paints while leaving.
+    ui.set("show_child", false);
+    frame(&library, &mut host, |frame| ui.update(frame, 0.05));
+    paint.clear();
+    ui.paint(&mut paint);
+    let leaving = paint
+        .pieces
+        .iter()
+        .find_map(|p| match p {
+            Piece::Panel { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("leaving child panel");
+    assert_eq!(leaving.size, initial.size);
+    assert_eq!(leaving.middle(), initial.middle());
+    assert_eq!(ui.0.leaving.scales[0], 2.0);
+}
+
+/// `Library::theme_sounds` collects sorted, deduplicated sounds from both loaded UI files and
+/// `sound.*` theme tokens while excluding `none`.
+#[test]
+fn library_theme_sounds_collects_files_and_tokens() {
+    let mut lib = crate::Library::new();
+    lib.set_theme(Some((
+        "custom.theme",
+        "sound.move: ui/custom_move.sound\nsound.confirm: none\nsound.custom: \"ui/ding.sound\"\n",
+    )))
+    .expect("theme");
+    lib.load(
+        "menu.ui",
+        "style b { sound.press: ui/file_press.sound }\nbutton ok { style: b }",
+        &mut crate::testing::NoFiles,
+    )
+    .expect("file");
+    let sounds = lib.theme_sounds();
+    assert!(sounds.windows(2).all(|w| w[0] < w[1]), "sorted and deduped");
+    assert!(sounds.contains(&"ui/custom_move.sound"));
+    assert!(sounds.contains(&"ui/ding.sound"));
+    assert!(sounds.contains(&"ui/file_press.sound"));
+    assert!(!sounds.contains(&"none"));
+}
+
+/// Same-tick page open + focus handles same-named nodes across `if`/`else` branches and warns
+/// `ui.no_node` once if a deferred focus target is still absent after rebuild.
+#[test]
+fn same_tick_open_and_focus_handles_branches_and_warns_when_absent() {
+    let library = library(
+        "data { editing: false; page: 0 }
+         if editing {
+             text target \"read only\"
+         } else {
+             button target \"edit\"
+         }
+         if page == 1 {
+             button sub \"sub\"
+         }",
+    );
+    let file = library.file("test.ui").expect("loaded");
+    let mut ui = UiInstance::new(&library, file, "test");
+    let mut host = Host::default();
+    ui.set("editing", true);
+    frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+    assert_eq!(ui.focused(), None);
+
+    // Same tick: switch `editing` to false (where `target` is a button, even though `text target`
+    // appears earlier in the template) and immediately call `focus("target")`.
+    ui.set("editing", false);
+    ui.focus("target")
+        .expect("focusable target branch deferred");
+    frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+    assert_eq!(ui.focused().map(|n| &**n), Some("target"));
+    assert_eq!(ui.warnings().count(), 0);
+
+    // Same tick: mutate unrelated data, then request focus on `sub` whose branch stays closed ->
+    // deferred and warned once with `ui.no_node` on update.
+    ui.set("page", 2);
+    ui.focus("sub").expect("deferred because data moved");
+    frame(&library, &mut host, |frame| ui.update(frame, 0.1));
+    let warnings: Vec<_> = ui.warnings().collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].code, codes::UI_NO_NODE);
+}

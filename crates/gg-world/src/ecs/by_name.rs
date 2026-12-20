@@ -11,8 +11,11 @@ use gg_diag::About;
 
 use super::declared::{self, Declared, Kind};
 use super::id::Named;
+use super::query_cache::{DenseCursor, TableBits};
 use super::table::{AnyColumn, ComponentId, Table};
-use super::{Bundle, Component, Entity, Location, Parent, World};
+use super::{
+    Bundle, Component, Entity, Location, NonEmptyComponentTables, Parent, World, bump_write,
+};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Resolved, Shape, Type, Types, Value};
 use crate::{ModelNode, ModelRoot, PrefabRoot};
@@ -107,9 +110,17 @@ impl World {
         if !has(&self.tables[table], None, parent) {
             return None;
         }
-        let roots = self.tables[..table].iter();
-        let roots = roots.filter(|table| has(table, None, parent));
-        let before: usize = roots.map(|table| table.entities().len()).sum();
+        let mut before = 0usize;
+        let mut cursor = DenseCursor::default();
+        while let Some(idx) = cursor.next_one(&self.non_empty) {
+            if idx >= table {
+                break;
+            }
+            let t = &self.tables[idx];
+            if has(t, None, parent) {
+                before += t.entities().len();
+            }
+        }
         Some(before + at.row as usize)
     }
 
@@ -241,6 +252,7 @@ impl World {
                 old
             }
         };
+        self.note_component_write(id);
         // A root given another model gets that model's nodes in place of its own.
         if Some(id) == self.components.get(TypeId::of::<ModelRoot>()) && old != *value {
             self.despawn_nodes(entity);
@@ -429,11 +441,15 @@ impl World {
     ) -> Result<()> {
         let declared = self.components.redeclare(id, doc, fields)?;
         let tick = self.change_tick.now();
-        for table in &mut self.tables {
-            if let Some(at) = table.position(id) {
-                declared::migrate(table.column_at_mut(at, tick), &declared);
-            }
+        let count = self.by_component.get(id.0 as usize).map_or(0, Vec::len);
+        for i in 0..count {
+            let table_idx = self.by_component[id.0 as usize][i] as usize;
+            let table = &mut self.tables[table_idx];
+            let at = table.position(id).expect("by_component matches table");
+            declared::migrate(table.column_at_mut(at, tick), &declared);
+            self.sync_table_room(table_idx);
         }
+        self.note_component_write(id);
         Ok(())
     }
 
@@ -461,8 +477,10 @@ impl World {
     /// be: unlike the tables, which a world may keep empty.
     #[doc(hidden)]
     pub fn rows_of(&self, id: ComponentId) -> u64 {
-        let tables = self.tables_holding(id);
-        tables.map(|table| table.entities().len() as u64).sum()
+        self.rows_per_component
+            .get(id.0 as usize)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The fields of component type `id`; none if it isn't a struct. A tuple struct's fields are
@@ -532,6 +550,7 @@ impl World {
         let tick = self.change_tick.now();
         let table = &mut self.tables[table];
         let column = table.row_mut(table.position(id).expect(HAS), row, tick);
+        bump_write(&mut self.component_writes, id);
         Ok(column.part_mut(row, index).expect(FIELD))
     }
 
@@ -565,7 +584,7 @@ impl World {
     #[doc(hidden)]
     pub fn list_with(&self, id: ComponentId, list: &mut Vec<Entity>) {
         list.clear();
-        list.extend(self.tables_holding(id).flat_map(Table::entities));
+        list.extend(self.non_empty_tables_holding(id).flat_map(Table::entities));
     }
 
     fn find(&self, entity: Entity, component: &str) -> Result<(ComponentId, Location)> {
@@ -607,32 +626,37 @@ impl World {
     fn listing(&self, with: Option<ComponentId>, without: Option<ComponentId>) -> Entities<'_> {
         match with {
             Some(id) => {
-                let indices = self.tables_with(id);
-                let len = (self.tables_holding(id))
-                    .filter(|table| without.is_none_or(|w| !table.has(w)))
-                    .map(|table| table.entities().len())
-                    .sum();
+                let len = match without {
+                    None => self.rows_of(id) as usize,
+                    Some(without) => (self.non_empty_tables_holding(id))
+                        .filter(|table| !table.has(without))
+                        .map(|table| table.entities().len())
+                        .sum(),
+                };
                 Entities {
                     tables: EntityTables::Indexed {
                         tables: &self.tables,
-                        indices: indices.iter(),
+                        indices: self.non_empty_tables_with(id),
                     },
-                    with,
                     without,
                     rows: slice::Iter::default(),
                     len,
                 }
             }
             None => {
-                let len = self
-                    .tables
-                    .iter()
-                    .filter(|table| has(table, None, without))
-                    .map(|table| table.entities().len())
-                    .sum();
+                let len = match without {
+                    None => self.by_id.len(),
+                    Some(without) => self
+                        .by_id
+                        .len()
+                        .saturating_sub(self.rows_of(without) as usize),
+                };
                 Entities {
-                    tables: EntityTables::All(self.tables.iter()),
-                    with,
+                    tables: EntityTables::NonEmpty {
+                        tables: &self.tables,
+                        non_empty: &self.non_empty,
+                        cursor: DenseCursor::default(),
+                    },
                     without,
                     rows: slice::Iter::default(),
                     len,
@@ -707,17 +731,20 @@ fn has(table: &Table, with: Option<ComponentId>, without: Option<ComponentId>) -
 }
 
 enum EntityTables<'w> {
-    All(slice::Iter<'w, Table>),
+    NonEmpty {
+        tables: &'w [Table],
+        non_empty: &'w TableBits,
+        cursor: DenseCursor,
+    },
     Indexed {
         tables: &'w [Table],
-        indices: slice::Iter<'w, u32>,
+        indices: NonEmptyComponentTables<'w>,
     },
 }
 
 /// The entities [`World::entities`] and [`World::roots`] list, table by table.
 pub struct Entities<'w> {
     tables: EntityTables<'w>,
-    with: Option<ComponentId>,
     without: Option<ComponentId>,
     rows: slice::Iter<'w, Entity>,
     len: usize,
@@ -726,11 +753,23 @@ pub struct Entities<'w> {
 impl Entities<'_> {
     /// Moves to the next listed table, and returns whether there was one.
     fn next_table(&mut self) -> bool {
-        let (with, without) = (self.with, self.without);
+        let without = self.without;
         let found = match &mut self.tables {
-            EntityTables::All(tables) => tables.find(|table| has(table, with, without)),
+            EntityTables::NonEmpty {
+                tables,
+                non_empty,
+                cursor,
+            } => loop {
+                let Some(idx) = cursor.next_one(non_empty) else {
+                    break None;
+                };
+                let table = &tables[idx];
+                if without.is_none_or(|w| !table.has(w)) {
+                    break Some(table);
+                }
+            },
             EntityTables::Indexed { tables, indices } => indices
-                .map(|&idx| &tables[idx as usize])
+                .map(|idx| &tables[idx as usize])
                 .find(|table| without.is_none_or(|w| !table.has(w))),
         };
         match found {

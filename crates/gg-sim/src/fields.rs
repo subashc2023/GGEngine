@@ -40,7 +40,7 @@ use gg_core::math::DVec2;
 pub use cells::{FieldCells, FieldChunk};
 pub use step::Fields;
 
-use crate::ecs::Writable;
+use crate::ecs::{Budget, Hooks, Mut, Writable};
 use crate::sealed::Sealed;
 use crate::tile_gen::Generator;
 use crate::tile_world::{chunk_of, maker};
@@ -121,9 +121,40 @@ impl Component for TileFields {
             + self.matter.capacity() * size_of::<Matter>()
             + matter.sum::<usize>()
     }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
 }
 
 impl Writable for TileFields {}
+
+/// What fields do beside the ECS: a loaded world seeds `seen.edits` and `seen.floors` from its
+/// loaded tile world so subsequent tile or floor swaps clear stale fire state ([`rebuild`]).
+static HOOKS: Hooks = Hooks {
+    name: "fields",
+    saved: None,
+    rebuild: Some(rebuild),
+    cleared: None,
+};
+
+fn rebuild(world: &mut World, _budget: &Budget, _before: Option<&World>) -> gg_core::Result<()> {
+    if world.component::<TileFields>().is_none() || world.component::<TileWorld>().is_none() {
+        return Ok(());
+    }
+    for (mut fields, tiles) in world.query_mut::<(Mut<TileFields>, &TileWorld)>() {
+        if fields.cells.seen.is_none() {
+            fields.cells.seen = Some(cells::Seen {
+                edits: tiles.edits.clone(),
+                floors: tiles.floors.clone(),
+                shape: 0,
+                rooms: 0,
+                doors: Vec::new(),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// How a flowing field of [`TileFields`] flows each tick: temperature, gas or liquid.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
@@ -348,7 +379,7 @@ impl FieldTrade {
 }
 
 /// What a source trades with each flowing field a tick, and the floor each keeps, in the field's
-/// parts: temperature's past the ambient.
+/// parts: temperature's floor in absolute 256ths of a degree.
 pub(crate) type Trades = ([i32; step::FLOWS], [i32; step::FLOWS]);
 
 impl FieldSource {
@@ -362,8 +393,8 @@ impl FieldSource {
     }
 
     /// What it trades a tick with each flowing field, rounded to the field's parts, 256ths or
-    /// liquid's 65,536ths, and the floors, at `ambient`: temperature, gas, then liquid.
-    pub(crate) fn per_tick(&self, ambient: f32) -> Trades {
+    /// liquid's 65,536ths, and the floors: temperature (absolute), gas, then liquid.
+    pub(crate) fn per_tick(&self) -> Trades {
         let trades = [self.temperature, self.gas, self.liquid];
         let bound = |value: f64| {
             let value = if value.is_nan() { 0.0 } else { value.round() };
@@ -376,7 +407,6 @@ impl FieldSource {
             rates[at] = bound(f64::from(trade.rate) * unit * f64::from(Tick::SECONDS));
             floors[at] = bound(f64::from(trade.floor) * unit);
         }
-        floors[0] = bound((f64::from(self.temperature.floor) - f64::from(ambient)) * UNIT);
         (rates, floors)
     }
 
@@ -508,7 +538,7 @@ impl WorldFields for World {
             FieldKind::Gas | FieldKind::Liquid => f64::from(value) / field.unit(),
             FieldKind::Temperature | FieldKind::Fire => {
                 let packed = packed_at(self, grid, tile)?;
-                read(fields, field, value, packed)
+                read(fields, field, fields.cells.base(key), value, packed)
             }
         })
     }
@@ -532,8 +562,9 @@ impl WorldFields for World {
         let now = fields.cells.value(field.index(), key, place);
         let added = (amount * field.unit()).round();
         let then = (f64::from(now) + if added.is_nan() { 0.0 } else { added }) as i64;
+        let ambient = step::ambient_256(fields.ambient);
         let fields = self.get_mut::<TileFields>(grid).expect("found");
-        step::put(&mut fields.cells, field.index(), key, place, then)
+        step::put(&mut fields.cells, field.index(), key, place, then, ambient)
     }
 
     fn set_tile_field(
@@ -549,12 +580,14 @@ impl WorldFields for World {
         let Some(fields) = self.get::<TileFields>(grid) else {
             return false;
         };
+        let ambient = step::ambient_256(fields.ambient);
         let then = match field {
             FieldKind::Temperature => {
                 let Some(packed) = packed_at(self, grid, tile) else {
                     return false;
                 };
-                let over = (value - f64::from(fields.ambient)) * UNIT;
+                let base = fields.cells.base(key).unwrap_or(ambient);
+                let over = value * UNIT - f64::from(base);
                 (over * f64::from(packed.capacity) / 16.0).round()
             }
             FieldKind::Gas | FieldKind::Liquid => (value * field.unit()).round(),
@@ -562,7 +595,7 @@ impl WorldFields for World {
         };
         let then = if then.is_nan() { 0 } else { then as i64 };
         let fields = self.get_mut::<TileFields>(grid).expect("found");
-        step::put(&mut fields.cells, field.index(), key, place, then)
+        step::put(&mut fields.cells, field.index(), key, place, then, ambient)
     }
 
     fn room_field(&mut self, grid: Entity, field: FieldKind, tile: [i64; 2]) -> Option<(f64, u32)> {
@@ -586,8 +619,16 @@ impl WorldFields for World {
             sum += match field {
                 FieldKind::Gas | FieldKind::Liquid => f64::from(value) / field.unit(),
                 FieldKind::Temperature | FieldKind::Fire => {
-                    let packed = table.of(world.tile_made(maker.as_ref(), tile));
-                    read(fields, field, value, packed)
+                    let mut packed = table.of(world.tile_made(maker.as_ref(), tile));
+                    if packed.burns == 0
+                        && let Some(floor) = world.floor(tile)
+                    {
+                        let floor_packed = table.of(floor);
+                        if floor_packed.burns != 0 {
+                            packed.burns = floor_packed.burns;
+                        }
+                    }
+                    read(fields, field, fields.cells.base(key), value, packed)
                 }
             };
         }
@@ -597,9 +638,18 @@ impl WorldFields for World {
 
 /// Temperature or fire's `value` at a tile of matter `packed`, as [`WorldFields`] reads it: its
 /// degrees, or the fuel a burning tile has left, in units.
-fn read(fields: &TileFields, field: FieldKind, value: i32, packed: step::Packed) -> f64 {
+fn read(
+    fields: &TileFields,
+    field: FieldKind,
+    base: Option<i32>,
+    value: i32,
+    packed: step::Packed,
+) -> f64 {
     match field {
-        FieldKind::Temperature => step::degrees(fields.ambient, value, packed.capacity),
+        FieldKind::Temperature => match base {
+            Some(base) => step::degrees(base, value, packed.capacity),
+            None => f64::from(fields.ambient),
+        },
         _ if value <= 0 => 0.0,
         _ => {
             let burns = usize::from(packed.burns);
@@ -616,13 +666,18 @@ fn packed_at(world: &World, grid: Entity, tile: [i64; 2]) -> Option<step::Packed
     let tiles = world.get::<TileWorld>(grid)?;
     let doors = world.get::<PathGrid>(grid).map_or("", |grid| &grid.doors);
     let maker = maker(Generator::of(world, grid));
+    let lookup = tiles.lookup();
     let symbol = tiles.tile_made(maker.as_ref(), tile);
-    Some(step::Table::one(
-        &fields.matter,
-        &tiles.lookup(),
-        doors,
-        symbol,
-    ))
+    let mut packed = step::Table::one(&fields.matter, &lookup, doors, symbol);
+    if packed.burns == 0
+        && let Some(floor) = tiles.floor(tile)
+    {
+        let floor_packed = step::Table::one(&fields.matter, &lookup, doors, floor);
+        if floor_packed.burns != 0 {
+            packed.burns = floor_packed.burns;
+        }
+    }
+    Some(packed)
 }
 
 /// The most bytes [`World::add_tile_field`](WorldFields::add_tile_field) at `tile` of `grid`

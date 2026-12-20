@@ -71,7 +71,7 @@ pub(crate) fn device(device: InputDevice) -> Device {
 /// `view`'s size in canvas units, 1,080 down, and its pixels in a unit.
 ///
 /// Before the first frame is handed off, it's 1,920 units across, a pixel each.
-pub(super) fn units(view: Option<Viewport>) -> (Vec2, f32) {
+pub(crate) fn units(view: Option<Viewport>) -> (Vec2, f32) {
     view.map_or((Vec2::new(1920.0, CANVAS_HEIGHT), 1.0), |view| {
         let [width, height] = view.size.map(|side| side as f32);
         let size = Vec2::new(width / height * CANVAS_HEIGHT, CANVAS_HEIGHT);
@@ -111,6 +111,34 @@ fn style(id: FontId, size: f32) -> TextStyle {
     }
 }
 
+/// Copies `text` into `into`, replacing each `\n` at a byte offset in `soft_breaks` with U+2028
+/// (Line Separator, `Bidi_Class = WS`), and returns `shown` adjusted by +2 per replaced break
+/// before `shown`.
+pub(super) fn mark_soft_breaks(
+    text: &str,
+    soft_breaks: &[u32],
+    shown: usize,
+    into: &mut String,
+) -> usize {
+    into.clear();
+    let mut cursor = 0usize;
+    let mut adjusted = shown;
+    for &offset in soft_breaks {
+        let offset = offset as usize;
+        if offset < cursor || offset >= text.len() || text.as_bytes()[offset] != b'\n' {
+            continue;
+        }
+        into.push_str(&text[cursor..offset]);
+        into.push('\u{2028}');
+        if offset < shown {
+            adjusted += 2;
+        }
+        cursor = offset + 1;
+    }
+    into.push_str(&text[cursor..]);
+    adjusted
+}
+
 impl Measure for Texts<'_> {
     fn measure(&mut self, text: &str, font: FontId, size: f32, tracking: f32, line: f32) -> Vec2 {
         let effects = TextEffects {
@@ -119,6 +147,28 @@ impl Measure for Texts<'_> {
             ..TextEffects::default()
         };
         self.fonts.measure_with(text, &style(font, size), &effects)
+    }
+
+    fn measure_wrapped(
+        &mut self,
+        text: &str,
+        soft_breaks: &[u32],
+        font: FontId,
+        size: f32,
+        tracking: f32,
+        line: f32,
+    ) -> Vec2 {
+        let effects = TextEffects {
+            tracking,
+            line,
+            ..TextEffects::default()
+        };
+        let style = style(font, size);
+        if soft_breaks.is_empty() {
+            return self.fonts.measure_with(text, &style, &effects);
+        }
+        mark_soft_breaks(text, soft_breaks, text.len(), self.wrapped);
+        self.fonts.measure_with(self.wrapped, &style, &effects)
     }
 
     fn wrap(
@@ -140,6 +190,19 @@ impl Measure for Texts<'_> {
 
     fn byte_at(&mut self, text: &str, font: FontId, size: f32, tracking: f32, x: f32) -> usize {
         self.fonts.byte_at(text, &style(font, size), tracking, x)
+    }
+
+    fn selection(
+        &mut self,
+        text: &str,
+        font: FontId,
+        size: f32,
+        tracking: f32,
+        range: std::ops::Range<usize>,
+        into: &mut Vec<(f32, f32)>,
+    ) {
+        self.fonts
+            .selection(text, &style(font, size), tracking, range, into);
     }
 
     fn right_to_left(&mut self, text: &str) -> bool {

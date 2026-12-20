@@ -685,7 +685,11 @@ mod tests {
         let placed = |x: f64, y: f64| Transform::from_translation(DVec3::new(x, y, 0.0));
         let pile = world.spawn((
             placed(3.5, -4.5),
-            Stock { kind: 1, count: 9 },
+            Stock {
+                kind: 1,
+                count: 9,
+                reserved: 0,
+            },
             Name("Pile".to_owned()),
         ));
         let site = world.spawn((placed(6.5, -2.5), Stock::default(), Name("Site".to_owned())));

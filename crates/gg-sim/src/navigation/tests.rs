@@ -438,13 +438,22 @@ fn an_agent_keeps_its_paths_first_corners_and_plans_on_from_the_last() {
     let first = world.get::<NavAgent>(agent).expect("an agent");
     assert_eq!(first.corners, whole[..agents::CORNERS]);
     let room = first.corners.as_ptr();
+    let corridor_room = first.corridor.as_ptr();
+    assert!(!first.corridor.is_empty());
+    assert!(first.corridor.len() <= agents::CORRIDOR);
     let mut plans = 1;
     let mut last = first.corners[agents::CORNERS - 1];
     for _ in 0..6000 {
         step_navigation(&mut world);
         let walked = world.get::<NavAgent>(agent).expect("an agent");
         assert!(walked.corners.len() <= agents::CORNERS, "{walked:?}");
+        assert!(walked.corridor.len() <= agents::CORRIDOR, "{walked:?}");
         assert_eq!(walked.corners.as_ptr(), room, "in its first room");
+        assert_eq!(
+            walked.corridor.as_ptr(),
+            corridor_room,
+            "corridor stays in its first room"
+        );
         if walked.corners.last() != Some(&last) {
             plans += 1;
             last = *walked.corners.last().expect("a path");
@@ -749,7 +758,7 @@ fn navigation_hashes_as_its_reference_says() {
         .filter(|&&agent| world.get::<NavAgent>(agent).expect("an agent").arrived);
     assert_eq!(arrived.count(), agents.len(), "each where it was going");
     let content = world.hash().content;
-    assert_eq!(content, 0x6ff0_6ee7_c222_4c23, "{content:#018x}");
+    assert_eq!(content, 0xbdab_7c89_913f_8d70, "{content:#018x}");
 }
 
 /// A platform 3 high over walkable ground, and a ramp up to it from its far side, along +X.
@@ -1094,4 +1103,492 @@ fn negative_sphere_and_deep_walkable_solid_do_not_overflow_bake() {
     };
     let mesh = bake::bake(&settings, &[solid]).expect("bakes without overflow");
     assert!(mesh.cells.is_empty(), "deep walkable face ignored");
+}
+
+/// Disconnected navmesh islands short-circuit A* in a single search step instead of expanding
+/// every polygon of the start island.
+#[test]
+fn disconnected_islands_short_circuit_in_one_search_step() {
+    let mut world = World::seeded(21);
+    floor(&mut world, 24.0);
+    // Dividing wall splitting west (x < 0) and east (x > 0) into two disconnected islands.
+    solid(
+        &mut world,
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::new(0.5, 3.0, 26.0),
+        Quat::IDENTITY,
+    );
+    // Pillars in the west island so it partitions into many polygons.
+    for row in 0..3 {
+        for col in 0..3 {
+            let x = -9.0 + col as f32 * 3.0;
+            let z = -6.0 + row as f32 * 6.0;
+            solid(
+                &mut world,
+                Vec3::new(x, 1.0, z),
+                Vec3::new(0.75, 2.0, 0.75),
+                Quat::IDENTITY,
+            );
+        }
+    }
+    volume(&mut world, Vec3::ZERO, Vec3::new(26.0, 4.0, 26.0));
+    let mesh = baked(&mut world);
+    assert_eq!(mesh.islands.len(), mesh.polygons.len());
+    let west = Vec3::new(-10.0, 0.0, -9.0);
+    let east = Vec3::new(6.0, 0.0, 0.0);
+    let mut snap_steps = 0;
+    let (west_poly, _) = mesh
+        .nearest_counted(west, mesh.height, &mut snap_steps)
+        .expect("west on mesh");
+    let (east_poly, _) = mesh
+        .nearest_counted(east, mesh.height, &mut snap_steps)
+        .expect("east on mesh");
+    let west_island = mesh.islands[west_poly as usize];
+    assert_ne!(west_island, mesh.islands[east_poly as usize]);
+    let west_polys = mesh.islands.iter().filter(|&&id| id == west_island).count();
+    assert!(west_polys > 15, "only {west_polys} polygons in west island");
+
+    let (path, steps) = world.find_path_within(west, east, false, None);
+    assert_eq!(path, None);
+    assert_eq!(
+        steps,
+        snap_steps + 1,
+        "expected O(1) island early-out, took {steps} (snap {snap_steps})"
+    );
+}
+
+/// A rebake caused by editing Room B remaps an unchanged Room A agent's corridor in-place without
+/// running A*, while an agent in Room B whose corridor is invalidated replans.
+#[test]
+fn corridor_scoped_rebake_skips_replan_for_unchanged_room() {
+    let mut world = World::seeded(22);
+    solid(
+        &mut world,
+        Vec3::new(0.0, -0.5, 0.0),
+        Vec3::new(24.0, 1.0, 12.0),
+        Quat::IDENTITY,
+    );
+    // Dividing wall between Room A (x < 0) and Room B (x > 0).
+    solid(
+        &mut world,
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::new(0.5, 3.0, 14.0),
+        Quat::IDENTITY,
+    );
+    // Pillar in Room A so Agent A's corridor spans multiple polygons and portals.
+    solid(
+        &mut world,
+        Vec3::new(-6.0, 1.0, 0.0),
+        Vec3::new(1.5, 2.0, 4.0),
+        Quat::IDENTITY,
+    );
+    volume(&mut world, Vec3::ZERO, Vec3::new(26.0, 4.0, 14.0));
+
+    let agent_a = walker(
+        &mut world,
+        Vec3::new(-9.0, 0.0, 0.0),
+        Vec3::new(-3.0, 0.0, 0.0),
+    );
+    let agent_b = walker(
+        &mut world,
+        Vec3::new(3.0, 0.0, 0.0),
+        Vec3::new(9.0, 0.0, 0.0),
+    );
+    step_navigation(&mut world);
+    let corridor_a = world.get::<NavAgent>(agent_a).expect("a").corridor.clone();
+    assert!(corridor_a.len() >= 3, "Room A corridor: {corridor_a:?}");
+    let mesh_before = navmesh_of(&world);
+    let polys_before = world
+        .resource::<Navigation>()
+        .expect("stepped")
+        .mesh
+        .as_ref()
+        .expect("baked")
+        .polygons
+        .len();
+    let stamp_before = world
+        .resource::<Navigation>()
+        .expect("stepped")
+        .search
+        .stamp();
+
+    // Place an obstacle blocking Agent B's path in Room B without touching Room A.
+    let blocker = solid(
+        &mut world,
+        Vec3::new(6.0, 1.0, 0.0),
+        Vec3::new(1.5, 2.0, 4.0),
+        Quat::IDENTITY,
+    );
+    step_navigation(&mut world);
+
+    let nav = world.resource::<Navigation>().expect("stepped");
+    assert_ne!(navmesh_of(&world), mesh_before, "rebaked");
+    let polys_after = nav.mesh.as_ref().expect("baked").polygons.len();
+    let expected_stamp = if polys_after != polys_before {
+        1
+    } else {
+        stamp_before + 1
+    };
+    assert_eq!(
+        nav.search.stamp(),
+        expected_stamp,
+        "only Room B agent should replan; Room A agent rehydrates without A*"
+    );
+    let new_fp = nav.fingerprint;
+    let a = world.get::<NavAgent>(agent_a).expect("a");
+    assert_eq!(
+        a.planned,
+        agents::plan_key(new_fp, Vec3::new(-3.0, 0.0, 0.0))
+    );
+    assert!(!a.corridor.is_empty());
+
+    // Without Agent B, shifting the obstacle inside Room B preserves polygon count and causes zero
+    // A* searches (`search.stamp()` delta == 0).
+    world.despawn(agent_b).expect("alive");
+    let polys_mid = world
+        .resource::<Navigation>()
+        .expect("stepped")
+        .mesh
+        .as_ref()
+        .expect("baked")
+        .polygons
+        .len();
+    let stamp_mid = world
+        .resource::<Navigation>()
+        .expect("stepped")
+        .search
+        .stamp();
+    world
+        .get_mut::<Transform>(blocker)
+        .expect("alive")
+        .translation
+        .x = 6.5;
+    step_navigation(&mut world);
+    let nav = world.resource::<Navigation>().expect("stepped");
+    let expected_zero = if nav.mesh.as_ref().expect("baked").polygons.len() != polys_mid {
+        0
+    } else {
+        stamp_mid
+    };
+    assert_eq!(
+        nav.search.stamp(),
+        expected_zero,
+        "Room A agent remapped with zero A* searches"
+    );
+    for _ in 0..512 {
+        step_navigation(&mut world);
+        if world.get::<NavAgent>(agent_a).expect("a").arrived {
+            break;
+        }
+    }
+    assert!(world.get::<NavAgent>(agent_a).expect("a").arrived);
+}
+
+/// An agent's corridor re-funnels taut on steady ticks, recovers from a 1-polygon lateral push
+/// without A*, replans when pushed 2+ polygons away, and never reallocates its vectors.
+#[test]
+fn corridor_recovers_from_lateral_push_and_allocates_nothing() {
+    let mut world = World::seeded(23);
+    floor(&mut world, 16.0);
+    // Central wall with a gap at z > 2, plus side pillars to create multiple adjacent polygons.
+    solid(
+        &mut world,
+        Vec3::new(0.0, 1.0, -3.0),
+        Vec3::new(0.5, 2.0, 10.0),
+        Quat::IDENTITY,
+    );
+    solid(
+        &mut world,
+        Vec3::new(-4.5, 1.0, -3.5),
+        Vec3::new(1.0, 2.0, 1.0),
+        Quat::IDENTITY,
+    );
+    solid(
+        &mut world,
+        Vec3::new(-4.5, 1.0, 1.5),
+        Vec3::new(1.0, 2.0, 1.0),
+        Quat::IDENTITY,
+    );
+    volume(&mut world, Vec3::ZERO, Vec3::new(18.0, 4.0, 18.0));
+
+    let from = Vec3::new(-2.5, 0.0, -5.0);
+    let to = Vec3::new(4.0, 0.0, -5.0);
+    let agent = walker(&mut world, from, to);
+    step_navigation(&mut world);
+
+    let mesh = world
+        .resource::<Navigation>()
+        .expect("stepped")
+        .mesh
+        .clone()
+        .expect("baked");
+    let first = world.get::<NavAgent>(agent).expect("agent");
+    let corners_ptr = first.corners.as_ptr();
+    let corridor_ptr = first.corridor.as_ptr();
+    let initial_corridor = first.corridor.clone();
+    assert!(initial_corridor.len() >= 3, "{initial_corridor:?}");
+    let stamp = world
+        .resource::<Navigation>()
+        .expect("stepped")
+        .search
+        .stamp();
+
+    // Steady ticks: zero searches and zero reallocations.
+    for _ in 0..8 {
+        step_navigation(&mut world);
+        let a = world.get::<NavAgent>(agent).expect("agent");
+        assert_eq!(a.corners.as_ptr(), corners_ptr);
+        assert_eq!(a.corridor.as_ptr(), corridor_ptr);
+    }
+    assert_eq!(
+        world
+            .resource::<Navigation>()
+            .expect("stepped")
+            .search
+            .stamp(),
+        stamp,
+        "steady ticks should not run A*"
+    );
+
+    // Find a polygon 1 portal away from `corridor[0]` that is not itself in `corridor`.
+    let current = world
+        .get::<NavAgent>(agent)
+        .expect("agent")
+        .corridor
+        .clone();
+    let [p0, p1] = mesh.polygons[current[0] as usize].portals;
+    let adjacent = (p0..p1)
+        .map(|p| mesh.portals[p as usize].to)
+        .find(|poly| !current.contains(poly))
+        .expect("a neighbor polygon outside the corridor");
+    let adj_mid = mesh.middle(adjacent);
+    let adj_pos = Vec3::new(adj_mid.x, mesh.floor_in(adjacent, adj_mid), adj_mid.y);
+    world
+        .get_mut::<Transform>(agent)
+        .expect("alive")
+        .translation = adj_pos.as_dvec3();
+    step_navigation(&mut world);
+
+    assert_eq!(
+        world
+            .resource::<Navigation>()
+            .expect("stepped")
+            .search
+            .stamp(),
+        stamp,
+        "1-polygon lateral push recovers via portal prepend without A*"
+    );
+    let recovered = world.get::<NavAgent>(agent).expect("agent");
+    assert_eq!(recovered.corridor[0], adjacent);
+    assert_eq!(recovered.corners.as_ptr(), corners_ptr);
+    assert_eq!(recovered.corridor.as_ptr(), corridor_ptr);
+    assert_eq!(recovered.corner, 0);
+
+    // Find a polygon at least 2 portals away from every polygon in the current corridor.
+    let current = recovered.corridor.clone();
+    let far = (0..mesh.polygons.len() as u32)
+        .find(|&poly| {
+            !current.contains(&poly)
+                && current
+                    .iter()
+                    .all(|&c| mesh.portal_between(poly, c).is_none())
+        })
+        .expect("a polygon 2+ steps off the corridor");
+    let far_mid = mesh.middle(far);
+    let far_pos = Vec3::new(far_mid.x, mesh.floor_in(far, far_mid), far_mid.y);
+    world
+        .get_mut::<Transform>(agent)
+        .expect("alive")
+        .translation = far_pos.as_dvec3();
+    step_navigation(&mut world);
+
+    assert_eq!(
+        world
+            .resource::<Navigation>()
+            .expect("stepped")
+            .search
+            .stamp(),
+        stamp + 1,
+        "2+ polygons off corridor triggers A* replan"
+    );
+    let replanned = world.get::<NavAgent>(agent).expect("agent");
+    assert_eq!(replanned.corridor[0], far);
+    assert_eq!(replanned.corners.as_ptr(), corners_ptr);
+    assert_eq!(replanned.corridor.as_ptr(), corridor_ptr);
+
+    // Rollback `clone_from` reuses both `corners` and `corridor` buffers in-place.
+    let snapshot = world.clone();
+    step_navigation(&mut world);
+    let before_corners = world
+        .get::<NavAgent>(agent)
+        .expect("agent")
+        .corners
+        .as_ptr();
+    let before_corridor = world
+        .get::<NavAgent>(agent)
+        .expect("agent")
+        .corridor
+        .as_ptr();
+    world.clone_from(&snapshot);
+    let restored = world.get::<NavAgent>(agent).expect("agent");
+    assert_eq!(restored.corners.as_ptr(), before_corners);
+    assert_eq!(restored.corridor.as_ptr(), before_corridor);
+}
+
+/// `walk` snaps already off-mesh walkers back onto the navmesh unboundedly, and keeps walkers
+/// stepping off a stacked platform edge on their own floor instead of sticking or dropping.
+#[test]
+fn walk_snaps_off_mesh_unbounded_and_keeps_stacked_platform_walkers_on_floor() {
+    let mut world = World::seeded(24);
+    stacked(&mut world);
+    let mesh = baked(&mut world);
+
+    // Off-mesh far outside the volume: `nearest_unbounded` and `walk` snap onto the mesh.
+    let far = Vec3::new(50.0, 0.0, 0.0);
+    assert_eq!(mesh.floor_under(far), None);
+    let (_, snapped) = mesh.nearest_unbounded(far).expect("snaps unbounded");
+    assert!(
+        near(snapped.x, 9.5, 1e-4) && near(snapped.y, 0.0, 1e-4),
+        "{snapped}"
+    );
+    let walked_off = agents::walk(Some(&mesh), far, Vec2::new(-0.1, 0.0));
+    assert!(
+        near(walked_off.x, 9.5, 1e-4) && near(walked_off.y, 0.0, 1e-4),
+        "snapped onto mesh edge: {walked_off}"
+    );
+
+    // Off-mesh with Y standing height preserved when within standing range of the floor.
+    let off_high = Vec3::new(11.0, 0.8, 0.0);
+    assert_eq!(mesh.floor_under(off_high), None);
+    let walked_standing = agents::walk(Some(&mesh), off_high, Vec2::new(-0.1, 0.0));
+    assert!(near(walked_standing.x, 9.5, 1e-4), "{walked_standing}");
+    assert!(
+        near(walked_standing.y, 0.8, 1e-4),
+        "preserves standing Y: {walked_standing}"
+    );
+
+    // Stacked platform edge (platform top y = 3.0, west eroded edge at x = -1.5, ground below at y = 0).
+    let on_platform = Vec3::new(-1.45, 3.0, 0.0);
+    let platform_floor = mesh.floor_under(on_platform).expect("standing on platform");
+    assert!(near(platform_floor, 3.0, 0.1), "{platform_floor}");
+    // Step diagonally off the west edge of the platform over the ground below.
+    let slid = agents::walk(Some(&mesh), on_platform, Vec2::new(-0.3, 0.25));
+    assert!(
+        near(slid.y, platform_floor, mesh.step_height),
+        "must stay on platform floor, not drop to ground: {slid}"
+    );
+    assert!(
+        slid.z > on_platform.z + 0.1,
+        "must slide along platform edge rather than sticking: {slid}"
+    );
+    assert!(slid.x >= -1.5 - 1e-4, "kept on eroded platform: {slid}");
+
+    // Unbounded `nearest_on_floor` far horizontally off the platform still picks the platform floor,
+    // never the ground directly underneath.
+    let (_, plat_snap) = mesh
+        .nearest_on_floor(Vec3::new(-9.0, platform_floor, 0.0), platform_floor, 0.05)
+        .expect("platform floor found");
+    assert!(
+        near(plat_snap.y, platform_floor, mesh.step_height),
+        "must stay on platform floor: {plat_snap}"
+    );
+    assert!(
+        plat_snap.x >= -2.0,
+        "snapped to platform, not ground: {plat_snap}"
+    );
+}
+
+/// Taking a snapshot right before moving or removing a static collider, restoring it with a fresh
+/// `Navigation::default()` (as on lockstep join or snapshot load), applying the same collider edit,
+/// and stepping produces bit-for-bit identical world hashes vs the live un-restored run.
+#[test]
+fn rebake_after_snapshot_restore_matches_live_run_bit_for_bit() {
+    let mut live = World::seeded(25);
+    solid(
+        &mut live,
+        Vec3::new(0.0, -0.5, 0.0),
+        Vec3::new(24.0, 1.0, 12.0),
+        Quat::IDENTITY,
+    );
+    // Dividing wall between Room A (x < 0) and Room B (x > 0).
+    solid(
+        &mut live,
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::new(0.5, 3.0, 14.0),
+        Quat::IDENTITY,
+    );
+    // Pillar in Room A that forces a multi-corner corridor around it; removing it later opens a
+    // shortcut while Agent A's existing corridor remains valid.
+    let shortcut_pillar = solid(
+        &mut live,
+        Vec3::new(-6.0, 1.0, 0.0),
+        Vec3::new(1.5, 2.0, 4.0),
+        Quat::IDENTITY,
+    );
+    // Movable obstacle in Room B.
+    let distant_wall = solid(
+        &mut live,
+        Vec3::new(6.0, 1.0, 3.5),
+        Vec3::new(1.5, 2.0, 2.0),
+        Quat::IDENTITY,
+    );
+    volume(&mut live, Vec3::ZERO, Vec3::new(26.0, 4.0, 14.0));
+
+    let agent_a = walker(
+        &mut live,
+        Vec3::new(-9.0, 0.0, 0.0),
+        Vec3::new(-3.0, 0.0, 0.0),
+    );
+    let agent_b = walker(
+        &mut live,
+        Vec3::new(3.0, 0.0, 0.0),
+        Vec3::new(9.0, 0.0, 0.0),
+    );
+    for _ in 0..4 {
+        step_navigation(&mut live);
+    }
+
+    // Case 1: move a distant wall in Room B right after a snapshot restore (fresh `Navigation`).
+    let mut restored_move = live.clone();
+    restored_move.insert_resource(Navigation::default());
+    for world in [&mut live, &mut restored_move] {
+        world
+            .get_mut::<Transform>(distant_wall)
+            .expect("alive")
+            .translation
+            .z = 0.0;
+    }
+    for tick in 0..20 {
+        step_navigation(&mut live);
+        step_navigation(&mut restored_move);
+        assert_eq!(
+            live.hash(),
+            restored_move.hash(),
+            "distant-wall move parity failed at tick {tick}"
+        );
+    }
+
+    // Case 2: remove the pillar in Room A (opening a shortcut while Agent A's path stays valid)
+    // right after a snapshot restore with `Navigation::default()`.
+    let mut restored_shortcut = live.clone();
+    restored_shortcut.insert_resource(Navigation::default());
+    for world in [&mut live, &mut restored_shortcut] {
+        world.despawn(shortcut_pillar).expect("alive");
+    }
+    for tick in 0..240 {
+        step_navigation(&mut live);
+        step_navigation(&mut restored_shortcut);
+        assert_eq!(
+            live.hash(),
+            restored_shortcut.hash(),
+            "shortcut-removal parity failed at tick {tick}"
+        );
+        if live.get::<NavAgent>(agent_a).expect("a").arrived
+            && live.get::<NavAgent>(agent_b).expect("b").arrived
+        {
+            break;
+        }
+    }
+    assert!(live.get::<NavAgent>(agent_a).expect("a").arrived);
+    assert!(live.get::<NavAgent>(agent_b).expect("b").arrived);
 }

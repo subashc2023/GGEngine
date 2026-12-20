@@ -392,6 +392,8 @@ impl World {
         if total > 0 {
             self.non_empty.set(into as usize);
         }
+        self.sync_table_room(into as usize);
+        self.note_rows_added(into as usize, total as u64);
         self.lives += total as u64;
         self.version += 1;
         Ok(())
@@ -624,6 +626,7 @@ impl<'a, 'c, 't> PackedRowStream<'a, 'c, 't> {
     ) -> Self {
         let total = packed.slots.len();
         world.tables[full_into as usize].reserve_exact(total);
+        world.sync_table_room(full_into as usize);
         let registered = world.tables[full_into as usize].components().len();
         let types = world.components.types();
         let plans: Vec<Option<ColumnPlan>> = ids

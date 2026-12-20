@@ -634,13 +634,6 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Word => {
                     let word = self.slice(self.span());
-                    // Read on as the block it's meant as.
-                    let colon = Some(self.peek(1)).filter(|next| next.tok == Tok::Colon);
-                    if let Some(colon) = colon {
-                        let message = format!("a block has no `:`: `{} {{ … }}`", brief(word));
-                        self.refuse_at(colon.span, codes::UI_SYNTAX, message);
-                    }
-                    let next = self.peek(1 + usize::from(colon.is_some())).tok;
                     let kind = match word {
                         "enter" => BlockKind::Enter,
                         "leave" => BlockKind::Leave,
@@ -649,60 +642,122 @@ impl<'a> Parser<'a> {
                         "part" => BlockKind::Part,
                         _ => BlockKind::State,
                     };
-                    let named = matches!(kind, BlockKind::Pulse | BlockKind::Part);
-                    if next != if named { Tok::Word } else { Tok::OpenBrace } {
-                        let message = match kind {
-                            BlockKind::Pulse => {
-                                "a pulse names its event: `pulse press { … }`, or `change`, \
-                                 `focus` or `deny`"
-                                    .to_owned()
+                    if kind == BlockKind::State {
+                        if let Some((words, colon)) = self.state_block_words() {
+                            if let Some(colon) = colon {
+                                let header = self.slice(self.span().to(self.peek(words - 1).span));
+                                let message =
+                                    format!("a block has no `:`: `{} {{ … }}`", brief(header));
+                                self.refuse_at(colon.span, codes::UI_SYNTAX, message);
                             }
-                            BlockKind::Part => "a part is named: `part knob { … }`".to_owned(),
-                            _ if known(word) => {
+                            if !blocks {
+                                let message = format!(
+                                    "a block holds only properties: `{}` goes beside it, in the \
+                                     style",
+                                    brief(word)
+                                );
+                                self.refuse(codes::UI_SYNTAX, message);
+                            }
+                            let name = self.name("a block", false);
+                            let mut more = Vec::new();
+                            for _ in 1..words {
+                                more.push(self.name("a block", false));
+                            }
+                            if colon.is_some() {
+                                self.bump();
+                            }
+                            let mut body = StyleBody::default();
+                            let read = self.must_block("the block's name", |parser| {
+                                parser.style_body(false, &mut body);
+                            });
+                            if read {
+                                into.blocks.push(Block {
+                                    kind,
+                                    name,
+                                    more,
+                                    body,
+                                });
+                            }
+                        } else {
+                            let message = if known(word) {
                                 format!("a property has a `:` after its name: `{word}: …`")
-                            }
-                            _ => format!(
-                                "a style holds properties, such as `gap: 8`, and blocks, such as \
-                                 `focus {{ … }}`, not `{}`",
-                                brief(word)
-                            ),
-                        };
-                        self.refuse(codes::UI_SYNTAX, message);
-                        self.bump();
-                        self.recover();
-                    } else {
-                        if !blocks {
-                            let message = format!(
-                                "a block holds only properties: `{}` goes beside it, in the style",
-                                brief(word)
-                            );
+                            } else {
+                                format!(
+                                    "a style holds properties, such as `gap: 8`, and blocks, such \
+                                     as `focus {{ … }}`, not `{}`",
+                                    brief(word)
+                                )
+                            };
                             self.refuse(codes::UI_SYNTAX, message);
-                        }
-                        if named {
                             self.bump();
-                        }
-                        let name = self.name("a block", false);
-                        if colon.is_some() {
-                            self.bump();
-                        } else if self.tok() == Tok::Colon {
-                            let state = self.slice(self.peek(1).span);
-                            let state = if state == "{" { "focus" } else { state };
-                            let message = format!(
-                                "a block has no `:`, and a state of it goes in its braces: \
-                                 `{word} {} {{ {} {{ … }} }}`",
-                                brief(&name.text),
-                                brief(state)
-                            );
-                            self.refuse(codes::UI_SYNTAX, message);
                             self.recover();
-                            continue;
                         }
-                        let mut body = StyleBody::default();
-                        let read = self.must_block("the block's name", |parser| {
-                            parser.style_body(kind == BlockKind::Part, &mut body);
-                        });
-                        if read {
-                            into.blocks.push(Block { kind, name, body });
+                    } else {
+                        // Read on as the block it's meant as.
+                        let colon = Some(self.peek(1)).filter(|next| next.tok == Tok::Colon);
+                        if let Some(colon) = colon {
+                            let message = format!("a block has no `:`: `{} {{ … }}`", brief(word));
+                            self.refuse_at(colon.span, codes::UI_SYNTAX, message);
+                        }
+                        let next = self.peek(1 + usize::from(colon.is_some())).tok;
+                        let named = matches!(kind, BlockKind::Pulse | BlockKind::Part);
+                        if next != if named { Tok::Word } else { Tok::OpenBrace } {
+                            let message = match kind {
+                                BlockKind::Pulse => {
+                                    "a pulse names its event: `pulse press { … }`, or `change`, \
+                                     `focus` or `deny`"
+                                        .to_owned()
+                                }
+                                BlockKind::Part => "a part is named: `part knob { … }`".to_owned(),
+                                _ => format!(
+                                    "a style holds properties, such as `gap: 8`, and blocks, such \
+                                     as `focus {{ … }}`, not `{}`",
+                                    brief(word)
+                                ),
+                            };
+                            self.refuse(codes::UI_SYNTAX, message);
+                            self.bump();
+                            self.recover();
+                        } else {
+                            if !blocks {
+                                let message = format!(
+                                    "a block holds only properties: `{}` goes beside it, in the \
+                                     style",
+                                    brief(word)
+                                );
+                                self.refuse(codes::UI_SYNTAX, message);
+                            }
+                            if named {
+                                self.bump();
+                            }
+                            let name = self.name("a block", false);
+                            if colon.is_some() {
+                                self.bump();
+                            } else if self.tok() == Tok::Colon {
+                                let state = self.slice(self.peek(1).span);
+                                let state = if state == "{" { "focus" } else { state };
+                                let message = format!(
+                                    "a block has no `:`, and a state of it goes in its braces: \
+                                     `{word} {} {{ {} {{ … }} }}`",
+                                    brief(&name.text),
+                                    brief(state)
+                                );
+                                self.refuse(codes::UI_SYNTAX, message);
+                                self.recover();
+                                continue;
+                            }
+                            let mut body = StyleBody::default();
+                            let read = self.must_block("the block's name", |parser| {
+                                parser.style_body(kind == BlockKind::Part, &mut body);
+                            });
+                            if read {
+                                into.blocks.push(Block {
+                                    kind,
+                                    name,
+                                    more: Vec::new(),
+                                    body,
+                                });
+                            }
                         }
                     }
                 }
@@ -728,10 +783,32 @@ impl<'a> Parser<'a> {
         // A flag's: what's in it is no binding.
         let holds = match self.peek(3).tok {
             Tok::Line => true,
-            Tok::Word => self.peek(4).tok == Tok::Colon && Prop::named(word).is_none(),
+            Tok::CloseBrace => Prop::named(word).is_none(),
+            Tok::Word => {
+                matches!(self.peek(4).tok, Tok::Colon | Tok::OpenBrace | Tok::Word)
+                    && Prop::named(word).is_none()
+            }
             _ => false,
         };
         self.peek(2).tok == Tok::OpenBrace && (named || holds)
+    }
+
+    /// Counts 1+ consecutive `Tok::Word`s opening a state block before `{` (or `: {`).
+    fn state_block_words(&self) -> Option<(usize, Option<Lexeme>)> {
+        let mut count = 0;
+        while self.peek(count).tok == Tok::Word {
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        match self.peek(count).tok {
+            Tok::OpenBrace => Some((count, None)),
+            Tok::Colon if self.peek(count + 1).tok == Tok::OpenBrace => {
+                Some((count, Some(self.peek(count))))
+            }
+            _ => None,
+        }
     }
 
     fn component(&mut self) -> Option<Component> {

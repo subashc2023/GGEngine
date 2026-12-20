@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
 use gg_core::math::Quat;
@@ -42,10 +43,13 @@ use super::budget::{Budget, OPAQUE_LOAD, Tally};
 use super::hierarchy::Links;
 use super::id::IdStream;
 use super::packed::{Columns, Schema};
-use super::query_cache::NonEmptyTables;
+use super::query_cache::TableBits;
 use super::scene::NO_HINTS;
 use super::table::{AnyColumn, ComponentId};
-use super::{Component, Deferred, Entity, EntityId, Location, Meta, Parent, World, next_serial};
+use super::{
+    Component, Deferred, Entity, EntityId, Location, MAX_HIERARCHY_DEPTH, Meta, Parent, World,
+    next_serial,
+};
 use crate::cell_state::Seen;
 use crate::codes;
 use crate::reflect::text::{Id, Text};
@@ -1145,7 +1149,15 @@ impl World {
             tables: Vec::new(),
             by_signature: HashMap::default(),
             by_component: Vec::new(),
-            non_empty: NonEmptyTables::default(),
+            non_empty: TableBits::default(),
+            total_table_columns: 0,
+            tables_shape: 0,
+            room_tables: TableBits::default(),
+            table_room_bytes: 0,
+            hashed_room_bytes: AtomicU64::new(0),
+            rows_per_component: Vec::new(),
+            component_writes: Vec::new(),
+            author_releases: 0,
             query_cache: RwLock::default(),
             components: self.components.clone(),
             scratch: Vec::new(),
@@ -1281,26 +1293,42 @@ impl World {
                 }
             }
         }
-        // Each entity's parents must end at one without a parent, or a walk up would never end.
-        // Each slot is unseen (0), on the current walk (1), or known to reach the top (2).
-        let (mut walked, mut walk) = (vec![0u8; slots], Vec::new());
+        // Each entity's parents must end at one without a parent within `MAX_HIERARCHY_DEPTH`,
+        // or a walk up would never end or exceed the hierarchy bound.
+        const UNSEEN: u32 = u32::MAX;
+        const WALKED: u32 = u32::MAX - 1;
+        let (mut depths, mut walk) = (vec![UNSEEN; slots], Vec::new());
         let tables = world.tables.iter().filter(parented);
         for &entity in tables.flat_map(|table| table.entities()) {
             let mut at = Some(entity);
             while let Some(up) = at
-                && walked[up.slot()] != 2
+                && depths[up.slot()] == UNSEEN
             {
-                if walked[up.slot()] == 1 {
-                    let id = world.id(up).expect("alive");
-                    let says = format!("entity {id} is among its own ancestors");
-                    return Err(Error::new(codes::SNAPSHOT_BAD, says));
-                }
-                walked[up.slot()] = 1;
+                depths[up.slot()] = WALKED;
                 walk.push(up);
                 at = world.parent(up)?;
             }
-            for up in walk.drain(..) {
-                walked[up.slot()] = 2;
+            if let Some(up) = at
+                && depths[up.slot()] == WALKED
+            {
+                let id = world.id(up).expect("alive");
+                let says = format!("entity {id} is among its own ancestors");
+                return Err(Error::new(codes::SNAPSHOT_BAD, says));
+            }
+            let mut depth = match at {
+                Some(up) => depths[up.slot()].saturating_add(1),
+                None => 0,
+            };
+            for up in walk.drain(..).rev() {
+                if depth > MAX_HIERARCHY_DEPTH {
+                    let id = world.id(up).expect("alive");
+                    let says = format!(
+                        "entity {id}'s hierarchy is deeper than {MAX_HIERARCHY_DEPTH} levels"
+                    );
+                    return Err(Error::new(codes::SNAPSHOT_BAD, says));
+                }
+                depths[up.slot()] = depth;
+                depth = depth.saturating_add(1);
             }
         }
         // Log-vacant slots are freed in order, because no log here gives them back. Retired slots
@@ -1396,6 +1424,7 @@ impl World {
         tally: &mut Tally<'_>,
     ) -> Result<()> {
         self.tables[into as usize].reserve_exact(table.rows.len());
+        self.sync_table_room(into as usize);
         let registered = self.tables[into as usize].components().len();
         let types = self.components.types();
         let plans: Vec<Option<(ComponentId, usize, Type, bool)>> = ids
@@ -1546,6 +1575,8 @@ impl World {
         let row_at = table_ref.entities().len() as u32;
         table_ref.push_entity(entity, id, tick);
         self.non_empty.set(target_table as usize);
+        self.sync_table_room(target_table as usize);
+        self.note_rows_added(target_table as usize, 1);
         self.meta[entity.index as usize].location = Some(Location {
             table: target_table,
             row: row_at,

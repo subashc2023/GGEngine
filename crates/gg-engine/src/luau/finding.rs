@@ -5,7 +5,6 @@
 //! it asks about, and `read:Name` to find by name.
 
 use std::cmp::Ordering;
-use std::ops::Range;
 use std::sync::Arc;
 
 use gg_core::Error;
@@ -71,8 +70,8 @@ struct Listed {
 /// with the same calls everywhere within a pass, though its count may differ between peers.
 #[derive(Default)]
 struct Pass {
-    /// The world's serial and version at the pass's last `gg.find` that paid for the named
-    /// entities, while no script has written a name since.
+    /// The world's serial and `Name`'s write count at the pass's last `gg.find` that paid for the
+    /// named entities.
     found: Option<(u64, u64)>,
     /// The last [`LISTS`] types `gg.each` listed in the pass, the latest last, each with the
     /// world's serial and version then.
@@ -85,43 +84,29 @@ impl Index {
         self.pass.found = None;
         self.pass.listed.clear();
     }
-
-    /// Notes that a script wrote an entity's name, so the pass's next `gg.find` pays for the named
-    /// entities again.
-    pub(super) fn named(&mut self) {
-        self.pass.found = None;
-    }
 }
 
 /// The entities with a [`Name`] as a world was, sorted by name and then ID, for `gg.find`.
 ///
-/// It's made again once its world's tables of named entities hold other rows. A write of a name
-/// marks its column with the world's change tick. So once a name was written at or after the change
-/// tick it was made at, it's made again at each find that checks it. Within a pass, a find after
-/// one that checked it reads it as it is while the world's rows and names stay ([`Pass`]).
+/// Invalidates in O(1) whenever `Name`'s write counter (`World::component_writes`) advances, which
+/// tracks spawns, despawns, inserts, removals, structural moves, renames, and rewinds of `Name`
+/// while ignoring unrelated entities.
 #[derive(Default)]
 struct Named {
-    /// The world's serial, its `Name` type, and the change tick it was made at. `None` until
-    /// made.
+    /// The world's serial, its `Name` type, and `Name`'s write count when it was made. `None`
+    /// until made.
     made: Option<(u64, ComponentId, u64)>,
-    /// The world's version it last matched.
-    version: u64,
-    /// How many tables the world had then.
-    tables: usize,
-    /// Each table holding `Name`, and the span of `rows` holding its entities.
-    held: Vec<(usize, Range<usize>)>,
-    rows: Vec<Entity>,
-    /// Each named entity's ID, table and row, sorted by name and then ID.
-    sorted: Vec<(EntityId, u32, u32)>,
+    /// Each named entity and its ID, sorted by name and then ID.
+    sorted: Vec<(Entity, EntityId)>,
     /// The merge sort's room, kept so a sort allocates nothing once it has held as many.
-    scratch: Vec<(EntityId, u32, u32)>,
+    scratch: Vec<(Entity, EntityId)>,
 }
 
 impl Named {
     /// The living entity named `name` with the least ID, if any. `id` is `Name`'s type.
     ///
-    /// With `checked`, the pass's last find checked it, and no name or row changed since, so it
-    /// reads it as it is.
+    /// With `checked`, the pass's last find checked it and `Name`'s write count hasn't advanced
+    /// since, so it reads it as it is.
     fn find(
         &mut self,
         world: &World,
@@ -132,50 +117,17 @@ impl Named {
         if !checked && !self.current(world, id) {
             self.make(world, id);
         }
-        let tables = world.tables();
-        let name_at = |&(_, table, row): &(EntityId, u32, u32)| {
-            let names = tables[table as usize].column::<Name>(id);
-            &*names.expect("a table holding names")[row as usize].0
+        let name_at = |&(entity, _): &(Entity, EntityId)| {
+            world.get::<Name>(entity).expect("named").0.as_str()
         };
         let at = self.sorted.partition_point(|entry| name_at(entry) < name);
-        let &(_, table, row) = self.sorted.get(at).filter(|entry| name_at(entry) == name)?;
-        Some(tables[table as usize].entities()[row as usize])
+        let &(entity, _) = self.sorted.get(at).filter(|entry| name_at(entry) == name)?;
+        Some(entity)
     }
 
-    /// Whether what it holds is the world's named entities as they are.
-    fn current(&mut self, world: &World, id: ComponentId) -> bool {
-        let Some((serial, of, tick)) = self.made else {
-            return false;
-        };
-        if serial != world.serial() || of != id {
-            return false;
-        }
-        let tables = world.tables();
-        // A name written at or after the tick it was made at, before or after it was made.
-        let written = self.held.iter().any(|(table, _)| {
-            let changed = tables[*table].changed(id);
-            changed.is_some_and(|changed| changed.since(tick.saturating_sub(1)))
-        });
-        if written {
-            return false;
-        }
-        let version = world.version().1;
-        if version == self.version {
-            return true;
-        }
-        // Rows changed somewhere, as when a bullet spawns. The named ones may not have.
-        let added = tables[self.tables..]
-            .iter()
-            .any(|table| table.has(id) && !table.entities().is_empty());
-        let same = self
-            .held
-            .iter()
-            .all(|(table, span)| tables[*table].entities() == &self.rows[span.clone()]);
-        if added || !same {
-            return false;
-        }
-        (self.version, self.tables) = (version, tables.len());
-        true
+    /// Whether what it holds matches `world`'s named entities in O(1).
+    fn current(&self, world: &World, id: ComponentId) -> bool {
+        self.made == Some((world.serial(), id, world.component_writes(id)))
     }
 
     /// Makes it again from `world`, whose `Name` type is `id`.
@@ -187,30 +139,22 @@ impl Named {
     fn make(&mut self, world: &World, id: ComponentId) {
         let _zone = gg_core::zone!();
         let tables = world.tables();
-        self.held.clear();
-        self.rows.clear();
         self.sorted.clear();
-        for &at in world.tables_with(id) {
-            let table = &tables[at as usize];
-            let from = self.rows.len();
-            self.rows.extend_from_slice(table.entities());
-            self.held.push((at as usize, from..self.rows.len()));
-            for (row, &entity) in (0..).zip(table.entities()) {
+        for at in world.non_empty_tables_with(id) {
+            for &entity in tables[at as usize].entities() {
                 let entity_id = world.id(entity).expect("a living entity has an ID");
-                self.sorted.push((entity_id, at, row));
+                self.sorted.push((entity, entity_id));
             }
         }
-        let name_at = |&(_, table, row): &(EntityId, u32, u32)| {
-            let names = tables[table as usize].column::<Name>(id);
-            &names.expect("a table holding names")[row as usize].0
+        let name_at = |&(entity, _): &(Entity, EntityId)| {
+            world.get::<Name>(entity).expect("named").0.as_str()
         };
         // IDs are unique, so no two compare equal.
-        let less = |a: &(EntityId, u32, u32), b: &(EntityId, u32, u32)| {
-            name_at(a).cmp(name_at(b)).then(a.0.cmp(&b.0)) == Ordering::Less
+        let less = |a: &(Entity, EntityId), b: &(Entity, EntityId)| {
+            name_at(a).cmp(name_at(b)).then(a.1.cmp(&b.1)) == Ordering::Less
         };
         hooks::merge_sorted(&mut self.sorted, &mut self.scratch, less);
-        self.made = Some((world.serial(), id, world.change_tick()));
-        (self.version, self.tables) = (world.version().1, tables.len());
+        self.made = Some((world.serial(), id, world.component_writes(id)));
     }
 }
 
@@ -219,7 +163,7 @@ impl Named {
 ///
 /// It reads each named entity's name once: a caller pays for the named entities first.
 fn name_bytes(world: &World, id: ComponentId) -> u64 {
-    let tables = world.tables_holding(id);
+    let tables = world.non_empty_tables_holding(id);
     let names = tables.flat_map(|table| table.column::<Name>(id).unwrap_or_default());
     names.fold(0u64, |bytes, name| {
         bytes.saturating_add(name.0.len() as u64)
@@ -309,7 +253,7 @@ impl Index {
         let listed = &mut self.lists[at];
         (listed.serial, listed.version, listed.read) = (serial, version, read);
         listed.entities.clear();
-        let tables = world.tables_holding(id);
+        let tables = world.non_empty_tables_holding(id);
         listed
             .entities
             .extend(tables.flat_map(|table| table.entities()));
@@ -387,12 +331,12 @@ fn find(lua: &Lua, name: Lua_) -> mlua::Result<Lua_> {
         reads(shared, "Name", "finding an entity by its")?;
         let world = shared.world.borrow();
         let mut index = shared.index.borrow_mut();
-        let version = world.version();
-        let checked = index.pass.found == Some(version);
         // `Name` is registered when an entity first has one. Unregistered, no entity has one, and
         // a find pays as it does where none has one, as a world that registered it may be another
         // peer's.
-        let id = world.component::<Name>();
+        let id = shared.name_id(&world);
+        let stamp = id.map(|id| (world.serial(), world.component_writes(id)));
+        let checked = stamp.is_some() && index.pass.found == stamp;
         let rows = match (id, checked) {
             (Some(_), true) => index.named.sorted.len() as u64,
             (Some(id), false) => world.rows_of(id),
@@ -412,7 +356,7 @@ fn find(lua: &Lua, name: Lua_) -> mlua::Result<Lua_> {
             super::charge(lua, hooks::names_sorted(rows, bytes))?;
         }
         let found = index.named.find(&world, id, &name, checked);
-        index.pass.found = Some(version);
+        index.pass.found = stamp;
         Ok(found.map_or(Lua_::Nil, |entity| {
             Lua_::LightUserData(handle(entity.to_bits()))
         }))
@@ -668,5 +612,67 @@ mod tests {
             let ran = called::<()>(&mut host, &mut world, text, ());
             assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
         }
+    }
+
+    /// Spawning unnamed entities while calling `gg.find` in a mod loop among thousands of named
+    /// entities keeps the name index and budget intact, moving a named entity between tables stays
+    /// valid, and renaming a `Name` invalidates immediately on the next `gg.find`.
+    #[test]
+    fn unnamed_spawns_keep_find_index_and_budget_while_renames_and_moves_stay_valid() {
+        let mut world = World::default();
+        world
+            .register_all::<(Enemy, Boss, Name)>()
+            .expect("described");
+        for i in 0..4_000 {
+            world.spawn(Name(format!("Unit{i:04}")));
+        }
+        let target = world.spawn(Name("Target".to_owned()));
+
+        let grant = Grant::parse(["read:Name", "write:Name", "write:Enemy", "write:Boss"])
+            .expect("capabilities");
+        let held_mod = Held::new("finder".to_owned(), grant);
+        let mut modded = Host::new(Some((held_mod, 1 << 26))).expect("Luau starts");
+
+        // Loop spawning 200 unnamed enemies while calling `gg.find("Target")`: previously each
+        // spawn changed `world.version()`, forcing a full 4,001-entity sort charge per turn and
+        // exhausting the mod's budget in a handful of turns.
+        let loop_text = "local hits = 0\n\
+                         for i = 1, 200 do\n\
+                             gg.spawn({ Enemy = { health = i } })\n\
+                             if gg.find(\"Target\") ~= nil then hits += 1 end\n\
+                         end\n\
+                         return hits";
+        let hits: u32 = called(&mut modded, &mut world, loop_text, ()).expect("fits budget");
+        assert_eq!(hits, 200);
+        let made_before = modded.shared.index.borrow().named.made;
+        assert!(made_before.is_some());
+
+        // Another unnamed spawn keeps `Named::made` unchanged.
+        world.spawn(Enemy { health: 99.0 });
+        let found: Option<LightUserData> =
+            called(&mut modded, &mut world, "return gg.find(\"Target\")", ()).expect("found");
+        assert_eq!(found, Some(held(target)));
+        assert_eq!(modded.shared.index.borrow().named.made, made_before);
+
+        // Moving `target` between tables by adding an unrelated component (`Boss`) stays valid.
+        world.insert(target, Boss).expect("alive");
+        let found: Option<LightUserData> =
+            called(&mut modded, &mut world, "return gg.find(\"Target\")", ()).expect("found");
+        assert_eq!(found, Some(held(target)));
+
+        // Renaming `Name` inside the same pass invalidates immediately on the very next `gg.find`.
+        let rename_text = "local e = ...\n\
+                           local N = gg.component(\"Name\")\n\
+                           local a = gg.find(\"Target\")\n\
+                           e[N[\"0\"]] = \"Renamed\"\n\
+                           local b = gg.find(\"Target\")\n\
+                           local c = gg.find(\"Renamed\")\n\
+                           return a, b, c";
+        let (a, b, c): (
+            Option<LightUserData>,
+            Option<LightUserData>,
+            Option<LightUserData>,
+        ) = called(&mut modded, &mut world, rename_text, held(target)).expect("renamed");
+        assert_eq!((a, b, c), (Some(held(target)), None, Some(held(target))));
     }
 }

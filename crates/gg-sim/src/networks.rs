@@ -148,6 +148,8 @@ impl Writable for Power {}
 trait Piece: Writable {
     /// The component of its networks' entities.
     type Network: Writable + Default + PartialEq;
+    /// The other kind's network component, kept alive if it shares an entity or subtree.
+    type OtherNetwork: Component;
 
     fn reach(&self) -> f32;
 
@@ -172,6 +174,7 @@ trait Piece: Writable {
 
 impl Piece for Pipe {
     type Network = PipeNetwork;
+    type OtherNetwork = PowerNetwork;
 
     fn reach(&self) -> f32 {
         self.reach
@@ -228,6 +231,7 @@ impl Piece for Pipe {
 
 impl Piece for Power {
     type Network = PowerNetwork;
+    type OtherNetwork = PipeNetwork;
 
     fn reach(&self) -> f32 {
         self.reach
@@ -303,11 +307,33 @@ pub fn step_networks(world: &mut World) {
 }
 
 fn step<P: Piece>(world: &mut World) {
-    let Some(id) = world.component::<P>() else {
-        return;
-    };
+    let has_pieces = world
+        .component::<P>()
+        .is_some_and(|id| world.rows_of(id) > 0);
     if world.resource::<Networks<P>>().is_none() {
-        if world.rows_of(id) == 0 {
+        if !has_pieces {
+            let has_networks = world
+                .component::<P::Network>()
+                .is_some_and(|id| world.rows_of(id) > 0);
+            if has_networks {
+                let mut gone: Vec<(EntityId, Entity)> = world
+                    .query::<(Entity, &P::Network)>()
+                    .map(|(entity, _)| (world.id(entity).expect("alive"), entity))
+                    .collect();
+                gone.sort_unstable_by_key(|&(id, _)| id);
+                let mut ours = Vec::new();
+                let mut remove_only = Vec::new();
+                let mut despawning = Vec::new();
+                let mut unparent = Vec::new();
+                cleanup_unkept::<P>(
+                    world,
+                    &gone,
+                    &mut ours,
+                    &mut remove_only,
+                    &mut despawning,
+                    &mut unparent,
+                );
+            }
             return;
         }
         world.insert_resource(Networks::<P>::default());
@@ -322,6 +348,86 @@ fn step<P: Piece>(world: &mut World) {
     if looked == Some(true) {
         // Marks from here on are past the tick the pieces were looked at.
         world.advance();
+    }
+}
+
+/// Cleans up unkept `P::Network` entities in `gone` (sorted by ID): strips `P::Network` instead of
+/// despawning entities that also hold `P::OtherNetwork`, and detaches any surviving `P::Network`
+/// or `P::OtherNetwork` descendant before despawning the remaining unkept entities.
+fn cleanup_unkept<P: Piece>(
+    world: &mut World,
+    gone: &[(EntityId, Entity)],
+    ours: &mut Vec<Entity>,
+    remove_only: &mut Vec<Entity>,
+    despawning: &mut Vec<Entity>,
+    unparent: &mut Vec<(EntityId, Entity)>,
+) {
+    if gone.is_empty() {
+        return;
+    }
+    remove_only.clear();
+    despawning.clear();
+    for &(_, entity) in gone {
+        if !world.contains(entity) {
+            continue;
+        }
+        if world.get::<P::OtherNetwork>(entity).is_some() {
+            remove_only.push(entity);
+        } else {
+            despawning.push(entity);
+        }
+    }
+    if !despawning.is_empty() {
+        ours.clear();
+        ours.resize(world.slots(), Entity::DEAD);
+        for &entity in despawning.iter() {
+            ours[entity.slot()] = entity;
+        }
+        unparent.clear();
+        let check = |entity: Entity, unparent: &mut Vec<(EntityId, Entity)>| {
+            if ours.get(entity.slot()) == Some(&entity) {
+                return;
+            }
+            let mut cur = entity;
+            while let Ok(Some(parent)) = world.parent(cur) {
+                if ours.get(parent.slot()) == Some(&parent) {
+                    unparent.push((world.id(entity).expect("alive"), entity));
+                    break;
+                }
+                if world.get::<P::Network>(parent).is_some()
+                    || world.get::<P::OtherNetwork>(parent).is_some()
+                {
+                    break;
+                }
+                cur = parent;
+            }
+        };
+        if world.component::<P::Network>().is_some() {
+            for (entity, _) in world.query::<(Entity, &P::Network)>() {
+                check(entity, unparent);
+            }
+        }
+        if world.component::<P::OtherNetwork>().is_some() {
+            for (entity, _) in world.query::<(Entity, &P::OtherNetwork)>() {
+                check(entity, unparent);
+            }
+        }
+        unparent.sort_unstable_by_key(|&(id, _)| id);
+        unparent.dedup_by_key(|&mut (id, _)| id);
+        for &(_, entity) in unparent.iter() {
+            world.set_parent(entity, None).expect("alive");
+        }
+    }
+    for &entity in remove_only.iter() {
+        if world.contains(entity) {
+            world.remove::<P::Network>(entity).expect("alive");
+        }
+    }
+    for &entity in despawning.iter() {
+        // A parent despawned first took its children along.
+        if world.contains(entity) {
+            world.despawn(entity).expect("alive");
+        }
     }
 }
 
@@ -387,6 +493,10 @@ struct Networks<P> {
     /// that no network holds, by ID.
     ours: Vec<Entity>,
     gone: Vec<(EntityId, Entity)>,
+    /// Reusable scratch for [`cleanup_unkept`].
+    remove_only: Vec<Entity>,
+    despawning: Vec<Entity>,
+    unparent: Vec<(EntityId, Entity)>,
     /// The pieces near one.
     near: Vec<Entity>,
     /// Pieces leaving a network in the current change, sorted by network handle.
@@ -582,6 +692,9 @@ impl<P> Default for Networks<P> {
             carried: Vec::new(),
             ours: Vec::new(),
             gone: Vec::new(),
+            remove_only: Vec::new(),
+            despawning: Vec::new(),
+            unparent: Vec::new(),
             near: Vec::new(),
             leaving: Vec::new(),
             bfs_nodes: Vec::new(),
@@ -608,6 +721,9 @@ impl<P> Clone for Networks<P> {
         self.bfs_comps.clear();
         self.bfs_exhausted.clear();
         self.bfs_owner.clear();
+        self.remove_only.clear();
+        self.despawning.clear();
+        self.unparent.clear();
     }
 }
 
@@ -1759,12 +1875,14 @@ impl<P: Piece> Networks<P> {
             }
         }
         self.gone.sort_unstable_by_key(|&(id, _)| id);
-        for &(_, entity) in &self.gone {
-            // A parent despawned first took its children along.
-            if world.contains(entity) {
-                world.despawn(entity).expect("alive");
-            }
-        }
+        cleanup_unkept::<P>(
+            world,
+            &self.gone,
+            &mut self.ours,
+            &mut self.remove_only,
+            &mut self.despawning,
+            &mut self.unparent,
+        );
     }
 
     /// Solves each network's tick, setting its entity's component where it changes.

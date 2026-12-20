@@ -43,6 +43,25 @@ const MOST_SHEET: u64 = 1 << 20;
 /// The most bytes of a compiled shader SPIR-V read from a game's package: 16 MiB.
 const MOST_SHADER: u64 = 16 << 20;
 
+thread_local! {
+    /// Whether the active synchronous load is text-named (`load_named`) rather than a layer add.
+    static LOADING_NAMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Scopes [`LOADING_NAMED`] to `named` for the duration of `f`, restoring the previous flag on
+/// return or unwind.
+pub(super) fn with_loading_named<R>(named: bool, f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LOADING_NAMED.with(|flag| flag.set(self.0));
+        }
+    }
+    let prev = LOADING_NAMED.with(|flag| flag.replace(named));
+    let _reset = Reset(prev);
+    f()
+}
+
 impl Context {
     /// The file `path` names, as the layers' adds and loads take it.
     ///
@@ -1068,14 +1087,23 @@ impl Context {
         Ok(prefab)
     }
 
-    /// Records that a layer added an asset of `kind`, described by `what`.
+    /// Records that a layer added or text loaded an asset of `kind`, described by `what`.
     ///
     /// `what` is the asset's name, and for a mesh, shader or model, the types its draws hold the
-    /// bytes of. [`Assets`] keeps the record.
+    /// bytes of. Text-loaded notes (`texture`, `model`, `font`, `prefab`) are prefixed with
+    /// `"named "` so rebuilt layer adds never line up with stale text-loaded removals. [`Assets`]
+    /// keeps the record.
     pub(super) fn added(&mut self, kind: &str, what: &str) {
         let (meshes, shaders) = (self.gpu.meshes.count(), self.gpu.shaders.count());
+        let prefix = if LOADING_NAMED.with(std::cell::Cell::get)
+            && matches!(kind, "texture" | "model" | "font" | "prefab")
+        {
+            "named "
+        } else {
+            ""
+        };
         let added = format!(
-            "{kind} {meshes} {shaders} {} {what}",
+            "{prefix}{kind} {meshes} {shaders} {} {what}",
             self.gpu.textures.count()
         );
         self.note(added);

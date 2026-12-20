@@ -382,12 +382,20 @@ impl Template {
         }
     }
 
-    /// The first node named `name`, without an item's key.
-    pub(crate) fn find(&self, name: &str) -> Option<TemplateId> {
-        let named =
-            |step: &Step| matches!(step, Step::Node(node) if node.name.as_deref() == Some(name));
-        let at = self.steps.iter().position(named)?;
-        Some(TemplateId(at as u32))
+    /// A node named `name`, preferring one that [`leads`](Self::leads) to a focusable control when
+    /// multiple `if`/`else` branches share the same name.
+    pub(crate) fn find_for_focus(&self, name: &str) -> Option<TemplateId> {
+        let mut first = None;
+        for (at, step) in self.steps.iter().enumerate() {
+            if matches!(step, Step::Node(node) if node.name.as_deref() == Some(name)) {
+                let id = TemplateId(at as u32);
+                if self.leads(id) {
+                    return Some(id);
+                }
+                first.get_or_insert(id);
+            }
+        }
+        first
     }
 
     /// Whether the node at `at` can be given the focus: it's a control, or a container that a

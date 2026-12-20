@@ -102,8 +102,8 @@ pub(super) struct EntitiesCache {
     /// `(serial, version, types_revision, change_tick)` when `revision` was last stamped.
     stamp: Option<(u64, u64, u64, u64)>,
     /// Cached serialized JSON for an unfiltered full-world list (`skip == 0 && take >= total`)
-    /// at `revision`.
-    full_json: Option<String>,
+    /// at `revision`, keyed by its `children` cap so distinct caps never collide.
+    full_json: Option<(Option<usize>, String)>,
 }
 
 impl EntitiesCache {
@@ -130,7 +130,12 @@ impl EntitiesCache {
     }
 
     /// Serves `entities`, short-circuiting with `unchanged: true` when `since` matches the current
-    /// revision, or reusing the cached JSON for an unfiltered full-world list.
+    /// revision, or reusing the cached JSON for an unfiltered full-world list with the same
+    /// `children` cap.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the parsed `entities` call parameters"
+    )]
     pub(super) fn list(
         &mut self,
         world: &World,
@@ -139,6 +144,7 @@ impl EntitiesCache {
         take: usize,
         fields: &[(String, String)],
         since: Option<u64>,
+        children: Option<usize>,
     ) -> Result<String, Failure> {
         let revision = self.refresh(world);
         let unfiltered = which.with.is_none()
@@ -156,15 +162,18 @@ impl EntitiesCache {
         if unfiltered && skip == 0 {
             let total = world.entities(None).map_err(|error| failure(&error))?.len();
             if take >= total {
-                if let Some(cached) = &self.full_json {
+                if let Some((cached_cap, cached)) = &self.full_json
+                    && *cached_cap == children
+                {
                     return Ok(cached.clone());
                 }
-                let built = list_with_revision(world, which, skip, take, fields, revision)?;
-                self.full_json = Some(built.clone());
+                let built =
+                    list_with_revision(world, which, skip, take, fields, children, revision)?;
+                self.full_json = Some((children, built.clone()));
                 return Ok(built);
             }
         }
-        list_with_revision(world, which, skip, take, fields, revision)
+        list_with_revision(world, which, skip, take, fields, children, revision)
     }
 }
 
@@ -185,7 +194,7 @@ pub(super) fn list(
     take: usize,
     fields: &[(String, String)],
 ) -> Result<String, Failure> {
-    list_with_revision(world, which, skip, take, fields, 0)
+    list_with_revision(world, which, skip, take, fields, None, 0)
 }
 
 fn list_with_revision(
@@ -194,6 +203,7 @@ fn list_with_revision(
     skip: usize,
     take: usize,
     fields: &[(String, String)],
+    children: Option<usize>,
     revision: u64,
 ) -> Result<String, Failure> {
     let about = |error: Error| failure(&error);
@@ -247,6 +257,7 @@ fn list_with_revision(
             world,
             entity,
             fields,
+            children,
             &mut field_buf,
             &mut field_map,
         )?;
@@ -266,6 +277,7 @@ fn write_listed(
     world: &World,
     entity: Entity,
     fields: &[(String, String)],
+    children: Option<usize>,
     field_buf: &mut String,
     field_map: &mut BTreeMap<String, String>,
 ) -> Result<(), Failure> {
@@ -287,18 +299,35 @@ fn write_listed(
         None => out.push_str("null"),
     }
     out.push_str(",\"children\":[");
-    for (i, child) in world
-        .children(entity)
-        .expect("a listed entity is alive")
-        .enumerate()
-    {
-        if i > 0 {
-            out.push(',');
+    let mut child_iter = world.children(entity).expect("a listed entity is alive");
+    let more = match children {
+        Some(cap) => {
+            for (i, child) in child_iter.by_ref().take(cap).enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let child_id = world.id(child).expect("a child is alive");
+                write!(out, "\"{child_id}\"").expect("writing to String");
+            }
+            child_iter.count()
         }
-        let child_id = world.id(child).expect("a child is alive");
-        write!(out, "\"{child_id}\"").expect("writing to String");
+        None => {
+            for (i, child) in child_iter.enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let child_id = world.id(child).expect("a child is alive");
+                write!(out, "\"{child_id}\"").expect("writing to String");
+            }
+            0
+        }
+    };
+    out.push(']');
+    if more > 0 {
+        let more = u32::try_from(more).unwrap_or(u32::MAX);
+        write!(out, ",\"children_more\":{more}").expect("writing to String");
     }
-    out.push_str("],\"components\":[");
+    out.push_str(",\"components\":[");
     for (i, name) in world
         .components_of(entity)
         .expect("a listed entity is alive")
@@ -416,15 +445,21 @@ pub(super) fn listed(world: &World, entity: Entity) -> Listed {
         children: children
             .map(|child| id(child).expect("a child is alive"))
             .collect(),
+        children_more: 0,
         components: components.map(str::to_owned).collect(),
         fields: serde_json::Map::new(),
     }
 }
 
-/// Entity `id` as `entity` answers it.
+/// Entity `id` as `entity` answers it, capping serialized child IDs at `children` if given.
 ///
 /// Its `bounds` and `box` come from the extents `meshes` keeps.
-pub(super) fn entity(world: &World, meshes: &Meshes, id: EntityId) -> Result<String, Failure> {
+pub(super) fn entity(
+    world: &World,
+    meshes: &Meshes,
+    id: EntityId,
+    children: Option<usize>,
+) -> Result<String, Failure> {
     let entity = found(world, id)?;
     let about = |error: Error| failure(&error);
     let mut out = String::from("{\"id\":");
@@ -444,14 +479,35 @@ pub(super) fn entity(world: &World, meshes: &Meshes, id: EntityId) -> Result<Str
         None => out.push_str("null"),
     }
     out.push_str(",\"children\":[");
-    for (i, child) in world.children(entity).map_err(about)?.enumerate() {
-        if i > 0 {
-            out.push(',');
+    let mut child_iter = world.children(entity).map_err(about)?;
+    let more = match children {
+        Some(cap) => {
+            for (i, child) in child_iter.by_ref().take(cap).enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let child = world.id(child).expect("a child is alive");
+                json::string(&mut out, &child.to_string());
+            }
+            child_iter.count()
         }
-        let child = world.id(child).expect("a child is alive");
-        json::string(&mut out, &child.to_string());
+        None => {
+            for (i, child) in child_iter.enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let child = world.id(child).expect("a child is alive");
+                json::string(&mut out, &child.to_string());
+            }
+            0
+        }
+    };
+    out.push(']');
+    if more > 0 {
+        let more = u32::try_from(more).unwrap_or(u32::MAX);
+        write!(out, ",\"children_more\":{more}").expect("writing to String");
     }
-    out.push_str("],\"components\":{");
+    out.push_str(",\"components\":{");
     for (i, name) in world.components_of(entity).map_err(about)?.enumerate() {
         if i > 0 {
             out.push(',');

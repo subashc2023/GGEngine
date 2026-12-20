@@ -767,10 +767,17 @@ impl Api {
                 | Call::Cast(..)
                 | Call::WorldToScreen(_)
                 | Call::Images => {
-                    self.answer_view(cx, stack, call, (connection, &client, names, &grant), reply);
+                    self.answer_view(
+                        cx,
+                        stack,
+                        stepper,
+                        call,
+                        (connection, &client, names, &grant),
+                        reply,
+                    );
                 }
                 Call::Entities { .. }
-                | Call::Entity(_)
+                | Call::Entity(..)
                 | Call::Get { .. }
                 | Call::Types(_)
                 | Call::Hash
@@ -783,11 +790,6 @@ impl Api {
                 | Call::Edits(..) => self.answer_read(cx, stack, stepper, call, paused, reply),
                 Call::Snapshot { .. } => {
                     quit = self.answer_snapshot(cx, stack, stepper, call, reply);
-                }
-                Call::Patch(_, Some(_)) if paused => {
-                    let message = "the game can't restart in place: frames have paused while the \
-                                   window is minimized, and it restarts between frames";
-                    reply.send(Err(Failure::new(gg_api::codes::API_RESTART, message)));
                 }
                 Call::Patch(..) | Call::Apply(..) | Call::SavePrefab { .. } | Call::Undo { .. } => {
                     self.answer_edit(cx, stack, stepper, call, &client, reply);
@@ -990,6 +992,7 @@ impl Api {
         &mut self,
         cx: &mut Context,
         stack: &mut Stack,
+        stepper: &Stepper,
         call: Call,
         (connection, client, names, grant): (u64, &str, bool, &Grant),
         reply: Reply,
@@ -1073,7 +1076,20 @@ impl Api {
                     reply.send(Err(Failure::new(codes::API_VIEW, message)));
                 }
             },
-            Call::Input(events, None) => {
+            Call::Input(mut events, None) => {
+                // Drop viewport presses the editor sent in flight while another client stopped the
+                // game, keeping focus loss and releases so held controls don't stay stuck down
+                // across Stop -> Play. Other clients keep driving stopped games.
+                if stepper.stopped() && client == "editor" {
+                    events.retain(is_release_or_unfocus);
+                    if events.is_empty() {
+                        reply.result(&gg_api::Handed {
+                            held: self.held(cx),
+                            already_down: Vec::new(),
+                        });
+                        return;
+                    }
+                }
                 if let Err(failure) = actions::check(cx, stack, &events, grant) {
                     reply.send(Err(failure));
                     return;
@@ -1147,6 +1163,7 @@ impl Api {
                 from,
                 name,
                 since,
+                children,
             } => {
                 let which = Which {
                     with: with.as_deref(),
@@ -1155,11 +1172,11 @@ impl Api {
                 };
                 reply.send(
                     self.entities
-                        .list(world, &which, skip, take, &fields, since),
+                        .list(world, &which, skip, take, &fields, since, children),
                 );
             }
-            Call::Entity(id) => reply.send(match id.resolve(world) {
-                Ok(id) => entity(world, cx.meshes(), id),
+            Call::Entity(id, children) => reply.send(match id.resolve(world) {
+                Ok(id) => entity(world, cx.meshes(), id, children),
                 Err(error) => Err(failure(&error)),
             }),
             Call::Get {
@@ -1913,6 +1930,19 @@ fn files_looked(cx: &Context) -> Option<u64> {
     let since = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).ok();
     let ms = |since: Duration| u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
     looks.min().and_then(since).map(ms)
+}
+
+/// Whether `event` only releases a held control or drops focus, safe to deliver while stopped.
+fn is_release_or_unfocus(event: &InputEvent) -> bool {
+    match *event {
+        InputEvent::Focused(false)
+        | InputEvent::Key { pressed: false, .. }
+        | InputEvent::Button { pressed: false, .. }
+        | InputEvent::PadButton { pressed: false, .. } => true,
+        InputEvent::PadStick { value, .. } => value == [0.0, 0.0],
+        InputEvent::PadTrigger { value, .. } => value == 0.0,
+        _ => false,
+    }
 }
 
 /// Whether the layers' input holds down the key or button `release` lets go of.

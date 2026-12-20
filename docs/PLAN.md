@@ -244,6 +244,11 @@ Each phase's milestones, and what each deferred, are in git history.
   sprite fast path, `World::spawn_batch`, and bulk columnar scene commits; shared slot-indexed
   `ModelNodes` cache across animation and skinning, per-level colony open-job counts, and shared
   tile-search `BlockPool` (2026-12-20)
+- **ECS, simulation, UI, scripting and tooling hardening sweep**: bitset-indexed table scans,
+  `MAX_HIERARCHY_DEPTH`, byte-bounded undo logs and snapshot hygiene; reservation-tracked colony
+  hauls, ambient-independent tile fields and band-scoped physics/corridor navigation; whole-paragraph
+  BiDi wrapping/selection and multi-state UI styles; cached Luau metatables, wakeup-counted mod
+  deadlines, interned `ActionSymbol`s, recovery close and `PROTOCOL = 9` child caps (2026-12-20)
 
 ## Open
 
@@ -323,7 +328,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Restarts in place for rollback peers and for `gg rebuild --fresh`; one keeping the device, pipelines and textures | Rollback peers or fresh starts are edited often, or a restart's 130 ms grows |
 | gg building patchable executables and patches itself on Linux and Windows too, saving dx's stages and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it; CI patches only through dx, on Linux |
 | Through the API: `cast` of a shape | An agent needs one |
-| `gg status` reporting a crash or hang since the last `gg wait`; a held restart taken outside a frame while minimized, not after the window shows | Agents check status between waits, or games stay minimized while edited |
+| `gg status` reporting a crash or hang since the last `gg wait` | Agents check status between waits |
 | `entities` paged by the last ID listed, so pages hold while the game plays | An agent pages a playing game's entities |
 | Log lines over the API without `filename`, `line_number` and `threadName` | An agent's context fills with log lines |
 
@@ -446,7 +451,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Gamepads polled in `Input`, their names, one per player, in an embedded game | Local multiplayer, or a pad in the editor |
 | Holds shorter than a tick, fewer stick commands, a raw-mouse fly camera, zoom by keys | A game needs one |
 | The mouse's motion and buttons as action bindings, read while the cursor is grabbed; a first-person walk of the engine's | A script or `gg input` must look or fire by name |
-| Action names interned, so a shared change allocates nothing (`PlayerInput::Action`'s name as `Arc<str>`) | A profile shows input events allocating |
 
 ### Assets and cooking
 

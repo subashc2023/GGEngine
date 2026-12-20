@@ -49,6 +49,9 @@ pub struct Job {
     /// Ticks of work it takes.
     #[reflect(default = 64)]
     pub work: u32,
+    /// Ticks of work done on it so far.
+    #[reflect(default = 0)]
+    pub worked: u32,
     /// Whether it stays open once done, as a bed's or a table's.
     pub repeat: bool,
     /// Whether it's done. A done job is left alone.
@@ -68,6 +71,7 @@ impl Default for Job {
             at: [0, 0],
             touch: false,
             work: 64,
+            worked: 0,
             repeat: false,
             done: false,
             times: 0,
@@ -93,20 +97,18 @@ impl Writable for Job {}
 ///   ticks nothing. It first finishes a step it's taking. Then it waits behind those that asked
 ///   before it.
 /// - **Working.** It sets its walker's goal to its job, and once there, works it a tick at a time.
-///   Its work is its own: a job dropped and picked again starts over.
+///   Progress lives on [`Job::worked`], so another worker resumes a dropped job.
 /// - **Needs.** With [`Needs`](crate::Needs) on its entity, a low need has it pick among the jobs
 ///   that fill it first, whatever its `kinds`.
 /// - **Carrying.** A haul's worker carries `load` items of kind `load_kind` from its pick-up to its
-///   drop. One that lets a job go while it carries puts the load down where it stands, as a
-///   [`Stock`](crate::Stock).
+///   drop. One that lets a job go while it carries puts the load down where it stands, merging into
+///   an existing pile or spawning a [`Stock`](crate::Stock).
 #[derive(Clone, Debug, Default, PartialEq, Reflect)]
 pub struct Worker {
     /// The kinds of job it does, a bit each: bit `k` for kind `k`.
     pub kinds: u64,
     /// The job it holds, if any.
     pub job: Option<Entity>,
-    /// Ticks it has worked its job.
-    pub worked: u32,
     /// The tick it last let a job go or found none, or was made: of idle workers, the one waiting
     /// longest picks first.
     pub idle_since: u64,
@@ -141,7 +143,7 @@ impl Worker {
 
     /// Lets its job go at tick `now`.
     pub(crate) fn let_go(&mut self, now: u64) {
-        (self.job, self.worked, self.idle_since) = (None, 0, now);
+        (self.job, self.idle_since) = (None, now);
     }
 }
 
@@ -154,6 +156,7 @@ pub(crate) struct Info {
     pub(crate) at: [i64; 2],
     pub(crate) touch: bool,
     pub(crate) work: u32,
+    pub(crate) worked: u32,
     pub(crate) done: bool,
     pub(crate) claimant: Option<Entity>,
     /// Its haul's place in `Board::hauls`, or [`NO_HAUL`] for a job that isn't one.
@@ -336,6 +339,7 @@ impl Board {
                 at: job.at,
                 touch: job.touch,
                 work: job.work,
+                worked: job.worked,
                 done: job.done,
                 claimant: job.claimant,
                 haul: NO_HAUL,

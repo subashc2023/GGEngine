@@ -1062,6 +1062,42 @@ fn partition(grid: &Grid, compact: &Compact, settings: &Settings) -> NavMesh {
         polygon.portals = [first, portals.len() as u32];
     }
 
+    // Connected components over portals (undirected so even a degenerate asymmetric step link
+    // never triggers a false unreachable early-out), numbered 0, 1, ... in polygon index order.
+    let mut parent: Vec<u32> = (0..polygons.len() as u32).collect();
+    let find = |parent: &mut [u32], mut x: u32| {
+        while parent[x as usize] != x {
+            let grand = parent[parent[x as usize] as usize];
+            parent[x as usize] = grand;
+            x = grand;
+        }
+        x
+    };
+    for (p, polygon) in polygons.iter().enumerate() {
+        let [first, end] = polygon.portals;
+        for portal in &portals[first as usize..end as usize] {
+            let a = find(&mut parent, p as u32);
+            let b = find(&mut parent, portal.to);
+            if a != b {
+                if a < b {
+                    parent[b as usize] = a;
+                } else {
+                    parent[a as usize] = b;
+                }
+            }
+        }
+    }
+    let mut islands = vec![NONE; polygons.len()];
+    let mut next_island = 0u32;
+    for p in 0..polygons.len() {
+        let root = find(&mut parent, p as u32) as usize;
+        if islands[root] == NONE {
+            islands[root] = next_island;
+            next_island += 1;
+        }
+        islands[p] = islands[root];
+    }
+
     let mut columns = Vec::with_capacity((grid.width * grid.depth) as usize + 1);
     let mut cells = Vec::new();
     for z in 0..grid.depth {
@@ -1088,6 +1124,7 @@ fn partition(grid: &Grid, compact: &Compact, settings: &Settings) -> NavMesh {
         portals,
         columns,
         cells,
+        islands,
     }
 }
 

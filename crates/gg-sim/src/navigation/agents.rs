@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 use super::avoid::{Disc, Lines, MAX_NEIGHBORS, TIME_HORIZON};
 use super::bake::across;
 use super::flow::{Fields, Way};
-use super::mesh::NavMesh;
+use super::mesh::{CorridorWalk, NavMesh};
 use super::near::Grid;
 use super::path::Search;
 use super::{NavAgent, Navigation, to_nav, to_world};
@@ -361,20 +361,17 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
 /// like Detour's corridor. So ticks allocate nothing once an agent has planned.
 pub(super) const CORNERS: usize = 16;
 
-/// Plans `agent`'s path from where `mover` is, and gives its preferred velocity.
+/// The most polygons an agent keeps in its corridor, and the room it reserves when planned.
+pub(super) const CORRIDOR: usize = 64;
+
+/// Plans `agent`'s path from where `mover` is, updates its polygon corridor, and gives its
+/// preferred velocity.
 ///
-/// It plans if the agent's destination or the navmesh (`fingerprint`) changed. It also plans while
-/// the agent has a destination but no path. Such an agent started off the navmesh (falling or
-/// knocked off), or no path reaches its destination. Off the navmesh, it plans each tick, which
-/// costs little. With no path, it plans again only once it stands on another polygon. `unreached`
-/// holds the agents no path reached at the last tick, by ID, and takes those of this tick in turn.
-/// It plans on from where it is as it heads for the last of [`CORNERS`] corners short of its
-/// destination.
-///
-/// It moves the agent past each corner from which the next corner is in sight on its floor. It
-/// also moves it past each corner within reach while it stands on the corner's floor. Reach is its
-/// radius or a tick's way, whichever is farther. So an agent pushed aside doesn't go back for a
-/// corner it no longer needs. No agent takes a floor over or under its way for its own.
+/// It plans if the agent's destination or the navmesh (`fingerprint`) changed, unless its existing
+/// corners rehydrate statelessly onto a valid polygon corridor on the new navmesh. It also plans
+/// while the agent has a destination but no path. On steady ticks with a corridor, it trims passed
+/// polygons, handles 1-polygon lateral drift via portal adjacency, replans on 2+ polygons off or a
+/// half-consumed truncated corridor, and re-funnels from the agent's current position.
 ///
 /// Returns the preferred velocity, across:
 ///
@@ -392,38 +389,59 @@ fn head(
 ) -> Vec2 {
     let planned = agent.destination.map_or(0, |to| plan_key(fingerprint, to));
     let unplanned = agent.destination.is_some() && agent.corners.is_empty();
+    let mut just_planned = false;
     if planned != agent.planned || unplanned {
         let afresh = planned != agent.planned;
-        agent.planned = planned;
-        let id = mover.id;
-        // The polygon it stands on, which a search would start from.
-        let from = mesh
-            .and_then(|mesh| mesh.nearest(mover.position, mesh.height))
-            .map(|(polygon, _)| polygon);
-        let was = (unreached.binary_search_by_key(&id, |it| it.id).ok())
-            .map(|at| unreached[at])
-            .filter(|was| !afresh && was.planned == planned && Some(was.from) == from);
-        let found = match was {
-            // Left as the search would leave it.
-            Some(_) => {
-                agent.corner = 0;
-                agent.corners.clear();
-                Some(false)
+        let rehydrated = afresh
+            && agent.planned != 0
+            && !unplanned
+            && (agent.corner as usize) < agent.corners.len()
+            && match (agent.destination, mesh) {
+                (Some(to), Some(new_mesh)) => {
+                    rehydrate_corridor(agent, mover.position, to, new_mesh, planned)
+                }
+                _ => false,
+            };
+        if !rehydrated {
+            agent.planned = planned;
+            let id = mover.id;
+            // The polygon it stands on, which a search would start from.
+            let from = mesh
+                .and_then(|mesh| mesh.snap(mover.position))
+                .map(|(polygon, _)| polygon);
+            let was = (unreached.binary_search_by_key(&id, |it| it.id).ok())
+                .map(|at| unreached[at])
+                .filter(|was| !afresh && was.planned == planned && Some(was.from) == from);
+            let found = match was {
+                // Left as the search would leave it.
+                Some(_) => {
+                    agent.corner = 0;
+                    agent.corners.clear();
+                    agent.corridor.clear();
+                    Some(false)
+                }
+                None => plan(agent, mover.position, mesh, search),
+            };
+            just_planned = found == Some(true);
+            if let (Some(false), Some(from)) = (found, from) {
+                // Agents come by ID, so these stay in ID order.
+                still_unreached.push(Unreached { id, planned, from });
             }
-            None => plan(agent, mover.position, mesh, search),
-        };
-        if let (Some(false), Some(from)) = (found, from) {
-            // Agents come by ID, so these stay in ID order.
-            still_unreached.push(Unreached { id, planned, from });
+            if let (Some(false), true, Some(to)) = (found, afresh, agent.destination) {
+                debug!(
+                    code = codes::NAVIGATION_NO_PATH.as_str(),
+                    entity = %id,
+                    "Entity {id}'s NavAgent finds no path to {to}: it stands, searching again once \
+                     the navmesh changes or it stands on another polygon"
+                );
+            }
         }
-        if let (Some(false), true, Some(to)) = (found, afresh, agent.destination) {
-            debug!(
-                code = codes::NAVIGATION_NO_PATH.as_str(),
-                entity = %id,
-                "Entity {id}'s NavAgent finds no path to {to}: it stands, searching again once \
-                 the navmesh changes or it stands on another polygon"
-            );
-        }
+    }
+    if !just_planned
+        && !agent.corridor.is_empty()
+        && let (Some(to), Some(mesh)) = (agent.destination, mesh)
+    {
+        update_corridor(agent, mover.position, to, mesh, search);
     }
     let dt = Tick::DT.as_secs_f32();
     let reach = if mover.radius > mover.speed * dt {
@@ -431,10 +449,20 @@ fn head(
     } else {
         mover.speed * dt
     };
-    let mut corner = pass(agent, mover, mesh, reach);
+    let pass_reach = if agent.corridor.is_empty() {
+        reach
+    } else {
+        mover.speed * dt
+    };
+    let mut corner = pass(agent, mover, mesh, pass_reach);
     if corner + 1 == CORNERS && cut_short(agent, mesh) {
         plan(agent, mover.position, mesh, search);
-        corner = pass(agent, mover, mesh, reach);
+        let pass_reach = if agent.corridor.is_empty() {
+            reach
+        } else {
+            mover.speed * dt
+        };
+        corner = pass(agent, mover, mesh, pass_reach);
     }
     let Some(last) = agent.corners.len().checked_sub(1) else {
         agent.arrived = false;
@@ -466,7 +494,151 @@ fn head(
     way * (speed / distance)
 }
 
-/// Replans `agent`'s corners from `from` to its destination, at most [`CORNERS`] of them.
+/// Reconstructs `agent.corridor` on `new_mesh` statelessly from `(from, agent.corners,
+/// agent.corner, to)` without running A*.
+///
+/// Walks each segment along `[from, agent.corners[corner..]]` by deterministic grid DDA, verifying
+/// that the snapped goal still matches the path's last corner, every cell is walkable within step
+/// height, and consecutive polygons connect via portals. On success, copies the walked corridor
+/// into `agent.corridor` in-place and sets `agent.planned = planned`.
+fn rehydrate_corridor(
+    agent: &mut NavAgent,
+    from: Vec3,
+    to: Vec3,
+    new_mesh: &NavMesh,
+    planned: u64,
+) -> bool {
+    let start_corner = agent.corner as usize;
+    let Some(&last_corner) = agent.corners.last() else {
+        return false;
+    };
+    if start_corner >= agent.corners.len() {
+        return false;
+    }
+    let Some((goal_poly, goal_at)) = new_mesh.snap(to) else {
+        return false;
+    };
+    let dx = goal_at.x - last_corner.x;
+    let dz = goal_at.z - last_corner.z;
+    let close_across = dx * dx + dz * dz <= 1e-6;
+    let close_y = (goal_at.y - last_corner.y).abs() <= new_mesh.step_height;
+    if !(close_across && close_y) {
+        return false;
+    }
+    let Some((start_poly, start_at)) = new_mesh.snap(from) else {
+        return false;
+    };
+    let mut state = CorridorWalk {
+        cell: new_mesh.cell_in(start_poly, across(start_at)),
+        poly: start_poly,
+        floor: start_at.y,
+    };
+    let mut buf = [0u32; CORRIDOR];
+    buf[0] = start_poly;
+    let mut len = 1usize;
+    let mut seg_from = start_at;
+    for &seg_to in &agent.corners[start_corner..] {
+        if !new_mesh.walk_corridor_segment(seg_from, seg_to, &mut state, &mut buf, &mut len) {
+            return false;
+        }
+        seg_from = seg_to;
+    }
+    if state.poly != goal_poly {
+        let goal_cell = new_mesh.cell_in(goal_poly, across(goal_at));
+        if !new_mesh.step_corridor_to(goal_cell, &mut state, &mut buf, &mut len) {
+            return false;
+        }
+    }
+    if len == 0 || buf[len - 1] != goal_poly {
+        return false;
+    }
+    agent.corridor.clear();
+    agent
+        .corridor
+        .reserve(CORRIDOR.saturating_sub(agent.corridor.len()));
+    agent.corridor.extend_from_slice(&buf[..len]);
+    agent.planned = planned;
+    true
+}
+
+/// Maintains `agent.corridor` from current position `from` toward `to` and pulls corners taut.
+///
+/// Trims passed polygons when inside the corridor, prepends/trims when one portal-adjacent
+/// polygon off, replans when two or more polygons off or a truncated corridor drops to half
+/// capacity, and re-funnels `agent.corners` from `from`.
+fn update_corridor(
+    agent: &mut NavAgent,
+    from: Vec3,
+    to: Vec3,
+    mesh: &NavMesh,
+    search: &mut Search,
+) {
+    let Some((cur_poly, cur_at)) = mesh.snap(from) else {
+        return;
+    };
+    let Some((goal_poly, goal_at)) = mesh.snap(to) else {
+        plan(agent, from, Some(mesh), search);
+        return;
+    };
+    if let Some(pos) = agent.corridor.iter().rposition(|&p| p == cur_poly) {
+        if pos > 0 {
+            agent.corridor.drain(..pos);
+        }
+    } else if let Some(idx) = agent
+        .corridor
+        .iter()
+        .rposition(|&p| mesh.portal_between(cur_poly, p).is_some())
+    {
+        if idx == 0 {
+            if agent.corridor.len() >= CORRIDOR {
+                agent.corridor.pop();
+            }
+            agent.corridor.insert(0, cur_poly);
+        } else {
+            agent.corridor[idx - 1] = cur_poly;
+            if idx > 1 {
+                agent.corridor.drain(..idx - 1);
+            }
+        }
+    } else {
+        plan(agent, from, Some(mesh), search);
+        return;
+    }
+    let truncated = agent.corridor.last() != Some(&goal_poly);
+    if truncated && agent.corridor.len() <= CORRIDOR / 2 {
+        plan(agent, from, Some(mesh), search);
+        return;
+    }
+    let funnel_to = if truncated {
+        let end_poly = *agent.corridor.last().expect("corridor non-empty");
+        if (end_poly as usize) >= mesh.polygons.len() {
+            plan(agent, from, Some(mesh), search);
+            return;
+        }
+        let mid = mesh.middle(end_poly);
+        Vec3::new(mid.x, mesh.floor_in(end_poly, mid), mid.y)
+    } else {
+        goal_at
+    };
+    agent
+        .corners
+        .reserve(CORNERS.saturating_sub(agent.corners.len()));
+    if !mesh.funnel_corridor(
+        search,
+        &agent.corridor,
+        cur_at,
+        funnel_to,
+        &mut agent.corners,
+        CORNERS,
+    ) {
+        plan(agent, from, Some(mesh), search);
+        return;
+    }
+    agent.corner = 0;
+}
+
+/// Replans `agent`'s corners and corridor from `from` to its destination, at most [`CORNERS`]
+/// corners and [`CORRIDOR`] polygons.
 ///
 /// Returns whether a path joins them, or `None` without a destination or `mesh`.
 fn plan(
@@ -478,8 +650,17 @@ fn plan(
     agent.corner = 0;
     agent.corners.clear();
     agent.corners.reserve(CORNERS);
+    agent.corridor.clear();
+    agent.corridor.reserve(CORRIDOR);
     let (to, mesh) = (agent.destination?, mesh?);
-    Some(mesh.find_path(search, (from, to), &mut agent.corners, CORNERS))
+    Some(mesh.find_path_corridor(
+        search,
+        (from, to),
+        &mut agent.corners,
+        CORNERS,
+        &mut agent.corridor,
+        CORRIDOR,
+    ))
 }
 
 /// Heads flowing `agent` down its destination's flow field from where `mover` is, and gives its
@@ -502,6 +683,7 @@ fn follow(
 ) -> (Vec2, f32) {
     agent.corner = 0;
     agent.corners.clear();
+    agent.corridor.clear();
     agent.arrived = false;
     agent.planned = mover.flow;
     let (Some(destination), Some(mesh)) = (agent.destination, mesh) else {
@@ -577,7 +759,7 @@ fn cut_short(agent: &NavAgent, mesh: Option<&NavMesh>) -> bool {
     else {
         return false;
     };
-    let snapped = mesh.nearest(to, mesh.height);
+    let snapped = mesh.snap(to);
     agent.corners.len() == CORNERS && snapped.is_none_or(|(_, to)| to != last)
 }
 
@@ -678,22 +860,33 @@ fn apply_flat(world: &mut World, mesh: Option<&NavMesh>, mover: &Mover) {
 /// Where an agent at `at` that nothing else moves goes by `step` across.
 ///
 /// It goes along the navmesh, its height following the floor, and is kept to the mesh. A step off
-/// the mesh goes to the mesh's nearest point within the step's length on a floor it steps onto,
-/// sliding along the edge. If there's no such point, the agent stays put. Without a floor under it,
-/// or a mesh, it goes straight on at its height.
-fn walk(mesh: Option<&NavMesh>, at: Vec3, step: Vec2) -> Vec3 {
+/// its floor snaps to the nearest mesh point on that floor (sliding along the edge instead of
+/// sticking or dropping to a lower floor). Already off-mesh, it snaps onto the nearest mesh point
+/// unboundedly. Without a mesh, or on an empty mesh, it goes straight on at its height.
+pub(super) fn walk(mesh: Option<&NavMesh>, at: Vec3, step: Vec2) -> Vec3 {
     let there = Vec3::new(at.x + step.x, at.y, at.z + step.y);
-    let Some((mesh, floor)) = mesh.and_then(|mesh| Some((mesh, mesh.floor_under(at)?))) else {
+    let Some(mesh) = mesh else {
         return there;
     };
-    if let Some(next) = mesh.floor_near(across(there), floor) {
-        return Vec3::new(there.x, at.y + (next - floor), there.z);
-    }
-    let wanted = Vec3::new(there.x, floor, there.z);
-    match mesh.nearest(wanted, step.length()) {
-        Some((_, onto)) if (onto.y - floor).abs() <= mesh.step_height => {
-            Vec3::new(onto.x, at.y + (onto.y - floor), onto.z)
+    if let Some(floor) = mesh.floor_under(at) {
+        if let Some(next) = mesh.floor_near(across(there), floor) {
+            return Vec3::new(there.x, at.y + (next - floor), there.z);
         }
-        _ => at,
+        let wanted = Vec3::new(there.x, floor, there.z);
+        return match mesh.nearest_on_floor(wanted, floor, step.length()) {
+            Some((_, onto)) => Vec3::new(onto.x, at.y + (onto.y - floor), onto.z),
+            None => at,
+        };
+    }
+    match mesh.nearest_unbounded(there) {
+        Some((_, onto)) => {
+            let y = if mesh.stands(at, onto.y) {
+                at.y
+            } else {
+                onto.y
+            };
+            Vec3::new(onto.x, y, onto.z)
+        }
+        None => there,
     }
 }

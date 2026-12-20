@@ -5594,7 +5594,7 @@ fn multi_tick_batch_drains_side_effects_across_step_rewind() {
         });
         cx.player.queued.push(PlayerInput::Action {
             player: 0,
-            action: "Held".to_owned(),
+            action: "Held".into(),
             value: Vec2::X,
         });
         let mut stack = Stack::default();

@@ -55,7 +55,10 @@ pub mod transform;
 pub use billboard::Billboard;
 pub use cell_state::{Cell, Cells, Streamed, StreamingSource, WorldCells};
 #[doc(inline)]
-pub use ecs::{Bundle, Component, Deferred, Entity, EntityId, Parent, Query, Resource, World};
+pub use ecs::{
+    Bundle, Component, Deferred, Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, Query, Resource,
+    World,
+};
 pub use environment::Environment;
 pub use light::{Light, LightKind};
 pub use models::{Model, ModelNode, ModelRoot};

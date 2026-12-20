@@ -7,8 +7,8 @@ use std::mem;
 
 use gg_core::Result;
 
-use super::query::{Query, QueryIterMut};
-use super::{Bundle, Entity, World, Writable};
+use super::query::{self, Query, QueryIterMut};
+use super::{Bundle, Entity, World, Writable, bump_write};
 use crate::codes;
 
 /// Spawns, despawns, inserts and removes queued for the world, applied in the order queued.
@@ -251,6 +251,8 @@ impl World {
     ///
     /// If `Q` names a component twice.
     pub fn query_deferred<Q: Query>(&mut self) -> (QueryIterMut<'_, Q>, &mut Deferred) {
+        let writes = &mut self.component_writes;
+        query::for_each_written::<Q>(&self.components, |id| bump_write(writes, id));
         let query = QueryIterMut::new(
             &mut self.tables,
             &self.by_component,

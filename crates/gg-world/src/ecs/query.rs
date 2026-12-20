@@ -10,7 +10,7 @@ use std::slice;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use super::MOST;
-use super::query_cache::{CachedTables, NonEmptyTables, QueryCache, QueryKey, SPARSE_CAP};
+use super::query_cache::{CachedTables, DenseCursor, QueryCache, QueryKey, SPARSE_CAP, TableBits};
 use super::table::{
     AnyColumn, Changed, ComponentId, Components, Reached, RowMark, RowMarks, Table,
 };
@@ -50,95 +50,27 @@ pub trait Query: seal::Query {}
 )]
 pub trait ReadOnlyQuery: Query + seal::ReadOnlyQuery {}
 
-/// Cursor walking a two-level bitset (or intersection of two) in ascending table index order.
-#[derive(Default)]
-struct DenseCursor {
-    sum_idx: usize,
-    sum_bits: u64,
-    word_base: usize,
-    word_bits: u64,
-    cur_word: usize,
-}
-
-impl DenseCursor {
-    #[inline]
-    fn next_single(&mut self, words: &[u64], summary: &[u64]) -> Option<usize> {
-        loop {
-            if self.word_bits != 0 {
-                let bit = self.word_bits.trailing_zeros() as usize;
-                self.word_bits &= self.word_bits - 1;
-                return Some((self.cur_word << 6) | bit);
-            }
-            while self.sum_bits == 0 {
-                if self.sum_idx >= summary.len() {
-                    return None;
-                }
-                self.sum_bits = summary[self.sum_idx];
-                self.word_base = self.sum_idx << 6;
-                self.sum_idx += 1;
-            }
-            let sbit = self.sum_bits.trailing_zeros() as usize;
-            self.sum_bits &= self.sum_bits - 1;
-            self.cur_word = self.word_base | sbit;
-            self.word_bits = words[self.cur_word];
-        }
-    }
-
-    #[inline]
-    fn next_and(
-        &mut self,
-        a_words: &[u64],
-        a_summary: &[u64],
-        b_words: &[u64],
-        b_summary: &[u64],
-    ) -> Option<usize> {
-        let sum_len = a_summary.len().min(b_summary.len());
-        let words_len = a_words.len().min(b_words.len());
-        loop {
-            if self.word_bits != 0 {
-                let bit = self.word_bits.trailing_zeros() as usize;
-                self.word_bits &= self.word_bits - 1;
-                return Some((self.cur_word << 6) | bit);
-            }
-            while self.sum_bits == 0 {
-                if self.sum_idx >= sum_len {
-                    return None;
-                }
-                self.sum_bits = a_summary[self.sum_idx] & b_summary[self.sum_idx];
-                self.word_base = self.sum_idx << 6;
-                self.sum_idx += 1;
-            }
-            let sbit = self.sum_bits.trailing_zeros() as usize;
-            self.sum_bits &= self.sum_bits - 1;
-            self.cur_word = self.word_base | sbit;
-            if self.cur_word < words_len {
-                self.word_bits = a_words[self.cur_word] & b_words[self.cur_word];
-            }
-        }
-    }
-}
-
 enum TableScan<'w> {
     Empty,
     NonEmpty {
         tables: &'w [Table],
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         cursor: DenseCursor,
     },
     Slice {
         tables: &'w [Table],
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         indices: slice::Iter<'w, u32>,
     },
     CachedSparse {
         tables: &'w [Table],
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         cached: Arc<CachedTables>,
         pos: usize,
     },
     CachedDense {
         tables: &'w [Table],
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         cached: Arc<CachedTables>,
         cursor: DenseCursor,
     },
@@ -154,7 +86,7 @@ impl<'w> TableScan<'w> {
                 non_empty,
                 cursor,
             } => {
-                let idx = cursor.next_single(non_empty.words(), non_empty.summary())?;
+                let idx = cursor.next_one(non_empty)?;
                 Some(&tables[idx])
             }
             Self::Slice {
@@ -197,8 +129,12 @@ impl<'w> TableScan<'w> {
                 let CachedTables::Dense { words, summary } = &**cached else {
                     unreachable!("CachedDense holds CachedTables::Dense");
                 };
-                let idx =
-                    cursor.next_and(words, summary, non_empty.words(), non_empty.summary())?;
+                let idx = cursor.next_and_slices(
+                    words,
+                    summary,
+                    non_empty.words(),
+                    non_empty.summary(),
+                )?;
                 Some(&tables[idx])
             }
         }
@@ -210,13 +146,13 @@ enum TableScanMut<'w> {
     NonEmpty {
         tables: &'w mut [Table],
         offset: usize,
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         cursor: DenseCursor,
     },
     Slice {
         tables: &'w mut [Table],
         offset: usize,
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         indices: slice::Iter<'w, u32>,
     },
     Dense {
@@ -224,7 +160,7 @@ enum TableScanMut<'w> {
         offset: usize,
         cached_words: &'w [u64],
         cached_summary: &'w [u64],
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         cursor: DenseCursor,
     },
 }
@@ -254,7 +190,7 @@ impl<'w> TableScanMut<'w> {
                 non_empty,
                 cursor,
             } => {
-                let target = cursor.next_single(non_empty.words(), non_empty.summary())?;
+                let target = cursor.next_one(non_empty)?;
                 Some(Self::take_table(tables, offset, target))
             }
             Self::Slice {
@@ -279,7 +215,7 @@ impl<'w> TableScanMut<'w> {
                 non_empty,
                 cursor,
             } => {
-                let target = cursor.next_and(
+                let target = cursor.next_and_slices(
                     cached_words,
                     cached_summary,
                     non_empty.words(),
@@ -316,7 +252,7 @@ impl<'w, Q: ReadOnlyQuery> QueryIter<'w, Q> {
         tables: &'w [Table],
         by_component: &'w [Vec<u32>],
         components: &Components,
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         query_cache: &RwLock<QueryCache>,
     ) -> Self {
         Q::check();
@@ -359,7 +295,7 @@ impl<'w, Q: ReadOnlyQuery> QueryIter<'w, Q> {
     fn cached_scan(
         tables: &'w [Table],
         by_component: &'w [Vec<u32>],
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         query_cache: &RwLock<QueryCache>,
         key: QueryKey,
     ) -> TableScan<'w> {
@@ -397,7 +333,7 @@ impl<'w, Q: Query> QueryIterMut<'w, Q> {
         tables: &'w mut [Table],
         by_component: &'w [Vec<u32>],
         components: &Components,
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         query_cache: &'w mut RwLock<QueryCache>,
         tick: u64,
     ) -> Self {
@@ -444,7 +380,7 @@ impl<'w, Q: Query> QueryIterMut<'w, Q> {
     fn cached_scan(
         tables: &'w mut [Table],
         by_component: &'w [Vec<u32>],
-        non_empty: &'w NonEmptyTables,
+        non_empty: &'w TableBits,
         query_cache: &'w mut RwLock<QueryCache>,
         key: QueryKey,
     ) -> TableScanMut<'w> {
@@ -586,7 +522,8 @@ pub(super) fn row<'w, Q: ReadOnlyQuery>(
 }
 
 /// [`row`] with `&mut T` terms, whose columns are marked changed at `tick`, at that row only, and
-/// `Mut<T>` terms, which mark it as it's written.
+/// `Mut<T>` terms, which mark it as it's written. Calls `on_write` for each writable component ID
+/// when the table matches.
 ///
 /// # Panics
 ///
@@ -596,10 +533,28 @@ pub(super) fn row_mut<'w, Q: Query>(
     components: &Components,
     row: usize,
     tick: u64,
+    on_write: impl FnMut(ComponentId),
 ) -> Option<Q::Item<'w>> {
     Q::check();
     let needs = Q::needs(components).filter(|&needs| Q::matches(needs, table))?;
+    Q::for_each_written_id(needs, on_write);
     Some(Q::row_mut(needs, table, row, tick))
+}
+
+/// Calls `on_write` for each component ID that query `Q` can mutate (`&mut T` or `Mut<T>`) when
+/// every component `Q` requires is registered.
+///
+/// # Panics
+///
+/// If `Q` names a component twice.
+pub(super) fn for_each_written<Q: Query>(
+    components: &Components,
+    on_write: impl FnMut(ComponentId),
+) {
+    Q::check();
+    if let Some(needs) = Q::needs(components) {
+        Q::for_each_written_id(needs, on_write);
+    }
 }
 
 /// Calls `f` on each of the `len` rows of `slices`.
@@ -643,6 +598,9 @@ mod seal {
 
         /// Canonical cache key of required and registered excluded component IDs.
         fn query_key(needs: Self::Needs) -> QueryKey;
+
+        /// Calls `f` for each component ID that this query can mutate (`&mut T` or `Mut<T>`).
+        fn for_each_written_id(needs: Self::Needs, f: impl FnMut(ComponentId));
 
         fn matches(needs: Self::Needs, table: &Table) -> bool;
 
@@ -727,6 +685,11 @@ mod seal {
 
         /// Component ID excluded on every matching table, if this term excludes a registered one.
         fn excluded_id(_need: Self::Need) -> Option<ComponentId> {
+            None
+        }
+
+        /// Component ID that this term can mutate (`&mut T` or `Mut<T>`), if any.
+        fn written_id(_need: Self::Need) -> Option<ComponentId> {
             None
         }
 
@@ -836,6 +799,10 @@ impl<T: Writable> Term for &mut T {
     }
 
     fn required_id(need: ComponentId) -> Option<ComponentId> {
+        Some(need)
+    }
+
+    fn written_id(need: ComponentId) -> Option<ComponentId> {
         Some(need)
     }
 
@@ -977,6 +944,10 @@ impl<T: Writable> Term for Mut<T> {
     }
 
     fn required_id(need: ComponentId) -> Option<ComponentId> {
+        Some(need)
+    }
+
+    fn written_id(need: ComponentId) -> Option<ComponentId> {
         Some(need)
     }
 
@@ -1154,6 +1125,12 @@ macro_rules! term_query {
                     exc_len += 1;
                 }
                 QueryKey::from_slices(&req[..req_len], &exc[..exc_len])
+            }
+
+            fn for_each_written_id(needs: Self::Needs, mut f: impl FnMut(ComponentId)) {
+                if let Some(id) = <$term as Term>::written_id(needs) {
+                    f(id);
+                }
             }
 
             fn matches(needs: Self::Needs, table: &Table) -> bool {
@@ -1339,6 +1316,14 @@ macro_rules! tuple_query {
                     }
                 )+
                 QueryKey::from_slices(&req[..req_len], &exc[..exc_len])
+            }
+
+            fn for_each_written_id(needs: Self::Needs, mut f: impl FnMut(ComponentId)) {
+                $(
+                    if let Some(id) = $T::written_id(needs.$i) {
+                        f(id);
+                    }
+                )+
             }
 
             fn matches(needs: Self::Needs, table: &Table) -> bool {

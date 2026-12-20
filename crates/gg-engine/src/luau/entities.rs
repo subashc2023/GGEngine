@@ -99,8 +99,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             }
         }
         if let Some(held) = &shared.held {
-            let writes_any = held.grant.iter().any(|c| matches!(c, Capability::Write(_)));
-            if !writes_any {
+            if !held.grant.writes_any() {
                 let what = "spawning an entity";
                 return Err(fail(
                     codes::MOD_UNGRANTED,
@@ -181,11 +180,13 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             fail(error.code(), message)
         })?;
         // What the spawn made past its count: a prefab's instance, whose entities are found only as
-        // it spawns, the room its numbers call for, as a sand grid's size does, and the tables its
-        // entities made. Past the world's room, the spawn is undone, and the tables stay counted.
+        // it spawns, the room its numbers call for, as a sand grid's size does, unmade fog/navmesh
+        // allocations, and the tables its entities made. Past the world's room, the spawn is
+        // undone, and the tables stay counted.
         let made = room::added(shared, &world, |world, kept| {
             let tree = world.measure_tree(kept, spawned).saturating_sub(counted);
             tree.saturating_add(world.tables_bytes_from(tables))
+                .saturating_add(room::tree_extra_bytes(world, spawned))
         });
         if let Err(error) = made {
             let undone = world.despawn(spawned);
@@ -259,12 +260,20 @@ fn add(lua: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Resu
             fail(error.code(), message)
         };
         let value = made(&world, &component, &fields).map_err(|error| about(&world, error))?;
+        let before_extra = if shared.held.is_some() {
+            room::tree_extra_bytes(&world, entity)
+        } else {
+            0
+        };
         let added = world.add_named(entity, &component, &value);
         added.map_err(|error| about(&world, error))?;
         let id = world.component_named(&component).expect("added");
-        // What the component holds past its count, as for a spawn, undone past the world's room.
+        // What the component holds past its count (and any newly-induced fog/navmesh allocation),
+        // as for a spawn, undone past the world's room.
         let made = room::added(shared, &world, |world, kept| {
-            world.row_bytes(kept, entity, id).saturating_sub(counted)
+            let row = world.row_bytes(kept, entity, id).saturating_sub(counted);
+            let extra = room::tree_extra_bytes(world, entity).saturating_sub(before_extra);
+            row.saturating_add(extra)
         });
         if let Err(error) = made {
             let undone = world.remove_named(entity, &component);
@@ -318,12 +327,35 @@ fn remove(lua: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
         if world.component_named(&component).is_none() {
             finding::pay_unknown(lua, &world, &component)?;
         }
+        // Removing `Transform` from a down-scaled entity or ancestor resets its scale to 1, which
+        // can grow a `NavMeshVolume` or `NavMeshVolume2D` subtree's baked columns.
+        let tracked = shared.held.is_some().then(|| {
+            let id = world.component_named(&component)?;
+            if world.component::<Transform>() != Some(id) || !room::tracks_extra(&world, entity, id)
+            {
+                return None;
+            }
+            let was = world.get::<Transform>(entity).copied()?;
+            Some((was, room::tree_extra_bytes(&world, entity)))
+        });
         world.remove_named(entity, &component).map_err(|error| {
             let entity = named(&world, entity);
             let component = shown(component.as_bytes());
             let message = format!("can't take `{component}` away from entity {entity}: {error:#}");
             fail(error.code(), message)
-        })
+        })?;
+        if let Some((was, before_extra)) = tracked.flatten() {
+            let more = room::tree_extra_bytes(&world, entity).saturating_sub(before_extra);
+            if more > 0
+                && let Err(error) = room::added(shared, &world, |_, _| more)
+            {
+                world
+                    .insert(entity, was)
+                    .expect("a transform just taken away is put back");
+                return Err(error);
+            }
+        }
+        Ok(())
     })
 }
 

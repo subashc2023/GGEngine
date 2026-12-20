@@ -12,7 +12,9 @@ use std::ops::Range;
 use gg_core::math::Vec2;
 
 use crate::host::{Align, FontId, Measure, Rect};
-use crate::node::{Highlight, Kind, Life, Look, Measured, Node, Part, Role, Size, Tree, Widget};
+use crate::node::{
+    Highlight, Kind, Leaving, Life, Look, Measured, Node, Part, Role, Size, Tree, Widget,
+};
 use crate::value::MOST_UNITS;
 use crate::widgets;
 
@@ -47,8 +49,18 @@ pub(crate) struct Laid {
     settled: Vec<Settled>,
     /// The broken texts of the layout before, which those that stay are copied from.
     before: String,
+    /// The soft breaks of the layout before, which those that stay are copied from.
+    before_soft: Vec<u32>,
     /// A text on its way to being measured or cut.
     pub(crate) scratch: String,
+    /// Inherited parent scales for parentless roots in the leaving tree, indexed by node.
+    root_scales: Vec<f32>,
+    /// Visual selection rectangles in `base` coordinates for `Part::Selection` nodes.
+    pub(crate) selection_spans: Vec<Rect>,
+    /// Each node's range into `selection_spans`.
+    pub(crate) selection_ranges: Vec<Range<u32>>,
+    /// Reusable scratch buffer for `Measure::selection`.
+    pub(crate) selection_scratch: Vec<(f32, f32)>,
 }
 
 impl Laid {
@@ -79,6 +91,14 @@ impl Laid {
     /// The scroll whose edges `node` fades at, if it's in one that fades.
     pub(crate) fn fades(&self, node: usize) -> Option<usize> {
         self.settled[node].fades.map(|scroll| scroll as usize)
+    }
+
+    /// Visual selection rectangles in `base` coordinates for `Part::Selection` node `i`.
+    pub(crate) fn selection_spans(&self, i: usize) -> &[Rect] {
+        let Some(range) = self.selection_ranges.get(i) else {
+            return &[];
+        };
+        &self.selection_spans[range.start as usize..range.end as usize]
     }
 }
 
@@ -377,6 +397,9 @@ fn swap_sizes(tree: &mut Tree) -> bool {
 /// Sizes and places everything for the texts as they show.
 fn pass(tree: &mut Tree, measure: &mut dyn Measure) {
     let count = tree.nodes.len();
+    tree.laid.selection_spans.clear();
+    tree.laid.selection_ranges.clear();
+    tree.laid.selection_ranges.resize(count, 0..0);
     for axis in 0..2 {
         for i in (0..count).rev() {
             if tree.laid.stands[i] != Stands::Out {
@@ -409,10 +432,22 @@ fn begin(tree: &mut Tree, view: Vec2) {
     laid.wants.resize(count, [Want::default(); 2]);
     std::mem::swap(&mut tree.wrapped, &mut laid.before);
     tree.wrapped.clear();
+    std::mem::swap(&mut tree.soft_breaks, &mut laid.before_soft);
+    tree.soft_breaks.clear();
     for (i, node) in tree.nodes.iter().enumerate() {
+        let prev_soft = std::mem::replace(&mut tree.line_soft[i], 0..0);
         tree.lines[i] = tree.lines[i].take().and_then(|lines| {
             let kept = laid.before.get(lines.start as usize..lines.end as usize)?;
-            Some(append(&mut tree.wrapped, |into| into.push_str(kept)))
+            let range = append(&mut tree.wrapped, |into| into.push_str(kept));
+            if let Some(soft) = laid
+                .before_soft
+                .get(prev_soft.start as usize..prev_soft.end as usize)
+            {
+                let start = tree.soft_breaks.len() as u32;
+                tree.soft_breaks.extend_from_slice(soft);
+                tree.line_soft[i] = start..tree.soft_breaks.len() as u32;
+            }
+            Some(range)
         });
         let above = node
             .parent
@@ -787,6 +822,20 @@ impl Face {
         }
     }
 
+    fn measure_wrapped(&self, measure: &mut dyn Measure, text: &str, soft_breaks: &[u32]) -> Vec2 {
+        match self.size > 0.0 {
+            true => tame(measure.measure_wrapped(
+                text,
+                soft_breaks,
+                self.font,
+                self.size,
+                self.tracking,
+                self.line,
+            )),
+            false => Vec2::ZERO,
+        }
+    }
+
     fn wrap(&self, measure: &mut dyn Measure, text: &str, width: f32, into: &mut String) {
         match self.size > 0.0 {
             true => measure.wrap(text, self.font, self.size, self.tracking, width, into),
@@ -803,6 +852,32 @@ impl Face {
         let across = measure.caret(text, self.font, self.size, self.tracking, at);
         tame(Vec2::splat(across)).x
     }
+
+    /// Appends the visual selection spans of bytes `range` in a single-line `text` to `into`.
+    pub(crate) fn selection(
+        &self,
+        measure: &mut dyn Measure,
+        text: &str,
+        range: Range<usize>,
+        into: &mut Vec<(f32, f32)>,
+    ) {
+        into.clear();
+        if self.size <= 0.0 || range.start >= range.end {
+            return;
+        }
+        let start = text.floor_char_boundary(range.start);
+        let end = text.floor_char_boundary(range.end);
+        if start >= end {
+            return;
+        }
+        measure.selection(text, self.font, self.size, self.tracking, start..end, into);
+        for (lo, hi) in into.iter_mut() {
+            let lo_t = tame(Vec2::splat(*lo)).x;
+            let hi_t = tame(Vec2::splat(*hi)).x;
+            (*lo, *hi) = (lo_t.min(hi_t), lo_t.max(hi_t));
+        }
+        into.retain(|(lo, hi)| hi > lo);
+    }
 }
 
 /// What node `i` says, no line broken.
@@ -817,6 +892,16 @@ pub(crate) fn broken_text(tree: &Tree, i: usize) -> &str {
     let lines = tree.lines[i].as_ref();
     let lines = lines.and_then(|at| tree.wrapped.get(at.start as usize..at.end as usize));
     lines.unwrap_or_else(|| said(tree, i))
+}
+
+/// Soft-break byte offsets for node `i`'s wrapped text, relative to [`broken_text`].
+pub(crate) fn soft_breaks(tree: &Tree, i: usize) -> &[u32] {
+    let Some(range) = tree.line_soft.get(i) else {
+        return &[];
+    };
+    tree.soft_breaks
+        .get(range.start as usize..range.end as usize)
+        .unwrap_or_default()
 }
 
 /// What text `i` asks for along `axis`, its padding left out.
@@ -849,7 +934,7 @@ fn breaks(tree: &Tree, i: usize) -> (bool, u32) {
 
 /// Whether `text` has more than `most` lines of its own.
 fn too_long(text: &str, most: u32) -> bool {
-    most > 0 && text.split('\n').nth(most as usize).is_some()
+    most > 0 && text.split(['\n', '\u{2028}']).nth(most as usize).is_some()
 }
 
 /// Measures text `i`, unless it's as it was measured last.
@@ -872,13 +957,23 @@ fn read(tree: &mut Tree, measure: &mut dyn Measure, i: usize) {
     let natural = match said(tree, i) {
         text if too_long(text, broke.1) => {
             shown.clear();
-            cut(&face, measure, text, broke.1, f32::INFINITY, &mut shown);
+            cut(
+                &face,
+                measure,
+                text,
+                None,
+                broke.1,
+                f32::INFINITY,
+                &mut shown,
+                None,
+            );
             face.measure(measure, &shown)
         }
         text => face.measure(measure, text),
     };
     tree.laid.scratch = shown;
     tree.lines[i] = None;
+    tree.line_soft[i] = 0..0;
     tree.measured[i] = Measured {
         version,
         font: face.font,
@@ -943,6 +1038,7 @@ fn broken(tree: &mut Tree, measure: &mut dyn Measure, i: usize, room: f32) -> f3
         (tree.measured[i].within, tree.measured[i].is) = (within, natural);
         if !too_long(said(tree, i), most) {
             tree.lines[i] = None;
+            tree.line_soft[i] = 0..0;
             return natural.y;
         }
     }
@@ -951,27 +1047,50 @@ fn broken(tree: &mut Tree, measure: &mut dyn Measure, i: usize, room: f32) -> f3
     }
     let face = Face::of(tree, i);
     let mut into = std::mem::take(&mut tree.wrapped);
+    let mut soft_into = std::mem::take(&mut tree.soft_breaks);
     let mut broken = std::mem::take(&mut tree.laid.scratch);
     let text = said(tree, i);
+    let soft_start = soft_into.len() as u32;
     let lines = append(&mut into, |into| {
         if most == 0 {
+            let out_start = into.len();
             face.wrap(measure, text, within, into);
+            let wrapped = &into[out_start..];
+            let orig = text.as_bytes();
+            for (b, &byte) in wrapped.as_bytes().iter().enumerate() {
+                if byte == b'\n' && orig.get(b) != Some(&b'\n') {
+                    soft_into.push(b as u32);
+                }
+            }
             return;
         }
         broken.clear();
-        match wrap && !fits {
+        let did_wrap = wrap && !fits;
+        match did_wrap {
             true => face.wrap(measure, text, within, &mut broken),
             false => broken.push_str(text),
         }
-        cut(&face, measure, &broken, most, within, into);
+        cut(
+            &face,
+            measure,
+            &broken,
+            did_wrap.then_some(text),
+            most,
+            within,
+            into,
+            Some(&mut soft_into),
+        );
     });
+    let soft_range = soft_start..soft_into.len() as u32;
     // A rebuild may have dropped the lines of a text whose size it kept.
     if was != within && !fits {
-        let is = face.measure(measure, &into[lines.start as usize..]);
+        let soft = &soft_into[soft_range.start as usize..soft_range.end as usize];
+        let is = face.measure_wrapped(measure, &into[lines.start as usize..], soft);
         (tree.measured[i].within, tree.measured[i].is) = (within, is);
     }
-    (tree.wrapped, tree.laid.scratch) = (into, broken);
+    (tree.wrapped, tree.soft_breaks, tree.laid.scratch) = (into, soft_into, broken);
     tree.lines[i] = Some(lines);
+    tree.line_soft[i] = soft_range;
     tree.measured[i].is.y
 }
 
@@ -980,23 +1099,44 @@ const ELLIPSIS: &str = "\u{2026}";
 
 /// Appends the first `most` lines of `text` to `into`. One wider than `width`, and the last if more
 /// follow, ends in an ellipsis.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal layout helper threading optional soft-break tracking buffers"
+)]
 fn cut(
     face: &Face,
     measure: &mut dyn Measure,
     text: &str,
+    orig: Option<&str>,
     most: u32,
     width: f32,
     into: &mut String,
+    mut soft_out: Option<&mut Vec<u32>>,
 ) {
+    let out_start = into.len();
     let dots = face.measure(measure, ELLIPSIS).x;
-    let mut lines = text.split('\n');
+    let mut lines = text.split(['\n', '\u{2028}']);
+    let mut src_pos = 0usize;
     for at in 0..most {
         let Some(line) = lines.next() else {
             return;
         };
         if at > 0 {
+            let sep = src_pos;
+            let delim = text[sep..]
+                .chars()
+                .next()
+                .expect("split delimiter is present");
+            src_pos += delim.len_utf8();
+            if let Some(soft_out) = soft_out.as_deref_mut()
+                && (delim == '\u{2028}'
+                    || orig.is_some_and(|orig| orig.as_bytes().get(sep) != Some(&b'\n')))
+            {
+                soft_out.push((into.len() - out_start) as u32);
+            }
             into.push('\n');
         }
+        src_pos += line.len();
         let more = at + 1 == most && lines.clone().next().is_some();
         if !more && face.measure(measure, line).x <= width + SLACK {
             into.push_str(line);
@@ -1023,11 +1163,19 @@ fn cut(
     }
 }
 
-/// How far what's above `node` has moved it: scrolls, glides, offsets, and scales as they move its
-/// middle. For open options, how far they are from where layout had them.
+/// The accumulated scale of what's above `node`, or `1.0` for a root node.
+pub(crate) fn scale_above(tree: &Tree, node: usize) -> f32 {
+    tree.nodes[node]
+        .parent
+        .map_or(1.0, |above| tree.scales[above as usize])
+}
+
+/// How far what's above `node` has moved it, in `base` units before its parent's scale: scrolls,
+/// glides, offsets, and scales above it. For open options, how far they are from where layout had
+/// them.
 ///
-/// The leaving tree has none of what's above. So a subtree that goes there takes this into each
-/// `base`, and goes on from where it drew. It's 0 for a tree that hasn't settled.
+/// The leaving tree has none of what's above, and carries [`scale_above`] on its departure root.
+/// Shifting each leaving node's `base` by this vector preserves both its exact position and size.
 pub(crate) fn moved_above(tree: &Tree, node: usize) -> Vec2 {
     let base = tree.base[node];
     let Some(above) = tree.nodes[node].parent.map(|above| above as usize) else {
@@ -1037,7 +1185,12 @@ pub(crate) fn moved_above(tree: &Tree, node: usize) -> Vec2 {
     };
     let settled = tree.laid.settled.get(above);
     settled.map_or(Vec2::ZERO, |settled| {
-        base.middle() * (tree.scales[above] - 1.0) + settled.inner_shift
+        let scale = tree.scales[above];
+        if scale > 1e-6 {
+            settled.inner_shift / scale
+        } else {
+            Vec2::ZERO
+        }
     })
 }
 
@@ -1098,6 +1251,41 @@ pub(crate) fn pixels(pixel: f32) -> f32 {
 /// - A node without a parent keeps the clip it has: none in the tree, and in the leaving one what
 ///   clipped it as it left.
 pub(crate) fn settle(tree: &mut Tree, pixel: f32) {
+    settle_with_roots(tree, pixel, false);
+}
+
+/// Settles the leaving tree, applying each active departure's inherited parent scale to its root.
+pub(crate) fn settle_leaving(tree: &mut Tree, departures: &[Leaving], pixel: f32) {
+    let count = tree.nodes.len();
+    tree.laid.root_scales.clear();
+    tree.laid.root_scales.resize(count, 1.0);
+    for departure in departures {
+        if !departure.done && (departure.first as usize) < count {
+            tree.laid.root_scales[departure.first as usize] = departure.scale;
+        }
+    }
+    settle_with_roots(tree, pixel, true);
+}
+
+/// Transforms a single visual selection `span` (in `base` coordinates) of `Part::Selection` node
+/// `i` into settled canvas coordinates, matching [`settle`].
+pub(crate) fn settle_selection_span(tree: &Tree, i: usize, span: Rect, pixel: f32) -> Rect {
+    let pixel = pixels(pixel);
+    let scale = tree.scales[i];
+    let settled = tree.laid.settled[i];
+    let moved = |rect: Rect, scale: f32, shift: Vec2| Rect {
+        at: rect.at * scale + shift,
+        size: rect.size * scale,
+    };
+    let now = moved(span, scale, settled.shift);
+    if settled.still {
+        return on_pixels(now, pixel);
+    }
+    let rest = moved(span, settled.rest_scale, settled.rest_shift);
+    landing(now, rest, on_pixels(rest, pixel))
+}
+
+fn settle_with_roots(tree: &mut Tree, pixel: f32, use_roots: bool) {
     let _zone = gg_core::zone!("ui settle");
     let pixel = pixels(pixel);
     let count = tree.nodes.len();
@@ -1111,8 +1299,13 @@ pub(crate) fn settle(tree: &mut Tree, pixel: f32) {
         arrange(tree, i);
         let node = &tree.nodes[i];
         let look = &tree.shown[i];
-        let (mut scale, mut shift, mut opacity) = (1.0, Vec2::ZERO, 1.0);
-        let (mut rest_scale, mut rest_shift) = (1.0, Vec2::ZERO);
+        let root_scale = if use_roots {
+            tree.laid.root_scales[i]
+        } else {
+            1.0
+        };
+        let (mut scale, mut shift, mut opacity) = (root_scale, Vec2::ZERO, 1.0);
+        let (mut rest_scale, mut rest_shift) = (root_scale, Vec2::ZERO);
         let (mut still, mut fades, mut clip) = (true, None, tree.clips[i]);
         if let Some(above) = node.parent.map(|above| above as usize) {
             let settled = &tree.laid.settled[above];

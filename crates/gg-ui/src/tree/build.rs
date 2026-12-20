@@ -486,6 +486,7 @@ impl Builder<'_> {
         }
         self.came.push(kept);
         tree.lines.push(None);
+        tree.line_soft.push(0..0);
         let Some(was) = kept.map(|kept| kept as usize) else {
             tree.boxes.push(Box_::of(node.kind));
             tree.nodes.push(node);
@@ -721,6 +722,12 @@ impl Builder<'_> {
                 let start = wrapped.len() as u32;
                 wrapped.push_str(&self.old.wrapped[lines.start as usize..lines.end as usize]);
                 self.tree.lines[at as usize] = Some(start..wrapped.len() as u32);
+                let old_soft = &self.old.line_soft[was];
+                let soft_start = self.tree.soft_breaks.len() as u32;
+                self.tree.soft_breaks.extend_from_slice(
+                    &self.old.soft_breaks[old_soft.start as usize..old_soft.end as usize],
+                );
+                self.tree.line_soft[at as usize] = soft_start..self.tree.soft_breaks.len() as u32;
             }
             return false;
         }

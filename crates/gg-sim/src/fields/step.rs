@@ -5,13 +5,17 @@ use std::collections::HashMap;
 
 use super::cells::{FIELDS, FieldCells, Seen, order};
 use super::{FieldSource, FireRule, MOST, Matter, TileFields, Trades, UNIT};
-use crate::colony::grid::decks_of;
+use crate::colony::grid::{DOOR, Source, decks_of};
+use crate::colony::{GridRooms, RoomSync};
 use crate::ecs::Measure;
 use crate::tile_gen::{Generator, Maker, mix};
 use crate::tile_map::Lookup;
-use crate::tile_world::{AREA, ChunkKey, SIDE, TileWorld, chunk_corner, chunk_of, made_by, maker};
+use crate::tile_world::{
+    AREA, ChunkKey, SIDE, TileEdits, TileWorld, chunk_corner, chunk_of, made_by, maker,
+};
 use crate::{
-    Data, Entity, EntityId, Machine, Parent, PathGrid, Slope, Transform, World, WorldColony,
+    Data, Entity, EntityId, Machine, Parent, PathGrid, Slope, Sprite, Stands, Transform, World,
+    WorldColony,
 };
 
 /// Temperature's place among a chunk's fields.
@@ -45,6 +49,15 @@ const LEVEL: i32 = 1 << 16;
 /// The liquid a tile keeps, which no side takes: a 256th of a level, as surface tension holds a
 /// spill's edge. So a spill on flat ground stops spreading once its edge is that thin.
 const FILM: i32 = 1 << 8;
+
+/// Maximum residual liquid depth through which fire still burns (and boils off): twice [`FILM`].
+const DRY_FILM: i32 = FILM * 2;
+
+/// Temperature above which radiative heat loss applies, in 256ths of a degree (250°C).
+const RADIATE_AT: i64 = 250 * PARTS;
+
+/// Right-shift applied to `over * over` for per-tick radiative heat loss.
+const RADIATE_SHIFT: u32 = 20;
 
 /// Open ground's heat capacity, in 16ths.
 const GROUND: u16 = 16;
@@ -120,19 +133,17 @@ fn burns_of(matter: &[Matter], out: &mut Vec<Burn>) {
     }
 }
 
-/// A [`FireRule`] as a step reads it, beside the ambient temperature.
+/// A [`FireRule`] as a step reads it.
 struct Fire {
     /// The fuel a burning tile spends a tick, in 256ths: at least 1 for a rate above 0.
     spends: i64,
     /// What a unit of fuel gives, in 256ths: heat past open ground's degree, and gas.
     heat: i64,
     gas: i64,
-    /// The ambient temperature, in 256ths of a degree.
-    ambient: i64,
 }
 
 impl Fire {
-    fn of(rule: &FireRule, ambient: f32) -> Self {
+    fn of(rule: &FireRule) -> Self {
         // `as` makes NaN 0, alike on every platform.
         let rate = f64::from(rule.rate.clamp(0.0, 64.0));
         let spends = (rate * UNIT * f64::from(crate::Tick::SECONDS)).round() as i64;
@@ -141,7 +152,6 @@ impl Fire {
             spends: if rate > 0.0 { spends.max(1) } else { 0 },
             heat: given(rule.heat, 100_000.0),
             gas: given(rule.gas, 10_000.0),
-            ambient: (f64::from(ambient) * UNIT).round().clamp(-1e12, 1e12) as i64,
         }
     }
 }
@@ -180,7 +190,12 @@ impl<'w> Table<'w> {
         let solid = lookup.solid(symbol);
         let door = !solid && doors.contains(symbol);
         if let Some(at) = (matter.iter()).position(|matter| matter.over.contains(symbol)) {
-            return pack(&matter[at], door, u16::try_from(at + 1).unwrap_or(0));
+            let burns = if fuel_of(matter[at].fuel) > 0 {
+                u16::try_from(at + 1).unwrap_or(0)
+            } else {
+                0
+            };
+            return pack(&matter[at], door, burns);
         }
         match (solid, door) {
             (true, _) => pack(&Matter::WALL, door, 0),
@@ -208,6 +223,8 @@ struct Ground {
     height: [u8; AREA],
     /// Each tile's matter, as [`Packed::burns`] names it.
     burns: [u16; AREA],
+    /// A bit a tile whose `burns` came from its floor (`TileWorld::floors`) rather than its tile.
+    floor_burn: [u64; 16],
     /// A bit a door tile, row by row from the least bit.
     door: [u64; 16],
     /// A bit an outdoor tile.
@@ -227,6 +244,7 @@ impl Ground {
             capacity: [GROUND; AREA],
             height: [0; AREA],
             burns: [0; AREA],
+            floor_burn: [0; 16],
             door: [0; 16],
             outdoors: [0; 16],
             made: 0,
@@ -241,7 +259,8 @@ fn bit(bits: &[u64; 16], place: usize) -> bool {
     bits[place / 64] >> (place % 64) & 1 == 1
 }
 
-/// What the fields keep of a grid: its chunks' matter, and what fire reads of its matter.
+/// What the fields keep of a grid: its chunks' matter, what fire reads of its matter, and its
+/// footprint-free rooms for outdoor venting.
 struct GridFields {
     entity: Entity,
     /// Looked up, never iterated in an order that matters.
@@ -249,9 +268,10 @@ struct GridFields {
     /// Each matter's, in order, and the shape they were read at ([`shape_of`]).
     burns: Vec<Burn>,
     burns_shape: Option<u64>,
-    /// The `Colony` `rooms_reset` generation for which every held chunk in `cells.keys()` has
-    /// been seeded in `Colony`'s `Rooms` cache and `grounds`. `0` until seeded.
-    all_seeded_reset: u64,
+    /// Footprint-free rooms for outdoor venting on this grid.
+    rooms: GridRooms,
+    /// Nonzero stamp matching `Ground::rooms` while valid; `0` until seeded or without `PathGrid`.
+    rooms_gen: u64,
 }
 
 /// What the world's fields keep between ticks: each grid's chunks' matter, which tiles of them are
@@ -281,7 +301,9 @@ impl Measure for Fields {
     fn bytes(&self) -> usize {
         let grounds = self.grids.iter().map(|grid| {
             let each = size_of::<Ground>() + size_of::<(ChunkKey, Box<Ground>)>() + 1;
-            grid.grounds.capacity() * each + grid.burns.capacity() * size_of::<Burn>()
+            grid.grounds.capacity() * each
+                + grid.burns.capacity() * size_of::<Burn>()
+                + grid.rooms.bytes()
         });
         let scratch = &self.scratch;
         let buffers = scratch.values.capacity() * size_of::<[[i32; AREA]; FIELDS]>()
@@ -295,9 +317,9 @@ impl Measure for Fields {
 #[derive(Default)]
 struct Scratch {
     grids: Vec<(EntityId, Entity)>,
-    /// The doors walkers pass, in order.
+    /// The doors walkers or standing sprites opened, in order.
     doors: Vec<[i64; 2]>,
-    /// Chunks whose tiles or doors changed.
+    /// Chunks whose tiles, floors or doors changed.
     changed: Vec<ChunkKey>,
     /// The chunks this step steps, in order, and those beside them too.
     stepping: Vec<ChunkKey>,
@@ -318,11 +340,13 @@ struct Scratch {
     open: Vec<Box<Shares>>,
     /// Chunks a changed edge wakes.
     woken: Vec<ChunkKey>,
+    /// Chunks woken by post-flow liquid displacement off solid tiles.
+    displaced_woken: Vec<ChunkKey>,
     /// Grounds to let go: when last read, and the chunk.
     trim: Vec<(u64, (i32, i32))>,
-    /// Tiles whose fuel fire spent this step, and what each becomes.
-    burnt: Vec<([i64; 2], char)>,
-    /// Chunks whose rooms were invalidated since the last drain.
+    /// Tiles or floors whose fuel fire spent this step: `(tile, symbol, is_floor)`.
+    burnt: Vec<Burnt>,
+    /// Chunks whose rooms were invalidated in the latest `GridRooms::sync`.
     room_changes: Vec<ChunkKey>,
 }
 
@@ -346,9 +370,17 @@ fn edges_of(place: usize) -> impl Iterator<Item = usize> {
         .filter_map(|(at, on)| on.then_some(at))
 }
 
-/// A tile's temperature in degrees: `ambient` and its heat `value` over its `capacity`, in 16ths.
-pub(crate) fn degrees(ambient: f32, value: i32, capacity: u16) -> f64 {
-    f64::from(ambient) + f64::from(value) * 16.0 / f64::from(capacity) / UNIT
+/// `ambient` in 256ths of a degree, bounded to `[-MOST, MOST]`.
+pub(crate) fn ambient_256(ambient: f32) -> i32 {
+    let value = f64::from(ambient) * UNIT;
+    let value = if value.is_nan() { 0.0 } else { value.round() };
+    value.clamp(-f64::from(MOST), f64::from(MOST)) as i32
+}
+
+/// A tile's temperature in degrees: chunk `base` (in 256ths) and its heat `value` over its
+/// `capacity`, in 16ths.
+pub(crate) fn degrees(base: i32, value: i32, capacity: u16) -> f64 {
+    (f64::from(base) + f64::from(value) * 16.0 / f64::from(capacity)) / UNIT
 }
 
 /// The least field `field` holds: none of gas and liquid.
@@ -400,19 +432,26 @@ fn share(share: f32, most: f32) -> i64 {
 }
 
 /// Sets field `field` at place `place` of chunk `key` of `cells` to `value`, bounded, waking its
-/// chunk and the chunk across each edge it's on. Returns whether it changed.
+/// chunk and the chunk across each edge it's on. Initializes the chunk's `base` to `ambient` on a
+/// temperature write when `base` is `None`. Returns whether it changed.
 pub(crate) fn put(
     cells: &mut FieldCells,
     field: usize,
     key: ChunkKey,
     place: u16,
     value: i64,
+    ambient: i32,
 ) -> bool {
     let value = value.clamp(i64::from(least(field)), i64::from(MOST)) as i32;
     if cells.value(field, key, place) == value {
         return false;
     }
-    cells.change(key, |fields| fields[field][usize::from(place)] = value);
+    cells.change(key, |base, fields| {
+        if field == TEMPERATURE && base.is_none() {
+            *base = Some(ambient);
+        }
+        fields[field][usize::from(place)] = value;
+    });
     cells.wake(key);
     let sides = sides(key);
     for edge in edges_of(usize::from(place)) {
@@ -470,24 +509,28 @@ fn shape_of(world: &World, grid: Entity, fields: &TileFields, tiles: &TileWorld)
     for number in [fire.rate, fire.heat, fire.gas, fields.ambient] {
         add(u64::from(number.to_bits()) ^ 0xa00);
     }
-    state
+    state | 1
 }
 
-/// A digest of what `grid`'s rooms are flooded from, beside its `shape`: every tile changed, its
-/// footprints and its decks. Another finds outdoors again.
+/// A digest of what `grid`'s rooms are flooded from, beside its `shape`: every tile changed and
+/// its decks (footprints do not bound fields' outdoor rooms). Another finds outdoors again.
 fn rooms_of(world: &World, grid: Entity, tiles: &TileWorld, shape: u64) -> u64 {
     let decks = decks_of(world, grid).map_or(0, |decks| decks.edits.whole_digest());
-    let footprints = crate::footprint::solid_digest_of(world, grid);
-    mix(shape ^ tiles.edits.whole_digest()) ^ mix(footprints ^ 0xf007) ^ mix(decks ^ 0xdec5)
+    mix(shape ^ tiles.edits.whole_digest()) ^ mix(decks ^ 0xdec5)
 }
 
-/// What chunk `key`'s matter is made from, beside the `shape`: its tiles changed.
+/// What chunk `key`'s matter is made from, beside the `shape`: its tiles and floors changed.
 fn made_of(tiles: &TileWorld, key: ChunkKey, shape: u64) -> u64 {
     let [x, y] = key.map(|it| u64::from(it as u32));
-    mix(shape ^ mix(x << 32 | y) ^ tiles.edits.digest_of(key)) | 1
+    mix(shape
+        ^ mix(x << 32 | y)
+        ^ tiles.edits.digest_of(key)
+        ^ mix(tiles.floors.digest_of(key) ^ 0xf100))
+        | 1
 }
 
-/// Makes `ground`'s matter from chunk `key`'s tiles, read by `table`. `bytes` is scratch.
+/// Makes `ground`'s matter from chunk `key`'s tiles and floors, read by `table`. `bytes` is
+/// scratch.
 fn make(
     ground: &mut Ground,
     (table, tiles, maker): (&Table<'_>, &TileWorld, Option<&Maker>),
@@ -499,13 +542,27 @@ fn make(
         maker.square([left, top], SIDE as usize, bytes);
     }
     let mut edits = tiles.edits.chunk(key).iter().peekable();
+    let mut floors = tiles.floors.chunk(key).iter().peekable();
     ground.door = [0; 16];
+    ground.floor_burn = [0; 16];
     for place in 0..AREA {
         let symbol = match edits.next_if(|&&(at, _)| usize::from(at) == place) {
             Some(&(_, symbol)) => symbol,
             None => maker.map_or(' ', |maker| maker.symbol_of(bytes[place])),
         };
-        let packed = table.of(symbol);
+        let floor = floors
+            .next_if(|&&(at, _)| usize::from(at) == place)
+            .map(|&(_, symbol)| symbol);
+        let mut packed = table.of(symbol);
+        if packed.burns == 0
+            && let Some(floor_symbol) = floor
+        {
+            let floor_packed = table.of(floor_symbol);
+            if floor_packed.burns != 0 {
+                packed.burns = floor_packed.burns;
+                ground.floor_burn[place / 64] |= 1 << (place % 64);
+            }
+        }
         for (shares, share) in ground.shares.iter_mut().zip(packed.shares) {
             shares[place] = share;
         }
@@ -523,12 +580,51 @@ fn make(
     }
 }
 
+/// Appends the door tiles of `grid` that a child [`Stands`] [`Sprite`] stands on to `out`, then
+/// sorts and deduplicates `out` in row-major order.
+fn standing_doors(world: &World, grid: Entity, out: &mut Vec<[i64; 2]>) {
+    if world.component::<Stands>().is_none() || world.component::<Sprite>().is_none() {
+        return;
+    }
+    if world
+        .get::<PathGrid>(grid)
+        .is_none_or(|path| path.doors.is_empty())
+    {
+        return;
+    }
+    let Some(source) = Source::of(world, grid, None, TileEdits::default()) else {
+        return;
+    };
+    let Ok(children) = world.children(grid) else {
+        return;
+    };
+    let before = out.len();
+    for child in children {
+        if world.get::<Stands>(child).is_none() || world.get::<Sprite>(child).is_none() {
+            continue;
+        }
+        let Some(transform) = world.get::<Transform>(child) else {
+            continue;
+        };
+        let Some(tile) = TileWorld::tile_at(transform.translation.truncate()) else {
+            continue;
+        };
+        if source.class(tile) == DOOR {
+            out.push(tile);
+        }
+    }
+    if out.len() > before {
+        out.sort_unstable_by_key(|&[column, row]| (row, column));
+        out.dedup();
+    }
+}
+
 /// The sources on `grid` at tick `now`, into `out`: each one's chunk, place and what it trades a
-/// tick at `ambient`, in order of chunks, places and trades. A source on a machine trades only
-/// while it crafts, by its prototype in `data` where that says.
+/// tick, in order of chunks, places and trades. A source on a machine trades only while it crafts,
+/// by its prototype in `data` where that says.
 fn sources_of(
     world: &World,
-    (grid, ambient): (Entity, f32),
+    grid: Entity,
     (now, data): (u64, &Data),
     out: &mut Vec<(ChunkKey, u16, Trades)>,
 ) {
@@ -553,7 +649,7 @@ fn sources_of(
         let source = machine
             .and_then(|machine| FieldSource::of_machine(data, &machine.kind))
             .unwrap_or(*source);
-        out.push((key, place, source.per_tick(ambient)));
+        out.push((key, place, source.per_tick()));
     }
     // By every number, so sources on one tile take to their floors in an order that doesn't hang
     // on the query's.
@@ -573,9 +669,6 @@ impl Fields {
         grids.extend(found.filter_map(|(entity, ..)| Some((world.id(entity)?, entity))));
         grids.sort_unstable();
         (self.grids).retain(|kept| grids.iter().any(|&(_, entity)| entity == kept.entity));
-        if !grids.is_empty() {
-            crate::footprint::sync(world);
-        }
         for &(_, grid) in &grids {
             self.step_grid(world, grid, (now, data));
         }
@@ -592,7 +685,8 @@ impl Fields {
                     grounds: HashMap::new(),
                     burns: Vec::new(),
                     burns_shape: None,
-                    all_seeded_reset: 0,
+                    rooms: GridRooms::new(grid),
+                    rooms_gen: 0,
                 });
                 self.grids.len() - 1
             }
@@ -607,18 +701,20 @@ impl Fields {
             grounds,
             burns,
             burns_shape,
-            all_seeded_reset,
+            rooms: grid_rooms,
+            rooms_gen,
             ..
         } = &mut grids[at];
-        // What wakes: chunks whose tiles or doors changed, and the chunks beside them, sources'
-        // chunks, and chunks whose outdoors changed.
+        // What wakes: chunks whose tiles, floors or doors changed, and the chunks beside them,
+        // sources' chunks, and chunks whose outdoors changed.
         world.doors_passed(grid, &mut scratch.doors);
+        standing_doors(world, grid, &mut scratch.doors);
         let fields = world.get::<TileFields>(grid).expect("queried");
         let tiles = world.get::<TileWorld>(grid).expect("queried");
         let shape = shape_of(world, grid, fields, tiles);
         let rooms = rooms_of(world, grid, tiles, shape);
-        let place = (grid, fields.ambient);
-        sources_of(world, place, (now, data), &mut scratch.sources);
+        let ambient = ambient_256(fields.ambient);
+        sources_of(world, grid, (now, data), &mut scratch.sources);
         if *burns_shape != Some(shape) {
             burns_of(&fields.matter, burns);
             *burns_shape = Some(shape);
@@ -630,6 +726,9 @@ impl Fields {
         let (fresh, same) = match &cells.seen {
             Some(seen) if seen.shape == shape => {
                 tiles.edits.changed_from(&seen.edits, &mut scratch.changed);
+                tiles
+                    .floors
+                    .changed_from(&seen.floors, &mut scratch.changed);
                 doors_changed(&seen.doors, &scratch.doors, &mut scratch.changed);
                 let same = scratch.changed.is_empty() && seen.rooms == rooms;
                 (false, same)
@@ -655,133 +754,111 @@ impl Fields {
         scratch
             .stepping
             .extend(scratch.sources.iter().map(|&(key, ..)| key));
-        let rooms_changed = !fresh && cells.seen.as_ref().is_some_and(|seen| seen.rooms != rooms);
         let edits = tiles.edits.clone();
+        let floors = tiles.floors.clone();
         let quiet = same && scratch.stepping.is_empty();
         if quiet {
             return;
         }
-        let reset = if fresh {
-            match crate::colony::take_room_changes(world, grid, &mut scratch.room_changes) {
-                Some(changes) => {
-                    if *all_seeded_reset != changes.reset || changes.overflow {
-                        #[expect(
-                            clippy::iter_over_hash_type,
-                            reason = "clearing cached room stamps is order-independent"
-                        )]
-                        for ground in grounds.values_mut() {
-                            ground.rooms = 0;
-                        }
-                    } else {
-                        for &key in &scratch.room_changes {
-                            if let Some(ground) = grounds.get_mut(&key) {
-                                ground.rooms = 0;
-                            }
-                        }
+        let has_path = world.get::<PathGrid>(grid).is_some();
+        let reset = if !has_path {
+            let _ = grid_rooms.sync(world);
+            if *rooms_gen != 0 {
+                let fields = world.get::<TileFields>(grid).expect("queried");
+                let cells = &fields.cells;
+                #[expect(
+                    clippy::iter_over_hash_type,
+                    reason = "woken keys are sorted and deduped immediately after"
+                )]
+                for (&key, ground) in grounds.iter_mut() {
+                    if !fresh && cells.has(key) && ground.outdoors != [0; 16] {
+                        scratch.stepping.push(key);
                     }
-                    *all_seeded_reset = changes.reset;
-                    changes.reset
+                    ground.rooms = 0;
+                    ground.outdoors = [0; 16];
                 }
-                None => {
-                    if *all_seeded_reset != 0 {
-                        #[expect(
-                            clippy::iter_over_hash_type,
-                            reason = "clearing cached outdoors stamps is order-independent"
-                        )]
-                        for ground in grounds.values_mut() {
-                            ground.rooms = 0;
-                            ground.outdoors = [0; 16];
-                        }
-                        *all_seeded_reset = 0;
-                    }
-                    0
-                }
+                *rooms_gen = 0;
             }
-        } else if rooms_changed {
-            match crate::colony::take_room_changes(world, grid, &mut scratch.room_changes) {
-                Some(changes) => {
-                    let prev_seeded = *all_seeded_reset;
-                    scratch.masks.clear();
-                    if prev_seeded == changes.reset && !changes.overflow {
-                        let fields = world.get::<TileFields>(grid).expect("queried");
-                        let cells = &fields.cells;
-                        for &key in &scratch.room_changes {
-                            if cells.has(key) {
-                                scratch.masks.push((key, [0; 16]));
-                            } else if let Some(ground) = grounds.get_mut(&key) {
-                                ground.rooms = 0;
-                            }
-                        }
-                    } else {
-                        let fields = world.get::<TileFields>(grid).expect("queried");
-                        let cells = &fields.cells;
-                        scratch.masks.extend(cells.keys().map(|key| (key, [0; 16])));
-                        #[expect(
-                            clippy::iter_over_hash_type,
-                            reason = "clearing cached room stamps is order-independent"
-                        )]
-                        for (&key, ground) in grounds.iter_mut() {
-                            if !cells.has(key) {
-                                ground.rooms = 0;
-                            }
-                        }
-                        *all_seeded_reset = changes.reset;
-                    }
-                    if !scratch.masks.is_empty() {
-                        crate::colony::outdoors(world, grid, &mut scratch.masks);
-                        for &(key, mask) in &scratch.masks {
-                            let ground = grounds.entry(key).or_insert_with(Ground::new);
-                            let was_known = prev_seeded != 0 && ground.rooms == prev_seeded;
-                            if !was_known || ground.outdoors != mask {
-                                scratch.stepping.push(key);
-                            }
-                            (ground.outdoors, ground.rooms) = (mask, changes.reset);
-                        }
-                    }
-                    changes.reset
+            0
+        } else {
+            let sync_all = match grid_rooms.sync(world) {
+                RoomSync::All => true,
+                RoomSync::None => {
+                    scratch.room_changes.clear();
+                    false
                 }
-                None => {
-                    if *all_seeded_reset != 0 {
-                        let fields = world.get::<TileFields>(grid).expect("queried");
-                        let cells = &fields.cells;
-                        #[expect(
-                            clippy::iter_over_hash_type,
-                            reason = "woken keys are sorted and deduped immediately after"
-                        )]
-                        for (&key, ground) in grounds.iter_mut() {
-                            if cells.has(key) && ground.outdoors != [0; 16] {
-                                scratch.stepping.push(key);
-                            }
-                            ground.rooms = 0;
-                            ground.outdoors = [0; 16];
-                        }
-                        *all_seeded_reset = 0;
-                    }
-                    0
+                RoomSync::Chunks(affected) => {
+                    scratch.room_changes.clear();
+                    scratch.room_changes.extend_from_slice(affected);
+                    false
                 }
-            }
-        } else if *all_seeded_reset == 0 && world.get::<PathGrid>(grid).is_some() {
-            match crate::colony::take_room_changes(world, grid, &mut scratch.room_changes) {
-                Some(changes) => {
+            };
+            if sync_all || *rooms_gen == 0 {
+                let prev_gen = *rooms_gen;
+                let next_gen = prev_gen.wrapping_add(1).max(1);
+                if next_gen == 1 {
+                    #[expect(
+                        clippy::iter_over_hash_type,
+                        reason = "clearing cached room stamps is order-independent"
+                    )]
+                    for ground in grounds.values_mut() {
+                        ground.rooms = 0;
+                    }
+                }
+                *rooms_gen = next_gen;
+                if !fresh {
                     scratch.masks.clear();
                     let fields = world.get::<TileFields>(grid).expect("queried");
                     scratch
                         .masks
                         .extend(fields.cells.keys().map(|key| (key, [0; 16])));
                     if !scratch.masks.is_empty() {
-                        crate::colony::outdoors(world, grid, &mut scratch.masks);
+                        grid_rooms.outdoors(world, &mut scratch.masks);
                         for &(key, mask) in &scratch.masks {
                             let ground = grounds.entry(key).or_insert_with(Ground::new);
-                            (ground.outdoors, ground.rooms) = (mask, changes.reset);
+                            let was_known = prev_gen != 0 && ground.rooms == prev_gen;
+                            if !was_known || ground.outdoors != mask {
+                                scratch.stepping.push(key);
+                            }
+                            (ground.outdoors, ground.rooms) = (mask, next_gen);
                         }
                     }
-                    *all_seeded_reset = changes.reset;
-                    changes.reset
                 }
-                None => 0,
+                next_gen
+            } else if !scratch.room_changes.is_empty() {
+                if fresh {
+                    for &key in &scratch.room_changes {
+                        if let Some(ground) = grounds.get_mut(&key) {
+                            ground.rooms = 0;
+                        }
+                    }
+                } else {
+                    scratch.masks.clear();
+                    let fields = world.get::<TileFields>(grid).expect("queried");
+                    let cells = &fields.cells;
+                    for &key in &scratch.room_changes {
+                        if cells.has(key) {
+                            scratch.masks.push((key, [0; 16]));
+                        } else if let Some(ground) = grounds.get_mut(&key) {
+                            ground.rooms = 0;
+                        }
+                    }
+                    if !scratch.masks.is_empty() {
+                        grid_rooms.outdoors(world, &mut scratch.masks);
+                        for &(key, mask) in &scratch.masks {
+                            let ground = grounds.entry(key).or_insert_with(Ground::new);
+                            let was_known = ground.rooms == *rooms_gen;
+                            if !was_known || ground.outdoors != mask {
+                                scratch.stepping.push(key);
+                            }
+                            (ground.outdoors, ground.rooms) = (mask, *rooms_gen);
+                        }
+                    }
+                }
+                *rooms_gen
+            } else {
+                *rooms_gen
             }
-        } else {
-            *all_seeded_reset
         };
         scratch.stepping.sort_unstable_by_key(order);
         scratch.stepping.dedup();
@@ -792,7 +869,7 @@ impl Fields {
         }
         scratch.near.sort_unstable_by_key(order);
         scratch.near.dedup();
-        // Each chunk stepped and beside, its matter made from its tiles where they changed.
+        // Each chunk stepped and beside, its matter made from its tiles and floors where changed.
         let fields = world.get::<TileFields>(grid).expect("queried");
         let tiles = world.get::<TileWorld>(grid).expect("queried");
         let doors = world.get::<PathGrid>(grid).map_or("", |grid| &grid.doors);
@@ -822,15 +899,41 @@ impl Fields {
                 .filter(|key| grounds[*key].rooms != reset);
             scratch.masks.extend(unknown.map(|&key| (key, [0; 16])));
             if !scratch.masks.is_empty() {
-                crate::colony::outdoors(world, grid, &mut scratch.masks);
+                grid_rooms.outdoors(world, &mut scratch.masks);
                 for &(key, mask) in &scratch.masks {
                     let ground = grounds.get_mut(&key).expect("made");
                     (ground.outdoors, ground.rooms) = (mask, reset);
                 }
             }
         }
-        let fields = world.get::<TileFields>(grid).expect("queried");
+        // Row 360: clear FIRE on places whose tile or burning floor changed since last seen.
+        let seen_pair = world
+            .get::<TileFields>(grid)
+            .expect("queried")
+            .cells
+            .seen
+            .as_ref()
+            .map(|seen| (seen.edits.clone(), seen.floors.clone()));
+        if let Some((seen_edits, seen_floors)) = seen_pair {
+            let cells = &mut world.get_mut::<TileFields>(grid).expect("queried").cells;
+            edits.for_each_changed_place(&seen_edits, |key, place| {
+                if cells.value(FIRE, key, place) != 0 {
+                    let p = usize::from(place);
+                    cells.change(key, |_, fields| fields[FIRE][p] = 0);
+                }
+            });
+            floors.for_each_changed_place(&seen_floors, |key, place| {
+                let p = usize::from(place);
+                if cells.value(FIRE, key, place) != 0
+                    && let Some(ground) = grounds.get(&key)
+                    && (ground.burns[p] == 0 || bit(&ground.floor_burn, p))
+                {
+                    cells.change(key, |_, fields| fields[FIRE][p] = 0);
+                }
+            });
+        }
         open_doors(scratch, grounds);
+        let fields = world.get::<TileFields>(grid).expect("queried");
         flows(scratch, grounds, fields, burns);
         // The values changed, and the chunks they wake.
         let fields = world.get_mut::<TileFields>(grid).expect("queried");
@@ -841,10 +944,20 @@ impl Fields {
                 continue;
             }
             let values = &scratch.values[index];
-            cells.change(key, |fields| *fields = **values);
+            cells.change(key, |base, fields| {
+                if base.is_none() && values[TEMPERATURE].iter().any(|&value| value != 0) {
+                    *base = Some(ambient);
+                }
+                *fields = **values;
+            });
             cells.awake.push(key);
         }
+        // Row 361: displace liquid off non-floodable tiles onto open cardinal neighbors after
+        // flows write back, so newly wetted chunk edges wake their cross-edge neighbors before the
+        // next tick's symmetric flow pass.
+        displace_liquid(scratch, grounds, cells);
         cells.awake.extend_from_slice(&scratch.woken);
+        cells.awake.extend_from_slice(&scratch.displaced_woken);
         cells.awake.sort_unstable_by_key(order);
         cells.awake.dedup();
         for &key in &scratch.stepping {
@@ -853,31 +966,57 @@ impl Fields {
                 .binary_search_by_key(&order(&key), order)
                 .is_err()
             {
+                if let Some(values) = cells.get(key)
+                    && let Some(base) = values.base
+                    && let Some(ground) = grounds.get(&key)
+                {
+                    let delta = i64::from(ambient) - i64::from(base);
+                    let at_ambient = (0..AREA).all(|place| {
+                        let target = (delta * i64::from(ground.capacity[place]) / i64::from(GROUND))
+                            .clamp(-i64::from(MOST), i64::from(MOST))
+                            as i32;
+                        values.fields[TEMPERATURE][place] == target
+                    });
+                    if at_ambient {
+                        cells.change(key, |base, fields| {
+                            *base = None;
+                            fields[TEMPERATURE].fill(0);
+                        });
+                    }
+                }
                 cells.let_go_if_zero(key);
             }
         }
         match &mut cells.seen {
             Some(seen) => {
-                (seen.edits, seen.shape, seen.rooms) = (edits, shape, rooms);
+                (seen.edits, seen.floors, seen.shape, seen.rooms) = (edits, floors, shape, rooms);
                 seen.doors.clone_from(&scratch.doors);
             }
             None => {
                 cells.seen = Some(Seen {
                     edits,
+                    floors,
                     shape,
                     rooms,
                     doors: scratch.doors.clone(),
                 });
             }
         }
-        // Tiles whose fuel was spent become what they burn to. What was seen is the tiles before,
-        // so the next step finds their chunks changed.
+        // Tiles or floors whose fuel was spent become what they burn to. What was seen is the
+        // tiles before, so the next step finds their chunks changed.
         if !scratch.burnt.is_empty() {
             let maker = maker(Generator::of(world, grid));
             let tiles = world.get_mut::<TileWorld>(grid).expect("queried");
-            for &(tile, symbol) in &scratch.burnt {
-                tiles.set_made(maker.as_ref(), tile, symbol);
+            for &(tile, symbol, is_floor) in &scratch.burnt {
+                if is_floor {
+                    tiles.set_floor(tile, (symbol != ' ').then_some(symbol));
+                } else {
+                    tiles.set_made(maker.as_ref(), tile, symbol);
+                }
             }
+        }
+        if let Some(most) = world.get::<PathGrid>(grid).map(|path| path.most) {
+            grid_rooms.trim(most as usize);
         }
         trim(grounds, scratch, pass);
     }
@@ -970,6 +1109,113 @@ fn shares_of<'a>(
     }
 }
 
+/// Displaces liquid off non-floodable tiles (`shares == 0`) onto open cardinal neighbors in
+/// `[W, E, N, S]` order after flows run, preserving total liquid and waking every affected chunk
+/// and cross-edge neighbor for the next tick.
+fn displace_liquid(
+    scratch: &mut Scratch,
+    grounds: &HashMap<ChunkKey, Box<Ground>>,
+    cells: &mut FieldCells,
+) {
+    scratch.displaced_woken.clear();
+    let doors = (&scratch.opened[..], &scratch.open[..]);
+    let side = SIDE as usize;
+    for i in 0..scratch.stepping.len() {
+        let key = scratch.stepping[i];
+        let ground = &grounds[&key];
+        let shares = shares_of(key, LIQUID, doors, ground);
+        let has_trapped = cells.get(key).is_some_and(|values| {
+            shares
+                .iter()
+                .zip(values.fields[LIQUID].iter())
+                .any(|(&share, &liquid)| share == 0 && liquid > 0)
+        });
+        if !has_trapped {
+            continue;
+        }
+        let neighbor_chunks = sides(key);
+        for place in 0..AREA {
+            if shares[place] != 0 {
+                continue;
+            }
+            let liquid = cells.value(LIQUID, key, place as u16);
+            if liquid <= 0 {
+                continue;
+            }
+            let (col, row) = (place % side, place / side);
+            let candidates = [
+                if col > 0 {
+                    Some((key, place - 1))
+                } else {
+                    neighbor_chunks[0].map(|k| (k, row * side + side - 1))
+                },
+                if col + 1 < side {
+                    Some((key, place + 1))
+                } else {
+                    neighbor_chunks[1].map(|k| (k, row * side))
+                },
+                if row > 0 {
+                    Some((key, place - side))
+                } else {
+                    neighbor_chunks[2].map(|k| (k, (side - 1) * side + col))
+                },
+                if row + 1 < side {
+                    Some((key, place + side))
+                } else {
+                    neighbor_chunks[3].map(|k| (k, col))
+                },
+            ];
+            let mut open = [([0, 0], 0usize, 0i32); 4];
+            let mut count = 0usize;
+            for (nk, np) in candidates.into_iter().flatten() {
+                let Some(nground) = grounds.get(&nk) else {
+                    continue;
+                };
+                if shares_of(nk, LIQUID, doors, nground)[np] == 0 {
+                    continue;
+                }
+                let cur = cells.value(LIQUID, nk, np as u16);
+                let room = MOST.saturating_sub(cur);
+                if room > 0 {
+                    open[count] = (nk, np, room);
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let base = liquid / count as i32;
+            let rem = (liquid % count as i32) as usize;
+            let mut total_given = 0i32;
+            for (idx, &(nk, np, room)) in open[..count].iter().enumerate() {
+                let give = (base + i32::from(idx < rem)).min(room);
+                if give > 0 {
+                    cells.change(nk, |_, fields| fields[LIQUID][np] += give);
+                    total_given += give;
+                    scratch.displaced_woken.push(nk);
+                    let nsides = sides(nk);
+                    for edge in edges_of(np) {
+                        scratch.displaced_woken.extend(nsides[edge]);
+                    }
+                }
+            }
+            if total_given > 0 {
+                cells.change(key, |_, fields| fields[LIQUID][place] -= total_given);
+                scratch.displaced_woken.push(key);
+                for edge in edges_of(place) {
+                    scratch.displaced_woken.extend(neighbor_chunks[edge]);
+                }
+            }
+        }
+    }
+}
+
+/// A tile or floor whose fuel fire spent this step: `(tile, symbol, is_floor)`.
+type Burnt = ([i64; 2], char, bool);
+
+/// A chunk across an edge of the chunk being stepped: its key, values, base temperature, and ground.
+type Across<'a> = Option<(ChunkKey, Option<&'a Values>, i32, &'a Ground)>;
+
 /// A chunk's values, each field's.
 type Values = [[i32; AREA]; FIELDS];
 
@@ -988,13 +1234,14 @@ struct Burns {
     burnt_to: Option<char>,
 }
 
-/// What tile `place` of a chunk of `values` and `ground` does this tick, by `fire` and `burns`.
+/// What tile `place` of a chunk of `values`, `base` and `ground` does this tick, by `fire` and
+/// `burns`.
 ///
-/// A dry tile with fuel left burns if it burned, or if it's at its matter's `ignites`. A tile of
-/// matter without fuel holds no fire, nor fuel spent: a tile built over a fire's puts it out, and
-/// what's built there later has its fuel whole.
+/// A dry tile (`liquid <= DRY_FILM`) with fuel left burns if it burned, or if it's at its matter's
+/// `ignites`. A tile of matter without fuel holds no fire, nor fuel spent: a tile built over a
+/// fire's puts it out, and what's built there later has its fuel whole.
 fn burns_at(
-    (values, ground, place): (Option<&Values>, &Ground, usize),
+    (values, base, ground, place): (Option<&Values>, i32, &Ground, usize),
     (fire, burns): (&Fire, &[Burn]),
 ) -> Burns {
     let none = |fire| Burns {
@@ -1010,12 +1257,12 @@ fn burns_at(
     };
     let spent = i64::from(was).abs();
     let fuel = burn.fuel - spent;
-    let dry = value_of(values, LIQUID, place) <= 0;
+    let dry = value_of(values, LIQUID, place) <= DRY_FILM;
     if !dry || fuel <= 0 || fire.spends == 0 {
         return none(-spent);
     }
     let heat = value_of(values, TEMPERATURE, place);
-    let hot = i64::from(potential(heat, ground.capacity[place])) + fire.ambient >= burn.ignites;
+    let hot = i64::from(base) + i64::from(potential(heat, ground.capacity[place])) >= burn.ignites;
     if was <= 0 && !hot {
         return none(-spent);
     }
@@ -1032,22 +1279,24 @@ fn burns_at(
     }
 }
 
-/// Burns chunk `key`'s tiles for a tick, from `here`, its values as the tick began.
+/// Burns chunk `key`'s tiles for a tick, from `here` and `here_base`, its values as the tick began.
 ///
 /// - Each tile's fire goes into `out`'s, and a tile whose fuel is spent and that becomes another
 ///   into `burnt`. A fire changed on an edge wakes the chunk across, into `woken`: its flames
 ///   reach the tile across. `spends` is scratch, a place's fuel spent.
+/// - A burning tile with a residual liquid film (`0 < wet <= DRY_FILM`) boils off the film via
+///   `out[LIQUID][place] = -wet`.
 /// - A burning tile's flames give its fuel's heat to it and the four tiles beside it, a fifth
 ///   each, across chunks' edges too: the tiles beyond, `across`, burn as their own chunks find.
 ///   Its gas is its own. What they give is added to `out`'s, with a bit in `burning`.
 ///
 /// Returns whether a fire changed.
 fn burn(
-    (key, ground, here): (ChunkKey, &Ground, Option<&Values>),
-    across: &[Option<(ChunkKey, Option<&Values>, &Ground)>; 4],
+    (key, ground, here, here_base): (ChunkKey, &Ground, Option<&Values>, i32),
+    across: &[Across<'_>; 4],
     rules: (&Fire, &[Burn]),
     (spends, out, burning): (&mut [i32], &mut Values, &mut [u64; 16]),
-    (burnt, woken): (&mut Vec<([i64; 2], char)>, &mut Vec<ChunkKey>),
+    (burnt, woken): (&mut Vec<Burnt>, &mut Vec<ChunkKey>),
 ) -> bool {
     let mut moved = false;
     let mut flames = false;
@@ -1055,10 +1304,16 @@ fn burn(
     let side = SIDE as usize;
     for place in 0..AREA {
         let was = value_of(here, FIRE, place);
-        let tile = burns_at((here, ground, place), rules);
+        let tile = burns_at((here, here_base, ground, place), rules);
         if let Some(symbol) = tile.burnt_to {
             let at = [left + (place % side) as i64, top + (place / side) as i64];
-            burnt.push((at, symbol));
+            burnt.push((at, symbol, bit(&ground.floor_burn, place)));
+        }
+        if tile.spends > 0 {
+            let wet = value_of(here, LIQUID, place);
+            if wet > 0 && wet <= DRY_FILM {
+                out[LIQUID][place] = -wet;
+            }
         }
         // At most the fuel a tick spends, 2^8.
         spends[place] = tile.spends as i32;
@@ -1074,7 +1329,7 @@ fn burn(
     // Flames from the tiles across each edge: left, right, up and down, as `sides` numbers them.
     let mut beyond = [[0i64; SIDE as usize]; 4];
     for (edge, across) in across.iter().enumerate() {
-        let Some((_, values, ground)) = *across else {
+        let Some((_, values, other_base, ground)) = *across else {
             continue;
         };
         for (at, spent) in beyond[edge].iter_mut().enumerate() {
@@ -1084,7 +1339,7 @@ fn burn(
                 2 => (side - 1) * side + at,
                 _ => at,
             };
-            *spent = burns_at((values, ground, place), rules).spends;
+            *spent = burns_at((values, other_base, ground, place), rules).spends;
             flames |= *spent > 0;
         }
     }
@@ -1136,9 +1391,11 @@ fn flows(
     let rules = [fields.temperature, fields.gas, fields.liquid];
     let rates = rules.map(|rule| share(rule.rate, 0.15));
     let vents = rules.map(|rule| share(rule.vents, 0.25));
-    let fire = Fire::of(&fields.fire, fields.ambient);
+    let ambient = ambient_256(fields.ambient);
+    let fire = Fire::of(&fields.fire);
     let cells = &fields.cells;
     let side = SIDE as usize;
+    let floor_t = RADIATE_AT.max(i64::from(ambient));
     scratch.moved.clear();
     scratch.woken.clear();
     scratch.burnt.clear();
@@ -1151,11 +1408,13 @@ fn flows(
     for (index, &key) in scratch.stepping.iter().enumerate() {
         let ground: &Ground = &grounds[&key];
         let here = cells.get(key).map(|values| &values.fields);
+        let here_base = cells.base(key).unwrap_or(ambient);
         let across = sides(key).map(|key| {
             let key = key?;
             Some((
                 key,
                 cells.get(key).map(|values| &values.fields),
+                cells.base(key).unwrap_or(ambient),
                 &*grounds[&key],
             ))
         });
@@ -1168,16 +1427,16 @@ fn flows(
         }
         // Fires first, as the tick found them: what they give is added as the flows are.
         let mut burning = [0u64; 16];
-        let chunk = (key, ground, here);
+        let chunk = (key, ground, here, here_base);
         let into = (&mut scratch.spends[..], &mut **out, &mut burning);
         let lists = (&mut scratch.burnt, &mut scratch.woken);
         let mut moved = burn(chunk, &across, (&fire, burns), into, lists);
         for field in 0..FLOWS {
-            // What a field flows by at a tile: temperature, gas, or liquid's surface.
-            let level = |values: Option<&Values>, ground: &Ground, place: usize| {
+            // What a field flows by at a tile: absolute temperature, gas, or liquid's surface.
+            let level = |values: Option<&Values>, base: i32, ground: &Ground, place: usize| {
                 let value = value_of(values, field, place);
                 match field {
-                    TEMPERATURE => potential(value, ground.capacity[place]),
+                    TEMPERATURE => base.saturating_add(potential(value, ground.capacity[place])),
                     LIQUID => value.saturating_add(i32::from(ground.height[place]) * LEVEL / 2),
                     _ => value,
                 }
@@ -1185,7 +1444,7 @@ fn flows(
             let shares = shares_of(key, field, doors, ground);
             let potentials = &mut scratch.potentials;
             for (place, potential) in potentials.iter_mut().enumerate() {
-                *potential = level(here, ground, place);
+                *potential = level(here, here_base, ground, place);
             }
             let held = |place: usize| value_of(here, field, place);
             let delta = &mut out[field];
@@ -1219,7 +1478,7 @@ fn flows(
             // Sides across the chunk's edges, this chunk's half: the chunk across steps too, or
             // asleep, would take nothing from them.
             for (edge, across) in across.iter().enumerate() {
-                let Some((other, values, beyond)) = *across else {
+                let Some((other, values, other_base, beyond)) = *across else {
                     continue;
                 };
                 let theirs = shares_of(other, field, doors, beyond);
@@ -1234,7 +1493,10 @@ fn flows(
                     if k == 0 {
                         continue;
                     }
-                    let there = (level(values, beyond, b), value_of(values, field, b));
+                    let there = (
+                        level(values, other_base, beyond, b),
+                        value_of(values, field, b),
+                    );
                     let moving = side_flow(field, k, (potentials[a], held(a)), there);
                     if moving != 0 {
                         delta[a] = delta[a].saturating_add(moving);
@@ -1251,7 +1513,8 @@ fn flows(
                     let floor = match field {
                         TEMPERATURE => {
                             let capacity = i64::from(ground.capacity[place]);
-                            i64::from(floors[field]) * capacity / i64::from(GROUND)
+                            (i64::from(floors[field]) - i64::from(here_base)) * capacity
+                                / i64::from(GROUND)
                         }
                         _ => i64::from(floors[field]),
                     };
@@ -1262,20 +1525,43 @@ fn flows(
                 delta[place] = delta[place].saturating_add(adds);
                 cross(place);
             }
-            // Outdoors: a share of each tile's value leaves, and a value too small to lose a
-            // unit, which nothing crossed into or out of, is none.
+            // Outdoors and high-temperature radiative loss.
             let vent = vents[field];
             let least = least(field);
+            let base_delta = i64::from(ambient) - i64::from(here_base);
             for (place, slot) in delta.iter_mut().enumerate() {
                 let was = held(place);
+                let capacity = i64::from(ground.capacity[place]);
+                let target = match field {
+                    TEMPERATURE => base_delta * capacity / i64::from(GROUND),
+                    _ => 0,
+                };
                 let outdoors = vent != 0 && bit(&ground.outdoors, place);
                 let mut now = i64::from(was) + i64::from(*slot);
                 if outdoors {
-                    now -= vent * i64::from(was) / FLOW_ONE;
+                    let diff = i64::from(was) - target;
+                    now -= vent * diff / FLOW_ONE;
+                }
+                let mut radiated = false;
+                if field == TEMPERATURE {
+                    let temp = i64::from(here_base) + now * i64::from(GROUND) / capacity;
+                    if temp > floor_t {
+                        let over = (temp - floor_t).min(1 << 30);
+                        let cap_over = over * capacity / i64::from(GROUND);
+                        let loss = ((over * over) >> RADIATE_SHIFT).min(cap_over / 2);
+                        if loss > 0 {
+                            now -= loss;
+                            radiated = true;
+                        }
+                    }
                 }
                 let mut now = now.clamp(i64::from(least), i64::from(MOST)) as i32;
-                if outdoors && vent * i64::from(was) / FLOW_ONE == 0 && !bit(&crossed, place) {
-                    now = 0;
+                if outdoors
+                    && !radiated
+                    && vent * (i64::from(was) - target) / FLOW_ONE == 0
+                    && !bit(&crossed, place)
+                {
+                    now = target.clamp(i64::from(least), i64::from(MOST)) as i32;
                 }
                 *slot = now;
                 if now != was {

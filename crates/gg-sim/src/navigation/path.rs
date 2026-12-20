@@ -198,6 +198,71 @@ impl NavMesh {
         true
     }
 
+    /// Like [`find_path`](Self::find_path), and also records up to `most_corridor` polygons of
+    /// the path (from start toward goal) into `corridor`.
+    pub(super) fn find_path_corridor(
+        &self,
+        search: &mut Search,
+        (from, to): (Vec3, Vec3),
+        corners: &mut Vec<Vec3>,
+        most_corners: usize,
+        corridor: &mut Vec<u32>,
+        most_corridor: usize,
+    ) -> bool {
+        corners.clear();
+        corridor.clear();
+        search.steps = 0;
+        let (Some((start, from)), Some((goal, to))) = (
+            self.nearest_counted(from, self.height, &mut search.steps),
+            self.nearest_counted(to, self.height, &mut search.steps),
+        ) else {
+            return false;
+        };
+        if !self.search(search, start, from, goal, to) {
+            return false;
+        }
+        if most_corridor > 0 {
+            corridor.push(start);
+            for &(_, portal) in search.chain.iter().take(most_corridor - 1) {
+                corridor.push(self.portals[portal as usize].to);
+            }
+        }
+        search.steps = search.steps.saturating_add(search.chain.len() as u64);
+        self.funnel(search, (start, from), (goal, to), corners, most_corners);
+        true
+    }
+
+    /// Pulls taut the path through polygon `corridor`, from `from` to `to`, writing its first
+    /// `most` corners after `from` into `corners`.
+    ///
+    /// Returns `false` if `corridor` is empty or any consecutive pair lacks a connecting portal.
+    pub(super) fn funnel_corridor(
+        &self,
+        search: &mut Search,
+        corridor: &[u32],
+        from: Vec3,
+        to: Vec3,
+        corners: &mut Vec<Vec3>,
+        most: usize,
+    ) -> bool {
+        corners.clear();
+        let (Some(&start), Some(&goal)) = (corridor.first(), corridor.last()) else {
+            return false;
+        };
+        if (start as usize) >= self.polygons.len() || (goal as usize) >= self.polygons.len() {
+            return false;
+        }
+        search.chain.clear();
+        for pair in corridor.windows(2) {
+            let Some(portal) = self.portal_between(pair[0], pair[1]) else {
+                return false;
+            };
+            search.chain.push((pair[0], portal));
+        }
+        self.funnel(search, (start, from), (goal, to), corners, most);
+        true
+    }
+
     /// A* from polygon `start`, at `from`, to polygon `goal`, at `to`, like Detour's `findPath`.
     ///
     /// A polygon is entered at its portal's [`entry`](Self::entry) point from where its parent was
@@ -205,6 +270,11 @@ impl NavMesh {
     /// Leaves the path's portals in the search's chain. Returns whether a path joins the polygons.
     fn search(&self, search: &mut Search, start: u32, from: Vec3, goal: u32, to: Vec3) -> bool {
         search.start(self);
+        search.chain.clear();
+        if self.islands[start as usize] != self.islands[goal as usize] {
+            search.steps = search.steps.saturating_add(1);
+            return false;
+        }
         let stamp = search.stamp;
         let first = start as usize;
         search.seen[first] = stamp;
@@ -261,7 +331,6 @@ impl NavMesh {
                 }
             }
         }
-        search.chain.clear();
         if !found {
             return false;
         }
@@ -321,6 +390,9 @@ impl NavMesh {
         });
         // Pushes a corner. Returns false for a corner past the first `most`, which isn't pushed.
         let mut push = |corner: Vec2, polygon: u32| {
+            if corners.is_empty() && same(corner, from_across) {
+                return true;
+            }
             let at = Vec3::new(corner.x, self.floor_in(polygon, corner), corner.y);
             if corners.last() == Some(&at) {
                 return true;

@@ -7,7 +7,7 @@ use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 
 use crate::codes;
-use crate::player_input::PlayerInput;
+use crate::player_input::{ActionSymbol, PlayerInput};
 use crate::{Context, Event, Key, MouseButton, Pad, PadButton, Stick, Trigger};
 
 mod file;
@@ -250,6 +250,15 @@ struct Held {
     at: u32,
 }
 
+/// An action's cached symbol, kind and current value in [`Actions`].
+#[derive(Debug)]
+struct Entry<A> {
+    action: A,
+    symbol: ActionSymbol,
+    kind: Kind,
+    value: Vec2,
+}
+
 /// A layer's actions, of its own type (such as an enum of what its game does), and what does them.
 ///
 /// The layer binds them at start and feeds [`event`](Self::event) each event its
@@ -272,8 +281,8 @@ struct Held {
 /// [`event_as_made`](Self::event_as_made) keeps the game's bindings, for a tool's own controls.
 #[derive(Debug)]
 pub struct Actions<A> {
-    /// Each action, its kind, and its value as of the last change given.
-    actions: Vec<(A, Kind, Vec2)>,
+    /// Each action, its interned name, its kind, and its value as of the last change given.
+    actions: Vec<Entry<A>>,
     bindings: Vec<Bound<A>>,
     /// The bound sources held, as a list because few are held. It has room for every source on
     /// one device, so feeding an event allocates only when a second gamepad first holds more.
@@ -321,15 +330,15 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// - an axis's negative source is its positive, because the two would only cancel.
     pub fn bind(&mut self, action: A, binding: Binding) -> Result<()> {
         let kind = binding.kind();
-        let bound = self.actions.iter().find(|(a, ..)| *a == action);
-        if let Some(&(_, bound, _)) = bound
-            && bound != kind
+        let bound = self.actions.iter().find(|entry| entry.action == action);
+        if let Some(entry) = bound
+            && entry.kind != kind
         {
             return Err(Error::new(
                 codes::ACTION_BAD_BINDING,
                 format!(
                     "action {action:?} is {}, so it can't be bound as {}: {binding:?}",
-                    bound.name(),
+                    entry.kind.name(),
                     kind.name()
                 ),
             ));
@@ -361,7 +370,12 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             ));
         }
         if bound.is_none() {
-            self.actions.push((action, kind, Vec2::ZERO));
+            self.actions.push(Entry {
+                action,
+                symbol: ActionSymbol::intern_debug(action),
+                kind,
+                value: Vec2::ZERO,
+            });
         }
         self.made += 1;
         self.bindings.push(Bound {
@@ -395,7 +409,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// Removes `action`'s bindings and value, so it can be bound again. No change is given, and a
     /// held action reads as at rest.
     pub fn unbind(&mut self, action: A) {
-        self.actions.retain(|(a, ..)| *a != action);
+        self.actions.retain(|entry| entry.action != action);
         self.bindings.retain(|bound| bound.action != action);
         self.followed = None;
         let mut held = std::mem::take(&mut self.held);
@@ -432,7 +446,15 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// The player's own bindings don't reach it. It's for a tool's own controls, which no player
     /// rebinds, such as an editor's camera. A game's actions go through `event` or
     /// [`event_shared`](Self::event_shared), so a controls screen's changes reach them.
-    pub fn event_as_made(&mut self, event: &Event<'_>, changed: impl FnMut(Change<A>)) {
+    pub fn event_as_made(&mut self, event: &Event<'_>, mut changed: impl FnMut(Change<A>)) {
+        self.event_as_made_with_symbol(event, |_, change| changed(change));
+    }
+
+    fn event_as_made_with_symbol(
+        &mut self,
+        event: &Event<'_>,
+        changed: impl FnMut(ActionSymbol, Change<A>),
+    ) {
         let level = |pressed| f32::from(u8::from(pressed));
         let moved = match *event {
             Event::Key {
@@ -475,16 +497,16 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             _ => false,
         };
         if moved {
-            self.changes(changed);
+            self.changes_with_symbol(changed);
         }
     }
 
     /// Puts each action bound to the pointer at `at`, giving `changed` each.
-    fn point(&mut self, at: Vec2, mut changed: impl FnMut(Change<A>)) {
-        for (action, kind, value) in &mut self.actions {
-            if *kind == Kind::Point {
-                *value = at;
-                changed(Change::Point(*action, at));
+    fn point(&mut self, at: Vec2, mut changed: impl FnMut(ActionSymbol, Change<A>)) {
+        for entry in &mut self.actions {
+            if entry.kind == Kind::Point {
+                entry.value = at;
+                changed(entry.symbol, Change::Point(entry.action, at));
             }
         }
     }
@@ -498,8 +520,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// simulation does, and [`event`](Self::event) for what stays in the run, such as a camera.
     ///
     /// A point's change takes the place of one queued since the last tick, so a tick has at most
-    /// one of each point's, however many frames moved it. It allocates the action's name only for
-    /// the tick's first.
+    /// one of each point's, however many frames moved it. Queuing changes allocates nothing.
     ///
     /// It follows the player's own bindings like `event` does.
     ///
@@ -517,36 +538,35 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             let names = self
                 .actions
                 .iter()
-                .map(|(action, ..)| format!("{action:?}"));
+                .map(|entry| entry.symbol.with_name(str::to_owned));
             cx.dev.actions.share(names);
         }
         let player = cx.player().unwrap_or(0);
         let lets_go = self.follow(&mut cx.player.bindings);
-        let mut share = |change| {
-            let (action, value) = match change {
-                Change::Pressed(action) => (action, Vec2::X),
-                Change::Released(action) => (action, Vec2::ZERO),
-                Change::Axis(action, x) => (action, Vec2::new(x, 0.0)),
-                Change::Axis2(action, value) => (action, value),
-                Change::Point(action, at) => {
-                    cx.queue_point(player, &action, at);
+        let mut share = |symbol: ActionSymbol, change: Change<A>| {
+            let value = match change {
+                Change::Pressed(_) => Vec2::X,
+                Change::Released(_) => Vec2::ZERO,
+                Change::Axis(_, x) => Vec2::new(x, 0.0),
+                Change::Axis2(_, value) => value,
+                Change::Point(_, at) => {
+                    cx.queue_point(player, symbol, at);
                     changed(change);
                     return;
                 }
             };
-            let action = format!("{action:?}");
             cx.queue_input(PlayerInput::Action {
                 player,
-                action,
+                action: symbol,
                 value,
             });
             changed(change);
         };
         if lets_go {
             self.held.clear();
-            self.changes(&mut share);
+            self.changes_with_symbol(&mut share);
         }
-        self.event_as_made(event, share);
+        self.event_as_made_with_symbol(event, share);
     }
 
     /// Takes up the player's bindings, if they or the game's have changed since the last look.
@@ -638,8 +658,8 @@ impl<A: Copy + Eq + Debug> Actions<A> {
 
     /// `action`'s value; at rest if unbound.
     fn value(&self, action: A) -> Vec2 {
-        let found = self.actions.iter().find(|(a, ..)| *a == action);
-        found.map_or(Vec2::ZERO, |&(_, _, value)| value)
+        let found = self.actions.iter().find(|entry| entry.action == action);
+        found.map_or(Vec2::ZERO, |entry| entry.value)
     }
 
     /// Every binding's sources, once per binding.
@@ -680,31 +700,36 @@ impl<A: Copy + Eq + Debug> Actions<A> {
 
     /// Recomputes each action's value from the held sources, giving `changed` each that changed.
     fn changes(&mut self, mut changed: impl FnMut(Change<A>)) {
+        self.changes_with_symbol(|_, change| changed(change));
+    }
+
+    fn changes_with_symbol(&mut self, mut changed: impl FnMut(ActionSymbol, Change<A>)) {
         let Self {
             actions,
             bindings,
             held,
             ..
         } = self;
-        for (action, kind, value) in actions {
+        for entry in actions {
             // A point follows only the pointer's events.
-            if *kind == Kind::Point {
+            if entry.kind == Kind::Point {
                 continue;
             }
-            let bound = bindings.iter().filter(|bound| bound.action == *action);
+            let bound = bindings.iter().filter(|bound| bound.action == entry.action);
             let sum: Vec2 = bound.map(|bound| bound.value(held)).sum();
             let now = sum.clamp(Vec2::NEG_ONE, Vec2::ONE).clamp_length_max(1.0);
-            if now == *value {
+            if now == entry.value {
                 continue;
             }
-            *value = now;
-            changed(match kind {
-                Kind::Button if now.x > 0.0 => Change::Pressed(*action),
-                Kind::Button => Change::Released(*action),
-                Kind::Axis => Change::Axis(*action, now.x),
-                Kind::Axis2 => Change::Axis2(*action, now),
+            entry.value = now;
+            let change = match entry.kind {
+                Kind::Button if now.x > 0.0 => Change::Pressed(entry.action),
+                Kind::Button => Change::Released(entry.action),
+                Kind::Axis => Change::Axis(entry.action, now.x),
+                Kind::Axis2 => Change::Axis2(entry.action, now),
                 Kind::Point => unreachable!("skipped"),
-            });
+            };
+            changed(entry.symbol, change);
         }
     }
 }
@@ -959,7 +984,7 @@ mod tests {
         assert_eq!(changes, given);
         let input = |action: &str, value| PlayerInput::Action {
             player: 0,
-            action: action.to_owned(),
+            action: ActionSymbol::intern(action),
             value,
         };
         let queued = [

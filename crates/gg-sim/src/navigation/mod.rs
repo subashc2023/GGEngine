@@ -249,6 +249,9 @@ pub struct NavAgent {
     /// What its path was planned from: the navmesh's fingerprint mixed with its destination, or 0
     /// for none. It plans again when either changes.
     pub planned: u64,
+    /// The polygon corridor its path follows across the navmesh, up to 64 polygons from its
+    /// current polygon toward its destination. Empty without a path or in legacy scenes.
+    pub corridor: Vec<u32>,
 }
 
 impl Default for NavAgent {
@@ -264,28 +267,38 @@ impl Default for NavAgent {
             corners: Vec::new(),
             corner: 0,
             planned: 0,
+            corridor: Vec::new(),
         }
     }
 }
 
 impl Clone for NavAgent {
-    /// Copies the agent, its corners given room for as many as it keeps.
+    /// Copies the agent, its corners and corridor given room for as many as it keeps.
     fn clone(&self) -> Self {
         let mut agent = Self {
             corners: Vec::with_capacity(agents::CORNERS),
+            corridor: Vec::with_capacity(agents::CORRIDOR),
             ..*self
         };
         agent.corners.clone_from(&self.corners);
+        agent.corridor.clone_from(&self.corridor);
         agent
     }
 
-    /// Copies `source` into this agent's memory, and its corners into this agent's vector.
+    /// Copies `source` into this agent's memory, and its corners and corridor into this agent's
+    /// vectors.
     ///
     /// So a snapshot into a kept world allocates nothing unless the path grew.
     fn clone_from(&mut self, source: &Self) {
         let corners = std::mem::take(&mut self.corners);
-        *self = Self { corners, ..*source };
+        let corridor = std::mem::take(&mut self.corridor);
+        *self = Self {
+            corners,
+            corridor,
+            ..*source
+        };
         self.corners.clone_from(&source.corners);
+        self.corridor.clone_from(&source.corridor);
     }
 }
 

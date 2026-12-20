@@ -211,6 +211,8 @@ fn clear(tree: &mut Tree) {
     tree.text.clear();
     tree.wrapped.clear();
     tree.lines.clear();
+    tree.soft_breaks.clear();
+    tree.line_soft.clear();
     tree.measured.clear();
     tree.options.clear();
     tree.highlights.clear();

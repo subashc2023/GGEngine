@@ -55,6 +55,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Schedule: (
                 entries: [
@@ -420,6 +421,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Schedule: (
                 entries: [
@@ -548,6 +550,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Schedule: (
                 entries: [
@@ -876,6 +879,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Schedule: (
                 entries: [
@@ -2431,6 +2435,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Schedule: (
                 entries: [

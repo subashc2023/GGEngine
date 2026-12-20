@@ -13,7 +13,7 @@ use tracing::{info, warn};
 
 use super::compile::Compiles;
 use super::data::{self, Short, Staged};
-use super::{BUDGET, Common, DEADLINE, Gone, Held, Host, SharedData};
+use super::{BUDGET, Common, DEADLINE, Gone, Held, Host, ModPool, SharedData};
 use crate::codes;
 use crate::grant::Grant;
 use crate::hang::{self, Region};
@@ -196,7 +196,9 @@ struct Set {
     base_types: usize,
     /// The context's, which its hosts read.
     data: SharedData,
-    /// How long each mod's calls in a tick may take, if they have a deadline ([`Held::deadline`]).
+    /// Shared wakeup clock and rolling combined budget for all mods in the run.
+    pool: Common<ModPool>,
+    /// How long each mod's calls in a tick may take, if they have a deadline ([`Held::limit`]).
     deadline: Option<Duration>,
 }
 
@@ -268,7 +270,25 @@ pub(crate) struct RunMods {
     pub(crate) record: Option<Arc<Record>>,
     /// Whether a SyncTest runs each tick again, so its mods have no deadline by the clock.
     pub(crate) sync_tested: bool,
+    /// Shared wakeup clock and rolling combined budget across all [`Mods`] sets in this run.
+    /// Lazily initialized when a mod is loaded so runs without mods start no clock thread.
+    pool: Option<Common<ModPool>>,
     sets: Vec<Gone<Set>>,
+}
+
+impl RunMods {
+    /// Returns the run's shared mod wakeup pool, creating it on first use.
+    fn pool(&mut self) -> Common<ModPool> {
+        self.pool
+            .get_or_insert_with(|| Common::new(ModPool::global()))
+            .clone()
+    }
+
+    /// Replaces the run's shared mod wakeup pool, for deterministic manual-clock tests.
+    #[cfg(test)]
+    fn set_pool(&mut self, pool: Common<ModPool>) {
+        self.pool = Some(pool);
+    }
 }
 
 impl Mods {
@@ -339,12 +359,14 @@ impl Mods {
         let as_ordered = cx.script.mods.recorded.is_some();
         let timed = !as_ordered && !cx.script.mods.sync_tested;
         let base_types = cx.world().component_types().len();
+        let pool = cx.script.mods.pool();
         let mut set = Set {
             game: cx.script.mods.game.clone(),
             limits,
             mods: Vec::new(),
             base_types,
             data: cx.script.hosts.data.clone(),
+            pool,
             deadline: timed.then_some(DEADLINE),
         };
         set.load_ordered(cx.world_mut(), own, others, as_ordered);
@@ -665,8 +687,8 @@ impl Set {
     ) -> std::result::Result<Result<Loaded>, Stopped> {
         let name = &manifest.name;
         let host = Grant::parse(&manifest.capabilities).and_then(|grant| {
-            let held = Held::new(name.clone(), grant);
-            held.deadline.set(self.deadline);
+            let held = Held::with_pool(name.clone(), grant, self.pool.clone());
+            held.limit.set(self.deadline);
             Host::new(Some((held, MEMORY)))
         });
         let mut host = match host {
@@ -877,7 +899,7 @@ impl RunMods {
     /// for a test. Past one of zero, the first look at the clock is late.
     #[cfg(test)]
     pub(crate) fn limit_deadline(&self, deadline: Option<Duration>) {
-        each_held(&self.sets, |held| held.deadline.set(deadline));
+        each_held(&self.sets, |held| held.limit.set(deadline));
     }
 
     /// Whether the run has mods, and none has a deadline.
@@ -886,7 +908,7 @@ impl RunMods {
         let (mut mods, mut timed) = (0, 0);
         each_held(&self.sets, |held| {
             mods += 1;
-            timed += u32::from(held.deadline.get().is_some());
+            timed += u32::from(held.limit.get().is_some());
         });
         mods > 0 && timed == 0
     }
@@ -2690,7 +2712,7 @@ mod tests {
         {
             let set = mods.set.borrow();
             let held = set.mods[0].host.shared.held.as_ref().expect("a mod's");
-            held.deadline.set(Some(Duration::ZERO));
+            held.limit.set(Some(Duration::ZERO));
         }
         let logged = crate::testing::logged();
         cx.world_mut().set_now(7);
@@ -2967,5 +2989,180 @@ mod tests {
         assert!(seen.is_empty(), "{seen:?}");
         assert!(peer_cx.world().component_named("LateGame").is_some());
         assert!(peer_cx.world().component_named("Shared").is_some());
+    }
+
+    /// Installs test helper `step_clock(n)` and `sleep_ms(ms)` into every loaded mod's VM globals
+    /// so deterministic manual-clock tests can advance wakeups or wall time from Luau hooks.
+    fn attach_clock_helpers(mods: &Mods, clock: &super::super::ModClock) {
+        let set = mods.set.borrow();
+        for loaded in &set.mods {
+            let globals = loaded.host.lua.globals();
+            globals.set_readonly(false);
+            let c = clock.clone();
+            let step = super::super::hooks::function(&loaded.host.lua, move |_, n: u64| {
+                c.advance(n);
+                Ok(())
+            })
+            .expect("step_clock");
+            let sleep = super::super::hooks::function(&loaded.host.lua, |_, ms: u64| {
+                std::thread::sleep(Duration::from_millis(ms));
+                Ok(())
+            })
+            .expect("sleep_ms");
+            globals.raw_set("step_clock", step).expect("set");
+            globals.raw_set("sleep_ms", sleep).expect("set");
+            globals.set_readonly(true);
+        }
+    }
+
+    /// Wall-clock sleep without wakeup advances (as under a native debugger or OS suspension) never
+    /// kills a mod.
+    #[test]
+    fn wall_sleep_without_wakeup_advance_does_not_kill_mod() {
+        let dir = Scratch::new("mods-clock-sleep");
+        let script = "local Counter = gg.component(\"Counter\")\n\
+            local Nap = gg.declare(\"Nap\", {}, { on = \"Counter\" })\n\
+            function Nap.tick(entity)\n\
+                sleep_ms(60)\n\
+                entity[Counter.count] = entity[Counter.count] + 1\n\
+            end\n\
+            return Nap\n";
+        install(&dir.0, "nap", "Modded", "\"read\", \"write\"", script);
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let clock = super::super::ModClock::manual();
+        let pool = Common::new(ModPool::with_clock(clock.clone(), 10, 10));
+        cx.script.mods.set_pool(pool);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        cx.script
+            .mods
+            .limit_deadline(Some(Duration::from_millis(20)));
+        attach_clock_helpers(&mods, &clock);
+
+        mods.run(cx.world_mut());
+        assert!(!cx.script.mods.any_off(), "no wakeups elapsed during sleep");
+        assert_eq!(
+            cx.world().get::<Counter>(counters[0]).expect("one").count,
+            1
+        );
+    }
+
+    /// Combined rolling-window budget caps total stall across multiple slow mods while sparing
+    /// fast innocent mods (`rem.max(1)`), and expires old spend after `window` wakeups.
+    #[test]
+    fn combined_rolling_mod_pool_caps_slow_mods_spares_fast_and_expires() {
+        let dir = Scratch::new("mods-clock-pool");
+        let slow_script = |ty: &str, steps: u32| {
+            format!(
+                "local Counter = gg.component(\"Counter\")\n\
+                 local {ty} = gg.declare(\"{ty}\", {{ ticks = 0 }}, {{ on = \"Counter\" }})\n\
+                 function {ty}.tick(entity)\n\
+                     for _ = 1, {steps} do\n\
+                         step_clock(1)\n\
+                         entity[{ty}.ticks] = entity[{ty}.ticks] + 1\n\
+                     end\n\
+                     entity[Counter.count] = entity[Counter.count] + 1\n\
+                 end\n\
+                 return {ty}\n"
+            )
+        };
+        let fast_script = "local Counter = gg.component(\"Counter\")\n\
+            local Fast = gg.declare(\"Fast\", {}, { on = \"Counter\" })\n\
+            function Fast.tick(entity)\n\
+                entity[Counter.mark] = entity[Counter.mark] + 1\n\
+            end\n\
+            return Fast\n";
+        let grant = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "a-slow1", "Modded", grant, &slow_script("Slow1", 4));
+        install(&dir.0, "b-slow2", "Modded", grant, &slow_script("Slow2", 4));
+        install(&dir.0, "c-slow3", "Modded", grant, &slow_script("Slow3", 4));
+        install(&dir.0, "d-slow4", "Modded", grant, &slow_script("Slow4", 4));
+        install(&dir.0, "e-fast", "Modded", grant, fast_script);
+
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let clock = super::super::ModClock::manual();
+        let pool = Common::new(ModPool::with_clock(clock.clone(), 10, 10));
+        cx.script.mods.set_pool(pool.clone());
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        // Each mod's own limit is 10 wakeups (200 ms), so none of a/b/c/d exceeds its own limit
+        // alone, yet together they exceed the shared 10-wakeup rolling pool.
+        cx.script
+            .mods
+            .limit_deadline(Some(Duration::from_millis(200)));
+        attach_clock_helpers(&mods, &clock);
+
+        mods.run(cx.world_mut());
+        // a-slow1 spent 4 (total 4), b-slow2 spent 4 (total 8), c-slow3 had rem=2 and was cut off
+        // at 2 (total 10), d-slow4 had rem=0 -> allowed=1 and was cut off at 1, e-fast spent 0
+        // and was spared!
+        assert_eq!(cx.script.mods.take_off(), ["c-slow3", "d-slow4"]);
+        assert_eq!(
+            cx.world().get::<Counter>(counters[0]).expect("one").count,
+            2
+        );
+        assert_eq!(cx.world().get::<Counter>(counters[0]).expect("one").mark, 1);
+        assert_eq!(
+            cx.world().get_field(counters[0], "Slow3", "ticks").ok(),
+            Some(Value::F64(1.0)),
+            "c-slow3 stopped on its 2nd wakeup"
+        );
+        assert_eq!(
+            cx.world().get_field(counters[0], "Slow4", "ticks").ok(),
+            Some(Value::F64(0.0)),
+            "d-slow4 stopped on its 1st wakeup"
+        );
+        assert_eq!(pool.borrow_mut().spent(), 10);
+
+        // Advance past the 10-wakeup window: old spend expires completely, so surviving mods run
+        // cleanly again with full combined budget.
+        clock.advance(10);
+        assert_eq!(pool.borrow_mut().spent(), 0);
+        mods.run(cx.world_mut());
+        assert!(cx.script.mods.take_off().is_empty());
+        assert_eq!(
+            cx.world().get::<Counter>(counters[0]).expect("one").count,
+            4
+        );
+        assert_eq!(cx.world().get::<Counter>(counters[0]).expect("one").mark, 2);
+        assert_eq!(pool.borrow_mut().spent(), 8);
+    }
+
+    /// Replay and SyncTest runs leave mods untimed: advancing wakeups never turns them off or
+    /// charges the pool.
+    #[test]
+    fn replay_and_sync_test_mods_stay_untimed_under_manual_clock() {
+        let dir = Scratch::new("mods-clock-untimed");
+        let script = "local Counter = gg.component(\"Counter\")\n\
+            local Slow = gg.declare(\"Slow\", {}, { on = \"Counter\" })\n\
+            function Slow.tick(entity)\n\
+                step_clock(5000)\n\
+                entity[Counter.count] = entity[Counter.count] + 1\n\
+            end\n\
+            return Slow\n";
+        install(&dir.0, "slow", "Modded", "\"read\", \"write\"", script);
+
+        for sync_tested in [true, false] {
+            let (mut cx, counters) = modded(&dir.0, 1);
+            let clock = super::super::ModClock::manual();
+            let pool = Common::new(ModPool::with_clock(clock.clone(), 10, 10));
+            cx.script.mods.set_pool(pool.clone());
+            if sync_tested {
+                cx.script.mods.sync_tested = true;
+            } else {
+                // Simulate a replay by loading recorded mod texts.
+                let loaded = installed(&dir.0, MOST_MODS, MOST_LOAD, None);
+                cx.script.mods.recorded = Some(loaded);
+            }
+            let mut mods = Mods::load(&mut cx, Grant::all());
+            assert!(cx.script.mods.untimed());
+            attach_clock_helpers(&mods, &clock);
+
+            mods.run(cx.world_mut());
+            assert!(!cx.script.mods.any_off(), "sync_tested={sync_tested}");
+            assert_eq!(
+                cx.world().get::<Counter>(counters[0]).expect("one").count,
+                1
+            );
+            assert_eq!(pool.borrow_mut().spent(), 0);
+        }
     }
 }

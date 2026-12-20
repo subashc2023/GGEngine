@@ -130,6 +130,10 @@ impl Tokens {
     pub(crate) fn get(&self, name: &str) -> Option<&[Lit]> {
         self.0.get(name).map(Vec::as_slice)
     }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &[Lit])> {
+        self.0.iter().map(|(name, lits)| (&**name, lits.as_slice()))
+    }
 }
 
 /// Refuses `token` of `theme`, resolved to `is`, if the default theme's `was` has another form.

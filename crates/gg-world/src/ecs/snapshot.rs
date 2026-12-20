@@ -4,9 +4,11 @@
 //! ([`rewind`](World::rewind)) and SyncTest restore a snapshot. A snapshot taken into a kept copy
 //! reuses that copy's memory. It allocates as [`World`] describes.
 
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::table::{copy_stale_tables, copy_tables};
+use super::query_cache::{DenseCursor, TableBits};
+use super::table::{Table, copy_stale_tables, copy_tables};
 use super::{Deferred, World, next_serial};
 use crate::jobs;
 
@@ -43,6 +45,14 @@ impl Clone for World {
             by_signature,
             by_component,
             non_empty,
+            total_table_columns,
+            tables_shape,
+            room_tables: _,
+            table_room_bytes: _,
+            hashed_room_bytes: _,
+            rows_per_component,
+            component_writes,
+            author_releases,
             query_cache: _,
             components,
             scratch: _,
@@ -52,6 +62,26 @@ impl Clone for World {
             assets,
             templates,
         } = self;
+        let mut cloned_tables = tables.clone();
+        let mut room_tables = TableBits::default();
+        if !cloned_tables.is_empty() {
+            room_tables.push_empty(cloned_tables.len() - 1);
+        }
+        let mut table_room_bytes = 0u64;
+        let mut hashed_room_bytes = 0u64;
+        let mut cursor = DenseCursor::default();
+        while let Some(at) = cursor.next_one(non_empty) {
+            let table = &mut cloned_tables[at];
+            let base = table.base_room_bytes(components);
+            let hashed = table.hashed_room_bytes();
+            table.set_tracked_base_room(base);
+            *table.tracked_hashed_room_mut() = hashed;
+            table_room_bytes += base as u64;
+            hashed_room_bytes += hashed as u64;
+            if base != 0 || hashed != 0 {
+                room_tables.set(at);
+            }
+        }
         Self {
             meta: meta.clone(),
             free: free.clone(),
@@ -77,10 +107,18 @@ impl Clone for World {
                     .clone(),
             ),
             ticks_begun: *ticks_begun,
-            tables: tables.clone(),
+            tables: cloned_tables,
             by_signature: by_signature.clone(),
             by_component: by_component.clone(),
             non_empty: non_empty.clone(),
+            total_table_columns: *total_table_columns,
+            tables_shape: *tables_shape,
+            room_tables,
+            table_room_bytes,
+            hashed_room_bytes: AtomicU64::new(hashed_room_bytes),
+            rows_per_component: rows_per_component.clone(),
+            component_writes: component_writes.clone(),
+            author_releases: *author_releases,
             query_cache: RwLock::default(),
             components: components.clone(),
             scratch: Vec::new(),
@@ -98,7 +136,7 @@ impl Clone for World {
     /// This is a restore, or a snapshot into a kept one. Afterwards the world is another world.
     fn clone_from(&mut self, source: &Self) {
         let _zone = gg_core::zone!();
-        self.copy_from(source, None);
+        self.copy_from(source, None, false);
         self.serial = next_serial();
     }
 }
@@ -108,8 +146,9 @@ impl World {
     ///
     /// With `since`, the world was a copy of `source` as of that change tick, and only what
     /// differs is copied again: tables' stale rows ([`Stale`](super::table::Stale)), and resources
-    /// changed since.
-    fn copy_from(&mut self, source: &Self, since: Option<u64>) {
+    /// changed since. When `rewinding` is true, `component_writes` advances past both worlds'
+    /// counts in place so `(serial, id, writes)` never repeats.
+    fn copy_from(&mut self, source: &Self, since: Option<u64>, rewinding: bool) {
         let World {
             meta,
             free,
@@ -133,6 +172,14 @@ impl World {
             by_signature,
             by_component,
             non_empty,
+            total_table_columns,
+            tables_shape,
+            room_tables: _,
+            table_room_bytes: _,
+            hashed_room_bytes: _,
+            rows_per_component,
+            component_writes,
+            author_releases,
             query_cache: _,
             components,
             scratch: _,
@@ -150,6 +197,12 @@ impl World {
             self.tables.clear();
             self.by_signature.clear();
             self.by_component.clear();
+            self.non_empty.clear_all();
+            self.total_table_columns = 0;
+            self.tables_shape = 0;
+            self.room_tables.clear_all();
+            self.table_room_bytes = 0;
+            *self.hashed_room_bytes.get_mut() = 0;
             self.query_cache
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -162,17 +215,44 @@ impl World {
         self.components.mods_loaded = components.mods_loaded;
         // If the tables' types match in order, the map of tables by types already equals
         // `source`'s. Copying the map would allocate each key.
-        let ours = self.tables.iter().map(|table| table.components());
-        let shaped = ours.eq(tables.iter().map(|table| table.components()));
+        let shaped = if self.tables_shape == *tables_shape
+            && (*tables_shape != 0 || (self.tables.is_empty() && tables.is_empty()))
+        {
+            debug_assert!(
+                self.tables
+                    .iter()
+                    .map(Table::components)
+                    .eq(tables.iter().map(Table::components))
+            );
+            true
+        } else if self.tables.len() == tables.len()
+            && self
+                .tables
+                .iter()
+                .map(Table::components)
+                .eq(tables.iter().map(Table::components))
+        {
+            self.tables_shape = *tables_shape;
+            true
+        } else {
+            false
+        };
         let since = since.filter(|_| shaped);
         // The tables, the resources and the entities' records copy beside each other on the job
         // system's threads.
         jobs::join(
             || {
                 if let Some(since) = since {
-                    copy_stale_tables(&mut self.tables, tables, since);
+                    copy_stale_tables(
+                        &mut self.tables,
+                        tables,
+                        since,
+                        0,
+                        &self.non_empty,
+                        non_empty,
+                    );
                 } else if shaped {
-                    copy_tables(&mut self.tables, tables);
+                    copy_tables(&mut self.tables, tables, 0, &self.non_empty, non_empty);
                 } else {
                     // Cuts away tables made since, and copies each table into its place's memory.
                     self.tables.clone_from(tables);
@@ -183,7 +263,73 @@ impl World {
                         .unwrap_or_else(PoisonError::into_inner)
                         .clear();
                 }
+                if shaped {
+                    let mut cursor = DenseCursor::default();
+                    while let Some(at) = cursor.next_or(&self.non_empty, non_empty) {
+                        let table = &mut self.tables[at];
+                        let old_base = table.tracked_base_room();
+                        let new_base = table.base_room_bytes(&self.components);
+                        if new_base != old_base {
+                            self.table_room_bytes = self
+                                .table_room_bytes
+                                .wrapping_sub(old_base as u64)
+                                .wrapping_add(new_base as u64);
+                            table.set_tracked_base_room(new_base);
+                        }
+                        let new_hashed = table.hashed_room_bytes();
+                        let old_hashed = table.tracked_hashed_room_mut();
+                        if new_hashed != *old_hashed {
+                            let total_hashed = self.hashed_room_bytes.get_mut();
+                            *total_hashed = total_hashed
+                                .wrapping_sub(*old_hashed as u64)
+                                .wrapping_add(new_hashed as u64);
+                            *old_hashed = new_hashed;
+                        }
+                        if new_base != 0 || new_hashed != 0 {
+                            self.room_tables.set(at);
+                        } else {
+                            self.room_tables.clear(at);
+                        }
+                    }
+                } else {
+                    self.tables_shape = *tables_shape;
+                    self.total_table_columns = *total_table_columns;
+                    self.table_room_bytes = 0;
+                    *self.hashed_room_bytes.get_mut() = 0;
+                    self.room_tables.clear_all();
+                    if !self.tables.is_empty() {
+                        self.room_tables.push_empty(self.tables.len() - 1);
+                    }
+                    for (at, table) in self.tables.iter_mut().enumerate() {
+                        let base = table.base_room_bytes(&self.components);
+                        let hashed = table.hashed_room_bytes();
+                        table.set_tracked_base_room(base);
+                        *table.tracked_hashed_room_mut() = hashed;
+                        self.table_room_bytes += base as u64;
+                        *self.hashed_room_bytes.get_mut() += hashed as u64;
+                        if base != 0 || hashed != 0 {
+                            self.room_tables.set(at);
+                        }
+                    }
+                }
                 self.non_empty.clone_from(non_empty);
+                self.rows_per_component.clone_from(rows_per_component);
+                if rewinding {
+                    let len = self
+                        .component_writes
+                        .len()
+                        .max(component_writes.len())
+                        .max(self.components.len());
+                    self.component_writes.resize(len, 0);
+                    for (slot, &snap) in self.component_writes.iter_mut().zip(component_writes) {
+                        *slot = (*slot).max(snap).wrapping_add(1);
+                    }
+                    for slot in &mut self.component_writes[component_writes.len()..] {
+                        *slot = (*slot).wrapping_add(1);
+                    }
+                } else {
+                    self.component_writes.clone_from(component_writes);
+                }
             },
             || {
                 jobs::join(
@@ -222,6 +368,7 @@ impl World {
         .clone_from(&hashes);
         // Likewise, so no append joins an edit from before the ticks a rewind runs again.
         self.ticks_begun = self.ticks_begun.max(*ticks_begun);
+        self.author_releases = *author_releases;
         self.assets.clone_from(assets);
         if !Arc::ptr_eq(&self.templates, templates) {
             self.templates.clone_from(templates);
@@ -246,7 +393,11 @@ impl World {
     #[doc(hidden)]
     pub fn copy_to_draw(&mut self, source: &mut World, drawn: Option<u64>) -> u64 {
         let now = source.change_tick.now();
-        self.copy_from(source, drawn.filter(|_| self.serial == source.serial));
+        self.copy_from(
+            source,
+            drawn.filter(|_| self.serial == source.serial),
+            false,
+        );
         self.serial = source.serial;
         self.change_tick.reach(now + 1);
         source
@@ -277,7 +428,7 @@ impl World {
         if keep_hash {
             snapshot.hash();
         }
-        self.clone_from(snapshot);
+        self.copy_from(snapshot, None, true);
         self.serial = serial;
         self.version = version + 1;
         self.change_tick.advance();
@@ -293,7 +444,9 @@ impl World {
         }
         self.life_runs.fill(tick);
         self.life_tick = tick;
-        for table in &mut self.tables {
+        let mut cursor = DenseCursor::default();
+        while let Some(at) = cursor.next_one(&self.non_empty) {
+            let table = &mut self.tables[at];
             table.mark_all(tick);
             if keep_hash {
                 table.hashed_at(tick);

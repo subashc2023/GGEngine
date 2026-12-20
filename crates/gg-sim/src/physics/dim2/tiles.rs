@@ -16,15 +16,23 @@ pub(super) const CHUNK: u32 = 32;
 
 /// A body's colliders of its tile map's solid tiles: one per chunk that has any.
 ///
-/// Chunk `x`, `y` covers columns from `x * CHUNK` and rows from `y * CHUNK`. Its boxes merge runs of
-/// solid tiles as [`TileMap::solid_rects`] does, within the chunk. So a map no larger than a chunk
+/// Chunk `x`, `y` covers columns from `x * CHUNK` and rows from `y * CHUNK`. Each 32-row band
+/// stores only chunks up to its own longest row in CSR form (`starts`), so a long row over many
+/// short or empty rows allocates no rectangular grid of empty slots. Its boxes merge runs of solid
+/// tiles as [`TileMap::solid_rects`] does, within the chunk. So a map no larger than a chunk
 /// collides exactly as when the whole map was one collider.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct TileColliders {
-    /// Chunks across. 0 with a collider is one collider of the whole map, as a save from before
-    /// chunks holds it: any change builds the chunks afresh.
+    /// Chunks across in legacy rectangular saves. 0 for band-scoped (`starts` non-empty) and
+    /// whole-map saves from before chunks.
+    #[serde(default)]
     pub(super) across: u32,
-    /// Each chunk's collider, row by row.
+    /// Where each 32-row band starts in `chunks`, plus where the last ends (`bands + 1` entries).
+    /// Band `y` occupies `chunks[starts[y]..starts[y + 1]]`. Empty for legacy rectangular or
+    /// whole-map saves, and when a map has no chunks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) starts: Vec<u32>,
+    /// Each chunk's collider, band by band.
     pub(super) chunks: Vec<Option<ColliderHandle>>,
 }
 
@@ -44,7 +52,23 @@ impl TileColliders {
     pub(super) fn whole(whole: Option<ColliderHandle>) -> Self {
         Self {
             across: 0,
+            starts: Vec::new(),
             chunks: whole.into_iter().map(Some).collect(),
+        }
+    }
+
+    /// Whether the stored band offsets and chunk layout are well-formed.
+    pub(super) fn valid(&self) -> bool {
+        if !self.starts.is_empty() {
+            self.across == 0
+                && self.starts.len() >= 2
+                && self.starts[0] == 0
+                && self.starts.windows(2).all(|w| w[0] <= w[1])
+                && *self.starts.last().expect("at least two starts") as usize == self.chunks.len()
+        } else if self.across > 0 {
+            self.chunks.len().is_multiple_of(self.across as usize)
+        } else {
+            self.chunks.len() <= 1
         }
     }
 
@@ -54,15 +78,15 @@ impl TileColliders {
             replace(rapier, handle, None, body);
         }
         self.chunks.clear();
+        self.starts.clear();
         self.across = 0;
     }
 
     /// Builds every chunk's collider of `map` afresh, scaled by `scale`, on `body`.
     ///
-    /// It reads each row once, so its time grows with the map's text. A chunk past the end of each
-    /// of its rows gets no collider, unread. A rebuild charges the grid's slots before it makes
-    /// them, because a long row over many short ones makes a grid far larger than the text. Past
-    /// the budget it builds nothing ([`Rapier::charge`]).
+    /// It reads each row once per band, so its time and chunk slots grow with each band's own
+    /// width rather than the widest row times all bands. A rebuild charges the band offsets and
+    /// slots before allocating them; past the budget it builds nothing ([`Rapier::charge`]).
     pub(super) fn build(
         &mut self,
         rapier: &mut Rapier,
@@ -72,40 +96,56 @@ impl TileColliders {
     ) {
         let _zone = gg_core::zone!();
         self.clear(rapier, body);
-        let columns = |rows: &[String]| rows.iter().map(|row| row.chars().count()).max();
-        let width = u32::try_from(columns(&map.tiles).unwrap_or(0)).unwrap_or(u32::MAX);
-        let height = u32::try_from(map.tiles.len()).unwrap_or(u32::MAX);
-        let across = width.div_ceil(CHUNK);
-        let slots = (across as usize).saturating_mul(height.div_ceil(CHUNK) as usize);
-        if !rapier.charge(slots.saturating_mul(size_of::<Option<ColliderHandle>>())) {
+        let columns = |rows: &[String]| {
+            rows.iter()
+                .map(|row| row.chars().count())
+                .max()
+                .unwrap_or(0)
+        };
+        let mut bands = 0usize;
+        let mut slots = 0usize;
+        for band in map.tiles.chunks(CHUNK as usize) {
+            bands += 1;
+            slots = slots.saturating_add(columns(band).div_ceil(CHUNK as usize));
+        }
+        if slots == 0 {
             return;
         }
-        self.across = across;
+        if u32::try_from(slots).is_err() {
+            let _ = rapier.charge(usize::MAX);
+            return;
+        }
+        let bytes = (bands + 1)
+            .saturating_mul(size_of::<u32>())
+            .saturating_add(slots.saturating_mul(size_of::<Option<ColliderHandle>>()));
+        if !rapier.charge(bytes) {
+            return;
+        }
+        self.starts.reserve_exact(bands + 1);
         self.chunks.reserve_exact(slots);
+        self.starts.push(0);
         let lookup = map.legend.lookup();
         let mut rects = Vec::new();
-        for (y, band) in (0..).zip(map.tiles.chunks(CHUNK as usize)) {
+        for (y, band) in (0u32..).zip(map.tiles.chunks(CHUNK as usize)) {
             // Each of the band's rows' byte offset at the next chunk's first column.
             let mut read = [0; CHUNK as usize];
-            let reach = columns(band).unwrap_or(0).div_ceil(CHUNK as usize);
-            for x in 0..across {
-                let mut made = None;
-                if (x as usize) < reach {
-                    let rows = band.iter().zip(&mut read).map(|(row, read)| {
-                        let rest = &row[*read..];
-                        let end = rest.char_indices().nth(CHUNK as usize);
-                        let end = end.map_or(rest.len(), |(end, _)| end);
-                        *read += end;
-                        rest[..end].chars()
-                    });
-                    let at = UVec2::new(x, y) * CHUNK;
-                    solid_rects_of(&lookup, rows, at, &mut rects);
-                    made = collider_of(rapier, map, scale, &rects);
-                }
+            let reach = columns(band).div_ceil(CHUNK as usize);
+            for x in 0..reach as u32 {
+                let rows = band.iter().zip(&mut read).map(|(row, read)| {
+                    let rest = &row[*read..];
+                    let end = rest.char_indices().nth(CHUNK as usize);
+                    let end = end.map_or(rest.len(), |(end, _)| end);
+                    *read += end;
+                    rest[..end].chars()
+                });
+                let at = UVec2::new(x, y) * CHUNK;
+                solid_rects_of(&lookup, rows, at, &mut rects);
+                let made = collider_of(rapier, map, scale, &rects);
                 let mut handle = None;
                 replace(rapier, &mut handle, made, body);
                 self.chunks.push(handle);
             }
+            self.starts.push(self.chunks.len() as u32);
         }
     }
 
@@ -113,8 +153,8 @@ impl TileColliders {
     /// map as it is.
     ///
     /// Only the chunks whose tiles changed are built again. A change to what collides (the legend,
-    /// groups or the number of rows), a row grown past the chunks, or a new `scale` builds every
-    /// chunk.
+    /// groups or the number of rows), a band grown past its chunk reach, a legacy rectangular
+    /// layout, or a new `scale` builds every chunk.
     pub(super) fn take(
         &mut self,
         rapier: &mut Rapier,
@@ -126,7 +166,7 @@ impl TileColliders {
             && map.membership == was.membership
             && map.filter == was.filter
             && map.tiles.len() == was.tiles.len();
-        let whole = self.across == 0 && !self.chunks.is_empty();
+        let whole = !self.strips() && !self.chunks.is_empty();
         if rescaled || !alike || whole {
             self.build(rapier, map, scale, body);
             was.clone_from(map);
@@ -135,10 +175,15 @@ impl TileColliders {
         if map.tiles == was.tiles {
             return;
         }
-        // Chunks to build again, by index.
+        let bands = map.tiles.len().div_ceil(CHUNK as usize);
+        if self.starts.is_empty() || self.starts.len() != bands + 1 {
+            self.build(rapier, map, scale, body);
+            was.clone_from(map);
+            return;
+        }
+        // Chunks to build again: `(band, chunk_x, slot_index)`.
         let mut dirty = Vec::new();
-        let reach = self.across.saturating_mul(CHUNK);
-        for (row, (now, then)) in (0..).zip(map.tiles.iter().zip(&mut was.tiles)) {
+        for (row, (now, then)) in (0u32..).zip(map.tiles.iter().zip(&mut was.tiles)) {
             if now == then {
                 continue;
             }
@@ -146,14 +191,17 @@ impl TileColliders {
                 then.clone_from(now);
                 continue;
             };
-            if end > reach {
+            let y = row / CHUNK;
+            let band_start = self.starts[y as usize];
+            let band_end = self.starts[y as usize + 1];
+            let band_reach = (band_end - band_start).saturating_mul(CHUNK);
+            if end > band_reach {
                 self.build(rapier, map, scale, body);
                 was.clone_from(map);
                 return;
             }
-            let y = row / CHUNK;
             for x in first / CHUNK..=(end - 1) / CHUNK {
-                dirty.push(y * self.across + x);
+                dirty.push((y, x, (band_start + x) as usize));
             }
             then.clone_from(now);
         }
@@ -161,10 +209,10 @@ impl TileColliders {
         dirty.dedup();
         let mut rects = Vec::new();
         let lookup = map.legend.lookup();
-        for index in dirty {
-            let at = UVec2::new(index % self.across, index / self.across);
+        for (y, x, index) in dirty {
+            let at = UVec2::new(x, y);
             let made = chunk_collider(rapier, (map, &lookup), at, scale, &mut rects);
-            replace(rapier, &mut self.chunks[index as usize], made, body);
+            replace(rapier, &mut self.chunks[index], made, body);
         }
     }
 }
@@ -173,14 +221,14 @@ impl TileColliders {
     /// Whether a snapshot file holds its colliders' shapes as placeholders, built again from the
     /// map as loaded ([`shapes`](Self::shapes)): all but a save's from before chunks.
     pub(super) fn strips(&self) -> bool {
-        self.across > 0
+        !self.starts.is_empty() || self.across > 0
     }
 
     /// The shape each chunk's collider has, built again from `map`, as the last step took it in,
     /// scaled by `scale`, onto `shapes`: each collider's handle and shape.
     ///
-    /// Returns false if a chunk with a collider has no solid tiles in `map`, which isn't then the
-    /// map its colliders were built from.
+    /// Returns false if the layout is malformed or a chunk with a collider has no solid tiles in
+    /// `map`, which isn't then the map its colliders were built from.
     pub(super) fn shapes(
         &self,
         rapier: &Rapier,
@@ -188,17 +236,41 @@ impl TileColliders {
         scale: Vec3,
         shapes: &mut Vec<(ColliderHandle, SharedShape)>,
     ) -> bool {
+        if !self.strips() {
+            return true;
+        }
+        if !self.valid() {
+            return false;
+        }
         let mut rects = Vec::new();
         let lookup = map.legend.lookup();
-        for (index, &handle) in (0..).zip(&self.chunks) {
-            let (Some(handle), true) = (handle, self.strips()) else {
-                continue;
-            };
-            let at = UVec2::new(index % self.across, index / self.across);
-            let Some(made) = chunk_collider(rapier, (map, &lookup), at, scale, &mut rects) else {
-                return false;
-            };
-            shapes.push((handle, made.shared_shape().clone()));
+        if !self.starts.is_empty() {
+            for (y, range) in (0u32..).zip(self.starts.windows(2)) {
+                let [start, end] = [range[0] as usize, range[1] as usize];
+                for (x, &handle) in (0u32..).zip(&self.chunks[start..end]) {
+                    let Some(handle) = handle else {
+                        continue;
+                    };
+                    let at = UVec2::new(x, y);
+                    let Some(made) = chunk_collider(rapier, (map, &lookup), at, scale, &mut rects)
+                    else {
+                        return false;
+                    };
+                    shapes.push((handle, made.shared_shape().clone()));
+                }
+            }
+        } else if self.across > 0 {
+            for (index, &handle) in (0u32..).zip(&self.chunks) {
+                let Some(handle) = handle else {
+                    continue;
+                };
+                let at = UVec2::new(index % self.across, index / self.across);
+                let Some(made) = chunk_collider(rapier, (map, &lookup), at, scale, &mut rects)
+                else {
+                    return false;
+                };
+                shapes.push((handle, made.shared_shape().clone()));
+            }
         }
         true
     }
@@ -338,7 +410,9 @@ mod tests {
         let scale = Vec3::new(2.0, 0.5, 1.0);
         let mut built = TileColliders::default();
         built.build(rapier, &map, scale, body);
-        assert_eq!(built.across, 5);
+        assert_eq!(built.across, 0);
+        assert!(built.valid());
+        assert_eq!(built.starts, [0, 5, 10, 15]);
         assert_eq!(built.chunks.len(), 15);
         let boxes = |collider: &Collider| {
             let compound = collider.shape().as_compound().expect("boxes");
@@ -349,20 +423,66 @@ mod tests {
         let mut rects = Vec::new();
         let mut found = 0;
         let lookup = map.legend.lookup();
-        for (index, handle) in (0..).zip(&built.chunks) {
-            let at = UVec2::new(index % built.across, index / built.across);
-            let alone = chunk_collider(rapier, (&map, &lookup), at, scale, &mut rects);
-            let together = handle.map(|handle| &rapier.colliders[handle]);
-            match (together, alone) {
-                (Some(together), Some(alone)) => {
-                    assert_eq!(boxes(together), boxes(&alone), "chunk {at}");
-                    found += 1;
+        for (y, range) in (0u32..).zip(built.starts.windows(2)) {
+            let [start, end] = [range[0] as usize, range[1] as usize];
+            for (x, handle) in (0u32..).zip(&built.chunks[start..end]) {
+                let at = UVec2::new(x, y);
+                let alone = chunk_collider(rapier, (&map, &lookup), at, scale, &mut rects);
+                let together = handle.map(|handle| &rapier.colliders[handle]);
+                match (together, alone) {
+                    (Some(together), Some(alone)) => {
+                        assert_eq!(boxes(together), boxes(&alone), "chunk {at}");
+                        found += 1;
+                    }
+                    (None, None) => {}
+                    (together, alone) => panic!("chunk {at}: {together:?} {alone:?}"),
                 }
-                (None, None) => {}
-                (together, alone) => panic!("chunk {at}: {together:?} {alone:?}"),
             }
         }
         assert!(found > 8, "{found} chunks with boxes");
+    }
+
+    /// Each 32-row band stores only chunks up to its own longest row: an empty middle band takes
+    /// zero slots, in-band edits rebuild only the dirty slot, and widening a narrow band rebuilds.
+    #[test]
+    fn ragged_bands_store_only_their_own_width_and_update_in_place() {
+        use rapier2d::prelude::RigidBodyBuilder;
+
+        let mut tiles = vec![String::new(); 70];
+        tiles[0] = "#".repeat(100); // band 0: 4 chunks
+        // band 1 (rows 32..64): all empty -> 0 chunks
+        tiles[64] = "#".repeat(40); // band 2: 2 chunks
+        let mut map = TileMap {
+            tiles,
+            legend: vec![crate::Tile::new('#', 0).solid()].into(),
+            ..TileMap::default()
+        };
+        let mut physics = super::super::Physics2D::default();
+        let rapier = &mut physics.rapier;
+        let body = rapier.bodies.insert(RigidBodyBuilder::fixed());
+        let mut built = TileColliders::default();
+        built.build(rapier, &map, Vec3::ONE, body);
+        assert!(built.valid());
+        assert_eq!(built.across, 0);
+        assert_eq!(built.starts, [0, 4, 4, 6]);
+        assert_eq!(built.chunks.len(), 6);
+        let before = built.chunks.clone();
+
+        // Edit inside band 2, chunk 0: only slot 4 changes.
+        let mut was = map.clone();
+        map.tiles[64].replace_range(0..1, " ");
+        built.take(rapier, (&map, &mut was), (Vec3::ONE, false), body);
+        assert_eq!(built.starts, [0, 4, 4, 6]);
+        for (i, (now, was)) in built.chunks.iter().zip(&before).enumerate() {
+            assert_eq!(now == was, i != 4, "slot {i}");
+        }
+
+        // Widen band 1 from 0 to 1 chunk: triggers band-scoped rebuild.
+        map.tiles[40] = "#".repeat(10);
+        built.take(rapier, (&map, &mut was), (Vec3::ONE, false), body);
+        assert!(built.valid());
+        assert_eq!(built.starts, [0, 4, 5, 7]);
+        assert_eq!(built.chunks.len(), 7);
     }
 
     /// A map of 200 by 200 tiles that a legend of 70,000 lacks, under 1 MB of text, builds with a

@@ -170,8 +170,17 @@ pub(crate) struct Block {
     pub(crate) kind: BlockKind,
     /// The state, the pulse's event or the part. The keyword itself for the others.
     pub(crate) name: Word,
+    /// Extra state or flag names for a multi-state `BlockKind::State` header.
+    pub(crate) more: Vec<Word>,
     /// Only a `part` holds blocks.
     pub(crate) body: StyleBody,
+}
+
+impl Block {
+    /// Every name in the block's header: `name` followed by any `more`.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &Word> {
+        std::iter::once(&self.name).chain(&self.more)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

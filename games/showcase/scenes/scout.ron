@@ -341,6 +341,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Scout: (
                 next: 1.0,
@@ -499,6 +500,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Scout: (
                 next: 1.0,
@@ -573,6 +575,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Scout: (
                 next: 1.0,

@@ -34,6 +34,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (6.4, 0.0, 4.8),
@@ -86,6 +87,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (5.6, 1.2, -4.5),
@@ -138,6 +140,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-0.5, 0.24, 1.0),
@@ -190,6 +193,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (0.8, 0.0, 3.4),
@@ -242,6 +246,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-1.6, 0.0, -2.2),
@@ -320,6 +325,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-4.0, 0.0, 4.4),
@@ -545,6 +551,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-6.0, 0.0, -4.4),
@@ -597,6 +604,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-4.2, 0.0, -4.6),
@@ -771,6 +779,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-6.4, 0.0, -0.4),
@@ -823,6 +832,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-6.4, 0.0, 4.4),
@@ -953,6 +963,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (-1.8, 0.0, 4.4),
@@ -1031,6 +1042,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Tour: (
                 a: (3.3, 0.0, 0.6),

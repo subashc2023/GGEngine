@@ -236,10 +236,7 @@ impl UiInstance {
                 self.0.rebuild(frame);
             }
         }
-        if let Some((name, afresh)) = self.0.wanted.take()
-            && let Ok(node) = self.0.find(&name)
-        {
-            input::focus(&mut self.0, node, afresh);
+        if self.0.apply_wanted() {
             changed = true;
         }
         if changed {
@@ -268,11 +265,7 @@ impl UiInstance {
         if ui.stale {
             ui.rebuild(frame);
         }
-        if let Some((name, afresh)) = ui.wanted.take()
-            && let Ok(node) = ui.find(&name)
-        {
-            input::focus(ui, node, afresh);
-        }
+        ui.apply_wanted();
         let grown = ui.ambient.text_scale != frame.ambient.text_scale;
         ui.ambient = frame.ambient;
         input::states(ui);
@@ -302,7 +295,7 @@ impl UiInstance {
             layout::settle(&mut ui.tree, frame.pixel);
         }
         if !ui.departures.is_empty() {
-            layout::settle(&mut ui.leaving, frame.pixel);
+            layout::settle_leaving(&mut ui.leaving, &ui.departures, frame.pixel);
         }
         ui.dirty = Dirty::NONE;
     }
@@ -382,24 +375,26 @@ impl UiInstance {
     fn focus_into(&mut self, name: &str, afresh: bool) -> Result<()> {
         let ui = &mut self.0;
         let found = ui.find(name);
-        let branched = ui.stale || ui.model.stale() || tree::turned(ui);
-        let behind = branched || tree::reshown(ui);
+        let struct_moved = ui.stale || ui.model.stale() || tree::turned(ui);
+        let data_moved = ui.tree.binds.seen != ui.model.clock();
+        let behind = struct_moved || tree::reshown(ui);
         let base = name.split_once(':').map_or(name, |(base, _)| base);
         let template = &ui.compiled.template;
         let written = match &found {
-            Ok(node) => Some(ui.tree.nodes[*node as usize].from),
-            Err(_) if branched => template.find(base),
-            Err(_) => None,
+            Ok(node) if !struct_moved => Some(ui.tree.nodes[*node as usize].from),
+            _ if struct_moved || data_moved => template.find_for_focus(base),
+            _ => None,
         };
         if let Some(written) = written.filter(|&written| !template.leads(written)) {
             let kind = template.node(written).kind;
             return Err(ui.wrong_kind(name, kind, "takes no focus"));
         }
-        if behind && written.is_some() {
+        if (behind || (found.is_err() && data_moved)) && written.is_some() {
             ui.wanted = Some((name.into(), afresh));
             return Ok(());
         }
         let node = found?;
+        ui.wanted = None;
         input::focus(ui, node, afresh);
         Ok(())
     }
@@ -580,6 +575,25 @@ impl UiState {
                 *dirty |= Dirty::LAYOUT;
             }
             (tree.target[at], tree.boxes[at]) = (look, boxed);
+        }
+    }
+
+    /// Applies a deferred focus once the tree has caught up, warning `ui.no_node` if still absent.
+    fn apply_wanted(&mut self) -> bool {
+        let Some((name, afresh)) = self.wanted.take() else {
+            return false;
+        };
+        match self.find(&name) {
+            Ok(node) => {
+                input::focus(self, node, afresh);
+                true
+            }
+            Err(_) => {
+                self.warnings.once(codes::UI_NO_NODE, &name, |ui| {
+                    format!("UI `{ui}` has no node named `{name}`")
+                });
+                false
+            }
         }
     }
 

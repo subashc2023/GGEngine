@@ -64,13 +64,12 @@ local function show(entity, progress)
     entity[Sprite.color] = color
 end
 
--- The hundredths of `job`'s work its colonist has done, or nil while no colonist works it.
+-- The hundredths of `job`'s work done, or nil when `work` isn't positive.
 local function progress(job, work)
-    local worker = job[Job.claimant]
-    if worker == nil or not gg.alive(worker) or worker[Worker.job] ~= job or work <= 0 then
+    if work <= 0 then
         return nil
     end
-    return math.floor(math.min(worker[Worker.worked], work) * 100 / work)
+    return math.floor(math.min(job[Job.worked], work) * 100 / work)
 end
 
 -- Whether `haul` can go on: its colonist carries its load, or its pile is there with items.

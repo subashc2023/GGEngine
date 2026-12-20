@@ -55,6 +55,10 @@ pub(crate) struct Tree {
     pub(crate) wrapped: String,
     /// What each node draws of its text: a range of `wrapped`, or `None` for its `text` as it is.
     pub(crate) lines: Vec<Option<Range<u32>>>,
+    /// Soft-break byte offsets relative to each node's wrapped text slice. Layout writes it.
+    pub(crate) soft_breaks: Vec<u32>,
+    /// Each node's range of `soft_breaks`, empty when no soft breaks were inserted.
+    pub(crate) line_soft: Vec<Range<u32>>,
     /// How large each node's text measured, and as what. A rebuild carries it by identity.
     pub(crate) measured: Vec<Measured>,
     /// Steppers' and drop-downs' options, each a range of `text`.
@@ -422,14 +426,34 @@ impl States {
         named.map(|(_, state)| state)
     }
 
-    /// How strong the block of a style that asks for this state is, from 0 for what asks for none.
-    /// Flags' blocks, `pad`'s and `keys`' are all as strong.
+    /// How strong the block of a style that asks for these states is, from 0 for what asks for
+    /// none.
+    ///
+    /// More required states outrank fewer. Ties at the same state count break by control states in
+    /// order (`disabled` > `press` > `focus` > `hover` > `on` > `selected`); `pad`, `keys` and
+    /// flags contribute 0.
     pub(crate) fn strength(self) -> usize {
-        let controls = &Self::NAMED[..6];
-        match controls.iter().position(|&(_, named)| named == self) {
-            Some(at) => 1 + controls.len() - at,
-            None => usize::from(self != Self::NONE),
+        let count = self.0.count_ones() as usize;
+        let mut ctrl = 0usize;
+        if self.has(Self::DISABLED) {
+            ctrl |= 32;
         }
+        if self.has(Self::PRESS) {
+            ctrl |= 16;
+        }
+        if self.has(Self::FOCUS) {
+            ctrl |= 8;
+        }
+        if self.has(Self::HOVER) {
+            ctrl |= 4;
+        }
+        if self.has(Self::ON) {
+            ctrl |= 2;
+        }
+        if self.has(Self::SELECTED) {
+            ctrl |= 1;
+        }
+        (count << 6) | ctrl
     }
 
     /// Whether every state of `other` holds. True for [`NONE`](Self::NONE).
@@ -663,6 +687,8 @@ pub(crate) struct Leaving {
     pub(crate) before: u32,
     /// What was above it: how it multiplies into the opacity, as of when it left.
     pub(crate) opacity: f32,
+    /// What was above it: how it multiplies into the scale, as of when it left.
+    pub(crate) scale: f32,
     /// Set as its last `leave` ends. [`tree::sweep`](crate::tree::sweep) drops its nodes.
     pub(crate) done: bool,
 }

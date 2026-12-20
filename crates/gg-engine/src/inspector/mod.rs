@@ -24,6 +24,7 @@ mod remote;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::mem;
@@ -1275,7 +1276,7 @@ impl Inspector {
             }
         }
         let heading = match world.name(id) {
-            Some(name) => format!("{name}, entity {id}"),
+            Some(name) => format!("{}, entity {id}", preview_string(&name, MAX_INLINE_STRING)),
             None => format!("Entity {id}"),
         };
         ui.label(heading);
@@ -1647,6 +1648,20 @@ fn shown_right(ui: &egui::Ui) -> f32 {
     let scroll = &ui.spacing().scroll;
     let bar = scroll.bar_width + scroll.bar_outer_margin;
     ui.max_rect().right().min(ui.clip_rect().right()) - bar
+}
+
+/// The longest string rendered inline before truncating to a preview in the Inspector and Entities
+/// panels, in UTF-8 bytes.
+pub(super) const MAX_INLINE_STRING: usize = 256;
+
+/// Truncates `text` to at most `max_bytes` bytes on a UTF-8 character boundary, appending `…` when
+/// truncated.
+pub(super) fn preview_string(text: &str, max_bytes: usize) -> Cow<'_, str> {
+    if text.len() <= max_bytes {
+        return Cow::Borrowed(text);
+    }
+    let cut = text.floor_char_boundary(max_bytes);
+    Cow::Owned(format!("{}…", &text[..cut]))
 }
 
 /// `id`'s children by ID, as "Children: 5f3a9c0e12b47d68, 0c41b2e79d6a3f15".

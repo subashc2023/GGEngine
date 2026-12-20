@@ -602,6 +602,24 @@ mod tests {
         assert_eq!((3..9).map(tick).sum::<u64>(), 0);
     }
 
+    /// A tick that opens an `if` branch and immediately calls `focus` on a button inside that
+    /// branch focuses the button on the next draw without errors or warnings.
+    #[test]
+    fn same_tick_branch_open_and_focus_applies_on_next_draw() {
+        let (mut cx, uis, _scratch) = hud("ui-sets-same-tick-focus");
+        let logged = crate::testing::logged();
+        queue(&mut cx, None, |sets| {
+            sets.data("over", true.into());
+            sets.focus("again");
+        });
+        cx.set_queued_ui();
+        let _ = drawn(&mut cx, uis);
+        for ui in uis {
+            assert_eq!(ui.focused(&mut cx).as_deref(), Some("again"));
+        }
+        assert!(ui_codes(&logged).is_empty(), "no warning expected");
+    }
+
     /// A replay's tick applies what it set of the UIs and empties the queue, as a run's tick does.
     #[test]
     fn a_replays_ticks_apply_what_they_set_as_a_runs_do() {

@@ -17,6 +17,7 @@ use crate::style;
 use crate::syntax;
 use crate::template::{self, Compiled};
 use crate::theme::{Theme, Tokens};
+use crate::value::Lit;
 
 /// The path of the engine's own styles and components, which every file sees without a `use`.
 pub const LIBRARY: &str = "gg.ui";
@@ -311,6 +312,32 @@ impl Library {
     pub fn assets(&self, file: FileId) -> impl Iterator<Item = (AssetKind, &str)> {
         let names = &self.loaded(file).compiled.sheet.names;
         names.iter().map(|(kind, name)| (*kind, &**name))
+    }
+
+    /// Sound asset names referenced by the active theme's `sound.*` tokens and all loaded UI
+    /// files, sorted and deduplicated.
+    pub fn theme_sounds(&self) -> Vec<&str> {
+        let mut sounds = Vec::new();
+        for loaded in &self.files {
+            for (kind, name) in &loaded.compiled.sheet.names {
+                if *kind == AssetKind::Sound {
+                    sounds.push(&**name);
+                }
+            }
+        }
+        for (token, lits) in self.tokens.iter() {
+            if !token.starts_with("sound.") {
+                continue;
+            }
+            if let [Lit::Word(name) | Lit::Text(name)] = lits
+                && &**name != "none"
+            {
+                sounds.push(&**name);
+            }
+        }
+        sounds.sort_unstable();
+        sounds.dedup();
+        sounds
     }
 
     pub(crate) fn compiled(&self, file: FileId) -> &Arc<Compiled> {

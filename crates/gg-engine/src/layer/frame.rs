@@ -401,16 +401,15 @@ impl Context {
     /// focused button, is the layer's, so each lockstep peer has its own. A choice that changes
     /// the game queues a command, like input.
     pub fn canvas(&mut self, anchor: [Align; 2]) -> Canvas<'_> {
+        let part = self.ui.uis.open_canvas_part();
+        let drawn = if part == 0 {
+            &mut self.frame.canvas
+        } else {
+            &mut self.ui.uis.extra_canvas[part - 1]
+        };
         let (view, cursor) = (self.view.area, self.player.input.cursor());
         let shaders = &mut self.gpu.shaders;
-        Canvas::new(
-            &mut self.frame.canvas,
-            &mut self.gpu.fonts,
-            shaders,
-            anchor,
-            view,
-            cursor,
-        )
+        Canvas::new(drawn, &mut self.gpu.fonts, shaders, anchor, view, cursor)
     }
 
     /// Whether the cursor is over something a pointer works on in any input-taking UI drawn last
@@ -503,6 +502,12 @@ impl Context {
         }
         self.play_ui_sounds();
         draws
+    }
+
+    /// Paints `ui` into canvas part `part` (`0` = `self.frame.canvas`, `>= 1` = `extra_canvas`).
+    pub(crate) fn paint_ui_into(&mut self, ui: GameUi, part: usize) {
+        let (uis, mut lent, part0, shaders) = self.ui_canvas();
+        uis.paint_into(ui, part, part0, &mut lent, shaders);
     }
 
     /// The layers' UIs. For tests.
@@ -934,15 +939,14 @@ impl Context {
             width,
         };
         let middle = [Align::Center; 2];
+        let part = self.ui.uis.open_canvas_part();
+        let drawn = if part == 0 {
+            &mut self.frame.canvas
+        } else {
+            &mut self.ui.uis.extra_canvas[part - 1]
+        };
         let shaders = &mut self.gpu.shaders;
-        let mut canvas = Canvas::new(
-            &mut self.frame.canvas,
-            &mut self.gpu.fonts,
-            shaders,
-            middle,
-            None,
-            None,
-        );
+        let mut canvas = Canvas::new(drawn, &mut self.gpu.fonts, shaders, middle, None, None);
         crate::minimap::draw(&seen, &mut canvas);
     }
 
@@ -1118,6 +1122,7 @@ impl Context {
         frame.lens = (self.drawing.environment).map_or(Lens::NONE, |seen| seen.lens);
         frame.time = self.drawing.time;
         frame.viewport = viewport;
+        let prev_area = self.view.area;
         self.view.area = (viewport.size[0] > 0 && viewport.size[1] > 0).then_some(viewport);
         let (viewpoint, outline) = (self.view.viewpoint.take(), self.frame.outline.take());
         let seen = match (viewpoint, self.drawing.seen) {
@@ -1225,7 +1230,55 @@ impl Context {
         self.frame.draws.append(&mut self.frame.over);
         mem::swap(&mut frame.draws, &mut self.frame.draws);
         self.frame.draws.clear();
-        self.frame.canvas.place(viewport.size, &mut frame.canvas);
+        if self.view.area.is_some()
+            && game_ui::units(prev_area) != game_ui::units(self.view.area)
+            && !self.ui.uis.drawn_uis.is_empty()
+        {
+            self.ui.uis.canvas_room = gg_renderer::Room::default();
+            for i in 0..self.ui.uis.canvas_order.len() {
+                let game_ui::CanvasEntry::Uis { part, start, end } = self.ui.uis.canvas_order[i]
+                else {
+                    continue;
+                };
+                if part == 0 {
+                    self.frame
+                        .canvas
+                        .place([1, 1], &mut self.ui.uis.canvas_scratch);
+                } else {
+                    self.ui.uis.extra_canvas[part - 1]
+                        .place([1, 1], &mut self.ui.uis.canvas_scratch);
+                }
+                self.ui.uis.canvas_scratch.clear();
+                for j in start..end {
+                    let ui = self.ui.uis.drawn_uis[j];
+                    if self.step_ui(ui) {
+                        self.paint_ui_into(ui, part);
+                    } else {
+                        self.ui.uis.set_runs(ui, 0);
+                    }
+                }
+            }
+        }
+        if self.ui.uis.canvas_order.len() <= 1 {
+            self.frame.canvas.place(viewport.size, &mut frame.canvas);
+        } else {
+            frame.canvas.clear();
+            frame.canvas.reserve(self.ui.uis.canvas_room);
+            for entry in &self.ui.uis.canvas_order {
+                let part = match *entry {
+                    game_ui::CanvasEntry::Canvas(part) | game_ui::CanvasEntry::Uis { part, .. } => {
+                        part
+                    }
+                };
+                let drawn = if part == 0 {
+                    &mut self.frame.canvas
+                } else {
+                    &mut self.ui.uis.extra_canvas[part - 1]
+                };
+                drawn.place(viewport.size, &mut self.ui.uis.canvas_scratch);
+                frame.canvas.append(&mut self.ui.uis.canvas_scratch);
+            }
+        }
         // Over everything the layers drew, where the cursor was last seen.
         let scale = self.scale();
         (self.player.pointers).draw(&mut self.gpu.textures, &mut frame.canvas, viewport, scale);

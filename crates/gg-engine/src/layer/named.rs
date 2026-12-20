@@ -15,7 +15,7 @@ use gg_renderer::{Map, Mipmaps, Texels, Texture};
 use tracing::{debug, warn};
 
 use super::Context;
-use super::adds::model_types;
+use super::adds::{model_types, with_loading_named};
 #[cfg(doc)]
 use crate::World;
 use crate::assets::{self, Asset};
@@ -55,68 +55,82 @@ impl Context {
         names: impl IntoIterator<Item = Asset<S>>,
         stand_in: bool,
     ) {
-        let names: Vec<Asset<S>> = names.into_iter().collect();
-        let mut tried: Vec<Asset<&str>> = Vec::new();
-        let mut failed = Vec::new();
-        for asset in &names {
-            let named = asset.as_deref();
-            if self.project.assets.has(&named) {
-                if !self.scene.cells.assets.loading_cell {
-                    match named {
-                        Asset::Texture(name) => {
-                            if let Some(texture) = self.project.assets.live_texture(name) {
-                                self.pin_texture(texture);
+        self.load_named_as(names, stand_in, true);
+    }
+
+    /// Like [`load_named`](Self::load_named), tagging emitted notes with `"named "` when `named`
+    /// is true and leaving them unprefixed when `named` is false (replaying legacy or layer-added
+    /// snapshot notes).
+    fn load_named_as<S: AsRef<str>>(
+        &mut self,
+        names: impl IntoIterator<Item = Asset<S>>,
+        stand_in: bool,
+        named: bool,
+    ) {
+        with_loading_named(named, || {
+            let names: Vec<Asset<S>> = names.into_iter().collect();
+            let mut tried: Vec<Asset<&str>> = Vec::new();
+            let mut failed = Vec::new();
+            for asset in &names {
+                let named = asset.as_deref();
+                if self.project.assets.has(&named) {
+                    if !self.scene.cells.assets.loading_cell {
+                        match named {
+                            Asset::Texture(name) => {
+                                if let Some(texture) = self.project.assets.live_texture(name) {
+                                    self.pin_texture(texture);
+                                }
                             }
-                        }
-                        Asset::Model(name) => {
-                            if let Some(model) = self.project.assets.live_model(name) {
-                                self.pin_model(model);
+                            Asset::Model(name) => {
+                                if let Some(model) = self.project.assets.live_model(name) {
+                                    self.pin_model(model);
+                                }
                             }
-                        }
-                        Asset::Prefab(name) => {
-                            if let Some(prefab) = self.project.assets.prefab(name) {
-                                self.pin_prefab(prefab);
+                            Asset::Prefab(name) => {
+                                if let Some(prefab) = self.project.assets.prefab(name) {
+                                    self.pin_prefab(prefab);
+                                }
                             }
+                            Asset::Font(_) => {}
                         }
-                        Asset::Font(_) => {}
                     }
+                    continue;
                 }
-                continue;
+                if tried.contains(&named) {
+                    continue;
+                }
+                tried.push(named);
+                let (Asset::Texture(name)
+                | Asset::Model(name)
+                | Asset::Font(name)
+                | Asset::Prefab(name)) = named;
+                let (path, loaded) = match named {
+                    Asset::Texture(_) => self.load_texture_named(name, stand_in),
+                    Asset::Model(_) => self.load_model_named(name, stand_in),
+                    Asset::Font(_) => self.load_font_named(name, stand_in),
+                    Asset::Prefab(_) => self.load_prefab_named(name, stand_in),
+                };
+                match (loaded, named) {
+                    (Ok(()), _) => {}
+                    (Err(error), Asset::Texture(_)) if stand_in => {
+                        self.stand_in(name, path.as_deref(), &error);
+                    }
+                    (Err(error), Asset::Model(_)) if stand_in => {
+                        self.stand_in_model(name, path.as_deref(), &error);
+                    }
+                    (Err(error), Asset::Font(_)) if stand_in => {
+                        self.stand_in_font(name, path.as_deref(), &error);
+                    }
+                    (Err(error), Asset::Prefab(_)) if stand_in => {
+                        self.stand_in_prefab(name, path.as_deref(), &error);
+                    }
+                    (Err(error), _) => failed.push((name, error)),
+                }
             }
-            if tried.contains(&named) {
-                continue;
+            if !tried.is_empty() {
+                self.add_assets(|assets| assets.failed(&failed));
             }
-            tried.push(named);
-            let (Asset::Texture(name)
-            | Asset::Model(name)
-            | Asset::Font(name)
-            | Asset::Prefab(name)) = named;
-            let (path, loaded) = match named {
-                Asset::Texture(_) => self.load_texture_named(name, stand_in),
-                Asset::Model(_) => self.load_model_named(name, stand_in),
-                Asset::Font(_) => self.load_font_named(name, stand_in),
-                Asset::Prefab(_) => self.load_prefab_named(name, stand_in),
-            };
-            match (loaded, named) {
-                (Ok(()), _) => {}
-                (Err(error), Asset::Texture(_)) if stand_in => {
-                    self.stand_in(name, path.as_deref(), &error);
-                }
-                (Err(error), Asset::Model(_)) if stand_in => {
-                    self.stand_in_model(name, path.as_deref(), &error);
-                }
-                (Err(error), Asset::Font(_)) if stand_in => {
-                    self.stand_in_font(name, path.as_deref(), &error);
-                }
-                (Err(error), Asset::Prefab(_)) if stand_in => {
-                    self.stand_in_prefab(name, path.as_deref(), &error);
-                }
-                (Err(error), _) => failed.push((name, error)),
-            }
-        }
-        if !tried.is_empty() {
-            self.add_assets(|assets| assets.failed(&failed));
-        }
+        });
     }
 
     /// Like [`load_named`](Self::load_named), for the texture that text names `name`.
@@ -291,7 +305,7 @@ impl Context {
         let mut lined_up = ours.len() == common;
         for (at, line) in lines.iter().enumerate().skip(common) {
             match snapshot::again(line) {
-                Some(Again::Load(asset)) => self.load_named([asset], true),
+                Some(Again::Load { asset, named }) => self.load_named_as([asset], true, named),
                 Some(Again::Engine { mesh, index, name }) => {
                     let added = if mesh {
                         self.gpu.meshes.add_engine(name)

@@ -366,6 +366,18 @@ impl Resources {
         self.saved.iter().find(|saved| saved.name == name).copied()
     }
 
+    /// Each registered saved resource currently present in the world, as `(TypeId, Saved::NAME)`.
+    pub(super) fn present_saved(&self) -> impl Iterator<Item = (TypeId, &'static str)> + '_ {
+        self.slots.iter().filter_map(|slot| {
+            slot.resource.as_ref()?;
+            let saved = self
+                .saved
+                .iter()
+                .find(|saved| saved.type_id == slot.type_id)?;
+            Some((saved.type_id, saved.name))
+        })
+    }
+
     /// Each saved resource's text, by name, in type order.
     ///
     /// With `seen`, the text is as that client sees it: [`Saved::save_seen`], and the client's

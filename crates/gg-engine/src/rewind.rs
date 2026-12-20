@@ -569,9 +569,13 @@ pub fn step_rewind(world: &mut World) -> bool {
         world.insert_resource(Kept::default());
     }
     let mut kept = mem::take(world.resource_mut::<Kept>().expect("inserted"));
-    // A log's step since the newest copy drops them all. The log's entries hold the world as the
-    // step left it, which `World::rewind` mustn't take back past.
-    if (kept.newest()).is_some_and(|newest| newest.author_steps() != world.author_steps()) {
+    // A log's step or release since the newest copy drops them all. The log's entries hold the
+    // world as the step left it, and a release frees vacated slots and IDs, which `World::rewind`
+    // mustn't take back past.
+    if (kept.newest()).is_some_and(|newest| {
+        newest.author_steps() != world.author_steps()
+            || newest.author_releases() != world.author_releases()
+    }) {
         kept.drop_all();
     }
     let rewound = held && kept.len > 0;

@@ -27,7 +27,7 @@ use crate::ecs::by_name::about;
 use crate::ecs::hasher::Keyed;
 use crate::ecs::id::Named;
 use crate::ecs::table::{AnyColumn, ComponentId, Components as WorldComponents, Row, Table};
-use crate::ecs::{Entity, EntityId, Parent, World};
+use crate::ecs::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::reflect::{self, Field, ListTarget, Meta, Reflect, Shape, Type, Types, Value, Variant};
 use crate::registry::{Asset, AssetRefs};
 use crate::{Component, Font, Model, ModelNode, Prefab, PrefabRoot, Transform};
@@ -39,6 +39,8 @@ pub(super) struct ParsedScene {
     pub(super) entities: Vec<Loaded>,
     /// For entities spawned by an expanded multi-entity prefab instance: `(spawner_idx, local_id)`.
     pub(super) spawned: HashMap<u32, (usize, EntityId)>,
+    /// Maximum parent-edge depth within this parsed scene (`0` for roots only).
+    pub(super) max_depth: u32,
 }
 
 /// Columnar staging for a scene's components: one typed column per [`ComponentId`], plus a flat
@@ -805,13 +807,10 @@ fn resolve<'w>(
         }
         drop(by_id);
         staging.entity_entries = rebuilt;
-        if let Some(item) = cycle(&entities, &parent_items) {
-            let error = Error::new(
-                codes::ECS_PARENT_CYCLE,
-                "it makes the entity its own ancestor, but an entity is never its own ancestor",
-            );
-            return refuse(item, error);
-        }
+        let max_depth = match check_hierarchy(&entities, &parent_items) {
+            Ok(max_depth) => max_depth,
+            Err((item, error)) => return refuse(item, error),
+        };
         if prefab {
             check_prefab_roots(&entities, &first_items, map, &refuse)?;
         }
@@ -823,16 +822,14 @@ fn resolve<'w>(
             staging,
             entities,
             spawned,
+            max_depth,
         });
     }
 
-    if let Some(item) = cycle(&entities, &parent_items) {
-        let error = Error::new(
-            codes::ECS_PARENT_CYCLE,
-            "it makes the entity its own ancestor, but an entity is never its own ancestor",
-        );
-        return refuse(item, error);
-    }
+    let max_depth = match check_hierarchy(&entities, &parent_items) {
+        Ok(max_depth) => max_depth,
+        Err((item, error)) => return refuse(item, error),
+    };
     if prefab {
         check_prefab_roots(&entities, &first_items, map, &refuse)?;
     }
@@ -844,6 +841,7 @@ fn resolve<'w>(
         staging,
         entities,
         spawned,
+        max_depth,
     })
 }
 
@@ -1070,32 +1068,61 @@ pub fn cells_folders(text: &str) -> Result<Vec<String>> {
     Ok(cells.filter_map(|cells| cells.folder).collect())
 }
 
-/// The `Parent` item of an entity that would be its own ancestor, if any.
-fn cycle(entities: &[Loaded], parent_items: &HashMap<u32, u32, Keyed>) -> Option<u32> {
+/// Checks `entities` for parent cycles and depths past [`MAX_HIERARCHY_DEPTH`], returning the
+/// maximum depth on success or the offending `Parent` item and error on failure.
+fn check_hierarchy(
+    entities: &[Loaded],
+    parent_items: &HashMap<u32, u32, Keyed>,
+) -> std::result::Result<u32, (u32, Error)> {
     if parent_items.is_empty() {
-        return None;
+        return Ok(0);
     }
-    const NEW: u8 = 0;
-    const WALKED: u8 = 1;
-    const DONE: u8 = 2;
-    let mut state = vec![NEW; entities.len()];
-    let up = |at: usize| entities[at].parent_index();
+    const UNSEEN: u32 = u32::MAX;
+    const WALKED: u32 = u32::MAX - 1;
+    let mut depths = vec![UNSEEN; entities.len()];
+    let mut stack = Vec::new();
+    let mut max_depth = 0u32;
     for start in 0..entities.len() {
-        let mut at = Some(start);
-        while let Some(i) = at.filter(|&i| state[i] == NEW) {
-            state[i] = WALKED;
-            at = up(i);
-        }
-        if let Some(i) = at.filter(|&i| state[i] == WALKED) {
-            return parent_items.get(&(i as u32)).copied();
+        if depths[start] != UNSEEN {
+            continue;
         }
         let mut at = Some(start);
-        while let Some(i) = at.filter(|&i| state[i] == WALKED) {
-            state[i] = DONE;
-            at = up(i);
+        while let Some(i) = at
+            && depths[i] == UNSEEN
+        {
+            depths[i] = WALKED;
+            stack.push(i);
+            at = entities[i].parent_index();
+        }
+        if let Some(i) = at
+            && depths[i] == WALKED
+        {
+            let item = parent_items.get(&(i as u32)).copied().unwrap_or(0);
+            let error = Error::new(
+                codes::ECS_PARENT_CYCLE,
+                "it makes the entity its own ancestor, but an entity is never its own ancestor",
+            );
+            return Err((item, error));
+        }
+        let mut depth = match at {
+            Some(i) => depths[i].saturating_add(1),
+            None => 0,
+        };
+        for i in stack.drain(..).rev() {
+            if depth > MAX_HIERARCHY_DEPTH {
+                let item = parent_items.get(&(i as u32)).copied().unwrap_or(0);
+                let error = Error::new(
+                    codes::ECS_PARENT_TOO_DEEP,
+                    format!("the hierarchy is deeper than {MAX_HIERARCHY_DEPTH} levels"),
+                );
+                return Err((item, error));
+            }
+            depths[i] = depth;
+            max_depth = max_depth.max(depth);
+            depth = depth.saturating_add(1);
         }
     }
-    None
+    Ok(max_depth)
 }
 
 /// A deserializer of `text` that refuses `ron`'s extensions, because they change its grammar.

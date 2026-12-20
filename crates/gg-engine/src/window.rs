@@ -518,6 +518,11 @@ impl Handler<'_> {
             };
         }
         self.cx.ui.front.launch = self.app.launcher.then(|| self.offered(&window));
+        #[cfg(feature = "dev")]
+        self.cx
+            .dev
+            .handed
+            .set_dockspace(self.dev.view_input.is_some());
         api::debug(&self.api, &mut self.cx);
         crate::debug_overlays::start(&mut self.cx, self.args.overlays.as_deref());
     }
@@ -1616,13 +1621,45 @@ impl ApplicationHandler for Handler<'_> {
         if interrupt::orphaned() {
             info!("Ending the run, as stdin has ended with its supervisor");
             event_loop.exit();
-        } else if api::serve_paused(
+            return;
+        }
+        #[cfg(feature = "dev")]
+        loop {
+            if api::serve_paused(
+                &mut self.api,
+                &mut self.cx,
+                &mut self.app.stack,
+                &mut self.stepper,
+            ) {
+                debug!("A tool asked the run to end");
+                event_loop.exit();
+                return;
+            }
+            if let Some(restart) = api::take_restart(&mut self.api) {
+                self.restart(event_loop, restart);
+                if self.cx.exiting() {
+                    debug!("A layer asked the run to end");
+                    event_loop.exit();
+                    return;
+                }
+                continue;
+            }
+            if self.cx.exiting() {
+                debug!("A layer asked the run to end");
+                event_loop.exit();
+                return;
+            }
+            break;
+        }
+        #[cfg(not(feature = "dev"))]
+        if api::serve_paused(
             &mut self.api,
             &mut self.cx,
             &mut self.app.stack,
             &mut self.stepper,
-        ) {
-            debug!("A tool asked the run to end");
+        ) || self.cx.exiting()
+        {
+            debug!("A tool or layer asked the run to end");
             event_loop.exit();
         }
     }

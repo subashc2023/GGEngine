@@ -35,13 +35,15 @@
 
 use std::cell::{Cell, RefCell};
 
+use gg_core::math::{Mat4, Vec3, libm};
+
 use super::saves::Saves;
 use super::{Shared, fail};
-use crate::World;
 use crate::audio::Queue;
 use crate::codes;
-use crate::ecs::Measured;
+use crate::ecs::{ComponentId, Measured};
 use crate::net::MAX_WORLD;
+use crate::{Entity, FogOfWar, NavMeshVolume, NavMeshVolume2D, TileMap, Transform, World};
 
 /// What the world's measures keep between runs, which a context's mods share
 /// ([`Hosts`](super::Hosts)): they measure one world.
@@ -178,9 +180,21 @@ pub(super) fn declares(shared: &Shared, world: &World, bytes: u64) -> Result<(),
     }
 }
 
-/// What `world` measures, with what [`beside`] counts.
+/// Bytes counted per navmesh heightfield column (column header plus spans).
+const NAV_COLUMN_BYTES: u64 = 16;
+
+/// Maximum navmesh columns baked (mirrors `gg_sim::navigation::bake::MAX_COLUMNS`).
+const NAV_MAX_COLUMNS: u64 = 1 << 22;
+
+/// Maximum navmesh height levels baked (mirrors `gg_sim::navigation::bake::MAX_LEVELS`).
+const NAV_MAX_LEVELS: u64 = u16::MAX as u64 - 2;
+
+/// What `world` measures, with what [`beside`] and [`extra_bytes`] count.
 fn measured(world: &World, kept: &mut Measured) -> u64 {
-    world.measure(kept).saturating_add(beside(world))
+    world
+        .measure(kept)
+        .saturating_add(beside(world))
+        .saturating_add(extra_bytes(world))
 }
 
 /// What `world` holds that its measure leaves out, which a mod's calls add to and a copy of the
@@ -191,6 +205,213 @@ pub(crate) fn beside(world: &World) -> u64 {
     let queued = world.resource::<Queue>().map_or(0, Queue::bytes);
     let scene = world.scene_asked().map_or(0, |scene| scene.len() as u64);
     saves.saturating_add(queued).saturating_add(scene)
+}
+
+/// Unmade fog grids and navmesh volume columns across `world` that depend on sibling components or
+/// transforms and therefore cannot be charged by a single component's `made_bytes`.
+fn extra_bytes(world: &World) -> u64 {
+    let mut total = 0u64;
+    if world.component::<FogOfWar>().is_some() && world.component::<TileMap>().is_some() {
+        for (map, fog) in world.query::<(&TileMap, &FogOfWar)>() {
+            total = total.saturating_add(crate::fog_of_war::made_bytes(map, fog));
+        }
+    }
+    if world.component::<NavMeshVolume>().is_some() {
+        for (entity, _) in world.query::<(Entity, &NavMeshVolume)>() {
+            total = total.saturating_add(navmesh_bytes_3d(world, entity));
+        }
+    }
+    if world.component::<NavMeshVolume2D>().is_some() {
+        for (entity, _) in world.query::<(Entity, &NavMeshVolume2D)>() {
+            total = total.saturating_add(navmesh_bytes_2d(world, entity));
+        }
+    }
+    total
+}
+
+/// World-space `f32` matrix of `entity`, walking `Transform` and parents directly so newly spawned
+/// or edited transforms count immediately without waiting for transform propagation.
+fn world_matrix(world: &World, entity: Entity) -> Mat4 {
+    let mut matrix = world
+        .get::<Transform>(entity)
+        .copied()
+        .unwrap_or(Transform::IDENTITY)
+        .matrix();
+    let mut cur = entity;
+    while let Ok(Some(parent)) = world.parent(cur) {
+        let parent_matrix = world
+            .get::<Transform>(parent)
+            .copied()
+            .unwrap_or(Transform::IDENTITY)
+            .matrix();
+        matrix = parent_matrix * matrix;
+        cur = parent;
+    }
+    Mat4::from(matrix.as_affine3a())
+}
+
+/// Deterministic component-wise `(min, max)` matching `gg_sim::navigation::bake::bounds`.
+fn nav_bounds(a: Vec3, b: Vec3) -> (Vec3, Vec3) {
+    let least = |a: f32, b: f32| if b < a { b } else { a };
+    let most = |a: f32, b: f32| if b > a { b } else { a };
+    (
+        Vec3::new(least(a.x, b.x), least(a.y, b.y), least(a.z, b.z)),
+        Vec3::new(most(a.x, b.x), most(a.y, b.y), most(a.z, b.z)),
+    )
+}
+
+/// Column bytes for a navmesh grid within `[min, max]` at `cell_size` and `cell_height`, or `0`
+/// if invalid or past bake limits.
+fn nav_grid_bytes(min: Vec3, max: Vec3, cell_size: f32, cell_height: f32) -> u64 {
+    if !(min.is_finite()
+        && max.is_finite()
+        && cell_size.is_finite()
+        && cell_height.is_finite()
+        && (max - min).cmpgt(Vec3::ZERO).all()
+        && cell_size > 0.0
+        && cell_height > 0.0)
+    {
+        return 0;
+    }
+    let cells = |extent: f32, size: f32| libm::ceilf(extent / size) as u64;
+    let w = cells(max.x - min.x, cell_size).max(1);
+    let d = cells(max.z - min.z, cell_size).max(1);
+    let h = cells(max.y - min.y, cell_height).max(1);
+    let columns = w.saturating_mul(d);
+    if columns > NAV_MAX_COLUMNS || h > NAV_MAX_LEVELS {
+        return 0;
+    }
+    columns.saturating_mul(NAV_COLUMN_BYTES)
+}
+
+/// Navmesh column bytes for `entity`'s [`NavMeshVolume`], mirroring `bake_solid_from`.
+fn navmesh_bytes_3d(world: &World, entity: Entity) -> u64 {
+    let Some(&shape) = world.get::<NavMeshVolume>(entity) else {
+        return 0;
+    };
+    let placed = world_matrix(world, entity);
+    let half = shape.size.abs() * 0.5;
+    let (min, max) = (0..8u32)
+        .map(|bits| {
+            let sign = |bit: u32| if bits & bit == 0 { -1.0 } else { 1.0 };
+            placed.transform_point3(half * Vec3::new(sign(1), sign(2), sign(4)))
+        })
+        .fold(None, |held: Option<(Vec3, Vec3)>, at| {
+            Some(held.map_or((at, at), |(min, max)| {
+                (nav_bounds(min, at).0, nav_bounds(max, at).1)
+            }))
+        })
+        .expect("a box has corners");
+    nav_grid_bytes(min, max, shape.cell_size, shape.cell_height)
+}
+
+/// Navmesh column bytes for `entity`'s [`NavMeshVolume2D`], mirroring `bake_flat_from`.
+fn navmesh_bytes_2d(world: &World, entity: Entity) -> u64 {
+    let Some(&shape) = world.get::<NavMeshVolume2D>(entity) else {
+        return 0;
+    };
+    let placed = world_matrix(world, entity);
+    let half = shape.size.abs() * 0.5;
+    let (min, max) = (0..4u32)
+        .map(|bits| {
+            let sign = |bit: u32| if bits & bit == 0 { -1.0 } else { 1.0 };
+            placed.transform_point3(Vec3::new(half.x * sign(1), half.y * sign(2), 0.0))
+        })
+        .fold(None, |held: Option<(Vec3, Vec3)>, at| {
+            Some(held.map_or((at, at), |(min, max)| {
+                (nav_bounds(min, at).0, nav_bounds(max, at).1)
+            }))
+        })
+        .expect("a rectangle has corners");
+    nav_grid_bytes(
+        Vec3::new(min.x, 0.0, min.y),
+        Vec3::new(max.x, 1.0, max.y),
+        shape.cell_size,
+        1.0,
+    )
+}
+
+/// Navmesh column bytes for `entity`'s 3D and 2D navmesh volumes.
+fn navmesh_bytes(world: &World, entity: Entity) -> u64 {
+    navmesh_bytes_3d(world, entity).saturating_add(navmesh_bytes_2d(world, entity))
+}
+
+/// Extra unmade fog and navmesh bytes held by `entity`.
+pub(super) fn entity_extra_bytes(world: &World, entity: Entity) -> u64 {
+    let fog = match (world.get::<TileMap>(entity), world.get::<FogOfWar>(entity)) {
+        (Some(map), Some(fog)) => crate::fog_of_war::made_bytes(map, fog),
+        _ => 0,
+    };
+    fog.saturating_add(navmesh_bytes(world, entity))
+}
+
+/// Extra unmade fog and navmesh bytes across `root` and any descendants.
+pub(super) fn tree_extra_bytes(world: &World, root: Entity) -> u64 {
+    let mut total = entity_extra_bytes(world, root);
+    let Ok(mut children) = world.children(root) else {
+        return total;
+    };
+    let Some(first) = children.next() else {
+        return total;
+    };
+    let mut stack = vec![first];
+    stack.extend(children);
+    while let Some(entity) = stack.pop() {
+        total = total.saturating_add(entity_extra_bytes(world, entity));
+        if let Ok(kids) = world.children(entity) {
+            stack.extend(kids);
+        }
+    }
+    total
+}
+
+/// Whether `root` or any descendant holds a navmesh volume.
+fn has_nav_volume_in_tree(world: &World, root: Entity) -> bool {
+    if world.get::<NavMeshVolume>(root).is_some() || world.get::<NavMeshVolume2D>(root).is_some() {
+        return true;
+    }
+    let Ok(mut children) = world.children(root) else {
+        return false;
+    };
+    let Some(first) = children.next() else {
+        return false;
+    };
+    let mut stack = vec![first];
+    stack.extend(children);
+    while let Some(entity) = stack.pop() {
+        if world.get::<NavMeshVolume>(entity).is_some()
+            || world.get::<NavMeshVolume2D>(entity).is_some()
+        {
+            return true;
+        }
+        if let Ok(kids) = world.children(entity) {
+            stack.extend(kids);
+        }
+    }
+    false
+}
+
+/// Whether writing component `id` on `entity` may change [`tree_extra_bytes`].
+pub(super) fn tracks_extra(world: &World, entity: Entity, id: ComponentId) -> bool {
+    if world.component::<NavMeshVolume>() == Some(id)
+        || world.component::<NavMeshVolume2D>() == Some(id)
+        || world.component::<FogOfWar>() == Some(id)
+        || world.component::<TileMap>() == Some(id)
+    {
+        return true;
+    }
+    if world.component::<Transform>() == Some(id) {
+        let has_3d = world
+            .component::<NavMeshVolume>()
+            .is_some_and(|v| world.rows_of(v) > 0);
+        let has_2d = world
+            .component::<NavMeshVolume2D>()
+            .is_some_and(|v| world.rows_of(v) > 0);
+        if has_3d || has_2d {
+            return has_nav_volume_in_tree(world, entity);
+        }
+    }
+    false
 }
 
 /// The `script.world_full` error of a call adding `bytes` to a world that measures `used` with
@@ -1546,5 +1767,151 @@ mod tests {
         assert_eq!(instances, 4, "the spawners keep 4, hives and outers");
         assert!(world.measure(&mut Measured::default()) < room / 2);
         called::<()>(&mut host, &mut world, named, ()).expect("room for a mod still");
+    }
+
+    /// A mod laying a `FogOfWar` over a wide sparse `TileMap` is charged for the dense explored
+    /// grid before any sight explores it, and `gg.add` reverts cleanly on `script.world_full`.
+    #[test]
+    fn fog_of_war_over_sparse_tile_map_counts_against_room() {
+        let mut world = World::default();
+        world
+            .register_all::<(Transform, crate::TileMap, crate::FogOfWar)>()
+            .expect("described");
+        // 2048 x 2048 sparse map: ~2 KiB stored, but FogOfWar::explore expands it to ~4.2 MiB.
+        let mut sparse = TileMap::default();
+        sparse.tiles.push(".".repeat(2048));
+        sparse.tiles.resize(2048, String::new());
+        let map_entity = world.spawn((Transform::IDENTITY, sparse));
+
+        let mut host = modded(&["write:FogOfWar", "read:FogOfWar"], 2 << 20);
+        let add = "local map = ...\ngg.add(map, \"FogOfWar\", {})";
+        let ran = called::<()>(&mut host, &mut world, add, handle(map_entity.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert!(
+            world.get::<crate::FogOfWar>(map_entity).is_none(),
+            "reverted cleanly"
+        );
+
+        // With enough room (> 4.2 MiB), adding FogOfWar succeeds and counts in `measured`.
+        host.shared.room.limit(6 << 20);
+        called::<()>(&mut host, &mut world, add, handle(map_entity.to_bits())).expect("fits");
+        assert!(world.get::<crate::FogOfWar>(map_entity).is_some());
+        let extra = super::entity_extra_bytes(&world, map_entity);
+        assert_eq!(extra, 2048 * (2048 + 8));
+    }
+
+    /// A mod spawning, adding, or scaling a `NavMeshVolume` or `NavMeshVolume2D` (including via
+    /// `Transform.scale` on the entity or its parent) is charged for its baked columns and
+    /// reverted cleanly past the room.
+    #[test]
+    fn navmesh_volumes_and_transform_scales_count_against_room() {
+        use gg_core::math::{Vec2, Vec3};
+
+        let mut world = World::default();
+        world
+            .register_all::<(Transform, crate::NavMeshVolume, crate::NavMeshVolume2D)>()
+            .expect("described");
+        let grant = [
+            "read:NavMeshVolume",
+            "write:NavMeshVolume",
+            "read:NavMeshVolume2D",
+            "write:NavMeshVolume2D",
+            "read:Transform",
+            "write:Transform",
+            "write",
+        ];
+        // 16 MiB room: fits a default 20x8x20 volume (~100 KiB), refuses a 512x8x512 volume (64 MiB).
+        let mut host = modded(&grant, 16 << 20);
+
+        // Oversized 3D spawn fails and despawns cleanly.
+        let before_count = world.entities(None).expect("entities").count();
+        let spawn_3d =
+            "gg.spawn({ Transform = {}, NavMeshVolume = { size = vector.create(512, 8, 512) } })";
+        let ran = called::<()>(&mut host, &mut world, spawn_3d, ());
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert_eq!(
+            world.entities(None).expect("entities").count(),
+            before_count
+        );
+
+        // Oversized 2D spawn fails and despawns cleanly.
+        let spawn_2d =
+            "gg.spawn({ Transform = {}, NavMeshVolume2D = { size = vector.create(512, 512, 0) } })";
+        let ran = called::<()>(&mut host, &mut world, spawn_2d, ());
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert_eq!(
+            world.entities(None).expect("entities").count(),
+            before_count
+        );
+
+        // Oversized 3D spawn via Transform.scale fails immediately without propagate_transforms.
+        let spawn_scaled = "gg.spawn({ Transform = { scale = vector.create(25, 1, 25) }, \
+                            NavMeshVolume = {} })";
+        let ran = called::<()>(&mut host, &mut world, spawn_scaled, ());
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert_eq!(
+            world.entities(None).expect("entities").count(),
+            before_count
+        );
+
+        // Small 3D volume spawns cleanly, then enlarging via NavMeshVolume.size or Transform.scale
+        // fails with `script.world_full` and reverts the field.
+        let vol = world.spawn((Transform::IDENTITY, crate::NavMeshVolume::default()));
+        let grow_size = "local v = ...\n\
+                         local N = gg.component(\"NavMeshVolume\")\n\
+                         v[N.size] = vector.create(512, 8, 512)";
+        let ran = called::<()>(&mut host, &mut world, grow_size, handle(vol.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert_eq!(
+            world.get::<crate::NavMeshVolume>(vol).expect("vol").size,
+            Vec3::new(20.0, 8.0, 20.0)
+        );
+
+        let grow_scale = "local v = ...\n\
+                          local T = gg.component(\"Transform\")\n\
+                          v[T.scale] = vector.create(25, 1, 25)";
+        let ran = called::<()>(&mut host, &mut world, grow_scale, handle(vol.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert_eq!(
+            world.get::<Transform>(vol).expect("transform").scale,
+            Vec3::ONE
+        );
+
+        // Enlarging a parent's Transform.scale also charges the child NavMeshVolume2D and reverts.
+        let parent = world.spawn(Transform::IDENTITY);
+        let child = world.spawn((Transform::IDENTITY, crate::NavMeshVolume2D::default()));
+        world.set_parent(child, Some(parent)).expect("parented");
+        let grow_scale_2d = "local v = ...\n\
+                             local T = gg.component(\"Transform\")\n\
+                             v[T.scale] = vector.create(25, 25, 1)";
+        let ran = called::<()>(
+            &mut host,
+            &mut world,
+            grow_scale_2d,
+            handle(parent.to_bits()),
+        );
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert_eq!(
+            world.get::<Transform>(parent).expect("transform").scale,
+            Vec3::ONE
+        );
+
+        // Enlarging NavMeshVolume2D via size fails and reverts cleanly.
+        let grow_2d = "local v = ...\n\
+                       local N = gg.component(\"NavMeshVolume2D\")\n\
+                       v[N.size] = vector.create(512, 512, 0)";
+        let ran = called::<()>(&mut host, &mut world, grow_2d, handle(child.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert_eq!(
+            world.get::<crate::NavMeshVolume2D>(child).expect("2d").size,
+            Vec2::new(20.0, 20.0)
+        );
+
+        // Adding NavMeshVolume onto an already-scaled entity fails and reverts cleanly.
+        let scaled = world.spawn(Transform::IDENTITY.with_scale(Vec3::new(25.0, 1.0, 25.0)));
+        let add_nav = "local e = ...\ngg.add(e, \"NavMeshVolume\", {})";
+        let ran = called::<()>(&mut host, &mut world, add_nav, handle(scaled.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert!(world.get::<crate::NavMeshVolume>(scaled).is_none());
     }
 }

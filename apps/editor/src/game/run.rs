@@ -448,6 +448,7 @@ impl Game {
         self.paused = paused;
         if stopped && !self.stopped && self.playing == 0 {
             self.drop_unsent();
+            self.grab = super::Grab::Asks;
             let toolbar = &mut self.view.toolbar;
             if toolbar.world_camera() {
                 toolbar.set_world_camera(false);

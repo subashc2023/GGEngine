@@ -555,27 +555,29 @@ impl<'a> Builder<'a> {
         twice(&body.blocks, source, diags);
         let given = self.given(source, &body.props, Place::Layer, diags);
         let mut layers = vec![self.layer(States::NONE, given)];
-        // Blocks of the states a control has, by strength. Flags' come under them, the first
-        // written the strongest.
-        let mut flags = Vec::new();
-        let mut states = [const { None }; 6];
+        // State and flag blocks in declaration order; reversed below so earlier blocks win ties of
+        // equal strength within this body, while stable sorting keeps child blocks over parent ones.
+        let mut state_layers = Vec::new();
         for block in &body.blocks {
             if diags.full() {
                 break;
             }
-            let Block { kind, name, body } = block;
+            let Block {
+                kind, name, body, ..
+            } = block;
             match kind {
                 BlockKind::State => {
-                    let Some(state) = self.state(file, name, diags) else {
-                        self.given(source, &body.props, Place::Layer, diags);
-                        continue;
-                    };
+                    let mut combined = States::NONE;
+                    let mut ok = true;
+                    for word in block.names() {
+                        match self.state(file, word, diags) {
+                            Some(state) => combined |= state,
+                            None => ok = false,
+                        }
+                    }
                     let given = self.given(source, &body.props, Place::Layer, diags);
-                    let layer = self.layer(state, given);
-                    let rank = States::NAMED.iter().position(|(_, named)| *named == state);
-                    match rank.and_then(|rank| states.get_mut(rank)) {
-                        Some(slot) => *slot = Some(layer),
-                        None => flags.push(layer),
+                    if ok && combined != States::NONE {
+                        state_layers.push(self.layer(combined, given));
                     }
                 }
                 BlockKind::Part => {
@@ -618,8 +620,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        layers.extend(flags.into_iter().rev());
-        layers.extend(states.into_iter().rev().flatten());
+        layers.extend(state_layers.into_iter().rev());
         for layer in &layers {
             style.heeds |= layer.needs;
         }
@@ -1058,9 +1059,9 @@ pub(crate) fn written_twice(name: &str, span: Span, first: Span, source: &Text, 
     diags.add(source, span, codes::UI_DUPLICATE_NAME, message);
 }
 
-/// Refuses a block written twice in one style.
+/// Refuses a block written twice in one style, or duplicate state words in one block header.
 fn twice(blocks: &[Block], source: &Text, diags: &mut Diags) {
-    let mut seen = HashMap::new();
+    let mut seen: HashMap<(u8, Vec<&str>), Span> = HashMap::new();
     for block in blocks {
         if diags.full() {
             break;
@@ -1070,7 +1071,30 @@ fn twice(blocks: &[Block], source: &Text, diags: &mut Diags) {
             BlockKind::Part => 2,
             _ => 0,
         };
-        if let Some(first) = seen.insert((kind, &*block.name.text), block.name.span) {
+        if block.kind == BlockKind::State {
+            let mut words: Vec<&crate::ast::Word> = Vec::new();
+            let mut dup_in_header = false;
+            for word in block.names() {
+                if let Some(first) = words.iter().find(|prev| prev.text == word.text) {
+                    written_twice(&word.text, word.span, first.span, source, diags);
+                    dup_in_header = true;
+                } else {
+                    words.push(word);
+                }
+            }
+            if dup_in_header {
+                continue;
+            }
+            let mut key: Vec<&str> = words.iter().map(|word| &*word.text).collect();
+            key.sort_unstable();
+            let span = block
+                .more
+                .last()
+                .map_or(block.name.span, |last| block.name.span.to(last.span));
+            if let Some(first) = seen.insert((kind, key), span) {
+                written_twice(source.slice(span), span, first, source, diags);
+            }
+        } else if let Some(first) = seen.insert((kind, vec![&*block.name.text]), block.name.span) {
             written_twice(&block.name.text, block.name.span, first, source, diags);
         }
     }

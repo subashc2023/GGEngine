@@ -1119,3 +1119,200 @@ fn multi_removal_three_way_split_matches_afresh() {
     assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
     assert_eq!(world.hash(), afresh.hash());
 }
+
+/// Unkept network cleanup strips `P::Network` instead of despawning entities that also carry
+/// `P::OtherNetwork`, detaches surviving `P::Network` / `P::OtherNetwork` descendants before
+/// despawning, and cleans orphaned networks when `rows_of::<P>() == 0` without inserting
+/// `Networks<P>` (matching cloned worlds).
+#[test]
+fn unkept_network_preserves_other_network_and_descendants_and_cleans_zero_piece_worlds() {
+    // 1. Shared entity with unkept PipeNetwork + live PowerNetwork: strips PipeNetwork only.
+    let mut world = World::default();
+    let p1 = pipe(&mut world, 0.0, 0.0, 10);
+    let pow = world.spawn((
+        at(5.0, 0.0),
+        Power {
+            produce: 100,
+            consume: 40,
+            ..Power::default()
+        },
+    ));
+    step_networks(&mut world);
+    let power_net = world
+        .get::<Power>(pow)
+        .expect("power")
+        .network
+        .expect("net");
+    world
+        .insert(power_net, PipeNetwork::default())
+        .expect("alive");
+    let mut cloned = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut cloned);
+    assert!(world.contains(power_net), "shared entity survived");
+    assert!(
+        world.get::<PipeNetwork>(power_net).is_none(),
+        "unkept PipeNetwork stripped"
+    );
+    assert!(
+        world.get::<PowerNetwork>(power_net).is_some(),
+        "live PowerNetwork preserved"
+    );
+    assert_eq!(
+        world.get::<Power>(pow).expect("power").network,
+        Some(power_net)
+    );
+    assert_eq!(count::<PipeNetwork>(&world), 1);
+    assert_eq!(count::<PowerNetwork>(&world), 1);
+    assert_eq!(world.hash(), cloned.hash(), "shared-entity clone parity");
+
+    // 2. Symmetric: live PipeNetwork + unkept PowerNetwork -> strips PowerNetwork only.
+    let pipe_net = world.get::<Pipe>(p1).expect("pipe").network.expect("net");
+    world
+        .insert(pipe_net, PowerNetwork::default())
+        .expect("alive");
+    let mut cloned = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut cloned);
+    assert!(world.contains(pipe_net));
+    assert!(world.get::<PipeNetwork>(pipe_net).is_some());
+    assert!(world.get::<PowerNetwork>(pipe_net).is_none());
+    assert_eq!(
+        world.hash(),
+        cloned.hash(),
+        "symmetric shared-entity parity"
+    );
+
+    // 3. Surviving PipeNetwork and PowerNetwork parented under an unkept PipeNetwork (including
+    // through an intermediate non-network entity) are detached to root before despawn.
+    let mut world = World::default();
+    let p_a = pipe(&mut world, 0.0, 0.0, 10);
+    let p_b = pipe(&mut world, 10.0, 0.0, 10);
+    let pow = world.spawn((
+        at(20.0, 0.0),
+        Power {
+            produce: 50,
+            ..Power::default()
+        },
+    ));
+    step_networks(&mut world);
+    let net_a = world.get::<Pipe>(p_a).expect("p_a").network.expect("net");
+    let net_b = world.get::<Pipe>(p_b).expect("p_b").network.expect("net");
+    let net_pow = world.get::<Power>(pow).expect("pow").network.expect("net");
+    // Parent net_b directly under net_a, and net_pow under an intermediate child of net_a.
+    let mid = world.spawn(());
+    world.set_parent(mid, Some(net_a)).expect("alive");
+    world.set_parent(net_b, Some(net_a)).expect("alive");
+    world.set_parent(net_pow, Some(mid)).expect("alive");
+    // Despawn p_a so net_a becomes unkept and is despawned!
+    world.despawn(p_a).expect("alive");
+    let mut cloned = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut cloned);
+    assert!(!world.contains(net_a), "unkept parent despawned");
+    assert!(!world.contains(mid), "intermediate non-network despawned");
+    assert!(world.contains(net_b), "surviving child PipeNetwork rescued");
+    assert!(
+        world.contains(net_pow),
+        "surviving grandchild PowerNetwork rescued"
+    );
+    assert!(matches!(world.parent(net_b), Ok(None)));
+    assert!(matches!(world.parent(net_pow), Ok(None)));
+    assert_eq!(world.get::<Pipe>(p_b).expect("p_b").network, Some(net_b));
+    assert_eq!(world.get::<Power>(pow).expect("pow").network, Some(net_pow));
+    assert_eq!(world.hash(), cloned.hash(), "rescued descendants parity");
+
+    // 4. Zero-piece world without `Networks<Pipe>` resource still cleans orphaned `PipeNetwork`s
+    // without allocating `Networks<Pipe>`, matching a world that had its last pipe despawned.
+    let mut had_pipe = World::default();
+    let p = pipe(&mut had_pipe, 0.0, 0.0, 5);
+    step_networks(&mut had_pipe);
+    had_pipe.despawn(p).expect("alive");
+    let mut fresh = World::default();
+    let orphan = fresh.spawn(PipeNetwork::default());
+    let live_pow = fresh.spawn((
+        at(0.0, 0.0),
+        Power {
+            produce: 10,
+            ..Power::default()
+        },
+    ));
+    step_networks(&mut fresh);
+    assert!(!fresh.contains(orphan), "orphan PipeNetwork cleaned");
+    assert!(
+        fresh.resource::<Networks<Pipe>>().is_none(),
+        "did not allocate Networks<Pipe> resource for zero-piece world"
+    );
+    assert!(fresh.get::<Power>(live_pow).expect("pow").network.is_some());
+
+    // Zero-piece clone parity when all pipes were despawned before cloning.
+    let mut cloned = had_pipe.clone();
+    step_networks(&mut had_pipe);
+    step_networks(&mut cloned);
+    assert_eq!(count::<PipeNetwork>(&had_pipe), 0);
+    assert_eq!(count::<PipeNetwork>(&cloned), 0);
+    assert_eq!(had_pipe.hash(), cloned.hash(), "zero-piece clone parity");
+}
+
+/// `cleanup_unkept` detaches a surviving network child `K` under a despawning network `A` without
+/// detaching surviving network grandchildren `C` parented under `K`.
+#[test]
+fn cleanup_unkept_preserves_surviving_network_grandchild_parent() {
+    let mut world = World::default();
+    let p_a = pipe(&mut world, 0.0, 0.0, 10);
+    let p_k = pipe(&mut world, 10.0, 0.0, 10);
+    let p_c2 = pipe(&mut world, 20.0, 0.0, 10);
+    let pow_c = world.spawn((
+        at(30.0, 0.0),
+        Power {
+            produce: 50,
+            ..Power::default()
+        },
+    ));
+    step_networks(&mut world);
+    let net_a = world.get::<Pipe>(p_a).expect("p_a").network.expect("net");
+    let net_k = world.get::<Pipe>(p_k).expect("p_k").network.expect("net");
+    let net_c = world
+        .get::<Power>(pow_c)
+        .expect("pow_c")
+        .network
+        .expect("net");
+    let net_c2 = world.get::<Pipe>(p_c2).expect("p_c2").network.expect("net");
+
+    // Hierarchy: A (despawning) -> K (surviving) -> C (surviving PowerNetwork)
+    //                                            -> mid (plain) -> C2 (surviving PipeNetwork)
+    let mid = world.spawn(());
+    world.set_parent(net_k, Some(net_a)).expect("alive");
+    world.set_parent(net_c, Some(net_k)).expect("alive");
+    world.set_parent(mid, Some(net_k)).expect("alive");
+    world.set_parent(net_c2, Some(mid)).expect("alive");
+
+    // Despawn p_a so net_a becomes unkept and is despawned.
+    world.despawn(p_a).expect("alive");
+    let mut cloned = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut cloned);
+
+    assert!(!world.contains(net_a), "unkept A despawned");
+    assert!(world.contains(net_k), "surviving K kept");
+    assert!(world.contains(net_c), "surviving C kept");
+    assert!(world.contains(mid), "intermediate under surviving K kept");
+    assert!(world.contains(net_c2), "surviving C2 kept");
+    assert!(
+        matches!(world.parent(net_k), Ok(None)),
+        "K detached to root when A despawned"
+    );
+    assert!(
+        matches!(world.parent(net_c), Ok(Some(parent)) if parent == net_k),
+        "C kept its surviving parent K"
+    );
+    assert!(
+        matches!(world.parent(mid), Ok(Some(parent)) if parent == net_k),
+        "mid kept its surviving parent K"
+    );
+    assert!(
+        matches!(world.parent(net_c2), Ok(Some(parent)) if parent == mid),
+        "C2 kept its parent mid under surviving K"
+    );
+    assert_eq!(world.hash(), cloned.hash(), "grandchild hierarchy parity");
+}

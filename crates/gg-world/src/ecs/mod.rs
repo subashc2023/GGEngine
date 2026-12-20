@@ -70,7 +70,7 @@ pub use hash::measure as value_bytes;
 pub use hash::{BytesDigest, Digest, WorldHash, bytes_digest, text_digest};
 use hasher::Keyed;
 use hierarchy::Links;
-pub use hierarchy::{GlobalTransform, Parent};
+pub use hierarchy::{GlobalTransform, MAX_HIERARCHY_DEPTH, Parent};
 pub use hooks::{Hooks, ReadOnly, Spawns};
 pub use id::EntityId;
 use id::IdStream;
@@ -90,7 +90,7 @@ pub use ops::Operation;
 #[cfg(all(any(test, feature = "testing"), feature = "dev"))]
 pub use prefab::Overrides;
 pub use query::{Mut, Query, QueryIter, QueryIterMut, ReadOnlyQuery, RowMut, Without};
-use query_cache::{NonEmptyTables, QueryCache};
+use query_cache::{CachedTables, DenseCursor, QueryCache, QueryKey, SPARSE_CAP, TableBits};
 use resources::Resources;
 pub use resources::{Measure, Resource, Saved};
 #[cfg(feature = "dev")]
@@ -445,7 +445,23 @@ pub struct World {
     /// Ascending table indices holding each [`ComponentId`], indexed by `id.0`.
     by_component: Vec<Vec<u32>>,
     /// Two-level bitset of non-empty tables in `tables`.
-    non_empty: NonEmptyTables,
+    non_empty: TableBits,
+    /// Total number of columns summed across all tables in `tables`.
+    total_table_columns: u64,
+    /// Generation identifying the exact ordered sequence of table signatures, or `0` when empty.
+    tables_shape: u64,
+    /// Two-level bitset of tables holding any allocated room (`base_room_bytes > 0 || hashed_room_bytes > 0`).
+    room_tables: TableBits,
+    /// Sum of [`Table::base_room_bytes`] across all tables in `tables`.
+    table_room_bytes: u64,
+    /// Sum of [`Table::hashed_room_bytes`] across all tables in `tables`.
+    pub(super) hashed_room_bytes: AtomicU64,
+    /// Living row count per [`ComponentId`], indexed by `id.0`.
+    rows_per_component: Vec<u64>,
+    /// Deterministic write counter per [`ComponentId`], indexed by `id.0`.
+    component_writes: Vec<u64>,
+    /// Count of non-empty log releases (`let_go`) on this world.
+    author_releases: u64,
     /// Cached matching tables per query key, incrementally updated when new tables are created.
     query_cache: RwLock<QueryCache>,
     components: Components,
@@ -521,12 +537,45 @@ impl Default for World {
 /// How many worlds the process has made. It numbers each world.
 static WORLDS: AtomicU64 = AtomicU64::new(0);
 
+/// Monotonic non-zero counter for [`World::tables_shape`].
+static TABLE_SHAPES: AtomicU64 = AtomicU64::new(1);
+
 /// A serial no other world has had: for a world made, copied, restored, cleared, renewed or
 /// replaced, and for [`Components::revision`].
 ///
 /// [`Components::revision`]: table::Components::revision
 pub(crate) fn next_serial() -> u64 {
     WORLDS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Returns a fresh non-zero generation for [`World::tables_shape`].
+pub(super) fn next_tables_shape() -> u64 {
+    TABLE_SHAPES.fetch_add(1, Ordering::Relaxed)
+}
+
+#[inline]
+pub(super) fn add_rows(counts: &mut Vec<u64>, id: ComponentId, count: u64) {
+    let at = id.0 as usize;
+    if counts.len() <= at {
+        counts.resize(at + 1, 0);
+    }
+    counts[at] += count;
+}
+
+#[inline]
+pub(super) fn sub_rows(counts: &mut [u64], id: ComponentId, count: u64) {
+    let at = id.0 as usize;
+    debug_assert!(counts[at] >= count);
+    counts[at] -= count;
+}
+
+#[inline]
+pub(super) fn bump_write(writes: &mut Vec<u64>, id: ComponentId) {
+    let at = id.0 as usize;
+    if writes.len() <= at {
+        writes.resize(at + 1, 0);
+    }
+    writes[at] = writes[at].wrapping_add(1);
 }
 
 /// Returns the resulting `meta` length after allocating `count` slots, or `None` if it would
@@ -599,7 +648,15 @@ impl World {
             tables: Vec::new(),
             by_signature: HashMap::default(),
             by_component: Vec::new(),
-            non_empty: NonEmptyTables::default(),
+            non_empty: TableBits::default(),
+            total_table_columns: 0,
+            tables_shape: 0,
+            room_tables: TableBits::default(),
+            table_room_bytes: 0,
+            hashed_room_bytes: AtomicU64::new(0),
+            rows_per_component: Vec::new(),
+            component_writes: Vec::new(),
+            author_releases: 0,
             query_cache: RwLock::default(),
             components,
             scratch: Vec::new(),
@@ -690,28 +747,36 @@ impl World {
         let (meta_len, free_len) = (self.meta.len(), self.free.len());
 
         struct ColumnRollback<'a> {
-            table: &'a mut Table,
+            world: &'a mut World,
+            table: usize,
             old_len: usize,
             armed: bool,
         }
         impl Drop for ColumnRollback<'_> {
             fn drop(&mut self) {
                 if self.armed {
-                    for column in self.table.columns_mut() {
+                    for column in self.world.tables[self.table].columns_mut() {
                         while column.len() > self.old_len {
                             column.pop();
                         }
                     }
+                    self.world.sync_table_room(self.table);
                 }
             }
         }
 
         let mut rollback = ColumnRollback {
-            table: &mut self.tables[table as usize],
+            world: self,
+            table: table as usize,
             old_len,
             armed: true,
         };
-        let count = B::push_batch(first, iter, rollback.table, positions);
+        let count = B::push_batch(
+            first,
+            iter,
+            &mut rollback.world.tables[table as usize],
+            positions,
+        );
         assert!(
             checked_slot_end(meta_len, free_len, count).is_some(),
             "fewer than 2^32 - 1 entities"
@@ -751,6 +816,8 @@ impl World {
             tick,
         );
         self.non_empty.set(table as usize);
+        self.sync_table_room(table as usize);
+        self.note_rows_added(table as usize, count as u64);
         self.note_slot_life_batch(&entities, max_slot);
         self.version += count as u64;
         entities
@@ -791,6 +858,8 @@ impl World {
         components.push(into, ids);
         into.push_entity(entity, id, self.change_tick.now());
         self.non_empty.set(table as usize);
+        self.sync_table_room(table as usize);
+        self.note_rows_added(table as usize, 1);
         self.meta[entity.index as usize].location = Some(Location { table, row });
         self.note_slot_life(entity.index);
         self.version += 1;
@@ -874,6 +943,8 @@ impl World {
         }
         into.push_entity(entity, id, self.change_tick.now());
         self.non_empty.set(table as usize);
+        self.sync_table_room(table as usize);
+        self.note_rows_added(table as usize, 1);
         let at = Location { table, row: row_at };
         self.meta[entity.index as usize].location = Some(at);
         self.version += 1;
@@ -894,11 +965,15 @@ impl World {
         let (row, tick) = (at.row as usize, self.change_tick.now());
         if let Some(value) = self.tables[at.table as usize].get_mut::<T>(id, row, tick) {
             *value = component;
+            self.note_component_write(id);
             return Ok(());
         }
         let to = self.table_with(at, id);
         self.move_entity(entity, at, to);
         self.tables[to as usize].push(id, component);
+        self.sync_table_room(to as usize);
+        add_rows(&mut self.rows_per_component, id, 1);
+        self.note_table_writes(to as usize);
         Ok(())
     }
 
@@ -921,6 +996,8 @@ impl World {
         };
         let to = self.table_without(at, id);
         self.move_entity(entity, at, to);
+        sub_rows(&mut self.rows_per_component, id, 1);
+        self.note_table_writes(at.table as usize);
         Ok(Some(component))
     }
 
@@ -938,6 +1015,9 @@ impl World {
         let into = &mut self.tables[to as usize];
         let position = into.position(id).expect("the table has the component");
         into.push_from(position, &mut *column);
+        self.sync_table_room(to as usize);
+        add_rows(&mut self.rows_per_component, id, 1);
+        self.note_table_writes(to as usize);
     }
 
     /// [`take`](Self::take) for an unknown type. Takes `entity`'s component `id`, at `at`, into a
@@ -950,6 +1030,8 @@ impl World {
         from.take_out(position, at.row as usize, &mut *column);
         let to = self.table_without(at, id);
         self.move_entity(entity, at, to);
+        sub_rows(&mut self.rows_per_component, id, 1);
+        self.note_table_writes(at.table as usize);
         column
     }
 
@@ -990,7 +1072,9 @@ impl World {
         let at = self.location(entity)?;
         let id = self.components.get(TypeId::of::<T>())?;
         let tick = self.change_tick.now();
-        self.tables[at.table as usize].get_mut(id, at.row as usize, tick)
+        let value = self.tables[at.table as usize].get_mut(id, at.row as usize, tick)?;
+        bump_write(&mut self.component_writes, id);
+        Some(value)
     }
 
     /// `entity`'s components as query `Q` takes them, such as
@@ -1019,11 +1103,13 @@ impl World {
     pub fn fetch_mut<Q: Query>(&mut self, entity: Entity) -> Option<Q::Item<'_>> {
         let at = self.location(entity)?;
         let table = &mut self.tables[at.table as usize];
+        let writes = &mut self.component_writes;
         query::row_mut::<Q>(
             table,
             &self.components,
             at.row as usize,
             self.change_tick.now(),
+            |id| bump_write(writes, id),
         )
     }
 
@@ -1108,6 +1194,8 @@ impl World {
     ///
     /// If `Q` names a component twice: two terms would reach the same values.
     pub fn query_mut<Q: Query>(&mut self) -> QueryIterMut<'_, Q> {
+        let writes = &mut self.component_writes;
+        query::for_each_written::<Q>(&self.components, |id| bump_write(writes, id));
         QueryIterMut::new(
             &mut self.tables,
             &self.by_component,
@@ -1130,6 +1218,153 @@ impl World {
     #[doc(hidden)]
     pub fn tables_holding(&self, id: ComponentId) -> impl Iterator<Item = &Table> + Clone {
         (self.tables_with(id).iter()).map(|&index| &self.tables[index as usize])
+    }
+
+    /// Ascending table indices of non-empty tables holding component `id`.
+    #[doc(hidden)]
+    pub fn non_empty_tables_with(&self, id: ComponentId) -> NonEmptyComponentTables<'_> {
+        if self.rows_of(id) == 0 {
+            return NonEmptyComponentTables(ComponentTablesScan::Empty);
+        }
+        let indices = self.tables_with(id);
+        if indices.len() <= SPARSE_CAP {
+            return NonEmptyComponentTables(ComponentTablesScan::Sparse {
+                indices: indices.iter(),
+                non_empty: &self.non_empty,
+            });
+        }
+        let key = QueryKey::from_slices(&[id], &[]);
+        let hit = {
+            let guard = self
+                .query_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.get(&key)
+        };
+        let cached = match hit {
+            Some(cached) => cached,
+            None => {
+                let built = QueryCache::build_tables(&key, &self.tables, &self.by_component);
+                let mut guard = self
+                    .query_cache
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                guard.insert(key, built, &self.by_component)
+            }
+        };
+        NonEmptyComponentTables(ComponentTablesScan::Dense {
+            cached,
+            non_empty: &self.non_empty,
+            cursor: DenseCursor::default(),
+        })
+    }
+
+    /// The non-empty tables holding component `id`, by ascending index.
+    #[doc(hidden)]
+    pub fn non_empty_tables_holding(&self, id: ComponentId) -> impl Iterator<Item = &Table> + '_ {
+        self.non_empty_tables_with(id)
+            .map(|index| &self.tables[index as usize])
+    }
+
+    /// Deterministic counter bumped on every write or structural change to component `id`.
+    #[doc(hidden)]
+    pub fn component_writes(&self, id: ComponentId) -> u64 {
+        self.component_writes
+            .get(id.0 as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Count of non-empty log releases (`let_go`) on this world.
+    #[doc(hidden)]
+    pub fn author_releases(&self) -> u64 {
+        self.author_releases
+    }
+
+    /// Sorted ascending reflection [`TypeIndex`] values reachable from unhidden non-empty tables'
+    /// components and present saved resources.
+    #[doc(hidden)]
+    pub fn present_type_indices(
+        &self,
+        seen: Option<&crate::cell_state::Seen>,
+    ) -> Vec<crate::reflect::TypeIndex> {
+        use crate::reflect::{Shape, Type, TypeIndex};
+
+        let types = self.types();
+        let mut visited = vec![false; types.iter().len()];
+        let mut stack = Vec::new();
+        let mut push_index = |index: TypeIndex| {
+            let slot = index.index();
+            if !visited[slot] {
+                visited[slot] = true;
+                stack.push(index);
+            }
+        };
+
+        let mut cursor = DenseCursor::default();
+        while let Some(at) = cursor.next_one(&self.non_empty) {
+            let table = &self.tables[at];
+            if let Some(seen) = seen
+                && table
+                    .entities()
+                    .iter()
+                    .all(|&entity| hash::hidden(&seen.hidden, entity))
+            {
+                continue;
+            }
+            for &id in table.components() {
+                push_index(self.components.type_index(id));
+            }
+        }
+
+        for (type_id, name) in self.resources.present_saved() {
+            if let Some(index) = types.find_type(type_id).or_else(|| types.find(name)) {
+                push_index(index);
+            }
+        }
+
+        fn collect_type(ty: &Type, visited: &mut [bool], stack: &mut Vec<TypeIndex>) {
+            let mut current = ty;
+            loop {
+                match current {
+                    Type::Option(inner) | Type::List(inner) | Type::Array(inner, _) => {
+                        current = inner;
+                    }
+                    Type::Named(index) => {
+                        let slot = index.index();
+                        if !visited[slot] {
+                            visited[slot] = true;
+                            stack.push(*index);
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+
+        while let Some(index) = stack.pop() {
+            match &types.info(index).shape {
+                Shape::Struct { fields, .. } => {
+                    for field in fields {
+                        collect_type(&field.ty, &mut visited, &mut stack);
+                    }
+                }
+                Shape::Enum(variants) => {
+                    for variant in variants {
+                        for field in &variant.fields {
+                            collect_type(&field.ty, &mut visited, &mut stack);
+                        }
+                    }
+                }
+                Shape::Opaque => {}
+            }
+        }
+
+        types
+            .iter()
+            .filter_map(|(index, _)| visited[index.index()].then_some(index))
+            .collect()
     }
 
     /// Whether `slot` spawned, returned, or left after `tick`.
@@ -1242,6 +1477,9 @@ impl World {
         self.tables.push(Table::new(signature, &self.components));
         self.by_signature.insert(signature.into(), table);
         self.non_empty.push_empty(table as usize);
+        self.room_tables.push_empty(table as usize);
+        self.total_table_columns += signature.len() as u64;
+        self.tables_shape = next_tables_shape();
         self.query_cache
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1385,6 +1623,8 @@ impl World {
         if table.entities().is_empty() {
             self.non_empty.clear(at.table as usize);
         }
+        self.sync_table_room(at.table as usize);
+        self.note_rows_removed(at.table as usize, 1);
         let id = self.leave(index, at, moved);
         self.free_slot(index);
         self.forget_marks(id);
@@ -1403,6 +1643,8 @@ impl World {
         if table.entities().is_empty() {
             self.non_empty.clear(at.table as usize);
         }
+        self.sync_table_room(at.table as usize);
+        self.note_rows_removed(at.table as usize, 1);
         let id = self.leave(index, at, moved);
         *self.kept.entry(id).or_insert(0) += 1;
         row
@@ -1533,7 +1775,15 @@ impl World {
             tables: Vec::new(),
             by_signature: HashMap::default(),
             by_component: Vec::new(),
-            non_empty: NonEmptyTables::default(),
+            non_empty: TableBits::default(),
+            total_table_columns: 0,
+            tables_shape: 0,
+            room_tables: TableBits::default(),
+            table_room_bytes: 0,
+            hashed_room_bytes: AtomicU64::new(0),
+            rows_per_component: Vec::new(),
+            component_writes: Vec::new(),
+            author_releases: 0,
             query_cache: RwLock::default(),
             components: self.components.clone(),
             scratch: Vec::new(),
@@ -1588,18 +1838,231 @@ impl World {
             self.non_empty.clear(at.table as usize);
         }
         self.non_empty.set(to as usize);
+        self.sync_table_room(at.table as usize);
+        self.sync_table_room(to as usize);
         self.meta[entity.index as usize].location = Some(Location { table: to, row });
         self.version += 1;
     }
 
-    /// Asserts that `non_empty` and every cached entry in `query_cache` match `tables`.
+    /// Synchronizes table `at`'s tracked room bytes and `room_tables` bit with its current capacity.
+    pub(super) fn sync_table_room(&mut self, at: usize) {
+        let table = &mut self.tables[at];
+        let old_base = table.tracked_base_room();
+        let new_base = table.base_room_bytes(&self.components);
+        if new_base != old_base {
+            self.table_room_bytes = self
+                .table_room_bytes
+                .wrapping_sub(old_base as u64)
+                .wrapping_add(new_base as u64);
+            table.set_tracked_base_room(new_base);
+        }
+        let new_hashed = table.hashed_room_bytes();
+        let old_hashed = table.tracked_hashed_room_mut();
+        if new_hashed != *old_hashed {
+            let total_hashed = self.hashed_room_bytes.get_mut();
+            *total_hashed = total_hashed
+                .wrapping_sub(*old_hashed as u64)
+                .wrapping_add(new_hashed as u64);
+            *old_hashed = new_hashed;
+        }
+        if new_base != 0 || new_hashed != 0 {
+            self.room_tables.set(at);
+        } else {
+            self.room_tables.clear(at);
+        }
+    }
+
+    /// Recomputes `total_table_columns`, `table_room_bytes`, `hashed_room_bytes`, and `room_tables`
+    /// from scratch across `self.tables`.
+    pub(super) fn rebuild_table_accounting(&mut self) {
+        self.total_table_columns = 0;
+        self.table_room_bytes = 0;
+        *self.hashed_room_bytes.get_mut() = 0;
+        self.room_tables.clear_all();
+        if !self.tables.is_empty() {
+            self.room_tables.push_empty(self.tables.len() - 1);
+        }
+        for (at, table) in self.tables.iter_mut().enumerate() {
+            self.total_table_columns += table.components().len() as u64;
+            let base = table.base_room_bytes(&self.components);
+            let hashed = table.hashed_room_bytes();
+            table.set_tracked_base_room(base);
+            *table.tracked_hashed_room_mut() = hashed;
+            self.table_room_bytes += base as u64;
+            *self.hashed_room_bytes.get_mut() += hashed as u64;
+            if base != 0 || hashed != 0 {
+                self.room_tables.set(at);
+            }
+        }
+    }
+
+    /// Records `count` rows added to `table_idx`, updating `rows_per_component` and
+    /// `component_writes`.
+    pub(super) fn note_rows_added(&mut self, table_idx: usize, count: u64) {
+        if count == 0 {
+            return;
+        }
+        for &id in self.tables[table_idx].components() {
+            add_rows(&mut self.rows_per_component, id, count);
+            bump_write(&mut self.component_writes, id);
+        }
+    }
+
+    /// Records `count` rows removed from `table_idx`, updating `rows_per_component` and
+    /// `component_writes`.
+    pub(super) fn note_rows_removed(&mut self, table_idx: usize, count: u64) {
+        if count == 0 {
+            return;
+        }
+        for &id in self.tables[table_idx].components() {
+            sub_rows(&mut self.rows_per_component, id, count);
+            bump_write(&mut self.component_writes, id);
+        }
+    }
+
+    /// Bumps the deterministic write counter for component `id`.
+    #[inline]
+    pub(super) fn note_component_write(&mut self, id: ComponentId) {
+        bump_write(&mut self.component_writes, id);
+    }
+
+    /// Bumps the deterministic write counter for every component in `table_idx`.
+    pub(super) fn note_table_writes(&mut self, table_idx: usize) {
+        for &id in self.tables[table_idx].components() {
+            bump_write(&mut self.component_writes, id);
+        }
+    }
+
+    /// Asserts that `non_empty`, `room_tables`, `query_cache`, incremental room/column accounting,
+    /// `tables_shape`, and `rows_per_component` match naive scans of `tables`.
     #[cfg(all(test, debug_assertions))]
     pub(super) fn assert_query_index_consistent(&self) {
         self.non_empty.assert_consistent(&self.tables);
+        self.room_tables
+            .assert_consistent_with(self.tables.len(), |idx| {
+                self.tables[idx].room_bytes(&self.components) > 0
+            });
         self.query_cache
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .assert_consistent(&self.tables);
+
+        assert_eq!(
+            self.tables_shape == 0,
+            self.tables.is_empty(),
+            "tables_shape zero iff tables is empty"
+        );
+        let naive_columns: u64 = self
+            .tables
+            .iter()
+            .map(|table| table.components().len() as u64)
+            .sum();
+        assert_eq!(
+            self.total_table_columns, naive_columns,
+            "total_table_columns"
+        );
+
+        let mut naive_base = 0u64;
+        let mut naive_hashed = 0u64;
+        for (idx, table) in self.tables.iter().enumerate() {
+            let base = table.base_room_bytes(&self.components);
+            let hashed = table.hashed_room_bytes();
+            assert_eq!(
+                table.tracked_base_room(),
+                base,
+                "tracked_base_room for table {idx}"
+            );
+            naive_base += base as u64;
+            naive_hashed += hashed as u64;
+        }
+        assert_eq!(self.table_room_bytes, naive_base, "table_room_bytes");
+        assert_eq!(
+            self.hashed_room_bytes.load(Ordering::Relaxed),
+            naive_hashed,
+            "hashed_room_bytes"
+        );
+        let slots = self.meta.capacity() * size_of::<Meta>()
+            + self.entity_ids.capacity() * size_of::<Option<EntityId>>()
+            + self.resets.capacity() * size_of::<u64>()
+            + self.free.capacity() * size_of::<u32>();
+        assert_eq!(
+            self.room_bytes(),
+            naive_base + naive_hashed + slots as u64,
+            "room_bytes matches naive scan"
+        );
+
+        let expected_unmeasured = (self.tables.len() as u64)
+            .saturating_mul(memory::TABLE_ROOM - measure::TABLE_BYTES)
+            .saturating_add(
+                naive_columns.saturating_mul(memory::COLUMN_ROOM - measure::COLUMN_BYTES),
+            );
+        assert_eq!(
+            self.tables_unmeasured(),
+            expected_unmeasured,
+            "tables_unmeasured matches naive scan"
+        );
+
+        let comp_count = self.components.len().max(self.rows_per_component.len());
+        let mut naive_rows = vec![0u64; comp_count];
+        for table in &self.tables {
+            let rows = table.entities().len() as u64;
+            for &id in table.components() {
+                naive_rows[id.0 as usize] += rows;
+            }
+        }
+        for (idx, expected) in naive_rows.into_iter().enumerate() {
+            assert_eq!(
+                self.rows_of(ComponentId(idx as u32)),
+                expected,
+                "rows_of for component {idx}"
+            );
+        }
+    }
+}
+
+/// Ascending indices of non-empty tables holding a component.
+#[doc(hidden)]
+pub struct NonEmptyComponentTables<'w>(ComponentTablesScan<'w>);
+
+enum ComponentTablesScan<'w> {
+    Empty,
+    Sparse {
+        indices: std::slice::Iter<'w, u32>,
+        non_empty: &'w TableBits,
+    },
+    Dense {
+        cached: Arc<CachedTables>,
+        non_empty: &'w TableBits,
+        cursor: DenseCursor,
+    },
+}
+
+impl Iterator for NonEmptyComponentTables<'_> {
+    type Item = u32;
+
+    #[inline]
+    fn next(&mut self) -> Option<u32> {
+        match &mut self.0 {
+            ComponentTablesScan::Empty => None,
+            ComponentTablesScan::Sparse { indices, non_empty } => {
+                for &idx in indices.by_ref() {
+                    if non_empty.is_set(idx as usize) {
+                        return Some(idx);
+                    }
+                }
+                None
+            }
+            ComponentTablesScan::Dense {
+                cached,
+                non_empty,
+                cursor,
+            } => match &**cached {
+                CachedTables::Dense { words, summary } => cursor
+                    .next_and_slices(words, summary, non_empty.words(), non_empty.summary())
+                    .map(|idx| idx as u32),
+                CachedTables::Sparse(_) => unreachable!("len > SPARSE_CAP promoted to Dense"),
+            },
+        }
     }
 }
 
@@ -1790,10 +2253,16 @@ impl crate::WorldInternal for World {
     fn begin_tick(&mut self) {
         self.ticks_begun += 1;
         if self.ticks_begun.is_multiple_of(TRIMMED) {
-            let tables = self.tables.iter();
-            let room: usize = tables.map(|table| table.room_bytes(&self.components)).sum();
-            for table in &mut self.tables {
-                table.trim(room > TRIM_ROOM);
+            if self.room_tables.is_empty() {
+                return;
+            }
+            let gives = self.room_bytes() > TRIM_ROOM as u64;
+            let mut cursor = DenseCursor::default();
+            while let Some(at) = cursor.next_one(&self.room_tables) {
+                self.tables[at].trim(gives);
+                if gives {
+                    self.sync_table_room(at);
+                }
             }
         }
     }
@@ -1911,6 +2380,12 @@ impl crate::WorldInternal for World {
                 }
             }
             self.non_empty.rebuild(&self.tables);
+            self.rebuild_table_accounting();
+            self.tables_shape = if self.tables.is_empty() {
+                0
+            } else {
+                next_tables_shape()
+            };
             self.retire_inverses();
         }
         self.query_cache
@@ -1918,6 +2393,10 @@ impl crate::WorldInternal for World {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
         self.by_component.truncate(len);
+        self.rows_per_component.truncate(len);
+        for writes in self.component_writes.get_mut(len..).into_iter().flatten() {
+            *writes = writes.wrapping_add(1);
+        }
         self.components.forget(len);
         debug_assert!(
             (self.tables.iter().flat_map(Table::components))
@@ -1976,8 +2455,9 @@ impl crate::WorldInternal for World {
 
     fn entities_changed_since(&self, tick: u64, out: &mut Vec<Entity>) {
         out.clear();
-        for table in &self.tables {
-            table.push_changed_since(tick, out);
+        let mut cursor = DenseCursor::default();
+        while let Some(at) = cursor.next_one(&self.non_empty) {
+            self.tables[at].push_changed_since(tick, out);
         }
     }
 
@@ -3114,5 +3594,351 @@ mod tests {
         assert!(!big.tables()[t_big].is_id_sorted());
         target.clone_from(&big);
         assert!(!target.tables()[t_big].is_id_sorted());
+    }
+
+    #[test]
+    fn incremental_table_accounting_and_measure_stay_consistent() {
+        let mut world = World::seeded(7);
+        let check = |_w: &World| {
+            #[cfg(debug_assertions)]
+            _w.assert_query_index_consistent();
+        };
+
+        let mut kept_full = Measured::default();
+        let mut kept_content = Measured::content();
+        let check_measure = |w: &World, full: &mut Measured, content: &mut Measured| {
+            check(w);
+            assert_eq!(w.measure(full), w.measure(&mut Measured::default()));
+            assert_eq!(w.measure(content), w.measure(&mut Measured::content()));
+        };
+
+        check_measure(&world, &mut kept_full, &mut kept_content);
+
+        // Spawn, batch spawn, insert, remove, despawn across multiple archetypes.
+        let batch = world.spawn_batch((0..200u32).map(|i| (A(i), B(u64::from(i)))));
+        let extra = world.spawn((A(999), D("hello".into())));
+        check_measure(&world, &mut kept_full, &mut kept_content);
+
+        // Hash populates `Table::hashed` (hashed_room_bytes > 0).
+        let _ = world.hash();
+        assert!(world.hashed_room_bytes.load(Ordering::Relaxed) > 0);
+        check_measure(&world, &mut kept_full, &mut kept_content);
+
+        // Clone and same-shape copy_from (including re-hashing and emptying tables).
+        let snap = world.clone();
+        check(&snap);
+        assert_eq!(world.hash(), snap.hash());
+        check(&snap);
+
+        world.insert(extra, B(7)).expect("alive");
+        world.remove::<B>(batch[0]).expect("alive");
+        for &e in &batch[1..] {
+            world.despawn(e).expect("alive");
+        }
+        check_measure(&world, &mut kept_full, &mut kept_content);
+
+        // Declared component + redeclare migrates column and syncs room.
+        let dyn_id = world
+            .declare(
+                "DynRoom",
+                "",
+                vec![("x".into(), Kind::Number, Value::F64(1.0))],
+            )
+            .expect("declared");
+        world.add_default(extra, "DynRoom").expect("added");
+        world
+            .redeclare(
+                dyn_id,
+                "",
+                vec![
+                    ("x".into(), Kind::Number, Value::F64(1.0)),
+                    ("label".into(), Kind::Text, Value::String("wide".into())),
+                ],
+            )
+            .expect("redeclared");
+        check_measure(&world, &mut kept_full, &mut kept_content);
+
+        // Trigger periodic `begin_tick` table trimming (`TRIMMED = 64`), both below and above
+        // `TRIM_ROOM` by spawning a large temporary batch and despawning it.
+        let big = world.spawn_batch((0..40_000u32).map(|i| (A(i), D(format!("item-{i}")))));
+        let _ = world.hash();
+        check(&world);
+        for e in big {
+            world.despawn(e).expect("alive");
+        }
+        check_measure(&world, &mut kept_full, &mut kept_content);
+        for _ in 0..128 {
+            world.begin_tick();
+        }
+        check_measure(&world, &mut kept_full, &mut kept_content);
+
+        // Same-shape & different-shape `clone_from`, plus `rewind`, plus `forget_types`.
+        let mut copy = snap.clone();
+        copy.clone_from(&world);
+        check(&copy);
+        let types_before = snap.components.len();
+        world.rewind(&snap);
+        check_measure(&world, &mut kept_full, &mut kept_content);
+        copy.forget_types(types_before);
+        check(&copy);
+        copy.clone_from(&snap);
+        check(&copy);
+
+        // Empty everything and repopulate to exercise `Measured` `next_and_not` cleanup & reuse.
+        world.clear();
+        check_measure(&world, &mut kept_full, &mut kept_content);
+        world.spawn((A(1), B(2)));
+        check_measure(&world, &mut kept_full, &mut kept_content);
+    }
+
+    #[test]
+    fn rows_of_non_empty_tables_and_component_writes_cover_all_paths() {
+        let mut world = World::seeded(13);
+        world.register::<A>().expect("A");
+        world.register::<B>().expect("B");
+        world.register::<C>().expect("C");
+        let id_a = world.component_named("A").expect("A");
+        let id_b = world.component_named("B").expect("B");
+
+        // Empty scan returns nothing.
+        assert_eq!(world.rows_of(id_a), 0);
+        assert_eq!(world.non_empty_tables_with(id_a).count(), 0);
+        assert_eq!(world.non_empty_tables_holding(id_a).count(), 0);
+
+        // Declare 9 tag components so 2^9 combinations push `id_a` past `SPARSE_CAP = 256` into
+        // the `Dense` path while keeping most tables empty.
+        let tag_names: Vec<String> = (0..9)
+            .map(|i| {
+                let name = format!("Tag{i}");
+                world.declare(&name, "", Vec::new()).expect("tag declared");
+                name
+            })
+            .collect();
+        let mut live_a = Vec::new();
+        for mask in 0..270usize {
+            let e = world.spawn(A(mask as u32));
+            for (bit, name) in tag_names.iter().enumerate() {
+                if (mask & (1 << bit)) != 0 {
+                    world.add_default(e, name).expect("added");
+                }
+            }
+            if mask % 30 == 0 {
+                live_a.push(e);
+            } else {
+                world.despawn(e).expect("despawned");
+            }
+        }
+        assert!(world.by_component[id_a.0 as usize].len() > query_cache::SPARSE_CAP);
+        assert_eq!(world.rows_of(id_a), live_a.len() as u64);
+
+        // `non_empty_tables_with` / `holding` in Dense mode matches `list_with` and `entities`.
+        let dense_entities: Vec<Entity> = world
+            .non_empty_tables_holding(id_a)
+            .flat_map(|t| t.entities().iter().copied())
+            .collect();
+        let mut listed = Vec::new();
+        world.list_with(id_a, &mut listed);
+        assert_eq!(dense_entities, listed);
+        assert_eq!(dense_entities.len(), live_a.len());
+        assert_eq!(
+            world.entities(Some("A")).expect("entities").len(),
+            live_a.len()
+        );
+
+        // Sparse path (`id_b` on 1 non-empty table + 1 empty table).
+        let b1 = world.spawn((B(1), C));
+        let b2 = world.spawn(B(2));
+        world.despawn(b2).expect("despawned");
+        assert_eq!(world.rows_of(id_b), 1);
+        assert_eq!(world.non_empty_tables_with(id_b).count(), 1);
+        assert_eq!(
+            world
+                .non_empty_tables_holding(id_b)
+                .flat_map(|t| t.entities().iter().copied())
+                .collect::<Vec<_>>(),
+            vec![b1]
+        );
+        let mut changed = Vec::new();
+        world.entities_changed_since(0, &mut changed);
+        assert!(changed.contains(&b1));
+        assert!(changed.len() > live_a.len());
+
+        // Verify `component_writes` bumps on EVERY write / structural / rewind path and NOT on
+        // read-only queries.
+        let mut w = World::seeded(19);
+        w.register::<A>().expect("A");
+        w.register::<B>().expect("B");
+        w.register::<C>().expect("C");
+        let a = w.component_named("A").expect("A");
+        let b = w.component_named("B").expect("B");
+        let c = w.component_named("C").expect("C");
+
+        let e = w.spawn(A(1));
+        let wa = w.component_writes(a);
+        assert!(wa > 0);
+        assert_eq!(w.component_writes(b), 0);
+
+        // `spawn_batch` bumps each bundled component.
+        let batch = w.spawn_batch([(A(2), B(2)), (A(3), B(3))]);
+        assert!(w.component_writes(a) > wa);
+        let wb = w.component_writes(b);
+        assert!(wb > 0);
+
+        // In-place `insert` bumps only the replaced component.
+        let (wa, wb) = (w.component_writes(a), w.component_writes(b));
+        w.insert(batch[0], A(20)).expect("alive");
+        assert!(w.component_writes(a) > wa);
+        assert_eq!(w.component_writes(b), wb);
+
+        // Structural `insert` bumps ALL components in `to_table`.
+        let (wa, wb, wc) = (
+            w.component_writes(a),
+            w.component_writes(b),
+            w.component_writes(c),
+        );
+        w.insert(batch[0], C).expect("alive");
+        assert!(w.component_writes(a) > wa);
+        assert!(w.component_writes(b) > wb);
+        assert!(w.component_writes(c) > wc);
+
+        // `remove` bumps ALL components in `from_table`.
+        let (wa, wb, wc) = (
+            w.component_writes(a),
+            w.component_writes(b),
+            w.component_writes(c),
+        );
+        w.remove::<C>(batch[0]).expect("alive");
+        assert!(w.component_writes(a) > wa);
+        assert!(w.component_writes(b) > wb);
+        assert!(w.component_writes(c) > wc);
+
+        // `despawn` bumps all components of the despawned entity's table.
+        let (wa, wb) = (w.component_writes(a), w.component_writes(b));
+        w.despawn(batch[1]).expect("alive");
+        assert!(w.component_writes(a) > wa);
+        assert!(w.component_writes(b) > wb);
+
+        // `get_mut` bumps the requested component only.
+        let (wa, wb) = (w.component_writes(a), w.component_writes(b));
+        w.get_mut::<A>(e).expect("A").0 = 10;
+        assert!(w.component_writes(a) > wa);
+        assert_eq!(w.component_writes(b), wb);
+
+        // `fetch_mut`: `&T` does NOT bump, `&mut T` and `Mut<T>` DO bump.
+        let (wa, wb) = (w.component_writes(a), w.component_writes(b));
+        let _ = w.fetch_mut::<(&A, &B)>(batch[0]);
+        assert_eq!((w.component_writes(a), w.component_writes(b)), (wa, wb));
+        let _ = w.fetch_mut::<(&mut A, &B)>(batch[0]);
+        assert!(w.component_writes(a) > wa);
+        assert_eq!(w.component_writes(b), wb);
+        let wb = w.component_writes(b);
+        let _ = w.fetch_mut::<Mut<B>>(batch[0]);
+        assert!(w.component_writes(b) > wb);
+
+        // `query_mut`: read-only `&A`, `Entity`, `Without<C>` do NOT bump; `&mut A` and `Mut<B>` DO.
+        let (wa, wb, wc) = (
+            w.component_writes(a),
+            w.component_writes(b),
+            w.component_writes(c),
+        );
+        assert!(w.query_mut::<(Entity, &A, Without<C>)>().count() > 0);
+        assert_eq!(
+            (
+                w.component_writes(a),
+                w.component_writes(b),
+                w.component_writes(c)
+            ),
+            (wa, wb, wc)
+        );
+        for (mut ma, b_ref) in w.query_mut::<(Mut<A>, &mut B)>() {
+            ma.0 += 1;
+            b_ref.0 += 1;
+        }
+        assert!(w.component_writes(a) > wa);
+        assert!(w.component_writes(b) > wb);
+        assert_eq!(w.component_writes(c), wc);
+
+        // `query_deferred` bumps written terms only.
+        let (wa, wb) = (w.component_writes(a), w.component_writes(b));
+        {
+            let (iter, _) = w.query_deferred::<(&mut A, &B)>();
+            for (ma, _) in iter {
+                ma.0 += 1;
+            }
+        }
+        assert!(w.component_writes(a) > wa);
+        assert_eq!(w.component_writes(b), wb);
+
+        // `set_field` and `field_to_set` bump the component.
+        let wa = w.component_writes(a);
+        w.set_field(e, "A", "0", &Value::UInt(42)).expect("set");
+        assert!(w.component_writes(a) > wa);
+        let wa = w.component_writes(a);
+        let _ = w
+            .field_to_set(e, a, 0, Some(&Value::UInt(43)))
+            .expect("set");
+        assert!(w.component_writes(a) > wa);
+
+        // Declared component + `redeclare` + `forget_types`.
+        let before_types = w.components.len();
+        let dyn_c = w
+            .declare(
+                "WriteDyn",
+                "",
+                vec![("v".into(), Kind::Number, Value::F64(0.0))],
+            )
+            .expect("declared");
+        w.add_default(e, "WriteDyn").expect("added");
+        let wd = w.component_writes(dyn_c);
+        w.redeclare(dyn_c, "", vec![("v".into(), Kind::Number, Value::F64(2.0))])
+            .expect("redeclared");
+        assert!(w.component_writes(dyn_c) > wd);
+
+        // `Log` edit / undo / duplicate bump `component_writes`.
+        let mut log = Log::default();
+        let e_id = w.id(e).expect("id");
+        let wa = w.component_writes(a);
+        log.apply(
+            &mut w,
+            Operation::Set {
+                entity: e_id,
+                component: "A".into(),
+                path: "0".into(),
+                value: Value::UInt(77),
+            },
+        )
+        .expect("applied");
+        assert!(w.component_writes(a) > wa);
+        let wa = w.component_writes(a);
+        log.undo(&mut w).expect("undone");
+        assert!(w.component_writes(a) > wa);
+        let wa = w.component_writes(a);
+        log.apply(
+            &mut w,
+            Operation::Duplicate {
+                entity: e_id,
+                copies: Vec::new(),
+            },
+        )
+        .expect("duplicated");
+        assert!(w.component_writes(a) > wa);
+
+        // `rewind` sets each write counter strictly past `old.max(snap)`.
+        let snap = w.clone();
+        w.get_mut::<A>(e).expect("A").0 = 99;
+        let old_a = w.component_writes(a);
+        let snap_a = snap.component_writes(a);
+        let old_b = w.component_writes(b);
+        let snap_b = snap.component_writes(b);
+        w.rewind(&snap);
+        assert!(w.component_writes(a) > old_a.max(snap_a));
+        assert!(w.component_writes(b) > old_b.max(snap_b));
+
+        // `forget_types` bumps remaining components when tables are dropped.
+        let wa = w.component_writes(a);
+        w.forget_types(before_types);
+        assert!(w.component_writes(a) > wa);
+        #[cfg(debug_assertions)]
+        w.assert_query_index_consistent();
     }
 }

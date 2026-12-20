@@ -7,8 +7,8 @@
 use std::any::{Any, TypeId, type_name};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, OnceLock};
 use std::{iter, mem, slice};
 
@@ -18,6 +18,7 @@ use gg_diag::About;
 use super::declared::{self, Declared, Kind, Slot, is_identifier};
 use super::hashed::{self, Hashed};
 use super::hasher::{Keyed, Mixed};
+use super::query_cache::{TableBits, or_bounds};
 use super::{Component, Entity, EntityId, Hooks, ReadOnly, Spawns, World, hash};
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
 use crate::{codes, jobs};
@@ -478,6 +479,16 @@ impl Components {
         Type::Named(self.registry.infos[id.0 as usize].index)
     }
 
+    /// Its reflection [`TypeIndex`].
+    pub(super) fn type_index(&self, id: ComponentId) -> TypeIndex {
+        self.registry.infos[id.0 as usize].index
+    }
+
+    /// How many component types have registered or been declared.
+    pub(super) fn len(&self) -> usize {
+        self.registry.infos.len()
+    }
+
     pub fn types(&self) -> &Types {
         &self.registry.types
     }
@@ -645,6 +656,10 @@ pub struct Table {
     id_sorted: bool,
     /// The last row's [`EntityId::get`], or `0` when empty.
     last_id: u64,
+    /// Last synced [`Self::base_room_bytes`] counted in [`World::table_room_bytes`].
+    tracked_base_room: usize,
+    /// Last synced [`Self::hashed_room_bytes`] counted in [`World::hashed_room_bytes`].
+    tracked_hashed_room: AtomicUsize,
 }
 
 /// When a column's rows last changed, in the world's change ticks.
@@ -938,6 +953,8 @@ impl Table {
             peak: 0,
             id_sorted: true,
             last_id: 0,
+            tracked_base_room: 0,
+            tracked_hashed_room: AtomicUsize::new(0),
         }
     }
 
@@ -1388,9 +1405,13 @@ impl Table {
             joined: &self.joined,
             entities: &self.entities,
         };
-        let hashed = self
-            .hashed
-            .get_or_init(|| Hashed::with_rows(self.columns.len(), self.entities.len()));
+        let hashed = self.hashed.get_or_init(|| {
+            let hashed = Hashed::with_rows(self.columns.len(), self.entities.len());
+            let bytes = hashed.bytes();
+            self.tracked_hashed_room.store(bytes, Relaxed);
+            world.hashed_room_bytes.fetch_add(bytes as u64, Relaxed);
+            hashed
+        });
         hashed.rehash(&rows, world, now, stale)
     }
 
@@ -1402,13 +1423,43 @@ impl Table {
         }
     }
 
-    /// The bytes its rows' room takes, about: each column's room, for as many rows as its entities
-    /// have room for, its change ticks', its entities' and its hash's.
-    pub(super) fn room_bytes(&self, components: &Components) -> usize {
+    /// Non-hash room bytes: each column's capacity, its change ticks, and its entity list.
+    pub(super) fn base_room_bytes(&self, components: &Components) -> usize {
         let rows = self.entities.capacity();
         let columns = self.components.iter().map(|&id| components.room(id));
-        let [ticks, entities, hashed] = self.overhead();
-        rows.saturating_mul(columns.sum::<usize>()) + ticks + entities + hashed
+        let ticks = self.changed.iter().map(Changed::bytes).sum::<usize>() + self.joined.bytes();
+        let entities = rows * size_of::<Entity>();
+        rows.saturating_mul(columns.sum::<usize>()) + ticks + entities
+    }
+
+    /// Bytes held by this table's lazily initialized hash cache, or `0` if uninitialized.
+    pub(super) fn hashed_room_bytes(&self) -> usize {
+        self.hashed.get().map_or(0, Hashed::bytes)
+    }
+
+    /// Last synced [`Self::base_room_bytes`].
+    #[inline]
+    pub(super) fn tracked_base_room(&self) -> usize {
+        self.tracked_base_room
+    }
+
+    /// Updates [`Self::tracked_base_room`].
+    #[inline]
+    pub(super) fn set_tracked_base_room(&mut self, bytes: usize) {
+        self.tracked_base_room = bytes;
+    }
+
+    /// Mutable access to [`Self::tracked_hashed_room`] when the table is exclusively borrowed.
+    #[inline]
+    pub(super) fn tracked_hashed_room_mut(&mut self) -> &mut usize {
+        self.tracked_hashed_room.get_mut()
+    }
+
+    /// The bytes its rows' room takes, about: each column's room, for as many rows as its entities
+    /// have room for, its change ticks', its entities' and its hash's.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn room_bytes(&self, components: &Components) -> usize {
+        self.base_room_bytes(components) + self.hashed_room_bytes()
     }
 
     /// Starts its next count of rows held. Where `gives` and it held no more than a quarter of its
@@ -1448,17 +1499,24 @@ pub(super) struct Reached<'t> {
 
 impl Clone for Table {
     fn clone(&self) -> Self {
+        let hashed = if self.entities.is_empty() {
+            OnceLock::new()
+        } else {
+            self.hashed.clone()
+        };
         Self {
             components: self.components.clone(),
             columns: self.columns.iter().map(|column| column.cloned()).collect(),
             changed: self.changed.clone(),
             joined: self.joined.clone(),
             entities: self.entities.clone(),
-            hashed: self.hashed.clone(),
+            hashed,
             removals: self.removals,
             peak: self.entities.len(),
             id_sorted: self.id_sorted,
             last_id: self.last_id,
+            tracked_base_room: 0,
+            tracked_hashed_room: AtomicUsize::new(0),
         }
     }
 
@@ -1495,9 +1553,24 @@ const ROWS_A_JOB: usize = 1_024;
 
 /// Copies `from` into `to`, tables of the same types in the same order, on the job system's threads.
 ///
-/// Like [`Table`]'s `clone_from`, it copies into the memory each table holds.
-pub(super) fn copy_tables(to: &mut [Table], from: &[Table]) {
+/// Like [`Table`]'s `clone_from`, it copies into the memory each table holds, skipping table
+/// ranges where neither `a` nor `b` has a set bit.
+pub(super) fn copy_tables(
+    to: &mut [Table],
+    from: &[Table],
+    offset: usize,
+    a: &TableBits,
+    b: &TableBits,
+) {
     debug_assert_eq!(to.len(), from.len());
+    let Some((first, last)) = or_bounds(a, b, offset, offset + to.len()) else {
+        return;
+    };
+    let rel_first = first - offset;
+    let rel_last = last - offset;
+    let to = &mut to[rel_first..=rel_last];
+    let from = &from[rel_first..=rel_last];
+    let offset = first;
     match (to, from) {
         ([], _) => {}
         ([table], [source]) if source.entities.len() < ROWS_A_JOB => table.clone_from(source),
@@ -1506,7 +1579,10 @@ pub(super) fn copy_tables(to: &mut [Table], from: &[Table]) {
             let half = to.len() / 2;
             let (to_a, to_b) = to.split_at_mut(half);
             let (from_a, from_b) = from.split_at(half);
-            jobs::join(|| copy_tables(to_a, from_a), || copy_tables(to_b, from_b));
+            jobs::join(
+                || copy_tables(to_a, from_a, offset, a, b),
+                || copy_tables(to_b, from_b, offset + half, a, b),
+            );
         }
     }
 }
@@ -1563,9 +1639,25 @@ impl Stale<'_> {
 /// Makes `to` a copy of `from`, tables of the same types in the same order, copying only what
 /// differs ([`Stale`]), on the job system's threads.
 ///
-/// `to` was a copy of `from` as of change tick `since`.
-pub(super) fn copy_stale_tables(to: &mut [Table], from: &[Table], since: u64) {
+/// `to` was a copy of `from` as of change tick `since`. Ranges where neither `a` nor `b` has a
+/// set bit are skipped.
+pub(super) fn copy_stale_tables(
+    to: &mut [Table],
+    from: &[Table],
+    since: u64,
+    offset: usize,
+    a: &TableBits,
+    b: &TableBits,
+) {
     debug_assert_eq!(to.len(), from.len());
+    let Some((first, last)) = or_bounds(a, b, offset, offset + to.len()) else {
+        return;
+    };
+    let rel_first = first - offset;
+    let rel_last = last - offset;
+    let to = &mut to[rel_first..=rel_last];
+    let from = &from[rel_first..=rel_last];
+    let offset = first;
     match (to, from) {
         ([], _) => {}
         ([table], [source]) => table.copy_stale(source, since),
@@ -1574,8 +1666,8 @@ pub(super) fn copy_stale_tables(to: &mut [Table], from: &[Table], since: u64) {
             let (to_a, to_b) = to.split_at_mut(half);
             let (from_a, from_b) = from.split_at(half);
             jobs::join(
-                || copy_stale_tables(to_a, from_a, since),
-                || copy_stale_tables(to_b, from_b, since),
+                || copy_stale_tables(to_a, from_a, since, offset, a, b),
+                || copy_stale_tables(to_b, from_b, since, offset + half, a, b),
             );
         }
     }

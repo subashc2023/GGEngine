@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::c_int;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
@@ -296,6 +298,182 @@ struct Host {
     /// What left a script's component, taken from the world for its `removed`. Kept for its
     /// memory.
     gone: crate::ecs::Gone,
+    /// Per-pass event index `(entity.to_bits(), event_index)`, sorted by entity bits.
+    event_order: Vec<(u64, usize)>,
+    /// Per-pass happening index `(entity.to_bits(), happening_index)`, sorted by entity bits.
+    happening_order: Vec<(u64, usize)>,
+    /// Scratch indices of events or happenings matching a script's entities, sorted back into
+    /// original order before delivery.
+    matched: Vec<usize>,
+    /// Scratch entity list for scripts with fewer rows than events or happenings.
+    entities: Vec<Entity>,
+}
+
+/// How often [`ModClock`]'s thread wakes to advance mod deadline time.
+const WAKEUP: Duration = Duration::from_millis(20);
+
+/// Ring slots for [`ModPool`]'s rolling window (a power of two at least [`POOL_WINDOW`]).
+const POOL_RING: usize = 512;
+
+/// Default rolling window and combined mod budget in [`WAKEUP`]s (1 s release, 10 s debug).
+const POOL_WINDOW: u64 = if cfg!(debug_assertions) { 500 } else { 50 };
+
+/// Wakeups covering `duration`: `0` for zero, otherwise rounded up to at least `1`.
+fn wakeups_of(duration: Duration) -> u64 {
+    if duration.is_zero() {
+        0
+    } else {
+        u64::try_from(duration.as_nanos().div_ceil(WAKEUP.as_nanos()))
+            .unwrap_or(u64::MAX)
+            .max(1)
+    }
+}
+
+/// Wakeup-counted clock for mod deadlines.
+///
+/// Advances only when its background thread wakes and no script is paused in the debugger, so
+/// native debuggers, OS suspension, and machine sleep do not kill mods.
+#[derive(Clone)]
+pub(super) struct ModClock(Arc<AtomicU64>);
+
+impl ModClock {
+    /// Returns the process-wide wakeup clock, lazily starting `"gg-mod-clock"` once.
+    fn global() -> Self {
+        static CLOCK: OnceLock<Arc<AtomicU64>> = OnceLock::new();
+        let counter = CLOCK.get_or_init(|| {
+            let counter = Arc::new(AtomicU64::new(0));
+            let ticked = Arc::clone(&counter);
+            let ready = Arc::new(AtomicBool::new(false));
+            let started = Arc::clone(&ready);
+            if thread::Builder::new()
+                .name("gg-mod-clock".to_owned())
+                .spawn(move || {
+                    started.store(true, Ordering::Release);
+                    loop {
+                        thread::sleep(WAKEUP);
+                        if !crate::api::script_waits() {
+                            ticked.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                })
+                .is_ok()
+            {
+                while !ready.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+            }
+            counter
+        });
+        Self(Arc::clone(counter))
+    }
+
+    /// Creates a deterministic manual clock that advances only via [`Self::advance`].
+    #[cfg(test)]
+    pub(super) fn manual() -> Self {
+        Self(Arc::new(AtomicU64::new(0)))
+    }
+
+    /// Advances a manual clock by `wakeups`.
+    #[cfg(test)]
+    pub(super) fn advance(&self, wakeups: u64) {
+        self.0.fetch_add(wakeups, Ordering::Relaxed);
+    }
+
+    /// Current wakeup count, lock-free.
+    #[inline]
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Combined rolling-window wakeup budget shared across all mods in a run.
+pub(super) struct ModPool {
+    clock: ModClock,
+    /// Rolling window length in wakeups (`1..=POOL_RING`).
+    window: u64,
+    /// Combined wakeup budget allowed across all mods within `window`.
+    budget: u64,
+    /// Most recent wakeup timestamp reflected in `buckets` and `total`.
+    head: u64,
+    /// Total mod wakeups recorded across the active window ending at `head`.
+    total: u64,
+    buckets: [u32; POOL_RING],
+}
+
+impl ModPool {
+    /// Creates a pool on the global wakeup clock with the default window and budget.
+    pub(super) fn global() -> Self {
+        Self::new(ModClock::global(), POOL_WINDOW, POOL_WINDOW)
+    }
+
+    /// Creates a pool on `clock` with rolling `window` and combined `budget` in wakeups.
+    fn new(clock: ModClock, window: u64, budget: u64) -> Self {
+        debug_assert!(window >= 1 && window <= POOL_RING as u64);
+        let head = clock.now();
+        Self {
+            clock,
+            window: window.clamp(1, POOL_RING as u64),
+            budget,
+            head,
+            total: 0,
+            buckets: [0; POOL_RING],
+        }
+    }
+
+    /// Creates a test pool on a manual clock with custom `window` and `budget` in wakeups.
+    #[cfg(test)]
+    pub(super) fn with_clock(clock: ModClock, window: u64, budget: u64) -> Self {
+        Self::new(clock, window, budget)
+    }
+
+    /// Advances the rolling window to `now`, expiring buckets older than `window`.
+    fn advance(&mut self, now: u64) {
+        if now <= self.head {
+            return;
+        }
+        let delta = now - self.head;
+        if delta >= self.window {
+            self.buckets.fill(0);
+            self.total = 0;
+            self.head = now;
+            return;
+        }
+        for t in (self.head + 1)..=now {
+            if t >= self.window {
+                let expired = t - self.window;
+                let slot = (expired as usize) & (POOL_RING - 1);
+                let count = self.buckets[slot];
+                if count != 0 {
+                    self.total = self.total.saturating_sub(u64::from(count));
+                    self.buckets[slot] = 0;
+                }
+            }
+        }
+        self.head = now;
+    }
+
+    /// Records elapsed wakeups `(start + 1)..=now` (clamped to `window`) into the rolling ring.
+    fn record(&mut self, start: u64, now: u64) {
+        self.advance(now);
+        if now <= start {
+            return;
+        }
+        let oldest = now.saturating_sub(self.window - 1);
+        let from = (start + 1).max(oldest);
+        for t in from..=now {
+            let slot = (t as usize) & (POOL_RING - 1);
+            self.buckets[slot] = self.buckets[slot].saturating_add(1);
+            self.total = self.total.saturating_add(1);
+        }
+    }
+
+    /// Total wakeups currently accounted in the rolling window (after advancing to `now`).
+    #[cfg(test)]
+    pub(super) fn spent(&mut self) -> u64 {
+        let now = self.clock.now();
+        self.advance(now);
+        self.total
+    }
 }
 
 /// What a mod's scripts are held to ([`Mods`]).
@@ -311,12 +489,16 @@ struct Held {
     prints: Cell<u32>,
     unprinted: Cell<u32>,
     ticks: Cell<u32>,
+    /// Lock-free wakeup clock shared with `pool`.
+    clock: ModClock,
+    /// Shared rolling-window budget across all mods in the run.
+    pool: Common<ModPool>,
     /// How long its calls in a tick may take: [`DEADLINE`], or `None` in a replay and a SyncTest,
     /// whose ticks must go as they went, whatever this machine's clock says.
-    deadline: Cell<Option<Duration>>,
-    /// When its calls in the tick under way are past their deadline. `None` outside a tick's pass,
-    /// so a load has no deadline: a joiner must load the mods its host did.
-    until: Cell<Option<Instant>>,
+    limit: Cell<Option<Duration>>,
+    /// `(start, until)` wakeup counts for the tick under way. `None` outside a tick's pass or when
+    /// untimed, so a load, replay, or SyncTest has no deadline.
+    until: Cell<Option<(u64, u64)>>,
     /// What's left of the budget as an interrupt next reads the clock ([`LOOK`]).
     look: Cell<u32>,
     /// Whether its calls ran past their deadline. Its hooks then run no more. Its types, its
@@ -337,6 +519,12 @@ const TICKS_A_SECOND: u32 = (1_000_000_000 / Tick::DT.as_nanos()) as u32;
 
 impl Held {
     fn new(name: String, grant: Grant) -> Self {
+        Self::with_pool(name, grant, Common::new(ModPool::global()))
+    }
+
+    /// Creates mod constraints sharing `pool`'s wakeup clock and rolling combined budget.
+    fn with_pool(name: String, grant: Grant, pool: Common<ModPool>) -> Self {
+        let clock = pool.borrow().clock.clone();
         Self {
             name,
             grant,
@@ -345,7 +533,9 @@ impl Held {
             prints: Cell::new(PRINTS),
             unprinted: Cell::new(0),
             ticks: Cell::new(0),
-            deadline: Cell::new(Some(DEADLINE)),
+            clock,
+            pool,
+            limit: Cell::new(Some(DEADLINE)),
             until: Cell::new(None),
             look: Cell::new(0),
             off: Cell::new(false),
@@ -353,29 +543,36 @@ impl Held {
         }
     }
 
-    /// Starts the deadline of a tick's calls, if they have one. Their first call and interrupt look
-    /// at the clock.
-    fn starts(&self) {
-        let deadline = self.deadline.get();
-        self.until
-            .set(deadline.map(|deadline| Instant::now() + deadline));
+    /// Starts the deadline of a tick's calls from `pool`'s remaining combined budget, if timed.
+    fn begin_tick(&self) {
+        let until = self.limit.get().map(|limit| {
+            let mut pool = self.pool.borrow_mut();
+            let now = pool.clock.now();
+            pool.advance(now);
+            let own = wakeups_of(limit);
+            if own == 0 {
+                (now, now)
+            } else {
+                let rem = pool.budget.saturating_sub(pool.total);
+                let allowed = own.min(rem.max(1));
+                (now, now.saturating_add(allowed))
+            }
+        });
+        self.until.set(until);
         self.look.set(BUDGET);
         self.spawns.set(SPAWNS);
         CALLS_LEFT.set(0);
     }
 
-    /// Whether its calls this tick have run past their deadline, by the clock read now, with
-    /// `budget` interrupts left. Once past it, the mod is off, and this stays true.
+    /// Whether its calls this tick have run past their deadline, read lock-free from [`ModClock`],
+    /// with `budget` interrupts left. Once past it, the mod is off, and this stays true.
     ///
     /// Says when the clock is next read, so work that pays for little of its time ends soon after
     /// the deadline, and a mod that pays for its work reads it rarely:
     ///
     /// - by an interrupt once as many are spent again as the tick has spent, at most [`LOOK`];
     /// - by a call [`CALLS`] on;
-    /// - by every interrupt and call once a look has found a tenth of the deadline gone.
-    ///
-    /// So after a long call, the mod may make [`CALLS`] more, or spend [`LOOK`] interrupts, before
-    /// it fails.
+    /// - by every interrupt and call once a look has found a tenth of the allowed wakeups gone.
     ///
     /// The clock differs between runs, so what it decides may reach the world only of a run that no
     /// other run or replay must follow. `Stack::run` sees to that.
@@ -384,11 +581,14 @@ impl Held {
             CALLS_LEFT.set(0);
             return true;
         }
-        let (look, calls) = match (self.until.get(), self.deadline.get()) {
-            (Some(until), Some(deadline)) => {
-                let left = until.saturating_duration_since(Instant::now());
-                self.off.set(left.is_zero());
-                match left <= deadline - deadline / 10 {
+        let (look, calls) = match self.until.get() {
+            Some((start, until)) => {
+                let now = self.clock.now();
+                let past = start == until || now >= until;
+                self.off.set(past);
+                let allowed = until.saturating_sub(start);
+                let left = until.saturating_sub(now);
+                match past || left <= allowed.saturating_sub(allowed / 10) {
                     true => (budget, 0),
                     false => {
                         let spent = BUDGET.saturating_sub(budget);
@@ -396,20 +596,23 @@ impl Held {
                     }
                 }
             }
-            _ => (0, u32::MAX),
+            None => (0, u32::MAX),
         };
         self.look.set(look);
         CALLS_LEFT.set(calls);
         self.off.get()
     }
 
-    /// Ends a tick's calls: reads the clock once more, for the work no check came after. Warns
-    /// `mod.deadline` if the mod is off, which it is from `tick` on.
-    fn ends(&self, tick: u64) {
+    /// Ends a tick's calls: checks the clock once more, records elapsed wakeups into `pool`, and
+    /// warns `mod.deadline` if the mod turned off at `tick`.
+    fn end_tick(&self, tick: u64) {
         let late = self.late(0);
-        self.until.set(None);
+        if let Some((start, _)) = self.until.take() {
+            let now = self.clock.now();
+            self.pool.borrow_mut().record(start, now);
+        }
         if late {
-            let deadline = self.deadline.get().unwrap_or(DEADLINE);
+            let deadline = self.limit.get().unwrap_or(DEADLINE);
             warn!(
                 code = codes::MOD_DEADLINE.as_str(),
                 "mod" = self.name,
@@ -480,8 +683,8 @@ pub(crate) type SharedData = Common<crate::Data>;
 /// As scripts run or load, `world` holds the world lent to them, in place of the one kept here.
 struct Shared {
     world: RefCell<World>,
-    /// In the order of their handles' bits.
-    fields: RefCell<Vec<FieldRef>>,
+    /// Handles indexed by their 32-bit handle bits in ascending order.
+    fields: RefCell<BTreeMap<u32, FieldRef>>,
     /// The names each type's tables of handles name, one list a type, by the type's name, the
     /// copy the list keeps ([`fields::Named`]).
     named: RefCell<BTreeMap<Arc<str>, Arc<fields::Named>>>,
@@ -523,8 +726,8 @@ struct Shared {
     names_full: Cell<bool>,
     /// What `gg.find` and `gg.each` keep between calls, for the world they last read.
     index: RefCell<finding::Index>,
-    /// The serial of the world a field's write last looked `Name`'s type up in, and that type, once
-    /// registered ([`Shared::name_type`]). A world's Rust types keep their ids while its serial
+    /// The serial of the world `gg.find` last looked `Name`'s type up in, and that type, once
+    /// registered ([`Shared::name_id`]). A world's Rust types keep their ids while its serial
     /// stays. Those scripts declare may not
     /// ([`World::forget_types`](gg_world::WorldInternal::forget_types)).
     name_id: Cell<Option<(u64, ComponentId)>>,
@@ -561,8 +764,8 @@ struct Shared {
 
 #[cfg(test)]
 thread_local! {
-    /// The looks of `Name`'s type up by its Rust type ([`Shared::name_type`]), for tests of what a
-    /// field's write costs.
+    /// The looks of `Name`'s type up by its Rust type ([`Shared::name_id`]), for tests of what
+    /// name lookups cost.
     static NAMES_LOOKED: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -576,11 +779,8 @@ impl Shared {
         kept
     }
 
-    /// The world's [`Name`](crate::Name) type, if registered: what a field's write compares its
-    /// type with, so `gg.find` pays for the names again. It's looked up by its Rust type once a
-    /// world, not at each write.
-    fn name_type(&self) -> Option<ComponentId> {
-        let world = self.world.borrow();
+    /// The world's [`Name`](crate::Name) type, if registered, cached once per world serial.
+    fn name_id(&self, world: &World) -> Option<ComponentId> {
         let serial = world.serial();
         if let Some((of, id)) = self.name_id.get()
             && of == serial
@@ -964,8 +1164,6 @@ fn stopped(why: StopReason, depth: c_int, frames: Vec<hooks::Frame>) -> bool {
 /// A field a handle names: field `name` of component type `component`, holding `ty`, and whether
 /// the scripts may read and write it ([`Shared::may`]).
 struct FieldRef {
-    /// The bits of its handle, from [`handle_of`].
-    handle: u32,
     /// One copy for all the type's handles: a script may have declared the name long.
     component: Arc<str>,
     /// The type's id in the world scripts last ran in, and the field's index there; `None` if that

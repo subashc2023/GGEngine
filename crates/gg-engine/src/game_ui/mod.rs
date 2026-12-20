@@ -71,14 +71,13 @@ pub use gg_ui::{
     Rect as UiRect, UiEvent, UiValue, Way as UiWay, key_of, number_of,
 };
 
-use crate::canvas::Canvas;
 use crate::reflect::Reflect;
 use crate::{Context, Event, Input};
 
 pub(crate) use files::{Checked, check, is_engines, read, refused};
-pub(crate) use host::{BOLD, IMAGES, Lent, OwnImage, device};
+pub(crate) use host::{BOLD, IMAGES, Lent, OwnImage, device, units};
 pub(crate) use scripted::{Sets, WorldUi};
-pub(crate) use uis::Uis;
+pub(crate) use uis::{CanvasEntry, Uis};
 
 /// A UI that [`Context::add_ui`] added: its index among its context's UIs.
 ///
@@ -275,16 +274,8 @@ impl GameUi {
             cx.ui_parts().uis.state(self).runs = 0;
             return;
         }
-        let (uis, lent, drawn, shaders) = cx.ui_canvas();
-        let mut paint = std::mem::take(&mut uis.paint);
-        paint.clear();
-        let state = uis.state(self);
-        state.ui.paint(&mut paint);
-        let (view, cursor) = (lent.view, lent.input.cursor());
-        let mut canvas = Canvas::new(drawn, lent.fonts, shaders, draw::ANCHOR, view, cursor);
-        let runs = draw::draw(&paint, &mut canvas, lent.assets, &uis.names);
-        uis.state(self).runs = runs;
-        uis.paint = paint;
+        let part = cx.ui_parts().uis.record_ui_draw(self);
+        cx.paint_ui_into(self, part);
     }
 
     /// Sets `name` of the data that the UI's file declares: a number, a flag, text, a color or an

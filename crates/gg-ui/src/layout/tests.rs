@@ -843,7 +843,8 @@ fn a_list_that_leaves_stays_scrolled() {
     }
 }
 
-/// What a scaled node holds leaves from where its middle drew.
+/// What a scaled node holds leaves from where it drew, keeping its parent's scale, size and
+/// middle.
 #[test]
 fn a_subtree_leaves_a_scaled_node_by_its_middle() {
     let mut ui = laid(
@@ -854,16 +855,21 @@ fn a_subtree_leaves_a_scaled_node_by_its_middle() {
     );
     let b = named(&ui, "b");
     let middle = ui.tree.rects[b].middle();
+    let size = ui.tree.rects[b].size;
+    assert_eq!(size, Vec2::new(200.0, 100.0));
     std::mem::swap(&mut ui.tree, &mut ui.spare);
-    leave(&mut ui, b);
-    settle(&mut ui.leaving, 1.0);
+    let departure = leave(&mut ui, b);
+    settle_leaving(&mut ui.leaving, &[departure], 1.0);
+    assert_eq!(ui.leaving.rects[0].size, Vec2::new(200.0, 100.0));
     assert_eq!(ui.leaving.rects[0].middle(), middle);
+    assert_eq!(ui.leaving.scales[0], 2.0);
 }
 
 /// Copies the subtree of the old tree's `node` to the leaving tree, as a rebuild does. The old tree
 /// is the spare one by then.
-fn leave(ui: &mut UiState, node: usize) {
+fn leave(ui: &mut UiState, node: usize) -> Leaving {
     let by = moved_above(&ui.spare, node);
+    let scale = scale_above(&ui.spare, node);
     let (from, to) = (&ui.spare, &mut ui.leaving);
     let start = to.nodes.len();
     for at in node..from.nodes[node].end as usize {
@@ -886,7 +892,16 @@ fn leave(ui: &mut UiState, node: usize) {
         to.scales.push(1.0);
         to.opacities.push(1.0);
         to.lines.push(None);
+        to.line_soft.push(0..0);
         to.measured.push(from.measured[at]);
+    }
+    Leaving {
+        first: start as u32,
+        end: to.nodes.len() as u32,
+        before: 0,
+        opacity: 1.0,
+        scale,
+        done: false,
     }
 }
 
@@ -1243,7 +1258,7 @@ fn many(count: usize, deep: bool) -> UiState {
             tree.$part.resize(count, second);
         )*};
     }
-    resize!(target shown boxes base was glide rects clips scales opacities lines measured);
+    resize!(target shown boxes base was glide rects clips scales opacities lines line_soft measured);
     ui
 }
 
@@ -1286,4 +1301,57 @@ fn deep_and_wide_trees_lay_out() {
     }
     again(&mut ui, 1920.0);
     assert_finite(&ui);
+}
+
+/// Wrapped texts record soft-break byte offsets distinct from explicit `\n`, both with unbounded
+/// lines and with `lines` truncation.
+#[test]
+fn soft_breaks_record_wrapped_spaces_apart_from_hard_newlines() {
+    let mut ui = laid(
+        "column { width: 65
+             text open \"aa bb\\ncc dd\" { wrap: true; width: fill; text.size: 20 }
+             text cut \"aa bb cc dd\" { wrap: true; lines: 2; width: fill; text.size: 20 }
+         }",
+        1920.0,
+    );
+    let open = named(&ui, "open");
+    assert_eq!(broken_text(&ui.tree, open), "aa bb\ncc dd");
+    assert_eq!(soft_breaks(&ui.tree, open), &[] as &[u32]);
+    // Narrow to 40 units so `aa bb` soft-wraps between `aa` and `bb`, while `\n` stays a hard break.
+    ui.tree.boxes[0].size[0] = Size::Fixed(40.0);
+    again(&mut ui, 1920.0);
+    assert_eq!(broken_text(&ui.tree, open), "aa\nbb\ncc\ndd");
+    assert_eq!(soft_breaks(&ui.tree, open), &[2, 8]);
+    let cut = named(&ui, "cut");
+    assert_eq!(broken_text(&ui.tree, cut), "aa\nbb\u{2026}");
+    assert_eq!(soft_breaks(&ui.tree, cut), &[2]);
+}
+
+/// Literal U+2028 line separators count toward `lines: N` truncation in `too_long` and `cut`,
+/// record as soft breaks, and keep multi-byte source offsets aligned with subsequent hard `\n`.
+#[test]
+fn line_separator_counts_toward_lines_limit_and_soft_breaks() {
+    let ui = laid(
+        "column { width: 200
+             text one \"a\u{2028}b\" { lines: 1; text.size: 20 }
+             text two \"a\u{2028}b\u{2028}c\" { lines: 2; text.size: 20 }
+             text mixed \"aa bb\u{2028}cc\\ndd ee\" { wrap: true; lines: 4; width: 40; text.size: 20 }
+         }",
+        1920.0,
+    );
+    let one = named(&ui, "one");
+    assert_eq!(broken_text(&ui.tree, one), "a\u{2026}");
+    assert_eq!(rect(&ui, "one")[3], 24.0);
+    assert_eq!(soft_breaks(&ui.tree, one), &[] as &[u32]);
+
+    let two = named(&ui, "two");
+    assert_eq!(broken_text(&ui.tree, two), "a\nb\u{2026}");
+    assert_eq!(rect(&ui, "two")[3], 48.0);
+    assert_eq!(soft_breaks(&ui.tree, two), &[1]);
+
+    // Soft space wrap at byte 2 and literal `\u{2028}` at byte 5 are soft breaks; the hard `\n`
+    // after `cc` (at byte 8 in the output) stays a hard break.
+    let mixed = named(&ui, "mixed");
+    assert_eq!(broken_text(&ui.tree, mixed), "aa\nbb\ncc\ndd\u{2026}");
+    assert_eq!(soft_breaks(&ui.tree, mixed), &[2, 5]);
 }

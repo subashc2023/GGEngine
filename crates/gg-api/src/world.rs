@@ -48,6 +48,10 @@ pub struct Entities {
     /// alongside any filter or `fields`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    /// At most this many child IDs per entity; omitted for all children. Allowed alongside `since`.
+    /// Refused by engines older than protocol 9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<usize>,
 }
 
 /// What `entities` answers: how many in all, the page, the types' revision, and the list's
@@ -83,6 +87,9 @@ pub struct Listed {
     /// Empty from an engine older than lists of them.
     #[serde(default)]
     pub children: Vec<String>,
+    /// How many child IDs were omitted after [`children`](Self::children) when capped.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub children_more: u32,
     pub components: Vec<String>,
     /// A field of a component it lacks is left out. The whole map is left out unless fields were
     /// asked.
@@ -90,11 +97,19 @@ pub struct Listed {
     pub fields: serde_json::Map<String, Value>,
 }
 
-/// What `entity` takes: an entity's ID or name.
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// What `entity` takes: an entity's ID or name, and optionally a cap on child IDs.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
     pub id: String,
+    /// At most this many child IDs; omitted for all children. Refused by engines older than
+    /// protocol 9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<usize>,
 }
 
 /// A sphere in world space, as `entity` answers `bounds`, in world units.

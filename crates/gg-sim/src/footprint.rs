@@ -769,6 +769,7 @@ pub(crate) fn sync(world: &mut World) {
 }
 
 /// Deterministic digest of the tiles blocked by solid footprints on `grid`, `0` when none.
+#[cfg(test)]
 pub(crate) fn solid_digest_of(world: &World, grid: Entity) -> u64 {
     if let Some(index) = world.resource::<FootprintIndex>() {
         index.ensure_current(world);

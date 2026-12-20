@@ -26,8 +26,8 @@ enum By {
 /// would hold 24 MB for it.
 const MOST_ROOM: usize = 1 << 14;
 
-/// Draws `paint` on `canvas`, which starts at [`ANCHOR`]. Returns how many draws that takes: one
-/// for each change of what draws, or of the clip.
+/// Draws `paint` on `canvas`, which starts at [`ANCHOR`]. Returns how many draws that takes (one
+/// for each change of what draws or of the clip) and the [`Room`] reserved for it.
 ///
 /// - An image that was removed since draws nothing.
 /// - It first makes room for all `paint` holds at most ([`Paint::most`]), its glyphs to
@@ -37,7 +37,8 @@ pub(super) fn draw(
     canvas: &mut Canvas<'_>,
     assets: &Assets,
     names: &Names,
-) -> usize {
+    text_scratch: &mut String,
+) -> (usize, Room) {
     let most = &paint.most;
     let room = Room {
         glyphs: most.glyphs.min(MOST_ROOM),
@@ -112,6 +113,7 @@ pub(super) fn draw(
                 at: point,
                 rest,
                 text,
+                soft_breaks,
                 font,
                 size,
                 align,
@@ -120,14 +122,21 @@ pub(super) fn draw(
                 fade,
                 shown,
             } => {
-                let text = &paint.text[text.start as usize..text.end as usize];
+                let raw = &paint.text[text.start as usize..text.end as usize];
+                let soft = &paint.soft_breaks[soft_breaks.start as usize..soft_breaks.end as usize];
+                let raw_shown = shown.map_or(raw.len(), |shown| shown as usize);
+                let (text, shown) = if soft.is_empty() {
+                    (raw, raw_shown)
+                } else {
+                    let adjusted = host::mark_soft_breaks(raw, soft, raw_shown, text_scratch);
+                    (text_scratch.as_str(), adjusted)
+                };
                 let style = TextStyle {
                     font: host::font(*font),
                     size: *size,
                     color: *color,
                     align: align.map(aligned),
                 };
-                let shown = shown.map_or(text.len(), |shown| shown as usize);
                 let (effects, rest) = (with(effects, *fade), (at(rest.0), rest.1));
                 canvas.draw_moving_glyphs(at(*point), text, &style, &effects, shown, rest);
                 count(Some(By::Glyph));
@@ -135,7 +144,7 @@ pub(super) fn draw(
         }
     }
     canvas.set_clip(None);
-    runs
+    (runs, room)
 }
 
 /// `point`, in canvas units from the view's top left and +Y down, on the canvas, +Y up.

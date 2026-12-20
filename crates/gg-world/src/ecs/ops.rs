@@ -19,11 +19,12 @@ use gg_core::{Error, Result};
 use gg_diag::About;
 
 use super::authored::{Field, Reach};
+use super::measure::{self, ENTITY_BYTES, FIELD_BYTES};
 use super::nodes;
 use super::prefab::Instance;
 use super::scene::{Expanding, NO_HINTS, Template};
 use super::table::{AnyColumn, ComponentId, Row};
-use super::{Entity, EntityId, Parent, World};
+use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Value};
 use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
@@ -849,6 +850,7 @@ impl World {
         let table = &mut self.tables[at.table as usize];
         let column = table.position(id).expect("its field was read");
         (table.row_mut(column, at.row as usize, tick)).swap_row(at.row as usize, kept);
+        self.note_component_write(id);
         if Some(id) == self.component::<ModelRoot>() && now != *value {
             self.despawn_nodes(handle);
             self.fit_nodes(handle, None);
@@ -904,6 +906,7 @@ impl World {
                 );
             }
         }
+        self.note_component_write(id);
         if Some(id) == self.component::<ModelRoot>() && now != *value {
             self.despawn_nodes(handle);
             self.fit_nodes(handle, None);
@@ -968,6 +971,9 @@ impl World {
                 put: Linked { taken, .. },
                 ..
             } => {
+                if !taken.is_empty() {
+                    self.author_releases = self.author_releases.wrapping_add(1);
+                }
                 for taken in taken {
                     self.free_slot(taken.entity.index);
                     self.free_id(taken.id);
@@ -1500,6 +1506,16 @@ impl World {
                     ),
                 ));
             }
+            let root_depth = self.ancestor_depth(root.index);
+            if root_depth.saturating_add(new.template.max_depth) > MAX_HIERARCHY_DEPTH {
+                return Err(Error::new(
+                    codes::ECS_PARENT_TOO_DEEP,
+                    format!(
+                        "linking its prefab would make the hierarchy deeper than \
+                         {MAX_HIERARCHY_DEPTH} levels"
+                    ),
+                ));
+            }
         }
         let given = old.map_or_else(Vec::new, |old| old.components(self, 0));
         let put = self.take_link(root, &given, &tops);
@@ -1558,6 +1574,19 @@ impl World {
                 codes::ECS_ID_TAKEN,
                 format!("entity {taken} is in the world again"),
             )));
+        }
+        if !put.taken.is_empty() {
+            let root_depth = self.ancestor_depth(root.index);
+            let height = taken_subtree_height(&put.taken);
+            if root_depth.saturating_add(1).saturating_add(height) > MAX_HIERARCHY_DEPTH {
+                return Err(refused(Error::new(
+                    codes::ECS_PARENT_TOO_DEEP,
+                    format!(
+                        "restoring its prefab's entities would make the hierarchy deeper than \
+                         {MAX_HIERARCHY_DEPTH} levels"
+                    ),
+                )));
+            }
         }
         let at = self.location(root).expect("alive");
         for &(component, _) in &put.row {
@@ -1689,6 +1718,7 @@ impl World {
         let table = &mut self.tables[at.table as usize];
         let position = table.position(id).expect("the entity has the component");
         (table.row_mut(position, at.row as usize, tick)).swap_row(at.row as usize, column);
+        self.note_component_write(id);
     }
 
     /// Spawns a create's entity and returns its ID.
@@ -1723,6 +1753,20 @@ impl World {
             ));
         }
         let parent = parent.map(|parent| self.living(parent)).transpose()?;
+        if let Some(parent) = parent {
+            let parent_depth = self.ancestor_depth(parent.index);
+            let height = template.map_or(0, |template| template.max_depth);
+            if parent_depth.saturating_add(1).saturating_add(height) > MAX_HIERARCHY_DEPTH {
+                let parent_name = self.name_of(parent);
+                return Err(Error::new(
+                    codes::ECS_PARENT_TOO_DEEP,
+                    format!(
+                        "entity {parent_name}'s hierarchy would be deeper than \
+                         {MAX_HIERARCHY_DEPTH} levels"
+                    ),
+                ));
+            }
+        }
         let mut row = Vec::with_capacity(components.len() + 1);
         for (name, value) in components {
             let component = self.writable_type(name)?;
@@ -2023,9 +2067,12 @@ impl World {
             let at = self.location(copy).expect("alive");
             let (row, tick) = (at.row as usize, self.change_tick.now());
             let table = &mut self.tables[at.table as usize];
+            let writes = &mut self.component_writes;
             for position in 0..table.components().len() {
-                if table.components()[position] != parent_id {
+                let comp = table.components()[position];
+                if comp != parent_id {
                     (table.row_mut(position, row, tick)).entities_mut(row, &mut retarget);
+                    super::bump_write(writes, comp);
                 }
             }
             let components = self.tables[at.table as usize].components().to_vec();
@@ -2083,13 +2130,24 @@ impl World {
                 )));
             }
         }
-        if let Some(parent) = root.parent
-            && !self.contains(parent)
-        {
-            return Err(refused(Error::new(
-                codes::ECS_NO_ENTITY,
-                format!("its parent {parent} isn't in the world"),
-            )));
+        if let Some(parent) = root.parent {
+            if !self.contains(parent) {
+                return Err(refused(Error::new(
+                    codes::ECS_NO_ENTITY,
+                    format!("its parent {parent} isn't in the world"),
+                )));
+            }
+            let parent_depth = self.ancestor_depth(parent.index);
+            let height = taken_subtree_height(taken);
+            if parent_depth.saturating_add(1).saturating_add(height) > MAX_HIERARCHY_DEPTH {
+                return Err(refused(Error::new(
+                    codes::ECS_PARENT_TOO_DEEP,
+                    format!(
+                        "restoring it under its parent would make the hierarchy deeper than \
+                         {MAX_HIERARCHY_DEPTH} levels"
+                    ),
+                )));
+            }
         }
         Ok(())
     }
@@ -2436,6 +2494,132 @@ fn fields_drop_opaque(old: &[(Ident, Value)], new: &[(Ident, Value)]) -> bool {
             None => holds_opaque(old),
         },
     )
+}
+
+/// Fixed content-only overhead constants for deterministic log byte accounting.
+const OPERATION_BASE_BYTES: u64 = 64;
+const INVERSE_BASE_BYTES: u64 = 64;
+const ID_PAIR_BYTES: u64 = 16;
+const COLUMN_ROW_BASE_BYTES: u64 = 32;
+const EXCLUDED_BASE_BYTES: u64 = 32;
+
+/// Deterministic content-only byte estimate for `operation`, reading no capacities or host sizes.
+pub(super) fn operation_bytes(operation: &Operation) -> u64 {
+    let extra = match operation {
+        Operation::Create { components, .. } => {
+            components.iter().fold(0u64, |acc, (name, value)| {
+                acc.saturating_add(FIELD_BYTES)
+                    .saturating_add(name.len() as u64)
+                    .saturating_add(measure::value_bytes(value))
+            })
+        }
+        Operation::Duplicate { copies, .. } => (copies.len() as u64).saturating_mul(8),
+        Operation::Delete { .. }
+        | Operation::Reparent { .. }
+        | Operation::Unlink { .. }
+        | Operation::Link { .. } => 0,
+        Operation::Add {
+            component, value, ..
+        } => (component.len() as u64).saturating_add(measure::value_bytes(value)),
+        Operation::Remove { component, .. } => component.len() as u64,
+        Operation::Set {
+            component,
+            path,
+            value,
+            ..
+        } => (component.len() as u64)
+            .saturating_add(path.len() as u64)
+            .saturating_add(measure::value_bytes(value)),
+        Operation::Revert {
+            component, path, ..
+        } => (component.len() as u64).saturating_add(path.len() as u64),
+    };
+    OPERATION_BASE_BYTES.saturating_add(extra)
+}
+
+/// Deterministic content-only byte estimate for `inverse`, reading no capacities or host sizes.
+pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
+    fn column_bytes(column: &dyn AnyColumn, world: &World) -> u64 {
+        let content = if column.is_empty() {
+            0
+        } else {
+            column.content_row(0, world)
+        };
+        COLUMN_ROW_BASE_BYTES.saturating_add(content)
+    }
+    fn row_bytes(row: &Row, world: &World) -> u64 {
+        row.iter().fold(0u64, |acc, (_, column)| {
+            acc.saturating_add(column_bytes(&**column, world))
+        })
+    }
+    fn taken_bytes(taken: &[Taken], world: &World) -> u64 {
+        taken.iter().fold(0u64, |acc, item| {
+            acc.saturating_add(ENTITY_BYTES)
+                .saturating_add(row_bytes(&item.row, world))
+        })
+    }
+    fn undo_bytes(undo: &Undo, world: &World) -> u64 {
+        match undo {
+            Undo::Apply(operation) => operation_bytes(operation),
+            Undo::Set { set, kept, before } => {
+                let kept = kept.as_deref().map_or(0, |col| column_bytes(col, world));
+                let before = before.as_deref().map_or(0, |col| column_bytes(col, world));
+                operation_bytes(set)
+                    .saturating_add(kept)
+                    .saturating_add(before)
+            }
+            Undo::Put { column, .. } | Undo::Link { column, .. } => column_bytes(&**column, world),
+            Undo::Uncreate(ids) => (ids.len() as u64).saturating_mul(8),
+            Undo::Restore { taken, .. } => taken_bytes(taken, world),
+            Undo::Exclusive { undo, excluded, .. } => {
+                let ex = excluded.iter().fold(0u64, |acc, item| {
+                    acc.saturating_add(EXCLUDED_BASE_BYTES)
+                        .saturating_add(item.component.len() as u64)
+                        .saturating_add(item.field.len() as u64)
+                });
+                undo_bytes(undo, world).saturating_add(ex)
+            }
+            Undo::Relink {
+                put,
+                given,
+                spawned,
+                ..
+            } => {
+                let link = put
+                    .link
+                    .as_deref()
+                    .map_or(0, |col| column_bytes(col, world));
+                link.saturating_add(row_bytes(&put.row, world))
+                    .saturating_add(taken_bytes(&put.taken, world))
+                    .saturating_add((given.len() as u64).saturating_mul(4))
+                    .saturating_add((spawned.len() as u64).saturating_mul(8))
+            }
+        }
+    }
+    let trues = (inverse.trues.len() as u64).saturating_mul(ID_PAIR_BYTES);
+    let turned = inverse.turned.as_ref().map_or(0, |turned| {
+        (turned.trues.len() as u64).saturating_mul(ID_PAIR_BYTES)
+    });
+    INVERSE_BASE_BYTES
+        .saturating_add(trues)
+        .saturating_add(turned)
+        .saturating_add(undo_bytes(&inverse.undo, world))
+}
+
+/// Maximum edge depth from any top in `taken` down to its deepest descendant in `taken`.
+fn taken_subtree_height(taken: &[Taken]) -> u32 {
+    let mut depths: HashMap<Entity, u32> = HashMap::with_capacity(taken.len());
+    let mut max_height = 0u32;
+    // `vacate_subtree` records children before parents, so reverse order visits parents first.
+    for item in taken.iter().rev() {
+        let depth = item
+            .parent
+            .and_then(|parent| depths.get(&parent).copied())
+            .map_or(0, |d| d.saturating_add(1));
+        depths.insert(item.entity, depth);
+        max_height = max_height.max(depth);
+    }
+    max_height
 }
 
 #[cfg(test)]

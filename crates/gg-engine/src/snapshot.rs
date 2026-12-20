@@ -49,8 +49,9 @@
 //! scene's file is open, if its scene files hold it. One written before the `took` line reads as
 //! a world of its own run's.
 //!
-//! A restored run finds each scene file by its author under its own asset root, whatever path
-//! the file names ([`scene_files::rooted`](crate::scene_files::rooted)).
+//! A restored run finds each project scene file by its author under its own asset root and
+//! clears external paths for host, server, or taken worlds
+//! ([`scene_files::restored`](crate::scene_files::restored)).
 //!
 //! A file of version 2 holds each world as text lines in place of its bytes, as
 //! [`World::save_whole`] writes them, and still loads. Every other line is as version 3's.
@@ -101,7 +102,7 @@ use crate::codes;
 use crate::ecs::{Budget, MOST_SCENE, WorldHash};
 use crate::luau::ModText;
 use crate::recording::text::{Text, read_mod, read_named, read_quoted, read_strings};
-use crate::reflect::{Field, Shape, Type, Types, Value};
+use crate::reflect::{Field, Shape, Type, TypeIndex, Types, Value};
 use crate::scene_files::{Open, SceneFile};
 use crate::{EntityId, World};
 
@@ -227,7 +228,21 @@ pub(crate) fn write_paused(
     writeln!(out, "layers {}", layers.join(" ")).expect(written);
     writeln!(out, "ticks {ticks}").expect(written);
     writeln!(out, "hash {}", world.hash_seen(seen)).expect(written);
-    for (name, shape) in shapes(world.types()) {
+    #[cfg(feature = "dev")]
+    let present_shapes = {
+        let mut present = shapes_for(world.types(), world.present_type_indices(seen));
+        if let Run::Held { world: held, .. } = run {
+            for (name, digest) in shapes_for(held.types(), held.present_type_indices(None)) {
+                if !present.iter().any(|(existing, _)| *existing == name) {
+                    present.push((name, digest));
+                }
+            }
+        }
+        present
+    };
+    #[cfg(not(feature = "dev"))]
+    let present_shapes = shapes_for(world.types(), world.present_type_indices(seen));
+    for (name, shape) in present_shapes {
         writeln!(out, "shape {name} {shape:016x}").expect(written);
     }
     for added in world.assets().added() {
@@ -431,16 +446,20 @@ fn world_hash(text: &str) -> Option<WorldHash> {
 /// What a restored run takes again of an `asset` line
 /// ([`Context::load_restored`](crate::Context::load_restored)).
 ///
-/// - A texture, model or font to load, from the path after the mesh, shader and texture counts:
-///   `texture 1 1 2 assets/logo.png`. A model's line has its two types' names and sizes after the
-///   path, whatever build wrote them.
+/// - A texture, model, font or prefab to load, from the path after the mesh, shader and texture
+///   counts: `texture 1 1 2 assets/logo.png` (added by a layer) or `named texture 1 1 2
+///   assets/logo.png` (loaded where text named it). A model's line has its two types' names and
+///   sizes after the path, whatever build wrote them.
 /// - A removal of a texture or model by index and path (`removed texture 2 assets/logo.png`), or
 ///   of a mesh by index (`removed mesh 3`).
 /// - A shader or mesh the engine added when first asked for, by index and name
 ///   (`engine shader 5 text`, `engine mesh 2 grid`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Again<'a> {
-    Load(Asset<&'a str>),
+    Load {
+        asset: Asset<&'a str>,
+        named: bool,
+    },
     RemoveTexture(u32, &'a str),
     RemoveModel(usize, &'a str),
     RemoveMesh(u32),
@@ -472,9 +491,11 @@ fn moved<'n>(
 #[cfg(feature = "dev")]
 fn repointed(line: &str, moved: &HashMap<Arc<str>, Arc<str>>) -> Option<String> {
     let path = match again(line)? {
-        Again::Load(
-            Asset::Texture(path) | Asset::Model(path) | Asset::Font(path) | Asset::Prefab(path),
-        ) => path,
+        Again::Load {
+            asset:
+                Asset::Texture(path) | Asset::Model(path) | Asset::Font(path) | Asset::Prefab(path),
+            ..
+        } => path,
         Again::RemoveTexture(_, path) | Again::RemoveModel(_, path) => path,
         Again::RemoveMesh(_) | Again::Engine { .. } => return None,
     };
@@ -558,8 +579,12 @@ pub(crate) fn follow_file(file: Vec<u8>, catalog: &crate::assets::Catalog) -> Ve
 ///
 /// Returns `None` for a mesh's or shader's line, because the run's layers add those as they load.
 pub(crate) fn again(line: &str) -> Option<Again<'_>> {
+    let (named, line) = match line.strip_prefix("named ") {
+        Some(rest) => (true, rest),
+        None => (false, line),
+    };
     let (kind, rest) = line.split_once(' ')?;
-    if kind == "engine" {
+    if !named && kind == "engine" {
         let (kind, rest) = rest.split_once(' ')?;
         let (index, name) = rest.split_once(' ')?;
         let mesh = match kind {
@@ -570,7 +595,7 @@ pub(crate) fn again(line: &str) -> Option<Again<'_>> {
         let index = index.parse().ok()?;
         return Some(Again::Engine { mesh, index, name });
     }
-    if kind == "removed" {
+    if !named && kind == "removed" {
         let (kind, rest) = rest.split_once(' ')?;
         let (index, path) = match rest.split_once(' ') {
             Some((index, path)) => (index, Some(path)),
@@ -592,7 +617,7 @@ pub(crate) fn again(line: &str) -> Option<Again<'_>> {
         "prefab" => Asset::Prefab(path),
         _ => return None,
     };
-    Some(Again::Load(asset))
+    Some(Again::Load { asset, named })
 }
 
 /// Writes the snapshot `file` at `path` whole or not at all, keeping the last one on failure.
@@ -608,13 +633,13 @@ pub(crate) fn save(path: &Path, file: &[u8]) -> Result<()> {
     })
 }
 
-/// Each named type of `types` by name, with its shape's digest.
+/// Each named type of `types` at `indices` by name, with its shape's digest.
 ///
 /// A shape is its fields' and variants' names, kinds and types, in order. [`World::hash`] digests
 /// values by these shapes. A field naming another type takes that type's name, not its shape,
 /// because the other type's own digest covers its shape. The digest is 64-bit FNV-1a, alike on
 /// every platform.
-fn shapes(types: &Types) -> impl Iterator<Item = (&str, u64)> {
+fn shapes_for(types: &Types, indices: impl IntoIterator<Item = TypeIndex>) -> Vec<(&str, u64)> {
     use std::fmt::Write as _;
 
     fn field_types(out: &mut String, types: &Types, fields: &[Field]) {
@@ -645,30 +670,34 @@ fn shapes(types: &Types) -> impl Iterator<Item = (&str, u64)> {
         }
     }
     let mut text = String::new();
-    types.iter().map(move |(_, info)| {
-        text.clear();
-        match &info.shape {
-            Shape::Struct { fields, tuple } => {
-                text.push_str(if *tuple { "tuple(" } else { "struct(" });
-                field_types(&mut text, types, fields);
-            }
-            Shape::Enum(variants) => {
-                text.push_str("enum(");
-                for variant in variants {
-                    let tuple = if variant.tuple { "tuple" } else { "struct" };
-                    write!(text, "{} {tuple}(", variant.name).expect("a string takes any text");
-                    field_types(&mut text, types, &variant.fields);
-                    text.push_str("),");
+    indices
+        .into_iter()
+        .map(|index| {
+            let info = types.info(index);
+            text.clear();
+            match &info.shape {
+                Shape::Struct { fields, tuple } => {
+                    text.push_str(if *tuple { "tuple(" } else { "struct(" });
+                    field_types(&mut text, types, fields);
                 }
+                Shape::Enum(variants) => {
+                    text.push_str("enum(");
+                    for variant in variants {
+                        let tuple = if variant.tuple { "tuple" } else { "struct" };
+                        write!(text, "{} {tuple}(", variant.name).expect("a string takes any text");
+                        field_types(&mut text, types, &variant.fields);
+                        text.push_str("),");
+                    }
+                }
+                Shape::Opaque => text.push_str("opaque("),
             }
-            Shape::Opaque => text.push_str("opaque("),
-        }
-        text.push(')');
-        let digest = (text.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |digest, byte| {
-            (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-        (&*info.name, digest)
-    })
+            text.push(')');
+            let digest = (text.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |digest, byte| {
+                (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+            (&*info.name, digest)
+        })
+        .collect()
 }
 
 /// A snapshot file as a restored run reads it.
@@ -687,7 +716,7 @@ pub(crate) struct Snapshot {
     layers: String,
     ticks: u64,
     hash: WorldHash,
-    /// Each named type's shape digest as its run had it, by name ([`shapes`]).
+    /// Each named type's shape digest as its run had it, by name ([`shapes_for`]).
     ///
     /// It is empty for a file written before snapshots held shapes.
     shapes: Vec<(String, u64)>,
@@ -1207,6 +1236,11 @@ impl Snapshot {
         Ok(snapshot)
     }
 
+    /// Whether a lockstep host or a server sent this snapshot.
+    pub(crate) fn is_sent(&self) -> bool {
+        self.sent
+    }
+
     /// The `asset` lines, in order.
     ///
     /// They hold what its run's layers added and removed, what the run loaded where text named it,
@@ -1261,9 +1295,12 @@ impl Snapshot {
         })
     }
 
-    /// The named types of `types` whose shapes differ from those its run had ([`shapes`]).
-    fn reshaped(&self, types: &Types) -> Vec<&str> {
-        let now: HashMap<&str, u64> = shapes(types).collect();
+    /// The present named types of `world` whose shapes differ from those its run had
+    /// ([`shapes_for`]).
+    fn reshaped(&self, world: &World) -> Vec<&str> {
+        let now: HashMap<&str, u64> = shapes_for(world.types(), world.present_type_indices(None))
+            .into_iter()
+            .collect();
         let reshaped = self
             .shapes
             .iter()
@@ -1442,7 +1479,7 @@ impl Snapshot {
         }
         let restored = restored.expect("hashed once loaded");
         if changes.is_empty() && restored != hash {
-            let reshaped = self.reshaped(world.types());
+            let reshaped = self.reshaped(world);
             if reshaped.is_empty() {
                 warn!(
                     code = codes::SNAPSHOT_HASH.as_str(),
@@ -1608,7 +1645,7 @@ mod tests {
     fn loads(snapshot: &Snapshot) -> Vec<Asset<&str>> {
         let taken = snapshot.added().iter().filter_map(|line| again(line));
         let loads = taken.filter_map(|again| match again {
-            Again::Load(asset) => Some(asset),
+            Again::Load { asset, .. } => Some(asset),
             _ => None,
         });
         loads.collect()
@@ -1616,8 +1653,8 @@ mod tests {
 
     /// `asset` lines give what a restore takes again.
     ///
-    /// - A texture's, model's or font's line gives its path, spaces included. A model's line
-    ///   gives it with any types.
+    /// - A texture's, model's, font's or prefab's line gives its path, spaces included, and
+    ///   whether text named it (`named ` prefix). A model's line gives it with any types.
     /// - A removal gives its index and path. A mesh's removal gives only the index.
     /// - An engine's shader or mesh gives its index and name.
     /// - A mesh's or shader's line gives nothing.
@@ -1628,25 +1665,69 @@ mod tests {
             "model 3 4 2 assets/a truck.glb {}",
             crate::layer::model_types()
         );
+        let named_model = format!("named {model}");
         let lines = [
             (
                 "texture 1 1 2 assets/a stone.png",
-                Some(Load(Asset::Texture("assets/a stone.png"))),
+                Some(Load {
+                    asset: Asset::Texture("assets/a stone.png"),
+                    named: false,
+                }),
+            ),
+            (
+                "named texture 1 1 2 assets/a stone.png",
+                Some(Load {
+                    asset: Asset::Texture("assets/a stone.png"),
+                    named: true,
+                }),
             ),
             (
                 model.as_str(),
-                Some(Load(Asset::Model("assets/a truck.glb"))),
+                Some(Load {
+                    asset: Asset::Model("assets/a truck.glb"),
+                    named: false,
+                }),
+            ),
+            (
+                named_model.as_str(),
+                Some(Load {
+                    asset: Asset::Model("assets/a truck.glb"),
+                    named: true,
+                }),
             ),
             (
                 "model 3 4 2 m.glb gg::Vertex 48 gg::Params 64",
-                Some(Load(Asset::Model("m.glb"))),
+                Some(Load {
+                    asset: Asset::Model("m.glb"),
+                    named: false,
+                }),
             ),
             (
                 "font 3 4 5 fonts/a title.ttf",
-                Some(Load(Asset::Font("fonts/a title.ttf"))),
+                Some(Load {
+                    asset: Asset::Font("fonts/a title.ttf"),
+                    named: false,
+                }),
+            ),
+            (
+                "named font 3 4 5 fonts/a title.ttf",
+                Some(Load {
+                    asset: Asset::Font("fonts/a title.ttf"),
+                    named: true,
+                }),
+            ),
+            (
+                "named prefab 1 1 1 prefabs/a tree.prefab",
+                Some(Load {
+                    asset: Asset::Prefab("prefabs/a tree.prefab"),
+                    named: true,
+                }),
             ),
             ("mesh 2 1 1 floor game::Corner 20", None),
+            ("named mesh 2 1 1 floor game::Corner 20", None),
             ("shader 1 2 1 shaders/a.slang game::V 12 () 0 Opaque", None),
+            ("named removed texture 2 assets/a stone.png", None),
+            ("named engine shader 2 model masked", None),
             (
                 "removed texture 2 assets/a stone.png",
                 Some(RemoveTexture(2, "assets/a stone.png")),
@@ -3028,5 +3109,140 @@ mod tests {
         let path = texture.and_then(|texture| world.assets().path(texture));
         assert_eq!(path, Some("assets/pillar.png"));
         assert_eq!(world.hash(), saved.world().hash());
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
+    #[reflect(name = "UnusedShape")]
+    struct UnusedA {
+        first: i32,
+        second: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
+    #[reflect(name = "UnusedShape")]
+    struct UnusedB {
+        second: u32,
+        first: i32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, crate::Reflect)]
+    struct InnerDetail {
+        tag: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
+    struct OuterHolder {
+        detail: Option<InnerDetail>,
+    }
+
+    /// Snapshots record shapes only for types reachable from present entities or saved resources
+    /// (including `Run::Held`'s edited world), and an unused reshaped type never suppresses
+    /// `snapshot.hash`.
+    #[test]
+    fn unused_reshaped_type_does_not_suppress_snapshot_hash_warning() {
+        let mut saved = World::seeded(1);
+        saved.register::<UnusedA>().expect("described");
+        let entity = saved.spawn(Mood::Angry);
+        let _ = entity;
+        let text = written(&saved);
+        assert!(text.contains("\nshape Mood "), "{text}");
+        assert!(
+            !text.contains("\nshape UnusedShape "),
+            "unused registered type omitted: {text}"
+        );
+
+        // Nested field types of a present component are included, as are types present only in
+        // `Run::Held`'s edited world.
+        let mut edited = World::seeded(2);
+        edited.spawn(OuterHolder {
+            detail: Some(InnerDetail { tag: 7 }),
+        });
+        let run = Run::Held {
+            world: Box::new(edited),
+            scenes: Vec::new(),
+            open: Open::default(),
+            ticks: 0,
+        };
+        let held_text =
+            write(&saved, &[], &Open::default(), &run, "Tested", &[], 0).expect("written");
+        assert!(held_text.contains("\nshape OuterHolder "), "{held_text}");
+        assert!(held_text.contains("\nshape InnerDetail "), "{held_text}");
+
+        // Even a legacy snapshot listing `shape UnusedShape` must still warn `snapshot.hash` when
+        // a restored value changed and `UnusedShape` has no entities in the restored world.
+        let legacy = text.replace(
+            "\nshape Mood ",
+            "\nshape UnusedShape 0000000000000001\nshape Mood ",
+        );
+        let tampered = legacy.replace("Variant(\"Angry\"", "Variant(\"Calm\"");
+        assert_ne!(tampered, legacy);
+        let logged = crate::testing::logged();
+        let mut restored = World::seeded(3);
+        restored.register::<Mood>().expect("described");
+        restored.register::<UnusedB>().expect("described");
+        let snapshot =
+            Snapshot::parse(tampered, "unused-shape".to_owned(), "Tested").expect("read");
+        snapshot.restore(&mut restored, &[]).expect("restored");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(
+            codes.iter().any(|code| code == "snapshot.hash"),
+            "unused reshaped type must not suppress snapshot.hash: {codes:?}"
+        );
+    }
+
+    /// Text-loaded assets note `"named ..."`, so rebuilt layers adding the same path at the same
+    /// index never replay a stale text-loaded removal, while legacy unprefixed notes still replay
+    /// identically.
+    #[test]
+    fn rebuilt_layer_add_does_not_replay_stale_text_loaded_removal() {
+        let dir = Scratch::new("snapshot-named-prefix");
+        let root = dir.0.clone();
+        fs::create_dir_all(root.join("assets")).expect("a directory");
+        let png =
+            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+        let path = root.join("assets/stone.png");
+        fs::write(&path, png).expect("a PNG");
+        let stone = "assets/stone.png";
+        let corners = [[0.0f32; 3]; 3];
+
+        let mut saved = Context::seeded(3).root(root.clone());
+        let tri = saved.add_mesh("tri", &corners, &[0, 1, 2]).expect("a mesh");
+        saved.load_named([Asset::Texture(stone)], false);
+        let loaded = saved.world().assets().texture(stone).expect("loaded");
+        saved.remove_texture(loaded);
+        let text = written(saved.world());
+        assert!(
+            text.contains(&format!(
+                "asset named texture {} 1 2 {stone}\n",
+                tri.index() + 1
+            )) || text.contains("asset named texture "),
+            "text-loaded note carries `named ` prefix: {text}"
+        );
+        let snapshot = Snapshot::parse(text.clone(), "named".to_owned(), "Tested").expect("read");
+
+        // Rebuilt layers now add `stone` directly right after `tri` (same index, no extra mesh).
+        let mut newer = Context::seeded(4).root(root.clone());
+        newer.add_mesh("tri", &corners, &[0, 1, 2]).expect("a mesh");
+        let own = newer.add_texture("stone", &path).expect("a texture");
+        assert_eq!(own, loaded, "same index and path as the removed text load");
+        newer.load_restored(snapshot.added());
+        assert!(
+            !newer.world().assets().removed(own),
+            "rebuilt layer's own texture must not be removed by stale text-loaded removal"
+        );
+
+        // Legacy unprefixed snapshot notes (pre-`named ` prefix) still replay identically when
+        // layers match the original load.
+        let legacy = text.replace("asset named ", "asset ");
+        let legacy_snap = Snapshot::parse(legacy, "legacy".to_owned(), "Tested").expect("read");
+        let mut restored = Context::seeded(5).root(root);
+        restored
+            .add_mesh("tri", &corners, &[0, 1, 2])
+            .expect("a mesh");
+        restored.load_restored(legacy_snap.added());
+        assert!(
+            restored.world().assets().removed(loaded),
+            "legacy snapshot removal still replays when notes match"
+        );
     }
 }

@@ -155,10 +155,12 @@ impl Game {
         self.start();
     }
 
-    /// Whether letting go of `gg run` now writes `discard` first: the user granted the close,
+    /// Whether letting go of `gg run` now writes `discard` first: the user granted the close
     /// after saving or choosing Don't Save, or no game has served, so nothing was edited.
+    /// Choosing Keep for recovery (`Closing::Kept`) leaves `discards()` false so `gg run` preserves
+    /// the snapshot.
     pub(super) fn discards(&self) -> bool {
-        self.closing == Closing::Granted || !self.served
+        self.closing.discards() || !self.served
     }
 
     /// Lets go of `gg run`, closing its stdin, which ends the run. Returns the run, still ending.

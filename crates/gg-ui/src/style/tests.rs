@@ -469,3 +469,121 @@ fn resolving_allocates_nothing() {
         assert!(total > 0.0);
     }
 }
+
+/// Multi-state style blocks combine states with `&`, outrank fewer-state blocks regardless of
+/// single-state priority, tie-break cleanly across declarations and inheritance, and reject
+/// duplicate or misspelled headers.
+#[test]
+fn multi_state_blocks_resolve_order_and_reject_duplicates() {
+    let ui = grow(
+        "data { a: false; b: false }
+         style base {
+             opacity: 0.1
+             disabled { opacity: 0.2 }
+             focus { opacity: 0.3 }
+             selected { opacity: 0.4 }
+             focus selected { opacity: 0.8 }
+             focus a { opacity: 0.7 }
+             selected b { opacity: 0.6 }
+             a b { opacity: 0.5 }
+             b a_other { opacity: 0.9 }
+         }
+         style child: base {
+             selected focus { opacity: 0.95 }
+         }
+         button b1 { style: base; flag a: {a}; flag b: {b} }
+         button b2 { style: child; flag a: {a}; flag b: {b} }",
+    );
+    let ambient = Ambient::default();
+    let s = styling(&ui, &ambient);
+    let b1 = ui.tree.nodes[ui.find("b1").expect("b1") as usize].style;
+    let b2 = ui.tree.nodes[ui.find("b2").expect("b2") as usize].style;
+    let flag_a = ui
+        .compiled
+        .sheet
+        .flags
+        .iter()
+        .position(|f| &**f == "a")
+        .unwrap();
+    let flag_b = ui
+        .compiled
+        .sheet
+        .flags
+        .iter()
+        .position(|f| &**f == "b")
+        .unwrap();
+    let fa = States::flag(flag_a);
+    let fb = States::flag(flag_b);
+
+    let op = |style, states| s.resolve(Kind::Button, style, &[], states).0.opacity;
+    assert_eq!(op(b1, States::NONE), 0.1);
+    assert_eq!(op(b1, States::FOCUS), 0.3);
+    assert_eq!(op(b1, States::SELECTED), 0.4);
+    // Two-state `focus selected` beats single-state `disabled`, `focus` and `selected`.
+    assert_eq!(op(b1, States::FOCUS | States::SELECTED), 0.8);
+    assert_eq!(
+        op(b1, States::DISABLED | States::FOCUS | States::SELECTED),
+        0.8
+    );
+    // Same count (2): `focus a` outranks `selected b`, which outranks `a b`.
+    assert_eq!(op(b1, States::FOCUS | States::SELECTED | fa | fb), 0.8);
+    assert_eq!(op(b1, States::FOCUS | fa | fb), 0.7);
+    assert_eq!(op(b1, States::SELECTED | fa | fb), 0.6);
+    assert_eq!(op(b1, fa | fb), 0.5);
+    // Child's reordered `selected focus` overrides parent's `focus selected`.
+    assert_eq!(op(b2, States::FOCUS | States::SELECTED), 0.95);
+
+    // Intra-header duplicate (`focus focus`) and reordered duplicate (`focus selected` +
+    // `selected focus`) both report `UI_DUPLICATE_NAME`.
+    let mut lib = crate::Library::new();
+    let err = lib
+        .load(
+            "dup.ui",
+            "style s { focus focus { opacity: 0.5 } }\nbutton b { style: s }",
+            &mut crate::testing::NoFiles,
+        )
+        .expect_err("intra-header duplicate");
+    assert!(
+        err.iter()
+            .any(|d| d.code == crate::codes::UI_DUPLICATE_NAME)
+    );
+
+    let err = lib
+        .load(
+            "dup2.ui",
+            "style s { focus selected { opacity: 0.5 }\nselected focus { opacity: 0.6 } }\n\
+             button b { style: s }",
+            &mut crate::testing::NoFiles,
+        )
+        .expect_err("reordered duplicate");
+    assert!(
+        err.iter()
+            .any(|d| d.code == crate::codes::UI_DUPLICATE_NAME)
+    );
+
+    // Colon after multi-state header reports syntax error and recovers.
+    let err = lib
+        .load(
+            "colon.ui",
+            "style s { focus selected: { opacity: 0.5 } }\nbutton b { style: s }",
+            &mut crate::testing::NoFiles,
+        )
+        .expect_err("colon syntax error");
+    assert!(err.iter().any(|d| d.code == crate::codes::UI_SYNTAX));
+
+    // Typo in a multi-state header still diagnoses the typo AND validates the block body.
+    let err = lib
+        .load(
+            "typo.ui",
+            "style s { focuz selectd { not_a_prop: 1 } }\nbutton b { style: s }",
+            &mut crate::testing::NoFiles,
+        )
+        .expect_err("typos and bad property");
+    assert_eq!(
+        err.iter()
+            .filter(|d| d.code == crate::codes::UI_BAD_PROPERTY)
+            .count(),
+        3,
+        "{err:?}"
+    );
+}

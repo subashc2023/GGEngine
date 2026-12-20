@@ -6,13 +6,13 @@
 use gg_core::math::{Vec2, Vec4};
 
 use crate::host::{ImageId, Most, Paint, Piece, Rect, TextLook};
-use crate::layout::{broken_text, landing, length, lengths, on_pixels, pixels, scrolled};
-use crate::node::{Fit, Kind, Leaving, Life, Look, Picture, Tree, Widget};
+use crate::layout::{
+    broken_text, landing, length, lengths, on_pixels, pixels, scrolled, settle_selection_span,
+    soft_breaks,
+};
+use crate::node::{Fit, Kind, Leaving, Life, Look, Part, Picture, Role, Tree, Widget};
 use crate::ui::UiState;
 use crate::widgets;
-
-/// How many fading scrolls, one in another, a piece fades at the edges of: the innermost.
-const MOST_FADES: usize = 4;
 
 /// Step 7: appends the pieces of `ui`'s shown nodes, in the file's order.
 ///
@@ -72,6 +72,10 @@ pub(crate) fn paint(ui: &UiState, into: &mut Paint) {
     }
     if into.text.capacity() < most.text {
         (into.text).reserve((2 * most.text).saturating_sub(into.text.len()));
+    }
+    let most_soft = into.most_soft;
+    if into.soft_breaks.capacity() < most_soft {
+        (into.soft_breaks).reserve((2 * most_soft).saturating_sub(into.soft_breaks.len()));
     }
 }
 
@@ -151,6 +155,7 @@ fn lit(look: &Look, paper_white: f32) -> Option<Look> {
 }
 
 /// A node as it's drawn: what each of its pieces needs.
+#[derive(Clone, Copy)]
 struct Drawn<'a> {
     tree: &'a Tree,
     i: usize,
@@ -191,11 +196,13 @@ impl Drawn<'_> {
 fn fades(tree: &Tree, i: usize, rect: Rect) -> [f32; 4] {
     let mut alphas = [1.0; 4];
     let mut next = tree.laid.fades(i);
-    for _ in 0..MOST_FADES {
-        let Some(scroll) = next else {
-            break;
-        };
-        next = tree.laid.fades(scroll);
+    while let Some(scroll) = next {
+        let parent = tree.laid.fades(scroll);
+        debug_assert!(
+            parent.is_none_or(|p| p < scroll),
+            "fading scroll chain must ascend in pre-order: {parent:?} >= {scroll}"
+        );
+        next = parent;
         let Widget::Scroll { axis, fade, .. } = tree.nodes[scroll].widget else {
             break;
         };
@@ -311,11 +318,22 @@ fn coats(effects: &TextLook) -> usize {
 
 /// Adds to `most` what node `drawn` paints at most: by its look, wherever its scrolls are and
 /// however their edges fade it.
-fn count(drawn: &Drawn<'_>, most: &mut Most) {
+fn count(drawn: &Drawn<'_>, most: &mut Most, most_soft: &mut usize) {
     let (tree, i, look) = (drawn.tree, drawn.i, drawn.look);
     let node = &tree.nodes[i];
     let masked = matches!(node.widget, Widget::Image { mask: true, .. });
-    if has_room(drawn.rect) {
+    let selection_spans = matches!(node.role, Role::Part(Part::Selection, _))
+        .then(|| tree.laid.selection_spans(i))
+        .filter(|spans| !spans.is_empty());
+    if let Some(spans) = selection_spans {
+        let spans = spans.len();
+        most.panels +=
+            spans * (usize::from(!shadowless(look)) + usize::from(has_panel(look, masked)));
+        if tree.boxes[i].picture.is_some() {
+            // Nine cuts at most per selection span.
+            most.images += spans * 9;
+        }
+    } else if has_room(drawn.rect) {
         most.panels += usize::from(!shadowless(look)) + usize::from(has_panel(look, masked));
         if tree.boxes[i].picture.is_some() {
             // Nine cuts at most.
@@ -338,6 +356,7 @@ fn count(drawn: &Drawn<'_>, most: &mut Most) {
                 most.text += bytes;
                 most.glyphs += glyphs;
                 most.longest = most.longest.max(glyphs);
+                *most_soft += soft_breaks(tree, i).len();
             }
         }
         _ => {}
@@ -404,10 +423,25 @@ impl Painter<'_> {
             still: tree.laid.still(i),
         };
         let start = (self.into.pieces.len(), self.into.text.len(), self.into.most);
-        count(&drawn, &mut self.into.most);
+        count(&drawn, &mut self.into.most, &mut self.into.most_soft);
         let node = &tree.nodes[i];
         let masked = matches!(node.widget, Widget::Image { mask: true, .. });
-        if has_room(drawn.rect) {
+        let selection_spans = matches!(node.role, Role::Part(Part::Selection, _))
+            .then(|| tree.laid.selection_spans(i))
+            .filter(|spans| !spans.is_empty());
+        if let Some(spans) = selection_spans {
+            for &span in spans {
+                let rect = settle_selection_span(tree, i, span, self.pixel);
+                if has_room(rect) {
+                    let span_drawn = Drawn { rect, ..drawn };
+                    self.shadow(&span_drawn);
+                    if let Some(picture) = tree.boxes[i].picture {
+                        self.nine(&span_drawn, picture);
+                    }
+                    self.panel(&span_drawn, masked);
+                }
+            }
+        } else if has_room(drawn.rect) {
             self.shadow(&drawn);
             if let Some(picture) = tree.boxes[i].picture {
                 self.nine(&drawn, picture);
@@ -694,12 +728,17 @@ impl Painter<'_> {
         }
         let start = self.into.text.len() as u32;
         self.into.text.push_str(text);
+        let soft = soft_breaks(tree, drawn.i);
+        let soft_start = self.into.soft_breaks.len() as u32;
+        self.into.soft_breaks.extend_from_slice(soft);
+        let soft_range = soft_start..self.into.soft_breaks.len() as u32;
         let (rect, scale) = drawn.rest;
         let rest = length(tree.target[drawn.i].text_size) * scale;
         let piece = Piece::Text {
             at,
             rest: (placed(rect, scale), rest),
             text: start..self.into.text.len() as u32,
+            soft_breaks: soft_range,
             font: boxed.font,
             size: em,
             align,

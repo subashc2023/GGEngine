@@ -44,6 +44,8 @@ gg_diag::codes! {
     ECS_NO_PREFAB = "ecs.no_prefab";
     /// A parent that would make an entity its own ancestor.
     ECS_PARENT_CYCLE = "ecs.parent_cycle";
+    /// A parent that would make the hierarchy deeper than `MAX_HIERARCHY_DEPTH`.
+    ECS_PARENT_TOO_DEEP = "ecs.parent_too_deep";
     /// An edit of what an instance's prefab gives, or a link that would change it.
     ECS_PREFAB_ENTITY = "ecs.prefab_entity";
     /// A link to a prefab whose entities or components the instance lacks.

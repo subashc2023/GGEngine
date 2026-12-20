@@ -1350,3 +1350,113 @@ fn a_used_file_that_comes_mends_what_uses_it() {
     assert_eq!(took.len(), 2, "{took:?}");
     assert!(refused.is_empty());
 }
+
+/// Setting a theme whose `sound.*` token points to a missing sound warns `asset.no_sound`
+/// immediately, before any UI input plays that sound.
+#[test]
+fn setting_theme_with_missing_sound_warns_immediately() {
+    let (mut cx, _scratch) = context(
+        "ui-theme-sound-warn",
+        &[
+            ("ui/bad.theme", "sound.move: ui/does_not_exist.sound\n"),
+            ("ui/menu.ui", "button ok \"OK\""),
+        ],
+    );
+    let logged = logged();
+    cx.set_ui_theme("ui/bad.theme").expect("theme parses");
+    assert!(
+        told(&logged)
+            .iter()
+            .any(|code| code == crate::codes::ASSET_NO_SOUND.as_str()),
+        "expected immediate asset.no_sound warning"
+    );
+}
+
+/// Reloading a theme with a missing sound warns `asset.no_sound` immediately in dev builds.
+#[cfg(feature = "dev")]
+#[test]
+fn reloading_theme_with_missing_sound_warns_immediately() {
+    let (mut cx, _scratch) = context(
+        "ui-theme-reload-sound",
+        &[
+            ("ui/live.theme", "sound.move: gg:move\n"),
+            ("ui/menu.ui", "button ok \"OK\""),
+        ],
+    );
+    cx.set_ui_theme("ui/live.theme").expect("initial theme");
+    let _ui = cx.add_ui("menu", "ui/menu.ui").expect("added");
+    let watch = cx.uis().watch_of("ui/live.theme").expect("theme watched");
+    let logged = logged();
+    cx.reload_ui(watch, "sound.move: ui/missing_after_reload.sound\n");
+    assert!(
+        told(&logged)
+            .iter()
+            .any(|code| code == crate::codes::ASSET_NO_SOUND.as_str()),
+        "expected asset.no_sound on theme reload"
+    );
+}
+
+/// On a viewport resize frame, UI fills re-layout and re-paint to span the new width on that same
+/// frame, preserving draw order with interleaved `Context::canvas` draws and zero steady-state
+/// allocations.
+#[test]
+fn ui_fill_spans_new_viewport_on_resize_frame_and_preserves_canvas_order() {
+    use gg_core::math::{Mat4, Vec4};
+    use gg_renderer::Panel;
+
+    let text = "stack bg { width: fill; height: fill; fill: #ff0000 }";
+    let (mut cx, _scratch) = context("ui-resize-frame", &[("ui/bg.ui", text)]);
+    let ui = cx.add_ui("bg", "ui/bg.ui").expect("added");
+    let mut frame = Extracted::default();
+
+    // Frame 1 at 1920x1080: establish initial viewport.
+    let v1 = Viewport {
+        origin: [0, 0],
+        size: [1920, 1080],
+    };
+    ui.draw(&mut cx);
+    cx.extract(&mut frame, v1);
+    assert_eq!(ui.rect(&mut cx, "bg").expect("bg").size.x, 1920.0);
+
+    // Frame 2: draw a background canvas panel, the UI, and a foreground canvas panel, then hand
+    // off at a wider 2560x1080 viewport. On THIS SAME frame, the UI must re-layout to 2560 wide
+    // while keeping the three segments in exact order.
+    let v2 = Viewport {
+        origin: [0, 0],
+        size: [2560, 1080],
+    };
+    let marker = |w: f32| Panel {
+        size: Vec2::new(w, 10.0),
+        colors: [Vec4::ONE; 4],
+        ..Panel::default()
+    };
+    let draw_interleaved = |cx: &mut Context| {
+        cx.canvas([crate::Align::Start; 2])
+            .draw_panel(Mat4::IDENTITY, &marker(11.0));
+        ui.draw(cx);
+        cx.canvas([crate::Align::Start; 2])
+            .draw_panel(Mat4::IDENTITY, &marker(22.0));
+    };
+    draw_interleaved(&mut cx);
+    cx.extract(&mut frame, v2);
+    let bg = ui.rect(&mut cx, "bg").expect("bg at new size");
+    assert_eq!(bg.size, Vec2::new(2560.0, 1080.0));
+    // All 3 panels must be present in exact order: canvas(11), UI(2560), canvas(22).
+    assert_eq!(frame.canvas.len(), 3);
+    // The middle panel's transform translation X is half of 2560 (= 1280 px).
+    let transforms = frame.canvas.transforms();
+    assert!(
+        (transforms[1].w_axis.x - 1280.0).abs() < 1.0,
+        "UI panel must be centered at 1280 in 2560-wide viewport, got {transforms:?}"
+    );
+    // Steady-state interleaved frames at constant viewport allocate nothing once warm.
+    for _ in 0..3 {
+        draw_interleaved(&mut cx);
+        cx.extract(&mut frame, v2);
+    }
+    let (allocations, ()) = counted(|| {
+        draw_interleaved(&mut cx);
+        cx.extract(&mut frame, v2);
+    });
+    assert_eq!(allocations, 0);
+}

@@ -42,21 +42,45 @@ pub(super) fn entity_of(data: LightUserData) -> mlua::Result<Entity> {
     })
 }
 
-/// The field of `fields` (sorted by handle bits) that `key` is the handle of.
+/// Registry table caching shared handle-table metatables for `gg.component` (`hooks == false`).
+const HANDLE_METAS: &str = "gg_handle_metas";
+
+/// Registry table caching shared handle-table metatables for `gg.declare` (`hooks == true`).
+const HANDLE_METAS_HOOKS: &str = "gg_handle_metas_hooks";
+
+/// Initializes the VM's handle-table metatable registry caches once at [`Host::new`](super::Host).
+pub(super) fn init_metas(lua: &Lua) -> mlua::Result<()> {
+    lua.set_named_registry_value(HANDLE_METAS, lua.create_table()?)?;
+    lua.set_named_registry_value(HANDLE_METAS_HOOKS, lua.create_table()?)?;
+    Ok(())
+}
+
+/// Removes any cached handle-table metatables for component type `name` from both registry caches.
+fn invalidate_metas(lua: &Lua, name: &str) -> mlua::Result<()> {
+    let key = lua.create_string(name)?;
+    for registry_key in [HANDLE_METAS, HANDLE_METAS_HOOKS] {
+        let metas: Table = lua.named_registry_value(registry_key)?;
+        metas.raw_remove(key.clone())?;
+    }
+    Ok(())
+}
+
+/// The field of `fields` (indexed by handle bits) that `key` is the handle of.
 ///
 /// Fails with `script.bad_argument` for a key that isn't a handle, such as `entity.speed` in place
 /// of `entity[Spin.speed]`.
-pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&'f FieldRef> {
-    let at = match key {
+pub(super) fn field_of<'f>(
+    fields: &'f BTreeMap<u32, FieldRef>,
+    key: &Lua_,
+) -> mlua::Result<&'f FieldRef> {
+    let found = match key {
         &Lua_::LightUserData(data) if bits(data) >> 32 == 0 => {
             let bits = bits(data) as u32;
-            fields
-                .binary_search_by_key(&bits, |field| field.handle)
-                .ok()
+            fields.get(&bits)
         }
         _ => None,
     };
-    at.map(|at| &fields[at]).ok_or_else(|| {
+    found.ok_or_else(|| {
         let key = match key {
             // A key could be as long as the VM's memory, so its first bytes name it: an entity's
             // read pays nothing for its key ([`super::hooks`]'s `CALLS`).
@@ -120,7 +144,7 @@ fn looked() {
 /// Returns the handle, and the bytes it made outside the VM besides `fields`' growth: 0 for a
 /// handle found, and for one made, its entry in `handled` and any new copy of its name.
 pub(super) fn handle_of(
-    (fields, handled): (&mut Vec<FieldRef>, &mut Handled),
+    (fields, handled): (&mut BTreeMap<u32, FieldRef>, &mut Handled),
     component: &Arc<str>,
     id: ComponentId,
     (index, name, ty): (u32, &str, Field),
@@ -132,14 +156,9 @@ pub(super) fn handle_of(
         return (handle(u64::from(bits)), 0);
     }
     let mut bits = hashed(component, name, ty);
-    while bits == 0
-        || fields
-            .binary_search_by_key(&bits, |field| field.handle)
-            .is_ok()
-    {
+    while bits == 0 || fields.contains_key(&bits) {
         bits = bits.wrapping_add(1);
     }
-    let at = fields.partition_point(|field| field.handle < bits);
     let mut made = 0;
     let name = match handled.get_key_value(name) {
         Some((kept, _)) => Arc::clone(kept),
@@ -151,7 +170,6 @@ pub(super) fn handle_of(
         }
     };
     let field = FieldRef {
-        handle: bits,
         component: Arc::clone(component),
         id: Some(id),
         index,
@@ -160,7 +178,7 @@ pub(super) fn handle_of(
         reads,
         writes,
     };
-    fields.insert(at, field);
+    fields.insert(bits, field);
     let kinds = handled.entry(name).or_default();
     let room = kinds.capacity();
     kinds.push((ty, bits));
@@ -206,20 +224,27 @@ impl Named {
 /// The list of names of type `name`, whose fields are `fields`, that its tables of handles in this
 /// VM share: the one `shared` keeps if it lists them, or a new one kept in its place.
 ///
-/// A list kept before keeps living while a table holds it. The type keeps one copy of its name,
-/// which keys its list in `shared`, so a lookup compares a name about log n times.
+/// Replacing an existing list invalidates cached handle-table metatables for `name` so later
+/// tables rebuild their `__index` error metadata for the updated fields.
 fn names<'f>(
     lua: &Lua,
     shared: &Shared,
     name: &str,
     fields: impl Iterator<Item = (&'f Ident, bool)> + Clone,
-) -> Arc<Named> {
-    let mut kept = shared.named.borrow_mut();
-    let was = kept.get(name);
-    if let Some(was) = was
-        && was.lists(fields.clone())
-    {
-        return Arc::clone(was);
+) -> mlua::Result<Arc<Named>> {
+    let existing = {
+        let kept = shared.named.borrow();
+        if let Some(was) = kept.get(name) {
+            if was.lists(fields.clone()) {
+                return Ok(Arc::clone(was));
+            }
+            Some(Arc::clone(&was.component))
+        } else {
+            None
+        }
+    };
+    if existing.is_some() {
+        invalidate_metas(lua, name)?;
     }
     let (mut reached, mut unreached) = (Vec::new(), Vec::new());
     for (field, reaches) in fields {
@@ -239,8 +264,8 @@ fn names<'f>(
     };
     let mut bytes = size_of::<Named>() + 2 * size_of::<usize>() + owned(&reached);
     bytes += owned(&unreached);
-    let component = match was {
-        Some(was) => Arc::clone(&was.component),
+    let component = match existing {
+        Some(component) => component,
         None => {
             // The name's copy, and its entry in the map.
             bytes += name.len() + size_of::<(Arc<str>, Arc<Named>)>();
@@ -257,10 +282,12 @@ fn names<'f>(
         reached,
         unreached,
     });
-    kept.insert(Arc::clone(&named.component), Arc::clone(&named));
-    drop(kept);
+    shared
+        .named
+        .borrow_mut()
+        .insert(Arc::clone(&named.component), Arc::clone(&named));
     shared.keeps(lua, bytes);
-    named
+    Ok(named)
 }
 
 /// 32-bit FNV-1a of the component's and field's names, and of `ty`. Each name is ended by a 0,
@@ -428,12 +455,12 @@ pub(super) fn fill_handles<'f>(
     let reaches = fields
         .clone()
         .map(|(field, ty)| (field, reached_as(&ty).is_some()));
-    let named = names(lua, shared, name, reaches);
+    let named = names(lua, shared, name, reaches)?;
     let may = shared.may(name);
     let mut refs = shared.fields.borrow_mut();
     let mut by_type = shared.handled.borrow_mut();
     looked();
-    let (room, types) = (refs.capacity(), by_type.len());
+    let (before_len, types) = (refs.len(), by_type.len());
     // Keyed by the copy of the name the type's list keeps, so the type keeps one.
     let handled = by_type.entry(Arc::clone(&named.component)).or_default();
     let (mut kept, mut set) = (0, Ok(()));
@@ -450,47 +477,61 @@ pub(super) fn fill_handles<'f>(
             break;
         }
     }
-    kept += (refs.capacity() - room) * size_of::<FieldRef>();
+    kept += (refs.len() - before_len) * (size_of::<(u32, FieldRef)>() + 16);
     kept += (by_type.len() - types) * size_of::<(Arc<str>, Handled)>();
     drop((refs, by_type));
     // The handles made stay, even where the table failed for want of memory, and a later table
     // finds them, so they count now.
     shared.keeps(lua, kept);
     set?;
-    let no_field = move |lua: &Lua, (_, key): (Table, Lua_)| -> mlua::Result<Lua_> {
-        let component = crate::reflect::shown(&named.component);
-        let Lua_::String(key) = &key else {
-            super::charge(lua, super::hooks::naming(component.len() as u64))?;
-            let message = format!(
-                "`{component}`'s handles are by field name, a string, not a {}",
-                key.type_name()
-            );
-            return Err(fail(gg_world::codes::REFLECT_NO_FIELD, message));
-        };
-        let key = key.as_bytes();
-        if hooks && super::HOOKS.iter().any(|hook| hook.as_bytes() == &*key) {
-            return Ok(Lua_::Nil);
-        }
-        super::charge(lua, super::hooks::naming(named.listed))?;
-        // A key could be as long as the VM's memory, so its first bytes name it, as a field's read
-        // names it.
-        let fields = crate::reflect::list(&named.reached);
-        let unreachable = (named.unreached.iter()).any(|name| name.as_bytes() == &*key);
-        let key = shown(&key);
-        let message = if unreachable {
-            format!(
-                "`{component}.{key}` is of a kind scripts don't reach, such as a list, a struct \
-                 or an enum with fields, so it has no handle; the fields scripts reach are \
-                 {fields}"
-            )
-        } else {
-            format!("`{component}` has no field `{key}`; its fields are {fields}")
-        };
-        Err(fail(gg_world::codes::REFLECT_NO_FIELD, message))
+    let registry_key = if hooks {
+        HANDLE_METAS_HOOKS
+    } else {
+        HANDLE_METAS
     };
-    let meta = lua.create_table()?;
-    meta.raw_set("__index", super::hooks::function(lua, no_field)?)?;
-    meta.set_readonly(true);
+    let metas: Table = lua.named_registry_value(registry_key)?;
+    let meta = match metas.raw_get::<Option<Table>>(&*named.component)? {
+        Some(meta) => meta,
+        None => {
+            let component_key = Arc::clone(&named.component);
+            let no_field = move |lua: &Lua, (_, key): (Table, Lua_)| -> mlua::Result<Lua_> {
+                let component = crate::reflect::shown(&named.component);
+                let Lua_::String(key) = &key else {
+                    super::charge(lua, super::hooks::naming(component.len() as u64))?;
+                    let message = format!(
+                        "`{component}`'s handles are by field name, a string, not a {}",
+                        key.type_name()
+                    );
+                    return Err(fail(gg_world::codes::REFLECT_NO_FIELD, message));
+                };
+                let key = key.as_bytes();
+                if hooks && super::HOOKS.iter().any(|hook| hook.as_bytes() == &*key) {
+                    return Ok(Lua_::Nil);
+                }
+                super::charge(lua, super::hooks::naming(named.listed))?;
+                // A key could be as long as the VM's memory, so its first bytes name it, as a
+                // field's read names it.
+                let fields = crate::reflect::list(&named.reached);
+                let unreachable = (named.unreached.iter()).any(|name| name.as_bytes() == &*key);
+                let key = shown(&key);
+                let message = if unreachable {
+                    format!(
+                        "`{component}.{key}` is of a kind scripts don't reach, such as a list, a \
+                         struct or an enum with fields, so it has no handle; the fields scripts \
+                         reach are {fields}"
+                    )
+                } else {
+                    format!("`{component}` has no field `{key}`; its fields are {fields}")
+                };
+                Err(fail(gg_world::codes::REFLECT_NO_FIELD, message))
+            };
+            let meta = lua.create_table()?;
+            meta.raw_set("__index", super::hooks::function(lua, no_field)?)?;
+            meta.set_readonly(true);
+            metas.raw_set(&*component_key, meta.clone())?;
+            meta
+        }
+    };
     table.set_metatable(Some(meta))?;
     Ok(())
 }
@@ -724,11 +765,6 @@ pub(super) fn write(
             return Err(denied(&format!("write:{component}"), &what));
         }
         let id = missing(field)?;
-        // A name written: the pass's next `gg.find` pays for the named entities again. A name is
-        // a string, so other writes look nothing up.
-        if field.ty == Field::String && shared.name_type() == Some(id) {
-            shared.index.borrow_mut().named();
-        }
         // A mod's text counts what the field would hold past what it holds, before the copy, as
         // the field's type reads it: sand's cells by the grid the text makes.
         if let (Field::String, Lua_::String(text)) = (field.ty, &value) {
@@ -740,28 +776,50 @@ pub(super) fn write(
                 text_bytes(held, &text.as_bytes()).saturating_sub(now)
             })?;
         }
-        // A mod's number may call for room the engine makes, such as a sand grid's size: counted
-        // once set, and set back where the world hasn't the room. Only such types read the room,
-        // so other writes cost alike in any world. A write that makes less reads none, so it
-        // passes in a full world.
+        // A mod's write may call for room the engine makes (such as a sand grid's size, a navmesh
+        // volume's columns, or a transform scaling a navmesh volume): counted once set, and set
+        // back where the world hasn't the room. Other writes skip the room check, so they cost
+        // alike in any world. A write that makes less reads none, so it passes in a full world.
         let numeric = matches!(
             field.ty,
             Field::Bool | Field::F32 | Field::F64 | Field::Int { .. }
         );
-        let made = (shared.held.is_some() && numeric).then(|| {
+        let tracked = shared.held.is_some().then(|| {
             let world = shared.world.borrow();
-            world.makes(id).then(|| {
+            let makes = numeric && world.makes(id);
+            let extra = room::tracks_extra(&world, entity, id);
+            (makes || extra).then(|| {
                 let was = world
                     .field_at(entity, id, field.index)
                     .map(Reflect::to_value);
-                (world.made_bytes(entity, id), was)
+                let before_made = if makes {
+                    world.made_bytes(entity, id)
+                } else {
+                    0
+                };
+                let before_extra = if extra {
+                    room::tree_extra_bytes(&world, entity)
+                } else {
+                    0
+                };
+                (makes, extra, before_made, before_extra, was)
             })
         });
         let mut world = shared.world.borrow_mut();
         let set = set(&mut world, (entity, id, field.index), field.ty, &value);
         set.map_err(|error| reaching(&world, entity, field, &error))?;
-        if let Some((before, Ok(was))) = made.flatten() {
-            let more = world.made_bytes(entity, id).saturating_sub(before);
+        if let Some((makes, extra, before_made, before_extra, Ok(was))) = tracked.flatten() {
+            let more_made = if makes {
+                world.made_bytes(entity, id).saturating_sub(before_made)
+            } else {
+                0
+            };
+            let more_extra = if extra {
+                room::tree_extra_bytes(&world, entity).saturating_sub(before_extra)
+            } else {
+                0
+            };
+            let more = more_made.saturating_add(more_extra);
             let counted = match more > 0 {
                 true => room::added(shared, &world, |_, _| more),
                 false => Ok(()),

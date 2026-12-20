@@ -645,6 +645,7 @@ impl Growing<'_> {
             scales,
             opacities,
             lines,
+            line_soft,
             measured,
             ..
         } = tree;
@@ -660,6 +661,7 @@ impl Growing<'_> {
         scales.push(1.0);
         opacities.push(1.0);
         lines.push(None);
+        line_soft.push(0..0);
         measured.push(Measured::default());
         nodes.len() as u32 - 1
     }

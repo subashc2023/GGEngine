@@ -42,6 +42,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Transform: (
                 translation: (2.5, -15.5, 0.1),
@@ -208,6 +209,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Transform: (
                 translation: (28.5, -15.5, 0.1),
@@ -257,6 +259,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Transform: (
                 translation: (17.5, -15.5, 0.1),
@@ -357,6 +360,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Transform: (
                 translation: (12.5, -11.5, 0.1),
@@ -422,6 +426,7 @@
                 corners: [],
                 corner: 0,
                 planned: 0,
+                corridor: [],
             ),
             Transform: (
                 translation: (28.5, -2.5, 0.1),

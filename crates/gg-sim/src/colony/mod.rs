@@ -39,6 +39,7 @@ mod tests;
 mod walk;
 mod work;
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -54,9 +55,9 @@ pub use work::{Job, Worker};
 use self::grid::{BLOCKED, DOOR, Source, changed_since, decks_of, width};
 use self::regions::{RegionKey, Regions};
 use self::rooms::Rooms;
-use self::search::{BlockPool, High, Low, STEPS, steps};
+use self::search::{BlockPool, High, Low, STEPS, octile, steps};
 use self::work::{Board, IDLE_TICKS, SKIP_TICKS, held, open};
-use crate::ecs::{Measure, Mut, Without};
+use crate::ecs::{Measure, Mut, Without, marked_since};
 use crate::happenings::{Happening, WorldHappenings};
 use crate::sealed::Sealed;
 use crate::tile_world::{ChunkKey, SIDE, TileEdits, chunk_corner, chunk_of};
@@ -75,9 +76,11 @@ const CORRIDOR_ROOM: usize = 512;
 /// The most regions [`World::connected`](WorldColony::connected) floods before it answers `None`.
 const REACH_MOST: usize = 65_536;
 
-/// Most unique room-affected chunks buffered for [`TileFields`](crate::TileFields) before falling
-/// back to a full reseed.
-const FIELDS_AFFECTED_CAP: usize = 4096;
+/// The most tiles bounded cardinal BFS visits while escaping a blocked tile.
+const ESCAPE_MOST: usize = 256;
+
+/// Cardinal directions in tie-break order: east, south, west, north.
+const CARDINAL: [u8; 4] = [0, 2, 4, 6];
 
 /// Process-unique nonzero counter stamped whenever a grid's [`Rooms`] cache is created or cleared.
 static NEXT_ROOMS_RESET: AtomicU64 = AtomicU64::new(1);
@@ -106,8 +109,8 @@ struct GridState {
     /// it `reads_footprints`.
     footprints: TileEdits,
     footprint_seen: Option<(u64, u64)>,
-    /// Whether solid footprints block its tiles: the colony's do; drawing's rooms, which only walls
-    /// and doors bound, don't.
+    /// Whether solid footprints block its tiles: the colony's do; drawing's and fields' rooms,
+    /// which only walls and doors bound, don't.
     reads_footprints: bool,
     regions: Regions,
     rooms: Rooms,
@@ -117,12 +120,6 @@ struct GridState {
     rooms_reset: u64,
     /// Chunks whose rooms were invalidated in the most recent sync.
     rooms_affected: Vec<ChunkKey>,
-    /// Whether `fields_affected` accumulates room invalidations for `TileFields`.
-    track_fields: bool,
-    /// Chunks whose rooms were invalidated since `TileFields` last drained them.
-    fields_affected: Vec<ChunkKey>,
-    /// Whether `fields_affected` exceeded [`FIELDS_AFFECTED_CAP`] since last drained.
-    fields_overflow: bool,
     /// Chunks whose tiles changed since walkers last looked at their paths, in order, each once.
     changed: Vec<ChunkKey>,
     /// Whether every walker should look at its path: the world was copied, or the grid changed
@@ -151,13 +148,18 @@ impl GridState {
             room_most: None,
             rooms_reset: next_rooms_reset(),
             rooms_affected: Vec::new(),
-            track_fields: false,
-            fields_affected: Vec::new(),
-            fields_overflow: false,
             changed: Vec::new(),
             all: true,
             placed: DAffine3::IDENTITY,
         }
+    }
+
+    fn bytes(&self) -> usize {
+        let rows = self.rows.iter().map(String::capacity).sum::<usize>();
+        size_of::<Self>()
+            + self.regions.bytes()
+            + rows
+            + (self.changed.capacity() + self.rooms_affected.capacity()) * 8
     }
 
     /// Brings its regions and rooms up to date with `world`'s tiles, noting the chunks that
@@ -175,8 +177,6 @@ impl GridState {
                 self.rooms.clear();
                 self.rooms_reset = next_rooms_reset();
                 self.rooms_affected.clear();
-                self.fields_affected.clear();
-                self.fields_overflow = false;
             }
             self.room_most = Some(most);
         }
@@ -258,8 +258,6 @@ impl GridState {
         self.rooms.clear();
         self.rooms_reset = next_rooms_reset();
         self.rooms_affected.clear();
-        self.fields_affected.clear();
-        self.fields_overflow = false;
         self.changed.clear();
         self.all = true;
     }
@@ -275,7 +273,6 @@ impl GridState {
             self.regions.remake(key, source);
             self.rooms.changed(key, &mut self.rooms_affected);
         }
-        // Sort and dedup newly affected chunks before accumulating for TileFields.
         self.rooms_affected[affected_start..].sort_unstable_by_key(|&[x, y]| (y, x));
         let mut write = affected_start;
         for read in affected_start..self.rooms_affected.len() {
@@ -286,19 +283,6 @@ impl GridState {
             }
         }
         self.rooms_affected.truncate(write);
-        if self.track_fields && !self.fields_overflow {
-            let added = &self.rooms_affected[affected_start..];
-            if self.fields_affected.len() + added.len() > FIELDS_AFFECTED_CAP {
-                self.fields_affected.sort_unstable_by_key(|&[x, y]| (y, x));
-                self.fields_affected.dedup();
-            }
-            if self.fields_affected.len() + added.len() > FIELDS_AFFECTED_CAP {
-                self.fields_affected.clear();
-                self.fields_overflow = true;
-            } else {
-                self.fields_affected.extend_from_slice(added);
-            }
-        }
         if self.reads_footprints {
             // Colony doesn't expose `rooms_affected` directly; only `GridRooms` reads it.
             self.rooms_affected.clear();
@@ -398,6 +382,8 @@ enum Ask {
     Pick { since: u64, carrying: bool },
     /// It came to its haul's pick-up.
     PickUp(Entity),
+    /// It put a tick of work into its job.
+    Work(Entity),
     /// It worked its job through.
     Done(Entity),
     /// Its job names another claimant.
@@ -443,8 +429,26 @@ pub struct Colony {
     picking: Vec<(u64, EntityId, Entity)>,
     placed: Vec<(Entity, DAffine3)>,
     rerouting: Vec<(Entity, bool)>,
-    /// Walkers standing on a tile that became blocked, and the way each steps off.
-    stepping: Vec<(Entity, u8)>,
+    /// Walkers standing on a blocked tile, their cardinal escape direction, and whether the
+    /// landing tile is still blocked (multi-step BFS escape).
+    stepping: Vec<(Entity, u8, bool)>,
+    /// Scratch sums of live haul reservations per stock slot, reset to 0 after reconciliation.
+    reserved_sums: Vec<u32>,
+    /// Slots of `reserved_sums` written during reconciliation.
+    reserved_dirty: Vec<usize>,
+    /// World serial and change tick at which `Walker` components were last seen.
+    walker_serial: u64,
+    walker_seen: u64,
+    /// Walkers externally added or modified since the last step, sorted by `entity.to_bits()`.
+    changed_walkers: Vec<Entity>,
+    /// Walkers currently escaping blocked tiles, sorted by `entity.to_bits()`.
+    escaping: Vec<Entity>,
+    escape_add: Vec<Entity>,
+    escape_drop: Vec<Entity>,
+    /// Reusable BFS scratch for blocked-tile escape: `(tile, first_dir, first_dir_rank, dist)`.
+    escape_queue: Vec<([i64; 2], u8, u8, u16)>,
+    /// Visited tiles for blocked-tile BFS; looked up, never iterated.
+    escape_visited: HashSet<[i64; 2]>,
     #[doc(hidden)]
     pub counts: Counts,
     /// The last step's phases, in seconds, for probes: sync, paths, work, walk, search.
@@ -462,16 +466,7 @@ impl Clone for Colony {
 
 impl Measure for Colony {
     fn bytes(&self) -> usize {
-        let grids = self.grids.iter().map(|grid| {
-            let rows = grid.rows.iter().map(String::capacity).sum::<usize>();
-            size_of::<GridState>()
-                + grid.regions.bytes()
-                + rows
-                + (grid.changed.capacity()
-                    + grid.rooms_affected.capacity()
-                    + grid.fields_affected.capacity())
-                    * 8
-        });
+        let grids = self.grids.iter().map(GridState::bytes);
         let lows = self.lows.iter().map(Low::bytes).sum::<usize>();
         let requests = self.requests.iter().map(|request| {
             let request = request.lock().unwrap_or_else(PoisonError::into_inner);
@@ -556,6 +551,11 @@ impl Colony {
                 .map_or(8192, |grid| grid.most);
             state.regions.trim(most as usize);
         }
+        if world.component::<Walker>().is_some() {
+            // Marks from here on are past this step's own walker updates.
+            self.walker_seen = world.change_tick();
+            world.advance();
+        }
     }
 
     /// Brings every grid's regions up to date, dropping those of entities no longer grids.
@@ -600,20 +600,78 @@ impl Colony {
         Some(at)
     }
 
-    /// Has each walker whose path reaches a changed chunk look at it, and ask again if a tile on
-    /// it is now blocked. A walker standing still on a tile now blocked, as a wall it built, steps
-    /// off to the first walkable tile beside it along an edge: east, south, west, then north.
+    /// Has each walker whose path reaches a changed chunk (or that was externally added/changed or
+    /// is escaping a blocked tile) look at it, and ask again if a tile on it is now blocked. A
+    /// walker standing still on a blocked tile steps off toward its goal or the nearest walkable
+    /// tile (bounded cardinal BFS when all four neighbors are blocked).
     ///
     /// What a walker finds follows from its path and the tiles alone. So looking at more paths
     /// than changed, as a copied world does, finds what looking at fewer would.
     fn check_paths(&mut self, world: &mut World, now: u64, default: Entity) {
         let _zone = gg_core::zone!();
-        for state in &mut self.grids {
-            if !state.all && state.changed.is_empty() {
+        if self.walker_serial != world.serial() {
+            self.walker_serial = world.serial();
+            self.walker_seen = 0;
+            self.escaping.clear();
+        }
+        self.changed_walkers.clear();
+        if let Some(walker_id) = world.component::<Walker>() {
+            if self.walker_seen != 0 {
+                for rows in world.tables() {
+                    if !rows.has(walker_id) {
+                        continue;
+                    }
+                    let marks = [
+                        rows.joined(),
+                        rows.changed(walker_id).expect("table has Walker"),
+                    ];
+                    if !marks.iter().any(|marks| marks.since(self.walker_seen)) {
+                        continue;
+                    }
+                    let entities = rows.entities();
+                    for row in marked_since(&marks, entities.len(), self.walker_seen) {
+                        self.changed_walkers.push(entities[row]);
+                    }
+                }
+                self.changed_walkers.sort_unstable_by_key(|e| e.to_bits());
+            } else if self.grids.iter().any(|state| !state.all) {
+                for (entity, _) in world.query::<(Entity, &Walker)>() {
+                    self.changed_walkers.push(entity);
+                }
+                self.changed_walkers.sort_unstable_by_key(|e| e.to_bits());
+            }
+        }
+        let grids = &self.grids;
+        self.escaping.retain(|&entity| {
+            world.get::<Walker>(entity).is_some_and(|walker| {
+                let grid = walker.grid.unwrap_or(default);
+                grids
+                    .binary_search_by_key(&grid.to_bits(), |state| state.entity.to_bits())
+                    .is_ok()
+            })
+        });
+        self.escape_add.clear();
+        self.escape_drop.clear();
+        let Self {
+            grids,
+            changed_walkers,
+            escaping,
+            rerouting,
+            stepping,
+            escape_add,
+            escape_drop,
+            escape_queue,
+            escape_visited,
+            counts,
+            ..
+        } = self;
+        for state in grids.iter_mut() {
+            let full_scan = state.all || !state.changed.is_empty();
+            if !full_scan && changed_walkers.is_empty() && escaping.is_empty() {
                 continue;
             }
-            self.rerouting.clear();
-            self.stepping.clear();
+            rerouting.clear();
+            stepping.clear();
             if let Some(source) = Source::of(
                 world,
                 state.entity,
@@ -622,73 +680,150 @@ impl Colony {
             ) {
                 let regions = &state.regions;
                 let class = |tile: [i64; 2]| regions.class(tile, &source);
-                for (entity, walker) in world.query::<(Entity, &Walker)>() {
-                    if walker.grid.unwrap_or(default) != state.entity {
-                        continue;
-                    }
-                    if walker.path.is_empty() && walker.valid_moving().is_none() {
-                        let changed = chunk_of(walker.tile)
-                            .is_some_and(|(key, _)| state.changed.contains(&key));
-                        if (state.all || changed) && class(walker.tile) == BLOCKED {
-                            let off = [0, 2, 4, 6].into_iter().find(|&dir| {
-                                let [dx, dy] = STEPS[usize::from(dir)];
-                                class([
-                                    walker.tile[0].saturating_add(dx),
-                                    walker.tile[1].saturating_add(dy),
-                                ]) != BLOCKED
-                            });
-                            self.stepping.extend(off.map(|dir| (entity, dir)));
+                let mut check = PathCheck {
+                    counts,
+                    rerouting,
+                    stepping,
+                    escape_add,
+                    escape_drop,
+                    escape_queue,
+                    escape_visited,
+                };
+                if full_scan {
+                    for (entity, walker) in world.query::<(Entity, &Walker)>() {
+                        if walker.grid.unwrap_or(default) != state.entity {
+                            continue;
                         }
-                        continue;
+                        let bits = entity.to_bits();
+                        let was_escaping = escaping
+                            .binary_search_by_key(&bits, |e| e.to_bits())
+                            .is_ok();
+                        let is_changed = !state.all
+                            && changed_walkers
+                                .binary_search_by_key(&bits, |e| e.to_bits())
+                                .is_ok();
+                        let check_all = state.all || is_changed || was_escaping;
+                        check_walker(
+                            entity,
+                            walker,
+                            state,
+                            check_all,
+                            was_escaping,
+                            class,
+                            &mut check,
+                        );
                     }
-                    if !(state.all || state.reaches_change(walker.reach)) {
-                        continue;
+                } else {
+                    for &entity in changed_walkers.iter() {
+                        let Some(walker) = world.get::<Walker>(entity) else {
+                            continue;
+                        };
+                        if walker.grid.unwrap_or(default) != state.entity {
+                            continue;
+                        }
+                        let was_escaping = escaping
+                            .binary_search_by_key(&entity.to_bits(), |e| e.to_bits())
+                            .is_ok();
+                        check_walker(entity, walker, state, true, was_escaping, class, &mut check);
                     }
-                    self.counts.checked += 1;
-                    // Steps clear of the changed chunks were walkable when last looked at.
-                    let all = state.all;
-                    let blocked = |(from, dir, count): ([i64; 2], u8, u32)| {
-                        let [dx, dy] = STEPS[usize::from(dir)];
-                        let to = [
-                            from[0].saturating_add(dx * i64::from(count)),
-                            from[1].saturating_add(dy * i64::from(count)),
-                        ];
-                        let reach = [
-                            from[0].min(to[0]),
-                            from[1].min(to[1]),
-                            from[0].max(to[0]),
-                            from[1].max(to[1]),
-                        ];
-                        (all || state.reaches_change(reach))
-                            && (0..i64::from(count)).any(|n| {
-                                let from = [
-                                    from[0].saturating_add(dx * n),
-                                    from[1].saturating_add(dy * n),
-                                ];
-                                (all || state.step_reaches_change(from, dir))
-                                    && !steps(from, dir, class)
-                            })
-                    };
-                    let mut legs = walker.legs();
-                    let moving_blocked =
-                        walker.valid_moving().is_some() && legs.next().is_some_and(blocked);
-                    if moving_blocked || legs.any(blocked) {
-                        self.rerouting.push((entity, moving_blocked));
+                    for &entity in escaping.iter() {
+                        if changed_walkers
+                            .binary_search_by_key(&entity.to_bits(), |e| e.to_bits())
+                            .is_ok()
+                        {
+                            continue;
+                        }
+                        let Some(walker) = world.get::<Walker>(entity) else {
+                            continue;
+                        };
+                        if walker.grid.unwrap_or(default) != state.entity {
+                            continue;
+                        }
+                        check_walker(entity, walker, state, true, true, class, &mut check);
                     }
                 }
             }
-            for &(entity, step_blocked) in &self.rerouting {
+            for &(entity, step_blocked) in rerouting.iter() {
                 let walker = world.get_mut::<Walker>(entity).expect("found");
                 walker.ask_again(now, step_blocked);
-                self.counts.rerouted += 1;
+                counts.rerouted += 1;
             }
-            for &(entity, dir) in &self.stepping {
+            for &(entity, dir, deep) in stepping.iter() {
                 let walker = world.get_mut::<Walker>(entity).expect("found");
-                (walker.moving, walker.progress, walker.arrived) = (Some(dir), 0, false);
+                (walker.moving, walker.progress, walker.arrived, walker.stuck) =
+                    (Some(dir), 0, false, false);
+                if deep {
+                    walker.asked = None;
+                    walker.planned = walker.goal;
+                    walker.planned_touch = walker.touch;
+                }
                 world.wake(entity).expect("found");
             }
             state.changed.clear();
             state.all = false;
+        }
+        if !escape_drop.is_empty() {
+            escape_drop.sort_unstable_by_key(|e| e.to_bits());
+            escape_drop.dedup();
+            escaping.retain(|e| {
+                escape_drop
+                    .binary_search_by_key(&e.to_bits(), |d| d.to_bits())
+                    .is_err()
+            });
+        }
+        if !escape_add.is_empty() {
+            escaping.extend_from_slice(escape_add);
+            escaping.sort_unstable_by_key(|e| e.to_bits());
+            escaping.dedup();
+        }
+    }
+
+    /// Reconciles every [`Stock::reserved`] against live claimed unpicked hauls, writing only when
+    /// a stock's `reserved` differs from the live sum.
+    fn reconcile_reserved(&mut self, world: &mut World) {
+        if world.component::<Stock>().is_none() {
+            return;
+        }
+        if self.reserved_sums.len() < world.slots() {
+            self.reserved_sums.resize(world.slots(), 0);
+        }
+        self.reserved_dirty.clear();
+        if world.component::<Haul>().is_some()
+            && world.component::<Job>().is_some()
+            && world.component::<Worker>().is_some()
+        {
+            for (job_entity, job, haul) in world.query::<(Entity, &Job, &Haul)>() {
+                if job.done || haul.count == 0 {
+                    continue;
+                }
+                let (Some(from), Some(claimant)) = (haul.from, job.claimant) else {
+                    continue;
+                };
+                if world.get::<Stock>(from).is_none() {
+                    continue;
+                }
+                let Some(worker) = world.get::<Worker>(claimant) else {
+                    continue;
+                };
+                if worker.job != Some(job_entity) || worker.load != 0 {
+                    continue;
+                }
+                let slot = from.slot();
+                let sum = &mut self.reserved_sums[slot];
+                if *sum == 0 {
+                    self.reserved_dirty.push(slot);
+                }
+                *sum = sum.saturating_add(haul.count);
+            }
+        }
+        for (entity, mut stock) in world.query_mut::<(Entity, Mut<Stock>)>() {
+            let expected = self.reserved_sums[entity.slot()];
+            if stock.reserved != expected {
+                stock.reserved = expected;
+            }
+        }
+        for slot in self.reserved_dirty.drain(..) {
+            self.reserved_sums[slot] = 0;
         }
     }
 
@@ -697,6 +832,7 @@ impl Colony {
     /// workers' IDs; then idle workers pick jobs, and those that find none sleep.
     fn work(&mut self, world: &mut World, now: u64, default: Entity) {
         let _zone = gg_core::zone!();
+        self.reconcile_reserved(world);
         if world.component::<Worker>().is_none() {
             return;
         }
@@ -721,41 +857,87 @@ impl Colony {
         }
         self.sorted.sort_unstable_by_key(|&(id, ..)| id);
         self.picking.clear();
-        for &(id, entity, ask) in &self.sorted {
+        for idx in 0..self.sorted.len() {
+            let (id, entity, ask) = self.sorted[idx];
             match ask {
                 Ask::Pick { since, carrying } => {
-                    if carrying {
-                        haul::put_down(world, entity, default);
+                    if carrying && let Some(merged) = haul::put_down(world, entity, default) {
+                        self.board.refresh_stock(world, merged);
                     }
                     self.picking.push((since, id, entity));
                 }
                 Ask::PickUp(job) => {
-                    let emptied = pick_up(world, entity, job, now, default);
+                    let (from_changed, merged) = pick_up(world, entity, job, now, default);
                     self.board.refresh(world, job);
-                    if let Some(stock) = emptied {
+                    if let Some(stock) = from_changed {
+                        self.board.refresh_stock(world, stock);
+                    }
+                    if let Some(stock) = merged {
                         self.board.refresh_stock(world, stock);
                     }
                 }
+                Ask::Work(job) => {
+                    if world
+                        .get::<Worker>(entity)
+                        .is_some_and(|worker| worker.job == Some(job))
+                        && let Some(found) = world.get_mut::<Job>(job)
+                        && !found.done
+                        && found.claimant == Some(entity)
+                    {
+                        found.worked = found.worked.saturating_add(1);
+                    }
+                }
                 Ask::Done(job) => {
-                    let (finished, refilled) = done(world, entity, job, now, default);
+                    let (finished, stock_changed) = done(world, entity, job, now, default);
                     self.counts.done += u64::from(finished);
                     self.board.refresh(world, job);
-                    if let Some(stock) = refilled {
+                    if let Some(stock) = stock_changed {
                         self.board.refresh_stock(world, stock);
                     }
                 }
                 Ask::Contest(job) => {
-                    contest(world, entity, job, now, default);
+                    let tail = &self.sorted[idx + 1..];
+                    let pending_let_go = |holder: Entity, holder_id: EntityId| {
+                        tail.binary_search_by_key(&holder_id, |&(id, ..)| id)
+                            .is_ok_and(|at| {
+                                let (_, who, ask) = tail[at];
+                                who == holder && matches!(ask, Ask::LetGo(j) if j == job)
+                            })
+                    };
+                    let (from_changed, merged) =
+                        contest(world, entity, job, now, default, pending_let_go);
                     self.board.refresh(world, job);
+                    if let Some(stock) = from_changed {
+                        self.board.refresh_stock(world, stock);
+                    }
+                    if let Some(stock) = merged {
+                        self.board.refresh_stock(world, stock);
+                    }
                 }
                 Ask::LetGo(job) => {
+                    let mut unreserved = None;
+                    let held_reservation = world
+                        .get::<Job>(job)
+                        .is_some_and(|found| !found.done && found.claimant == Some(entity))
+                        && world
+                            .get::<Worker>(entity)
+                            .is_some_and(|worker| worker.load == 0);
+                    if held_reservation {
+                        unreserved = haul::unreserve(world, job);
+                    }
                     if let Some(found) = world.get_mut::<Job>(job)
                         && found.claimant == Some(entity)
                     {
                         found.claimant = None;
                     }
-                    haul::put_down(world, entity, default);
+                    let merged = haul::put_down(world, entity, default);
                     self.board.refresh(world, job);
+                    if let Some(stock) = unreserved {
+                        self.board.refresh_stock(world, stock);
+                    }
+                    if let Some(stock) = merged {
+                        self.board.refresh_stock(world, stock);
+                    }
                 }
             }
         }
@@ -798,8 +980,11 @@ impl Colony {
                     .find_map(|kinds| self.board.best(state.entity, tile, kinds, skip, is_open));
                 match found {
                     Some(job) => {
-                        claim(world, entity, job);
+                        let reserved = claim(world, entity, job);
                         self.board.refresh(world, job);
+                        if let Some(stock) = reserved {
+                            self.board.refresh_stock(world, stock);
+                        }
                         self.counts.picked += 1;
                     }
                     None => {
@@ -850,82 +1035,120 @@ impl Colony {
     /// the paths on the job system's threads.
     fn search(&mut self, world: &mut World, default: Entity) {
         let _zone = gg_core::zone!();
-        self.waiting.clear();
+        let Self {
+            grids,
+            high,
+            lows,
+            pool,
+            requests,
+            waiting,
+            counts,
+            escape_queue,
+            escape_visited,
+            ..
+        } = self;
+        waiting.clear();
         for (entity, walker) in world.query::<(Entity, &Walker)>() {
             let Some(asked) = walker.asked else {
                 continue;
             };
             let grid = walker.grid.unwrap_or(default);
-            let Ok(at) = self
-                .grids
-                .binary_search_by_key(&grid.to_bits(), |state| state.entity.to_bits())
+            let Ok(at) =
+                grids.binary_search_by_key(&grid.to_bits(), |state| state.entity.to_bits())
             else {
                 continue;
             };
             let id = world.id(entity).expect("found");
-            self.waiting.push((at, asked, id, entity));
+            waiting.push((at, asked, id, entity));
         }
-        if self.waiting.is_empty() {
+        if waiting.is_empty() {
             return;
         }
-        self.waiting.sort_unstable();
-        if self.lows.len() < LOWS {
-            self.lows.resize_with(LOWS, Low::default);
-            self.pool.warm(search::POOL_ROOM);
+        waiting.sort_unstable();
+        if lows.len() < LOWS {
+            lows.resize_with(LOWS, Low::default);
+            pool.warm(search::POOL_ROOM);
         }
         let mut next = 0;
-        while next < self.waiting.len() {
-            let grid = self.waiting[next].0;
-            let run = self.waiting[next..].partition_point(|waiting| waiting.0 == grid);
-            let state = &mut self.grids[grid];
+        while next < waiting.len() {
+            let grid = waiting[next].0;
+            let run = waiting[next..].partition_point(|waiting| waiting.0 == grid);
+            let run_end = next + run;
+            let state = &mut grids[grid];
             let budget = world
                 .get::<PathGrid>(state.entity)
                 .map_or(0, |grid| grid.searches) as usize;
-            let served = run.min(budget);
-            self.counts.waited += (run - served) as u64;
-            let taken = &self.waiting[next..next + served];
-            next += run;
-            if self.requests.len() < served {
-                self.requests.resize_with(served, Mutex::default);
-            }
-            let requests = &mut self.requests[..served];
             let Some(source) = Source::of(
                 world,
                 state.entity,
                 Some(state.width),
                 state.footprints.clone(),
             ) else {
+                next = run_end;
                 continue;
             };
-            for (request, &(.., entity)) in requests.iter_mut().zip(taken) {
-                let request = request.get_mut().unwrap_or_else(PoisonError::into_inner);
+            let mut served = 0usize;
+            for &(.., entity) in &waiting[next..run_end] {
                 let walker = world.get::<Walker>(entity).expect("found");
+                let class = |tile: [i64; 2]| state.regions.class(tile, &source);
+                let escaping_blocked = (is_escaping(walker, class)
+                    && class(walker.from()) == BLOCKED)
+                    || (walker.path.is_empty()
+                        && walker.valid_moving().is_none()
+                        && class(walker.tile) == BLOCKED
+                        && escape_dir(
+                            walker.tile,
+                            walker.goal,
+                            class,
+                            escape_queue,
+                            escape_visited,
+                        )
+                        .is_some());
+                if escaping_blocked {
+                    continue;
+                }
+                if served >= budget {
+                    counts.waited += 1;
+                    continue;
+                }
+                if requests.len() == served {
+                    requests.push(Mutex::default());
+                }
+                let request = requests[served]
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner);
                 request.entity = entity;
                 request.ends = [walker.from(), walker.planned.unwrap_or(walker.from())];
                 request.touch = walker.planned_touch;
                 request.planned = walker.planned.is_some()
-                    && self.high.corridor(
+                    && high.corridor(
                         &mut state.regions,
                         &source,
                         request.ends,
                         request.touch,
                         &mut request.corridor,
                     );
+                served += 1;
             }
-            let used = self.lows.len().min(requests.len());
+            next = run_end;
+            if served == 0 {
+                continue;
+            }
+            let taken = &mut requests[..served];
+            let used = lows.len().min(taken.len());
             let first_left = AtomicUsize::new(0);
             solve(
-                requests,
+                taken,
                 &first_left,
-                &mut self.lows[..used],
-                &self.pool,
+                &mut lows[..used],
+                pool,
                 &state.regions,
                 &source,
             );
-            for request in requests.iter_mut() {
+            for request in taken.iter_mut() {
                 let request = request.get_mut().unwrap_or_else(PoisonError::into_inner);
-                self.counts.searched += 1;
-                self.counts.found += u64::from(request.found);
+                counts.searched += 1;
+                counts.found += u64::from(request.found);
                 let walker = world.get_mut::<Walker>(request.entity).expect("found");
                 walker.take_path(request.found.then_some(&request.runs[..]));
             }
@@ -970,6 +1193,191 @@ fn solve(
         || solve(requests, next, low, pool, regions, source),
         || solve(requests, next, high, pool, regions, source),
     );
+}
+
+/// Reusable state borrowed by [`check_walker`] during `Colony::check_paths`.
+struct PathCheck<'a> {
+    counts: &'a mut Counts,
+    rerouting: &'a mut Vec<(Entity, bool)>,
+    stepping: &'a mut Vec<(Entity, u8, bool)>,
+    escape_add: &'a mut Vec<Entity>,
+    escape_drop: &'a mut Vec<Entity>,
+    escape_queue: &'a mut Vec<([i64; 2], u8, u8, u16)>,
+    escape_visited: &'a mut HashSet<[i64; 2]>,
+}
+
+/// Whether `walker` is currently taking a cardinal escape step off a blocked tile.
+fn is_escaping(walker: &Walker, class: impl Fn([i64; 2]) -> u8) -> bool {
+    walker.path.is_empty()
+        && walker.valid_moving().is_some_and(|dir| dir % 2 == 0)
+        && class(walker.tile) == BLOCKED
+}
+
+/// Finds the cardinal direction to step off blocked `tile` toward a walkable tile, returning
+/// `(dir, deep)` where `deep` is true when all four cardinal neighbors are blocked and a
+/// multi-step escape was found by bounded BFS (at most [`ESCAPE_MOST`] tiles).
+fn escape_dir(
+    tile: [i64; 2],
+    goal: Option<[i64; 2]>,
+    class: impl Fn([i64; 2]) -> u8,
+    queue: &mut Vec<([i64; 2], u8, u8, u16)>,
+    visited: &mut HashSet<[i64; 2]>,
+) -> Option<(u8, bool)> {
+    let mut immediate: Option<(u32, u8)> = None;
+    for dir in CARDINAL {
+        let [dx, dy] = STEPS[usize::from(dir)];
+        let next = [tile[0].saturating_add(dx), tile[1].saturating_add(dy)];
+        if class(next) == BLOCKED {
+            continue;
+        }
+        let Some(goal) = goal else {
+            return Some((dir, false));
+        };
+        let dist = octile(next, goal);
+        if immediate.is_none_or(|(best, _)| dist < best) {
+            immediate = Some((dist, dir));
+        }
+    }
+    if let Some((_, dir)) = immediate {
+        return Some((dir, false));
+    }
+    queue.clear();
+    visited.clear();
+    visited.insert(tile);
+    for (rank, dir) in CARDINAL.into_iter().enumerate() {
+        let [dx, dy] = STEPS[usize::from(dir)];
+        let next = [tile[0].saturating_add(dx), tile[1].saturating_add(dy)];
+        if visited.insert(next) {
+            queue.push((next, dir, rank as u8, 1));
+        }
+    }
+    let mut head = 0usize;
+    let mut best_dist: Option<u16> = None;
+    let mut best: Option<((u32, u8, i64, i64), u8)> = None;
+    while head < queue.len() {
+        let (cur, first_dir, first_rank, dist) = queue[head];
+        head += 1;
+        if best_dist.is_some_and(|d| dist > d) {
+            break;
+        }
+        if dist > 1 && class(cur) != BLOCKED {
+            best_dist = Some(dist);
+            let key = (
+                goal.map_or(0, |g| octile(cur, g)),
+                first_rank,
+                cur[1],
+                cur[0],
+            );
+            if best.is_none_or(|(best_key, _)| key < best_key) {
+                best = Some((key, first_dir));
+            }
+            continue;
+        }
+        if best_dist.is_some() {
+            continue;
+        }
+        let next_dist = dist + 1;
+        for dir in CARDINAL {
+            if visited.len() >= ESCAPE_MOST {
+                break;
+            }
+            let [dx, dy] = STEPS[usize::from(dir)];
+            let next = [cur[0].saturating_add(dx), cur[1].saturating_add(dy)];
+            if visited.insert(next) {
+                queue.push((next, first_dir, first_rank, next_dist));
+            }
+        }
+    }
+    best.map(|(_, dir)| (dir, true))
+}
+
+/// Checks one walker's path or blocked-tile escape status on `state`.
+fn check_walker(
+    entity: Entity,
+    walker: &Walker,
+    state: &GridState,
+    check_all: bool,
+    was_escaping: bool,
+    class: impl Fn([i64; 2]) -> u8,
+    out: &mut PathCheck<'_>,
+) {
+    if is_escaping(walker, &class) {
+        if !was_escaping {
+            out.escape_add.push(entity);
+        }
+        return;
+    }
+    if walker.path.is_empty() && walker.valid_moving().is_none() {
+        if class(walker.tile) != BLOCKED {
+            if was_escaping {
+                out.escape_drop.push(entity);
+            }
+            return;
+        }
+        let tile_changed =
+            chunk_of(walker.tile).is_some_and(|(key, _)| state.changed.contains(&key));
+        if check_all || tile_changed {
+            match escape_dir(
+                walker.tile,
+                walker.goal,
+                &class,
+                out.escape_queue,
+                out.escape_visited,
+            ) {
+                Some((dir, deep)) => {
+                    out.stepping.push((entity, dir, deep));
+                    if !was_escaping {
+                        out.escape_add.push(entity);
+                    }
+                }
+                None => {
+                    if was_escaping {
+                        out.escape_drop.push(entity);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let tile_blocked = class(walker.tile) == BLOCKED;
+    if !tile_blocked && was_escaping {
+        out.escape_drop.push(entity);
+    }
+    if !(check_all || state.reaches_change(walker.reach)) {
+        return;
+    }
+    out.counts.checked += 1;
+    // Steps clear of the changed chunks were walkable when last looked at.
+    let all = check_all;
+    let blocked = |(from, dir, count): ([i64; 2], u8, u32)| {
+        let [dx, dy] = STEPS[usize::from(dir)];
+        let to = [
+            from[0].saturating_add(dx * i64::from(count)),
+            from[1].saturating_add(dy * i64::from(count)),
+        ];
+        let reach = [
+            from[0].min(to[0]),
+            from[1].min(to[1]),
+            from[0].max(to[0]),
+            from[1].max(to[1]),
+        ];
+        (all || state.reaches_change(reach))
+            && (0..i64::from(count)).any(|n| {
+                let from = [
+                    from[0].saturating_add(dx * n),
+                    from[1].saturating_add(dy * n),
+                ];
+                (all || state.step_reaches_change(from, dir)) && !steps(from, dir, &class)
+            })
+    };
+    let mut legs = walker.legs();
+    let moving_blocked = walker.valid_moving().is_some() && legs.next().is_some_and(blocked);
+    if moving_blocked || legs.any(blocked) {
+        out.rerouting.push((entity, moving_blocked));
+        if tile_blocked && (moving_blocked || walker.valid_moving().is_none()) && !was_escaping {
+            out.escape_add.push(entity);
+        }
+    }
 }
 
 /// One awake worker's tick, on its own: what it asks of the jobs and other workers, if anything.
@@ -1025,78 +1433,94 @@ fn tend(
         if haul.is_some() && !carrying {
             return Some(Ask::PickUp(job));
         }
-        worker.worked = worker.worked.saturating_add(1);
-        if worker.worked >= info.work {
-            return Some(Ask::Done(job));
-        }
+        let next = info.worked.saturating_add(1);
+        return Some(if next >= info.work {
+            Ask::Done(job)
+        } else {
+            Ask::Work(job)
+        });
     }
     None
 }
 
-/// Has `worker` claim `job`, and walk there.
-fn claim(world: &mut World, worker: Entity, job: Entity) {
+/// Has `worker` claim `job`, and walk there. Returns the source stock entity if reserving changed
+/// its `reserved` count.
+fn claim(world: &mut World, worker: Entity, job: Entity) -> Option<Entity> {
     let found = world.get_mut::<Job>(job).expect("an open job");
     found.claimant = Some(worker);
     let (at, touch) = (found.at, found.touch);
     let held = world.get_mut::<Worker>(worker).expect("a worker");
-    (held.job, held.worked) = (Some(job), 0);
+    held.job = Some(job);
     let walker = world.get_mut::<Walker>(worker).expect("a worker's walker");
     (walker.goal, walker.touch) = (Some(at), touch);
+    haul::reserve(world, job)
 }
 
 /// Has `worker` let its job go at tick `now`, and stand, putting down what it carries on a tile of
-/// its grid, `default`'s for a walker without one.
-fn let_go(world: &mut World, worker: Entity, now: u64, default: Entity) {
+/// its grid, `default`'s for a walker without one. Returns any stock merged into.
+fn let_go(world: &mut World, worker: Entity, now: u64, default: Entity) -> Option<Entity> {
     if let Some(held) = world.get_mut::<Worker>(worker) {
         held.let_go(now);
     }
     if let Some(walker) = world.get_mut::<Walker>(worker) {
         walker.goal = None;
     }
-    haul::put_down(world, worker, default);
+    haul::put_down(world, worker, default)
 }
 
-/// Has `worker` let `job` go at tick `now`, as [`let_go`] does, and `job` forget it.
-fn release(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) {
-    if let Some(found) = world.get_mut::<Job>(job)
-        && found.claimant == Some(worker)
-    {
-        found.claimant = None;
-    }
-    let_go(world, worker, now, default);
-}
-
-/// Has `worker` take its haul `job`'s load at tick `now`, if it still holds the job. It lets the job
-/// go if it finds nothing to take. Returns the source stock entity if taking emptied it.
-fn pick_up(
+/// Has `worker` let `job` go at tick `now`, as [`let_go`] does, and `job` forget it. Returns any
+/// stock merged into.
+fn release(
     world: &mut World,
     worker: Entity,
     job: Entity,
     now: u64,
     default: Entity,
 ) -> Option<Entity> {
+    if let Some(found) = world.get_mut::<Job>(job)
+        && found.claimant == Some(worker)
+    {
+        found.claimant = None;
+    }
+    let_go(world, worker, now, default)
+}
+
+/// Has `worker` take its haul `job`'s load at tick `now`, if it still holds the job. It lets the job
+/// go if it finds nothing to take. Returns `(from_changed, merged)`.
+fn pick_up(
+    world: &mut World,
+    worker: Entity,
+    job: Entity,
+    now: u64,
+    default: Entity,
+) -> (Option<Entity>, Option<Entity>) {
     if !world
         .get::<Worker>(worker)
         .is_some_and(|w| w.job == Some(job))
     {
-        return None;
+        return (None, None);
     }
     match haul::take(world, job) {
         Some(taken) if taken.load.count > 0 => {
             let held = world.get_mut::<Worker>(worker).expect("a worker");
-            (held.load, held.load_kind, held.worked) = (taken.load.count, taken.load.kind, 0);
-            taken.emptied
+            (held.load, held.load_kind) = (taken.load.count, taken.load.kind);
+            (taken.from, None)
         }
-        _ => {
-            release(world, worker, job, now, default);
-            None
+        Some(taken) => {
+            let merged = release(world, worker, job, now, default);
+            (taken.from, merged)
+        }
+        None => {
+            let unreserved = haul::unreserve(world, job);
+            let merged = release(world, worker, job, now, default);
+            (unreserved, merged)
         }
     }
 }
 
 /// Finishes `job` for `worker` at tick `now`, if it still holds it: a haul's load goes into its
-/// destination first. Returns whether it finished and the destination stock if delivery refilled it
-/// from empty.
+/// destination first. Returns whether it finished and any stock whose count changed (destination
+/// refilled, or pile merged on failed delivery).
 fn done(
     world: &mut World,
     worker: Entity,
@@ -1112,10 +1536,11 @@ fn done(
     }
     let delivered = haul::deliver(world, worker, job);
     if !delivered.ok {
-        release(world, worker, job, now, default);
-        return (false, None);
+        let merged = release(world, worker, job, now, default);
+        return (false, merged);
     }
     let found = world.get_mut::<Job>(job).expect("a job found");
+    found.worked = 0;
     found.times = found.times.saturating_add(1);
     found.done = !found.repeat;
     found.claimant = None;
@@ -1132,25 +1557,55 @@ fn done(
 
 /// Settles whose `job` is when `worker` names it and its claimant isn't `worker`: a claimant that
 /// holds it and has the lesser ID keeps it, else `worker` takes it and the claimant lets go.
-fn contest(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) {
+/// Returns `(from_changed, merged)`.
+///
+/// `pending_let_go` reports whether the previous claimant held `job` at tick start and emitted
+/// `Ask::LetGo(job)` in `tend()` (which already cleared its `Worker::job`) whose `Ask::LetGo` has
+/// not yet applied, so its reservation transfers cleanly instead of double-reserving.
+fn contest(
+    world: &mut World,
+    worker: Entity,
+    job: Entity,
+    now: u64,
+    default: Entity,
+    pending_let_go: impl Fn(Entity, EntityId) -> bool,
+) -> (Option<Entity>, Option<Entity>) {
     if world
         .get::<Worker>(worker)
         .is_none_or(|w| w.job != Some(job))
     {
-        return;
+        return (None, None);
     }
     let Some(found) = world.get::<Job>(job) else {
-        return let_go(world, worker, now, default);
+        return (None, let_go(world, worker, now, default));
     };
-    let holder = found.claimant.filter(|&holder| holder != worker);
-    let holder = holder.filter(|&holder| held(world, job, Some(holder)));
+    let job_done = found.done;
+    let prev_claimant = found.claimant.filter(|&holder| holder != worker);
+    let holder = prev_claimant.filter(|&holder| held(world, job, Some(holder)));
+    let releasing = prev_claimant.filter(|&holder| {
+        world
+            .id(holder)
+            .is_some_and(|holder_id| pending_let_go(holder, holder_id))
+    });
+    let reserved_by = holder.or(releasing);
+    let holder_reserved = !job_done
+        && reserved_by
+            .is_some_and(|holder| world.get::<Worker>(holder).is_some_and(|w| w.load == 0));
+    let mut merged = None;
     if let Some(holder) = holder {
         if world.id(holder) < world.id(worker) {
-            return let_go(world, worker, now, default);
+            return (None, let_go(world, worker, now, default));
         }
-        let_go(world, holder, now, default);
+        merged = let_go(world, holder, now, default);
     }
+    let contester_reserved = !job_done && world.get::<Worker>(worker).is_some_and(|w| w.load == 0);
     world.get_mut::<Job>(job).expect("alive").claimant = Some(worker);
+    let from_changed = match (holder_reserved, contester_reserved) {
+        (false, true) => haul::reserve(world, job),
+        (true, false) => haul::unreserve(world, job),
+        _ => None,
+    };
+    (from_changed, merged)
 }
 
 /// What colonies add to [`World`]: the rooms of a [`PathGrid`], whether its tiles connect, and the
@@ -1265,107 +1720,6 @@ impl WorldColony for World {
         out.sort_unstable_by_key(|&[column, row]| (row, column));
         out.dedup();
     }
-}
-
-/// Fills the mask beside each chunk of `chunks` with which of its tiles of `grid`'s path grid are
-/// outdoors, as [`World::room_at`](WorldColony::room_at) says: a bit a tile, row by row from the
-/// least bit. Leaves every mask clear if `grid` isn't a path grid.
-///
-/// It asks a room of one tile of each region, so a chunk costs its regions' lookups once rooms
-/// are kept.
-pub(crate) fn outdoors(world: &mut World, grid: Entity, chunks: &mut [(ChunkKey, [u64; 16])]) {
-    for (_, mask) in chunks.iter_mut() {
-        *mask = [0; 16];
-    }
-    if world.get::<PathGrid>(grid).is_none() {
-        return;
-    }
-    added(world);
-    world.resource_scope(|world, colony: &mut Colony| {
-        let Some(at) = colony.state(world, grid) else {
-            return;
-        };
-        let most = world.get::<PathGrid>(grid).map_or(0, |grid| grid.room_most);
-        let state = &mut colony.grids[at];
-        let Some(source) = Source::of(world, grid, Some(state.width), state.footprints.clone())
-        else {
-            return;
-        };
-        let side = SIDE as usize;
-        // By region of a chunk: 0 not yet asked, 1 outdoors, 2 not.
-        let mut found = [0u8; crate::tile_world::AREA];
-        for (key, mask) in chunks.iter_mut() {
-            if source.outside(*key) {
-                continue;
-            }
-            let slot = state.regions.made(*key, &source);
-            let cells = *state.regions.chunk(slot).cells;
-            let [left, top] = chunk_corner(*key);
-            found.fill(0);
-            for (place, &local) in cells.iter().enumerate() {
-                if local == self::regions::NONE {
-                    continue;
-                }
-                let asked = &mut found[usize::from(local)];
-                if *asked == 0 {
-                    let tile = [left + (place % side) as i64, top + (place / side) as i64];
-                    let room = (state.rooms).room_at(&mut state.regions, &source, tile, most);
-                    *asked = if room == RoomAt::Outdoors { 1 } else { 2 };
-                }
-                if *asked == 1 {
-                    mask[place / 64] |= 1 << (place % 64);
-                }
-            }
-        }
-    });
-}
-
-/// Room invalidations accumulated for [`TileFields`](crate::TileFields) since the last drain.
-pub(crate) struct RoomChanges {
-    /// Process-unique nonzero generation of the grid's [`Rooms`] cache.
-    pub(crate) reset: u64,
-    /// Whether the buffered chunk list overflowed or tracking just started.
-    pub(crate) overflow: bool,
-}
-
-/// Drains into `out` the chunks whose rooms were invalidated on `grid` since the last call.
-///
-/// Returns `None` if `grid` has no [`PathGrid`].
-pub(crate) fn take_room_changes(
-    world: &mut World,
-    grid: Entity,
-    out: &mut Vec<ChunkKey>,
-) -> Option<RoomChanges> {
-    out.clear();
-    world.get::<PathGrid>(grid)?;
-    added(world);
-    world
-        .resource_scope(|world, colony: &mut Colony| {
-            let at = colony.state(world, grid)?;
-            let state = &mut colony.grids[at];
-            let reset = state.rooms_reset;
-            if !state.track_fields {
-                state.track_fields = true;
-                state.fields_affected.clear();
-                state.fields_overflow = false;
-                return Some(RoomChanges {
-                    reset,
-                    overflow: true,
-                });
-            }
-            let overflow = state.fields_overflow;
-            state.fields_overflow = false;
-            if !overflow && !state.fields_affected.is_empty() {
-                out.extend_from_slice(&state.fields_affected);
-                state.fields_affected.clear();
-                out.sort_unstable_by_key(|&[x, y]| (y, x));
-                out.dedup();
-            } else {
-                state.fields_affected.clear();
-            }
-            Some(RoomChanges { reset, overflow })
-        })
-        .flatten()
 }
 
 /// What changed in a tile world's rooms since [`GridRooms::sync`] last ran.
@@ -1502,5 +1856,53 @@ impl GridRooms {
     #[doc(hidden)]
     pub fn trim(&mut self, most: usize) {
         self.state.regions.trim(most);
+    }
+
+    /// Fills the mask beside each chunk of `chunks` with which of its tiles are outdoors (ignoring
+    /// solid footprints, bounded only by walls and doors): a bit a tile, row by row from the least
+    /// bit. Leaves every mask clear if its grid has no [`PathGrid`] or [`TileWorld`].
+    pub(crate) fn outdoors(&mut self, world: &World, chunks: &mut [(ChunkKey, [u64; 16])]) {
+        for (_, mask) in chunks.iter_mut() {
+            *mask = [0; 16];
+        }
+        let grid = self.state.entity;
+        let Some(most) = world.get::<PathGrid>(grid).map(|path| path.room_most) else {
+            return;
+        };
+        let state = &mut self.state;
+        let Some(source) = Source::of(world, grid, None, TileEdits::default()) else {
+            return;
+        };
+        let side = SIDE as usize;
+        // By region of a chunk: 0 not yet asked, 1 outdoors, 2 not.
+        let mut found = [0u8; crate::tile_world::AREA];
+        for (key, mask) in chunks.iter_mut() {
+            if source.outside(*key) {
+                continue;
+            }
+            let slot = state.regions.made(*key, &source);
+            let cells = *state.regions.chunk(slot).cells;
+            let [left, top] = chunk_corner(*key);
+            found.fill(0);
+            for (place, &local) in cells.iter().enumerate() {
+                if local == self::regions::NONE {
+                    continue;
+                }
+                let asked = &mut found[usize::from(local)];
+                if *asked == 0 {
+                    let tile = [left + (place % side) as i64, top + (place / side) as i64];
+                    let room = (state.rooms).room_at(&mut state.regions, &source, tile, most);
+                    *asked = if room == RoomAt::Outdoors { 1 } else { 2 };
+                }
+                if *asked == 1 {
+                    mask[place / 64] |= 1 << (place % 64);
+                }
+            }
+        }
+    }
+
+    /// The bytes its regions and cached tile state hold.
+    pub(crate) fn bytes(&self) -> usize {
+        self.state.bytes()
     }
 }

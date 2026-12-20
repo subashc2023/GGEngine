@@ -137,8 +137,16 @@ impl Type {
 }
 
 /// A named type's place among [`Types`]', in description order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeIndex(u32);
+
+impl TypeIndex {
+    /// Zero-based position among [`Types`].
+    #[inline]
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
 /// A struct or enum, as reflection describes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1001,6 +1009,11 @@ impl Types {
     /// The type named `name`, if there's one.
     pub fn find(&self, name: &str) -> Option<TypeIndex> {
         self.by_name.get(name).copied()
+    }
+
+    /// The type described for Rust `type_id`, if there's one.
+    pub(crate) fn find_type(&self, type_id: TypeId) -> Option<TypeIndex> {
+        self.by_type.get(&type_id).copied()
     }
 
     /// The description of the type `index` names.

@@ -318,7 +318,12 @@ pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawVa
         }
         Err(failure) => return Err(failure),
     };
-    let (pid, keys) = (client.welcome().pid, client.welcome().keys);
+    let (pid, keys, protocol) = (
+        client.welcome().pid,
+        client.welcome().keys,
+        client.welcome().protocol,
+    );
+    let params = compat_params(method, params, protocol);
     // A game of an older engine ignores keys.
     if !gg_api::changes(method) || !keys {
         let answered = client.call(method, params);
@@ -348,6 +353,18 @@ pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawVa
         }
         answered => answered.map_err(|failure| waits(pick, method, failure)),
     }
+}
+
+/// Strips parameters newer than the connected engine's `protocol` so older engines accept the
+/// request and `gg` falls back to client-side post-processing.
+fn compat_params(method: &str, mut params: Value, protocol: Option<u32>) -> Value {
+    if matches!(method, "entities" | "entity")
+        && protocol.is_none_or(|protocol| protocol < 9)
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("children");
+    }
+    params
 }
 
 /// Whether `failure` leaves a call unanswered. The game may still have taken such a call.
@@ -717,9 +734,13 @@ pub(crate) fn fewer_children(answer: &str, one: bool, most: usize) -> String {
         let Some(ids) = ids.filter(|ids| ids.len() > most) else {
             return false;
         };
+        let existing_more = entity
+            .get("children_more")
+            .and_then(|more| more.get().parse::<usize>().ok())
+            .unwrap_or(0);
         let kept: Vec<&str> = ids[..most].iter().map(|id| id.get()).collect();
         entity.insert("children".to_owned(), raw(format!("[{}]", kept.join(","))));
-        let more = (ids.len() - most).to_string();
+        let more = existing_more.saturating_add(ids.len() - most).to_string();
         entity.insert("children_more".to_owned(), raw(more));
         true
     };
@@ -1076,6 +1097,33 @@ mod tests {
             assert_eq!(listed["children_more"], 1);
         }
         assert_eq!(fewer_children("not JSON", false, 1), "not JSON");
+
+        // Additive on an existing `children_more` already reported by the server.
+        let precapped = format!(
+            r#"{{"id":"{}","name":"Level","parent":null,"children":["{}","{}","{}"],"children_more":7,"components":{{}}}}"#,
+            ids[0], ids[0], ids[1], ids[2]
+        );
+        let recut: Value =
+            serde_json::from_str(&fewer_children(&precapped, true, 1)).expect("JSON");
+        assert_eq!(recut["children"], json!([ids[0]]));
+        assert_eq!(recut["children_more"], json!(9));
+    }
+
+    /// `compat_params` sends `children` to protocol >= 9 engines and strips it for older engines.
+    #[test]
+    fn compat_params_gates_children_cap_on_protocol_9() {
+        for method in ["entities", "entity"] {
+            let params = json!({"id": "Hero", "children": 16});
+            assert_eq!(
+                compat_params(method, params.clone(), None),
+                json!({"id": "Hero"})
+            );
+            assert_eq!(
+                compat_params(method, params.clone(), Some(8)),
+                json!({"id": "Hero"})
+            );
+            assert_eq!(compat_params(method, params.clone(), Some(9)), params);
+        }
     }
 
     #[test]

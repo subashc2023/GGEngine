@@ -398,7 +398,7 @@ mod tests {
             if let Some(value) = held {
                 cx.player.queued.push(PlayerInput::Action {
                     player: 0,
-                    action: "Rewind".to_owned(),
+                    action: "Rewind".into(),
                     value,
                 });
             }

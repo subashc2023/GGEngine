@@ -1612,7 +1612,7 @@ mod tests {
         let app = || App::new("Acting").layer(Walker);
         let act = |action: &str, x| PlayerInput::Action {
             player: 0,
-            action: action.to_owned(),
+            action: action.into(),
             value: Vec2::new(x, 0.0),
         };
         let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 8], |_, cx, ticks| {

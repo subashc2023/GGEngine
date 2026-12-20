@@ -835,8 +835,8 @@ impl Layer for Game {
         self.tell(cx.input().cursor(), cx.view());
         if let Some(action) = &self.prompt {
             let (title, text) = self.asks(action);
-            let no_save = self.save_disabled();
-            if let Some(choice) = file::prompt(ui.egui(), &title, &text, no_save) {
+            let save_mode = self.prompt_save_mode(action);
+            if let Some(choice) = file::prompt(ui.egui(), &title, &text, save_mode) {
                 self.answer(choice);
             }
         }
@@ -858,9 +858,9 @@ impl Layer for Game {
                 None => {}
             }
         }
-        // A close granted: a switch to another project goes now. Otherwise the editor's close is
-        // made again to go ahead.
-        if self.closing == Closing::Granted {
+        // A close granted (or kept for recovery): a switch to another project goes now. Otherwise
+        // the editor's close is made again to go ahead.
+        if self.closing.closes() {
             match self.switching.take() {
                 Some(dir) => self.switch(cx, dir, None),
                 None => ui
@@ -895,6 +895,22 @@ impl Layer for Game {
 }
 
 impl Game {
+    /// How the unsaved-edits prompt offers its first action for `action`.
+    ///
+    /// On close while no game serves, offers "Keep for recovery" instead of a disabled Save. While
+    /// stopped at a breakpoint, keeps Save disabled so the user knows to resume before saving.
+    pub(super) fn prompt_save_mode(&self, action: &Action) -> file::SaveMode<'static> {
+        if *action == Action::Close && self.talker.is_none() {
+            file::SaveMode::KeepForRecovery(
+                "Close without discarding the snapshot so the next launch can recover these edits",
+            )
+        } else if let Some(why) = self.save_disabled() {
+            file::SaveMode::Disabled(why)
+        } else {
+            file::SaveMode::Enabled
+        }
+    }
+
     /// Why the unsaved-edits prompt can't offer Save, or `None` when it can.
     pub(super) fn save_disabled(&self) -> Option<&'static str> {
         if self.talker.is_none() {
@@ -1023,6 +1039,7 @@ mod detach_tests {
             (Closing::Checking(false), ""),
             (Closing::Checking(true), ""),
             (Closing::Prompting, ""),
+            (Closing::Kept, ""),
             (Closing::Granted, "discard\n"),
         ] {
             // Game::detach

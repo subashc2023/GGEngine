@@ -1142,7 +1142,13 @@ impl Changed {
 #[cfg(feature = "dev")]
 fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
     let entity = linked.entity;
-    let transform = kept(*world.get::<Transform>(entity)?, linked.transform);
+    let Some(&transform) = world.get::<Transform>(entity) else {
+        return Some(Changed::gone(entity));
+    };
+    if world.get::<RigidBody3D>(entity).is_none() || !matches!(world.parent(entity), Ok(None)) {
+        return Some(Changed::gone(entity));
+    }
+    let transform = kept(transform, linked.transform);
     let scale = transform.scale;
     let box_collider = world.get::<BoxCollider3D>(entity).copied();
     let box_collider = kept_collider(box_collider, linked.box_collider);
@@ -1188,7 +1194,15 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
 #[cfg(feature = "dev")]
 fn changed_character(rapier: &Rapier, character: &Character, world: &World) -> Option<Changed> {
     let entity = character.entity;
-    let transform = kept(*world.get::<Transform>(entity)?, character.transform);
+    let Some(&transform) = world.get::<Transform>(entity) else {
+        return Some(Changed::gone(entity));
+    };
+    if world.get::<CharacterController3D>(entity).is_none()
+        || !matches!(world.parent(entity), Ok(None))
+    {
+        return Some(Changed::gone(entity));
+    }
+    let transform = kept(transform, character.transform);
     let capsule = world.get::<CapsuleCollider3D>(entity).copied();
     let capsule = kept_collider(capsule, Some(character.capsule));
     let same = capsule == Some(character.capsule);
@@ -2510,5 +2524,96 @@ mod tests {
         loaded.insert_resource(Physics3D::load(&text, &snapshot).expect("loaded"));
         assert!(loaded.contact_events().eq(snapshot.contact_events()));
         assert_eq!(events(&mut loaded, 90), went, "loaded");
+    }
+
+    /// `touching` drops stale contacts immediately when a 3D body or character loses its
+    /// `Transform`, `RigidBody3D`, or `CharacterController3D`, or is reparented, queried from both
+    /// sides before the next step.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn touching_drops_stale_contacts_on_component_removal_or_reparent() {
+        let touching = |world: &World, entity| crate::physics::touching(world, entity);
+        let overlap_sensor = |world: &mut World, y: f64| {
+            let at = Transform {
+                translation: DVec3::new(0.0, y, 0.0),
+                scale: Vec3::new(4.0, 1.0, 4.0),
+                ..Transform::IDENTITY
+            };
+            let body = RigidBody3D {
+                body_type: BodyType::Static,
+                ..RigidBody3D::default()
+            };
+            let sensor = BoxCollider3D {
+                sensor: true,
+                ..BoxCollider3D::default()
+            };
+            world.spawn((at, body, sensor))
+        };
+
+        // Dynamic 3D body resting on a floor and overlapping a sensor.
+        let body_world = || {
+            let mut world = World::default();
+            let ground = floor(&mut world);
+            let sensor = overlap_sensor(&mut world, 1.0);
+            let dropped = crate_at(&mut world, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY);
+            step(&mut world, 30);
+            assert!(touching(&world, dropped).contains(&(ground, false)));
+            assert!(touching(&world, dropped).contains(&(sensor, true)));
+            assert_eq!(touching(&world, ground), [(dropped, false)]);
+            assert_eq!(touching(&world, sensor), [(dropped, true)]);
+            (world, ground, sensor, dropped)
+        };
+        for case in 0..3 {
+            let (mut world, ground, sensor, dropped) = body_world();
+            match case {
+                0 => {
+                    world.remove::<Transform>(dropped).expect("alive");
+                }
+                1 => {
+                    world.remove::<RigidBody3D>(dropped).expect("alive");
+                }
+                _ => {
+                    let parent = world.spawn(Transform::IDENTITY);
+                    world.set_parent(dropped, Some(parent)).expect("alive");
+                }
+            }
+            assert_eq!(touching(&world, dropped), [], "body case {case}");
+            assert_eq!(touching(&world, ground), [], "floor case {case}");
+            assert_eq!(touching(&world, sensor), [], "sensor case {case}");
+        }
+
+        // 3D character standing on a floor and overlapping a sensor.
+        let char_world = || {
+            let mut world = World::default();
+            let ground = floor(&mut world);
+            let sensor = overlap_sensor(&mut world, 1.5);
+            let walker = super::character::tests::character(&mut world, Vec3::new(0.0, 1.52, 0.0));
+            step(&mut world, 30);
+            assert!(touching(&world, walker).contains(&(ground, false)));
+            assert!(touching(&world, walker).contains(&(sensor, true)));
+            assert_eq!(touching(&world, ground), [(walker, false)]);
+            assert_eq!(touching(&world, sensor), [(walker, true)]);
+            (world, ground, sensor, walker)
+        };
+        for case in 0..3 {
+            let (mut world, ground, sensor, walker) = char_world();
+            match case {
+                0 => {
+                    world.remove::<Transform>(walker).expect("alive");
+                }
+                1 => {
+                    world
+                        .remove::<CharacterController3D>(walker)
+                        .expect("alive");
+                }
+                _ => {
+                    let parent = world.spawn(Transform::IDENTITY);
+                    world.set_parent(walker, Some(parent)).expect("alive");
+                }
+            }
+            assert_eq!(touching(&world, walker), [], "character case {case}");
+            assert_eq!(touching(&world, ground), [], "char floor case {case}");
+            assert_eq!(touching(&world, sensor), [], "char sensor case {case}");
+        }
     }
 }
