@@ -17,6 +17,7 @@ data {
         { key: bye, label: "Nothing today" }
     ]
 }
+wasd: true
 
 // A strip along the view's foot, tall enough for four choices, so it never grows as they come.
 style speech {
@@ -37,10 +38,17 @@ row { anchor: end start; margin: $margin.x $margin.y; gap: $space.xl
 
 if speaker != "" {
     row { style: speech
-        column { width: fill 2; gap: $space.s
+        column { width: fill 2; height: fill; gap: $space.s
             text "{speaker}" { style: hud.label; text.color: $color.text.dim }
             text "{line}" {
                 width: fill; text.size: $type.item; text.line: 1.4; wrap: true; reveal: {shown} }
+            if choosing {
+                spacer
+                row choice_prompts { style: fade; gap: $space.l
+                    Prompt prompt_move { control: move; label: "Navigate" }
+                    Prompt prompt_confirm { control: confirm; label: "Select" }
+                }
+            }
         }
         column { width: fill; height: fill; align: end end
             if choosing {

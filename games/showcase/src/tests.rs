@@ -2003,6 +2003,11 @@ fn the_talk_scenes_hero_shops_at_miras_stall_by_keys() {
         Value::F64(5.0),
         "40 a second, for 8 ticks"
     );
+    assert_eq!(
+        ui.rect(&mut cx, "choice_prompts"),
+        None,
+        "choice prompts wait for choices"
+    );
     press(&mut showcase, &mut cx, Key::Space);
     run(&mut showcase, &mut cx, 1);
     let whole = "Welcome to my stall, traveller! Everything here came in on this morning's cart, \
@@ -2016,6 +2021,17 @@ fn the_talk_scenes_hero_shops_at_miras_stall_by_keys() {
     run(&mut showcase, &mut cx, 96);
     assert_eq!(text(field(&cx, "line")), "menu");
     assert_eq!(field(&cx, "choosing"), Value::Bool(true));
+    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice:potion"));
+    for name in ["prompt_move", "prompt_confirm"] {
+        let shown = ui.rect(&mut cx, name);
+        assert!(
+            shown.is_some_and(|rect| rect.size.x > 0.0 && rect.size.y > 0.0),
+            "{name} shows while choosing: {shown:?}"
+        );
+    }
+    press(&mut showcase, &mut cx, Key::KeyS);
+    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice:sword"));
+    press(&mut showcase, &mut cx, Key::KeyW);
     assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice:potion"));
 
     press(&mut showcase, &mut cx, Key::Enter);

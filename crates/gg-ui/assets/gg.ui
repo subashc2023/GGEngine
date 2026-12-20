@@ -569,8 +569,8 @@ style footer { padding: 0 $space.s $margin.x $space.s; gap: $space.l; fill: $col
 style footer.end { width: 6em; height: fill; fill: across $color.shade.end $color.shade }
 
 // A page's prompts at the view's lower right, inside the title-safe area, each there if it's given a
-// label. All but confirm's can be clicked: a click confirms whatever it's on.
-component Footer(confirm = "", back = "", alt = "", tabs = "") {
+// label. All but move's and confirm's can be clicked: a click confirms whatever it's on.
+component Footer(confirm = "", back = "", alt = "", tabs = "", move = "") {
     row { style: fade; anchor: end end; margin: 0 0 0 $margin.y
         stack { style: footer.end }
         row { style: footer
@@ -580,6 +580,7 @@ component Footer(confirm = "", back = "", alt = "", tabs = "") {
                     PromptButton footer-next { control: next; label: {tabs} }
                 }
             }
+            if move != "" { Prompt { control: move; label: {move} } }
             if alt != "" { PromptButton footer-alt { control: alt; label: {alt} } }
             if confirm != "" { Prompt { control: confirm; label: {confirm} } }
             if back != "" { PromptButton footer-back { control: back; label: {back} } }

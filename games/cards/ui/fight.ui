@@ -29,6 +29,7 @@ data {
     ]
 }
 focus: hand
+wasd: true
 
 // All there is of a side, which jolts as its health changes.
 style side {
@@ -106,7 +107,7 @@ column { style: side; anchor: center start; margin: 0 220; width: 680; watch: {e
 // The hand and the player make way for the outcome, whose button takes the focus as it shows.
 if outcome == "" {
     // As wide as a hand of six. In ems, so that it all grows with the player's text size.
-    column { anchor: center end; margin: $space.l $space.xl; width: 36.4em; gap: $space.xl
+    column { anchor: center end; margin: $space.l $space.l; width: 36.4em; gap: $space.l
         row { width: fill; gap: $space.xl; align: start end
             column { style: side; watch: {hp}
                 Gauge { label: "You"; value: {hp}; max: {most}; low: {hp <= 10}; style: health
@@ -136,6 +137,10 @@ if outcome == "" {
                 }
             }
         }
+        row hand_prompts { style: fade; width: fill; align: center center; gap: $space.l
+            Prompt prompt_move { control: move; label: "Navigate" }
+            Prompt prompt_confirm { control: confirm; label: "Play" }
+        }
     }
 } else {
     stack { style: shade.page }
@@ -145,4 +150,5 @@ if outcome == "" {
         }
         button again "Play again"
     }
+    Footer { confirm: "Select" }
 }

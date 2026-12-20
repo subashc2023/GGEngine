@@ -68,6 +68,8 @@ impl Assets for Host {
         });
         match prompt {
             Prompt::Control(control) => into.push_str(&format!("{control:?}")),
+            Prompt::Move { wasd: true } => into.push_str("Move(wasd)"),
+            Prompt::Move { wasd: false } => into.push_str("Move"),
             Prompt::Action(action) => into.push_str(action),
         }
         matches!(prompt, Prompt::Action(action) if action.starts_with("drawn"))
@@ -440,7 +442,7 @@ impl Growing<'_> {
                 let named = self.says(Some(*expr), item);
                 let prompt = match written.does {
                     Does::Action(_) => Prompt::Action(&named),
-                    _ => Prompt::Control(crate::Control::named(&named).expect("a control")),
+                    _ => Prompt::control(&named, self.template.wasd).expect("a control"),
                 };
                 let mut text = String::new();
                 let _ = self.host.prompt(prompt, Device::Keys, &mut text);

@@ -225,6 +225,34 @@ fn a_misspelled_token_of_a_theme_warns() {
     }
 }
 
+/// Interactive UIs without navigation or confirmation prompts warn with `ui.no_prompts`, and
+/// `prompts: none` or a `Footer`/`Prompt` silences it.
+#[test]
+fn an_interactive_ui_without_prompts_warns() {
+    let game = lantern("no-prompts");
+    game.write(
+        "ui/menu.ui",
+        "column { button play \"Play\"; button quit \"Quit\" }\n",
+    );
+    let warned = game.check(&["ui/menu.ui"]);
+    assert_eq!(warned.places(), ["ui/menu.ui:1:1 ui.no_prompts"]);
+    assert_eq!(warned.faults[0]["level"], "warning");
+    assert_eq!(
+        (&warned.whole["faults"], &warned.whole["warnings"]),
+        (&0.into(), &1.into())
+    );
+    assert_eq!(
+        (&warned.whole["ui_check"], warned.exit),
+        (&"passed".into(), Some(0))
+    );
+
+    game.write(
+        "ui/menu.ui",
+        "prompts: none\ncolumn { button play \"Play\"; button quit \"Quit\" }\n",
+    );
+    game.check(&["ui/menu.ui"]).passes();
+}
+
 /// A game's `ui/gg.ui` is the library in place of the engine's, and its files may use the engine's
 /// screens.
 #[test]
@@ -283,6 +311,23 @@ fn the_engines_files_pass() {
     hud.passes();
     let note = hud.whole["note"].as_str().expect("a note");
     assert!(note.contains("`--project`"), "{note}");
+}
+
+/// Every workspace game's UI files and themes pass `gg ui check` with zero faults and zero
+/// warnings.
+#[test]
+fn the_workspace_games_pass_without_warnings() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for game in [
+        "games/showcase",
+        "games/cards",
+        "games/platformer",
+        "games/topdown",
+        "games/tps",
+    ] {
+        let project = workspace.join(game);
+        check(&project, &[]).passes();
+    }
 }
 
 /// Each common mistake is told where it is, with what to write instead.

@@ -41,4 +41,6 @@ gg_diag::codes! {
     UI_UNBOUND = "ui.unbound";
     /// Focus or a value asked of a node whose kind takes no focus or holds no value.
     UI_WRONG_KIND = "ui.wrong_kind";
+    /// A UI file has focusable controls without prompts showing how to navigate or confirm them.
+    UI_NO_PROMPTS = "ui.no_prompts";
 }

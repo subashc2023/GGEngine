@@ -19,7 +19,7 @@ pub(crate) struct File {
     pub(crate) source: Text,
     pub(crate) uses: Vec<Word>,
     pub(crate) data: Vec<Datum>,
-    /// `focus` and `wasd`.
+    /// `focus`, `wasd` and `prompts`.
     pub(crate) props: Vec<Assign>,
     pub(crate) styles: Vec<Style>,
     pub(crate) components: Vec<Component>,

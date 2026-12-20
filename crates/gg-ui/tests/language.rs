@@ -583,6 +583,86 @@ fn a_theme_s_misspelled_token_is_warned_of() {
     assert!(Library::new().warnings().is_empty());
 }
 
+/// Interactive UIs without prompts warn unless opted out with `prompts: none`, while HUDs,
+/// style/component libraries, and files with prompts stay quiet.
+#[test]
+fn an_interactive_ui_without_prompts_is_warned_of() {
+    let warnings = |file: &str| {
+        let mut library = Library::new();
+        let loaded = library.load("test.ui", file, &mut none());
+        loaded.unwrap_or_else(|found| panic!("{}\n{file}", said(&found)));
+        library.warnings()
+    };
+
+    // Single focusable button without prompts warns about `confirm`.
+    let one = warnings("button ok \"OK\"");
+    assert_eq!(one.len(), 1, "{}", said(&one));
+    assert_eq!(one[0].code, codes::UI_NO_PROMPTS);
+    assert!(one[0].message.contains("`confirm`"), "{}", one[0].message);
+
+    // Multiple focusable controls without prompts warn about both `move` and `confirm`.
+    let many = warnings("column { button a \"A\"; button b \"B\" }");
+    assert_eq!(many.len(), 1, "{}", said(&many));
+    assert_eq!(many[0].code, codes::UI_NO_PROMPTS);
+    assert!(
+        many[0].message.contains("`move`") && many[0].message.contains("`confirm`"),
+        "{}",
+        many[0].message
+    );
+
+    // A `for` loop containing a focusable button counts as multiple focusable controls.
+    let listed = warnings(
+        "data { items: [{ key: 1, label: \"A\" }] }
+         column { for item in items { button row \"{item.label}\" } }",
+    );
+    assert_eq!(listed.len(), 1, "{}", said(&listed));
+    assert_eq!(listed[0].code, codes::UI_NO_PROMPTS);
+    assert!(
+        listed[0].message.contains("`move`"),
+        "{}",
+        listed[0].message
+    );
+
+    // A Footer that omits `confirm` does not satisfy the confirm-prompt check.
+    let back_only = warnings("column { button ok \"OK\" }\nFooter { back: \"Back\" }");
+    assert_eq!(back_only.len(), 1, "{}", said(&back_only));
+    assert_eq!(back_only[0].code, codes::UI_NO_PROMPTS);
+
+    // A modal focus trap with multiple controls warns if `wasd: true` is omitted.
+    let trap = warnings(
+        "column { focus: group trap; button a \"A\"; button b \"B\" }
+         Footer { confirm: \"Select\" }",
+    );
+    assert_eq!(trap.len(), 1, "{}", said(&trap));
+    assert_eq!(trap[0].code, codes::UI_NO_PROMPTS);
+    assert!(
+        trap[0].message.contains("`wasd: true`"),
+        "{}",
+        trap[0].message
+    );
+
+    // Satisfied files stay quiet.
+    for quiet in [
+        "button ok \"OK\"\nPrompt { control: confirm; label: \"OK\" }",
+        "column { button a \"A\"; button b \"B\" }\nFooter { confirm: \"Select\" }",
+        "data { confirm: \"Select\" }\nbutton ok \"OK\"\nFooter { confirm: {confirm} }",
+        "wasd: true\ncolumn { focus: group trap; button a \"A\"; button b \"B\" }\nFooter { confirm: \"Select\" }",
+        "prompts: none\ncolumn { button a \"A\"; button b \"B\" }",
+        "text \"Score 10\"\nbutton back \"Back\" { control: back }",
+        "style card { padding: 8 }\ncomponent Item(label) { button item \"{label}\" }",
+    ] {
+        let found = warnings(quiet);
+        assert!(found.is_empty(), "{quiet}\n{}", said(&found));
+    }
+
+    // Invalid `prompts` value is refused.
+    refused(
+        "prompts: «yes»\nbutton ok \"OK\"",
+        codes::UI_BAD_VALUE,
+        "`none`",
+    );
+}
+
 /// The brace told of is the one whose block ends at the wrong indentation, not the file's last.
 #[test]
 fn a_brace_left_open_is_told_where_it_opens() {
@@ -850,7 +930,7 @@ fn properties_on_the_wrong_thing_are_refused() {
         ("style a { enter { «width»: 8 } }", "doesn't move"),
         ("style a { enter { «sweep»: 1 } }", "in a `pulse`"),
         ("style a { «transition.width»: none }", "doesn't move"),
-        ("«gap»: 8", "`focus` and `wasd`"),
+        ("«gap»: 8", "`focus`, `wasd` and `prompts`"),
         ("text t \"x\" { «row» }", "holds no nodes"),
         ("row «\"x\"»", "put a `text` by it"),
         ("image «\"a.png\"» { source: \"a.png\" }", "its `source`"),

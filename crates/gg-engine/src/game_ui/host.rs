@@ -295,6 +295,7 @@ impl gg_ui::Assets for Found<'_> {
         };
         match prompt {
             Prompt::Control(control) => write_control(control, pads, into),
+            Prompt::Move { wasd } => write_move(wasd, pads, into),
             Prompt::Action(name) => {
                 let mut bound = self.bindings.bound().iter();
                 let action = bound.find(|bound| bound.name == name);
@@ -321,18 +322,20 @@ fn write_control(control: Control, pads: Option<PadKind>, into: &mut String) -> 
             Source::PadButton(PadButton::LeftShoulder),
         ],
         Control::Alt => [Source::Key(Key::KeyR), Source::PadButton(PadButton::North)],
-        Control::Move => {
-            return match pads {
-                None => {
-                    into.push_str(ARROWS);
-                    false
-                }
-                Some(_) => draw(Icon::DPad([true; 4]), into),
-            };
-        }
     };
     let source = if pads.is_some() { button } else { key };
     write_sources(std::iter::once(source), pads, into)
+}
+
+/// Writes what's on the keys or D-pad for focus navigation. Returns whether it wrote a picture.
+fn write_move(wasd: bool, pads: Option<PadKind>, into: &mut String) -> bool {
+    match pads {
+        None => {
+            into.push_str(if wasd { WASD_OR_ARROWS } else { ARROWS });
+            false
+        }
+        Some(_) => draw(Icon::DPad([true; 4]), into),
+    }
 }
 
 /// Draws `icon`, one of the engine's. Returns that it did.
@@ -364,6 +367,7 @@ fn write_sources(
 }
 
 const ARROWS: &str = "Arrows";
+const WASD_OR_ARROWS: &str = "WASD / Arrows";
 
 /// Writes the first of `slots`' bindings that's on a pad of kind `pads`, or on the keyboard and
 /// mouse. Returns whether it wrote pictures.

@@ -85,13 +85,28 @@ pub trait Assets {
 /// What a `prompt` node is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prompt<'a> {
-    /// A control of every UI.
+    /// A discrete control of every UI: `confirm`, `back`, `next`, `previous` or `alt`.
     Control(Control),
+    /// Focus navigation (`move`), with whether the UI's file also accepts W, A, S and D.
+    Move { wasd: bool },
     /// A game's action, by its name.
     Action(&'a str),
 }
 
-/// A control of every UI, as the `control` of a prompt or a button names it.
+impl Prompt<'_> {
+    /// Every control name a `prompt`'s `control` property accepts.
+    pub const CONTROLS: [&'static str; 6] = ["confirm", "back", "next", "previous", "alt", "move"];
+
+    /// The prompt a `control` property names in a file whose `wasd` flag is `wasd`.
+    pub fn control(name: &str, wasd: bool) -> Option<Self> {
+        match name {
+            "move" => Some(Self::Move { wasd }),
+            name => Control::named(name).map(Self::Control),
+        }
+    }
+}
+
+/// A discrete control of every UI, as the `control` of a prompt or a button names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Confirm,
@@ -99,18 +114,16 @@ pub enum Control {
     Next,
     Previous,
     Alt,
-    Move,
 }
 
 impl Control {
-    /// Every control by its name in a file.
-    pub const NAMED: [(&'static str, Self); 6] = [
+    /// Every discrete control by its name in a file.
+    pub const NAMED: [(&'static str, Self); 5] = [
         ("confirm", Self::Confirm),
         ("back", Self::Back),
         ("next", Self::Next),
         ("previous", Self::Previous),
         ("alt", Self::Alt),
-        ("move", Self::Move),
     ];
 
     /// The control a file calls `name`.

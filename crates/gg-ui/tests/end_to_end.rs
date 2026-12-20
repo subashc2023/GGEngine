@@ -1430,6 +1430,33 @@ fn a_footer_s_prompts_can_be_clicked() {
     stage.assert_no_warnings();
 }
 
+/// A footer's `move` prompt shows only when given a label, and reflects `wasd`.
+#[test]
+fn a_footer_shows_its_move_prompt_when_given() {
+    let mut without = Stage::new(
+        None,
+        r#"focus: play
+        column { button play "Play" { style: menu.item } }
+        Footer { confirm: "Select" }"#,
+    );
+    without.run(10);
+    assert!(without.text("Navigate").is_none());
+    assert!(without.text("Arrows").is_none());
+
+    let mut with = Stage::new(
+        None,
+        r#"wasd: true
+        focus: play
+        column { button play "Play" { style: menu.item } }
+        Footer { move: "Navigate"; confirm: "Select" }"#,
+    );
+    with.run(10);
+    assert!(with.text("Navigate").is_some(), "move label shows");
+    assert!(with.text("WASD / Arrows").is_some(), "wasd move cap shows");
+    assert!(with.text("Select").is_some(), "confirm label shows");
+    with.assert_no_warnings();
+}
+
 /// Next and Previous press the buttons that have them, and a row of tabs that scrolls keeps the
 /// chosen one in view though none has the focus, as the player's text grows too.
 #[test]

@@ -426,10 +426,13 @@ impl Uis {
         if !std::mem::take(changed) {
             return;
         }
-        let found = self
+        let found: Vec<Diagnostic> = self
             .library
             .as_ref()
-            .map_or_else(Vec::new, Library::warnings);
+            .map_or_else(Vec::new, Library::warnings)
+            .into_iter()
+            .filter(|one| one.code == gg_ui::codes::UI_NO_TOKEN)
+            .collect();
         let known = |one: &Diagnostic| told.iter().any(|known| known.message == one.message);
         for one in found.iter().filter(|one| !known(one)) {
             warn_at(one, "the theme is taken as it is");

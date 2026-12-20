@@ -456,9 +456,15 @@ impl<'a> Weaver<'a> {
                 "wasd" => {
                     self.out.wasd = self.literal_flag(assign, &env, diags).unwrap_or_default();
                 }
+                "prompts" => {
+                    self.out.no_prompts = self
+                        .choice(assign, "`none`", &[("none", true)], &env, diags)
+                        .unwrap_or_default();
+                }
                 _ => {
                     let message = format!(
-                        "a file itself takes only `focus` and `wasd`: `{}` goes in a node's braces",
+                        "a file itself takes only `focus`, `wasd` and `prompts`: `{}` goes in a \
+                         node's braces",
                         brief(&name.text)
                     );
                     diags.add(&file.source, name.span, codes::UI_BAD_PROPERTY, message);

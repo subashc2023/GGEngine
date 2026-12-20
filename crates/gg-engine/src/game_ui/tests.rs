@@ -867,6 +867,22 @@ fn prompts_follow_the_device_and_the_player_s_bindings() {
     assert_eq!(painted(&game.cx), keys("K"));
 }
 
+/// A `move` prompt names WASD beside the arrows when its file takes them, and stays the D-pad on a
+/// pad.
+#[test]
+fn move_prompt_names_wasd_when_the_file_takes_it() {
+    let text = "wasd: true\nprompt { control: move }";
+    let (mut game, _) = Game::new("ui-prompts-wasd", text);
+    game.frames(1);
+    assert_eq!(painted(&game.cx), vec!["WASD / Arrows"]);
+
+    game.cx.player.devices.know(&[crate::PadKind::Xbox]);
+    game.send(&[pad(PadButton::Select, true)]);
+    game.frames(1);
+    let drawn: Vec<String> = painted(&game.cx).into_iter().map(icons::spelled).collect();
+    assert_eq!(drawn, vec!["[D-Pad]"]);
+}
+
 /// The player's text size and reduced motion reach every UI.
 #[test]
 fn the_player_s_settings_reach_every_ui() {

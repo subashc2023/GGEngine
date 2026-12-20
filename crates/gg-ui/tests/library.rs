@@ -147,7 +147,7 @@ fn every_component_is_there_by_name() {
          Prompt { action: \"jump\"; label: \"Jump\" }",
         "ActionRow { action: \"jump\"; label: \"Jump\" }",
         "PromptButton leave { control: back; label: \"Leave\" }",
-        "Footer { confirm: \"Change\"; back: \"Back\"; alt: \"Reset\"; tabs: \"Tab\" }",
+        "Footer { confirm: \"Change\"; back: \"Back\"; alt: \"Reset\"; tabs: \"Tab\"; move: \"Navigate\" }",
         "data { gold: 3 }
          Stat { label: \"Gold\"; value: {gold} }
          Stat { label: \"Time\"; value: \"{gold:time}\"; align: end }",

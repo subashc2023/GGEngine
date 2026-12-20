@@ -272,4 +272,33 @@ mod tests {
         assert_eq!(fight.discard, [Dealt { id, card }]);
         assert_eq!(fight.hand.len(), HAND - 1);
     }
+
+    /// The hand shows navigation and confirm prompts and moves focus with W/A/S/D.
+    #[test]
+    fn hand_navigation_uses_wasd_and_shows_prompts() {
+        let (mut cx, mut game, _) = started();
+        let ui = game.ui.expect("the UI");
+        for name in ["prompt_move", "prompt_confirm"] {
+            let rect = ui
+                .rect(&mut cx, name)
+                .unwrap_or_else(|| panic!("{name} shows"));
+            assert!(rect.size.x > 0.0 && rect.size.y > 0.0, "{name}: {rect:?}");
+        }
+        let first = ui.focused(&mut cx).expect("a focused card").to_owned();
+        assert!(first.starts_with("card:"), "{first}");
+        for pressed in [true, false] {
+            let key = Event::Key {
+                key: Key::KeyD,
+                pressed,
+                repeat: false,
+            };
+            let _ = game.event(&mut cx, &key);
+        }
+        game.update(&mut cx, Duration::from_millis(16));
+        let second = ui.focused(&mut cx).expect("next focused card").to_owned();
+        assert!(
+            second.starts_with("card:") && second != first,
+            "{first} -> {second}"
+        );
+    }
 }

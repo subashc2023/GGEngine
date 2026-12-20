@@ -95,6 +95,9 @@ impl Assets for Names {
     fn prompt(&mut self, prompt: Prompt<'_>, device: Device, into: &mut String) -> bool {
         into.push_str(match (prompt, device) {
             (Prompt::Action(action), _) => action,
+            (Prompt::Move { wasd: true }, Device::Keys) => "WASD / Arrows",
+            (Prompt::Move { wasd: false }, Device::Keys) => "Arrows",
+            (Prompt::Move { .. }, Device::Pad(_)) => "D-Pad",
             (_, Device::Keys) => "Enter",
             (_, Device::Pad(_)) => "A",
         });

@@ -364,12 +364,23 @@ impl Bench {
         (library, faults)
     }
 
-    /// What's likely wrong with the themes: a token that nothing of the game reads, and that's
-    /// nearly one of the engine's.
+    /// Warnings on checked files (`ui.no_prompts`) and themes (`ui.no_token`).
     ///
-    /// Any UI of the game may read a token, so every one of the project is loaded to tell.
+    /// Any UI of the game may read a theme token, so every one of the project is loaded to check
+    /// themes.
     fn warnings(&mut self) -> Vec<Fault> {
         let mut faults = Vec::new();
+        let file_warnings = self
+            .library
+            .warnings()
+            .into_iter()
+            .filter(|one| one.code != gg_ui::codes::UI_NO_TOKEN)
+            .collect();
+        let file_warnings = self.told(file_warnings).into_iter();
+        faults.extend(file_warnings.map(|fault| Fault {
+            warns: true,
+            ..fault
+        }));
         let themes: Vec<PathBuf> = self.alone.drain(..).chain(self.theme.clone()).collect();
         for theme in themes {
             let (mut library, _) = self.engines();
@@ -391,7 +402,12 @@ impl Bench {
                     let _ = library.load(&ui, &text, &mut self.files);
                 }
             }
-            let warnings = self.told(library.warnings()).into_iter();
+            let theme_warnings = library
+                .warnings()
+                .into_iter()
+                .filter(|one| one.code == gg_ui::codes::UI_NO_TOKEN)
+                .collect();
+            let warnings = self.told(theme_warnings).into_iter();
             faults.extend(warnings.map(|fault| Fault {
                 warns: true,
                 ..fault

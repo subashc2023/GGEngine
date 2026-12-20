@@ -241,21 +241,68 @@ impl Library {
         self.refreshed
     }
 
-    /// What's likely a mistake though it loads: a token of the run's theme that no file loaded
-    /// reads, nor the theme itself, and that's nearly one of the default theme's, such as
-    /// `color.acent`.
+    /// Warnings on loaded files and the active theme.
     ///
-    /// A file loaded later may read it, so ask once a UI's files are loaded, and again after the
-    /// theme or a file changes.
+    /// Reports theme tokens that no loaded file reads and that resemble a default token
+    /// (`ui.no_token`), and interactive UI files that lack `confirm`/`move` prompts or `wasd: true`
+    /// on multi-control modal traps (`ui.no_prompts`).
+    ///
+    /// A file loaded later may read a theme token, so call once a UI's files are loaded, and again
+    /// after the theme or a file changes.
     pub fn warnings(&self) -> Vec<Diagnostic> {
-        let Some(theme) = &self.theme else {
-            return Vec::new();
-        };
-        let files = self.files.iter().map(|loaded| &loaded.file.source);
-        let reads = files.chain([&theme.source]).flat_map(lex::tokens).collect();
         let mut diags = Diags::default();
-        theme.misspelled(&self.default, &reads, &mut diags);
-        diags.finish(&theme.source.path)
+        let first = match &self.theme {
+            Some(theme) => {
+                let files = self.files.iter().map(|loaded| &loaded.file.source);
+                let reads = files.chain([&theme.source]).flat_map(lex::tokens).collect();
+                theme.misspelled(&self.default, &reads, &mut diags);
+                &*theme.source.path
+            }
+            None => "",
+        };
+        for loaded in &self.files {
+            if &*loaded.file.source.path == LIBRARY {
+                continue;
+            }
+            let template = &loaded.compiled.template;
+            if template.no_prompts || template.steps.is_empty() {
+                continue;
+            }
+            let summary = template.prompt_summary();
+            if summary.focusables == 0 {
+                continue;
+            }
+            let needs_wasd = template.traps && summary.focusables > 1 && !template.wasd;
+            let message = if !summary.has_confirm {
+                let missing = if summary.focusables > 1 && !summary.has_move {
+                    "`move` or `confirm` prompt"
+                } else {
+                    "`confirm` prompt"
+                };
+                let wasd_note = if needs_wasd {
+                    " (and `wasd: true` for its modal focus trap)"
+                } else {
+                    ""
+                };
+                format!(
+                    "interactive UI has no {missing}{wasd_note}: add `Prompt` or `Footer`, or \
+                     `prompts: none` if pointer-only"
+                )
+            } else if needs_wasd {
+                "modal UI traps focus across multiple controls without `wasd: true`: add \
+                 `wasd: true`, or `prompts: none`"
+                    .to_owned()
+            } else {
+                continue;
+            };
+            diags.add(
+                &loaded.file.source,
+                Span::default(),
+                codes::UI_NO_PROMPTS,
+                message,
+            );
+        }
+        diags.finish(first)
     }
 
     /// The assets that `file` names, in its styles and those it uses and in its data's defaults.

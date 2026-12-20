@@ -9,7 +9,7 @@ use crate::ast::{self, Assign, Item, Said, What, Word};
 use crate::codes;
 use crate::diag::{Diags, brief, suggest};
 use crate::elsewhere;
-use crate::host::Control;
+use crate::host::{Control, Prompt};
 use crate::node::{Fit, Follows, Kind, Size, mix};
 use crate::style::{self, StyleId};
 use crate::syntax::capital;
@@ -469,7 +469,7 @@ impl<'a> Weaver<'a> {
             Expr::Const(Const::Text(name)) => Control::named(name),
             _ => None,
         };
-        let control = named.filter(|control| !matches!(control, Control::Confirm | Control::Move));
+        let control = named.filter(|control| !matches!(control, Control::Confirm));
         // Tried by itself, a component has no control yet that its instances give it.
         if control.is_none() && !self.trial {
             let message = "a button's `control` is the one it's pressed for, written out: `back`, \
@@ -843,10 +843,10 @@ impl<'a> Weaver<'a> {
                     let expr = self.one(control, Type::Text, env, diags);
                     if let Some(expr) = expr
                         && let Expr::Const(Const::Text(name)) = self.out.expr(expr)
-                        && Control::named(name).is_none()
+                        && Prompt::control(name, false).is_none()
                         && !self.trial
                     {
-                        let names = Control::NAMED.map(|(name, _)| name);
+                        let names = Prompt::CONTROLS;
                         let message = format!(
                             "`{}` is no control: they are {}{}. A game's own is an `action`",
                             brief(name),

@@ -57,6 +57,8 @@ pub(crate) struct Template {
     pub(crate) focus: Option<Arc<str>>,
     /// Whether W, A, S and D move the focus.
     pub(crate) wasd: bool,
+    /// Whether the file opts out of `ui.no_prompts` warnings (`prompts: none`).
+    pub(crate) no_prompts: bool,
     /// Whether a container's group traps the focus.
     pub(crate) traps: bool,
     /// Whether a button has a shortcut.
@@ -603,6 +605,111 @@ impl Template {
             holes.iter().map(|hole| hole.expr)
         })
     }
+
+    /// Evaluates `expr` if it depends only on constants, or `None` if it reads data.
+    fn const_value(&self, expr: ExprId) -> Option<Data<'_>> {
+        match self.expr(expr) {
+            Expr::Const(value) => Some(value.data()),
+            Expr::Not(inner) => match self.const_value(*inner)? {
+                Data::Flag(flag) => Some(Data::Flag(!flag)),
+                _ => None,
+            },
+            Expr::Test(op, a, b) => {
+                let a = self.const_value(*a)?;
+                let b = self.const_value(*b)?;
+                Some(Data::Flag(test(*op, a, b)))
+            }
+            Expr::Slot(_)
+            | Expr::Field { .. }
+            | Expr::Key { .. }
+            | Expr::Count(_)
+            | Expr::Said(_) => None,
+        }
+    }
+
+    fn const_flag(&self, expr: ExprId) -> Option<bool> {
+        match self.const_value(expr)? {
+            Data::Flag(flag) => Some(flag),
+            _ => None,
+        }
+    }
+
+    /// Summarizes reachable focusable controls and navigation/confirm prompts in the template.
+    pub(crate) fn prompt_summary(&self) -> PromptSummary {
+        let mut out = PromptSummary::default();
+        self.summarize_steps(0..self.steps.len() as u32, false, &mut out);
+        out
+    }
+
+    fn summarize_steps(&self, range: Range<u32>, in_for: bool, out: &mut PromptSummary) {
+        let mut at = range.start;
+        while at < range.end {
+            match &self.steps[at as usize] {
+                Step::Node(node) => {
+                    if node
+                        .show
+                        .is_some_and(|expr| self.const_flag(expr) == Some(false))
+                    {
+                        at = node.end;
+                        continue;
+                    }
+                    let always_disabled = node
+                        .disabled
+                        .is_some_and(|expr| self.const_flag(expr) == Some(true));
+                    if node.kind.is_control() && !node.stands && !always_disabled {
+                        out.focusables = out.focusables.saturating_add(if in_for { 2 } else { 1 });
+                    }
+                    if node.kind == Kind::Prompt
+                        && let Does::Control(expr) = node.does
+                    {
+                        match self.expr(expr) {
+                            Expr::Const(Const::Text(name)) => match &**name {
+                                "confirm" => out.has_confirm = true,
+                                "move" => out.has_move = true,
+                                _ => {}
+                            },
+                            _ => {
+                                out.has_confirm = true;
+                                out.has_move = true;
+                            }
+                        }
+                    }
+                    self.summarize_steps(at + 1..node.end, in_for, out);
+                    at = node.end;
+                }
+                Step::For { end, .. } => {
+                    self.summarize_steps(at + 1..*end, true, out);
+                    at = *end;
+                }
+                Step::If { test, other, end } => {
+                    match self.const_flag(*test) {
+                        Some(true) => self.summarize_steps(at + 1..*other, in_for, out),
+                        Some(false) => self.summarize_steps(*other..*end, in_for, out),
+                        None => {
+                            self.summarize_steps(at + 1..*other, in_for, out);
+                            self.summarize_steps(*other..*end, in_for, out);
+                        }
+                    }
+                    at = *end;
+                }
+                Step::Highlight { end, .. } => {
+                    self.summarize_steps(at + 1..*end, in_for, out);
+                    at = *end;
+                }
+            }
+        }
+    }
+}
+
+/// Reachable focusable controls and navigation/confirm prompts in a compiled [`Template`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PromptSummary {
+    /// Non-`control` focusable controls (a `for` loop containing one adds 2), capped at `u16::MAX`.
+    pub(crate) focusables: u16,
+    /// Whether any reachable `prompt` targets `confirm` (or a dynamic control expression).
+    pub(crate) has_confirm: bool,
+    /// Whether any reachable `prompt` targets `move` (or a dynamic control expression).
+    pub(crate) has_move: bool,
 }
 
 /// Whether `a` `op` `b`. Values of two types are never equal, nor in order.

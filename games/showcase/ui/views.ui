@@ -12,6 +12,7 @@ data {
         { key: 2, label: "2  Lens" }
     ]
 }
+prompts: none
 
 // A page's tab, in sentence case and tighter, so that ten fit across the view.
 style view: tab {

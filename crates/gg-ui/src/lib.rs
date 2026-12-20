@@ -134,6 +134,7 @@
 //! data { name: default … }              what the file reads
 //! focus: play                           the button, widget or container focused first
 //! wasd: true                            W, A, S and D move the focus
+//! prompts: none                         pointer-only UI; silences `ui.no_prompts` warnings
 //! style name { … }                      a style; `style name: parent { … }` extends another
 //! component Name(a, b = 0) { … }        a component
 //! kind name "text" { … }                a node; its name, text and braces may be left out
@@ -633,7 +634,7 @@
 //! | `Prompt(label, control, action)` | A key or a button for either, and what it does. |
 //! | `ActionRow(action, label)` | What an action does, then its key, for a list of controls. |
 //! | `PromptButton(label, control)` | A control's prompt that a click presses. |
-//! | `Footer(confirm, back, alt, tabs)` | A page's prompts, each there if it's given a label. |
+//! | `Footer(confirm, back, alt, tabs, move)` | A page's prompts, each there if it's given a label. |
 //! | `Stat(label, value, align)` | A HUD's number under what it counts. It flashes as it changes. |
 //! | `Gauge(label, value, max, low, style)` | A label, its number, and a bar of it under both. |
 //! | `Toast(title, group)` | A toast with a name, what it's in, and the nodes in its braces. |
@@ -782,7 +783,8 @@
 //! items of two lists, make a node of one name at once. The second node or item is left out.
 //!
 //! [`Library::warnings`] gives [`ui.no_token`] for a theme's token that nothing reads and that's
-//! nearly one of the default's: `color.acent`.
+//! nearly one of the default's (`color.acent`), and [`ui.no_prompts`] for an interactive UI file
+//! that lacks navigation or confirmation prompts (opt out with `prompts: none`).
 //!
 //! [`ui.bad_name`]: codes::UI_BAD_NAME
 //! [`ui.bad_param`]: codes::UI_BAD_PARAM
@@ -796,6 +798,7 @@
 //! [`ui.no_file`]: codes::UI_NO_FILE
 //! [`ui.no_kind`]: codes::UI_NO_KIND
 //! [`ui.no_node`]: codes::UI_NO_NODE
+//! [`ui.no_prompts`]: codes::UI_NO_PROMPTS
 //! [`ui.no_style`]: codes::UI_NO_STYLE
 //! [`ui.no_token`]: codes::UI_NO_TOKEN
 //! [`ui.old_format`]: codes::UI_OLD_FORMAT

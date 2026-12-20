@@ -35,7 +35,7 @@ use std::sync::Arc;
 use gg_core::math::Vec2;
 
 use crate::data::{Model, crowded, reserve};
-use crate::host::{Assets, Control, Data, Device, Frame, Prompt};
+use crate::host::{Assets, Data, Device, Frame, Prompt};
 use crate::layout::said;
 use crate::node::{Dirty, IdentMap, Kind, Node, Part, Role, States, Tree, Widget, hash, mix};
 use crate::template::{Does, Expr, ExprId, Template, TemplateNode};
@@ -857,7 +857,7 @@ impl Reader<'_> {
         name.clear();
         self.template.write(*expr, self.model, item, name);
         let prompt = match from.does {
-            Does::Control(_) => Control::named(name).map(Prompt::Control),
+            Does::Control(_) => Prompt::control(name, self.template.wasd),
             _ => (!name.is_empty()).then_some(Prompt::Action(name)),
         };
         if let Some(prompt) = prompt {
