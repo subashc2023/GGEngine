@@ -133,6 +133,10 @@ const CONTROL_RAW_ENTERING_INDEX: usize = 3;
 
 /// `ProbesData::flags` bit 0: scene has a sky (`PROBE_FLAG_HAS_SKY` in `shaders/bounce.slang`).
 const PROBES_FLAG_HAS_SKY: u32 = 1;
+/// `ProbesData::flags` bit 1: initial full-reset settle has finished, so view shading hides newly
+/// scrolled probes until their warming passes average out (`PROBE_FLAG_MATURE_ONLY` in
+/// `shaders/bounce.slang`).
+const PROBES_FLAG_MATURE_ONLY: u32 = 2;
 
 /// Focus histogram bins, stride and workgroup side (`BINS`, `STRIDE`, `GROUP` in `focus.slang`).
 const FOCUS_BINS: u64 = 96;
@@ -168,7 +172,7 @@ pub(crate) struct ProbesData {
     pub(crate) distances: u32,
     /// Bindless sampled states texture slot.
     pub(crate) states: u32,
-    /// Bit 0 = `has_sky`.
+    /// Bit 0 = `has_sky`, bit 1 = `mature_only`.
     pub(crate) flags: u32,
 }
 
@@ -512,9 +516,10 @@ struct Focus {
 }
 
 impl Focus {
-    /// Records that `seen.number` submitted from frame-space `seen.eye`.
-    fn saw(&mut self, seen: Seen) {
-        if seen.cut {
+    /// Records that `seen.number` submitted from frame-space `seen.eye`, resetting on cuts or full
+    /// probe resets so pre-reset focus reads cannot shift post-load cascade placement.
+    fn saw(&mut self, seen: Seen, reset: bool) {
+        if seen.cut || reset {
             self.since = seen.number;
             self.point = None;
             self.damped_dist = None;
@@ -687,6 +692,7 @@ struct SchedulerState {
     burst_frames: u32,
     unsettled_entering: u32,
     initial_sweep_pending: bool,
+    initial_settle_pending: bool,
     active_probes: u32,
     control_since: u64,
     active: bool,
@@ -703,6 +709,7 @@ impl SchedulerState {
             burst_frames: 0,
             unsettled_entering: 0,
             initial_sweep_pending: false,
+            initial_settle_pending: false,
             active_probes: TOTAL_PAIRS * 2,
             control_since: 0,
             active: false,
@@ -726,7 +733,7 @@ impl SchedulerState {
         let last = images.last.filter(|last| {
             !is_cut && !load_just_completed && !images.needs_clear && last.spacing == light.spacing
         });
-        let (focus_point, damped_dist) = if is_cut {
+        let (focus_point, damped_dist) = if is_cut || load_just_completed {
             (None, None)
         } else {
             (images.focus.point, images.focus.damped_dist)
@@ -811,7 +818,12 @@ impl SchedulerState {
             let r = rot.row(row);
             Vec4::new(r.x, r.y, r.z, 0.0)
         });
-        let probes = volume.data(seen.origin, [0; TARGETS], seen.has_sky);
+        let mut probes = volume.data(seen.origin, [0; TARGETS], seen.has_sky);
+        // Hide newly scrolled probes from view shading once initial full-reset settling has
+        // finished; cold starts and cuts show probes from age 1 so there is no blackout gap.
+        if !images.needs_clear && !resets_all && !self.initial_settle_pending {
+            probes.flags |= PROBES_FLAG_MATURE_ONLY;
+        }
         // Hold multi-bounce off ONLY during the one-time initial cold-start sweep after a full
         // reset so Cascade 0 dark-room probes never read coarse outdoor Cascade 2 sky on update 1,
         // without re-disabling multi-bounce on routine 1-cell cascade scrolls.
@@ -880,6 +892,7 @@ impl SchedulerState {
             }
             if state.resets_all || state.needs_clear {
                 self.initial_sweep_pending = true;
+                self.initial_settle_pending = true;
             }
         }
         images.last = Some(state.volume);
@@ -889,7 +902,7 @@ impl SchedulerState {
         let load_completed =
             after_is_ready && (state.needs_clear || state.next_initial_load_complete);
         images.initial_load_complete = images.initial_load_complete || load_completed;
-        images.focus.saw(state.seen);
+        images.focus.saw(state.seen, state.resets_all);
         if let Some((frame, words)) = readbacks.focus {
             images.focus.apply(frame, words);
         }
@@ -898,6 +911,9 @@ impl SchedulerState {
         {
             self.unsettled_entering = words[CONTROL_ENTERING_INDEX];
             self.active_probes = words[CONTROL_ACTIVE_INDEX];
+            if words[CONTROL_ENTERING_INDEX] == 0 {
+                self.initial_settle_pending = false;
+            }
             if words[CONTROL_RAW_ENTERING_INDEX] == 0 {
                 self.initial_sweep_pending = false;
             }
@@ -1832,9 +1848,9 @@ mod tests {
             cut,
             has_sky: true,
         };
-        focus.saw(make_seen(1, DVec3::new(10.0, 0.0, 0.0), true));
-        focus.saw(make_seen(2, DVec3::new(10.0, 0.0, 0.0), false));
-        focus.saw(make_seen(3, DVec3::new(10.0, 0.0, 0.0), false));
+        focus.saw(make_seen(1, DVec3::new(10.0, 0.0, 0.0), true), false);
+        focus.saw(make_seen(2, DVec3::new(10.0, 0.0, 0.0), false), false);
+        focus.saw(make_seen(3, DVec3::new(10.0, 0.0, 0.0), false), false);
 
         // First read after cut snaps immediately.
         focus.apply(1, [0.0, 0.0, -10.0, 32.0]);
@@ -1864,9 +1880,17 @@ mod tests {
         assert_eq!(focus.damped_dist, None);
         focus.apply(3, [0.0, 0.0, -5.0, 12.0]);
         assert_eq!(focus.point, None);
-        focus.saw(make_seen(4, DVec3::ZERO, false));
+        focus.saw(make_seen(4, DVec3::ZERO, false), false);
         focus.apply(4, [0.0, 0.0, -5.0, 12.0]);
         assert_eq!(focus.damped_dist, Some(5.0));
+
+        // Full reset (e.g. initial load completion) also clears focus and ignores pre-reset reads.
+        focus.saw(make_seen(5, DVec3::ZERO, false), true);
+        assert_eq!(focus.point, None);
+        focus.apply(4, [0.0, 0.0, -9.0, 12.0]);
+        assert_eq!(focus.point, None);
+        focus.apply(5, [0.0, 0.0, -9.0, 12.0]);
+        assert_eq!(focus.damped_dist, Some(9.0));
 
         // Octave hysteresis (`±0.75`) and `±1` clamp over `[0, 14]` (`across = 48 * spacing`).
         let light = BounceLight { spacing: 1.0 };
@@ -2004,6 +2028,7 @@ mod tests {
             settle_state.update.pair_budget,
             QUERIED_PAIRS * BURST_MULTIPLIER
         );
+        assert_eq!(settle_state.probes.flags & PROBES_FLAG_MATURE_ONLY, 0);
         let settled_readback = Readbacks {
             focus: None,
             control: Some((frame_num - 2, [512, 0, 100, 0])),
@@ -2014,6 +2039,7 @@ mod tests {
             sched.prepare_frame(&images, light, seen(frame_num + 1, false), 1, false, true);
         assert_eq!(steady_state.update.pair_budget, QUERIED_PAIRS);
         assert_eq!(steady_state.update.bouncing, 1);
+        assert_ne!(steady_state.probes.flags & PROBES_FLAG_MATURE_ONLY, 0);
 
         // A cut latched via `Images::cut()` survives a skipped frame even if next frame has `cut: false`.
         images.cut();

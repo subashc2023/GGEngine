@@ -29,6 +29,9 @@ static const uint MAX_AGE = 64u;
 // Freeze near-wall push/pull nudging after initial placement so settled probes never jitter offsets
 // on rotated rays (backface inside-geometry culling remains active at all ages).
 static const float RELOCATE_MAX_AGE = 4.0;
+// Maximum upward step per update in sqrt-encoded irradiance for settled probes, preventing
+// single-frame NEE/Monte Carlo fireflies from spiking probes while letting real lights fade in.
+static const float MAX_BRIGHTEN_STEP = 0.025;
 
 // Scheduler workgroup width and contiguous pairs scanned per thread.
 static const uint SCHED_THREADS = 256u;
@@ -91,11 +94,6 @@ void entering_main(uint3 id: SV_DispatchThreadID) {
         storage[update.states_storage][uint3(probe_texel(slot, index), 0u)] = float4(0.0);
     }
 }
-
-// Settling age target: probes warm with priority until reaching `WARM_AGE` updates (`age = 1`
-// direct cold-start, `age = 2..=6` fast Jacobi multi-bounce propagation, `age = 7..=10` equal-weight
-// Monte Carlo averaging) so multi-bounce feedback converges in high-albedo interiors.
-static const float WARM_AGE = 10.0;
 
 // Prefix-sum scratch for `schedule_main`:
 // `scan_a`: (tier0_c2, tier0_c1, tier0_c0, warming_pairs)
@@ -620,12 +618,20 @@ void irradiance_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         } else {
             base_alpha = 0.025;
         }
-        float3 diff = abs(fresh_enc - kept_enc);
-        float delta = max(diff.r, max(diff.g, diff.b));
+        // Fast-adapt settled probes only on large darkening (`kept - fresh > 0.35`, as RTXGI's
+        // `ProbeBlendingCS` does): a single-frame NEE/WRS outlier spikes upward, never dark. Cap
+        // upward steps per update in sqrt-encoded space so one noisy pass cannot inject a bright
+        // colored flash that takes ~40 updates at `0.025` to decay.
+        float3 darken = kept_enc - fresh_enc;
+        float darken_max = max(darken.r, max(darken.g, darken.b));
         float alpha =
-            (!reset_age && delta > 0.35) ? min(max(base_alpha, 0.15), 1.0) : base_alpha;
+            (!reset_age && darken_max > 0.35) ? min(max(base_alpha, 0.15), 1.0) : base_alpha;
         float3 blended_lin = min(finite(max(lerp(kept_lin, fresh_lin, alpha), 0.0)), BRIGHTEST);
         float3 rgb = encode_irradiance(blended_lin);
+        if (!reset_age && age > uint(WARM_AGE)) {
+            float3 max_enc = kept_enc + max(float3(MAX_BRIGHTEN_STEP), kept_enc * 0.05);
+            rgb = min(rgb, max_enc);
+        }
         float sky_a = lerp(kept_sky, fresh_sky_sat, sky_alpha);
         irr_tile[thread.y][thread.x] = nearest_half(float4(rgb, sky_a));
     }

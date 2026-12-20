@@ -218,9 +218,9 @@ struct Aerial {
 // them.
 struct Reflected {
     // A bindless texture of the view's size padded to whole texels of its last level, in levels:
-    // each pixel's mirror-ray light, exposed, times its trust, and the trust in alpha; each level
-    // the binomial mean of the 4 by 4 under it. 0 without them, and in every pass but those
-    // shading the view.
+    // each pixel's mirror-ray light, exposed and `reflection_compressed`, times its trust, and the
+    // trust in alpha; each level the binomial mean of the 4 by 4 under it. 0 without them, and in
+    // every pass but those shading the view.
     uint colors;
     // A bindless texture like `colors`: each pixel's normal in the view, 0 where nothing opaque is,
     // and in alpha how far its reflection spreads, in pixels per unit of the lobe angle's tangent,
@@ -230,6 +230,20 @@ struct Reflected {
     // the normals reads it too, before there are `colors`.
     float max_roughness;
 };
+
+// Light, 0 or more, as `Reflected::colors` holds it: reversibly tonemapped, so that each texel a
+// blur averages adds at most 1 and one hot pixel can't light a whole level's texel (Karis, "High
+// Quality Temporal Supersampling", 2014). Each channel stays below 1.
+float3 reflection_compressed(float3 light) {
+    return light / (1.0 + max(light.r, max(light.g, light.b)));
+}
+
+// The light `reflection_compressed` took to `compressed`, or a mean of such. Past half-float's
+// last step below 1, at most 2048.
+float3 reflection_expanded(float3 compressed) {
+    float most = max(compressed.r, max(compressed.g, compressed.b));
+    return compressed / max(1.0 - most, 1.0 / 2048.0);
+}
 
 // The reflections' plane-distance pyramid and per-pixel unprojection, as reflections.slang writes
 // it and shading.slang's `reflection` reads it. All 0 without reflections, and in every pass
@@ -301,7 +315,7 @@ struct Probes {
     uint irradiance;
     uint distances;
     uint states;
-    // Bit 0: has_sky.
+    // Bit 0: has_sky. Bit 1: mature_only (hide warming probes in view shading after initial settle).
     uint flags;
 };
 

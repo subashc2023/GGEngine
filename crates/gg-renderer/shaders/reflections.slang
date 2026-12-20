@@ -435,10 +435,10 @@ groupshared uint wg_miss_base;
 static const uint RT_GROUP = 64u;
 static const uint RT_MAX_GROUPS_X = 4096u;
 
-// Each pixel's mirror ray, into the reflections' first level: the colors found times their trust,
-// and that trust; 0 where nothing was found, or nothing opaque that reflects is. And into their
-// surfaces' first level: the pixel's normal in the view, and its ray's spread times that trust, 0
-// where nothing opaque that reflects is. The spread is in pixels per unit of a lobe's angle's
+// Each pixel's mirror ray, into the reflections' first level: the colors found, compressed
+// (`reflection_compressed`), times their trust, and that trust; 0 where nothing was found, or
+// nothing opaque that reflects is. And into their surfaces' first level: the pixel's normal in the
+// view, and its ray's spread times that trust, 0 where nothing opaque that reflects is. The spread is in pixels per unit of a lobe's angle's
 // tangent: `t / (d + t)` of the pixels a unit spans a unit ahead, for a point `d` from the eye and
 // its hit `t` from the point, as a flat mirror shows what it reflects `d + t` away; shading narrows
 // it where the surface curves.
@@ -669,7 +669,7 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
         bool kept = all_finite(float3(spread, trust, 0.0));
         trust = kept ? trust : 0.0;
         storage[trace.target][to] = trace.rays != 0 ? float4(stored_as(outcome), 1.0)
-            : kept ? float4(color * trust, trust)
+            : kept ? float4(reflection_compressed(color) * trust, trust)
             : float4(0.0);
         storage[trace.surfaces][to] =
             float4(normal, kept ? min(spread * trust, BRIGHTEST) : 0.0);

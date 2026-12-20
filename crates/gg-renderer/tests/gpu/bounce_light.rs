@@ -1776,6 +1776,122 @@ pub(crate) fn bounce_light_follows_floating_origin_rebase() {
     shut_down(renderer);
 }
 
+/// Verifies probes that scroll into view fade in smoothly without 1-pass emitter splotches.
+///
+/// Slides the camera past a row of small saturated emitters so cascades 0 and 1 scroll several
+/// cells, then holds for 30 frames in `Channel::BounceLight`. Without `probe_maturity`, newly
+/// entered probes show their `age = 1..=6` single-pass emitter noise (p99 ~14.6 queried, ~17.9
+/// walked); with maturity fade-in, consecutive held frames stay below 8 sRGB levels at p99.
+pub(crate) fn bounce_light_scrolled_in_probes_fade_in() {
+    const SIZE: [u32; 2] = [128, 96];
+    let Some(mut renderer) = bounce_renderer(SIZE[0], SIZE[1]) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let mut draws = Draws::default();
+    let matte = |color: Vec3| Material {
+        base_color: color.extend(1.0),
+        workflow: metallic(0.0, 0.9),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let glowing = |color: Vec3| Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 1.0),
+        emissive: color,
+        ..Material::default()
+    };
+    let white = matte(Vec3::splat(0.75));
+    push_box(
+        &mut stores,
+        &mut draws,
+        None,
+        "floor",
+        [Vec3::new(-12.0, -0.2, -6.0), Vec3::new(12.0, 0.0, 2.0)],
+        &white,
+    );
+    push_box(
+        &mut stores,
+        &mut draws,
+        None,
+        "back wall",
+        [Vec3::new(-12.0, 0.0, -6.2), Vec3::new(12.0, 3.0, -6.0)],
+        &white,
+    );
+    // Small saturated emitters along the wall, whose emitter samples vary most.
+    let colors = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::new(1.0, 0.2, 1.0)];
+    for i in 0..12 {
+        let x = -11.0 + 2.0 * i as f32;
+        let at = Vec3::new(x, 2.2, -5.0);
+        let glow = glowing(60.0 * colors[i % colors.len()]);
+        push_box(
+            &mut stores,
+            &mut draws,
+            None,
+            "emitter",
+            [at - Vec3::splat(0.05), at + Vec3::splat(0.05)],
+            &glow,
+        );
+    }
+    let viewport = filling(SIZE);
+    let viewpoint = |x: f32| look_at(Vec3::new(x, 1.4, 1.5), Vec3::new(x, 1.0, -6.0), 60.0, 0.05);
+    let start = viewpoint(-6.0);
+    settle(&mut renderer, &mut stores, viewport, start, &draws);
+    let light = BounceLight { spacing: 0.25 };
+    let bounce = Some(ViewMode::Shading(Channel::BounceLight));
+    settle_bounce(
+        &mut renderer,
+        &mut stores,
+        (viewport, start, &draws),
+        light,
+        bounce,
+        MAX_SETTLE_FRAMES,
+    );
+    // The camera slides right 0.1 a frame for 60 frames, then holds for 30.
+    renderer.read_light(true);
+    let mut frames = Vec::new();
+    for step in 1..=90 {
+        let x = -6.0 + 0.1 * step.min(60) as f32;
+        let data = RenderData {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            bounce_light: Some(light),
+            view_mode: bounce,
+            ..stores.data(viewport, viewpoint(x), &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frames.push(light_read(&renderer));
+    }
+    let held: Vec<_> = frames[60..]
+        .windows(2)
+        .map(|pair| srgb_delta_stats(&pair[0], &pair[1]))
+        .collect();
+    let worst_held_p99 = held.iter().map(|s| s.1).fold(0.0f32, f32::max);
+    let worst_held_max = held.iter().map(|s| s.2).fold(0.0f32, f32::max);
+    let settled = &frames[89];
+    assert_all_finite(settled, "scrolled_in settled");
+    let settled_mean = settled.iter().copied().map(luminance).sum::<f32>() / settled.len() as f32;
+    let off: Vec<_> = frames[60..]
+        .iter()
+        .map(|f| srgb_delta_stats(f, settled))
+        .collect();
+    let worst_off_p99 = off.iter().map(|s| s.1).fold(0.0f32, f32::max);
+    let worst_off_max = off.iter().map(|s| s.2).fold(0.0f32, f32::max);
+    println!(
+        "scrolled_in: settled_mean={settled_mean:.4}; worst_held p99={worst_held_p99:.2} \
+         max={worst_held_max:.2}; worst_vs_last p99={worst_off_p99:.2} max={worst_off_max:.2}"
+    );
+    assert!(
+        settled_mean > 0.01,
+        "scrolled-in scene should have bounce light: mean={settled_mean:.4}"
+    );
+    assert!(
+        worst_held_p99 <= 8.0,
+        "scrolled-in probes popped between consecutive held frames: worst p99={worst_held_p99:.2} \
+         sRGB levels (max={worst_held_max:.2})"
+    );
+    shut_down(renderer);
+}
+
 /// Verifies a thick single-sided slab neither leaks light into a dark room nor blots the lit side.
 pub(crate) fn bounce_light_single_sided_slab_neither_blots_nor_leaks() {
     const SIZE: [u32; 2] = [128, 96];

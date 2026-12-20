@@ -1680,6 +1680,72 @@ pub(crate) fn a_rough_reflection_takes_in_its_own_surface_alone() {
     shut_down(renderer);
 }
 
+/// A rough reflection of a light far brighter than white spreads little wider than a white one's.
+///
+/// [`backdrop_scene`]'s floor, 0.4 rough, mirrors a square 0.15 across that glows 1, then 1000,
+/// over a black wall under a dark sky. In only the reflection, the pixels brighter than half the
+/// white square's peak are at most 4 times as many for the bright one. The blur averages light
+/// reversibly tonemapped, so a texel weighs at most twice white's; about twice the area clears the
+/// threshold. Averaged as light, the bright square covered 43 times the area: one hot texel lit a
+/// whole level's blur, a blob that came and went as normal maps turned the rays.
+pub(crate) fn a_rough_reflection_of_a_bright_light_spreads_little_wider() {
+    const WIDTH: u32 = 380;
+    const HEIGHT: u32 = 256;
+    let black = Vec4::new(0.0, 0.0, 0.0, 1.0);
+    let shown = |glow: f32| {
+        let mut renderer = renderer(WIDTH, HEIGHT);
+        let mut stores = Stores::default();
+        let viewport = filling([WIDTH, HEIGHT]);
+        let (at, size) = (Vec3::new(0.0, 0.0, -4.0), Vec2::splat(0.1));
+        let (mut draws, viewpoint) = backdrop_scene(&mut stores, 0.4, black, at, size, black);
+        let sky = stores.sky.expect("the scene's sky");
+        stores.sky = Some(SkyImage {
+            luminance: 0.0,
+            ..sky
+        });
+        let square = model_square(&mut stores.meshes);
+        let light = stores.materials.add(&Material {
+            base_color: black,
+            workflow: metallic(0.0, 1.0),
+            emissive: Vec3::splat(glow),
+            ..Material::default()
+        });
+        let draw = MeshDraw::with_material(square, light, &stores.materials, &mut stores.shaders);
+        let middle = Vec3::new(0.0, 0.8, -3.5);
+        let placed = Mat4::from_scale_rotation_translation(
+            Vec3::new(0.15, 0.15, 1.0),
+            Quat::IDENTITY,
+            middle,
+        );
+        draws.push_draw(placed, &draw, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let reflection = Channel::Reflection;
+        let shown = reflection_alone(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            viewpoint,
+            &draws,
+            reflection,
+        );
+        shut_down(renderer);
+        shown
+    };
+    let (white, bright) = (shown(1.0), shown(1000.0));
+    let peak = white.iter().map(|[r, _, _]| *r).fold(0.0, f32::max);
+    let above = |light: &[[f32; 3]]| light.iter().filter(|[r, _, _]| *r > 0.5 * peak).count();
+    let (white_area, bright_area) = (above(&white), above(&bright));
+    assert!(
+        peak > 0.005 && white_area > 50,
+        "the white square's mirror peaks at {peak} over {white_area} pixels"
+    );
+    assert!(
+        bright_area <= 4 * white_area,
+        "past half the white square's peak, its mirror covers {white_area} pixels, the bright \
+         one's {bright_area}"
+    );
+}
+
 /// A reflection keeps its light beside a surface too rough to show one.
 ///
 /// [`backdrop_scene`]'s floor mirrors the wall. A patch of roughness 0.9, past the 0.6 that

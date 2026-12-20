@@ -2462,7 +2462,7 @@ float4 probe_light<S : IScene>(Frame frame, S scene, float3 origin, float3 direc
                     ways.vertex_normal = lit.vertex_normal;
                     ways.normal = lit.normal;
                     ways.view = -direction;
-                    float4 probed = bounce_at(push.frame, ways);
+                    float4 probed = bounce_for_probe(push.frame, ways);
                     float3 geom_diff = probed.rgb;
                     float sky_vis = probed.a;
                     float3 sky_diff = float3(0.0);
@@ -2750,7 +2750,8 @@ struct RtReflectionData {
 };
 
 // Traces and shades one SSR-missed reflection pixel `idx` against `scene`, filling the remaining
-// trust `(1 - old_ref.a)` in mip 0 of `reflected` and `surfaces`. Encodes the fraction of the ray
+// trust `(1 - old_ref.a)` in mip 0 of `reflected`, its light compressed as SSR's is
+// (`reflection_compressed`), and `surfaces`. Encodes the fraction of the ray
 // that escaped to the sky (`sky_escape` in `[0, 1]`) in `surfaces.xyz` length (`1 + sky_escape`),
 // so `shading.slang` lifts GTAO and coarse probe specular occlusion on mirror pixels whose traced
 // ray verified an unobstructed sky path while `sky_lobe` still shades the sky without
@@ -3029,7 +3030,7 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         min(first_hit_dist / max(length(center) + first_hit_dist, 1.0e-4), 1.0) * per_unit;
     float4 old_ref = storage[rt.reflected][to];
     float fill = saturate(1.0 - old_ref.a) * rt_trust;
-    float3 rt_color = accum / covered;
+    float3 rt_color = reflection_compressed(min(finite(accum / covered), BRIGHTEST));
     storage[rt.reflected][to] =
         float4(min(finite(old_ref.rgb + fill * rt_color), BRIGHTEST), saturate(old_ref.a + fill));
     float spread_out = finite(float3(old_surface.w + fill * rt_spread, 0.0, 0.0)).x;

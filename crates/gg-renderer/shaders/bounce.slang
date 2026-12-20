@@ -63,6 +63,21 @@ float front_hemisphere_weight(float3 dir_world, float3 vertex_normal) {
     return smoothstep(0.0, WRAP_KNEE, dot(dir_world, vertex_normal)) + 0.0001;
 }
 
+// Settling age target: probes warm with priority until reaching `WARM_AGE` updates (`age = 1`
+// direct cold-start, `age = 2..=6` fast Jacobi multi-bounce propagation, `age = 7..=10` equal-weight
+// Monte Carlo averaging) so multi-bounce feedback converges in high-albedo interiors.
+static const float WARM_AGE = 10.0;
+// Last age left out of view shading: through it, each update replaces 90% or more of what the probe
+// held (probes.slang's `irradiance_main`), so one noisy update would show as a splotch.
+static const float MATURE_FROM = 6.0;
+
+// Maturity weight for view shading of a probe at `age` (`States`' W): 0 through `MATURE_FROM`,
+// rising linearly to 1 at `WARM_AGE`. Warming cascades hand their share down to coarser settled
+// cascades (or the fallback past cascade 2); probe multi-bounce feedback reads all active probes.
+float probe_maturity(float age) {
+    return saturate((age - MATURE_FROM) / (WARM_AGE - MATURE_FROM));
+}
+
 // Square-root storage encoding for irradiance atlas RGB (`sqrt` on store, `x * x` on sample);
 // temporal EMA blends in linear space to avoid Jensen energy loss and avoids transcendental `pow`.
 float3 encode_irradiance(float3 linear_rgb) {
@@ -74,8 +89,9 @@ float3 decode_irradiance(float3 encoded_rgb) {
     return min(s * s, BRIGHTEST);
 }
 
-// `Probes::flags` bit 0: scene has a sky.
+// `Probes::flags` bit 0: scene has a sky; bit 1: initial settle finished, hide warming probes.
 static const uint PROBE_FLAG_HAS_SKY = 1u;
+static const uint PROBE_FLAG_MATURE_ONLY = 2u;
 
 // Packed per-half flags in `ProbesPush::selected[u].y` (low 16 bits = half 0, high 16 = half 1).
 static const uint HALF_FLAG_ACTIVE = 1u;
@@ -230,9 +246,10 @@ struct Ways {
 };
 
 // Evaluates one cascade at `ways` for a single lookup direction (`ways.normal`), returning
-// `float4(geom_irradiance, sky_vis)` and smooth `blend = coverage * edge_fade`.
-bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, out float4 value,
-                           out float blend) {
+// `float4(geom_irradiance, sky_vis)` and smooth `blend`. When `mature_only` is true, warming probes
+// (`age <= MATURE_FROM`) hand their weight down to coarser cascades instead of showing 1-pass noise.
+bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, bool mature_only,
+                           out float4 value, out float blend) {
     value = float4(0.0);
     blend = 0.0;
     float4 corner = frame.probes.corners[cascade];
@@ -263,6 +280,7 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, out float4 val
     float3 geom_sum = float3(0.0);
     float sky_sum = 0.0;
     float weight_sum = 0.0;
+    float mature_sum = 0.0;
     for (uint i = 0u; i < 8u; i++) {
         uint3 step = uint3(i & 1u, (i >> 1u) & 1u, i >> 2u);
         uint3 p = uint3(base) + step;
@@ -296,27 +314,32 @@ bool cascade_bounce_single(Frame* frame, uint cascade, Ways ways, out float4 val
         if (!(weight > 0.0)) {
             continue;
         }
+        weight_sum += weight;
+        float mature = mature_only ? (weight * probe_maturity(state.w)) : weight;
+        if (!(mature > 0.0)) {
+            continue;
+        }
         uint2 tile = probe_texel(slot, index);
         float4 sample = irradiance.SampleLevel(
             clamp_, tile_uv(tile, IRRADIANCE_SIDE, ways.normal, IRRADIANCE_SIZE), 0.0);
         // Decode sqrt-encoded irradiance per probe before weighted sum; alpha stays linear sky_vis.
         float3 geom = decode_irradiance(sample.rgb);
-        geom_sum += weight * geom;
-        sky_sum += weight * saturate(sample.a);
-        weight_sum += weight;
+        geom_sum += mature * geom;
+        sky_sum += mature * saturate(sample.a);
+        mature_sum += mature;
     }
-    if (!(weight_sum > 1e-6)) {
+    if (!(weight_sum > 1e-6) || !(mature_sum > 1e-12)) {
         return false;
     }
     // Only blend down to coarser cascades when almost all 8 probes are occluded/off; near walls or
     // corners 1-4 valid interior probes have small `weight_sum` (~0.01-0.08) and must NOT be diluted
-    // by coarser cascades that straddle the wall.
+    // by coarser cascades that straddle the wall. Warming probes hand their share down too.
     float coverage = saturate(weight_sum / 0.002);
-    blend = coverage * edge_fade;
+    blend = coverage * edge_fade * saturate(mature_sum / weight_sum);
     if (!(blend > 0.0)) {
         return false;
     }
-    value = float4(geom_sum, sky_sum) / weight_sum;
+    value = float4(geom_sum, sky_sum) / mature_sum;
     return true;
 }
 
@@ -357,6 +380,8 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
     float3 spec_geom_sum = float3(0.0);
     float spec_sky_sum = 0.0;
     float weight_sum = 0.0;
+    float mature_sum = 0.0;
+    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
     for (uint i = 0u; i < 8u; i++) {
         uint3 step = uint3(i & 1u, (i >> 1u) & 1u, i >> 2u);
         uint3 p = uint3(base) + step;
@@ -390,37 +415,42 @@ bool cascade_bounce_pair(Frame* frame, uint cascade, Ways ways, float3 reflect_d
         if (!(weight > 0.0)) {
             continue;
         }
+        weight_sum += weight;
+        float mature = mature_only ? (weight * probe_maturity(state.w)) : weight;
+        if (!(mature > 0.0)) {
+            continue;
+        }
         uint2 tile = probe_texel(slot, index);
         float4 diff_sample = irradiance.SampleLevel(
             clamp_, tile_uv(tile, IRRADIANCE_SIDE, ways.normal, IRRADIANCE_SIZE), 0.0);
         float3 diff_geom = decode_irradiance(diff_sample.rgb);
-        diff_geom_sum += weight * diff_geom;
-        diff_sky_sum += weight * saturate(diff_sample.a);
+        diff_geom_sum += mature * diff_geom;
+        diff_sky_sum += mature * saturate(diff_sample.a);
 
         float4 spec_sample = irradiance.SampleLevel(
             clamp_, tile_uv(tile, IRRADIANCE_SIDE, reflect_dir, IRRADIANCE_SIZE), 0.0);
         float3 spec_geom = decode_irradiance(spec_sample.rgb);
-        spec_geom_sum += weight * spec_geom;
-        spec_sky_sum += weight * saturate(spec_sample.a);
-        weight_sum += weight;
+        spec_geom_sum += mature * spec_geom;
+        spec_sky_sum += mature * saturate(spec_sample.a);
+        mature_sum += mature;
     }
-    if (!(weight_sum > 1e-6)) {
+    if (!(weight_sum > 1e-6) || !(mature_sum > 1e-12)) {
         return false;
     }
     float coverage = saturate(weight_sum / 0.002);
-    blend = coverage * edge_fade;
+    blend = coverage * edge_fade * saturate(mature_sum / weight_sum);
     if (!(blend > 0.0)) {
         return false;
     }
-    float inv = 1.0 / weight_sum;
+    float inv = 1.0 / mature_sum;
     diff_value = float4(diff_geom_sum, diff_sky_sum) * inv;
     spec_value = float4(spec_geom_sum, spec_sky_sum) * inv;
     return true;
 }
 
-// Samples bounce light across all active cascades, returning `float4(geom_irradiance, sky_vis)`
-// blended smoothly from finest to coarsest cascade and fading to `(0, 0, 0, 1)` past cascade 2.
-float4 bounce_at(Frame* frame, Ways ways) {
+// Samples bounce light across all active cascades for `ways`, returning
+// `float4(geom_irradiance, sky_vis)` blended from finest to coarsest and fading to `(0, 0, 0, 1)`.
+float4 bounce_at_with(Frame* frame, Ways ways, bool mature_only) {
     if (frame.probes.irradiance == 0u) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
@@ -430,7 +460,7 @@ float4 bounce_at(Frame* frame, Ways ways) {
     for (uint c = 0u; c < PROBE_CASCADES; c++) {
         float4 cascade_val;
         float blend;
-        if (cascade_bounce_single(frame, c, ways, cascade_val, blend)) {
+        if (cascade_bounce_single(frame, c, ways, mature_only, cascade_val, blend)) {
             float w = remaining * blend;
             result += w * cascade_val;
             remaining -= w;
@@ -441,6 +471,19 @@ float4 bounce_at(Frame* frame, Ways ways) {
     }
     result += remaining * float4(0.0, 0.0, 0.0, 1.0);
     return result;
+}
+
+// Samples bounce light for view shading (glass and ray-traced reflections), fading newly scrolled
+// probes in only after their Jacobi sweeps finish (`probe_maturity`) once initial settle is done.
+float4 bounce_at(Frame* frame, Ways ways) {
+    bool mature_only = (frame.probes.flags & PROBE_FLAG_MATURE_ONLY) != 0u;
+    return bounce_at_with(frame, ways, mature_only);
+}
+
+// Samples bounce light for probe multi-bounce ray feedback, reading all active probes (`age >= 1`)
+// so cold-start Jacobi sweeps (`age = 2..=6`) propagate energy and sky visibility without delay.
+float4 bounce_for_probe(Frame* frame, Ways ways) {
+    return bounce_at_with(frame, ways, false);
 }
 
 // Samples bounce light across all active cascades for both diffuse (`ways.normal`) and specular

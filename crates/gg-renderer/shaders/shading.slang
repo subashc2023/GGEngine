@@ -1278,7 +1278,11 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness, out float verified
     // Shown as traced, whatever the roughness: the first level, light times trust, unblurred, or
     // each ray's outcome.
     if (frame.view_mode > VIEW_MODE_BOUNCE_LIGHT) {
-        return textures[reflected.colors].Load(int3(int2(pixel), 0));
+        float4 traced = textures[reflected.colors].Load(int3(int2(pixel), 0));
+        if (frame.view_mode == VIEW_MODE_TRACED_REFLECTION && traced.a > 0.0) {
+            traced.rgb = reflection_expanded(traced.rgb / traced.a) * traced.a;
+        }
+        return traced;
     }
     float most = reflected.max_roughness;
     float fade = saturate((most - roughness) / (most * ROUGHNESS_FADE));
@@ -1312,17 +1316,21 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness, out float verified
     float own_z = own_plane.x / own_plane.y;
     float3 own_pos = float3(((float2(pixel) + 0.5) * rp.view_mul + rp.view_add) * own_z, own_z);
     float pixel_world = own_z * max(abs(rp.view_mul.x), abs(rp.view_mul.y));
+    uint width;
+    uint height;
+    colors.GetDimensions(width, height);
+    float2 uv = (float2(pixel) + 0.5) / float2(width, height);
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    // Read hit spread from `CURVE_LEVEL` (4x4 px) so bumpy normal maps do not jump blur mip
+    // levels per pixel and frame; fall back to own pixel, then the coarsest level where needed.
+    float local_trust = colors.SampleLevel(clamp_, uv, float(CURVE_LEVEL)).a;
     float spread;
-    if (own.a > 0.0) {
+    if (local_trust > 1.0e-4) {
+        spread = surfaces.SampleLevel(clamp_, uv, float(CURVE_LEVEL)).w / local_trust;
+    } else if (own.a > 0.0) {
         spread = surface.w / own.a;
     } else {
-        // As far as those round it that found something, as the last level holds them.
-        uint width;
-        uint height;
-        colors.GetDimensions(width, height);
-        float2 uv = (float2(pixel) + 0.5) / float2(width, height);
         float last = float(REFLECTED_LEVELS - 1);
-        SamplerState clamp_ = samplers[LINEAR_CLAMP];
         float trust = colors.SampleLevel(clamp_, uv, last).a;
         if (!(trust > 0.0)) {
             return float4(0.0);
@@ -1367,7 +1375,8 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness, out float verified
     if (!(mean.a > 0.0)) {
         return float4(0.0);
     }
-    return float4(mean.rgb / mean.a, saturate(mean.a) * fade);
+    // Blurred compressed, so a hot texel weighs no more than a white one; expanded once, here.
+    return float4(reflection_expanded(mean.rgb / mean.a), saturate(mean.a) * fade);
 }
 
 // A point in no cluster.
