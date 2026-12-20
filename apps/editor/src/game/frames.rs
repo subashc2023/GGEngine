@@ -276,18 +276,16 @@ impl Game {
                 self.zoom_about(f64::from(pinched), cursor, view, scale);
             }
         }
-        let shown = (view.zip(self.window))
-            .and_then(|(view, window)| self.zoom.shown_scale(view.size, window, scale));
-        let Some(shown) = shown else {
+        if self.placed.is_none() {
             return;
-        };
-        let label = format!("{:.0}%", shown * 100.0);
+        }
+        let label = format!("{:.0}%", self.zoom.by() * 100.0);
         let tip = if cfg!(target_os = "macos") {
-            "The play area at its window's size against its window's own pixels. Cmd+scroll or a \
-             pinch over the view zooms; a click fits it to the view"
+            "The play area's zoom against the view's fit. Cmd+scroll or a pinch over the view \
+             zooms; a click fits it to the view"
         } else {
-            "The play area at its window's size against its window's own pixels. Ctrl+scroll or a \
-             pinch over the view zooms; a click fits it to the view"
+            "The play area's zoom against the view's fit. Ctrl+scroll or a pinch over the view \
+             zooms; a click fits it to the view"
         };
         let zoom = &mut self.zoom;
         let at = egui::Vec2::new(-8.0, -8.0);

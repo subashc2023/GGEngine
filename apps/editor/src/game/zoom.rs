@@ -9,11 +9,11 @@
 //!   doesn't get them while the view is framed.
 //! - Zoomed past the view, the frame keeps the view filled: the point under the cursor stays put
 //!   until an edge of the frame reaches the view's.
-//! - The zoom's readout, at the view's bottom right, says the frame's size against the window's
-//!   own pixels. A click on it fits the frame again.
-//! - The game renders at the size the frame shows, so the frame shows pixel for pixel. Zoomed past
-//!   the window's own pixels, it renders no larger, and its pixels grow. So the game never renders
-//!   more pixels than its window would.
+//! - The zoom's readout, at the view's bottom right, says the frame's size against the size that
+//!   fits the view (`100%` fitted). A click on it fits the frame again.
+//! - The game renders at the size the frame shows, so a fitted frame shows pixel for pixel even in
+//!   a view larger than the window's own pixels. Zoomed past both the fit and the window's own
+//!   pixels, it renders no larger, and its pixels grow.
 
 use gg_api::view::MAX_SIDE;
 
@@ -78,8 +78,9 @@ impl Zoom {
         let fit = (view_f[0] / window_f[0]).min(view_f[1] / window_f[1]);
         let shown_scale = fit * self.by;
         let shown = window_f.map(|side| (side * shown_scale).round().max(1.0) as u32);
-        // Rendered as shown up to the window's own pixels, and within the largest frame.
-        let mut rendered_scale = shown_scale.min(f64::from(scale));
+        // Rendered as shown up to the larger of the fit and the window's own pixels, and within
+        // the largest frame. A fitted view stays at its own pixels; Game render scale lowers it.
+        let mut rendered_scale = shown_scale.min(fit.max(f64::from(scale)));
         let most = window_f[0].max(window_f[1]) * rendered_scale;
         if most > f64::from(MAX_SIDE) {
             rendered_scale *= f64::from(MAX_SIDE) / most;
@@ -147,10 +148,9 @@ impl Zoom {
         }
     }
 
-    /// The frame's shown pixels over the window's own, as [`placed`](Self::placed) places it.
-    pub fn shown_scale(&self, view: [u32; 2], window: [u32; 2], scale: f32) -> Option<f64> {
-        let placed = self.placed(view, window, scale)?;
-        Some(f64::from(placed.shown[0]) / (f64::from(window[0]) * f64::from(scale)))
+    /// The frame's zoom relative to the size that fits the view (`1.0` when fitted).
+    pub fn by(&self) -> f64 {
+        self.by
     }
 }
 
@@ -216,6 +216,53 @@ mod tests {
     }
 
     #[test]
+    fn a_view_larger_than_the_window_renders_at_its_fitted_pixels() {
+        // Fitted in a view larger than the window's own pixels: 1:1 pixels, not capped to WINDOW.
+        let fitted_zoom = Zoom::default();
+        assert_eq!(fitted_zoom.by(), 1.0);
+        let fitted = fitted_zoom
+            .placed([2560, 1440], WINDOW, 1.0)
+            .expect("placed");
+        assert_eq!(
+            fitted,
+            Placed {
+                at: [0, 0],
+                shown: [2560, 1440],
+                size: [2560, 1440],
+                scale: 2.0,
+            }
+        );
+        // Same at a non-integer display scale and letterboxed aspect (e.g. 4K at 150%).
+        let hidpi = Zoom::default()
+            .placed([2227, 1400], WINDOW, 1.5)
+            .expect("placed");
+        assert_eq!(hidpi.size, hidpi.shown);
+        assert_eq!(hidpi.size, [2227, 1253]);
+        assert_eq!(hidpi.scale, 2227.0 / 1280.0);
+        // Zoomed past that fit, it renders at the fitted size and its pixels grow.
+        let mut zoom = Zoom::default();
+        zoom.zoom(2.0, [1280.0, 720.0], [2560, 1440], WINDOW, 1.0);
+        let zoomed_in = zoom.placed([2560, 1440], WINDOW, 1.0).expect("placed");
+        assert_eq!(zoom.by(), 2.0);
+        assert_eq!(zoomed_in.shown, [5120, 2880]);
+        assert_eq!(zoomed_in.size, [2560, 1440]);
+        assert_eq!(zoomed_in.scale, 2.0);
+        // Zoomed out below the fit, it renders at the shown size.
+        let mut zoom = Zoom::default();
+        zoom.zoom(0.5, [1280.0, 720.0], [2560, 1440], WINDOW, 1.0);
+        let zoomed_out = zoom.placed([2560, 1440], WINDOW, 1.0).expect("placed");
+        assert_eq!(zoom.by(), 0.5);
+        assert_eq!(zoomed_out.shown, [1280, 720]);
+        assert_eq!(zoomed_out.size, [1280, 720]);
+        assert_eq!(zoomed_out.scale, 1.0);
+        // A view past MAX_SIDE still clamps within MAX_SIDE.
+        let huge = Zoom::default()
+            .placed([10_000, 6_000], WINDOW, 1.0)
+            .expect("placed");
+        assert_eq!(huge.size, [MAX_SIDE, 4608]);
+    }
+
+    #[test]
     fn zoomed_past_the_windows_pixels_it_renders_no_larger() {
         let mut zoom = Zoom::default();
         zoom.zoom(4.0, [500.0, 400.0], [1000, 800], WINDOW, 1.0);
@@ -223,10 +270,7 @@ mod tests {
         assert_eq!(placed.shown, [4000, 2250]);
         assert_eq!(placed.size, WINDOW);
         assert_eq!(placed.scale, 1.0);
-        assert_eq!(
-            zoom.shown_scale([1000, 800], WINDOW, 1.0),
-            Some(4000.0 / 1280.0)
-        );
+        assert_eq!(zoom.by(), 4.0);
     }
 
     #[test]
