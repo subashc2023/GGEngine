@@ -729,8 +729,17 @@ fn a_character_jumps_and_lands_and_stops_under_ceilings() {
     let rising = controller(&world, jumper);
     assert!(!rising.grounded && rising.velocity.y > 4.0 && rising.velocity.y < 6.0);
     assert!(transform(&world, jumper).translation.y > f64::from(ON_FLOOR + 0.4));
-    // About 1.2 s up and down at 6 units a second.
-    step(&mut world, 96);
+    // The character's head is a unit above its middle. It stops just shy of y 3.5.
+    let mut highest = transform(&world, under).translation.y;
+    for _ in 0..96 {
+        step(&mut world, 1);
+        highest = highest.max(transform(&world, under).translation.y);
+    }
+    assert!(
+        (2.45..2.5).contains(&highest),
+        "under the ceiling: {highest}"
+    );
+    assert!(controller(&world, under).grounded);
     let landed = controller(&world, jumper);
     assert!(
         landed.grounded && landed.velocity == Vec3::ZERO,
@@ -741,9 +750,6 @@ fn a_character_jumps_and_lands_and_stops_under_ceilings() {
         (at.y - f64::from(ON_FLOOR)).abs() < 0.03 && (at.x + 2.0).abs() < 1e-9,
         "{at}"
     );
-    let stopped = transform(&world, under).translation;
-    // Its top, a unit above its middle, under the ceiling, the gap from it.
-    assert!(stopped.y < 2.5, "{stopped}");
 }
 
 /// A character that jumps into a ceiling as it walks goes its whole way across while it rises
@@ -949,10 +955,7 @@ fn a_character_a_lift_carries_into_a_ceiling_stops_under_it() {
         let at = transform(world, rider).translation;
         let top = transform(world, lift).translation.y + 0.25;
         assert!(at.is_finite(), "{at}");
-        assert!(
-            at.y < 3.5 && at.y + 1.0 < 4.5,
-            "not through the ceiling: {at}"
-        );
+        assert!(at.y < 3.5, "not through the ceiling: {at}");
         assert!(at.y > top, "not below the lift's top, {top}: {at}");
     };
     between(&world);

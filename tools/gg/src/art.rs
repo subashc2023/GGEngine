@@ -1887,8 +1887,10 @@ mod tests {
         )"#;
         std::fs::write(dir.join("art/disc.art"), recipe).expect("a recipe");
         let place = Place::of(&dir).expect("a place");
-        let err = build_all(&place, &[], true, Duration::from_secs(5));
-        assert!(err.is_err());
+        let failure = build_all(&place, &[], true, Duration::from_secs(5))
+            .expect_err("the steps file is missing");
+        assert_eq!(failure.code, gg_art::codes::RECIPE_MISSING.as_str());
+        assert!(failure.message.contains("missing.json"), "{failure:?}");
         assert_eq!(std::fs::read(&out).ok().as_deref(), Some(&b"kept-art"[..]));
         let _ = std::fs::remove_dir_all(&dir);
     }

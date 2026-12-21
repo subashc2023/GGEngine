@@ -803,36 +803,19 @@ mod tests {
     fn tweens_that_cant_set_their_fields_are_refused_or_leave() {
         let mut world = World::default();
         let entity = world.spawn((Transform::IDENTITY, Sprite::default()));
-        let refused = |tween: Tween, code: &str| {
-            let mut world = World::default();
-            let entity = world.spawn((Transform::IDENTITY, Sprite::default()));
+        for (component, field, code) in [
+            ("Nothing", "x", "reflect.unknown_type"),
+            ("Transform", "size", "reflect.no_field"),
+            ("Transform", "scale.q", "reflect.no_field"),
+            ("Transform", "rotation.x", "reflect.no_field"),
+            ("Transform", "scale", "reflect.wrong_kind"),
+            ("Sprite", "sampler", "reflect.wrong_kind"),
+        ] {
+            let tween = Tween::new(component, field, 0.0, 1.0, 1.0);
             let error = world.tween(entity, tween).expect_err("refused");
-            assert_eq!(error.code(), code, "{error:#}");
-        };
-        refused(
-            Tween::new("Nothing", "x", 0.0, 1.0, 1.0),
-            "reflect.unknown_type",
-        );
-        refused(
-            Tween::new("Transform", "size", 0.0, 1.0, 1.0),
-            "reflect.no_field",
-        );
-        refused(
-            Tween::new("Transform", "scale.q", 0.0, 1.0, 1.0),
-            "reflect.no_field",
-        );
-        refused(
-            Tween::new("Transform", "rotation.x", 0.0, 1.0, 1.0),
-            "reflect.no_field",
-        );
-        refused(
-            Tween::new("Transform", "scale", 0.0, 1.0, 1.0),
-            "reflect.wrong_kind",
-        );
-        refused(
-            Tween::new("Sprite", "sampler", 0.0, 1.0, 1.0),
-            "reflect.wrong_kind",
-        );
+            assert_eq!(error.code(), code, "{component}.{field}: {error:#}");
+        }
+        assert!(world.get::<Tweens>(entity).is_none());
         let starts = [
             Tween::new("Sprite", "color.x", 1.0, 0.0, 1.0),
             Tween::new("Transform", "translation.x", 0.0, 1.0, 1.0),

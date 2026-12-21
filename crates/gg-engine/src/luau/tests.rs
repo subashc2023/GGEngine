@@ -1319,10 +1319,15 @@ fn a_pattern_that_backtracks_fails_past_its_budget() {
 /// loads in a fraction of a second where calls cost one interrupt at any size.
 #[test]
 fn library_calls_pay_for_their_work_by_its_size() {
+    check_call_budgets("charged", &CHARGED);
+}
+
+/// Each script must fail on its second line, where it makes the calls under test.
+fn check_call_budgets(group: &str, cases: &[(&str, &str)]) {
     let mut loaded = Vec::new();
-    for (name, chunk) in CHARGED {
+    for &(name, chunk) in cases {
         let text = format!("{chunk}\nreturn gg.declare(\"Refused\", {{}})");
-        let message = match ran(&format!("charged-{name}"), &text) {
+        let message = match ran(&format!("{group}-{name}"), &text) {
             Ok(_) => {
                 loaded.push(name);
                 continue;
@@ -2018,26 +2023,7 @@ fn engine_calls_pay_for_their_arguments() {
              for i = 1, 200 do pcall(gg.component, \"Nope\") end",
         ),
     ];
-    let mut loaded = Vec::new();
-    for (name, chunk) in cases {
-        let text = format!("{chunk}\nreturn gg.declare(\"Refused\", {{}})");
-        let message = match ran(&format!("engine-{name}"), &text) {
-            Ok(_) => {
-                loaded.push(name);
-                continue;
-            }
-            Err(error) => error.to_string(),
-        };
-        assert!(
-            message
-                .contains("scripts/refused.luau:2: the call into the script ran past its budget"),
-            "{name}: {message}"
-        );
-    }
-    assert!(
-        loaded.is_empty(),
-        "these load, where their calls should run past the budget: {loaded:?}"
-    );
+    check_call_budgets("engine", &cases);
 }
 
 /// What a table's walk pays doesn't hang on the order `lua_rawiter` gives its entries, which a
@@ -2406,78 +2392,57 @@ fn a_type_s_handles_share_one_copy_of_its_name() {
     assert_eq!(kept(&reacher), (201, 1), "the reacher's, a field more");
 }
 
-/// A field's write pays for the string it copies into the world: a tick that writes a long string
-/// over and over fails past its budget, and the next, which writes it once, goes on.
-///
-/// Where a write cost one interrupt at any length, the first tick wrote its 64 MiB.
-#[test]
-fn a_field_s_write_pays_for_its_string() {
+/// Copying a MiB through a field 64 times spends the tick's budget. The next tick can copy it once.
+fn check_string_field_budget(body: &str, initial: String) {
     let mut host = Host::new(None).expect("Luau starts");
     host.limit_budget();
     let logged = crate::testing::logged();
     let mut world = World::default();
-    let text = "local Label = gg.declare(\"Label\", { writes = 64, text = \"\", ticks = 0 })\n\
-        function Label.tick(entity, dt)\n\
-            local s = string.rep(\"w\", 1048576)\n\
-            for i = 1, entity[Label.writes] do entity[Label.text] = s end\n\
-            entity[Label.ticks] = entity[Label.ticks] + 1\n\
-        end\n\
-        return Label\n";
-    host.load(&mut world, "scripts/label.luau", text.to_owned())
+    let text = format!(
+        "local Label = gg.declare(\"Label\", {{ times = 64, text = \"\", ticks = 0 }})\n\
+         function Label.tick(entity, dt)\n\
+             {body}\n\
+             entity[Label.ticks] += 1\n\
+         end\n\
+         return Label\n"
+    );
+    host.load(&mut world, "scripts/label.luau", text)
         .expect("loads");
     let label = world.spawn(());
     world.add_default(label, "Label").expect("added");
+    world
+        .set_field(label, "Label", "text", &Value::String(initial))
+        .expect("set");
     let ticks = |world: &World| world.get_field(label, "Label", "ticks").expect("a field");
     host.run(&mut world);
-    assert_eq!(
-        ticks(&world),
-        Value::F64(0.0),
-        "the writes ran past the budget"
-    );
+    assert_eq!(ticks(&world), Value::F64(0.0));
+    assert_eq!(host.shared.budget.get(), 0, "the tick spent its budget");
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["script.error"]);
-    let once = Value::F64(1.0);
-    (world.set_field(label, "Label", "writes", &once)).expect("set");
+    world
+        .set_field(label, "Label", "times", &Value::F64(1.0))
+        .expect("set");
     host.run(&mut world);
-    assert_eq!(ticks(&world), Value::F64(1.0), "one write fits");
+    assert_eq!(ticks(&world), Value::F64(1.0), "one copy fits");
 }
 
-/// A string field's read pays for the string it makes: a tick that reads a long string over and
-/// over fails past its budget, and the next, which reads it once, goes on.
-///
-/// Where a read cost one interrupt at any length, the first tick read its 64 MiB.
+#[test]
+fn a_field_s_write_pays_for_its_string() {
+    check_string_field_budget(
+        "local s = string.rep(\"w\", 1048576)\n\
+         for i = 1, entity[Label.times] do entity[Label.text] = s end",
+        String::new(),
+    );
+}
+
 #[test]
 fn a_field_s_read_pays_for_its_string() {
-    let mut host = Host::new(None).expect("Luau starts");
-    host.limit_budget();
-    let logged = crate::testing::logged();
-    let mut world = World::default();
-    let text = "local Label = gg.declare(\"Label\", { reads = 64, text = \"\", ticks = 0 })\n\
-        function Label.tick(entity, dt)\n\
-            local n = 0\n\
-            for i = 1, entity[Label.reads] do n += #entity[Label.text] end\n\
-            entity[Label.ticks] = entity[Label.ticks] + 1\n\
-        end\n\
-        return Label\n";
-    host.load(&mut world, "scripts/label.luau", text.to_owned())
-        .expect("loads");
-    let label = world.spawn(());
-    world.add_default(label, "Label").expect("added");
-    let long = Value::String("r".repeat(1 << 20));
-    (world.set_field(label, "Label", "text", &long)).expect("set");
-    let ticks = |world: &World| world.get_field(label, "Label", "ticks").expect("a field");
-    host.run(&mut world);
-    assert_eq!(
-        ticks(&world),
-        Value::F64(0.0),
-        "the reads ran past the budget"
+    check_string_field_budget(
+        "local n = 0\n\
+         for i = 1, entity[Label.times] do n += #entity[Label.text] end\n\
+         assert(n == entity[Label.times] * 1048576)",
+        "r".repeat(1 << 20),
     );
-    let codes: Vec<String> = logged.codes.try_iter().collect();
-    assert_eq!(codes, ["script.error"]);
-    let once = Value::F64(1.0);
-    (world.set_field(label, "Label", "reads", &once)).expect("set");
-    host.run(&mut world);
-    assert_eq!(ticks(&world), Value::F64(1.0), "one read fits");
 }
 
 /// The engine's errors name a script's string by its first 64 bytes, so an error caught of a long
@@ -7691,65 +7656,43 @@ fn a_paint_pays_for_the_shapes_it_digests() {
     assert!(paints_past(1, &sand_materials(), &[shape]));
 }
 
-/// Whether a loop of `call`, 200 times, runs past its budget among 20,000 of what `made` makes,
-/// each placed at the origin.
-fn finds_past<C: crate::ecs::Writable>(made: impl Fn() -> C, call: &str) -> bool {
-    let mut world = World::default();
-    for _ in 0..20_000 {
-        world.spawn((crate::Transform::IDENTITY, made()));
+/// Each loop fits among a few maps or grids and spends its budget among 20,000.
+/// Each call gets a fresh budget. Run writes last so they can't change what the reads see.
+fn check_search_cost<C: crate::ecs::Writable>(make: impl Fn() -> C, calls: &[&str]) {
+    for count in [3, 20_000] {
+        let mut world = World::default();
+        for _ in 0..count {
+            world.spawn((crate::Transform::IDENTITY, make()));
+        }
+        let mut host = Host::new(None).expect("Luau starts");
+        let e = world.spawn(());
+        for call in calls {
+            let past = loops_past(&mut host, &mut world, call, 200, e);
+            assert_eq!(past, count == 20_000, "{call} among {count}");
+        }
     }
-    let mut host = Host::new(None).expect("Luau starts");
-    let e = world.spawn(());
-    loops_past(&mut host, &mut world, call, 200, e)
 }
 
-/// `gg.tile` pays first for each map it looks among for the tile: a loop of it among 20,000 runs
-/// past its budget. Where it cost an interrupt, the loop placed 4 million maps.
 #[test]
-fn reading_a_tile_pays_for_each_map() {
-    assert!(finds_past(crate::TileMap::default, "gg.tile(at)"));
-}
-
-/// `gg.fits` pays first for each map it looks among for its tile: a loop of it among 20,000 runs
-/// past its budget. Where it paid for its footprint alone, the loop placed 4 million maps.
-#[test]
-fn fitting_a_footprint_pays_for_each_map() {
-    assert!(finds_past(crate::TileMap::default, "gg.fits(at, 1, 1)"));
-}
-
-/// `gg.set_tile` pays first for each map it looks among for the tile: a loop of it among 20,000
-/// runs past its budget. Where it paid for its symbol alone, the loop placed 4 million maps.
-#[test]
-fn setting_a_tile_pays_for_each_map() {
-    assert!(finds_past(
+fn tile_calls_pay_for_each_map() {
+    check_search_cost(
         crate::TileMap::default,
-        "gg.set_tile(at, \"#\")"
-    ));
+        &["gg.tile(at)", "gg.fits(at, 1, 1)", "gg.set_tile(at, \"#\")"],
+    );
 }
 
-/// `gg.floor` pays first for each tile world it looks among: a loop of it among 20,000 runs past
-/// its budget. Where it cost an interrupt, the loop placed 4 million tile worlds.
 #[test]
-fn reading_a_floor_pays_for_each_tile_world() {
-    assert!(finds_past(crate::TileWorld::default, "gg.floor(at)"));
-}
-
-/// `gg.set_floor` pays first for each tile world it looks among: a loop of it among 20,000 runs
-/// past its budget. Where it paid for its symbol alone, the loop placed 8 million tile worlds.
-#[test]
-fn laying_a_floor_pays_for_each_tile_world() {
-    assert!(finds_past(
+fn floor_calls_pay_for_each_tile_world() {
+    check_search_cost(
         crate::TileWorld::default,
-        "gg.set_floor(at, nil)"
-    ));
+        &["gg.floor(at)", "gg.set_floor(at, nil)"],
+    );
 }
 
-/// `gg.sand` pays first for each grid it looks among: a loop of it among 20,000 runs past its
-/// budget. Where it cost an interrupt, the loop placed 4 million grids.
 #[test]
 fn reading_sand_pays_for_each_grid() {
     let grid = || crate::Sand::new(1, 1, sand_materials());
-    assert!(finds_past(grid, "gg.sand(at)"));
+    check_search_cost(grid, &["gg.sand(at)"]);
 }
 
 /// Whether a loop of `call`, `times` times, runs past its budget on a map of `tiles` at the

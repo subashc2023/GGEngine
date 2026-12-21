@@ -1415,14 +1415,19 @@ fn a_skinned_meshs_leaves_hold_its_vertices_in_every_pose() {
     let skin = &imported.skins[skinned.skin.expect("a skin")];
     let primitive = &imported.primitives[skinned.primitive.expect("a primitive")];
     let (positions, joints) = (&primitive.positions, &primitive.joints);
+    assert!(!positions.is_empty());
+    assert_eq!(joints.len(), positions.len());
+    assert_eq!(primitive.weights.len(), positions.len());
     let influences = Influences::new(skin, positions, joints, &primitive.weights);
     let rest: Vec<Transform> = (imported.parts.iter()).map(|p| p.transform).collect();
     let parents: Vec<Option<usize>> = imported.parts.iter().map(|p| p.parent).collect();
     let all: Vec<usize> = (0..rest.len()).collect();
     let mut poses = vec![rest.clone()];
     let mut times = Vec::new();
+    assert!(!imported.clips.is_empty(), "the Fox has animations");
     for clip in &imported.clips {
         clip.pose_times(&mut times);
+        assert!(times.len() > 1, "expected motion in {}", clip.name);
         for &time in &times {
             let mut locals = rest.clone();
             for channel in &clip.channels {

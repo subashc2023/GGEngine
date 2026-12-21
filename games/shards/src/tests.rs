@@ -388,9 +388,16 @@ fn a_new_match_starts_afresh() {
     tick(&mut play, world, 0);
     let found = *world.query::<&Match>().next().expect("the match");
     assert_eq!((found.scores, found.wins), ([0; 2], [0; 2]));
-    for player in [0, 1] {
-        let at = player_at(world, player);
-        assert!(at.distance(STARTS[usize::from(player)]) < 0.2, "{at}");
+    for (index, start) in STARTS.into_iter().enumerate() {
+        let mut players = world.query::<(&Player, &Transform, &RigidBody2D)>();
+        let (_, at, body) = players
+            .find(|(player, ..)| usize::from(player.index) == index)
+            .expect("the player");
+        assert!(
+            at.translation.truncate().distance(start.as_dvec2()) < 0.2,
+            "{at:?}"
+        );
+        assert_eq!(body.velocity, Vec2::ZERO, "player {index}");
     }
 }
 
@@ -546,13 +553,21 @@ fn the_live_recording_replays_to_its_hashes() {
         println!("wrote {}", path.display());
         return;
     }
+    check_live_replay(app(), &text);
+}
+
+/// The source game and the cooked game must both replay every recorded tick.
+fn check_live_replay(game: App, text: &str) {
     assert!(text.ends_with("\nend\n"), "the recording has its end");
-    let mut replay = gg_engine::recording::Replay::new(app(), &text);
+    assert!(text.contains("\n@ "), "the recording includes edits");
+    let mut replay = gg_engine::recording::Replay::new(game, text);
     let replay = replay.as_mut().unwrap_or_else(|error| panic!("{error:#}"));
     let mut ticks = 0;
     while let Some(tick) = replay.step().unwrap_or_else(|error| panic!("{error:#}")) {
-        ticks = tick.number + 1;
+        assert_eq!(tick.number, ticks);
+        ticks += 1;
     }
+    assert!(ticks > 0, "the recording played no ticks");
     let hashes = text
         .lines()
         .filter(|line| line.starts_with(|c: char| c.is_ascii_digit()));
@@ -600,13 +615,7 @@ fn the_live_recording_replays_from_the_games_package() {
     let app = app()
         .package(&package)
         .unwrap_or_else(|error| panic!("{error:#}"));
-    let mut replay = gg_engine::recording::Replay::new(app, &text);
-    let replay = replay.as_mut().unwrap_or_else(|error| panic!("{error:#}"));
-    while replay
-        .step()
-        .unwrap_or_else(|error| panic!("{error:#}"))
-        .is_some()
-    {}
+    check_live_replay(app, &text);
     let _ = fs::remove_dir_all(dir);
 }
 

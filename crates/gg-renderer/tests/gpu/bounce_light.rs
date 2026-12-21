@@ -133,6 +133,7 @@ fn render_bounce_frames(
 
 /// Asserts every pixel in `light` is finite and non-negative.
 fn assert_all_finite(light: &[Vec3], label: &str) {
+    assert!(!light.is_empty(), "{label}: no pixels");
     for (i, pixel) in light.iter().enumerate() {
         assert!(
             pixel.is_finite(),
@@ -157,6 +158,7 @@ fn srgb_delta_stats(a: &[Vec3], b: &[Vec3]) -> (f32, f32, f32) {
         .iter()
         .zip(b)
         .map(|(x, y)| {
+            assert!(x.is_finite() && y.is_finite(), "invalid light: {x} and {y}");
             let dr = (srgb_level(x.x) - srgb_level(y.x)).abs();
             let dg = (srgb_level(x.y) - srgb_level(y.y)).abs();
             let db = (srgb_level(x.z) - srgb_level(y.z)).abs();
@@ -164,10 +166,9 @@ fn srgb_delta_stats(a: &[Vec3], b: &[Vec3]) -> (f32, f32, f32) {
         })
         .collect();
     deltas.sort_by(f32::total_cmp);
-    let mean = deltas.iter().sum::<f32>() / deltas.len().max(1) as f32;
-    let p99_idx = ((deltas.len() * 99) / 100).min(deltas.len().saturating_sub(1));
-    let p99 = deltas[p99_idx];
-    let max = deltas.last().copied().unwrap_or(0.0);
+    let max = *deltas.last().expect("at least one pixel");
+    let mean = deltas.iter().sum::<f32>() / deltas.len() as f32;
+    let p99 = deltas[deltas.len() * 99 / 100];
     (mean, p99, max)
 }
 
@@ -230,6 +231,7 @@ fn parts_inside(
 
 /// Computes the mean linear RGB and pixel count over all pixels matching `parts`.
 fn mean_over(light: &[Vec3], inside: &[i32], parts: &[i32]) -> (Vec3, usize) {
+    assert_eq!(light.len(), inside.len(), "one part ID per pixel");
     let mut sum = Vec3::ZERO;
     let mut count = 0usize;
     for (pixel, part) in light.iter().zip(inside) {
@@ -620,7 +622,7 @@ pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
         4,
     );
     assert_all_finite(&leak_light, "cornell exterior leak");
-    let leak_mean = leak_light.iter().copied().sum::<Vec3>() / leak_light.len().max(1) as f32;
+    let leak_mean = leak_light.iter().copied().sum::<Vec3>() / leak_light.len() as f32;
     let leak_lum = luminance(leak_mean);
     assert!(
         leak_lum < 0.01,
@@ -704,6 +706,7 @@ pub(crate) fn bounce_light_cornell_box_color_bleed_and_energy() {
     let (short_green_side, short_px) = mean_over(&green_side_img, &green_side_inside, &[15]);
     let all = traced_light(&mut renderer, &mut stores, view, 128, 8);
     let direct = traced_light(&mut renderer, &mut stores, view, 128, 0);
+    assert_eq!(all.len(), direct.len(), "matching path-traced frames");
     let indirect: Vec<Vec3> = all
         .iter()
         .zip(&direct)
@@ -1064,7 +1067,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
 
     // Spatial smoothness on a flat patch of the white back wall (quad 9) in Channel::BounceLight:
     // check local high-frequency roughness against each pixel's 3x3 neighborhood mean.
-    let mut patch_lums = Vec::new();
+    let mut patch_sum = 0.0;
     let mut laplacian_sq = 0.0f32;
     let mut laplacian_count = 0usize;
     for y in 1..height - 1 {
@@ -1089,7 +1092,7 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
                 continue;
             }
             let lum = luminance(bounce_only[idx]);
-            patch_lums.push(lum);
+            patch_sum += lum;
             let local_mean = neighbor_sum / 9.0;
             let diff = lum - local_mean;
             laplacian_sq += diff * diff;
@@ -1100,9 +1103,13 @@ pub(crate) fn bounce_light_static_scene_pixel_percentile_stability() {
         laplacian_count >= 100,
         "expected >= 100 interior back-wall pixels, got {laplacian_count}"
     );
-    let patch_mean = patch_lums.iter().sum::<f32>() / patch_lums.len() as f32;
+    let patch_mean = patch_sum / laplacian_count as f32;
+    assert!(
+        patch_mean.is_finite() && patch_mean > 0.0,
+        "expected bounce light on the back wall, got {patch_mean}"
+    );
     let local_rms = (laplacian_sq / laplacian_count as f32).sqrt();
-    let rel_roughness = local_rms / patch_mean.max(1e-6);
+    let rel_roughness = local_rms / patch_mean;
     println!(
         "static_stability wall patch ({laplacian_count} px): mean={patch_mean:.4}, \
          local_rms={local_rms:.5}, rel_roughness={rel_roughness:.4}"

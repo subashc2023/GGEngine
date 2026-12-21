@@ -596,9 +596,7 @@ fn the_motor_allocates_nothing_over_1000_ticks() {
     block(&mut world, Vec2::new(-11.0, 0.0), Vec2::new(-10.0, 20.0));
     block(&mut world, Vec2::new(10.0, 0.0), Vec2::new(11.0, 20.0));
     block(&mut world, Vec2::new(-2.0, 2.5), Vec2::new(2.0, 3.0));
-    for x in [-6.0, 0.0, 6.0] {
-        hero(&mut world, Vec2::new(x, 0.6));
-    }
+    let heroes = [-6.0, 0.0, 6.0].map(|x| hero(&mut world, Vec2::new(x, 0.6)));
     let mut motors = Motors::default();
     // Every 8 ticks the next of these moves.
     let script: [(&str, Vec2); 12] = [
@@ -638,10 +636,10 @@ fn the_motor_allocates_nothing_over_1000_ticks() {
         world.clear_player_input();
     }
     assert_eq!(allocated, 0);
-    let dashed = world
-        .query::<&PlatformerMotor>()
-        .all(|motor| motor.since_dash < 255);
-    assert!(dashed, "each dashed in the last 4 seconds");
+    for hero in heroes {
+        let since = motor(&world, hero).since_dash;
+        assert!(since < 255, "{hero:?} last dashed {since} ticks ago");
+    }
 }
 
 /// Extreme motor fields don't overflow, underflow, or inject NaNs, and zero signs match across

@@ -701,6 +701,11 @@ pub(crate) fn path_traced_sunlight_matches_the_rasters() {
 /// The raster is within 0.06% at each place.
 const SUNLIGHT_ERROR: f32 = 0.005;
 
+/// Two black renders give a relative error of 0/0. They must fail the comparison too.
+fn misses(error: f32, bound: f32) -> bool {
+    !error.is_finite() || error.abs() >= bound
+}
+
 /// The raster's sky light matches the path tracer's.
 ///
 /// Open ground lies under a graded image sky, in strips of roughness 0 to 1, seen from above at 45
@@ -775,7 +780,7 @@ pub(crate) fn the_rasters_sky_light_matches_paths_traced() {
             } else {
                 SKY_LIGHT_ERROR
             };
-            if off.abs() >= bound {
+            if misses(off, bound) {
                 missed.push(format!(
                     "{row} at roughness {:.2}: {:+.1}%",
                     roughness(i),
@@ -919,7 +924,7 @@ pub(crate) fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
                     roughness(i),
                     100.0 * off
                 );
-                if off.abs() >= GRAZING_SKY_LIGHT_ERROR[row][at][i as usize] {
+                if misses(off, GRAZING_SKY_LIGHT_ERROR[row][at][i as usize]) {
                     missed.push(line.clone());
                 }
                 found.push(line);
@@ -992,7 +997,7 @@ pub(crate) fn the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced()
         let [raster, traced] = [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 5));
         let off = luminance(raster) / luminance(traced) - 1.0;
         let line = format!("roughness {roughness:.2}: {:+.1}%", 100.0 * off);
-        if off.abs() >= HAZY_SKY_ERROR[i] {
+        if misses(off, HAZY_SKY_ERROR[i]) {
             missed.push(line.clone());
         }
         found.push(line);
@@ -1144,7 +1149,7 @@ pub(crate) fn the_rasters_sky_light_under_taa_matches_paths_traced() {
                     roughness(i),
                     100.0 * off
                 );
-                if off.abs() >= TAA_SKY_LIGHT_ERROR[at][i as usize] {
+                if misses(off, TAA_SKY_LIGHT_ERROR[at][i as usize]) {
                     missed.push(line.clone());
                 }
                 found.push(line);
@@ -1253,7 +1258,7 @@ pub(crate) fn a_windows_reflection_under_taa_streaks_as_the_paths_do() {
                 100.0 * across,
                 traced[1]
             );
-            if peak.abs() >= STREAK_ERROR[0] || across.abs() >= STREAK_ERROR[1] {
+            if misses(peak, STREAK_ERROR[0]) || misses(across, STREAK_ERROR[1]) {
                 missed.push(line.clone());
             }
             found.push(line);
@@ -2179,7 +2184,7 @@ pub(crate) fn the_rasters_sky_light_on_bumps_matches_paths_traced() {
                 "facing {up} degrees up, tilted {tilt} toward {toward}: {:+.1}%",
                 100.0 * off
             );
-            if off.abs() >= BUMPS_SKY_LIGHT_ERROR[facing][(tilt / 30.0) as usize] {
+            if misses(off, BUMPS_SKY_LIGHT_ERROR[facing][(tilt / 30.0) as usize]) {
                 missed.push(line.clone());
             }
             found.push(line);
@@ -2270,7 +2275,7 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced(
             }
             let off = raster / traced - 1.0;
             let line = format!("{case}: {:+.1}%", 100.0 * off);
-            if off.abs() >= BUMPS_REFLECTION_ERROR[facing][(tilt / 30.0) as usize] {
+            if misses(off, BUMPS_REFLECTION_ERROR[facing][(tilt / 30.0) as usize]) {
                 missed.push(line.clone());
             }
             found.push(line);
@@ -2356,7 +2361,8 @@ pub(crate) fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
                 }
                 let off = raster / traced - 1.0;
                 let line = format!("{case}: {:+.1}%", 100.0 * off);
-                if off.abs() >= BUMPS_SPLIT_SUM_ERROR[sky][facing][(tilt / 30.0) as usize] {
+                let bound = BUMPS_SPLIT_SUM_ERROR[sky][facing][(tilt / 30.0) as usize];
+                if misses(off, bound) {
                     missed.push(line.clone());
                 }
                 found.push(line);

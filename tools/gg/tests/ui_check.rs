@@ -74,8 +74,7 @@ impl Checked {
 
     #[track_caller]
     fn passes(&self) {
-        assert_eq!(self.places(), [""; 0], "{:?}", self.faults);
-        assert_eq!(self.whole["ui_check"], "passed");
+        assert!(self.faults.is_empty(), "{:?}", self.faults);
         assert_eq!(self.exit, Some(0));
     }
 }
@@ -91,17 +90,26 @@ fn check(dir: &Path, args: &[&str]) -> Checked {
     let lines = out.lines().map(serde_json::from_str);
     let mut faults: Vec<Value> = lines.collect::<Result<_, _>>().expect("lines of JSON");
     let whole = faults.pop().unwrap_or(Value::Null);
-    if whole["faults"].as_u64().is_some() {
+    if out.is_empty() {
+        assert_eq!(run.status.code(), Some(2), "expected a report");
+    } else {
         let of = |level: &str| {
             faults
                 .iter()
                 .filter(|fault| fault["level"] == level)
                 .count()
         };
-        assert_eq!(whole["faults"], of("error"));
-        assert_eq!(whole["warnings"], of("warning"));
-        let failed = if of("error") == 0 { 0 } else { 1 };
-        assert_eq!(run.status.code(), Some(failed), "{whole}");
+        let (errors, warnings) = (of("error"), of("warning"));
+        assert_eq!(errors + warnings, faults.len(), "{faults:?}");
+        assert_eq!(whole["faults"], errors);
+        assert_eq!(whole["warnings"], warnings);
+        let (status, exit) = if errors == 0 {
+            ("passed", 0)
+        } else {
+            ("failed", 1)
+        };
+        assert_eq!(whole["ui_check"], status, "{whole}");
+        assert_eq!(run.status.code(), Some(exit), "{whole}");
     }
     Checked {
         faults,
@@ -214,14 +222,6 @@ fn a_misspelled_token_of_a_theme_warns() {
             warned.message()
         );
         assert_eq!(warned.faults[0]["level"], "warning");
-        assert_eq!(
-            (&warned.whole["faults"], &warned.whole["warnings"]),
-            (&0.into(), &1.into())
-        );
-        assert_eq!(
-            (&warned.whole["ui_check"], warned.exit),
-            (&"passed".into(), Some(0))
-        );
     }
 }
 
@@ -237,14 +237,6 @@ fn an_interactive_ui_without_prompts_warns() {
     let warned = game.check(&["ui/menu.ui"]);
     assert_eq!(warned.places(), ["ui/menu.ui:1:1 ui.no_prompts"]);
     assert_eq!(warned.faults[0]["level"], "warning");
-    assert_eq!(
-        (&warned.whole["faults"], &warned.whole["warnings"]),
-        (&0.into(), &1.into())
-    );
-    assert_eq!(
-        (&warned.whole["ui_check"], warned.exit),
-        (&"passed".into(), Some(0))
-    );
 
     game.write(
         "ui/menu.ui",
@@ -326,7 +318,10 @@ fn the_workspace_games_pass_without_warnings() {
         "games/tps",
     ] {
         let project = workspace.join(game);
-        check(&project, &[]).passes();
+        let checked = check(&project, &[]);
+        checked.passes();
+        let files = checked.whole["files"].as_u64().expect("a file count");
+        assert!(files > 0, "no UI checked in {game}");
     }
 }
 

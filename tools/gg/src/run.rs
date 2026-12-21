@@ -3427,8 +3427,9 @@ mod tests {
         );
         assert!(game.snapshotting.is_none() && game.snapshotted);
         assert_eq!(supervisor.peers[0].latest.as_ref(), Some(&latest));
-        // It was asked for nothing but pings.
-        assert!(methods(&asked).iter().all(|(method, _)| method == "ping"));
+        let calls = methods(&asked);
+        let pings = calls.iter().all(|(method, _)| method == "ping");
+        assert!(!calls.is_empty() && pings, "expected pings, got {calls:?}");
         let event = killed(pid, "breakpoint", Some(&latest));
         assert_eq!(
             event["from"],

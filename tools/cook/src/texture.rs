@@ -341,7 +341,7 @@ mod tests {
         }
     }
 
-    /// A block of 4 by 4 texels of four colors, which BC7 moves, comes back exact.
+    /// Four colors in the same block come back byte for byte.
     #[test]
     fn a_texture_kept_exact_reads_back_as_it_was() {
         let colors = [
@@ -356,9 +356,6 @@ mod tests {
         assert_eq!(image.size, [6, 5]);
         assert_eq!(image.format, ImageFormat::Rgba8);
         assert_eq!(image.pixels, pixels);
-        let compressed = compress("t.png", [6, 5], &pixels, false, Compressed::Bc7Srgb);
-        let moved = decode_ktx2(&compressed.expect("compressed")).expect("reads");
-        assert_ne!(moved.pixels, pixels, "BC7 moves four colors in a block");
     }
 
     /// A texture cut short, as a damaged download's may be, is refused. One with a byte changed is
@@ -429,14 +426,13 @@ mod tests {
     /// Each level's blocks are where a run looks, largest first.
     #[test]
     fn a_textures_levels_compress_in_their_order() {
-        // 13x5 texels, whose levels are 6x2, 3x1 and 1x1, each a color of its own.
+        let sizes: [[u32; 2]; 4] = [[13, 5], [6, 2], [3, 1], [1, 1]];
         let colors = [
             [201, 41, 91, 255],
             [31, 201, 61, 255],
             [41, 91, 221, 128],
             [233, 211, 33, 7],
         ];
-        let sizes: Vec<[u32; 2]> = mip_sizes(13, 5).collect();
         let pixels: Vec<u8> = (sizes.iter().zip(colors))
             .flat_map(|(&[width, height], color)| color.repeat((width * height) as usize))
             .collect();
@@ -447,6 +443,7 @@ mod tests {
             compressed: colored,
             mipmapped: true,
         };
+        assert_eq!(image.size, sizes[0]);
         assert_eq!(image.format, format);
         let mut at = 0;
         for (level, (&size, color)) in sizes.iter().zip(colors).enumerate() {

@@ -381,9 +381,11 @@ fn texts_stay_right_and_within_bounds() {
         bench.write(&[(1, &labels[0], 0), (2, &labels[1], 0), (3, &labels[2], 0)]);
         let here = [bench.get("title"), bench.get("icon")];
         assert_eq!(here, [Data::Text(&title), Data::Asset(&icon)]);
-        for (slot, label) in bench.slots().iter().zip(&labels) {
-            assert_eq!(slot.1, Data::Text(label));
-        }
+        let [a, b, c] = &labels;
+        assert_eq!(
+            bench.slots(),
+            [item(1, a, 0.0), item(2, b, 0.0), item(3, c, 0.0)]
+        );
         longest = longest.max(bench.model.texts.buffer.len());
     }
     assert!(longest < 4 * LEAST_DEAD, "{longest}");

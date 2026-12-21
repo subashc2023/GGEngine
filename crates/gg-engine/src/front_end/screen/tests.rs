@@ -853,10 +853,9 @@ fn an_hdr_display_s_first_run_sets_its_picture_in_steps() {
     // Each mark is as many times brighter than the last, from the paper white to the peak.
     let marks = lights(&mut bench);
     let third = crate::math::libm::cbrtf(1000.0 / 203.0);
-    for (&mark, want) in marks
-        .iter()
-        .zip([1.0, third, third * third, 1000.0 / 203.0])
-    {
+    let expected = [1.0, third, third * third, 1000.0 / 203.0];
+    assert_eq!(marks.len(), expected.len(), "{marks:?}");
+    for (&mark, want) in marks.iter().zip(expected) {
         assert!((mark - want).abs() < 1e-3, "{marks:?}");
     }
     go_on(&mut bench);

@@ -485,8 +485,17 @@ fn a_character_jumps_and_lands_and_stops_under_ceilings() {
     step(&mut world, 8);
     let rising = controller(&world, jumper);
     assert!(!rising.grounded && rising.velocity.y > 4.0 && rising.velocity.y < 6.0);
-    // About 1.2 s up and down at 6 units a second.
-    step(&mut world, 96);
+    // The character's head is a unit above its middle. It stops just shy of y 3.5.
+    let mut highest = at(&world, under).y;
+    for _ in 0..96 {
+        step(&mut world, 1);
+        highest = highest.max(at(&world, under).y);
+    }
+    assert!(
+        (2.45..2.5).contains(&highest),
+        "under the ceiling: {highest}"
+    );
+    assert!(controller(&world, under).grounded);
     let landed = controller(&world, jumper);
     assert!(
         landed.grounded && landed.velocity == Vec2::ZERO,
@@ -497,8 +506,6 @@ fn a_character_jumps_and_lands_and_stops_under_ceilings() {
         (went.y - f64::from(ON_FLOOR)).abs() < 0.03 && (went.x + 3.0).abs() < 1e-9,
         "{went}"
     );
-    // Its top, a unit above its middle, under the ceiling, the gap from it.
-    assert!(at(&world, under).y < 2.5, "{}", at(&world, under));
 }
 
 #[test]
@@ -619,7 +626,7 @@ fn a_character_a_lift_carries_into_a_ceiling_stops_under_it() {
         let went = at(world, rider);
         let top = at(world, lift).y + 0.25;
         assert!(went.is_finite(), "{went}");
-        assert!(went.y < 3.5 && went.y + 1.0 < 4.5, "not through: {went}");
+        assert!(went.y < 3.5, "not through: {went}");
         assert!(went.y > top, "not below the lift's top, {top}: {went}");
     };
     between(&world);

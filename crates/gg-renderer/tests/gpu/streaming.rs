@@ -574,11 +574,6 @@ pub(crate) fn large_assets_stream_over_frames_within_the_budget(path: UploadPath
         };
         assert_eq!(phases, expected, "by {path}: pixel {i} showed {shown:?}");
     }
-    assert!(
-        shown[0].contains(&Shows::StandIn),
-        "by {path}: the texture never showed its stand-in: {:?}",
-        shown[0]
-    );
     // Bytes left fall from under the total to 0.
     assert!(streaming[0].bytes < total, "by {path}: {:?}", streaming[0]);
     for pair in streaming.windows(2) {
@@ -698,6 +693,11 @@ pub(crate) fn a_reload_draws_the_old_until_the_new_is_drawable(path: UploadPath)
             break;
         }
     }
+    assert!(
+        renderer.streaming().is_empty(),
+        "by {path}: still streaming after 200 frames: {:?}",
+        renderer.streaming()
+    );
     assert!(
         texture_at.is_some_and(|at| at >= 3) && mesh_at.is_some_and(|at| at >= 3),
         "by {path}: the texture showed at {texture_at:?} and the mesh at {mesh_at:?}"

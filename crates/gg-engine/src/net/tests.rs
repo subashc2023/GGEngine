@@ -4486,52 +4486,65 @@ fn a_peer_whose_main_thread_hangs_is_lost() {
     assert!(host.next > at, "the host plays on alone");
 }
 
+/// Returns the refusal the joiner received. Each peer must log its own refusal once.
+fn refused_joiner(build: &str, data: &str) -> Arc<str> {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let address = host.net().listening.expect("listening").to_string();
+    let layers = host.net().layers.clone();
+    let layers: Vec<&str> = layers.split(' ').collect();
+    let join = Net::Join(Endpoint::Address(address));
+    let mut other = Lockstep::start(&join, TESTED, "Tested", build, &layers).expect("started");
+    data.clone_into(&mut other.data);
+    let refusals = || {
+        logged
+            .codes
+            .try_iter()
+            .filter(|code| code == "net.refused")
+            .count()
+    };
+    let (mut hosting, mut joining) = (0, 0);
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "never refused");
+        host.turn();
+        hosting += refusals();
+        other.turn(0);
+        joining += refusals();
+        if let SessionPhase::Refused { why } = other.phase() {
+            assert_eq!((hosting, joining), (1, 1), "{why}");
+            assert!(other.link.is_none() && host.net().link.is_none());
+            return why;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// A joiner of another build is refused, because its simulation may differ.
 ///
 /// The refusal of its hello names both builds. A build of the same source and another package is
 /// refused too.
 #[test]
 fn a_joiner_of_another_build_is_refused() {
-    let _real_time = crate::testing::real_time();
     let ours = [
         LOCKSTEP,
         "Tested",
-        "0.1.0 debug",
+        &engine(),
         "0123456789abcdef",
         "Game",
         "-",
     ];
     let theirs = hello(ours[0], ours[1], "fedcba9876543210", ours[4], ours[5], 9);
-    let theirs = theirs.trim_end().replace(&engine(), ours[2]);
-    let why = port_of(&theirs, ours, "the host").expect_err("refused");
+    let why = port_of(theirs.trim_end(), ours, "the host").expect_err("refused");
     assert!(
         why.contains("build fedcba9876543210") && why.contains("build 0123456789abcdef"),
         "{why}"
     );
 
-    let logged = crate::testing::logged();
-    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
-    let address = host.net().listening.expect("listening").to_string();
-    let layers = host.net().layers.clone();
-    let layers: Vec<&str> = layers.split(' ').collect();
-    let join = Net::Join(crate::args::Endpoint::Address(address));
-    let mut other = Lockstep::start(&join, TESTED, "Tested", BUILD, &layers).expect("started");
-    // Of the same source as `BUILD`, and another package.
-    other.build = "0123456789abcdef-0000000000000000".to_owned();
-    let start = Instant::now();
-    let mut refused = 0;
-    while refused < 2 {
-        assert!(start.elapsed() < Duration::from_secs(10), "never refused");
-        host.turn();
-        other.turn(0);
-        refused += logged
-            .codes
-            .try_iter()
-            .filter(|code| code == "net.refused")
-            .count();
-        thread::sleep(Duration::from_millis(1));
-    }
-    assert!(other.link.is_none() && host.net().link.is_none());
+    let other = "0123456789abcdef-0000000000000000";
+    let why = refused_joiner(other, "-");
+    assert!(why.contains(BUILD) && why.contains(other), "{why}");
 }
 
 /// A joiner whose mods' data differs from its host's is refused, as another build is.
@@ -4540,42 +4553,14 @@ fn a_joiner_of_another_build_is_refused() {
 /// only data both peers' mods declare can differ.
 #[test]
 fn a_joiner_of_other_mods_data_is_refused() {
-    let _real_time = crate::testing::real_time();
-    let ours = [
-        LOCKSTEP,
-        "Tested",
-        "0.1.0 debug",
-        "0123456789abcdef",
-        "Game",
-        "00000000000000ff",
-    ];
+    let data = "00000000000000ff";
+    let ours = [LOCKSTEP, "Tested", &engine(), BUILD, "Game", data];
     let theirs = hello(ours[0], ours[1], ours[3], ours[4], "-", 9);
-    let theirs = theirs.trim_end().replace(&engine(), ours[2]);
-    let why = port_of(&theirs, ours, "the host").expect_err("refused");
-    assert!(why.contains("00000000000000ff"), "{why}");
+    let why = port_of(theirs.trim_end(), ours, "the host").expect_err("refused");
+    assert!(why.contains(data), "{why}");
 
-    let logged = crate::testing::logged();
-    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
-    let address = host.net().listening.expect("listening").to_string();
-    let layers = host.net().layers.clone();
-    let layers: Vec<&str> = layers.split(' ').collect();
-    let join = Net::Join(crate::args::Endpoint::Address(address));
-    let mut other = Lockstep::start(&join, TESTED, "Tested", BUILD, &layers).expect("started");
-    other.data = "00000000000000ff".to_owned();
-    let start = Instant::now();
-    let mut refused = 0;
-    while refused < 2 {
-        assert!(start.elapsed() < Duration::from_secs(10), "never refused");
-        host.turn();
-        other.turn(0);
-        refused += logged
-            .codes
-            .try_iter()
-            .filter(|code| code == "net.refused")
-            .count();
-        thread::sleep(Duration::from_millis(1));
-    }
-    assert!(other.link.is_none() && host.net().link.is_none());
+    let why = refused_joiner(BUILD, data);
+    assert!(why.contains(data), "{why}");
 }
 
 /// A run that names its source is named by its source and its package's bytes.
@@ -7492,6 +7477,15 @@ fn refused_peer_logs_net_refused_without_duplicate_net_lost() {
     let logged = crate::testing::logged_with(MaxField(Arc::clone(&max_logged)));
     let huge_refusal = format!("refused {}", "r".repeat(64 << 10));
 
+    let check_refusal = |peer: &str| {
+        let codes: Vec<_> = logged
+            .codes
+            .try_iter()
+            .filter(|code| code == "net.refused" || code == "net.lost")
+            .collect();
+        assert_eq!(codes, ["net.refused"], "{peer}");
+    };
+
     let join = Net::Join(Endpoint::Address("127.0.0.1:1".to_owned()));
     let mut joiner = Lockstep::start(&join, TESTED, "Tested", BUILD, &[]).expect("started");
     let [_other, (stream, keys)] = super::secure::linked();
@@ -7509,6 +7503,7 @@ fn refused_peer_logs_net_refused_without_duplicate_net_lost() {
     joiner.link = Some(link);
     joiner.read(&huge_refusal);
     assert!(joiner.link.is_none());
+    check_refusal("lockstep joiner");
 
     let mut client = Client::start(
         &Endpoint::Address("127.0.0.1:1".to_owned()),
@@ -7533,18 +7528,7 @@ fn refused_peer_logs_net_refused_without_duplicate_net_lost() {
     client.link = Some(link);
     let _ = client.read(&huge_refusal, Instant::now());
     assert!(client.link.is_none());
-
-    let codes: Vec<_> = logged.codes.try_iter().collect();
-    assert_eq!(
-        codes.iter().filter(|code| *code == "net.refused").count(),
-        2,
-        "one for lockstep joiner, one for client: {codes:?}"
-    );
-    assert_eq!(
-        codes.iter().filter(|code| *code == "net.lost").count(),
-        0,
-        "must not double-log net.lost after net.refused: {codes:?}"
-    );
+    check_refusal("client");
     assert!(
         max_logged.load(Ordering::Relaxed) < 1024,
         "oversized refusal reached logs: {}",
