@@ -202,6 +202,29 @@ impl From<String> for Failed {
     }
 }
 
+/// Rustc runs gg as both its wrapper and its linker.
+fn linker() -> Result<PathBuf, String> {
+    #[cfg(not(test))]
+    let exe = std::env::current_exe().map_err(|error| format!("can't find gg: {error}"))?;
+
+    // The test executable runs libtest. The native patch test needs the real CLI.
+    #[cfg(test)]
+    let exe = {
+        static GG: OnceLock<PathBuf> = OnceLock::new();
+        GG.get_or_init(|| {
+            build::build(
+                "gg",
+                &["--locked"],
+                Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
+            )
+            .expect("gg builds")
+            .exe
+        })
+        .clone()
+    };
+    fs::canonicalize(exe).map_err(|error| format!("can't find gg's own executable: {error}"))
+}
+
 /// What a patch builds from: a build and where its pieces go.
 pub(crate) struct Build<'a> {
     /// dx's `BuildsFinished` client record, as JSON.
@@ -243,9 +266,7 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
             "dx's record of the build has no rustc command".to_owned(),
         ));
     };
-    let gg = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(|error| format!("can't find gg's own executable, rustc's linker: {error}"))?;
+    let gg = linker()?;
     ops::remove_if_present(build.link_args);
 
     // Runs rustc like dx does: with only cargo's environment, the recorded arguments, and gg as
@@ -703,9 +724,7 @@ pub(crate) fn base_build(
     base: &Base,
     mut stage: impl FnMut(Value),
 ) -> Result<(PathBuf, String), Failed> {
-    let gg = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(|error| format!("can't find gg's own executable: {error}"))?;
+    let gg = linker()?;
     let scratch = base.cache.join("native");
     let bundle = base.cache.join("patch.app");
     fs::create_dir_all(&scratch)

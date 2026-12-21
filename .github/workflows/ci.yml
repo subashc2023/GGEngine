@@ -57,8 +57,8 @@ jobs:
         include:
           # Hosted runners have no GPU. On Linux x86-64 the GPU tests and the headless runs below
           # run on lavapipe, Mesa's CPU Vulkan driver, from Debian trixie: Mesa 25.0, the first
-          # with Vulkan 1.4, and the validation layer 1.4.309. Linux ARM64 runs a few of the
-          # same GPU tests after its gates. The full set takes most of a job's minutes.
+          # with Vulkan 1.4, and the validation layer 1.4.309. Linux ARM64 runs the hardware
+          # checks after its gates. The full set takes most of a job's minutes.
           # `lint`: fmt, the clippies and the layering rules here alone, as they're alike on every
           # platform but in code built for one; Windows x86-64 runs the plain clippy for its own,
           # and macOS ARM64 runs a scoped clippy on the three crates with macOS code.
@@ -70,10 +70,10 @@ jobs:
           - { name: Linux x86-64 runs, runner: ubuntu-24.04, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", part: runs }
           - { name: Linux x86-64 shipping, runner: ubuntu-24.04, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", part: shipping }
           - { name: Linux x86-64 hot reload, runner: ubuntu-24.04, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", part: hot-reload }
-          - { name: Linux ARM64, runner: ubuntu-24.04-arm, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", skip-gpu-tests: "1" }
-          - { name: Windows x86-64, runner: windows-2025, skip-gpu-tests: "1", lint: clippy }
-          - { name: Windows ARM64, runner: windows-11-arm, skip-gpu-tests: "1" }
-          - { name: macOS ARM64, runner: macos-15, skip-gpu-tests: "1", lint: macos }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, container: "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", probe: dx, skip-gpu-tests: "1" }
+          - { name: Windows x86-64, runner: windows-2025, probe: dx, skip-gpu-tests: "1", lint: clippy }
+          - { name: Windows ARM64, runner: windows-11-arm, probe: dx, skip-gpu-tests: "1" }
+          - { name: macOS ARM64, runner: macos-15, probe: gg, skip-gpu-tests: "1", lint: macos }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     env:
@@ -150,13 +150,11 @@ jobs:
       - name: Check the showcase's art against its stamps
         if: ${{ !matrix.part }}
         run: cargo run --locked -p gg -- --project games/showcase art status --check
-      # Keep the rest of the ARM64 job CPU-only. Exercise readback, allocation failure and
-      # shading against Cycles under synchronization validation on this architecture too.
-      - name: Test rendering on Linux ARM64
+      # Test uploads, rendering and allocations under synchronization validation on ARM64 too.
+      # The hardware checks clear GG_SKIP_GPU_TESTS and require each selected case to run.
+      - name: Test offscreen hardware paths on Linux ARM64
         if: matrix.runner == 'ubuntu-24.04-arm'
-        env:
-          GG_SKIP_GPU_TESTS: ""
-        run: cargo test --locked -p gg-renderer --test gpu -- picks_answer world_oom the_rasters_lights_match_cycles
+        run: cargo run --locked -p gg -- gates --hardware --locked
       # The container runs as root, so nobody exercises chmod 0o000.
       - name: Test permission-denial recovery as nobody
         if: matrix.lint == 'all'
@@ -420,12 +418,20 @@ jobs:
           if cargo gg ship probe; then exit 1; fi
           perl -pi -e 's/com\.example\./com.ggengine./' games/probe/project.ron
           cargo gg ship probe
-      # The same test runs locally on macOS with gg's patch builder and on Windows with dx.
+      # Windows and Linux use dx. macOS uses gg's own linker.
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        if: matrix.part == 'hot-reload'
+        if: matrix.part == 'hot-reload' || matrix.probe == 'dx'
         with:
           # The release of the root Cargo.toml's `subsecond`, which `gg run` checks dx against.
           tool: dioxus-cli@0.7.2
+      # The probe loads two patches in the same process without starting Vulkan.
+      - name: Check native patch loading and retained state
+        if: matrix.probe
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p gg --bin gg -- --ignored --exact dx::live::native_patches_change_a_running_function --nocapture | tee native-patch.log
+          grep -q '1 passed;' native-patch.log
       # The temporary game shares the job's cache for dx's build of the engine.
       - name: Check live edits by two agents, player movement and embedded restarts
         if: matrix.part == 'hot-reload'

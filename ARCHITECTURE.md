@@ -385,8 +385,9 @@ the details.
   - gg reads the executable's symbols once a build. `dx tools hotpatch` pays about 0.35 s a patch
     to start, load cargo's metadata and read the symbols again.
   - gg also reads the last restart in place's patch's symbols once, to map its functions.
-  - Linux and Windows use `dx` for ELF and PE. The [live edit test](tools/gg/tests/hotpatch.rs)
-    runs in CI on Linux x86-64 and locally on machines with Vulkan.
+  - Linux and Windows use `dx` for ELF and PE. CI runs the [live edit test](tools/gg/tests/hotpatch.rs)
+    on Linux x86-64 with Vulkan. On macOS, Windows and Linux ARM64 a
+    [smaller test](tools/gg/src/dx/live.rs) loads two patches without Vulkan.
 - **Luau runs in every build, for mods and quick scripts.** Players install sandboxed mods.
   Quests, dialogue and level events reload in milliseconds.
   - A script file declares one component, its fields and a tick per entity, like a native `Script`

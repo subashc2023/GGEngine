@@ -6,6 +6,7 @@
 //!   while the docs build and the doc-tests run.
 //! - Tests that wait on the clock run alone once the pool and doc-tests end ([`ALONE`]).
 //! - `--tests` skips fmt, clippy and `cargo doc`; `--locked` passes `--locked` to cargo.
+//! - `--hardware` runs only the device checks, in sequence. Only `--windowed` opens a window.
 //! - Each binary's output goes to a log in the target directory's `gg/gates`, named in its line. A
 //!   failing binary's failures also go to stderr, because CI's runners don't keep the logs.
 
@@ -27,10 +28,19 @@ use crate::codes;
 /// What `gg gates` runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Gates {
-    /// Skip fmt, clippy and `cargo doc`: build and run the tests alone.
-    pub(crate) tests: bool,
+    pub(crate) mode: Mode,
     /// Pass `--locked` to cargo.
     pub(crate) locked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    All,
+    Tests,
+    Hardware {
+        windowed: bool,
+    },
 }
 
 /// How many shards `gg-renderer`'s `gpu` test binary splits into when GPU tests run.
@@ -205,13 +215,38 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
         let message = "`gg gates` runs the engine's gates: run it in the engine's workspace";
         return Err(failed(message.to_owned()));
     }
-    let (root, logs) = (Path::new(root), Path::new(target).join("gg").join("gates"));
+    let root = Path::new(root);
+    let logs = Path::new(target).join("gg");
+    let logs = logs.join(match asked.mode {
+        Mode::Hardware { .. } => "hardware",
+        Mode::All | Mode::Tests => "gates",
+    });
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the logs' folder is made next, and says what fails"
     )]
     let _ = fs::remove_dir_all(&logs);
     fs::create_dir_all(&logs).map_err(|error| failed(format!("can't make {logs:?}: {error}")))?;
+    let counts = Mutex::new(Counts::default());
+    let tests_only = match asked.mode {
+        Mode::Hardware { windowed } => {
+            let run = |suite| cargo_tests(root, &logs, &counts, asked.locked, suite);
+            let mut passed = run(Suite::Gpu)?;
+            passed &= run(Suite::Renderer)?;
+            passed &= run(Suite::Frames)?;
+            if windowed {
+                eprintln!("Disconnect gamepads and move the mouse over the Frames window.");
+                passed &= run(Suite::Windowed)?;
+            }
+            return Ok(finish(
+                started,
+                counts.into_inner().expect("single thread"),
+                passed,
+            ));
+        }
+        Mode::Tests => true,
+        Mode::All => false,
+    };
     let _aside = if cfg!(windows) {
         std::env::current_exe()
             .ok()
@@ -221,30 +256,29 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
     };
 
     let mut passed = true;
-    if !asked.tests {
+    if !tests_only {
         for args in CHECKS {
             passed &= check(root, args, &[], asked.locked)?;
         }
     }
     let cpus = std::thread::available_parallelism().map_or(4, usize::from);
     let Some(Plan { parallel, solo }) = build(root, asked.locked, cpus)? else {
-        if !asked.tests {
+        if !tests_only {
             // The tests didn't build, as cargo said: the docs still say what they would.
             check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")], asked.locked)?;
         }
         return Ok(finish(started, Counts::default(), false));
     };
     let library_path = library_path(root, Path::new(target))?;
-    let counts = Mutex::new(Counts::default());
     let next = AtomicUsize::new(0);
     let pool_passed = std::thread::scope(|scope| {
         let documents = scope.spawn(|| -> Result<bool, Failure> {
-            let documented = if asked.tests {
+            let documented = if tests_only {
                 true
             } else {
                 check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")], asked.locked)?
             };
-            let tested = doc_tests(root, &logs, &counts, asked.locked)?;
+            let tested = cargo_tests(root, &logs, &counts, asked.locked, Suite::Docs)?;
             Ok(documented && tested)
         });
         let workers = parallel.len().min(cpus);
@@ -722,51 +756,160 @@ fn run(
     Ok(passed)
 }
 
-/// Runs the doc-tests with their output in their log, adds their counts, and prints their line.
+/// Tests that cargo runs itself. The frame tests build apart from the workspace to keep
+/// `gg-engine/dev` off. Its watcher allocates while windowed frames run.
+#[derive(Clone, Copy)]
+enum Suite {
+    Docs,
+    Gpu,
+    Renderer,
+    Frames,
+    Windowed,
+}
+
+impl Suite {
+    /// Each GPU filter must pass on at least one path. Unsupported paths can still skip.
+    fn filters(self) -> &'static [&'static str] {
+        match self {
+            Self::Gpu => &[
+                "compute_queue_passes_run_beside_the_graphics_queues",
+                "textures_and_buffers_stream_by_parts_on_every_path",
+                "rgba16f_textures_write_regions_and_hdr_images_read_back",
+            ],
+            Self::Renderer => &[
+                "a_reload_draws_the_old_until_the_new_is_drawable",
+                "an_hdr_output_shows_outlines_and_ui_and_reads_back_sdr",
+                "meshlets_draw_as_their_indices_do",
+                "path_traced_keeps_picks_and_outline_working",
+                "picks_answer_what_their_frame_drew",
+                "the_rasters_lights_match_cycles_in_the_cornell_box",
+                "world_oom_draws_canvas_without_world_and_retries_when_world_shrinks",
+                "world_oom_still_ends_when_canvas_fallback_cannot_fit",
+            ],
+            Self::Docs | Self::Frames | Self::Windowed => &[],
+        }
+    }
+
+    /// A skipped frame test and an unmatched GPU filter both exit zero.
+    fn missing(self, text: &str) -> Vec<&'static str> {
+        let frames = match self {
+            Self::Docs => return Vec::new(),
+            Self::Gpu | Self::Renderer => return missing_filters(self.filters(), text),
+            Self::Frames => "frames headless",
+            Self::Windowed => "frames in a window",
+        };
+        let counted = text
+            .lines()
+            .any(|line| line.contains(frames) && line.ends_with("allocated nothing"));
+        if counted { Vec::new() } else { vec![frames] }
+    }
+}
+
+/// The harness adds a space and the path to a test's name.
+fn missing_filters<'a>(filters: &[&'a str], text: &str) -> Vec<&'a str> {
+    let passed = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... ok"))
+        .filter_map(|name| name.split_whitespace().next());
+    filters
+        .iter()
+        .copied()
+        .filter(|filter| !passed.clone().any(|name| name == *filter))
+        .collect()
+}
+
+/// Runs a suite with its output in its log, adds its counts and prints its line.
 ///
 /// # Errors
 ///
 /// - `gg.gates`: their log can't be made, or cargo can't start.
-fn doc_tests(
+fn cargo_tests(
     root: &Path,
     logs: &Path,
     counts: &Mutex<Counts>,
     locked: bool,
+    suite: Suite,
 ) -> Result<bool, Failure> {
     let started = Instant::now();
-    let log = logs.join("doc-tests.log");
+    let (name, args): (_, &[&str]) = match suite {
+        Suite::Docs => ("doc-tests", &["test", "--workspace", "--doc"]),
+        Suite::Gpu => (
+            "gg-gpu test gpu",
+            &["test", "-p", "gg-gpu", "--test", "gpu", "--"],
+        ),
+        Suite::Renderer => (
+            "gg-renderer test gpu",
+            &["test", "-p", "gg-renderer", "--test", "gpu", "--"],
+        ),
+        Suite::Frames => (
+            "gg-engine test frames",
+            &["test", "-p", "gg-engine", "--test", "frames"],
+        ),
+        Suite::Windowed => (
+            "gg-engine test frames windowed",
+            &[
+                "test",
+                "-p",
+                "gg-engine",
+                "--test",
+                "frames",
+                "--",
+                "--windowed",
+            ],
+        ),
+    };
+    let log = logs.join(format!("{}.log", name.replace(' ', ".")));
     let file =
         File::create(&log).map_err(|error| failed(format!("can't make {log:?}: {error}")))?;
-    let args = cargo_args(&["test", "--workspace", "--doc"], locked);
-    let status = (cargo(Some(root)).args(&args))
+    let hardware = !matches!(suite, Suite::Docs);
+    let mut command = cargo(Some(root));
+    if hardware {
+        command
+            .env("GG_SKIP_GPU_TESTS", "")
+            .env("GG_UPDATE_REFERENCES", "0");
+    }
+    let status = command
+        .args(cargo_args(args, locked))
+        .args(suite.filters())
         .stdout(file)
         .status()
         .map_err(|error| failed(format!("can't run cargo: {error}")))?;
     let text = fs::read_to_string(&log).unwrap_or_default();
-    let said = Counts::of(&text, status.success());
+    let missing = suite.missing(&text);
+    let passed = status.success() && missing.is_empty();
+    let said = Counts::of(&text, passed);
     counts
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .add(said);
     let mut line = json!({
-        "tests": "doc-tests",
+        "tests": name,
         "passed": said.passed,
         "failed": said.failed,
         "ignored": said.ignored,
         "seconds": seconds(started),
     });
-    if !status.success() {
+    if hardware {
+        let skips = text
+            .lines()
+            .filter(|line| line.starts_with("test ") && line.contains(" ... ignored"));
+        line["skipped"] = json!(skips.collect::<Vec<_>>());
+    }
+    if !passed {
+        if status.success() {
+            eprintln!("{name} has no passing result for {}", missing.join(", "));
+            line["missing"] = json!(missing);
+        }
         line["failures"] = json!(failures(&text));
+    }
+    if !passed || hardware {
         line["log"] = json!(log);
     }
     println!("{line}");
-    if !status.success() {
-        eprintln!(
-            "doc-tests failed; their log says:\n{}",
-            said_of_failures(&text)
-        );
+    if !passed {
+        eprintln!("{name} failed; its log says:\n{}", said_of_failures(&text));
     }
-    Ok(status.success())
+    Ok(passed)
 }
 
 /// What a failed run's log says of its failures: libtest's sections from the first `---- NAME
@@ -1026,6 +1169,29 @@ test d ... FAILED
                 ignored: 1,
             }
         );
+    }
+
+    #[test]
+    fn hardware_requires_a_pass_even_if_a_filter_only_found_skips() {
+        let output = "\
+test uploads on transfer queue ... ignored, no transfer queue
+test uploads on graphics queue ... ok
+test tracing ... ignored, no ray queries
+test picking_by_hand ... ok
+test result: 2 passed; 0 failed; 2 ignored
+";
+        let expected = ["uploads", "tracing", "picking", "picking_by_hand"];
+        assert_eq!(missing_filters(&expected, output), ["tracing", "picking"]);
+        assert_eq!(missing_filters(&expected, ""), expected);
+
+        let skipped =
+            "the frames test skipped: GG_SKIP_GPU_TESTS is set\ntest frames ... ignored\n";
+        assert_eq!(Suite::Frames.missing(skipped), ["frames headless"]);
+        let headless = "24 frames headless, by SMAA, allocated nothing\n";
+        assert!(Suite::Frames.missing(headless).is_empty());
+        assert_eq!(Suite::Windowed.missing(headless), ["frames in a window"]);
+        let windowed = "24 frames in a window, by SMAA, allocated nothing\r\n";
+        assert!(Suite::Windowed.missing(windowed).is_empty());
     }
 
     #[test]

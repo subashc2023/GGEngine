@@ -98,6 +98,7 @@ cargo run -p sandbox -- --record target/run.recording   # a run's seed, commands
 cargo run -p sandbox -- --replay target/run.recording   # no GPU needed: 0 means every hash matched
 cargo run -p sandbox --release --features tracy  # with Tracy zones
 cargo test -p gg-renderer --test gpu -- picks    # the GPU tests whose names contain "picks"
+cargo test -p gg --bin gg -- --ignored dx::live  # load two native patches without Vulkan
 cargo test -p gg --test hotpatch -- --ignored    # steer a game across live edits, with Vulkan
 cargo gg ui check [FILE...]                      # in a game: its UI files and themes, not running
 cargo gg help                                    # every command; `cargo gg help <command>` for one
@@ -157,6 +158,11 @@ The `tracy` gate checks gg-core's `profile` module, gg-gpu's `ENABLED` checks, a
 
 GPU tests render offscreen and compare with reference images, within a tolerance.
 
+- `cargo gg gates --hardware --locked` checks uploads, rendering and frame allocations on one
+  machine. It runs even with `GG_SKIP_GPU_TESTS` set. Read the skipped paths and the logs in
+  `target/gg/hardware` to see which device features it exercised.
+- Add `--windowed` at a desktop with no gamepad connected. Move the mouse over the Frames window.
+  [Phase 10](docs/PLAN.md#open) lists the Linux checks that still need someone at the machine.
 - They need a Vulkan 1.4 driver and the Khronos validation layer. Without a GPU, use lavapipe
   (Debian or Ubuntu: `mesa-vulkan-drivers` from Mesa 25.0, and `vulkan-validationlayers`).
 - A test whose image differs says where it wrote its own.
@@ -180,9 +186,10 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
 | Where | What runs |
 |---|---|
 | Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests and the showcase's art stamps. The gates skip GPU tests outside Linux x86-64. Every job sets `GG_SKIP_BLENDER_TESTS` and `GG_SKIP_CRAFT_TESTS` |
-| Linux ARM64 | Also picking, low-memory fallback and raster lighting on lavapipe |
-| Windows x86-64 | Also the plain clippy |
-| macOS ARM64 | Also scoped clippy on `gg-gpu`, `gg-engine` and `gg` |
+| Linux ARM64 | Also the offscreen hardware checks on lavapipe and native patches with dx |
+| Windows x86-64 | Also the plain clippy and native patches with dx |
+| Windows ARM64 | Also native patches with dx |
+| macOS ARM64 | Also scoped clippy on `gg-gpu`, `gg-engine` and `gg`, and native patches with gg |
 | Linux x86-64 only | The other gates; the GPU tests on lavapipe; headless runs of the apps and the demo's peers; the demo and player as they ship; the games `gg new` makes inside the workspace and out; the layering and license checks |
 
 - lavapipe has no transfer queue. After changing uploads, run the GPU tests on a GPU with one, such

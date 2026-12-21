@@ -883,6 +883,9 @@ fn code_sections(image: &[u8]) -> Option<Vec<Range<usize>>> {
 }
 
 #[cfg(test)]
+mod live;
+
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 

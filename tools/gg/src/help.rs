@@ -295,7 +295,7 @@ terminal, curl draws each download's progress on stderr.
             },
             Help {
                 name: "gates",
-                usage: "gates [--tests] [--locked]",
+                usage: "gates [--tests | --hardware [--windowed]] [--locked]",
                 summary: "Run the engine's seven gates, the test binaries at once",
                 details: "\
 Runs the gates AGENTS.md lists, in the engine's workspace: fmt and the four clippy runs one after
@@ -304,12 +304,19 @@ cores, sharding gg-renderer's GPU tests four ways, while the docs build and the 
 it runs the tests that wait on the clock alone: gg-engine's `net::` tests and client-driven runs,
 and the editor's thumbnail test. Gives the same verdicts as the seven commands in about a third of
 the time (`gg.gates` outside the engine's workspace).
-  --tests   Build and run the test binaries and doc-tests alone, without fmt, clippy or `cargo doc`
-  --locked  Pass `--locked` to cargo
+  --tests     Build and run the test binaries and doc-tests alone
+  --hardware  Run only Vulkan device checks and the engine's headless frame allocation test.
+              Checks uploads, compute, HDR, asset reload, picking, meshlets, tracing, lighting
+              and low memory under synchronization validation. Requires Vulkan 1.4 and the
+              Khronos validation layer. Ignores GG_SKIP_GPU_TESTS and GG_UPDATE_REFERENCES.
+  --windowed  With --hardware, also check frame allocations in a window. Disconnect gamepads
+              first and move the mouse over the window. Avoid pressing keys on Windows.
+  --locked    Pass `--locked` to cargo
 Prints a line per gate, `gate` with `passed` and `seconds`; a line per test binary as it ends,
 `tests` with its counts, and for one that failed, the tests that did (`failures`) and its `log`,
 in the target directory's `gg/gates`; then one for them all, `gates` as `passed` or `failed`, with
-the tests' counts.
+the tests' counts. With --hardware each line names its log in `gg/hardware` and lists skipped
+paths. Each GPU check must pass on at least one path.
 ",
             },
         ],

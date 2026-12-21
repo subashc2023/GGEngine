@@ -412,9 +412,25 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, Failure> {
             Command::Setup
         }
         "gates" => {
-            parsed.positional(0, 0, "gates [--tests] [--locked]")?;
+            parsed.positional(0, 0, "gates [--tests | --hardware [--windowed]] [--locked]")?;
+            let mode = if parsed.switch("--hardware") {
+                if parsed.switch("--tests") {
+                    return Err(bad(
+                        "`--hardware` and `--tests` don't go together".to_owned()
+                    ));
+                }
+                gates::Mode::Hardware {
+                    windowed: parsed.switch("--windowed"),
+                }
+            } else if parsed.switch("--windowed") {
+                return Err(bad("`--windowed` needs `--hardware`".to_owned()));
+            } else if parsed.switch("--tests") {
+                gates::Mode::Tests
+            } else {
+                gates::Mode::All
+            };
             Command::Gates(gates::Gates {
-                tests: parsed.switch("--tests"),
+                mode,
                 locked: parsed.switch("--locked"),
             })
         }
@@ -2103,10 +2119,24 @@ mod tests {
         assert_eq!(
             asked_gates,
             gates::Gates {
-                tests: true,
+                mode: gates::Mode::Tests,
                 locked: true
             }
         );
+    }
+
+    #[test]
+    fn hardware_checks_open_a_window_only_when_asked() {
+        for (args, windowed) in [
+            (&["gates", "--hardware", "--locked"][..], false),
+            (&["gates", "--locked", "--hardware", "--windowed"], true),
+        ] {
+            let Ok(Command::Gates(asked)) = parsed(args) else {
+                panic!("{args:?}");
+            };
+            assert_eq!(asked.mode, gates::Mode::Hardware { windowed });
+            assert!(asked.locked);
+        }
     }
 
     #[test]
@@ -2278,6 +2308,9 @@ mod tests {
             &["gates", "now"],
             &["gates", "--tests=yes"],
             &["gates", "--locked=yes"],
+            &["gates", "--tests", "--hardware"],
+            &["gates", "--windowed"],
+            &["gates", "--tests", "--windowed"],
             &["new"],
             &["new", "2probe"],
             &["new", "-probe"],

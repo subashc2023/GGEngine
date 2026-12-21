@@ -262,6 +262,8 @@ Each phase's milestones, and what each deferred, are in git history.
   The editor keeps separate recoveries. Agents can identify edits at risk after a crash.
 - **Hot reload** (2026-12-21). Local restarts keep matching game draws across asset reordering.
   `gg run` tracks embedded files across builds and checks macros for callbacks and retained state.
+- **Platform coverage** (2026-12-21). CI checks native patches on every desktop platform.
+  `gg gates --hardware` checks GPU paths and frame allocations offscreen or in a window.
 
 ## Open
 
@@ -339,7 +341,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `gg run --peers 2` windows apart, through a relay or embedded; an app's name and run defaults in a manifest, the sandbox's too | Someone needs them |
 | `gg input` clicks that leave the OS cursor ungrabbed | An agent plays a game through it while someone works at the desk |
 | Restarts in place for rollback peers and for `gg rebuild --fresh`; one keeping the device, pipelines and textures | Rollback peers or fresh starts are edited often, or a restart's 130 ms grows |
-| gg building patchable executables and patches itself on Linux and Windows too, saving dx's stages and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it; CI patches only through dx, on Linux |
+| gg building patchable executables and patches itself on Linux and Windows too, saving dx's stages and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it |
 | Through the API: `cast` of a shape | An agent needs one |
 | `gg status` reporting a crash or hang since the last `gg wait` | Agents check status between waits |
 | `entities` paged by the last ID listed, so pages hold while the game plays | An agent pages a playing game's entities |
@@ -354,7 +356,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `gg ship` of a game without code, as the reference player under its name | A game has no code of its own |
 | Faster development builds: the engine as a dylib, every dependency optimized (.cargo/config.toml names those that are) | Rebuilds or debug physics get slow |
 | Debug events compiled out of shipping builds, which keep them for agents (`release_max_level_debug`) | They cost a shipped game |
-| CI: GPU tests and hot reload on Windows and macOS, windowed frames' allocations, captures' names, time gates | A runner with a GPU, or a break CI misses |
+| CI: GPU tests and live edits of a rendered game on Windows and macOS, windowed frames' allocations, captures' names, time gates | A runner with a GPU, or a break CI misses |
 | ship.yml's caches; micro-benchmarks | ship.yml runs more than weekly, or a hot path gets a target |
 | Faster CI builds: rust-lld on Windows (−9 to −16 s a job), gg-engine's four one-test binaries as one (−2 to −6 s) | CI's minutes or waits matter more |
 | Tracy: thread names on macOS, egui's own scopes (`profiling` 1.0.18 takes tracy-client 0.18) | Someone profiles on macOS, or `profiling` moves to 0.19 |

@@ -156,6 +156,10 @@ impl TestCode {
             command.current_dir(dir);
         }
         command.args(["check", "--tests", "--package", &self.package]);
+        // The fixture builds in its own directory. An inherited CARGO_TARGET_DIR would
+        // make it wait for the workspace's concurrent docs build in gg gates.
+        #[cfg(test)]
+        command.args(["--target-dir", "target"]);
         if self.release {
             command.arg("--release");
         }
