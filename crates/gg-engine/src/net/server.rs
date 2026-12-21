@@ -1384,6 +1384,45 @@ mod tests {
         (client, (other, secure::Sealer::new(Arc::new(other_keys))))
     }
 
+    /// Inert clients' other ends, each saying `k` every [`KEEP`](super::super::link::KEEP) as a
+    /// live client's writing thread does, until [`end`](Self::end) or a drop.
+    ///
+    /// So the server hears from each within [`LOST`](super::super::LOST) however slowly the test
+    /// runs. Otherwise it loses them for silence, and a player frees for the client meant to be
+    /// refused.
+    struct Alive {
+        stop: std::sync::mpsc::Sender<()>,
+        thread: thread::JoinHandle<std::io::Result<()>>,
+    }
+
+    impl Alive {
+        fn new(mut peers: Vec<(std::net::TcpStream, secure::Sealer)>) -> Self {
+            use std::sync::mpsc::{self, RecvTimeoutError};
+
+            use super::super::link::KEEP;
+
+            let (stop, stopped) = mpsc::channel();
+            // At once, then each KEEP: setup may have taken longer than the links' silence allows.
+            let thread = thread::spawn(move || {
+                loop {
+                    for (stream, sealer) in &mut peers {
+                        sealer.write(stream, b"k\n")?;
+                    }
+                    if !matches!(stopped.recv_timeout(KEEP), Err(RecvTimeoutError::Timeout)) {
+                        return Ok(());
+                    }
+                }
+            });
+            Self { stop, thread }
+        }
+
+        /// Stops saying `k` and closes the other ends. Fails if the server closed one first.
+        fn end(self) -> std::io::Result<()> {
+            drop(self.stop);
+            self.thread.join().expect("the thread saying k")
+        }
+    }
+
     /// Clients owed their worlds that see alike get one world, written and packed once, and
     /// shared by their links.
     #[test]
@@ -3667,7 +3706,7 @@ mod tests {
         // Occupy all 256 player slots (0..=255) with inert joined remotes.
         let mut peers = Vec::with_capacity(256);
         for player in 0..=u8::MAX {
-            let [other, (stream, keys)] = secure::linked();
+            let [(other, other_keys), (stream, keys)] = secure::linked();
             let hangup = Hangup::of(&stream).expect("a hangup");
             let mut link = Link::new(
                 stream,
@@ -3704,8 +3743,9 @@ mod tests {
                 cells: BTreeSet::new(),
                 texts: BTreeMap::new(),
             });
-            peers.push(other);
+            peers.push((other, Sealer::new(Arc::new(other_keys))));
         }
+        let peers = Alive::new(peers);
 
         let valid_hello = super::super::hello(PROTOCOL, "Tested", BUILD, "", "-", 1);
         let start = Instant::now();
@@ -3746,7 +3786,7 @@ mod tests {
                 "expected server-full refusal, got {last:?}"
             );
         }
-        drop(peers);
+        peers.end().expect("the server kept every player");
 
         let elapsed = start.elapsed().as_secs() as usize;
         let bucket_logged = server.refusals_logged() as usize;
@@ -3861,6 +3901,7 @@ mod tests {
             server.clients.push(client);
             peers.push(peer);
         }
+        let peers = Alive::new(peers);
         {
             let valid_hello = super::super::hello(PROTOCOL, "Tested", BUILD, "", "-", 1);
             let (stream, keys) = connect_and_send(valid_hello.as_bytes());
@@ -3893,7 +3934,7 @@ mod tests {
                 "server-full refusal must consume exactly 1 token"
             );
         }
-        drop(peers);
+        peers.end().expect("the server kept every player");
     }
 
     /// A client reading a server state keeps log-vacant entity slots out of the free list so its
