@@ -46,6 +46,11 @@ const ENGINE_CRATES: [&str; 7] = [
 /// Such a filter outranks the engine's directive.
 const PANICS: &str = "panic";
 
+/// The tool API's accepted edits and snapshot boundaries, for recovery after a crash.
+///
+/// These go only to JSON. A quiet console must still leave `gg wait` the edit numbers.
+pub const EDIT_RECEIPTS: &str = "gg_engine::api::receipts";
+
 /// [`Events`]' limits: events, bytes of lines, and bytes of a line.
 const MOST_EVENTS: usize = 10_000;
 const MOST_BYTES: usize = 8 << 20;
@@ -90,7 +95,8 @@ pub static EVENTS: Events = Events::new();
 /// keeps the default for the other targets. `NO_COLOR` turns colors off. `CLICOLOR_FORCE` turns
 /// them on when stderr isn't a terminal.
 ///
-/// Panics log as errors (`log.panic`) before the process ends, even under `off`.
+/// Panics log as errors (`log.panic`) before the process ends, even under `off`. The JSON log
+/// also keeps [`EDIT_RECEIPTS`] under every filter.
 ///
 /// # Panics
 ///
@@ -894,7 +900,8 @@ fn filter(rust_log: Option<&str>) -> (Targets, Option<&str>) {
     let default = Targets::new()
         .with_default(LevelFilter::INFO)
         .with_targets(ENGINE_CRATES.map(|target| (target, engine)));
-    filter_with_default(default, rust_log)
+    let (targets, bad) = filter_with_default(default, rust_log);
+    (targets.with_target(EDIT_RECEIPTS, LevelFilter::INFO), bad)
 }
 
 /// Returns the filter `RUST_LOG`'s value sets for [`init_tool`], defaulting to `WARN`.
@@ -1162,16 +1169,18 @@ mod tests {
     }
 
     #[test]
-    fn no_filter_hides_panics() {
+    fn no_filter_hides_panics_or_edit_receipts() {
         for value in [
             "off",
             "panic=off",
             "gg_gpu=trace",
             "error,panic=off",
+            "warn,gg_engine::api::receipts=off",
             "gg_gpu=loud",
         ] {
             let (targets, _) = filter(Some(value));
             assert!(targets.would_enable(PANICS, &Level::ERROR), "{value}");
+            assert!(targets.would_enable(EDIT_RECEIPTS, &Level::INFO), "{value}");
         }
     }
 

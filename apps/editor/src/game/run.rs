@@ -15,8 +15,7 @@ use crate::codes;
 use crate::hub::{self};
 use crate::viewport::Part;
 
-use super::project::Kept;
-use super::{Action, CLIENT, Closing, Game, Level, Listing};
+use super::{Action, CLIENT, Closing, Game, Kept, Level, Listing};
 
 /// How long the connection to the game waits to connect.
 ///
@@ -195,8 +194,11 @@ impl Game {
             "crashed" | "hung" | "refused" => self.run_state = RunState::Restarting,
             "waiting" => self.run_state = RunState::Waiting,
             "exited" => self.run_state = RunState::Ended("the game exited".to_owned()),
-            // The recovery prompt offers it.
-            "recoverable" => self.recoverable = Kept::of(event),
+            "recoverable" => {
+                if let Some(kept) = Kept::of(event) {
+                    self.recoverable.push(kept);
+                }
+            }
             _ => {}
         }
         // The game that served has gone, or is going.
@@ -212,16 +214,14 @@ impl Game {
     ///
     /// It also lets go of what the next game to serve answers anew: the input the game didn't get,
     /// the picks it didn't answer (a drop's among them), its viewport, how it ran, and the
-    /// Inspector's world. The File menu's request goes unanswered, with what was to follow it and a
-    /// prompt for New or Open. A close being checked or prompted for goes by the last status. See
-    /// [`close`](Self::close) for the same rule while no game serves.
+    /// Inspector's world. Leave a New or Open prompt for the next game. If a save was in
+    /// flight, ask again before doing what was to follow it. A close goes by the last status.
     pub(super) fn disconnect(&mut self) {
         self.request = None;
-        self.then = None;
-        self.due = None;
-        if self.prompt != Some(Action::Close) {
-            self.prompt = None;
+        if let Some(action @ (Action::New | Action::Open(_))) = self.then.take() {
+            self.prompt = Some(action);
         }
+        self.due = None;
         if matches!(self.closing, Closing::Checking(_) | Closing::Prompting) {
             self.settle_close();
         }

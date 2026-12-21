@@ -105,6 +105,8 @@ pub enum SaveMode<'a> {
     Enabled,
     /// Save is disabled, with hover text saying why.
     Disabled(&'a str),
+    /// Only Cancel is available while New or Open waits for a game to serve.
+    Waiting,
     /// No game serves on close; offer "Keep for recovery" with hover text saying what it keeps.
     KeepForRecovery(&'a str),
 }
@@ -127,6 +129,7 @@ pub fn prompt(
         let buttons = ui.horizontal(|ui| {
             let first = match save_mode {
                 SaveMode::Enabled => (ui.button("Save"), Choice::Save),
+                SaveMode::Waiting => (ui.add_enabled(false, Button::new("Save")), Choice::Save),
                 SaveMode::Disabled(why) => {
                     let save = ui
                         .add_enabled(false, Button::new("Save"))
@@ -138,9 +141,10 @@ pub fn prompt(
                     (keep, Choice::Keep)
                 }
             };
+            let discard = ui.add_enabled(save_mode != SaveMode::Waiting, Button::new("Don't Save"));
             let buttons = [
                 first,
-                (ui.button("Don't Save"), Choice::DontSave),
+                (discard, Choice::DontSave),
                 (ui.button("Cancel"), Choice::Cancel),
             ];
             let clicked = buttons.into_iter().find(|(button, _)| button.clicked());
@@ -152,31 +156,51 @@ pub fn prompt(
     shown.inner.or(cancelled)
 }
 
+/// A snapshot an earlier run kept and the label the prompt offers it by.
+#[derive(Debug)]
+pub struct Kept {
+    pub snapshot: std::path::PathBuf,
+    pub label: String,
+}
+
 /// How the recovery prompt was answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recovery {
-    /// Restart the game from the edits an earlier run kept.
+    /// Restart the game from the selected edits.
     Recover,
-    /// Drop them.
+    /// Drop the selected edits.
     Discard,
+    /// Leave all the edits for the next launch.
+    Later,
 }
 
-/// Shows the prompt to recover the unsaved edits an earlier run kept, saying `text`, blocking
-/// clicks to the UI.
-///
-/// Its buttons are Recover and Discard. Only they answer it: Escape and a click outside don't, so
-/// the edits never go unasked. Returns this frame's choice.
-pub fn recovery(egui: &egui::Context, text: &str) -> Option<Recovery> {
+/// Shows the recoveries, newest first. Escape and a click outside leave the prompt open.
+pub fn recovery(egui: &egui::Context, kept: &[Kept], selected: &mut usize) -> Option<Recovery> {
+    let current = kept.get(*selected)?;
     let shown = Modal::new(Id::unique("editor recovery")).show(egui, |ui| {
         ui.set_max_width(WIDTH);
         ui.heading("Recover unsaved edits?");
-        ui.label(text);
+        if kept.len() == 1 {
+            ui.label(&current.label);
+        } else {
+            egui::ComboBox::from_id_salt("kept edits")
+                .selected_text(&current.label)
+                .show_ui(ui, |ui| {
+                    for (index, snapshot) in kept.iter().enumerate() {
+                        ui.selectable_value(selected, index, &snapshot.label);
+                    }
+                });
+        }
+        ui.label("Recover restarts the game and keeps current unsaved edits for next time.");
         let buttons = ui.horizontal(|ui| {
             let recover = ui.button("Recover");
-            let recover = recover.on_hover_text("Restart the game from the edits kept");
-            let discard = ui.button("Discard");
-            let discard = discard.on_hover_text("Drop the edits kept");
-            let buttons = [(recover, Recovery::Recover), (discard, Recovery::Discard)];
+            let discard = ui.button("Discard").on_hover_text("Delete this snapshot");
+            let later = ui.button("Later").on_hover_text("Ask again next time");
+            let buttons = [
+                (recover, Recovery::Recover),
+                (discard, Recovery::Discard),
+                (later, Recovery::Later),
+            ];
             let clicked = buttons.into_iter().find(|(button, _)| button.clicked());
             clicked.map(|(_, choice)| choice)
         });
@@ -335,11 +359,11 @@ mod tests {
         }
     }
 
-    /// The recovery prompt shows until Recover or Discard answers it.
+    /// The recovery prompt stays until the user chooses an action.
     ///
     /// Escape and a click outside answer nothing, so the kept edits never go unasked.
     #[test]
-    fn the_recovery_prompt_shows_until_recover_or_discard() {
+    fn the_recovery_prompt_stays_until_answered() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let click = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -347,7 +371,15 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        for (button, want) in [(0, Recovery::Recover), (1, Recovery::Discard)] {
+        let kept = [Kept {
+            snapshot: "sandbox.recovery".into(),
+            label: "One".into(),
+        }];
+        for (button, want) in [
+            (0, Recovery::Recover),
+            (1, Recovery::Discard),
+            (2, Recovery::Later),
+        ] {
             let ctx = egui::Context::default();
             let frame = |event: Option<egui::Event>| {
                 let input = egui::RawInput {
@@ -356,7 +388,10 @@ mod tests {
                     ..egui::RawInput::default()
                 };
                 let mut answer = None;
-                let mut output = ctx.run_ui(input, |ui| answer = recovery(ui.ctx(), "Kept"));
+                let mut selected = 0;
+                let mut output = ctx.run_ui(input, |ui| {
+                    answer = recovery(ui.ctx(), &kept, &mut selected)
+                });
                 // Like the renderer would.
                 output.textures_delta.clear();
                 answer
@@ -385,7 +420,7 @@ mod tests {
             let bottom = buttons.iter().map(|at| at.y).fold(f32::MIN, f32::max);
             buttons.retain(|at| at.y == bottom);
             buttons.sort_by(|a, b| a.x.total_cmp(&b.x));
-            assert_eq!(buttons.len(), 2, "{buttons:?}");
+            assert_eq!(buttons.len(), 3, "{buttons:?}");
             let at = buttons[button];
             let clicks = [
                 egui::Event::PointerMoved(at),

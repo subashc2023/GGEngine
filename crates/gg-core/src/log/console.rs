@@ -50,6 +50,9 @@ where
         event: &Event<'_>,
     ) -> fmt::Result {
         let meta = event.metadata();
+        if meta.target() == super::EDIT_RECEIPTS {
+            return Ok(());
+        }
         let level = *meta.level();
         let s = Styles::new(level, self.colors);
 

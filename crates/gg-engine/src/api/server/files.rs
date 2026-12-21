@@ -52,7 +52,11 @@ pub(super) struct Taken {
     /// Whether the simulation was paused. If so, the restored run is paused too.
     pub(super) paused: bool,
     pub(super) ticks: u64,
+    /// The last accepted edit when the world was copied, even if others land during the write.
+    pub(super) through: u64,
     pub(super) path: PathBuf,
+    /// The scene's unsaved edits, checked only for a snapshot that quits.
+    pub(super) unsaved: Option<bool>,
     /// Whether the engine named the path (none given). If so, the directory is pruned.
     pub(super) named: bool,
     /// The layers' names, bottom up, which a snapshot records.
@@ -396,6 +400,7 @@ fn pixel_at(shot: &Shot, at: [f64; 2]) -> Option<[u8; 4]> {
 ///
 /// It makes the `snapshots` directory if needed. It answers each snapshot, until the API drops.
 pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
+    let mut logged = None;
     for Taken {
         world,
         scenes,
@@ -409,7 +414,9 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         queued,
         paused,
         ticks,
+        through,
         path,
+        unsaved,
         named,
         layers,
         reply,
@@ -437,6 +444,22 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
                 })?;
             }
             snapshot::save(&path, &text)?;
+            // A failed write leaves the previous boundary in effect. A periodic snapshot of
+            // an unchanged edit log needs no new line.
+            if through > 0
+                && logged
+                    .as_ref()
+                    .is_none_or(|(file, edit)| file != &path || *edit != through)
+            {
+                tracing::info!(
+                    target: gg_core::log::EDIT_RECEIPTS,
+                    code = gg_api::events::API_SNAPSHOTTED,
+                    path = %path.display(),
+                    through,
+                    "Saved a snapshot with edits"
+                );
+                logged = Some((path.clone(), through));
+            }
             if named && let Some(dir) = path.parent() {
                 prune(dir, "snapshot", KEPT_SNAPSHOTS);
             }
@@ -449,6 +472,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
                 ticks,
                 entities: world.entities(None).map_or(0, |entities| entities.len()),
                 bytes,
+                unsaved,
             }),
             (Err(error), Some(reply)) => reply.send(Err(failure(&error))),
             (_, None) => {}

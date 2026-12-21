@@ -22,8 +22,11 @@ cargo run -p cook -- bake MODEL.glb target/prop   # in the engine's workspace: a
   empty file, and run until `gg art down`.
 - A recipe, `art/NAME.art`, runs a script, bakes sheets, runs Craft steps and makes pixel art.
   `gg art status` says which are stale, and `gg art build` remakes them; under `gg run`, a recipe
-  builds as it or its sources change. A save during a bake queues another check. Inspect edited
-  outputs before using `--force`, which overwrites them.
+  builds as it or its sources change. A save during a bake queues another check.
+- Write to `args["writes"]` or under `args["assets"]` in Blender and `{assets}` in Craft. These
+  paths belong to the build. Read original files through `args["source_assets"]` or `{source_assets}`.
+- Check edited and unstamped outputs before using `--force`, which overwrites them. Restore a
+  damaged stamp if possible. A concurrent edit still stops the build.
 - Look at a bake's PNGs before using them: a sheet's colors, `.normal`, `.surface`, `.shadow`,
   `.glow` and `.tint` images. To check many, hand them to a subagent that reports what it saw.
 - The design: the engine's ARCHITECTURE.md, its Art section. The Python a worker runs, and

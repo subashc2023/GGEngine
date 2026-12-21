@@ -38,8 +38,8 @@ fn the_game_runs_optimized_where_the_editor_is_given_release_game() {
     assert_eq!(gg_run(false, None), as_built);
     let optimized = ["run", "--release", "--embedded", "--", "--stopped"];
     assert_eq!(gg_run(true, None), optimized);
-    let restored = gg_run(false, Some(Path::new("snapshots/gg/sandbox.restoring")));
-    let from = ["--restore", "snapshots/gg/sandbox.restoring"];
+    let restored = gg_run(false, Some(Path::new("snapshots/gg/sandbox.1.recovery")));
+    let from = ["--restore", "snapshots/gg/sandbox.1.recovery"];
     assert_eq!(restored, [&as_built[..], &from[..]].concat());
 }
 
@@ -52,7 +52,11 @@ fn a_switch_after_a_close_granted_tells_gg_run_to_discard() {
     use std::io::Read;
     use std::process::{Command, Stdio};
 
-    for (closing, said) in [(Closing::Granted, "discard\n"), (Closing::No, "")] {
+    for (closing, restoring, said) in [
+        (Closing::Granted, false, "discard\n"),
+        (Closing::No, false, ""),
+        (Closing::No, true, ""),
+    ] {
         let (mut game, _ends) = serving();
         // A stand-in for `gg run` that says what it read.
         let mut child = (Command::new("cat").stdin(Stdio::piped()))
@@ -65,7 +69,11 @@ fn a_switch_after_a_close_granted_tells_gg_run_to_discard() {
         let mut cx = Context::seeded(1);
         // A directory that isn't there, so no gg starts in its place.
         let other = std::env::temp_dir().join("gg-editor-no-such-project");
-        game.switch(&mut cx, other.clone(), None);
+        game.switch(
+            &mut cx,
+            other.clone(),
+            restoring.then(|| PathBuf::from("sandbox.recovery")),
+        );
         assert_eq!(game.dir.as_ref(), Some(&other));
         let mut read = String::new();
         (stdout.as_mut().expect("piped"))
@@ -78,63 +86,84 @@ fn a_switch_after_a_close_granted_tells_gg_run_to_discard() {
     }
 }
 
-/// `gg run`'s `recoverable` offers the edits an earlier run kept.
-///
-/// - Recover moves the snapshot aside and restarts the run from it, in the same project.
-/// - Discard removes it.
-/// - A snapshot that can't move says why, and the run goes on.
+/// Each recovery is offered. Discard and Recover act on the selected file only. A failed
+/// recovery leaves the current run in place, and gg consumes the file after the restore.
 #[test]
 fn recoverable_edits_are_offered_and_recovered_or_discarded() {
     let scratch = std::env::temp_dir().join(format!("gg-editor-recovery-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     fs::create_dir_all(&scratch).expect("made");
-    let kept = scratch.join("sandbox.recovery");
+    let older = scratch.join("sandbox.recovery");
+    let newer = scratch.join("sandbox.1.recovery");
     // A project directory that isn't there, so no gg starts.
     let project = scratch.join("project");
-    let offered = |game: &mut Game| {
-        let send = game.send.take().expect("not started");
-        let recoverable = json!({"event": "recoverable", "snapshot": kept, "kept_s": 300});
-        send.send(Line::Out(recoverable.to_string())).expect("sent");
-        game.take_lines();
-        game.send = Some(send);
-    };
-    let mut cx = Context::seeded(1);
-
     let mut game = Game::new(Some(project.clone()), Inspector::remote(CLIENT).link());
-    offered(&mut game);
-    let found = Kept {
-        snapshot: kept.clone(),
-        ago: Some(300),
-    };
-    assert_eq!(game.recoverable.as_ref(), Some(&found));
-    let text = Game::recovery_text(&found);
-    assert!(text.contains("unsaved edits 5 minutes ago"), "{text}");
+    let send = game.send.take().expect("not started");
+    for snapshot in [&newer, &older] {
+        let recoverable = json!({"event": "recoverable", "snapshot": snapshot, "kept_s": 300});
+        send.send(Line::Out(recoverable.to_string())).expect("sent");
+    }
+    game.take_lines();
+    assert_eq!(game.recoverable.len(), 2);
+    assert_eq!(game.recoverable[1].snapshot, older);
+    assert_eq!(game.recoverable[1].label, "sandbox.recovery 5 minutes ago");
     assert_eq!(
         game.logs.back().map(|logged| logged.level),
         Some(Level::Warn)
     );
-    // Not there to move.
+    let mut cx = Context::seeded(1);
+    game.selected_recovery = 1;
     game.recover(&mut cx);
     assert!(game.message.is_some() && game.restore.is_none());
-    assert_eq!(game.recoverable, None);
-
-    fs::write(&kept, "snapshot").expect("written");
-    let mut game = Game::new(Some(project.clone()), Inspector::remote(CLIENT).link());
-    offered(&mut game);
-    game.recover(&mut cx);
-    let restoring = scratch.join("sandbox.restoring");
-    assert_eq!(game.restore.as_ref(), Some(&restoring));
-    assert_eq!(game.dir.as_ref(), Some(&project));
-    assert_eq!(game.recoverable, None);
-    assert!(!kept.exists());
-    assert_eq!(fs::read_to_string(&restoring).expect("moved"), "snapshot");
-
-    fs::write(&kept, "snapshot").expect("written");
-    let mut game = Game::new(Some(project), Inspector::remote(CLIENT).link());
-    offered(&mut game);
+    assert_eq!(game.recoverable.len(), 2);
+    fs::write(&older, "first").expect("written");
+    fs::write(&newer, "second").expect("written");
     game.discard_kept();
-    assert_eq!((game.recoverable.as_ref(), kept.exists()), (None, false));
+    assert!(!older.exists());
+    assert_eq!(game.recoverable.len(), 1);
+    assert_eq!(game.selected_recovery, 0);
+    game.recover(&mut cx);
+    assert_eq!(game.restore.as_ref(), Some(&newer));
+    assert!(!game.discards(), "closing while the restore starts");
+    assert_eq!(game.dir.as_ref(), Some(&project));
+    assert!(game.recoverable.is_empty());
+    assert_eq!(
+        fs::read_to_string(&newer).expect("kept until restored"),
+        "second"
+    );
     let _ = fs::remove_dir_all(&scratch);
+}
+
+/// A rebuild while the user chooses whether to save, or while the save is awaiting an answer,
+/// should ask again with the same path before proceeding.
+#[test]
+fn new_and_open_wait_for_the_game_to_serve_again() {
+    for action in [Action::New, Action::Open(PathBuf::from("scenes/town.ron"))] {
+        for saving in [false, true] {
+            let (mut game, _ends) = serving();
+            game.scene = Some("scenes/arena.ron".to_owned());
+            game.unsaved = true;
+            game.act(action.clone());
+            if saving {
+                game.answer(Choice::Save);
+                assert!(game.request.is_some());
+            }
+            game.disconnect();
+            game.disconnect(); // serve lets go of the previous connection again.
+            assert_eq!(game.prompt.as_ref(), Some(&action));
+            assert_eq!(game.prompt_save_mode(&action), file::SaveMode::Waiting);
+            assert!(game.request.is_none() && game.then.is_none());
+            game.talker = serving().0.talker;
+            game.answer(Choice::DontSave);
+            let request = game.request.unwrap().scene;
+            assert!(request.discard);
+            match &action {
+                Action::Open(path) => assert_eq!(request.path.as_ref(), Some(path)),
+                Action::New => assert_eq!(request.action, SceneAction::New),
+                Action::Close => unreachable!(),
+            }
+        }
+    }
 }
 
 /// The game's ends of the connections of [`serving`]'s layer.

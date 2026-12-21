@@ -20,12 +20,15 @@ const GG: &str = env!("CARGO_BIN_EXE_gg");
 const BUILD: Duration = Duration::from_secs(3600);
 
 /// `gg run`, ended when dropped, so its game ends too however the test ends.
-struct Running(Child);
+struct Running {
+    child: Child,
+    recoveries: Vec<String>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -65,8 +68,11 @@ impl Running {
         // The editor keeps stdin open while its embedded game runs.
         let mut command = gg(game, args);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut run = Self(command.spawn().expect("`gg run` starts"));
-        let stdout = run.0.stdout.take().expect("piped");
+        let mut run = Self {
+            child: command.spawn().expect("`gg run` starts"),
+            recoveries: Vec::new(),
+        };
+        let stdout = run.child.stdout.take().expect("piped");
         let (events, received) = mpsc::channel();
         std::thread::spawn(move || {
             // Keep draining stdout after startup so the supervisor can always write its events.
@@ -81,6 +87,12 @@ impl Running {
             let line = received.recv_timeout(left).expect("the game serves");
             let event: Value = serde_json::from_str(&line).expect("a run event");
             match event["event"].as_str() {
+                Some("recoverable") => run.recoveries.push(
+                    event["snapshot"]
+                        .as_str()
+                        .expect("a recovery path")
+                        .to_owned(),
+                ),
                 Some("serving") => return run,
                 Some("build_failed" | "patches_off" | "crashed" | "hung") => panic!("{event}"),
                 _ => {}
@@ -88,15 +100,25 @@ impl Running {
         }
     }
 
-    fn quit(mut self, game: &Path) {
+    fn quit(self, game: &Path) {
         printed(game, &["quit"]);
+        self.ended();
+    }
+
+    /// The editor ended without saying `discard`, leaving any unsaved edits to recover.
+    fn interrupted(mut self) {
+        drop(self.child.stdin.take());
+        self.ended();
+    }
+
+    fn ended(mut self) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Some(status) = self.0.try_wait().expect("waited") {
+            if let Some(status) = self.child.try_wait().expect("waited") {
                 assert!(status.success(), "`gg run` exited with {status}");
                 return;
             }
-            assert!(Instant::now() < deadline, "`gg run` ends after `gg quit`");
+            assert!(Instant::now() < deadline, "`gg run` ends");
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -243,7 +265,10 @@ fn patches_and_restarts_change_play_and_keep_the_world() {
     run.quit(&game);
 
     let embedded = Running::start(&game, &["run", "--embedded"]);
-    printed(&game, &["set", "Player", "Player.speed", "9"]);
+    printed(
+        &game,
+        &["--agent", "one", "set", "Player", "Player.speed", "9"],
+    );
     edit(
         &game,
         &[
@@ -256,6 +281,40 @@ fn patches_and_restarts_change_play_and_keep_the_world() {
     );
     wait(&game, "one", &["restarted"]);
     assert_eq!(printed(&game, &["get", "Player", "Player.speed"]), "9.0");
-    embedded.quit(&game);
+    // The editor crashes twice. The second agent edits while the first prompt is unanswered.
+    let prior = embedded.recoveries.clone();
+    embedded.interrupted();
+    let editor = ["run", "--embedded", "--", "--stopped"];
+    let second = Running::start(&game, &editor);
+    let first = second
+        .recoveries
+        .iter()
+        .find(|p| !prior.contains(p))
+        .expect("first recovery")
+        .clone();
+    printed(
+        &game,
+        &["--agent", "two", "set", "Player", "Player.speed", "11"],
+    );
+    second.interrupted();
+    let third = Running::start(&game, &editor);
+    assert!(third.recoveries.contains(&first), "original still offered");
+    let second = third
+        .recoveries
+        .iter()
+        .find(|p| **p != first && !prior.contains(p))
+        .expect("second recovery")
+        .clone();
+    third.quit(&game);
+    for (path, speed) in [(&first, "9.0"), (&second, "11.0")] {
+        let args = [&editor[..], &["--restore", path]].concat();
+        let restored = Running::start(&game, &args);
+        assert_eq!(printed(&game, &["get", "Player", "Player.speed"]), speed);
+        restored.quit(&game);
+        assert!(
+            !Path::new(path).exists(),
+            "only the chosen recovery was consumed"
+        );
+    }
     let _ = fs::remove_dir_all(&root);
 }

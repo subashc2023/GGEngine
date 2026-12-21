@@ -10,7 +10,40 @@
 //!
 //! An asset's event names its file by the asset's field, a path relative to the asset root.
 
+use serde::{Deserialize, Serialize};
+
 use crate::codes;
+
+/// A nonempty `apply` succeeded. Its fields give an [`AcceptedEdit`].
+pub const API_APPLIED: &str = codes::API_APPLIED.as_str();
+/// A snapshot was written. `through` counts the edits accepted when its world was copied.
+pub const API_SNAPSHOTTED: &str = codes::API_SNAPSHOTTED.as_str();
+
+/// One accepted `apply`, identified by its [`edit`](crate::Applied::edit) within its process.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedEdit {
+    pub edit: u64,
+    pub ticks: u64,
+    pub author: String,
+    /// Its first operation in words, without the value.
+    pub operation: String,
+    pub count: usize,
+    /// Only the playing copy took the edit.
+    pub play: bool,
+}
+
+/// Edits a crashed or hung process logged after its last known recovery snapshot.
+///
+/// Compare an [`Applied`](crate::Applied) answer's `pid` and `edit` to this inclusive range.
+/// A limited log may miss edits. An edit since undone or saved may need no repair.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditsAtRisk {
+    pub pid: u32,
+    pub first: u64,
+    pub last: u64,
+    /// At most the last 20, oldest first.
+    pub latest: Vec<AcceptedEdit>,
+}
 
 /// A UI file saved and read again: `ui` names it.
 pub const UI_RELOADED: &str = codes::UI_RELOADED.as_str();

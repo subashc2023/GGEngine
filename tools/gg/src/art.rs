@@ -5,6 +5,8 @@
 //! The tool's arguments are defined once, here: [`properties`] lists them, [`from_arguments`]
 //! reads them, and [`parse`] makes the command's arguments into them.
 
+mod staging;
+
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -23,7 +25,7 @@ use gg_api::{Failure, Look, Project};
 use gg_art::craft::{self, App, Roots, Session, Step};
 use gg_art::lint;
 use gg_art::pixel::{self, Passes};
-use gg_art::recipe::{self, Frame, Place, Recipe, Stamp};
+use gg_art::recipe::{self, Frame, Place, Recipe};
 use gg_art::worker::{self, Record, Script, State};
 use serde_json::{Map, Value, json};
 
@@ -1012,13 +1014,27 @@ fn build_all(
     build_all_until(place, names, force, timeout, None)
 }
 
-/// Like [`build_all`], stopping between recipes once `stop` is set.
+/// A watcher can detach from a long bake. Hold its completion lock during publication so a
+/// normal shutdown never exits between renaming the first output and replacing the stamp.
+#[derive(Clone, Copy)]
+struct Shutdown<'a> {
+    stop: &'a AtomicBool,
+    done: &'a Mutex<bool>,
+}
+
+impl Shutdown<'_> {
+    fn requested(self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+/// Like [`build_all`], stopping between recipes or before publishing on shutdown.
 fn build_all_until(
     place: &Place,
     names: &[String],
     force: bool,
     timeout: Duration,
-    stop: Option<&AtomicBool>,
+    shutdown: Option<Shutdown<'_>>,
 ) -> Result<Value, Failure> {
     let names = if names.is_empty() {
         place.names()?
@@ -1033,10 +1049,18 @@ fn build_all_until(
     let mut built = Vec::new();
     let mut result = Ok(());
     for name in &names {
-        if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+        if shutdown.is_some_and(Shutdown::requested) {
             break;
         }
-        match build_one(place, name, force, &mut worker, &mut cooker, timeout) {
+        match build_one(
+            place,
+            name,
+            force,
+            &mut worker,
+            &mut cooker,
+            timeout,
+            shutdown,
+        ) {
             Ok(done) => built.push(done),
             Err(failure) => {
                 result = Err(failure);
@@ -1056,7 +1080,9 @@ fn build_all_until(
 ///
 /// # Errors
 ///
-/// - `art.edited`: its outputs changed since it built them, and it isn't forced.
+/// - `art.edited`: its outputs changed since it built them and it isn't forced, or an output or
+///   stamp changed while it built.
+/// - `art.stale`: inputs changed while it built.
 /// - `art.unwritten`: its script or steps didn't write a file they list.
 /// - `art.lint`: a model its script wrote has errors the lint finds.
 /// - As reading it, its script's run, the bake, the steps, the passes and its stamp's write fail.
@@ -1067,6 +1093,7 @@ fn build_one(
     worker: &mut Worker,
     cooker: &mut Option<Cooker>,
     timeout: Duration,
+    shutdown: Option<Shutdown<'_>>,
 ) -> Result<Value, Failure> {
     let start = Instant::now();
     recipe::check_name(name)?;
@@ -1082,22 +1109,18 @@ fn build_one(
         _ => {}
     }
     let (recipe, inputs) = place.build_inputs(name)?;
-    let (mut outputs, mut warnings) = (Vec::new(), Vec::new());
+    let mut draft = staging::Draft::new(place, name, &recipe)?;
+    let mut warnings = Vec::new();
     if let Some(blender) = &recipe.blender {
         let writes: Vec<PathBuf> = blender
             .writes
             .iter()
-            .map(|path| place.asset(path))
+            .map(|path| draft.assets.join(path))
             .collect();
-        for folder in writes.iter().filter_map(|path| path.parent()) {
-            std::fs::create_dir_all(folder).map_err(|error| {
-                let message = format!("can't make {}: {error}", folder.display());
-                Failure::new(gg_art::codes::RECIPE_WRITE, message)
-            })?;
-        }
         let mut args = blender.args.clone();
         args["writes"] = json!(writes);
-        args["assets"] = json!(place.assets);
+        args["assets"] = json!(draft.assets);
+        args["source_assets"] = json!(place.assets);
         let script = Script::File(place.folder().join(&blender.script));
         worker::run(worker.get()?, &script, &args, Some(timeout)).map_err(|failure| {
             Failure::new(
@@ -1106,29 +1129,22 @@ fn build_one(
             )
         })?;
         for path in &writes {
-            if !path.is_file() {
-                let message = format!(
-                    "{name}'s script didn't write {}, which it lists",
-                    path.display()
-                );
-                return Err(Failure::new(codes::ART_UNWRITTEN, message));
-            }
+            let shown = draft.record(path, "script")?;
             let model = (path.extension().and_then(|extension| extension.to_str()))
                 .is_some_and(|extension| matches!(extension, "glb" | "gltf"));
             if model {
                 let linted = lint::lint(path)?;
-                let shown: Vec<String> = (linted.findings.iter())
+                let findings: Vec<String> = (linted.findings.iter())
                     .map(|finding| format!("{}: {}", finding.code, finding.message))
                     .collect();
                 if linted.failed() {
-                    let message = format!("{} has errors: {}", path.display(), shown.join("; "));
+                    let message = format!("{shown} has errors: {}", findings.join("; "));
                     return Err(Failure::new(codes::ART_LINT, message));
                 }
                 warnings.extend(linted.findings.into_iter().map(|finding| {
-                    json!({"model": place.shown(path), "code": finding.code, "message": finding.message})
+                    json!({"model": shown, "code": finding.code, "message": finding.message})
                 }));
             }
-            outputs.push(place.shown(path));
         }
     }
     if let Some(stage) = &recipe.bake {
@@ -1136,9 +1152,19 @@ fn build_one(
             models: stage
                 .models
                 .iter()
-                .map(|model| place.asset(model))
+                .map(|model| {
+                    if recipe
+                        .blender
+                        .as_ref()
+                        .is_some_and(|blender| blender.writes.contains(model))
+                    {
+                        draft.assets.join(model)
+                    } else {
+                        place.asset(model)
+                    }
+                })
                 .collect(),
-            sheet: place.asset(&stage.sheet),
+            sheet: draft.assets.join(&stage.sheet),
             look: stage.look.clone(),
             tile: match stage.frame {
                 Frame::Pivot => None,
@@ -1155,20 +1181,31 @@ fn build_one(
             None => cooker.insert(Cooker::of(Some(&place.project))?),
         };
         let line = bake(&baking, cooker, &place.assets)?;
-        for sheet in line["sheets"].as_array().into_iter().flatten() {
-            if let Some(sheet) = sheet.as_str() {
-                outputs.push(place.shown(Path::new(sheet)));
-            }
+        let sheets = line["sheets"]
+            .as_array()
+            .filter(|list| !list.is_empty())
+            .ok_or_else(|| {
+                Failure::new(
+                    codes::ART_UNWRITTEN,
+                    format!("{name}'s bake listed no sheets"),
+                )
+            })?;
+        for sheet in sheets {
+            draft.record(Path::new(sheet.as_str().unwrap_or_default()), "bake")?;
         }
     }
     if let Some(stage) = &recipe.craft {
-        let writes: Vec<PathBuf> = stage.writes.iter().map(|path| place.asset(path)).collect();
         let app = App::named(&stage.app)?;
-        let (roots, places) = craft_roots(Some(&place.project.join(Project::FILE)))?;
-        let places: Vec<(&str, &Path)> = places
-            .iter()
-            .map(|(name, path)| (*name, path.as_path()))
-            .collect();
+        let art = place.folder();
+        let roots = Roots {
+            read: vec![art.clone(), place.assets.clone()],
+            write: draft.assets.clone(),
+        };
+        let places = [
+            ("assets", draft.assets.as_path()),
+            ("art", art.as_path()),
+            ("source_assets", place.assets.as_path()),
+        ];
         let file = place.folder().join(&stage.steps);
         let text = std::fs::read_to_string(&file).map_err(|error| {
             let message = format!("can't read {}: {error}", file.display());
@@ -1180,57 +1217,50 @@ fn build_one(
         let images = gg_art::state_dir()?.join("craft").join(name);
         let mut session =
             Session::start(app, &roots, &images, Duration::from_secs(CRAFT_TIMEOUT_S))?;
-        for path in &writes {
-            if let Some(folder) = path.parent() {
-                std::fs::create_dir_all(folder).map_err(|error| {
-                    let message = format!("can't make {}: {error}", folder.display());
+        // Craft refuses to replace a file. Only a previous stage's private copy can be here.
+        for path in &stage.writes {
+            let staged = draft.assets.join(path);
+            if staged.is_file() {
+                std::fs::remove_file(&staged).map_err(|error| {
+                    let message = format!("can't prepare {path} for Craft: {error}");
                     Failure::new(gg_art::codes::RECIPE_WRITE, message)
                 })?;
             }
-            // The apps refuse or ask before replacing a file.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the app that refuses to replace the file reports it"
-            )]
-            let _ = std::fs::remove_file(path);
         }
         craft::run(&mut session, &steps).map_err(|failure| {
             Failure::new(failure.code, format!("{name}'s steps: {}", failure.message))
         })?;
         drop(session);
-        for path in &writes {
-            if !path.is_file() {
-                let message = format!(
-                    "{name}'s steps didn't write {}, which they list",
-                    path.display()
-                );
-                return Err(Failure::new(codes::ART_UNWRITTEN, message));
-            }
-            outputs.push(place.shown(path));
+        for path in &stage.writes {
+            draft.record(&draft.assets.join(path), "steps")?;
         }
     }
     let mut palette = None;
     if let Some(stage) = &recipe.pixel {
-        let sheet = recipe.bake.as_ref().map(|bake| place.asset(&bake.sheet));
+        let sheet = recipe
+            .bake
+            .as_ref()
+            .map(|bake| draft.assets.join(&bake.sheet));
         let pictures: Vec<PathBuf> = stage
             .pictures
             .iter()
-            .map(|path| place.asset(path))
+            .map(|path| draft.assets.join(path))
             .collect();
+        if stage.exact {
+            draft.seed_ids()?;
+        }
         let applied = pixel::apply(&stage.passes(), sheet.as_deref(), &pictures)?;
         for path in &applied.written {
-            let shown = place.shown(path);
-            if !outputs.contains(&shown) {
-                outputs.push(shown);
-            }
+            draft.record(path, "pixel passes")?;
         }
         palette = Some(applied.palette);
     }
-    let stamp = Stamp {
-        inputs,
-        outputs: Stamp::hashes(place, &outputs)?,
-    };
-    stamp.write(place, name)?;
+    let _publishing =
+        shutdown.map(|watch| watch.done.lock().unwrap_or_else(PoisonError::into_inner));
+    if shutdown.is_some_and(Shutdown::requested) {
+        return Ok(json!({"recipe": name, "state": "cancelled"}));
+    }
+    let outputs = draft.publish(inputs, force)?;
     let mut built = json!({
         "recipe": name,
         "state": "built",
@@ -1249,8 +1279,8 @@ const WATCH_STOP_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Handle to a running recipe watcher thread started by [`watch`].
 ///
-/// Signals the thread to stop and joins it when dropped, detaching after [`WATCH_STOP_TIMEOUT`] if
-/// a build is mid-flight.
+/// Waits for any publication to finish. An earlier stage can still be working after
+/// [`WATCH_STOP_TIMEOUT`], in which case it detaches and drops its results.
 pub struct ArtWatch {
     stop: Arc<AtomicBool>,
     done: Arc<(Mutex<bool>, Condvar)>,
@@ -1294,8 +1324,7 @@ impl Drop for WatcherDone {
 /// recipe or a file it reads changes and has been quiet for 300 ms, it builds that recipe,
 /// printing `art_built` or `art_failed`.
 ///
-/// Dropping the returned [`ArtWatch`] stops and joins the watcher thread, detaching after
-/// [`WATCH_STOP_TIMEOUT`] if a build is mid-flight.
+/// Dropping the returned [`ArtWatch`] ends the watch.
 pub fn watch(dir: PathBuf) -> ArtWatch {
     // Take the first scan before returning, so a save as the thread starts is seen.
     let recipes = Place::of(&dir).map(RecipeWatch::new);
@@ -1325,7 +1354,10 @@ pub fn watch(dir: PathBuf) -> ArtWatch {
                     std::slice::from_ref(&name),
                     false,
                     Duration::from_secs(RUN_TIMEOUT_S),
-                    Some(&stopping),
+                    Some(Shutdown {
+                        stop: &stopping,
+                        done: lock,
+                    }),
                 ) {
                     Ok(built) => {
                         if let Some(built) = built.as_array().and_then(|built| built.first())
@@ -1495,6 +1527,7 @@ fn object(value: Value) -> Result<Value, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gg_art::recipe::Stamp;
 
     fn parsed(args: &[&str]) -> Result<Art, Failure> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -1794,6 +1827,24 @@ mod tests {
         assert_eq!(recipe::status(&place, "disc"), Ok(recipe::State::Fresh));
         let again = build_all(&place, &[], false, Duration::from_secs(60)).expect("built");
         assert_eq!(again[0]["state"], "fresh");
+        // Rebuilding in an empty directory still has to preserve the picture's ID.
+        build_all(&place, &[], true, Duration::from_secs(60)).expect("rebuilt");
+        let id = dir.join("icons/disc.png.meta");
+        assert_eq!(gg_api::asset::Meta::read(&id).expect("same ID"), meta);
+
+        let files = [dir.join("icons/disc.png"), id, dir.join("art/disc.stamp")];
+        let contents = || {
+            files
+                .each_ref()
+                .map(|path| std::fs::read(path).expect("kept"))
+        };
+        let kept = contents();
+        let broken = json!([steps[0], {"tool": "missing_tool", "args": {}}]);
+        std::fs::write(dir.join("art/disc.json"), broken.to_string()).expect("break after startup");
+        let failure =
+            build_all(&place, &[], false, Duration::from_secs(60)).expect_err("steps failed");
+        assert_eq!(failure.code, gg_art::codes::CRAFT_ERROR.as_str());
+        assert_eq!(contents(), kept, "no earlier output or stamp was touched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1947,6 +1998,133 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(gg_skip_blender_tests, ignore = "GG_SKIP_BLENDER_TESTS is set")]
+    fn a_script_that_skips_an_output_cannot_stamp_the_previous_one() {
+        let test = "a_script_that_skips_an_output_cannot_stamp_the_previous_one";
+        if !gg_art::test_runs(
+            test,
+            "GG_SKIP_BLENDER_TESTS",
+            gg_art::blender::Blender::find,
+        ) {
+            return;
+        }
+        let place = project("missing-write");
+        std::fs::create_dir_all(place.folder()).unwrap();
+        let recipe = MODEL.replace("rock.glb", "rock.txt");
+        std::fs::write(place.recipe("model").unwrap(), recipe).unwrap();
+        let script = place.folder().join("rock.py");
+        let first = r#"from pathlib import Path
+out = Path(args["assets"]) / "models" / "rock.txt"
+assert out == Path(args["writes"][0])
+out.write_text("original")
+"#;
+        std::fs::write(&script, first).unwrap();
+        let mut worker = Worker {
+            record: Some(worker::start(Some(test)).expect("started")),
+            started: true,
+        };
+        let stop = AtomicBool::new(false);
+        let done = Mutex::new(false);
+        let mut build = || {
+            build_one(
+                &place,
+                "model",
+                false,
+                &mut worker,
+                &mut None,
+                Duration::from_secs(60),
+                Some(Shutdown {
+                    stop: &stop,
+                    done: &done,
+                }),
+            )
+        };
+        let original = build();
+        let stamp = Stamp::read(&place, "model").unwrap();
+        std::fs::write(&script, "pass").unwrap();
+        let missing = build();
+        // A watcher detached during a long script must leave the last build in place too.
+        std::fs::write(&script, first.replace("original", "late")).unwrap();
+        stop.store(true, Ordering::Release);
+        let cancelled = build();
+        worker.done().expect("stopped");
+        assert_eq!(
+            original.unwrap()["outputs"],
+            json!(["assets/models/rock.txt"])
+        );
+        assert_eq!(cancelled.unwrap()["state"], "cancelled");
+        assert_eq!(missing.unwrap_err().code, codes::ART_UNWRITTEN.as_str());
+        assert_eq!(
+            std::fs::read_to_string(place.asset("models/rock.txt")).unwrap(),
+            "original"
+        );
+        assert_eq!(Stamp::read(&place, "model").unwrap(), stamp);
+        assert!(matches!(
+            recipe::status(&place, "model"),
+            Ok(recipe::State::Stale { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&place.project);
+    }
+
+    /// No app is needed to exercise the publication checks on every CI host.
+    #[test]
+    fn publication_protects_concurrent_saves_and_rejects_an_obsolete_build() {
+        use std::fs;
+        let place = project("publish");
+        fs::create_dir_all(place.folder()).unwrap();
+        fs::write(place.recipe("model").unwrap(), MODEL).unwrap();
+        let script = place.folder().join("rock.py");
+        fs::write(&script, "first").unwrap();
+        let (recipe, inputs) = place.build_inputs("model").unwrap();
+        let model = place.asset("models/rock.glb");
+        let make = |text| {
+            let mut draft = staging::Draft::new(&place, "model", &recipe).unwrap();
+            let out = draft.assets.join("models/rock.glb");
+            fs::write(&out, text).unwrap();
+            draft.record(&out, "script").unwrap();
+            draft
+        };
+        let first = make("first");
+        let slower = make("second");
+        first.publish(inputs.clone(), false).unwrap();
+        let code = |result: Result<Vec<String>, Failure>| result.unwrap_err().code;
+        let edited = codes::ART_EDITED.as_str();
+        assert_eq!(code(slower.publish(inputs.clone(), true)), edited);
+        let stamp = place.stamp("model").unwrap();
+        let previous = fs::read(&stamp).unwrap();
+
+        let obsolete = make("obsolete");
+        fs::write(&script, "second").unwrap();
+        assert_eq!(
+            code(obsolete.publish(inputs, false)),
+            codes::ART_STALE.as_str()
+        );
+        assert_eq!(fs::read_to_string(&model).unwrap(), "first");
+        let (_, inputs) = place.build_inputs("model").unwrap();
+        for force in [false, true] {
+            fs::write(&model, "first").unwrap();
+            let pending = make("second");
+            fs::write(&model, "painted").unwrap();
+            assert_eq!(code(pending.publish(inputs.clone(), force)), edited);
+            assert_eq!(fs::read_to_string(&model).unwrap(), "painted");
+            assert_eq!(fs::read(&stamp).unwrap(), previous);
+        }
+        fs::write(&stamp, "{").unwrap();
+        for force in [false, true] {
+            let err = build_all(&place, &[], force, Duration::ZERO).unwrap_err();
+            assert_eq!(err.code, gg_art::codes::RECIPE_READ.as_str());
+        }
+        fs::remove_file(&stamp).unwrap();
+        assert_eq!(
+            code(make("new").publish(inputs, false)),
+            edited,
+            "unstamped art"
+        );
+        assert_eq!(fs::read_to_string(&model).unwrap(), "painted");
+        let _ = fs::remove_dir_all(&place.project);
+    }
+
+    #[test]
     fn a_bake_queues_saves_during_its_run_and_changes_to_its_dependents() {
         let place = project("queue");
         let mut recipes = RecipeWatch::new(place.clone());
@@ -2054,7 +2232,10 @@ mod tests {
             &["missing".to_owned()],
             false,
             Duration::from_secs(5),
-            Some(&stop),
+            Some(Shutdown {
+                stop: &stop,
+                done: &Mutex::new(false),
+            }),
         )
         .expect("stopped before reading missing recipe");
         assert_eq!(built, json!([]));

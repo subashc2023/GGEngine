@@ -4,6 +4,7 @@
 //! hang or a rebuild. It runs the game by itself, or as the two peers of a lockstep session. As a
 //! check, it runs the game headless for a set number of frames.
 
+use std::collections::VecDeque;
 use std::fs::{self, TryLockError};
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
@@ -14,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use gg_api::{Client, Failure, Pulse, Session, Snapshot, Snapshotted, Status};
+use gg_api::events::{self, AcceptedEdit, EditsAtRisk};
+use gg_api::{Client, Failure, Pulse, Session, Snapshot, Snapshotted};
 use serde_json::{Value, json};
 
 use crate::codes;
@@ -93,97 +95,18 @@ impl Run {
     }
 }
 
-/// The index and spelling of the last `--restore` argument in `args`.
-enum RestoreSlot {
-    /// `--restore` followed by `args[idx]` holding the path.
-    Separate(usize),
-    /// `args[idx]` holding `--restore=<path>`.
-    Joined(usize),
-}
-
-/// The last `--restore PATH` or `--restore=PATH` slot in `args`, with its path value.
-fn last_restore_slot(args: &[String]) -> Option<(RestoreSlot, &str)> {
-    let mut slot = None;
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--restore" {
-            slot = args
-                .get(i + 1)
-                .map(|value| (RestoreSlot::Separate(i + 1), value.as_str()));
-            i += 2;
-        } else if let Some(value) = args[i].strip_prefix("--restore=") {
-            slot = Some((RestoreSlot::Joined(i), value));
-            i += 1;
-        } else {
-            i += 1;
+/// The last `--restore PATH` or `--restore=PATH` passed to the game.
+fn restore_arg(args: &[String]) -> Option<&str> {
+    let mut args = args.iter().map(String::as_str);
+    let mut restore = None;
+    while let Some(arg) = args.next() {
+        if arg == "--restore" {
+            restore = args.next();
+        } else if let Some(value) = arg.strip_prefix("--restore=") {
+            restore = Some(value);
         }
     }
-    slot
-}
-
-/// The path given to the last `--restore PATH` or `--restore=PATH` in `args`.
-fn restore_arg(args: &[String]) -> Option<&str> {
-    last_restore_slot(args).map(|(_, value)| value)
-}
-
-/// The initial `--restore` path if it is a `.restoring` recovery snapshot, removed once this run
-/// writes its first snapshot or exits cleanly.
-fn restoring_path(args: &[String]) -> Option<PathBuf> {
-    let path = PathBuf::from(restore_arg(args)?);
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("restoring"))
-        .then_some(path)
-}
-
-/// Moves `snapshots_dir/<package>.recovery` to `<package>.restoring` and rewrites `args` in place
-/// when `args`'s last `--restore` names that recovery file.
-///
-/// Matches by direct or canonicalized path equality so relative or non-canonical paths from the
-/// command line claim the recovery file too. Returns `Ok(None)` without modifying `args` when
-/// `--restore` is absent, names another snapshot, or the recovery file does not exist.
-///
-/// # Errors
-///
-/// - `gg.recovery` if the `.restoring` path is not UTF-8 or renaming fails.
-fn claim_recovery(
-    args: &mut [String],
-    snapshots_dir: &Path,
-    package: &str,
-) -> Result<Option<PathBuf>, Failure> {
-    let Some((slot, given)) = last_restore_slot(args) else {
-        return Ok(None);
-    };
-    let expected = snapshots_dir.join(recovery_name(package));
-    let given_path = Path::new(given);
-    let matched = given_path == expected
-        || match (fs::canonicalize(given_path), fs::canonicalize(&expected)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        };
-    if !matched || !expected.exists() {
-        return Ok(None);
-    }
-    let restoring = snapshots_dir.join(restoring_name(package));
-    let Some(restoring_str) = restoring.to_str() else {
-        let message = format!(
-            "the recovery snapshot path {} isn't UTF-8",
-            restoring.display()
-        );
-        return Err(Failure::new(codes::GG_RECOVERY, message));
-    };
-    fs::rename(&expected, &restoring).map_err(|error| {
-        let message = format!(
-            "can't move recovery snapshot {} to {}: {error}",
-            expected.display(),
-            restoring.display()
-        );
-        Failure::new(codes::GG_RECOVERY, message)
-    })?;
-    match slot {
-        RestoreSlot::Separate(idx) => args[idx] = restoring_str.to_owned(),
-        RestoreSlot::Joined(idx) => args[idx] = format!("--restore={restoring_str}"),
-    }
-    Ok(Some(restoring))
+    restore
 }
 
 /// What `gg check` runs.
@@ -220,7 +143,7 @@ const SNAPSHOT: Duration = Duration::from_secs(60);
 /// The `closed` event's reason.
 const CLOSED: &str = "gg's stdin closed, as the tool that started it ended";
 
-/// Why the run keeps a snapshot for recovery as its tool ends ([`Recovery`]).
+/// Why the run keeps a snapshot for recovery as its tool ends.
 const KEPT: &str = "the tool ended with edits to the open scene unsaved; `gg run -- --restore` \
                     with this snapshot starts the game from them";
 
@@ -288,7 +211,7 @@ pub(crate) fn with_queued(mut event: Value, queued: Duration) -> Value {
 ///   so they always run the same code.
 /// - Embedded, each game gets `--embedded`. The run ends cleanly, stopping its games, once gg's
 ///   stdin closes. A build under way finishes first. If the tool ended with edits unsaved, the run
-///   keeps a snapshot of them for recovery ([`Recovery`]), and the next run says so
+///   keeps a snapshot of them for recovery. The next run lists all such snapshots
 ///   (`recoverable`).
 ///
 /// Each game gets `--supervised` and a stdin gg holds. That stdin closes as gg ends, however gg
@@ -300,6 +223,7 @@ pub(crate) fn with_queued(mut event: Value, queued: Duration) -> Value {
 /// - `gg.running` if another `gg run` of the package runs ([`lock`])
 /// - `gg.build` if the package doesn't build
 /// - `gg.cargo` if cargo can't say what the package is
+/// - `gg.recovery` if the latest snapshot can't be kept for recovery
 /// - `gg.run` if the game can't be copied, started or waited for, or no port is free for the
 ///   peers
 pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
@@ -363,23 +287,26 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         )]
         let _ = fs::create_dir_all(&snapshots);
     }
-    let mut args = run.args.clone();
     remove_leftovers(&exe, pid);
     remove_snapshots_left(&snapshots, &run.package, pid);
-    let recovery = snapshots.join(recovery_name(&run.package));
-    if !run.given("--restore")
-        && let Ok(meta) = fs::metadata(&recovery)
-    {
-        let kept = meta.modified().ok().and_then(|at| at.elapsed().ok());
-        let restore = format!("-- --restore {}", recovery.display());
-        event(
-            &json!({"event": "recoverable", "snapshot": recovery, "restore": restore,
-                      "kept_s": kept.map(|kept| kept.as_secs()), "why": KEPT}),
-        );
+    let mut restoring = None;
+    for (at, path) in recoveries(&snapshots, &run.package) {
+        if run.given("--restore") {
+            if run.restores(&path) {
+                restoring = Some(path);
+                break;
+            }
+        } else {
+            let kept = at.and_then(|at| at.elapsed().ok());
+            let restore = format!("-- --restore {}", path.display());
+            event(
+                &json!({"event": "recoverable", "snapshot": path, "restore": restore,
+                          "kept_s": kept.map(|kept| kept.as_secs()), "why": KEPT}),
+            );
+        }
     }
     let key = snapshots.join(format!("{}.key", run.package));
     let peers = peers_args(run.peers, &key)?.into_iter().enumerate();
-    let claimed = claim_recovery(&mut args, &snapshots, &run.package)?;
     let peers = peers.map(|(peer, mut args)| {
         args.insert(0, "--supervised".to_owned());
         if run.embedded {
@@ -396,15 +323,6 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         .as_ref()
         .is_some_and(|closed| closed.load(Ordering::Acquire))
     {
-        if !DISCARDED.load(Ordering::Relaxed)
-            && let Some(restoring) = &claimed
-        {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort: put the recovery file back if the tool closed before launch"
-            )]
-            let _ = fs::rename(restoring, &recovery);
-        }
         event(&json!({"event": "closed", "why": CLOSED}));
         return Ok(true);
     }
@@ -419,8 +337,8 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     }
     let mut supervisor = Supervisor {
         run,
-        args,
-        restoring: claimed.or_else(|| restoring_path(&run.args)),
+        args: run.args.clone(),
+        restoring,
         peers,
         exe,
         dir,
@@ -676,53 +594,41 @@ fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     io::Write::write_all(&mut options.open(path)?, data)
 }
 
-/// The file name of the snapshot a run keeps for recovery, like `sandbox.recovery`.
-///
-/// One per package: a run whose game says edits are unsaved as it ends replaces it. A run restored
-/// from it moves it to [`restoring_name`] ([`claim_recovery`]). [`remove_snapshots_left`] leaves
-/// it.
-fn recovery_name(package: &str) -> String {
-    format!("{package}.recovery")
-}
-
-/// The file name of a recovery snapshot while a run restores from it, like `sandbox.restoring`.
-fn restoring_name(package: &str) -> String {
-    format!("{package}.restoring")
-}
-
-/// What an embedded run keeps for recovery as its tool ends.
-///
-/// The world as edited lives only in the game's process, and the tool's end ends it. A tool that
-/// crashes or is killed says nothing first, so its unsaved edits would go with the game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Recovery {
-    /// Snapshot the game as it ends and keep that: it serves and says its scene is unsaved.
-    Snapshot,
-    /// Keep the latest snapshot taken, if any: no game serves to say whether edits are unsaved.
-    /// What an earlier run kept stays instead, because the tool hasn't answered its prompt. A run
-    /// whose `--restore` names that snapshot replaces it, because it started from those edits.
-    Latest,
-    /// Keep nothing of this run: the tool `discarded` ([`DISCARDED`]), or the game says nothing is
-    /// unsaved. What an earlier run kept stays, because the tool may not have answered its prompt.
-    Drop,
-}
-
-impl Recovery {
-    /// What to keep of the lone game in `games`, given whether the tool `discarded`.
-    fn of(games: &mut [Game], discarded: bool) -> Self {
-        if discarded {
-            return Self::Drop;
-        }
-        let unsaved = (games.first_mut())
-            .and_then(|game| game.client.as_mut())
-            .and_then(|client| client.call_as::<Status>("status", Value::Null).ok())
-            .map(|status| status.unsaved);
-        match unsaved {
-            Some(true) => Self::Snapshot,
-            Some(false) => Self::Drop,
-            None => Self::Latest,
+/// Unanswered snapshots of this package, newest first. The old editor moved a selected snapshot
+/// to `.restoring` before launching gg. An interrupted restore there is still recoverable.
+fn recoveries(dir: &Path, package: &str) -> Vec<(Option<SystemTime>, PathBuf)> {
+    let prefix = format!("{package}.");
+    let mut kept = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+            continue;
+        };
+        let numbered = rest
+            .strip_suffix(".recovery")
+            .is_some_and(|slot| !slot.is_empty() && slot.bytes().all(|byte| byte.is_ascii_digit()));
+        if (numbered || matches!(rest, "recovery" | "restoring"))
+            && let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            kept.push((meta.modified().ok(), entry.path()));
         }
     }
+    kept.sort_unstable_by(|a, b| b.cmp(a));
+    kept
+}
+
+/// Only this package's supervisor holds its lock. Pick an empty slot before moving the complete
+/// snapshot there, so another interruption can't replace a recovery or leave one half written.
+fn keep(snapshot: &Path, package: &str) -> io::Result<PathBuf> {
+    let mut path = snapshot.with_file_name(format!("{package}.recovery"));
+    let mut slot = 1;
+    while path.try_exists()? {
+        path = snapshot.with_file_name(format!("{package}.{slot}.recovery"));
+        slot += 1;
+    }
+    retrying(|| fs::rename(snapshot, &path))?;
+    Ok(path)
 }
 
 /// A snapshot's file name, like `sandbox-42.snapshot`, or `shards-42-1.snapshot` for a joiner.
@@ -739,8 +645,8 @@ struct Supervisor<'a> {
     /// Game arguments passed to each launch; any initial `--restore` flags are stripped after the
     /// first launch so `gg rebuild --fresh` and `Happened::Refused` start cleanly afresh.
     args: Vec<String>,
-    /// Initial `.restoring` recovery snapshot, removed once this run writes its first snapshot or
-    /// exits cleanly.
+    /// Only a snapshot chosen from this package's recoveries. Leave it in place until a clean
+    /// exit, so a failed launch or another interruption still offers it.
     restoring: Option<PathBuf>,
     exe: PathBuf,
     peers: Vec<Peer>,
@@ -835,7 +741,6 @@ impl Supervisor<'_> {
                     if let Some(game) = games.get_mut(peer) {
                         game.snapshotted = true;
                     }
-                    self.clear_restoring();
                 }
             } else if self.restarts && watch.rebuilt(stamp(&self.exe), now) {
                 event(&json!({"event": "rebuilt", "exe": self.exe}));
@@ -876,25 +781,14 @@ impl Supervisor<'_> {
                     if let Some(game) = games.get_mut(peer) {
                         game.snapshotted = true;
                     }
-                    self.clear_restoring();
                 }
             }
-            // The rest stop, snapshotted first so they restart with the one that ended. On
-            // `Closed`, all stop unsnapshotted, like they do to start afresh, unless the tool
-            // left unsaved edits to recover.
-            let all = matches!(happened, Happened::Rebuilt { .. } | Happened::Closed);
+            // Snapshot and quit together. Asking for status first would let another agent make an
+            // edit after the game reported nothing unsaved.
+            let closed = matches!(happened, Happened::Closed);
+            let all = matches!(happened, Happened::Rebuilt { .. }) || closed;
             let afresh = matches!(happened, Happened::Rebuilt { fresh: true });
-            let recovery = match happened {
-                Happened::Closed => {
-                    let discarded = DISCARDED.load(Ordering::Relaxed);
-                    Some(Recovery::of(&mut games, discarded))
-                }
-                _ => None,
-            };
-            let snapshot = match recovery {
-                Some(recovery) => recovery == Recovery::Snapshot,
-                None => !afresh,
-            };
+            let snapshot = !(afresh || closed && DISCARDED.load(Ordering::Relaxed));
             let stopping = if matches!(happened, Happened::Rebuilt { .. }) {
                 "restarting"
             } else {
@@ -913,8 +807,8 @@ impl Supervisor<'_> {
                 }
             }
             games.clear();
-            if let Some(recovery) = recovery {
-                self.recover(recovery);
+            if closed && snapshot {
+                self.recover()?;
             }
             let failed = matches!(happened, Happened::Failed { .. });
             let mut next = next(happened, self.peers[ended].latest.as_ref(), self.restarts);
@@ -930,6 +824,11 @@ impl Supervisor<'_> {
             }
             match next {
                 Next::Start(from) => {
+                    // An initial restore that never ran to a snapshot must stay offered. A new
+                    // game starting afresh can't vouch for it on exit.
+                    if from.is_none() && !afresh {
+                        self.restoring = None;
+                    }
                     if afresh {
                         // So a later restart can't take the old world back.
                         for them in &mut self.peers {
@@ -1229,16 +1128,19 @@ impl Supervisor<'_> {
         let stacks = self.exe.with_file_name(format!("hung-{}.txt", game.pid));
         let stacks = sample_stacks(game.pid, &stacks).then_some(stacks);
         ops::kill_and_wait(&mut game.child);
-        let (log, errors, _) = self.remains(peer, game);
-        let hung = json!({
+        let (log, report) = self.remains(peer, game);
+        let mut hung = json!({
             "event": "hung",
             "pid": game.pid,
             "frames": game.frames,
             "seconds": limit.as_secs(),
             "log": log,
-            "errors": errors,
+            "errors": report.errors,
             "stacks": stacks,
         });
+        if let Some(risk) = report.risk {
+            hung["edits_at_risk"] = json!(risk);
+        }
         event(&hung);
         self.crash = Some(hung);
         Ok(Some(game.failed(self.served)))
@@ -1250,7 +1152,8 @@ impl Supervisor<'_> {
     /// A game that came to its own end logs `engine.perf`, and counts as exited at any status (1 if
     /// validation reported anything).
     fn ended(&mut self, peer: usize, game: &mut Game, status: ExitStatus) -> Happened {
-        let (log, errors, own_perf) = self.remains(peer, game);
+        let (log, report) = self.remains(peer, game);
+        let errors = report.errors;
         let refusal = |error: &Value| {
             (error["code"].as_str()).is_some_and(|code| code.starts_with("snapshot."))
         };
@@ -1267,14 +1170,17 @@ impl Supervisor<'_> {
             }));
             return Happened::Refused;
         }
-        let own = status.success() || own_perf;
-        let ended = json!({
+        let own = status.success() || report.own_perf;
+        let mut ended = json!({
             "event": if own { "exited" } else { "crashed" },
             "pid": game.pid,
             "status": status.code(),
             "log": log,
             "errors": errors,
         });
+        if !own && let Some(risk) = report.risk {
+            ended["edits_at_risk"] = json!(risk);
+        }
         event(&ended);
         if own {
             Happened::Exited {
@@ -1286,18 +1192,20 @@ impl Supervisor<'_> {
         }
     }
 
-    /// What `game` left: its log, errors, and whether it logged `engine.perf`. Removes its session
-    /// file.
+    /// Reads the ended game's log and removes its session file.
     ///
     /// A snapshot in flight counts if it was written first. If it failed, the end is why.
-    fn remains(&mut self, peer: usize, game: &mut Game) -> (Option<PathBuf>, Vec<Value>, bool) {
+    fn remains(&mut self, peer: usize, game: &mut Game) -> (Option<PathBuf>, Report) {
         if let Some(Ok(taken)) = game.landed() {
             self.note(peer, game, Ok(taken));
         }
         let log = log(&self.dir, game.pid, game.session.as_ref());
-        let (errors, own_perf) = log.as_deref().map(scan_log).unwrap_or_default();
+        let report = log
+            .as_deref()
+            .map(|log| scan_log(log, game.pid, &self.peers[peer].snapshot))
+            .unwrap_or_default();
         self.forget(game.pid);
-        (log, errors, own_perf)
+        (log, report)
     }
 
     /// Removes the ended process `pid`'s session files. A process killed or aborted leaves its own,
@@ -1310,71 +1218,36 @@ impl Supervisor<'_> {
         }
     }
 
-    /// Keeps the lone game's latest snapshot for recovery as the tool ends, if `recovery` says to.
+    /// Saves the latest unsaved world separately from every unanswered recovery.
     ///
-    /// The snapshot kept is [`recovery_name`]'s, beside the peers' snapshots, which the run's end
-    /// removes. A run started without `--restore` says it's there (`recoverable`). If no new
-    /// snapshot was taken before the tool ended and `recovery` isn't [`Recovery::Drop`], any
-    /// initial `.restoring` snapshot is moved back to [`recovery_name`] so clean exit doesn't
-    /// delete the user's only recovery file.
-    fn recover(&mut self, recovery: Recovery) {
+    /// During a rebuild, or if a snapshot's answer didn't arrive, the latest snapshot may not say
+    /// whether it has unsaved edits. Keep it when in doubt. A write failure must also bypass
+    /// [`finish_end`](Self::finish_end), which removes snapshots on a clean exit.
+    fn recover(&mut self) -> Result<(), Failure> {
         let Some(peer) = self.peers.first() else {
-            return;
+            return Ok(());
         };
-        let dir = peer.snapshot.parent().unwrap_or(Path::new("."));
-        let kept = dir.join(recovery_name(&self.run.package));
-        let latest = peer.latest.as_ref();
-        match (recovery, latest) {
-            // An earlier run's stays. A run that ends before the tool's user answers its prompt,
-            // closed or crashed, discards nothing of it.
-            (Recovery::Drop, _) => {}
-            // No new snapshot succeeded before the tool ended; restore `.restoring` back to
-            // `.recovery` so `finish_end(true)` cannot delete it.
-            (_, None) => {
-                if let Some(restoring) = self.restoring.take() {
-                    match fs::rename(&restoring, &kept) {
-                        Ok(()) => {
-                            let restore = format!("-- --restore {}", kept.display());
-                            event(
-                                &json!({"event": "kept", "snapshot": kept, "restore": restore,
-                                          "why": KEPT}),
-                            );
-                        }
-                        Err(error) => {
-                            let message = format!(
-                                "can't keep the recovery snapshot {} at {}: {error}",
-                                restoring.display(),
-                                kept.display()
-                            );
-                            let error =
-                                json!({"code": codes::GG_RECOVERY.as_str(), "message": message});
-                            event(&json!({"event": "snapshot_failed", "error": error}));
-                        }
-                    }
-                }
-            }
-            // Without a game to ask, it stays too: its edits are known unsaved, unlike the latest
-            // snapshot's. A run restored from it by hand took its edits, so its latest replaces it.
-            (Recovery::Latest, _) if kept.exists() && !self.run.restores(&kept) => {}
-            (_, Some(latest)) => match fs::copy(&latest.path, &kept) {
-                Ok(_) => {
-                    let restore = format!("-- --restore {}", kept.display());
-                    event(
-                        &json!({"event": "kept", "snapshot": kept, "ticks": latest.ticks,
-                                  "restore": restore, "why": KEPT}),
-                    );
-                }
-                Err(error) => {
-                    let message = format!(
-                        "can't keep the snapshot {} for recovery at {}: {error}",
-                        latest.path.display(),
-                        kept.display()
-                    );
-                    let error = json!({"code": codes::GG_RECOVERY.as_str(), "message": message});
-                    event(&json!({"event": "snapshot_failed", "error": error}));
-                }
-            },
+        let Some(latest) = &peer.latest else {
+            // An interrupted restore with no replacement. Keep offering the original.
+            self.restoring = None;
+            return Ok(());
+        };
+        if latest.unsaved == Some(false) {
+            return Ok(());
         }
+        let kept = keep(&peer.snapshot, &self.run.package).map_err(|error| {
+            let message = format!(
+                "can't keep the snapshot {} for recovery: {error}",
+                peer.snapshot.display()
+            );
+            Failure::new(codes::GG_RECOVERY, message)
+        })?;
+        let restore = format!("-- --restore {}", kept.display());
+        event(
+            &json!({"event": "kept", "snapshot": kept, "ticks": latest.ticks,
+                      "restore": restore, "why": KEPT}),
+        );
+        Ok(())
     }
 
     /// Stops `game`.
@@ -1461,24 +1334,18 @@ impl Supervisor<'_> {
         Ok(ended.flatten().map(|taken| (taken, sent)))
     }
 
-    /// Removes the peers' snapshots and any initial `.restoring` recovery snapshot on clean exit.
-    ///
-    /// An unclean exit leaves snapshots and `.restoring` intact so unsaved edits aren't lost
-    /// before a snapshot replaces them.
+    /// A clean end removes the peers' snapshots and only the recovery this run took. Closing
+    /// before any game serves, even with a `discard`, doesn't mean recovery succeeded.
     fn finish_end(&mut self, clean: bool) {
         if clean {
             for peer in &self.peers {
                 ops::remove_if_present(&peer.snapshot);
             }
-            self.clear_restoring();
-        }
-    }
-
-    /// Removes the initial `.restoring` snapshot once this run has written a snapshot of its own
-    /// or exited cleanly.
-    fn clear_restoring(&mut self) {
-        if let Some(path) = self.restoring.take() {
-            ops::remove_if_present(&path);
+            if self.served
+                && let Some(path) = self.restoring.take()
+            {
+                ops::remove_if_present(&path);
+            }
         }
     }
 
@@ -1490,7 +1357,6 @@ impl Supervisor<'_> {
                 game.snapshotted = true;
                 self.peers[peer].latest = Some(taken);
                 self.failed = None;
-                self.clear_restoring();
             }
             Err(failure) => {
                 if self.failed.as_ref() != Some(&failure.code) {
@@ -1632,7 +1498,7 @@ const MOST_ERRORS: usize = 5;
 /// - `ended`: true if the run ends.
 fn ended_outcome(ended: &Value, next: &Next, lost: Option<Duration>) -> Value {
     let mut outcome = json!({"event": ended["event"], "pid": ended["pid"], "log": ended["log"]});
-    for field in ["status", "seconds", "stacks"] {
+    for field in ["status", "seconds", "stacks", "edits_at_risk"] {
         if let Some(value) = ended.get(field).filter(|value| !value.is_null()) {
             outcome[field] = value.clone();
         }
@@ -1986,6 +1852,7 @@ pub(crate) fn written_since(path: &Path, since: SystemTime) -> Option<Snapshotte
         ticks: ticks?,
         entities: counted.unwrap_or(rows),
         bytes: metadata.len(),
+        unsaved: None,
     })
 }
 
@@ -2045,30 +1912,67 @@ fn log(dir: &Path, pid: u32, session: Option<&Session>) -> Option<PathBuf> {
     named.or_else(|| game::log_of(&dir.join("logs"), pid))
 }
 
-/// Scans `log` in one streaming pass, returning trimmed `ERROR` events and whether `engine.perf`
-/// was logged.
+/// What a game's log says about its end. Only a run that ended itself logs `engine.perf`.
+#[derive(Default)]
+struct Report {
+    errors: Vec<Value>,
+    own_perf: bool,
+    risk: Option<EditsAtRisk>,
+}
+
+/// Scans `log` in one pass. Only writes of the supervisor's own `snapshot` cover its edits.
 ///
-/// A run that came to its own end logs `engine.perf`, which a crash, hang or refusal doesn't.
-fn scan_log(log: &Path) -> (Vec<Value>, bool) {
-    let mut errors = Vec::new();
-    let mut own_perf = false;
+/// The game can accept edits while the snapshot writes, even at the same tick. Compare each
+/// edit's number with what the snapshot took, regardless of when the write finished.
+fn scan_log(log: &Path, pid: u32, snapshot: &Path) -> Report {
+    let mut report = Report::default();
+    let mut latest = VecDeque::new();
+    let mut through = 0;
     game::each_event(
         log,
         |line| {
             line.contains("ERROR")
-                || line.contains(gg_api::events::ENGINE_PERF)
+                || line.contains(events::ENGINE_PERF)
+                || line.contains(events::API_APPLIED)
+                || line.contains(events::API_SNAPSHOTTED)
                 || line.contains("\\u")
         },
         |event| {
-            if event.get("code").and_then(Value::as_str) == Some(gg_api::events::ENGINE_PERF) {
-                own_perf = true;
+            let code = event.get("code").and_then(Value::as_str);
+            if code == Some(events::ENGINE_PERF) {
+                report.own_perf = true;
             }
             if event.get("level").and_then(Value::as_str) == Some("ERROR") {
-                errors.push(game::trimmed(event));
+                report.errors.push(game::trimmed(event));
+            } else if code == Some(events::API_SNAPSHOTTED)
+                && event.get("path").and_then(Value::as_str).map(Path::new) == Some(snapshot)
+                && let Some(n) = event.get("through").and_then(Value::as_u64)
+            {
+                through = n;
+            } else if code == Some(events::API_APPLIED)
+                && let Ok(edit) = serde_json::from_value::<AcceptedEdit>(Value::Object(event))
+            {
+                if latest.len() == 20 {
+                    latest.pop_front();
+                }
+                latest.push_back(edit);
             }
         },
     );
-    (errors, own_perf)
+    if let Some(last) = latest.back().map(|edit| edit.edit)
+        && last > through
+    {
+        report.risk = Some(EditsAtRisk {
+            pid,
+            first: through + 1,
+            last,
+            latest: latest
+                .into_iter()
+                .filter(|edit| edit.edit > through)
+                .collect(),
+        });
+    }
+    report
 }
 
 fn failed(exe: &Path, error: std::io::Error) -> Failure {
@@ -2567,13 +2471,53 @@ mod tests {
         let perf = r#"{"timestamp":"t","level":"INFO","code":"engine.perf","fields":{}}"#;
         fs::write(&ended, format!("{info}\n{perf}\n{error}\n")).expect("written");
         fs::write(&crashed, format!("{info}\n{error}\n{{\"level\":\"ERROR\"")).expect("written");
-        let (ended_errors, ended_own) = scan_log(&ended);
-        let (crashed_errors, crashed_own) = scan_log(&crashed);
+        let ended = scan_log(&ended, 1, &dir);
+        let crashed = scan_log(&crashed, 2, &dir);
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!([ended_own, crashed_own], [true, false]);
+        assert!(ended.own_perf && !crashed.own_perf);
         let want = vec![json!({"level": "ERROR", "code": "engine.validation", "fields": {}})];
-        assert_eq!(ended_errors, want);
-        assert_eq!(crashed_errors, want);
+        assert_eq!(ended.errors, want);
+        assert_eq!(crashed.errors, want);
+    }
+
+    #[test]
+    fn a_crash_reports_edits_since_the_supervised_snapshot_even_at_the_same_tick() {
+        let path = std::env::temp_dir().join(format!("gg-receipts-{}.jsonl", std::process::id()));
+        let edit = |edit: u64, author: &str| {
+            json!({"code": events::API_APPLIED, "edit": edit, "author": author, "ticks": 42,
+                "operation": "set `Spin.speed` of 1122334455667788", "count": 1, "play": false})
+        };
+        let saved = |path: &str, through: u64| json!({"code": events::API_SNAPSHOTTED, "path": path, "through": through});
+        let snapshot = "game.snapshot";
+        let read = |lines: &[Value]| {
+            let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(&path, lines).expect("log written");
+            scan_log(&path, 7, Path::new(snapshot)).risk
+        };
+        let mut lines = vec![
+            edit(1, "one"),
+            edit(2, "two"),
+            // The first snapshot's write finished after the second edit applied.
+            saved(snapshot, 1),
+            saved("manual.snapshot", 2),
+            edit(3, "one"),
+            json!({"level": "ERROR", "code": "snapshot.file", "path": snapshot}),
+        ];
+        let risk = read(&lines).expect("edits may be lost");
+        assert_eq!((risk.pid, risk.first, risk.last), (7, 2, 3));
+        assert_eq!(risk.latest.len(), 2);
+        assert_eq!(risk.latest[0].author, "two");
+        assert_eq!(risk.latest[1].author, "one");
+        let crash = json!({"event": "crashed", "pid": 7, "edits_at_risk": risk});
+        let outcome = ended_outcome(&crash, &Next::Wait("rebuilding"), None);
+        assert_eq!(outcome["edits_at_risk"], crash["edits_at_risk"]);
+        lines.push(saved(snapshot, 3));
+        assert!(read(&lines).is_none());
+        lines.extend((4..=40).map(|n| edit(n, "one")));
+        let risk = read(&lines).expect("new edits");
+        assert_eq!((risk.first, risk.last, risk.latest.len()), (4, 40, 20));
+        assert_eq!(risk.latest[0].edit, 21);
+        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -2651,34 +2595,24 @@ mod tests {
         assert_eq!(left, [false, false, true, true, true, true, true]);
     }
 
-    /// A tool that ends without a game to ask keeps the latest snapshot for recovery, unless an
-    /// earlier run kept one, whose prompt is unanswered. A game that says its edits are unsaved
-    /// replaces that one. The kept snapshot outlives the peers' snapshots, which the run's end
-    /// removes.
-    ///
-    /// A run that keeps nothing leaves what an earlier run kept, whose prompt may be unanswered.
-    /// Such a run's tool discarded, as the editor does when closed while its prompt shows, or its
-    /// game has nothing unsaved, as after the editor crashes again.
-    #[test]
-    fn a_tool_that_ends_unsaved_keeps_a_snapshot_for_recovery() {
-        let dir = std::env::temp_dir().join(format!("gg-recovery-{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("a directory");
-        assert_eq!(Recovery::of(&mut [], false), Recovery::Latest);
-        assert_eq!(Recovery::of(&mut [], true), Recovery::Drop);
-        let run = run(&[], 5);
-        let snapshot = dir.join("sandbox-1.snapshot");
-        let mut supervisor = Supervisor {
-            run: &run,
+    /// An embedded run with at most one snapshot, before the editor's interruption.
+    fn embedded<'a>(run: &'a Run, dir: &Path) -> Supervisor<'a> {
+        let restoring = recoveries(dir, &run.package)
+            .into_iter()
+            .map(|(_, path)| path)
+            .find(|path| run.restores(path));
+        Supervisor {
+            run,
             args: run.args.clone(),
-            restoring: None,
+            restoring,
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
                 copy: dir.join("gg-sandbox-running"),
-                snapshot: snapshot.clone(),
+                snapshot: dir.join("sandbox-1.snapshot"),
                 latest: None,
             }],
-            dir: dir.clone(),
+            dir: dir.to_owned(),
             serves: true,
             restarts: true,
             served: true,
@@ -2689,117 +2623,113 @@ mod tests {
             told: None,
             crash: None,
             ended: Vec::new(),
-        };
-        let kept = dir.join(recovery_name(&run.package));
-        fs::write(&kept, "an earlier run's").expect("written");
-        supervisor.recover(Recovery::Latest);
-        let earlier = fs::read_to_string(&kept).ok();
-        fs::write(&snapshot, "the world as edited").expect("written");
-        supervisor.peers[0].latest = Some(Snapshotted {
-            path: snapshot.clone(),
-            ticks: 300,
-            entities: 7,
-            bytes: 19,
-        });
-        // Ended with no game to ask, as during a rebuild, while the earlier run's prompt shows.
-        supervisor.recover(Recovery::Latest);
-        let rebuilding = fs::read_to_string(&kept).ok();
-        fs::remove_file(&kept).expect("removed");
-        supervisor.recover(Recovery::Latest);
-        let first = fs::read_to_string(&kept).ok();
-        fs::write(&kept, "an earlier run's").expect("written");
-        supervisor.recover(Recovery::Snapshot);
-        let latest = fs::read_to_string(&kept).ok();
-        let _ = fs::remove_file(&snapshot);
-        remove_snapshots_left(&dir, &run.package, 2);
-        let outlived = kept.exists();
-        fs::write(&kept, "an earlier run's").expect("written");
-        // Closed with `discard` while the prompt showed.
-        supervisor.recover(Recovery::of(&mut [], true));
-        let closed = fs::read_to_string(&kept).ok();
-        // Crashed again, its game with nothing unsaved, as `Recovery::of` asks it.
-        supervisor.recover(Recovery::Drop);
-        let crashed = fs::read_to_string(&kept).ok();
-        let _ = fs::remove_dir_all(&dir);
-        assert_eq!(earlier.as_deref(), Some("an earlier run's"));
-        assert_eq!(
-            rebuilding.as_deref(),
-            Some("an earlier run's"),
-            "rebuilding"
-        );
-        assert_eq!(
-            first.as_deref(),
-            Some("the world as edited"),
-            "none kept before"
-        );
-        assert_eq!(latest.as_deref(), Some("the world as edited"));
-        assert!(outlived);
-        let unanswered = Some("an earlier run's");
-        assert_eq!(closed.as_deref(), unanswered, "closed");
-        assert_eq!(crashed.as_deref(), unanswered, "crashed");
+        }
     }
 
-    /// A run restored by hand from the snapshot kept for recovery took its edits. So it ends
-    /// with no game to ask by replacing that snapshot with its latest. A run whose last
-    /// `--restore` names another snapshot leaves the earlier run's.
+    fn latest(supervisor: &mut Supervisor, edits: &str, unsaved: Option<bool>) {
+        let peer = &mut supervisor.peers[0];
+        fs::write(&peer.snapshot, edits).expect("snapshot");
+        peer.latest = Some(Snapshotted {
+            path: peer.snapshot.clone(),
+            ticks: 300,
+            entities: 7,
+            bytes: edits.len() as u64,
+            unsaved,
+        });
+    }
+
+    /// A second crash can come during play, before the first ping or while rebuilding with no
+    /// game to answer. All unanswered edits stay separately recoverable.
     #[test]
-    fn a_run_restored_from_the_kept_snapshot_replaces_it() {
-        let dir = std::env::temp_dir().join(format!("gg-restored-{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("a directory");
-        let kept = dir.join(recovery_name("sandbox"));
-        let snapshot = dir.join("sandbox-1.snapshot");
-        let other = dir.join("other.snapshot");
-        fs::write(&snapshot, "the world as edited").expect("written");
-        fs::write(&other, "another run's").expect("written");
-        let ended = |args: &[&str]| {
-            let run = run(args, 5);
-            let mut supervisor = Supervisor {
-                run: &run,
-                args: run.args.clone(),
-                restoring: None,
-                exe: dir.join("gg-sandbox"),
-                peers: vec![Peer {
-                    args: Vec::new(),
-                    copy: dir.join("gg-sandbox-running"),
-                    snapshot: snapshot.clone(),
-                    latest: Some(Snapshotted {
-                        path: snapshot.clone(),
-                        ticks: 300,
-                        entities: 7,
-                        bytes: 19,
-                    }),
-                }],
-                dir: dir.clone(),
-                serves: true,
-                restarts: true,
-                served: true,
-                scan_told: false,
-                failed: None,
-                patches: None,
-                closed: None,
-                told: None,
-                crash: None,
-                ended: Vec::new(),
-            };
-            fs::write(&kept, "an earlier run's").expect("written");
-            supervisor.recover(Recovery::Latest);
-            fs::read_to_string(&kept).ok()
-        };
-        let (kept_path, other_path) = (kept.to_string_lossy(), other.to_string_lossy());
-        let spelled = dir.join(".").join(recovery_name("sandbox"));
-        let restored = ended(&["--restore", &kept_path]);
-        let joined = ended(&[&format!("--restore={kept_path}")]);
-        let respelled = ended(&["--restore", &spelled.to_string_lossy()]);
-        let elsewhere = ended(&["--restore", &other_path]);
-        let last = ended(&["--restore", &kept_path, "--restore", &other_path]);
-        let _ = fs::remove_dir_all(&dir);
-        let edited = Some("the world as edited");
-        assert_eq!(restored.as_deref(), edited, "restored from it");
-        assert_eq!(joined.as_deref(), edited, "as `--restore=`");
-        assert_eq!(respelled.as_deref(), edited, "spelled otherwise");
-        let earlier = Some("an earlier run's");
-        assert_eq!(elsewhere.as_deref(), earlier, "restored from another");
-        assert_eq!(last.as_deref(), earlier, "the last `--restore` counts");
+    fn successive_interruptions_keep_each_unsaved_world() {
+        let dir = TempDir::new("recovery");
+        let run = run(&[], 5);
+        let kept = || recoveries(&dir.0, "sandbox");
+        for (edits, unsaved) in [
+            ("first", Some(true)),
+            ("during a rebuild", None),
+            ("answered", Some(true)),
+            ("already saved", Some(false)),
+        ] {
+            let mut supervisor = embedded(&run, &dir.0);
+            latest(&mut supervisor, edits, unsaved);
+            supervisor.recover().expect("kept");
+            supervisor.finish_end(true);
+        }
+        dir.write("sandbox2.recovery", "another game");
+        dir.write("sandbox.notes.recovery", "notes");
+        dir.write("sandbox.1.recovery.tmp", "partial");
+        dir.write("sandbox.restoring", "interrupted by the old editor");
+        let mut offered: Vec<_> = kept()
+            .iter()
+            .map(|(_, path)| fs::read_to_string(path).expect("offered"))
+            .collect();
+        offered.sort();
+        assert_eq!(
+            offered,
+            [
+                "answered",
+                "during a rebuild",
+                "first",
+                "interrupted by the old editor"
+            ]
+        );
+        assert!(kept().is_sorted_by(|a, b| a.0 >= b.0));
+        remove_snapshots_left(&dir.0, "sandbox", 2);
+        assert_eq!(kept().len(), 4);
+    }
+
+    /// An interrupted recovery leaves the selected world in place. Once a replacement is safe,
+    /// only the selected recovery is consumed, including for a noncanonical path.
+    #[test]
+    fn only_a_successful_restore_consumes_a_selected_recovery() {
+        let dir = TempDir::new("restored");
+        dir.write("sandbox.recovery", "older");
+        dir.write("sandbox.1.recovery", "chosen");
+        dir.write("other.snapshot", "manual");
+        let chosen = dir.0.join("sandbox.1.recovery");
+        let older = dir.0.join("sandbox.recovery");
+        let manual = dir.0.join("other.snapshot");
+        let path = dir
+            .0
+            .join("..")
+            .join(dir.0.file_name().unwrap())
+            .join("sandbox.1.recovery");
+        let joined = format!("--restore={}", path.display());
+        let given = run(&["--restore", older.to_str().unwrap(), &joined], 5);
+        let mut restoring = embedded(&given, &dir.0);
+        assert_eq!(restoring.restoring, Some(chosen.clone()));
+        restoring.served = false;
+        restoring.finish_end(true);
+        assert!(chosen.exists(), "closed during launch");
+        let mut restoring = embedded(&given, &dir.0);
+        restoring.recover().expect("interrupted before a snapshot");
+        restoring.finish_end(true);
+        assert!(chosen.exists());
+        let mut restoring = embedded(&given, &dir.0);
+        latest(&mut restoring, "during restore", Some(true));
+        restoring.finish_end(false);
+        assert!(chosen.exists(), "abnormal exit");
+        restoring.recover().expect("new recovery");
+        restoring.finish_end(true);
+        assert!(!chosen.exists());
+        assert_eq!(fs::read_to_string(&older).unwrap(), "older");
+        let kept = recoveries(&dir.0, "sandbox");
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .any(|(_, path)| fs::read_to_string(path).unwrap() == "during restore")
+        );
+
+        let other = run(&[&joined, "--restore", manual.to_str().unwrap()], 5);
+        let mut unrelated = embedded(&other, &dir.0);
+        unrelated.finish_end(true);
+        assert!(manual.exists(), "a manual snapshot stays");
+        let given = run(&["--restore", older.to_str().unwrap()], 5);
+        let mut discarded = embedded(&given, &dir.0);
+        discarded.finish_end(true);
+        assert!(!older.exists(), "discard after restore");
+        assert_eq!(recoveries(&dir.0, "sandbox").len(), 1);
     }
 
     #[test]
@@ -3053,6 +2983,7 @@ mod tests {
         let child = command.stdin(Stdio::piped()).spawn().expect("it starts");
         let (session, asked) = faking(Some("breakpoint"), true);
         let latest = Snapshotted {
+            unsaved: None,
             path: dir.join("sandbox-1.snapshot"),
             ticks: 300,
             entities: 7,
@@ -3150,6 +3081,7 @@ mod tests {
     #[test]
     fn a_game_starts_again_from_its_latest_snapshot_or_waits_for_a_rebuild() {
         let latest = Snapshotted {
+            unsaved: None,
             path: PathBuf::from("sandbox-1.snapshot"),
             ticks: 300,
             entities: 7,
@@ -3213,6 +3145,7 @@ mod tests {
             "errors": vec![panic.clone(); MOST_ERRORS + 2],
         });
         let latest = Snapshotted {
+            unsaved: None,
             path: PathBuf::from("dogfood-1.snapshot"),
             ticks: 300,
             entities: 7,
@@ -3322,6 +3255,7 @@ mod tests {
         // pass `from = None` and launch without any `--restore`.
         supervisor.args = strip_restore(&supervisor.args);
         let latest = Snapshotted {
+            unsaved: None,
             path: dir.join("sandbox-1.snapshot"),
             ticks: 10,
             entities: 1,
@@ -3360,310 +3294,6 @@ mod tests {
                 latest.path.to_str().expect("UTF-8"),
             ]
         );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// A `.restoring` recovery snapshot passed via `--restore` is kept while no snapshot has
-    /// succeeded (including after a failed snapshot) and removed once the first snapshot succeeds.
-    /// Regular `.snapshot` files passed to `--restore` are never removed.
-    #[test]
-    fn restoring_snapshot_is_removed_only_after_first_snapshot_succeeds() {
-        let dir = std::env::temp_dir().join(format!("gg-restoring-cleanup-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("a directory");
-
-        let restoring = dir.join("sandbox.restoring");
-        let regular = dir.join("user.snapshot");
-        fs::write(&restoring, "recovery bytes").expect("written");
-        fs::write(&regular, "user bytes").expect("written");
-
-        let to_vec = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            restoring_path(&to_vec(&["--restore", restoring.to_str().expect("utf8")])),
-            Some(restoring.clone())
-        );
-        assert_eq!(
-            restoring_path(&to_vec(&[&format!("--restore={}", restoring.display())])),
-            Some(restoring.clone())
-        );
-        assert_eq!(
-            restoring_path(&to_vec(&["--restore", regular.to_str().expect("utf8")])),
-            None
-        );
-
-        let restoring_arg = restoring.to_str().expect("utf8");
-        let run = run(&["--stopped", "--restore", restoring_arg], 5);
-        let mut supervisor = Supervisor {
-            run: &run,
-            args: run.args.clone(),
-            restoring: restoring_path(&run.args),
-            exe: dir.join("gg-sandbox"),
-            peers: vec![Peer {
-                args: Vec::new(),
-                copy: dir.join("gg-sandbox-running"),
-                snapshot: dir.join("sandbox-1.snapshot"),
-                latest: None,
-            }],
-            dir: dir.clone(),
-            serves: true,
-            restarts: true,
-            served: true,
-            scan_told: false,
-            failed: None,
-            patches: None,
-            closed: None,
-            told: None,
-            crash: None,
-            ended: Vec::new(),
-        };
-        let mut game = Game {
-            child: std::process::Command::new(std::env::current_exe().expect("exe"))
-                .arg("--help")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("child"),
-            pid: 1,
-            restored: None,
-            session: None,
-            client: None,
-            frames: 1,
-            launched: Instant::now(),
-            moved: Instant::now(),
-            pinged: Instant::now(),
-            waiting: None,
-            loading: None,
-            snapped: Instant::now(),
-            snapshotted: false,
-            snapshotting: None,
-        };
-        let _ = game.child.wait();
-
-        // A failed snapshot leaves `.restoring` on disk.
-        supervisor.note(
-            0,
-            &mut game,
-            Err(Failure::new(gg_api::codes::API_TIMEOUT, "timed out")),
-        );
-        assert!(!game.snapshotted);
-        assert!(restoring.exists(), ".restoring kept before first snapshot");
-
-        // The first successful snapshot marks `snapshotted` and removes `.restoring`.
-        supervisor.note(
-            0,
-            &mut game,
-            Ok(Snapshotted {
-                path: dir.join("sandbox-1.snapshot"),
-                ticks: 10,
-                entities: 3,
-                bytes: 42,
-            }),
-        );
-        assert!(game.snapshotted);
-        assert!(
-            !restoring.exists(),
-            ".restoring removed after first snapshot"
-        );
-        assert!(regular.exists(), "regular .snapshot untouched");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// `claim_recovery` moves `<package>.recovery` to `<package>.restoring` and rewrites
-    /// `--restore` in place for direct and relative/non-canonical paths, leaves non-recovery
-    /// snapshots untouched, and clean exit removes `.restoring` while an unclean exit preserves it.
-    #[test]
-    fn claim_recovery_moves_and_rewrites_args_and_clean_exit_removes_restoring() {
-        let dir = std::env::temp_dir().join(format!("gg-claim-recovery-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let snapshots = dir.join("snapshots").join("gg");
-        fs::create_dir_all(&snapshots).expect("snapshots dir");
-
-        let recovery = snapshots.join(recovery_name("sandbox"));
-        let restoring = snapshots.join(restoring_name("sandbox"));
-        let other = snapshots.join("other.snapshot");
-        fs::write(&other, "other bytes").expect("other");
-
-        // 1. Direct `--restore <PATH>` claims `.recovery` -> `.restoring` and rewrites arg.
-        fs::write(&recovery, "direct bytes").expect("recovery");
-        let mut args = vec![
-            "--stopped".to_owned(),
-            "--restore".to_owned(),
-            recovery.to_string_lossy().into_owned(),
-        ];
-        let claimed = claim_recovery(&mut args, &snapshots, "sandbox").expect("claimed");
-        assert_eq!(claimed, Some(restoring.clone()));
-        assert!(!recovery.exists(), "original .recovery moved away");
-        assert_eq!(
-            fs::read_to_string(&restoring).expect("moved"),
-            "direct bytes"
-        );
-        assert_eq!(
-            args,
-            ["--stopped", "--restore", restoring.to_str().expect("utf8")]
-        );
-
-        // 2. Relative / non-canonical `--restore=<PATH>` matches via canonicalize and rewrites.
-        let _ = fs::remove_file(&restoring);
-        fs::write(&recovery, "relative bytes").expect("recovery");
-        let non_canonical = snapshots
-            .join("..")
-            .join("gg")
-            .join(".")
-            .join(recovery_name("sandbox"));
-        let mut args = vec![format!("--restore={}", non_canonical.display())];
-        let claimed = claim_recovery(&mut args, &snapshots, "sandbox").expect("claimed");
-        assert_eq!(claimed, Some(restoring.clone()));
-        assert!(!recovery.exists());
-        assert_eq!(
-            fs::read_to_string(&restoring).expect("moved"),
-            "relative bytes"
-        );
-        assert_eq!(args, [format!("--restore={}", restoring.display())]);
-
-        // 3. Non-recovery snapshot and overridden earlier `--restore` pass through untouched.
-        fs::write(&recovery, "kept recovery").expect("recovery");
-        let mut non_recovery = vec![
-            "--restore".to_owned(),
-            recovery.to_string_lossy().into_owned(),
-            "--restore".to_owned(),
-            other.to_string_lossy().into_owned(),
-        ];
-        let before = non_recovery.clone();
-        assert_eq!(
-            claim_recovery(&mut non_recovery, &snapshots, "sandbox").expect("pass-through"),
-            None
-        );
-        assert_eq!(non_recovery, before);
-        assert!(recovery.exists(), "untouched when last --restore is other");
-
-        // Missing `.recovery` file passes through without modifying args.
-        fs::remove_file(&recovery).expect("removed");
-        let mut missing = vec![
-            "--restore".to_owned(),
-            recovery.to_string_lossy().into_owned(),
-        ];
-        let before = missing.clone();
-        assert_eq!(
-            claim_recovery(&mut missing, &snapshots, "sandbox").expect("missing pass-through"),
-            None
-        );
-        assert_eq!(missing, before);
-
-        // 4. Crash (`finish_end(false)`) preserves `.restoring`; clean exit (`finish_end(true)`)
-        //    removes both `.restoring` and the peer's snapshot.
-        let peer_snap = snapshots.join("sandbox-1.snapshot");
-        fs::write(&peer_snap, "peer").expect("peer snapshot");
-        let run = run(&["--stopped"], 5);
-        let mut supervisor = Supervisor {
-            run: &run,
-            args: Vec::new(),
-            restoring: Some(restoring.clone()),
-            exe: dir.join("gg-sandbox"),
-            peers: vec![Peer {
-                args: Vec::new(),
-                copy: dir.join("gg-sandbox-running"),
-                snapshot: peer_snap.clone(),
-                latest: None,
-            }],
-            dir: dir.clone(),
-            serves: true,
-            restarts: true,
-            served: true,
-            scan_told: false,
-            failed: None,
-            patches: None,
-            closed: None,
-            told: None,
-            crash: None,
-            ended: Vec::new(),
-        };
-        supervisor.finish_end(false);
-        assert!(
-            restoring.exists(),
-            "unclean exit before first snapshot preserves .restoring"
-        );
-        assert!(peer_snap.exists(), "unclean exit preserves peer snapshot");
-
-        supervisor.finish_end(true);
-        assert!(!restoring.exists(), "clean exit removes claimed .restoring");
-        assert!(!peer_snap.exists(), "clean exit removes peer snapshot");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// On `Happened::Closed` before any new snapshot succeeds (`latest == None`), `Recovery::Latest`
-    /// and `Recovery::Snapshot` restore `.restoring` back to `.recovery` before `finish_end(true)`
-    /// runs, whereas `Recovery::Drop` lets `finish_end(true)` delete `.restoring`.
-    #[test]
-    fn closed_before_first_snapshot_restores_or_drops_restoring_by_recovery_policy() {
-        let dir = std::env::temp_dir().join(format!("gg-closed-restoring-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let snapshots = dir.join("snapshots").join("gg");
-        fs::create_dir_all(&snapshots).expect("snapshots dir");
-
-        let recovery = snapshots.join(recovery_name("sandbox"));
-        let restoring = snapshots.join(restoring_name("sandbox"));
-        let run = run(&["--stopped"], 5);
-        let make_supervisor = |restoring_file: PathBuf| Supervisor {
-            run: &run,
-            args: Vec::new(),
-            restoring: Some(restoring_file),
-            exe: dir.join("gg-sandbox"),
-            peers: vec![Peer {
-                args: Vec::new(),
-                copy: dir.join("gg-sandbox-running"),
-                snapshot: snapshots.join("sandbox-1.snapshot"),
-                latest: None,
-            }],
-            dir: dir.clone(),
-            serves: true,
-            restarts: true,
-            served: true,
-            scan_told: false,
-            failed: None,
-            patches: None,
-            closed: None,
-            told: None,
-            crash: None,
-            ended: Vec::new(),
-        };
-
-        for (label, policy) in [
-            ("Recovery::Latest", Recovery::Latest),
-            ("Recovery::Snapshot", Recovery::Snapshot),
-        ] {
-            let _ = fs::remove_file(&recovery);
-            let _ = fs::remove_file(&restoring);
-            fs::write(&restoring, format!("unsaved-{label}")).expect("restoring written");
-            let mut supervisor = make_supervisor(restoring.clone());
-            // Mirror `Happened::Closed`: `recover(policy)`, then `Next::End(true)` -> `finish_end(true)`.
-            supervisor.recover(policy);
-            assert_eq!(next(Happened::Closed, None, true), Next::End(true));
-            supervisor.finish_end(true);
-            assert!(!restoring.exists(), "{label}: .restoring moved away");
-            assert_eq!(
-                fs::read_to_string(&recovery).expect("recovery preserved"),
-                format!("unsaved-{label}"),
-                "{label}: .recovery must survive Happened::Closed + finish_end(true)"
-            );
-        }
-
-        // `Recovery::Drop` discards `.restoring` on clean exit without writing `.recovery`.
-        let _ = fs::remove_file(&recovery);
-        let _ = fs::remove_file(&restoring);
-        fs::write(&restoring, "discarded edits").expect("restoring written");
-        let mut supervisor = make_supervisor(restoring.clone());
-        supervisor.recover(Recovery::Drop);
-        supervisor.finish_end(true);
-        assert!(
-            !restoring.exists(),
-            "Recovery::Drop must remove .restoring on clean exit"
-        );
-        assert!(
-            !recovery.exists(),
-            "Recovery::Drop must not create .recovery"
-        );
-
         let _ = fs::remove_dir_all(&dir);
     }
 }

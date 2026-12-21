@@ -233,6 +233,10 @@ pub struct Snapshotted {
     pub ticks: u64,
     pub entities: usize,
     pub bytes: u64,
+    /// With `quit`, whether the scene had unsaved edits at the instant of the snapshot.
+    /// Older games omit it. Keep that snapshot for recovery when in doubt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<bool>,
 }
 
 /// What `patch` takes: the jump table `dx tools hotpatch` printed, as printed.

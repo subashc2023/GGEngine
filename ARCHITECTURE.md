@@ -626,8 +626,18 @@ port the OS picks. Clients can:
   - It patches or rebuilds the game as its code changes ([Game code](#game-code)).
   - It snapshots the game every few seconds.
   - It starts the game again from the last snapshot after a crash, a hang or a rebuild. The next
-    `gg wait` fails with the crash or hang (`gg.crashed`, `gg.hung`): its first error, and the
-    play the restart lost.
+    `gg wait` reports a crash or hang with its first error and how old the snapshot was.
+    - Each successful nonempty `set` or `apply` has a number within its process. The reply names
+      both as `edit` and `pid`. The game logs the number before replying.
+    - A snapshot records the last accepted number when it copies the world. Only a successful
+      write logs that number. So edits during the write still appear in `edits_at_risk`.
+    - The report gives the range since the supervisor's snapshot and up to 20 recent edits
+      per process. A saved or undone edit can appear too. Nothing replays these edits.
+  - An embedded game reports unsaved edits as it takes its final snapshot. If the editor ends
+    without discarding them, gg keeps that snapshot separately from every unanswered recovery.
+    - Each launch without `--restore` offers the recoveries newest first. Recover preserves edits
+      made while the prompt was open. Discard removes only the selected snapshot.
+    - A selected snapshot stays until the restored game serves and its run ends cleanly.
   - It holds a restart in place while the game's window is minimized, because the game restarts
     only between frames. A rebuild would reopen the window.
   - `--supervised` ends each game when gg ends, however gg ends. A game that doesn't end cleanly
@@ -766,8 +776,15 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     that isn't fresh.
   - `gg art build` runs a stale recipe's script in an idle worker, else one it starts and stops.
     It lints the models the script wrote, and a lint error stops the build.
-  - An output edited by hand since its build is the user's: `gg art build` won't overwrite it
-    without `--force`.
+  - A recipe builds in a private folder under the asset root, hidden from asset scans. Blender
+    and Craft see that folder as `assets` and can read the original assets through `source_assets`.
+    The baker takes this build's models. Pixel passes keep existing asset IDs.
+  - A build checks the inputs, outputs and stamp again before publishing. A damaged stamp stops
+    the build. Replacing edited or unstamped art requires `--force`, even for a new recipe.
+    A concurrent edit stops publication even with `--force`.
+  - Publishers take turns. Each backs up changed files, replaces them by rename and writes the
+    stamp last. A failure rolls back the replacements. A later edit wins over rollback, with the
+    backup folder named in the error.
   - Under `gg run`, saving a recipe or any input rebuilds it once its files settle. The watcher
     checks again after each build to catch saves during a bake and changes to other recipes' inputs.
   - Packages cook the committed outputs, so cooking and CI need neither Blender nor the Craft
@@ -778,9 +795,9 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   `GG_PHOTOCRAFT` and the like name one built from source.
   - `gg art craft` and a recipe's Craft steps run an app's MCP server headless: a session with no
     window, whose documents last as long as it does. A server starts in milliseconds.
-  - A session reads the recipes' folder and the asset root and writes only under the asset root.
-    The apps resolve relative paths differently, so steps name files by `{assets}` and `{art}`,
-    filled in as absolute paths.
+  - A session reads the recipes' folder and the asset root. Recipe steps can write only in the
+    private folder. Standalone `gg art craft` writes under the asset root.
+    Steps use absolute paths through `{assets}` and `{art}`, and in recipes `{source_assets}` too.
   - The variables named for an app are removed from its server's environment, because they could
     bridge it to the user's open window. The user's open apps are theirs, as their Blender is.
   - Images a tool answers with are saved as files and named, so an agent opens them.
@@ -1659,6 +1676,8 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
 
 - **Logs** go through `tracing` with structured fields, filtered by `RUST_LOG`.
   - A run prints readable lines to stderr. It keeps stdout for machine-readable output.
+  - The JSON log keeps edit numbers and snapshot boundaries even with a quiet console. Each
+    edit names its first operation without its values. Neither event prints to stderr.
   - A run writes every event as a JSON line to a file, and logs the file's path as it starts
     ([log.rs](crates/gg-core/src/log.rs); for where, see `log_dir` in [gg-engine's
     root](crates/gg-engine/src/lib.rs)). The file's size, and how many earlier files a start keeps,

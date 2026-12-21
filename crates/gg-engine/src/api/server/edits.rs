@@ -22,7 +22,13 @@ use crate::{Context, Entity, EntityId, Font, Model, Prefab, Texture, World};
 /// The request of an edit or patch offered to a lockstep session. The request's answer reads it.
 pub(super) enum Offer {
     /// An `apply`, with the world as edited's refusal of what the playing copy took, if any.
-    Apply(Option<Failure>),
+    Apply {
+        author: String,
+        operation: Option<String>,
+        count: usize,
+        play: bool,
+        not_kept: Option<Failure>,
+    },
     Step {
         author: String,
     },
@@ -45,41 +51,76 @@ impl Api {
         ticks: u64,
     ) {
         match offered {
-            Offered::Now(done) => answer_done(reply, &offer, ticks, done),
+            Offered::Now(done) => self.answer_done(reply, &offer, ticks, done),
             Offered::Later(ticket) => self.offered.push((reply, ticket, offer)),
         }
     }
-}
 
-/// Answers `reply` with `done`, applied before tick `ticks`.
-pub(super) fn answer_done(reply: Reply, offer: &Offer, ticks: u64, done: Result<Done>) {
-    match (offer, done) {
-        (_, Err(error)) => reply.send(Err(failure(&error))),
-        (Offer::Apply(not_kept), Ok(Done::Applied(made))) => reply.result(&Applied {
-            ticks,
-            entities: made.iter().map(EntityId::to_string).collect(),
-            not_kept: not_kept.clone(),
-        }),
-        (Offer::Step { author }, Ok(Done::Stepped(stepped))) => {
-            let edit = stepped.map(|operations| gg_api::Edit {
-                author: author.clone(),
-                operations: words(&operations),
-            });
-            reply.result(&edit);
+    /// Answers `reply` with `done`, applied before tick `ticks`.
+    pub(super) fn answer_done(
+        &mut self,
+        reply: Reply,
+        offer: &Offer,
+        ticks: u64,
+        done: Result<Done>,
+    ) {
+        match (offer, done) {
+            (_, Err(error)) => reply.send(Err(failure(&error))),
+            (
+                Offer::Apply {
+                    author,
+                    operation,
+                    count,
+                    play,
+                    not_kept,
+                },
+                Ok(Done::Applied(made)),
+            ) => {
+                // Only a successful apply counts, once, before even a keyed retry can see the answer.
+                let edit = operation.as_ref().map(|operation| {
+                    self.edits += 1;
+                    tracing::info!(
+                        target: gg_core::log::EDIT_RECEIPTS,
+                        code = gg_api::events::API_APPLIED,
+                        edit = self.edits,
+                        ticks,
+                        author,
+                        operation,
+                        count,
+                        play = *play || not_kept.is_some(),
+                        "Applied an edit"
+                    );
+                    self.edits
+                });
+                reply.result(&Applied {
+                    ticks,
+                    entities: made.iter().map(EntityId::to_string).collect(),
+                    pid: edit.map(|_| std::process::id()),
+                    edit,
+                    not_kept: not_kept.clone(),
+                });
+            }
+            (Offer::Step { author }, Ok(Done::Stepped(stepped))) => {
+                let edit = stepped.map(|operations| gg_api::Edit {
+                    author: author.clone(),
+                    operations: words(&operations),
+                });
+                reply.result(&edit);
+            }
+            (Offer::Patch, Ok(_)) => reply.result(&Patched {
+                ticks,
+                restarted: None,
+            }),
+            (Offer::Prefab { path, name }, Ok(Done::Applied(_))) => reply.result(&SavedPrefab {
+                path: path.clone(),
+                name: name.clone(),
+                ticks,
+            }),
+            (Offer::Apply { .. } | Offer::Prefab { .. }, Ok(Done::Stepped(_))) => {
+                unreachable!("an apply applies")
+            }
+            (Offer::Step { .. }, Ok(Done::Applied(_))) => unreachable!("an undo or a redo steps"),
         }
-        (Offer::Patch, Ok(_)) => reply.result(&Patched {
-            ticks,
-            restarted: None,
-        }),
-        (Offer::Prefab { path, name }, Ok(Done::Applied(_))) => reply.result(&SavedPrefab {
-            path: path.clone(),
-            name: name.clone(),
-            ticks,
-        }),
-        (Offer::Apply(_) | Offer::Prefab { .. }, Ok(Done::Stepped(_))) => {
-            unreachable!("an apply applies")
-        }
-        (Offer::Step { .. }, Ok(Done::Applied(_))) => unreachable!("an undo or a redo steps"),
     }
 }
 

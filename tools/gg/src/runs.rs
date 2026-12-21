@@ -1318,8 +1318,8 @@ fn crashed_since(told: &Value, answered: u64) -> Option<Failure> {
             let lost = (restored["lost_ms"].as_u64())
                 .map_or(String::new(), |lost| format!(", written {lost} ms before"));
             message.push_str(&format!(
-                "; it restarted from its snapshot at tick {ticks}{lost}, so play and edits to its \
-                 world since are lost, and gg patched in every edit since its build again"
+                "; it restarted from its snapshot at tick {ticks}{lost}, so play and world edits \
+                 since then may be lost. gg reapplied the code patches"
             ));
         }
         (Some(_), _) => message.push_str("; it started afresh"),
@@ -1345,7 +1345,19 @@ fn crashed_since(told: &Value, answered: u64) -> Option<Failure> {
     } else {
         codes::GG_CRASHED
     };
-    Some(Failure::new(code, message))
+    // This wait answers every pending crash, even when the message describes only the latest.
+    let risks: Vec<events::EditsAtRisk> = ended
+        .iter()
+        .filter_map(|outcome| serde_json::from_value(outcome.get("edits_at_risk")?.clone()).ok())
+        .collect();
+    let mut failure = Failure::new(code, message);
+    if !risks.is_empty() {
+        failure
+            .message
+            .push_str(". Check edits_at_risk against the game before retrying any edits");
+        failure.edits_at_risk = Some(risks.into_boxed_slice());
+    }
+    Some(failure)
 }
 
 /// Records that a wait that failed, as [`ANSWERING`] says, answered run `gg`'s outcomes in `told`.
@@ -2298,6 +2310,28 @@ mod tests {
         ] {
             assert!(failure.message.contains(said), "{}", failure.message);
         }
+    }
+
+    /// A single wait can answer several interrupted processes. Their edit ranges are local to
+    /// each process and match an `apply` answer's `pid` and `edit`.
+    #[test]
+    fn a_wait_reports_every_unanswered_crash_s_edits() {
+        let risk = |pid| {
+            json!({"pid": pid, "first": 3, "last": 3, "latest": [
+                {"edit": 3, "author": "one", "operation": "create an entity",
+                 "count": 1, "play": false, "ticks": 50}
+            ]})
+        };
+        let told = json!({"reloads": [
+            {"event": "crashed", "pid": 7, "at": 10, "edits_at_risk": risk(7)},
+            {"event": "hung", "pid": 8, "at": 20, "seconds": 10, "edits_at_risk": risk(8)}
+        ]});
+        for (answered, expected) in [(0, json!([risk(7), risk(8)])), (10, json!([risk(8)]))] {
+            let failure = crashed_since(&told, answered).expect("a failure");
+            assert_eq!(failure.code, codes::GG_HUNG.as_str());
+            assert_eq!(json!(failure)["edits_at_risk"], expected);
+        }
+        assert!(crashed_since(&told, 20).is_none());
     }
 
     /// The three events that builds without gg-api log are gg-core's codes. gg-api, which doesn't

@@ -11,9 +11,9 @@
 //!   After a close the user granted, it writes `discard` first. A crash writes nothing, so `gg run`
 //!   keeps a snapshot of unsaved edits for recovery (`kept`), and the next run says so
 //!   (`recoverable`).
-//! - On `recoverable`, a prompt offers the kept edits. Recover restarts the run from them
-//!   (`--restore`), in place of what's open. Discard removes them. A run that ends before either,
-//!   closed or crashed, leaves them for the next run to offer.
+//! - The prompt lists each recovery. Recover starts the run from the selected snapshot and
+//!   leaves current unsaved edits for recovery too. Discard removes only the selection. Later
+//!   leaves them all for the next launch.
 //! - The game starts stopped (`--stopped`). Until Play, only edits, scene saves and File > New and
 //!   Open change its world, the world as edited.
 //! - The game renders offscreen. The Viewport shows the game's view from memory they share, as the
@@ -192,7 +192,7 @@ use tracing::warn;
 use crate::assets::{Assets, Dragged};
 use crate::codes;
 use crate::debugger::Debugger;
-use crate::file::{self, Item, Message};
+use crate::file::{self, Item, Kept, Message};
 use crate::handles::Sight;
 use crate::hub::{self, Hub};
 use crate::overlay::{self, Toolbar};
@@ -204,7 +204,7 @@ use frames::{Measures, Wants, wants};
 use listing::Listing;
 use logs::{Level, Logged, show_logs};
 use picks::{Dropping, Found, PixelReading, along, picked};
-use project::{Folders, Kept, folders};
+use project::{Folders, folders};
 use run::{ENDING, Line, PLACES, RunState, STATUS_EVERY, Talker};
 use scene::{Action, Closing, Request};
 use zoom::{Placed, Zoom};
@@ -261,9 +261,9 @@ struct Game {
     ///
     /// See [`switch_to`](Self::switch_to).
     switching: Option<PathBuf>,
-    /// The unsaved edits an earlier run kept, as `gg run` said as it started, until the recovery
-    /// prompt is answered.
-    recoverable: Option<Kept>,
+    /// Each unanswered recovery, newest first. The prompt acts on only the selected one.
+    recoverable: Vec<Kept>,
+    selected_recovery: usize,
     /// The snapshot the run starts from: the edits a recovery restores.
     restore: Option<PathBuf>,
     lines: Receiver<Line>,
@@ -437,7 +437,8 @@ impl Game {
             waiting: false,
             hub: Hub::default(),
             switching: None,
-            recoverable: None,
+            recoverable: Vec::new(),
+            selected_recovery: 0,
             restore: None,
             lines,
             send: Some(send),
@@ -850,11 +851,15 @@ impl Layer for Game {
         if !asking
             && self.closing == Closing::No
             && !self.hub_shows()
-            && let Some(kept) = &self.recoverable
+            && !self.recoverable.is_empty()
         {
-            match file::recovery(ui.egui(), &Self::recovery_text(kept)) {
+            match file::recovery(ui.egui(), &self.recoverable, &mut self.selected_recovery) {
                 Some(file::Recovery::Recover) => self.recover(cx),
                 Some(file::Recovery::Discard) => self.discard_kept(),
+                Some(file::Recovery::Later) => {
+                    self.recoverable.clear();
+                    self.selected_recovery = 0;
+                }
                 None => {}
             }
         }
@@ -900,7 +905,10 @@ impl Game {
     /// On close while no game serves, offers "Keep for recovery" instead of a disabled Save. While
     /// stopped at a breakpoint, keeps Save disabled so the user knows to resume before saving.
     pub(super) fn prompt_save_mode(&self, action: &Action) -> file::SaveMode<'static> {
-        if *action == Action::Close && self.talker.is_none() {
+        if self.talker.is_none() {
+            if *action != Action::Close {
+                return file::SaveMode::Waiting;
+            }
             file::SaveMode::KeepForRecovery(
                 "Close without discarding the snapshot so the next launch can recover these edits",
             )

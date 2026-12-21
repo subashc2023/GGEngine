@@ -385,6 +385,9 @@ pub struct Failure {
     /// `None` when nothing is known, and from an engine older than this field.
     #[serde(default, skip_serializing_if = "unknown")]
     pub about: Option<Box<About>>,
+    /// For `gg wait` only, the edits its crashes or hangs may have lost, by process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits_at_risk: Option<Box<[crate::events::EditsAtRisk]>>,
 }
 
 impl Failure {
@@ -396,6 +399,7 @@ impl Failure {
             code: code.into(),
             message: message.into(),
             about: None,
+            edits_at_risk: None,
         }
     }
 

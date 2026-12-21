@@ -19,7 +19,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::Read as _,
+    io::{self, Read as _, Write as _},
     path::{Component, Path, PathBuf},
 };
 
@@ -62,8 +62,8 @@ pub struct Blender {
     /// The script, from the recipe's folder. It reaches Blender as `bpy`, the engine's library
     /// as `gg`, and `args`.
     pub script: String,
-    /// The script's `args`, a map. `gg art build` adds `writes`, the absolute paths of
-    /// [`writes`](Self::writes), and `assets`, the asset root's.
+    /// The script's `args`, a map. `gg art build` adds the private output root `assets`, its
+    /// absolute output paths `writes` and the original asset root `source_assets` for reads.
     #[serde(default = "empty")]
     pub args: Value,
     /// The files it writes, from the asset root. Each must exist after it runs; models among
@@ -110,16 +110,16 @@ fn yes() -> bool {
 
 /// A recipe's Craft stage: steps run in one headless session of a Craft app.
 ///
-/// The session reads the recipe's folder and the asset root, and writes only under the asset
-/// root.
+/// The session reads the recipe's folder and the asset root. It writes only in the build's
+/// private folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Craft {
     /// `photocraft`, `vectorcraft` or `anicraft`.
     pub app: String,
     /// The steps, from the recipe's folder: a JSON array of `{"tool": NAME, "args": {...}}`. In
-    /// their strings, `{assets}` is the asset root and `{art}` the recipe's folder, as absolute
-    /// paths, which the apps need.
+    /// their strings, `{assets}` names the build's private output root, `{source_assets}` the
+    /// original asset root for reads, and `{art}` the recipe's folder. All are absolute paths.
     pub steps: String,
     /// The files they write, from the asset root. Each must exist after they run.
     pub writes: Vec<String>,
@@ -492,6 +492,7 @@ impl Place {
 /// What a recipe was last built from and wrote: each file's SHA-256 by its path from the
 /// project's folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stamp {
     pub inputs: BTreeMap<String, String>,
     pub outputs: BTreeMap<String, String>,
@@ -511,12 +512,53 @@ impl Stamp {
         Ok(hashes)
     }
 
-    /// Recipe `name`'s stamp in `place`, if it has one that reads.
-    pub fn read(place: &Place, name: &str) -> Option<Self> {
-        serde_json::from_slice(&fs::read(place.stamp(name).ok()?).ok()?).ok()
+    /// Reads the stamp or returns `None` if it's absent.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.bad`: as [`check_name`] fails.
+    /// - `recipe.read`: the stamp can't be read or is damaged.
+    pub fn read(place: &Place, name: &str) -> Result<Option<Self>, Failure> {
+        let path = place.stamp(name)?;
+        match fs::read(&path) {
+            Ok(bytes) => Self::parse(&path, &bytes).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(read_error(&path, &error)),
+        }
     }
 
-    /// Writes it as recipe `name`'s stamp in `place`.
+    /// A damaged stamp can't tell which outputs are safe to replace.
+    fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Failure> {
+        let bad = |reason: &str| {
+            let message = format!(
+                "can't read the stamp {}: {reason}. Restore it or move it aside after checking \
+                 the outputs",
+                path.display()
+            );
+            Failure::new(codes::RECIPE_READ, message)
+        };
+        let stamp: Self = serde_json::from_slice(bytes).map_err(|error| bad(&error.to_string()))?;
+        if stamp.outputs.is_empty() {
+            return Err(bad("no outputs"));
+        }
+        for (file, hash) in stamp.inputs.iter().chain(&stamp.outputs) {
+            if !is_recipe_path(file) {
+                return Err(bad(&format!("invalid path {file:?}")));
+            }
+            if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(bad(&format!("invalid hash for {file:?}")));
+            }
+        }
+        Ok(stamp)
+    }
+
+    fn text(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).expect("a stamp serializes");
+        text.push('\n');
+        text
+    }
+
+    /// Replaces recipe `name`'s stamp in one rename.
     ///
     /// # Errors
     ///
@@ -524,13 +566,32 @@ impl Stamp {
     /// - `recipe.write`: it can't be written.
     pub fn write(&self, place: &Place, name: &str) -> Result<(), Failure> {
         let path = place.stamp(name)?;
-        let mut text = serde_json::to_string_pretty(self).expect("a stamp serializes");
-        text.push('\n');
-        fs::write(&path, text).map_err(|error| {
+        let failed = |error: io::Error| {
             let message = format!("can't write {}: {error}", path.display());
             Failure::new(codes::RECIPE_WRITE, message)
-        })
+        };
+        let nonce = gg_api::nonce().map_err(failed)?;
+        let temp = path.with_file_name(format!(".stamp-{}.tmp", &nonce[..16]));
+        let mut file = File::create_new(&temp).map_err(failed)?;
+        let written = file
+            .write_all(self.text().as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = written.and_then(|()| fs::rename(&temp, &path)) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "return the write error even if the temporary file remains"
+            )]
+            let _ = fs::remove_file(&temp);
+            return Err(failed(error));
+        }
+        Ok(())
     }
+}
+
+fn read_error(path: &Path, error: &io::Error) -> Failure {
+    let message = format!("can't read {}: {error}", path.display());
+    Failure::new(codes::RECIPE_READ, message)
 }
 
 /// The SHA-256 of the file at `path`, in hex.
@@ -539,15 +600,31 @@ impl Stamp {
 ///
 /// - `recipe.missing`: it can't be read.
 pub fn hash(path: &Path) -> Result<String, Failure> {
-    let failed = |error: std::io::Error| {
+    hash_file(path).map_err(|error| {
         let message = format!("can't read {}: {error}", path.display());
         Failure::new(codes::RECIPE_MISSING, message)
-    };
-    let mut file = File::open(path).map_err(failed)?;
+    })
+}
+
+/// The file's hash, or `None` if it's absent.
+///
+/// # Errors
+///
+/// - `recipe.read`: the file can't be read for any other reason.
+pub fn hash_if_present(path: &Path) -> Result<Option<String>, Failure> {
+    match hash_file(path) {
+        Ok(hash) => Ok(Some(hash)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(read_error(path, &error)),
+    }
+}
+
+fn hash_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
     let mut hasher = gg_sha256::Hasher::new();
     let mut buf = [0u8; 64 << 10];
     loop {
-        let read = file.read(&mut buf).map_err(failed)?;
+        let read = file.read(&mut buf)?;
         if read == 0 {
             break;
         }
@@ -578,18 +655,18 @@ pub enum State {
 /// # Errors
 ///
 /// - `recipe.bad`: as [`check_name`] fails.
-/// - As [`Recipe::read`] fails.
+/// - As [`Recipe::read`], [`Stamp::read`] and [`hash_if_present`] fail.
 pub fn status(place: &Place, name: &str) -> Result<State, Failure> {
     let recipe = Recipe::read(&place.recipe(name)?)?;
-    let Some(stamp) = Stamp::read(place, name) else {
+    let Some(stamp) = Stamp::read(place, name)? else {
         return Ok(State::Unbuilt);
     };
     let (mut missing, mut edited) = (Vec::new(), Vec::new());
     for (output, was) in &stamp.outputs {
-        match hash(&place.file(output)) {
-            Ok(now) if now == *was => {}
-            Ok(_) => edited.push(output.clone()),
-            Err(_) => missing.push(output.clone()),
+        match hash_if_present(&place.file(output))? {
+            Some(now) if now == *was => {}
+            Some(_) => edited.push(output.clone()),
+            None => missing.push(output.clone()),
         }
     }
     if !edited.is_empty() {
@@ -751,7 +828,7 @@ mod tests {
             outputs: Stamp::hashes(&place, &["models/rock.glb".to_owned()]).expect("hashed"),
         };
         stamp.write(&place, "rock").expect("written");
-        assert_eq!(Stamp::read(&place, "rock").as_ref(), Some(&stamp));
+        assert_eq!(Stamp::read(&place, "rock"), Ok(Some(stamp)));
         assert_eq!(
             status(&place, "rock"),
             Ok(State::Stale {
@@ -777,6 +854,64 @@ mod tests {
             outputs: vec!["models/rock.glb".to_owned()],
         };
         assert_eq!(status(&place, "rock"), Ok(missing));
+        fs::create_dir(place.asset("models/rock.glb")).expect("an unreadable output");
+        let failure = status(&place, "rock").expect_err("an unreadable output isn't missing");
+        assert_eq!(failure.code, codes::RECIPE_READ.as_str());
+        assert!(failure.message.contains("rock.glb"));
+        let _ = fs::remove_dir_all(&place.project);
+    }
+
+    #[test]
+    fn an_unreadable_stamp_never_makes_a_recipe_unbuilt() {
+        let place = place("damage");
+        fs::write(place.recipe("rock").expect("valid"), ROCK).expect("the recipe");
+        fs::write(place.asset("models/rock.glb"), "painted").expect("a hand edit");
+        let path = place.stamp("rock").expect("valid");
+        let refused = || {
+            let failure = status(&place, "rock").expect_err("keep the hand edit");
+            assert_eq!(failure.code, codes::RECIPE_READ.as_str());
+            assert!(failure.message.contains("rock.stamp"));
+        };
+        for text in [
+            "{",
+            r#"{"inputs":{},"outputs":{}}"#,
+            r#"{"inputs":{},"outputs":{"models/rock.glb":"broken"}}"#,
+        ] {
+            fs::write(&path, text).expect("a damaged stamp");
+            refused();
+        }
+        fs::remove_file(&path).expect("removed");
+        fs::create_dir(&path).expect("an unreadable stamp");
+        refused();
+        let _ = fs::remove_dir_all(&place.project);
+    }
+
+    #[test]
+    fn a_stamp_is_replaced_whole_and_a_failed_rename_leaves_no_temporary_file() {
+        let place = place("replace");
+        let path = place.stamp("rock").expect("valid");
+        fs::write(&path, "old").expect("an older stamp");
+        let previous = place.folder().join("previous");
+        fs::hard_link(&path, &previous).expect("another name for the old stamp");
+        let stamp = Stamp {
+            inputs: BTreeMap::new(),
+            outputs: BTreeMap::from([("models/rock.glb".to_owned(), gg_sha256::sha256(b"rock"))]),
+        };
+        stamp.write(&place, "rock").expect("replaced");
+        assert_eq!(
+            fs::read_to_string(&previous).expect("the older stamp"),
+            "old"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).expect("the new stamp"),
+            stamp.text()
+        );
+        fs::remove_file(&path).expect("removed");
+        fs::create_dir(&path).expect("a directory can't be replaced with a file");
+        let failure = stamp.write(&place, "rock").expect_err("rename refused");
+        assert_eq!(failure.code, codes::RECIPE_WRITE.as_str());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(place.folder()).expect("listed").count(), 2);
         let _ = fs::remove_dir_all(&place.project);
     }
 

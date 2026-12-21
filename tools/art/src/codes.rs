@@ -45,7 +45,7 @@ gg_diag::codes! {
     CRAFT_IMAGE = "craft.image";
     /// Craft steps aren't a JSON array of tools and their args.
     CRAFT_STEPS = "craft.steps";
-    /// A recipe, or a folder of recipes, can't be read.
+    /// A recipe, stamp, output or folder of recipes can't be read.
     RECIPE_READ = "recipe.read";
     /// A recipe's text isn't a recipe's, or its stages don't check.
     RECIPE_BAD = "recipe.bad";

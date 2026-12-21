@@ -757,6 +757,12 @@ pub struct Apply {
 pub struct Applied {
     pub ticks: u64,
     pub entities: Vec<String>,
+    /// The process and its number for this edit, for a crash's [`EditsAtRisk`](crate::events::EditsAtRisk).
+    /// Older engines and empty edits give neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_kept: Option<Failure>,
 }

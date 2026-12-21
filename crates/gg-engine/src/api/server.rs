@@ -70,7 +70,7 @@ use crate::scene_files;
 use crate::snapshot::Run;
 use crate::{Context, patch};
 use connection::{Reply, accept};
-use edits::{Offer, answer_done, assets_named, operations, save_prefab, words};
+use edits::{Offer, assets_named, operations, save_prefab, words};
 use files::{Fitting, Hearing, Refining, Taken, Writing, write_pngs, write_snapshots};
 use parse::{Call, Hold, WorldToScreenTarget, bad_params};
 use view::{Capturing, Filming, Picking, input_event};
@@ -281,6 +281,8 @@ pub(crate) struct Api {
     /// files.
     snapshots: PathBuf,
     snapshotted: u64,
+    /// Successful, nonempty `apply` calls across connections and restarts in place.
+    edits: u64,
     taken: Sender<Taken>,
     /// Edits and patches offered to a lockstep session, waiting for the tick they apply before.
     offered: Vec<(Reply, Ticket, Offer)>,
@@ -497,6 +499,7 @@ impl Api {
             pngs,
             snapshots: crate::beside_exe("snapshots"),
             snapshotted: 0,
+            edits: 0,
             taken,
             offered: Vec::new(),
             written: session,
@@ -711,7 +714,7 @@ impl Api {
             .extract_if(.., |(_, ticket, _)| stack.offered_is_done(*ticket));
         for (reply, ticket, offer) in applied.collect::<Vec<_>>() {
             if let Some((ticks, done)) = stack.offered(ticket) {
-                answer_done(reply, &offer, ticks, done);
+                self.answer_done(reply, &offer, ticks, done);
             }
         }
         let mut quit = false;
@@ -1423,7 +1426,7 @@ impl Api {
     /// that quits is written.
     fn answer_snapshot(
         &mut self,
-        cx: &Context,
+        cx: &mut Context,
         stack: &mut Stack,
         stepper: &Stepper,
         call: Call,
@@ -1444,7 +1447,7 @@ impl Api {
         });
         let mut reply = reply;
         let landing = quits.then(|| reply.landing());
-        let taken = taken(cx, stack, stepper, path, named, Some(reply));
+        let mut taken = taken(cx, stack, stepper, path, named, Some(reply), self.edits);
         if !quits {
             // The thread runs until the API drops.
             #[expect(
@@ -1457,6 +1460,9 @@ impl Api {
         // The snapshot is written before the run ends, because the run's end ends the thread too.
         // The main thread waits, and the snapshots asked earlier are written first. A failed
         // snapshot leaves the run going, like an untaken one does.
+        // The editor may have gone while another client was editing. A separate status request
+        // would miss an edit between it and the snapshot that ends the game.
+        taken.unsaved = Some(scene_files::unsaved(cx, stepper.ticks));
         let quit = self.write_now(taken).is_none();
         // The answer goes out before the run ends the thread that writes it. Otherwise a client
         // would treat the snapshot as a failure.
@@ -1534,8 +1540,15 @@ impl Api {
             Err(table) => table,
         };
         let started = Instant::now();
-        if let Some(failure) = self.write_now(taken(cx, stack, stepper, path.clone(), false, None))
-        {
+        if let Some(failure) = self.write_now(taken(
+            cx,
+            stack,
+            stepper,
+            path.clone(),
+            false,
+            None,
+            self.edits,
+        )) {
             reply.send(Err(failure));
             return;
         }
@@ -1587,7 +1600,9 @@ impl Api {
         let reply = offered.map(|at| self.offered.swap_remove(at).0);
         let started = Instant::now();
         let path = due.snapshot.clone();
-        if let Some(failure) = self.write_now(taken(cx, stack, stepper, path, false, None)) {
+        if let Some(failure) =
+            self.write_now(taken(cx, stack, stepper, path, false, None, self.edits))
+        {
             let error = Error::new(
                 gg_api::codes::API_RESTART_FAILED,
                 format!(
@@ -1688,7 +1703,7 @@ impl Api {
                 Err(table) => {
                     let patched = stack.patch(table, stepper.ticks);
                     let done = patched.map(|()| Done::Applied(Vec::new()));
-                    answer_done(reply, &Offer::Patch, stepper.ticks, done);
+                    self.answer_done(reply, &Offer::Patch, stepper.ticks, done);
                 }
             },
             Call::Apply(_, _, true) if stepper.stopped() => {
@@ -1700,8 +1715,16 @@ impl Api {
                 // Assets the edit's values name are loaded first, like a scene's are.
                 let named = assets_named(cx.world(), &given);
                 cx.load_named(named, false);
+                let count = given.len();
                 match operations(cx.world(), cx.world(), given) {
                     Ok(operations) => {
+                        // Keep only a short description, never a client's value, while an edit
+                        // waits for its tick or in the log a crash leaves behind.
+                        let operation = operations.first().map(|op| {
+                            let mut text = op.to_string();
+                            text.truncate(text.floor_char_boundary(192));
+                            text
+                        });
                         let author = client.to_string();
                         let edit = match gesture {
                             Some(gesture) => Edit::Amend {
@@ -1713,7 +1736,13 @@ impl Api {
                         };
                         let offered = stack.offer(cx, edit, play);
                         let not_kept = stack.take_not_kept().map(|error| failure(&error));
-                        let offer = Offer::Apply(not_kept);
+                        let offer = Offer::Apply {
+                            author: client[..client.floor_char_boundary(64)].to_owned(),
+                            operation,
+                            count,
+                            play,
+                            not_kept,
+                        };
                         self.answer_offered(reply, offered, offer, stepper.ticks);
                     }
                     Err(failure) => reply.send(Err(failure)),
@@ -2040,6 +2069,7 @@ fn taken(
     path: PathBuf,
     named: bool,
     reply: Option<Reply>,
+    through: u64,
 ) -> Taken {
     // What the layers queued for the world as edited's next tick. For a stopped run, that is the
     // layers' own queue.
@@ -2076,7 +2106,9 @@ fn taken(
         queued,
         paused: stepper.paused(),
         ticks: stepper.ticks,
+        through,
         path,
+        unsaved: None,
         named,
         layers: stack.names().to_vec(),
         reply,
@@ -2172,6 +2204,7 @@ mod rewind_snapshot_tests {
             PathBuf::from("test.snapshot"),
             false,
             None,
+            0,
         );
         assert_eq!(crate::rewind::copies(&snapshot.world).count(), 0);
         assert_eq!(crate::rewind::shared(cx.world()), 0);
@@ -2200,6 +2233,7 @@ mod rewind_snapshot_tests {
             PathBuf::from("held.snapshot"),
             false,
             None,
+            0,
         );
         assert_eq!(crate::rewind::copies(&snapshot.world).count(), 0);
         assert_eq!(crate::rewind::shared(cx.world()), 0);

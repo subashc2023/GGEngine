@@ -107,9 +107,9 @@ ends when gg does, however gg ends. A second `run` of PACKAGE is refused (`gg.ru
   --embedded            For the tool that started gg, such as the editor: the game gets
                         `--embedded`, offscreen, the tool showing its view. When gg's stdin closes
                         (`closed`), after any build under way, gg stops the game and ends cleanly.
-                        Unless the tool wrote a line `discard` first, edits the game says are
-                        unsaved are kept in a snapshot (`kept`), which the next run names
-                        (`recoverable`) and `-- --restore` restores
+                        Unless the tool wrote a line `discard` first, gg keeps unsaved edits in a
+                        separate snapshot (`kept`). The next run lists each unanswered snapshot
+                        (`recoverable`), newest first. `-- --restore PATH` takes just that one
   -- <ARGS>             A headless game given `--real-time` ticks in real time, to be watched
 
 Events, a JSON line each (the game's and cargo's output go to stderr): `started`, `serving` (the
@@ -395,7 +395,7 @@ Each has `at` (ms since the epoch, as `updated`):
   (its exit `status`) or hung (its frames stopped for `seconds`, and gg killed it). `errors` are the
   first 5 its log holds, `errors_more` the rest; `stacks`, a hang's sampled threads. Then one of:
   `restored`, the snapshot it restarted from, with the play since it was written lost (`lost_ms`),
-  and every edit since the build patched in again; `null`, started afresh; `waits`, why `run`
+  and the Rust patches since the build applied again; `null`, started afresh; `waits`, why `run`
   waits for a change to rebuild it; `ended`, true if `run` ended.
 A rebuild's `build_ms` leaves out the time it waited for another game's build, `queued_ms` if it
 waited. The game applies those files itself, as they're saved; `files_looked` is when it last
@@ -416,7 +416,13 @@ peer that logged it; at most 20, `warnings_more` more. A script's tick runs afte
 Fails with:
 - `gg.build_failed` and rustc's errors, if the edits don't build;
 - `gg.crashed` or `gg.hung`, if a process of the game crashed or hung since the last answer: the
-  latest's first error, the snapshot it restarted from, its log and, for a hang, its stacks;
+  latest's first error, the snapshot it restarted from, its log and, for a hang, its stacks.
+  The error's `edits_at_risk` lists the processes with `set` or `apply` edits logged since their
+  last recovery snapshot, or since launch before the first. Each gives the `pid`, the edit numbers
+  `first` through `last` inclusive and the `latest` 20 with author, tick and first operation.
+  Compare `pid` and `edit` with the answers you got. Check the world before retrying. A saved
+  or undone edit may need no repair. A missing or full log can leave edits out.
+  Without such logged edits the field is absent.
 - `gg.waiting`, if the game ended and waits for a change;
 - `gg.held`, while `gg hold` holds the edits;
 - `gg.no_run`, without a `gg run`, naming the target directories gg looked in; `gg.which_run`,
@@ -1076,6 +1082,7 @@ shows it, a field left out taking its default; `types` describes each type's fie
 - {\"unlink\":{\"id\":ENTITY}} unlinks a prefab's instance into entities of its own;
 - {\"revert\":{\"id\":ENTITY,\"component\":C,\"path\":P}} sets a field of an instance's entity back
   to its prefab's.
+The answer's `pid` and `edit` identify a nonempty edit if a later `wait` reports a crash or hang.
 Prints the ticks, the IDs its creates and duplicates spawned and, without `--play`, a `note`
 whether the world as edited keeps the edit. It doesn't where it refused what the playing copy took,
 as an edit of an entity the copy's code spawned: `not_kept` then says why. A kinematic platform:
@@ -1108,6 +1115,7 @@ it only where code loads it (`Context::add_prefab`) or a scene names it, as a sc
                 usage: "set [--play] <ENTITY> <COMPONENT>[.<PATH>] <VALUE>",
                 summary: "Set a component's field, or the whole component, as one edit",
                 details: "\
+As with `apply`, keep the answer's `pid` and `edit` to check against `wait` after a crash or hang.
 PATH is a field, such as `translation.x`; without one, VALUE is the whole component. It follows its
 component's type and `.`, as `get` takes it, or comes as an argument of its own, empty for the
 whole. VALUE is JSON, or else a string, shaped as `entity` shows values. ENTITY is an ID or a name.
@@ -1279,9 +1287,11 @@ ignores keys.
               --check fails with `art.stale` if any selected recipe isn't fresh
   build       Build those recipes, or every one that isn't fresh: run its script in a worker
               (an idle one, else one started for the build), lint the models it writes, bake its
-              sheets, run its Craft steps, make its pixel art, then stamp it. --force builds
-              fresh ones, and overwrites edited outputs. Under `gg run`, a recipe builds as it or
-              a file it reads is saved
+              sheets, run its Craft steps and make its pixel art in a private folder. Only then
+              replace its outputs and write its stamp. --force rebuilds fresh recipes and replaces
+              edited or unstamped outputs. A change during the build still stops publication.
+              Restore a damaged stamp or check the outputs before moving it aside.
+              Under `gg run`, saving a recipe or an input builds it
   craft       Work in a headless session of Craft APP: photocraft, vectorcraft or anicraft. It
               reads the project's art/ and asset root and writes only under the asset root;
               outside a project, the current folder. `tools` lists its tools; `commands` its
@@ -1301,7 +1311,8 @@ one `gg setup` installed. Workers' records and logs are in the user's GGEngine f
 `art`. A recipe is RON: `blender: Some((script, args, writes, uses))`, `bake: Some((models,
 sheet, look, frame, directions, gutter, columns, shadow))`, `craft: Some((app, steps, writes,
 uses))` and `pixel: Some((pictures, alpha, colors, outline, normals, exact))`, run in that
-order; ARCHITECTURE.md's Art says more.
+order. In a recipe, Blender's args and Craft's placeholders name the private folder as `assets`
+and the original asset root for reads as `source_assets`. ARCHITECTURE.md's Art says more.
 ",
         }],
     ),

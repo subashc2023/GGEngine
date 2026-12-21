@@ -3,7 +3,7 @@ gg_diag::codes! {
     EDITOR_PROJECT = "editor.project";
     /// The projects the hub keeps per user can't be read or saved.
     EDITOR_PROJECTS = "editor.projects";
-    /// A project's kept unsaved edits can't be moved to be recovered, or removed to be discarded.
+    /// A project's kept unsaved edits can't be read to be recovered, or removed to be discarded.
     EDITOR_RECOVERY = "editor.recovery";
     /// `gg run` didn't end in time after the editor's end, or can't be waited for.
     EDITOR_RUN = "editor.run";

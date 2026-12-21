@@ -1916,6 +1916,74 @@ fn a_note_is_logged_at_its_level_as_its_clients() {
     assert_eq!(field(&lines[1], "fields"), Value::Null, "none given");
 }
 
+/// Accepted edits at the same tick get distinct numbers across authors. An empty edit, a
+/// refusal and a retry leave no new number. A crash's log holds no values from the edits.
+#[test]
+fn a_receipt_identifies_each_accepted_edit_once() {
+    let written = Written::default();
+    let writer = written.clone();
+    let json = tracing_subscriber::fmt::layer()
+        .json()
+        .flatten_event(true)
+        .with_writer(move || writer.clone());
+    let _logged = crate::testing::logged_with(json);
+    let (mut api, session) = started("Api Receipts");
+    let second = session.clone();
+    let mut cx = Context::seeded(3);
+    let hero = cx.world_mut().spawn((Name("Hero".to_owned()),));
+    let id = cx.world().id(hero).expect("alive").to_string();
+    let mut stepper = Stepper::default();
+    stepper.pause();
+    let client = move |mut client: Client| {
+        let empty = client
+            .call_as::<Applied>("apply", json!({"operations": []}))
+            .expect("empty");
+        assert_eq!(empty.edit, None);
+        let op = json!({"set": {"id": id, "component": "Name.0", "value": "private value"}});
+        let request = json!({"operations": [op]});
+        let first = client
+            .call_keyed("apply", request.clone(), Some("abc"))
+            .expect("set");
+        let retry = client.call_again("apply", request, "abc").expect("retry");
+        assert_eq!(first.get(), retry.get());
+        let first: Applied = serde_json::from_str(first.get()).expect("applied");
+        let invalid = json!({"operations": [op, {"delete": {"id": "0000000000000001"}}]});
+        client.call("apply", invalid).expect_err("refused");
+        let mut other = Client::connect(&second, "other", DEADLINE).expect("connected");
+        let batch = json!({"operations": [op, op], "play": true});
+        let second = other.call_as::<Applied>("apply", batch).expect("batch");
+        [first, second]
+    };
+    let [first, second] = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert_eq!(first.ticks, second.ticks);
+    assert_eq!(first.pid, Some(std::process::id()));
+    assert_eq!(first.pid, second.pid);
+    assert_eq!([first.edit, second.edit], [Some(1), Some(2)]);
+    let bytes = written.0.lock().expect("logged");
+    let text = std::str::from_utf8(&bytes).expect("text");
+    let edits: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains(gg_api::events::API_APPLIED))
+        .map(|line| {
+            assert!(!line.contains("private value"));
+            serde_json::from_str::<gg_api::events::AcceptedEdit>(line).expect("receipt")
+        })
+        .collect();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].author, "test");
+    assert!(edits[0].operation.contains("Name.0"));
+    assert_eq!((edits[1].edit, edits[1].count, edits[1].play), (2, 2, true));
+    assert_eq!(edits[1].author, "other");
+}
+
 /// One gesture's sets of one field undo as one edit, of one or several entities.
 ///
 /// A gesture holds sets of one field, never two sets of one entity.

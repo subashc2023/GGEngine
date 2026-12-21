@@ -20,8 +20,9 @@ A restart from a snapshot keeps the world's edits. Layer fields and undo histori
 For an edit across several files, run `gg hold` before the first save and `gg release` after the
 last. `gg run` then builds once for them all, and a half-done edit never restarts the game.
 
-After each save, `gg wait` waits for the edit to apply. Read its `reloads` and `warnings`: a failed
-build or a script's error is there.
+After each save, `gg wait` waits for the edit to apply. Read its `reloads` and `warnings` for build
+or script errors. After a crash or hang, compare `edits_at_risk` with the `pid` and `edit` of your
+`set` and `apply` answers. Check the world before retrying. The log can miss edits.
 
 ## UI files
 

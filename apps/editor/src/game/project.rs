@@ -13,34 +13,22 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::codes;
-use crate::file::Message;
+use crate::file::{Kept, Message};
 use crate::hub::{self};
 
 use super::{Closing, Game, Level};
 #[cfg(doc)]
 use gg_engine::Layer;
 
-/// The extension of the snapshot a recovery restarts from, beside the one `gg run` kept, such as
-/// `sandbox.restoring` beside `sandbox.recovery`.
-pub(super) const RESTORING: &str = "restoring";
-
-/// Unsaved edits an earlier run kept, as `gg run`'s event `recoverable` names them.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Kept {
-    /// The snapshot that holds them.
-    pub(super) snapshot: PathBuf,
-    /// How long ago they were kept, in seconds, if gg could tell.
-    pub(super) ago: Option<u64>,
-}
-
 impl Kept {
-    /// What `recoverable` names, or `None` if it names no snapshot.
+    /// What `recoverable` names, or `None` if it names no snapshot. The name tells apart
+    /// multiple snapshots kept in the same minute.
     pub(super) fn of(recoverable: &Value) -> Option<Self> {
-        let snapshot = recoverable["snapshot"].as_str()?;
-        Some(Self {
-            snapshot: PathBuf::from(snapshot),
-            ago: recoverable["kept_s"].as_u64(),
-        })
+        let snapshot = PathBuf::from(recoverable["snapshot"].as_str()?);
+        let age = recoverable["kept_s"].as_u64().map(ago).unwrap_or_default();
+        let name = snapshot.file_name()?.to_string_lossy();
+        let label = format!("{name}{age}");
+        Some(Self { snapshot, label })
     }
 }
 
@@ -115,9 +103,9 @@ impl Game {
     ///   [`start`](Self::start) does.
     ///
     /// With `restore`, the project is the one open, and its run starts from that snapshot
-    /// ([`recover`](Self::recover)). The run let go of then writes `discard`, like a close granted.
+    /// ([`recover`](Self::recover)). Keep edits made while the recovery prompt was open.
     pub(super) fn switch(&mut self, cx: &mut Context, dir: PathBuf, restore: Option<PathBuf>) {
-        let discard = restore.is_some() || self.discards();
+        let discard = restore.is_none() && self.discards();
         self.disconnect();
         if let Some(child) = self.end_run(discard) {
             let ran = self.dir.clone().unwrap_or_default();
@@ -156,11 +144,16 @@ impl Game {
     }
 
     /// Whether letting go of `gg run` now writes `discard` first: the user granted the close
-    /// after saving or choosing Don't Save, or no game has served, so nothing was edited.
+    /// after saving or choosing Don't Save, or no game has served and none is restoring.
     /// Choosing Keep for recovery (`Closing::Kept`) leaves `discards()` false so `gg run` preserves
     /// the snapshot.
     pub(super) fn discards(&self) -> bool {
-        self.closing.discards() || !self.served
+        if self.served {
+            self.closing.discards()
+        } else {
+            // Closing as gg launches a restore isn't consent to drop the selected recovery.
+            self.restore.is_none()
+        }
     }
 
     /// Lets go of `gg run`, closing its stdin, which ends the run. Returns the run, still ending.
@@ -182,47 +175,29 @@ impl Game {
         Some(child)
     }
 
-    /// What the recovery prompt says of `kept`.
-    pub(super) fn recovery_text(kept: &Kept) -> String {
-        let ago = kept.ago.map(ago).unwrap_or_default();
-        format!(
-            "This project's last run ended with unsaved edits{ago}, as when the editor crashes or \
-             is killed. Recover restarts the game from them, in place of what's open now. \
-             Discard drops them."
-        )
-    }
-
-    /// Restarts the project's run from the unsaved edits an earlier run kept, as the recovery
-    /// prompt's Recover chose.
-    ///
-    /// - The snapshot moves to [`RESTORING`] beside it, so no later run offers it again or
-    ///   replaces it as it ends. Each recovery's move replaces the last.
-    /// - The run open is let go of with `discard`, as [`switch`](Self::switch) does to the same
-    ///   project with the snapshot. What it edited is lost.
-    /// - A snapshot that can't move says why, and the run open goes on.
+    /// Restarts the project from the selected recovery. Leave it in place for gg to consume
+    /// after a successful restore. A failed read leaves the current game running.
     pub(super) fn recover(&mut self, cx: &mut Context) {
-        let (Some(kept), Some(dir)) = (self.recoverable.take(), self.dir.clone()) else {
+        let Some(kept) = self.recoverable.get(self.selected_recovery) else {
             return;
         };
-        let restoring = kept.snapshot.with_extension(RESTORING);
-        if let Err(error) = fs::rename(&kept.snapshot, &restoring) {
-            let text = format!(
-                "can't move {} to {}: {error}",
-                kept.snapshot.display(),
-                restoring.display()
-            );
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        if let Err(error) = fs::File::open(&kept.snapshot) {
+            let text = format!("can't open {}: {error}", kept.snapshot.display());
             warn!(code = codes::EDITOR_RECOVERY.as_str(), "{text}");
             self.log(Level::Error, text.clone());
             let title = "Can't recover the unsaved edits".to_owned();
             self.message = Some(Message { title, text });
             return;
         }
-        self.switch(cx, dir, Some(restoring));
+        self.switch(cx, dir, Some(kept.snapshot.clone()));
     }
 
-    /// Drops the unsaved edits an earlier run kept, as the recovery prompt's Discard chose.
+    /// Drops only the selected recovery. A failed removal leaves it offered.
     pub(super) fn discard_kept(&mut self) {
-        let Some(kept) = self.recoverable.take() else {
+        let Some(kept) = self.recoverable.get(self.selected_recovery) else {
             return;
         };
         let shown = kept.snapshot.display();
@@ -232,9 +207,14 @@ impl Game {
             Err(error) => {
                 let text = format!("can't remove {shown}: {error}");
                 warn!(code = codes::EDITOR_RECOVERY.as_str(), "{text}");
-                self.log(Level::Warn, text);
+                self.log(Level::Warn, text.clone());
+                let title = "Can't discard the unsaved edits".to_owned();
+                self.message = Some(Message { title, text });
+                return;
             }
         }
+        self.recoverable.remove(self.selected_recovery);
+        self.selected_recovery = 0;
     }
 
     /// Picks a project's manifest with the OS's dialog, from [`Layer::dev_ui`], and opens its

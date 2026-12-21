@@ -21,6 +21,10 @@ gg_diag::codes! {
     API_UNGRANTED = "api.ungranted";
     /// `snapshot` before the first tick of a game playing from its start.
     API_NOT_TICKED = "api.not_ticked";
+    /// A client's edit applied. Its number and process identify it across a crash.
+    API_APPLIED = "api.applied";
+    /// The last edit included in a snapshot written to disk.
+    API_SNAPSHOTTED = "api.snapshotted";
     /// A game can't restart in place with a patch, so nothing changed.
     API_RESTART = "api.restart";
     /// A restart in place failed once the layers had ended, so the game ends.

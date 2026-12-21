@@ -258,6 +258,8 @@ Each phase's milestones, and what each deferred, are in git history.
   lazy visible-tree and draw-ahead remote Inspector, local play-only edits, background editor
   scanners, monotonic API holds, owner-only DACLs, sealed Linux `memfd` views and `cfg`-ignored CI
   skip tests (2026-12-21)
+- **Protect authored work** (2026-12-21). Recipes stage their outputs and roll back failed builds.
+  The editor keeps separate recoveries. Agents can identify edits at risk after a crash.
 
 ## Open
 
