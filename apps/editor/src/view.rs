@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn a_press_with_ctrl_or_shift_asks_for_a_pick_that_toggles() {
         let off = [200.0, 500.0];
-        for (command, shift) in [(false, false), (true, false), (false, true)] {
+        for (command, shift) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut tools = fresh();
             tools.shown = Some(tools.camera.viewpoint());
             let held = Reading {
@@ -744,26 +744,20 @@ mod tests {
         }
     }
 
-    /// The sphere round several picks holds each pick's sphere.
-    ///
-    /// For two spheres apart, it's the smallest sphere round both. Where the larger holds the
-    /// other, it's the larger. For two points, it's the sphere round both.
     #[test]
     fn the_sphere_round_two_holds_both() {
-        let (center, radius) = enclosing((DVec3::ZERO, 1.0), (DVec3::new(4.0, 0.0, 0.0), 1.0));
-        assert!(
-            center.abs_diff_eq(DVec3::new(2.0, 0.0, 0.0), 1e-6),
-            "{center}"
-        );
-        assert!((radius - 3.0).abs() < 1e-6, "{radius}");
-        for (a, b) in [
-            ((DVec3::ZERO, 5.0), (DVec3::X, 1.0)),
-            ((DVec3::X, 1.0), (DVec3::ZERO, 5.0)),
+        let origin = DVec3::ZERO;
+        let far = 4.0 * DVec3::X;
+        for (a, b, expected) in [
+            ((origin, 1.0), (far, 1.0), (DVec3::X * 2.0, 3.0)),
+            ((origin, 1.0), (far, 3.0), (DVec3::X * 3.0, 4.0)),
+            ((origin, 5.0), (DVec3::X, 1.0), (origin, 5.0)),
+            ((origin, 0.0), (2.0 * DVec3::Y, 0.0), (DVec3::Y, 1.0)),
+            ((far, 0.0), (far, 0.0), (far, 0.0)),
         ] {
-            assert_eq!(enclosing(a, b), (DVec3::ZERO, 5.0));
+            assert_eq!(enclosing(a, b), expected, "{a:?} then {b:?}");
+            assert_eq!(enclosing(b, a), expected, "{b:?} then {a:?}");
         }
-        let (center, radius) = enclosing((DVec3::ZERO, 0.0), (DVec3::new(0.0, 2.0, 0.0), 0.0));
-        assert!(center.abs_diff_eq(DVec3::Y, 1e-6) && (radius - 1.0).abs() < 1e-6);
     }
 
     /// Framing a pick the game gave a sphere for centers the sphere, from far enough back to fill
@@ -795,96 +789,79 @@ mod tests {
         assert_eq!(at_origin.projection, framed.projection, "as far back");
     }
 
-    /// Q, W, E and R pick their tools when they're pressed.
-    /// They don't when they repeat, with Ctrl held, through the game's camera, while the editor's
-    /// camera flies, or during a drag of the handles.
     #[test]
-    fn q_w_e_r_and_b_pick_the_tools() {
+    fn tool_and_space_keys_ignore_releases_repeats_commands_and_busy_tools() {
         let mut tools = fresh();
-        let key = |key, repeat| Event::Key {
+        let key = |key, pressed, repeat| Event::Key {
             key,
-            pressed: true,
+            pressed,
             repeat,
         };
-        for (pressed, tool) in [
+        let press = |code| key(code, true, false);
+        let state = |tools: &Tools| (tools.toolbar.tool, tools.toolbar.space);
+        assert_eq!(tools.toolbar.space, Space::Local);
+        for (code, tool) in [
             (Key::KeyW, Tool::Move),
             (Key::KeyE, Tool::Rotate),
             (Key::KeyR, Tool::Scale),
             (Key::KeyB, Tool::Paint),
             (Key::KeyQ, Tool::Select),
         ] {
-            tools.choose_tool(&key(pressed, false), false);
-            assert_eq!(tools.toolbar.tool, tool);
+            tools.choose_tool(&press(code), false);
+            assert_eq!(state(&tools), (tool, Space::Local), "{code:?}");
         }
-        tools.choose_tool(&key(Key::KeyW, true), false);
-        tools.choose_tool(&key(Key::KeyW, false), true);
-        assert_eq!(tools.toolbar.tool, Tool::Select, "repeating, or with Ctrl");
-        tools.toolbar.set_world_camera(true);
-        tools.choose_tool(&key(Key::KeyW, false), false);
-        assert_eq!(
-            tools.toolbar.tool,
-            Tool::Select,
-            "through the game's camera"
-        );
-        tools.toolbar.set_world_camera(false);
-        let right = |pressed| Event::MouseButton {
-            button: MouseButton::Right,
-            pressed,
-        };
-        let screen = reading(ON_X).screen;
-        let _ = tools.camera.event(&right(true), screen, Tool::Select);
-        assert!(tools.camera.flies());
-        tools.choose_tool(&key(Key::KeyE, false), false);
-        assert_eq!(tools.toolbar.tool, Tool::Select, "flying");
-        let mut tools = dragging();
-        let _ = tools.take(&key(Key::KeyR, false), &reading(ON_X), at_the_origin(), &[]);
-        assert_eq!(tools.toolbar.tool, Tool::Move, "dragging");
-        let _ = press_at(&mut tools, at_the_origin(), ON_X, MouseButton::Left, false);
-        let _ = tools.take(&key(Key::KeyR, false), &reading(ON_X), at_the_origin(), &[]);
-        assert_eq!(tools.toolbar.tool, Tool::Scale, "let go");
-    }
+        tools.choose_tool(&press(Key::KeyX), false);
+        assert_eq!(state(&tools), (Tool::Select, Space::World));
+        for code in [Key::KeyW, Key::KeyX] {
+            for (event, command) in [
+                (key(code, false, false), false),
+                (key(code, true, true), false),
+                (press(code), true),
+            ] {
+                tools.choose_tool(&event, command);
+                assert_eq!(
+                    state(&tools),
+                    (Tool::Select, Space::World),
+                    "{event:?}, command {command}"
+                );
+            }
+        }
+        tools.choose_tool(&press(Key::KeyX), false);
+        assert_eq!(state(&tools), (Tool::Select, Space::Local));
 
-    /// X flips Local and World when it's pressed, with the same exceptions as the tools' keys. The
-    /// space starts Local.
-    #[test]
-    fn x_flips_the_handles_space() {
-        let mut tools = fresh();
-        let key = |repeat| Event::Key {
-            key: Key::KeyX,
-            pressed: true,
-            repeat,
+        let blocked = |tools: &mut Tools, why: &str| {
+            let before = state(tools);
+            for code in [Key::KeyR, Key::KeyX] {
+                let _ = tools.take(&press(code), &reading(ON_X), at_the_origin(), &[]);
+                assert_eq!(state(tools), before, "{code:?} while {why}");
+            }
         };
-        assert_eq!(tools.toolbar.space, Space::Local, "as it starts");
-        tools.choose_tool(&key(false), false);
-        assert_eq!(tools.toolbar.space, Space::World);
-        tools.choose_tool(&key(true), false);
-        tools.choose_tool(&key(false), true);
-        assert_eq!(tools.toolbar.space, Space::World, "repeating, or with Ctrl");
-        tools.choose_tool(&key(false), false);
-        assert_eq!(tools.toolbar.space, Space::Local, "and back");
         tools.toolbar.set_world_camera(true);
-        tools.choose_tool(&key(false), false);
-        assert_eq!(
-            tools.toolbar.space,
-            Space::Local,
-            "through the game's camera"
-        );
+        blocked(&mut tools, "using the game's camera");
         tools.toolbar.set_world_camera(false);
-        let right = |pressed| Event::MouseButton {
-            button: MouseButton::Right,
-            pressed,
-        };
-        let screen = reading(ON_X).screen;
-        let _ = tools.camera.event(&right(true), screen, Tool::Select);
+        let _ = press_at(&mut tools, at_the_origin(), ON_X, MouseButton::Right, true);
         assert!(tools.camera.flies());
-        tools.choose_tool(&key(false), false);
-        assert_eq!(tools.toolbar.space, Space::Local, "flying");
+        blocked(&mut tools, "flying");
+
         let mut tools = dragging();
-        let _ = tools.take(&key(false), &reading(ON_X), at_the_origin(), &[]);
-        assert_eq!(tools.toolbar.space, Space::Local, "dragging");
+        blocked(&mut tools, "dragging");
         let _ = press_at(&mut tools, at_the_origin(), ON_X, MouseButton::Left, false);
-        let _ = tools.take(&key(false), &reading(ON_X), at_the_origin(), &[]);
-        assert_eq!(tools.toolbar.space, Space::World, "let go");
+        for code in [Key::KeyR, Key::KeyX] {
+            let _ = tools.take(&press(code), &reading(ON_X), at_the_origin(), &[]);
+        }
+        assert_eq!(state(&tools), (Tool::Scale, Space::World), "after release");
+
+        let mut tools = painting();
+        tools.paint.symbol = Some('#');
+        let _ = press_at(
+            &mut tools,
+            at_the_origin(),
+            tile(1, 1),
+            MouseButton::Left,
+            true,
+        );
+        assert!(tools.paint.painting());
+        blocked(&mut tools, "painting");
     }
 
     /// For an entity turned 45° about Z, a press where the unturned entity's X arrow is grabs
@@ -1077,16 +1054,21 @@ mod tests {
         [500.0 + 60.0 * middle.x, 350.0 - 60.0 * middle.y]
     }
 
-    /// The rows a set of the map's tiles gives.
-    fn rows<'v>(value: &'v Value) -> Vec<&'v str> {
-        let Value::List(rows) = value else {
-            panic!("a list: {value:?}");
+    fn assert_painted(tools: &Tools, expected: [&str; 3]) {
+        let pending = tools.link.pending();
+        let [Some((id, component, path, value)), None] = &pending[..] else {
+            panic!("a set and a seal: {pending:?}");
         };
-        let row = |row: &'v Value| match row {
-            Value::String(row) => row.as_str(),
-            other => panic!("a string: {other:?}"),
-        };
-        rows.iter().map(row).collect()
+        let entity = at_the_origin().expect("picked").entity;
+        assert_eq!(
+            (*id, component.as_str(), path.as_str()),
+            (entity, "TileMap", "tiles")
+        );
+        assert_eq!(
+            *value,
+            Value::List(expected.map(|row| Value::String(row.into())).into())
+        );
+        assert_eq!(tools.picking, None, "it picked nothing");
     }
 
     /// A stroke draws each tile it crosses, the tiles between quick moves too, as one edit: the
@@ -1108,17 +1090,7 @@ mod tests {
         assert_eq!(moved, ControlFlow::Continue(()));
         let _ = press_at(&mut tools, picked, tile(3, 1), MouseButton::Left, false);
         assert!(!tools.paint.painting());
-        let pending = tools.link.pending();
-        let [Some((id, component, path, value)), None] = &pending[..] else {
-            panic!("a set and a seal: {pending:?}");
-        };
-        let entity = picked.expect("picked").entity;
-        assert_eq!(
-            (*id, component.as_str(), path.as_str()),
-            (entity, "TileMap", "tiles")
-        );
-        assert_eq!(rows(value), ["#####", "#####", "#####"]);
-        assert_eq!(tools.picking, None, "it picked nothing");
+        assert_painted(&tools, ["#####", "#####", "#####"]);
     }
 
     /// Fill takes the floor joined to the tile pressed, Erase clears, and a press with the command
@@ -1126,25 +1098,24 @@ mod tests {
     #[test]
     fn fill_erase_and_taking_a_tile() {
         let picked = at_the_origin();
-        let mut tools = painting();
-        tools.paint.brush = paint::Brush::Fill;
-        tools.paint.symbol = Some('#');
-        let _ = press_at(&mut tools, picked, tile(2, 1), MouseButton::Left, true);
-        let _ = press_at(&mut tools, picked, tile(2, 1), MouseButton::Left, false);
-        let pending = tools.link.pending();
-        let [Some((_, _, _, value)), None] = &pending[..] else {
-            panic!("a set and a seal: {pending:?}");
-        };
-        assert_eq!(rows(value), ["#####", "#####", "#####"]);
-        let mut tools = painting();
-        tools.paint.brush = paint::Brush::Erase;
-        let _ = press_at(&mut tools, picked, tile(0, 1), MouseButton::Left, true);
-        let _ = press_at(&mut tools, picked, tile(0, 1), MouseButton::Left, false);
-        let pending = tools.link.pending();
-        let [Some((_, _, _, value)), None] = &pending[..] else {
-            panic!("a set and a seal: {pending:?}");
-        };
-        assert_eq!(rows(value), ["#####", " ...#", "#####"]);
+        for (brush, column, middle) in [
+            (paint::Brush::Fill, 2, "#####"),
+            (paint::Brush::Erase, 0, " ...#"),
+        ] {
+            let mut tools = painting();
+            tools.paint.brush = brush;
+            tools.paint.symbol = Some('#');
+            for pressed in [true, false] {
+                let _ = press_at(
+                    &mut tools,
+                    picked,
+                    tile(column, 1),
+                    MouseButton::Left,
+                    pressed,
+                );
+            }
+            assert_painted(&tools, ["#####", middle, "#####"]);
+        }
         let mut tools = painting();
         let mut held = reading(tile(2, 1));
         held.command = true;
@@ -1200,7 +1171,6 @@ mod tests {
         assert!(!tools.paint.painting());
         let [x, y] = tile(3, 1);
         let _ = tools.take(&Event::CursorMoved { x, y }, &reading([x, y]), picked, &[]);
-        let pending = tools.link.pending();
-        assert!(matches!(&pending[..], [Some(_), None]), "{pending:?}");
+        assert_painted(&tools, ["#####", "##..#", "#####"]);
     }
 }
