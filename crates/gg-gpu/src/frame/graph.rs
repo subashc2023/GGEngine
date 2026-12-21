@@ -224,7 +224,8 @@ pub(crate) enum Use {
     /// The depth the pass's draws test and write, cleared first to 0, as far away as depth goes.
     /// With `kept`, the depth stays as the image's last use left it.
     Depth { kept: bool },
-    /// Sampled by its fragment shaders, through the image's bindless slot.
+    /// Sampled by its draws' shaders of any stage, through the image's bindless slot. Sprites,
+    /// glyphs, circles and panels sample the fog's volume in their vertex shaders.
     Sampled,
     /// Sampled by its compute shaders, through the image's bindless slot.
     ComputeSampled,
@@ -271,7 +272,8 @@ impl Use {
                 discards: !kept,
             },
             Self::Sampled => Access {
-                stages: vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                stages: vk::PipelineStageFlags2::PRE_RASTERIZATION_SHADERS
+                    | vk::PipelineStageFlags2::FRAGMENT_SHADER,
                 reads: vk::AccessFlags2::SHADER_SAMPLED_READ,
                 writes: vk::AccessFlags2::NONE,
                 layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -1021,7 +1023,7 @@ impl RenderPass<'_> {
         self.with(depth, Use::Depth { kept: true })
     }
 
-    /// Samples `image` from the draws' fragment shaders as an earlier pass left it, through the
+    /// Samples `image` from the draws' shaders as an earlier pass left it, through the
     /// index [`Pass::sampled`](crate::Pass::sampled) gives. It is an offscreen, storage or depth
     /// target, or a graph image of colors, IDs or depth.
     pub fn sample(self, image: ImageId) -> Self {
@@ -1521,7 +1523,7 @@ mod tests {
                 None,
                 // To another layout: after the reads, and the transition before them.
                 barrier(
-                    S::FRAGMENT_SHADER,
+                    Use::Sampled.access().stages,
                     A::NONE,
                     Use::CopySource,
                     L::SHADER_READ_ONLY_OPTIMAL

@@ -559,7 +559,7 @@ mod linux {
         {
             return;
         }
-        let byte = [b'V'];
+        let byte = *b"V";
         let iov = [IoSlice::new(&byte)];
         let fds = [fd.as_fd()];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -567,12 +567,7 @@ mod linux {
         if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
             return;
         }
-        loop {
-            match sendmsg(stream, &iov, &mut control, SendFlags::NOSIGNAL) {
-                Err(Errno::INTR) => continue,
-                _ => break,
-            }
-        }
+        while let Err(Errno::INTR) = sendmsg(stream, &iov, &mut control, SendFlags::NOSIGNAL) {}
     }
 
     fn start_fd_server(fd: OwnedFd) -> io::Result<(FdServer, String)> {

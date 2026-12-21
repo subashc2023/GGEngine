@@ -498,6 +498,7 @@ mod windows {
 mod tests {
     use std::fs;
     use std::io::{self, Write};
+    #[cfg(unix)]
     use std::path::Path;
 
     use super::*;

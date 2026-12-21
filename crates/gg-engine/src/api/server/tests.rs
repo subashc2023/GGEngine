@@ -7469,6 +7469,10 @@ fn step_and_held_input_track_ticks_run_across_jump_to() {
     let mut stack = Stack::default();
     let mut stepper = Stepper::default();
     stepper.pause();
+    // Set once the first hold is answered, before the second is sent. One `serve` can answer the
+    // first hold and take the second, so `holds` need never be seen empty between them.
+    let first_held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first_held_client = std::sync::Arc::clone(&first_held);
 
     let client = thread::spawn(move || {
         let mut client = Client::connect(&session, "test", DEADLINE).expect("connects");
@@ -7484,6 +7488,7 @@ fn step_and_held_input_track_ticks_run_across_jump_to() {
         let held_fwd: Status = client
             .call_as("input", json!({"events": events, "hold": 4}))
             .expect("held across forward jump");
+        first_held_client.store(true, std::sync::atomic::Ordering::Release);
         let held_back: Status = client
             .call_as("input", json!({"events": events, "hold": 4}))
             .expect("held across backward jump");
@@ -7508,7 +7513,7 @@ fn step_and_held_input_track_ticks_run_across_jump_to() {
             phase = 2;
         } else if phase == 2 && !api.holds.is_empty() {
             phase = 3;
-        } else if phase == 3 && api.holds.is_empty() {
+        } else if phase == 3 && first_held.load(std::sync::atomic::Ordering::Acquire) {
             phase = 4;
         } else if phase == 4 && !api.holds.is_empty() {
             phase = 5;
