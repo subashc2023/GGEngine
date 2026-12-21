@@ -53,7 +53,7 @@ fn send(inspector: &mut Inspector, world: &World, pass: Pass) {
 fn apply(inspector: &mut Inspector, world: &mut World) {
     RUN.with_borrow_mut(|(authors, authored)| {
         authored.done.clear();
-        for (tag, edit) in mem::take(&mut authored.edits) {
+        for (tag, edit, _) in authored.take_edits() {
             let done = authors.edit(world, edit);
             authored.done.push((tag, done));
         }
@@ -4235,16 +4235,14 @@ fn the_link_keeps_the_latest_value_of_each_field_between_passes() {
     );
 }
 
-/// A debug build refuses a link set of a whole component, or inside a non-vector field.
-///
-/// The panel couldn't draw such a set as it'll be.
+/// A debug build refuses a link set of a whole component or a list element index.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a link sets a field of a component's own")]
 fn a_link_refuses_a_set_inside_another_kind_of_field() {
     let link = Inspector::default().link();
     let id: EntityId = "0123456789abcdef".parse().expect("an ID");
-    link.set(id, "Everything", "maybe.level", Value::UInt(1));
+    link.set(id, "Everything", "rect[0]", Value::Vec2(Vec2::ZERO));
 }
 
 /// A debug build refuses a link set of a struct whole, whose fields the panels set at their own
@@ -4936,4 +4934,331 @@ fn the_inspector_says_how_edits_go_while_a_copy_plays() {
             assert_eq!(shown, said == Some(line), "{play:?}: {line}");
         }
     }
+}
+
+/// Local Inspector forwards `Play::CopyOnly` into `Authored::play_only`, keeps Undo/Redo
+/// non-play, and seals any open gesture when `Play` flips.
+#[test]
+fn local_inspector_marks_copy_only_edits_and_seals_on_flip() {
+    let mut world = World::default();
+    let entity = world.spawn(Transform::IDENTITY);
+    let picked = id(&world, entity);
+    let mut inspector = Inspector::default();
+    let link = inspector.link();
+    let mut authored = Authored::default();
+
+    // Start a gesture while Play::CopyOnly is active.
+    link.playing(Play::CopyOnly);
+    link.set(picked, "Transform", "translation.x", Value::F64(1.0));
+    inspector.queue(&world, Pass::default(), &mut authored);
+    let first = authored.take_edits();
+    assert_eq!(first.len(), 1);
+    assert!(first[0].2, "CopyOnly set marked play-only");
+    let g1 = match &first[0].1 {
+        edits::Edit::Amend { gesture, .. } => *gesture,
+        other => panic!("expected Amend, got {other:?}"),
+    };
+
+    // Undo in CopyOnly mode is still non-play (`play = false`).
+    inspector.queue(
+        &world,
+        Pass {
+            chosen: Some(Step::Undo),
+            ..Pass::default()
+        },
+        &mut authored,
+    );
+    let undo_edits = authored.take_edits();
+    assert_eq!(undo_edits.len(), 1);
+    assert!(matches!(undo_edits[0].1, edits::Edit::Undo { .. }));
+    assert!(!undo_edits[0].2, "Undo must not be marked play-only");
+
+    // Start another CopyOnly gesture, then flip to Play::Kept without sealing: must seal!
+    link.set(picked, "Transform", "translation.x", Value::F64(2.0));
+    inspector.queue(&world, Pass::default(), &mut authored);
+    let before_flip = authored.take_edits();
+    let g2 = match &before_flip[0].1 {
+        edits::Edit::Amend { gesture, .. } => *gesture,
+        other => panic!("expected Amend, got {other:?}"),
+    };
+    assert_ne!(g2, g1);
+    assert!(before_flip[0].2);
+
+    link.playing(Play::Kept);
+    link.set(picked, "Transform", "translation.x", Value::F64(3.0));
+    inspector.queue(&world, Pass::default(), &mut authored);
+    let after_flip = authored.take_edits();
+    assert_eq!(after_flip.len(), 1);
+    assert!(!after_flip[0].2, "Kept edit not play-only");
+    let g3 = match &after_flip[0].1 {
+        edits::Edit::Amend { gesture, .. } => *gesture,
+        other => panic!("expected Amend, got {other:?}"),
+    };
+    assert_ne!(g3, g2, "flipping Play mode must seal the open gesture");
+}
+
+/// Single-axis rotation edits emit `rotation.x`/`y`/`z` in radians so concurrent simulation spins
+/// on other axes are preserved, and `Option`/`Enum` widgets emit inner paths.
+#[test]
+fn single_axis_rotation_and_option_enum_inner_paths_emit_granular_edits() {
+    let mut world = World::default();
+    let spin_start = Quat::from_euler(EulerRot::ZYX, 0.4, 0.2, 0.1).normalize();
+    let entity = world.spawn((
+        Transform {
+            rotation: spin_start,
+            ..Transform::IDENTITY
+        },
+        Everything {
+            maybe: Some(Inner {
+                level: 2,
+                name: "kept".to_owned(),
+            }),
+            form: Form::Box {
+                size: Vec2::new(1.0, 2.0),
+                turn: 0.5,
+            },
+            ..everything()
+        },
+    ));
+    let picked = id(&world, entity);
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    inspector.pick(picked);
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 4000.0));
+    let mut time = 0.0;
+    let step =
+        |inspector: &mut Inspector, world: &World, time: &mut f64, events: Vec<egui::Event>| {
+            *time += 1.0;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(*time),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut pass = Pass::default();
+            let mut output = ctx.run_ui(input, |ui| {
+                panels(inspector, world, ui, &mut pass);
+            });
+            output.textures_delta.clear();
+            (texts_in(&output.shapes), pass)
+        };
+    let run_type = |inspector: &mut Inspector,
+                    world: &World,
+                    time: &mut f64,
+                    shown: &[(String, egui::Rect)],
+                    anchor: &[&str],
+                    typed: &str| {
+        let at = beside(shown, find_after(shown, anchor));
+        let mut captured = Vec::new();
+        for evs in [
+            click(Primary, at),
+            Vec::new(),
+            vec![egui::Event::Text(typed.to_owned())],
+            Vec::new(),
+            enter(),
+            Vec::new(),
+        ] {
+            let (_, pass) = step(inspector, world, time, evs);
+            captured.extend(pass.sets);
+        }
+        captured
+    };
+
+    // Warm up layout.
+    let mut shown = Vec::new();
+    for _ in 0..3 {
+        shown = step(&mut inspector, &world, &mut time, Vec::new()).0;
+    }
+
+    // 1. Editing rotation's X emits `rotation.x` (not whole `rotation`), so if the simulation
+    // spins Z before the edit applies, Z stays spun!
+    let rot_sets = run_type(
+        &mut inspector,
+        &world,
+        &mut time,
+        &shown,
+        &["rotation", "X"],
+        "0",
+    );
+    let rot_set = rot_sets
+        .iter()
+        .find(|s| s.component == "Transform" && s.path == "rotation.x")
+        .unwrap_or_else(|| panic!("expected Transform.rotation.x edit, got {rot_sets:?}"));
+    assert_eq!(rot_set.value, Value::F32(0.0));
+    assert!(
+        rot_sets.iter().all(|s| s.path != "rotation"),
+        "must not emit whole rotation: {rot_sets:?}"
+    );
+
+    // Simulate the entity spinning on Z while the edit was in flight!
+    world
+        .get_mut::<Transform>(entity)
+        .expect("transform")
+        .rotation = Quat::from_euler(EulerRot::ZYX, 1.2, 0.2, 0.1).normalize();
+    let mut pass = Pass::default();
+    pass.sets.push(rot_set.clone());
+    let mut authored = Authored::default();
+    inspector.queue(&world, pass, &mut authored);
+    let mut authors = edits::Authors::default();
+    for (_, edit) in authored.edits.drain(..) {
+        authors.edit(&mut world, edit).expect("apply rotation.x");
+    }
+    let (z, y, x) = world
+        .get::<Transform>(entity)
+        .expect("transform")
+        .rotation
+        .to_euler(EulerRot::ZYX);
+    assert!(x.abs() < 1e-5, "x reset to 0: {x}");
+    assert!((y - 0.2).abs() < 1e-5, "y preserved: {y}");
+    assert!((z - 1.2).abs() < 1e-5, "spun z preserved: {z}");
+
+    // 2. Editing `maybe.level` inside Some(Inner) emits `maybe.level` (not whole `maybe`).
+    shown = step(&mut inspector, &world, &mut time, Vec::new()).0;
+    let opt_sets = run_type(
+        &mut inspector,
+        &world,
+        &mut time,
+        &shown,
+        &["maybe", "level"],
+        "1",
+    );
+    assert!(
+        opt_sets
+            .iter()
+            .any(|s| s.component == "Everything" && s.path == "maybe.level"),
+        "expected Everything.maybe.level edit, got {opt_sets:?}"
+    );
+    assert!(
+        opt_sets.iter().all(|s| s.path != "maybe"),
+        "must not emit whole maybe: {opt_sets:?}"
+    );
+
+    // 3. Editing `form.turn` inside Form::Box emits `form.Box.turn` (not whole `form`).
+    shown = step(&mut inspector, &world, &mut time, Vec::new()).0;
+    let enum_sets = run_type(
+        &mut inspector,
+        &world,
+        &mut time,
+        &shown,
+        &["form", "turn"],
+        "90",
+    );
+    assert!(
+        enum_sets
+            .iter()
+            .any(|s| s.component == "Everything" && s.path == "form.Box.turn"),
+        "expected Everything.form.Box.turn edit, got {enum_sets:?}"
+    );
+    assert!(
+        enum_sets.iter().all(|s| s.path != "form"),
+        "must not emit whole form: {enum_sets:?}"
+    );
+
+    // `links_field` accepts Euler, Option, and Enum inner paths while still refusing bare
+    // variants, whole structs, and invalid axes.
+    let types = world.types();
+    let ok = |comp: &str, path: &str| {
+        links_field(
+            types,
+            &Edit {
+                component: comp.to_owned(),
+                path: path.to_owned(),
+                value: Value::Bool(false),
+            },
+        )
+    };
+    assert!(ok("Transform", "rotation.x"));
+    assert!(ok("Transform", "rotation.z"));
+    assert!(ok("Everything", "maybe.level"));
+    assert!(ok("Everything", "form.Box.size.x"));
+    assert!(ok("Everything", "form.Circle.0"));
+    assert!(!ok("Transform", "rotation.w"));
+    assert!(!ok("Everything", "inner"));
+    assert!(!ok("Everything", "form.Box"));
+    assert!(!ok("Everything", ""));
+}
+
+/// When `Inspected::component` returns `Err`, the Inspector panel renders
+/// `"Can't read `<name>`: <error>"` instead of a bare error string.
+#[test]
+fn unreadable_component_shows_can_t_read_heading() {
+    struct Failing(World, EntityId);
+    impl Inspected for Failing {
+        fn types(&self) -> &crate::reflect::Types {
+            self.0.types()
+        }
+        fn component_types(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+            Inspected::component_types(&self.0)
+        }
+        fn alive(&self, id: EntityId) -> Option<bool> {
+            Inspected::alive(&self.0, id)
+        }
+        fn name(&self, id: EntityId) -> Option<String> {
+            Inspected::name(&self.0, id)
+        }
+        fn parent(&self, id: EntityId) -> Option<EntityId> {
+            Inspected::parent(&self.0, id)
+        }
+        fn children(&self, id: EntityId) -> Box<dyn Iterator<Item = EntityId> + '_> {
+            Inspected::children(&self.0, id)
+        }
+        fn components(&self, id: EntityId) -> Vec<&str> {
+            Inspected::components(&self.0, id)
+        }
+        fn component(&self, id: EntityId, name: &str) -> Option<Result<Cow<'_, Value>, String>> {
+            if id == self.1 && name == "Transform" {
+                Some(Err("runtime pathless asset".to_owned()))
+            } else {
+                Inspected::component(&self.0, id, name)
+            }
+        }
+        fn default_of(&self, name: &str) -> Result<Value, String> {
+            Inspected::default_of(&self.0, name)
+        }
+        fn count(&self, with: Option<&str>) -> Result<usize, String> {
+            Inspected::count(&self.0, with)
+        }
+        fn page(&self, with: Option<&str>, rows: std::ops::Range<usize>) -> Vec<EntityId> {
+            Inspected::page(&self.0, with, rows)
+        }
+        fn roots(&self) -> usize {
+            Inspected::roots(&self.0)
+        }
+        fn roots_page(&self, at: std::ops::Range<usize>) -> Vec<EntityId> {
+            Inspected::roots_page(&self.0, at)
+        }
+        fn root_index(&self, id: EntityId) -> Option<usize> {
+            Inspected::root_index(&self.0, id)
+        }
+        fn entity_label(&self, value: &Value) -> String {
+            Inspected::entity_label(&self.0, value)
+        }
+        fn asset_label(&self, value: &Value) -> String {
+            Inspected::asset_label(&self.0, value)
+        }
+        fn instance(&self, id: EntityId) -> Option<Cow<'_, gg_api::Instanced>> {
+            Inspected::instance(&self.0, id)
+        }
+    }
+
+    let mut world = World::default();
+    let entity = world.spawn(Transform::IDENTITY);
+    let picked = id(&world, entity);
+    let failing = Failing(world, picked);
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    inspector.pick(picked);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut pass = Pass::default();
+        inspector.inspect(&failing, ui, &mut pass, &Pending::default(), Play::Stopped);
+    });
+    output.textures_delta.clear();
+    let texts = texts_in(&output.shapes);
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _)| text == "Can't read `Transform`: runtime pathless asset"),
+        "{texts:?}"
+    );
 }

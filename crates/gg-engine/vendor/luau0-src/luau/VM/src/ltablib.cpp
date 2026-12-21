@@ -10,7 +10,7 @@
 #include "lgc.h"
 #include "ldebug.h"
 #include "lvm.h"
-#include "ggcharge.h" // GG: charges for foreach, maxn, clear and clone, and what moves' inserts owe
+#include "ggcharge.h" // GG: charges for foreach, maxn, clear, clone and tmove's growth, and what moves' inserts owe
 
 LUAU_DYNAMIC_FASTFLAGVARIABLE(LuauTableMoveTimeoutFix, false)
 
@@ -304,7 +304,11 @@ static int tmove(lua_State* L)
 
         if (t > 0 && (t - 1) <= dst->sizearray && (t - 1 + n) > dst->sizearray)
         { // grow the destination table array
+            uint64_t ggroom = uint64_t(gg_room(dst)) + uint64_t((t - 1 + n) - dst->sizearray);
+            gg_charge(L, GG_COST(ggroom, CLONED)); // GG: copying array + hash room and new array slots before resizing
+            L->ggowed = false;                     // GG: resize owes for live hash nodes put in again
             luaH_resizearray(L, dst, t - 1 + n);
+            gg_settle(L);                          // GG: settle re-inserted hash nodes before moving elements
         }
 
         moveelements(L, 1, tt, f, e, t, sparsemove);

@@ -262,6 +262,8 @@ impl Authors {
 pub(crate) struct Authored {
     /// Each edit, tagged as its Inspector [drew](Self::draw) it.
     pub(crate) edits: Vec<(u64, Edit)>,
+    /// Tags of edits in `edits` that target only the running play copy (`Play::CopyOnly`).
+    pub(crate) play_only: Vec<u64>,
     /// What each edit did, by tag, as the frame's start or a lockstep tick applied it.
     ///
     /// The next frame's start clears it, because an Inspector updates in between.
@@ -277,6 +279,26 @@ impl Authored {
     pub(crate) fn draw(&mut self) -> u64 {
         self.drawn += 1;
         self.drawn
+    }
+
+    /// Queues `edit` under `tag`, recording whether it is play-only (`play`).
+    pub(crate) fn push(&mut self, tag: u64, edit: Edit, play: bool) {
+        self.edits.push((tag, edit));
+        if play {
+            self.play_only.push(tag);
+        }
+    }
+
+    /// Drains queued edits as `(tag, edit, play_only)` tuples in submission order.
+    pub(crate) fn take_edits(&mut self) -> Vec<(u64, Edit, bool)> {
+        let play = std::mem::take(&mut self.play_only);
+        std::mem::take(&mut self.edits)
+            .into_iter()
+            .map(|(tag, edit)| {
+                let is_play = play.contains(&tag);
+                (tag, edit, is_play)
+            })
+            .collect()
     }
 }
 
@@ -903,5 +925,51 @@ mod tests {
             panic!("a variant");
         };
         assert_eq!(fields, [("author".into(), Value::String("gg".to_owned()))]);
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn authored_push_and_take_edits_preserve_play_only_flags() {
+        let (_world, id) = world();
+        let mut authored = Authored::default();
+        let t1 = authored.draw();
+        let t2 = authored.draw();
+        let t3 = authored.draw();
+        authored.push(
+            t1,
+            Edit::Apply {
+                author: "inspector".to_owned(),
+                operations: vec![set(id, 1.0)],
+            },
+            false,
+        );
+        authored.push(
+            t2,
+            Edit::Amend {
+                author: "inspector".to_owned(),
+                gesture: 10,
+                operations: vec![set(id, 2.0)],
+            },
+            true,
+        );
+        authored.push(
+            t3,
+            Edit::Undo {
+                author: "inspector".to_owned(),
+                force: false,
+            },
+            false,
+        );
+        assert_eq!(authored.play_only, vec![t2]);
+        let drained = authored.take_edits();
+        assert_eq!(drained.len(), 3);
+        assert_eq!(drained[0].0, t1);
+        assert!(!drained[0].2);
+        assert_eq!(drained[1].0, t2);
+        assert!(drained[1].2);
+        assert_eq!(drained[2].0, t3);
+        assert!(!drained[2].2);
+        assert!(authored.edits.is_empty());
+        assert!(authored.play_only.is_empty());
     }
 }

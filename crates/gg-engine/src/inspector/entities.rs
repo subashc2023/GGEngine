@@ -12,6 +12,45 @@ use super::inspected::Inspected;
 use super::{DELETE, DUPLICATE, FRAME, Inspector, Pass, RENAME, Renaming};
 use crate::EntityId;
 
+/// Rows of padding above and below the viewport when requesting remote entity slices.
+pub(super) const WINDOW_PAD: usize = 64;
+
+/// Minimum remote slice window size (roots or filtered rows).
+pub(super) const WINDOW: usize = 256;
+
+/// The rows the Entities panel currently views, padded for smooth scrolling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EntitiesView {
+    /// Active component filter (`None` for the hierarchy tree).
+    pub(super) with: Option<String>,
+    /// Root index window (when `with.is_none()`) or filtered row window (when `with.is_some()`).
+    pub(super) window: Range<usize>,
+}
+
+/// A remote Find query submitted on Enter when `world.searches_locally()` is false.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum FindRequest {
+    Id(EntityId),
+    Name {
+        text: String,
+        after: Option<EntityId>,
+        bad_id_error: String,
+    },
+}
+
+/// Pads `shown` by [`WINDOW_PAD`] on both sides with a minimum span of [`WINDOW`].
+fn pad_window(shown: Range<usize>) -> Range<usize> {
+    if shown.is_empty() {
+        return 0..WINDOW;
+    }
+    let start = shown.start.saturating_sub(WINDOW_PAD);
+    let end = shown
+        .end
+        .saturating_add(WINDOW_PAD)
+        .max(start.saturating_add(WINDOW));
+    start..end
+}
+
 /// An entity's row dragged, as egui's drag and drop holds it.
 ///
 /// Dropped on a row, the entity becomes that row's entity's child. Dropped below the rows, it
@@ -85,8 +124,7 @@ impl Inspector {
     /// of edits.
     pub(super) fn entities(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, pass: &mut Pass) {
         pass.cues.read(ui.ctx(), self.has_keys());
-        let (operations, saves) = (&mut pass.operations, &mut pass.saves);
-        self.take_keys(world, ui, operations);
+        self.take_keys(world, ui, &mut pass.operations);
         // Leaves the rename of an entity no longer picked, like Escape does.
         if (self.renaming.as_ref()).is_some_and(|renaming| self.picked != Some(renaming.id)) {
             self.renaming = None;
@@ -99,7 +137,7 @@ impl Inspector {
         let counted = world.count(self.with.as_deref());
         ui.horizontal(|ui| {
             if self.finding {
-                self.find_field(world, ui);
+                self.find_field(world, ui, pass);
                 return;
             }
             let find = glyph_button(ui, Glyph::Find)
@@ -109,7 +147,7 @@ impl Inspector {
             }
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
-                self.header(world, ui, operations);
+                self.header(world, ui, &mut pass.operations);
                 if let Ok(count) = counted {
                     ui.label(match count {
                         1 => "1 entity".to_owned(),
@@ -129,12 +167,15 @@ impl Inspector {
                 return;
             }
         };
+        let (operations, saves) = (&mut pass.operations, &mut pass.saves);
         let height = ui.spacing().interact_size.y;
         let scroll = egui::ScrollArea::vertical();
         // A Shift click's row. The click picks the rows from the active pick's row up to it.
         let mut ranged = None;
+        let mut visible_window = 0..WINDOW;
         if self.with.is_some() {
             scroll.show_rows(ui, height, count, |ui, shown| {
+                visible_window = pad_window(shown.clone());
                 for id in world.page(self.with.as_deref(), shown) {
                     ranged = ranged.or(self.row(world, ui, id, None, operations, saves));
                 }
@@ -146,6 +187,7 @@ impl Inspector {
         } else {
             let tree = Tree::new(world, &self.expanded);
             scroll.show_rows(ui, height, tree.len, |ui, shown| {
+                visible_window = tree.root_window(shown.clone());
                 for (id, depth) in tree.page(world, shown) {
                     let shifted = self.row(world, ui, id, Some(depth), operations, saves);
                     ranged = ranged.or(shifted);
@@ -157,6 +199,10 @@ impl Inspector {
                 self.pick_rows(&rows, to);
             }
         }
+        pass.view = Some(EntitiesView {
+            with: self.with.clone(),
+            window: visible_window,
+        });
         // Nothing is behind the rows, so that a click between two of them doesn't unpick.
         let below = ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::click());
         if below.clicked() {
@@ -173,7 +219,7 @@ impl Inspector {
     ///
     /// The field takes the keys as it opens. Each Enter finds the next match
     /// ([`find`](Self::find)). × and Escape close and empty the field.
-    fn find_field(&mut self, world: &dyn Inspected, ui: &mut egui::Ui) {
+    fn find_field(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, pass: &mut Pass) {
         let right = egui::Layout::right_to_left(egui::Align::Center);
         ui.with_layout(right, |ui| {
             let close = ui.button("×").on_hover_text("Close the Find field");
@@ -186,7 +232,11 @@ impl Inspector {
             }
             let pressed = |key| field.lost_focus() && ui.input(|input| input.key_pressed(key));
             if pressed(egui::Key::Enter) {
-                self.not_found = self.find(world).err();
+                if world.searches_locally() {
+                    self.not_found = self.find(world).err();
+                } else {
+                    self.not_found = self.find_remote(world, pass).err();
+                }
             }
             if close.clicked() || pressed(egui::Key::Escape) {
                 self.finding = false;
@@ -510,7 +560,7 @@ impl Inspector {
     fn arrow(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, id: EntityId, depth: usize) {
         let size = egui::vec2(ui.spacing().indent, ui.spacing().interact_size.y);
         ui.add_space(depth as f32 * size.x);
-        if world.children(id).next().is_none() {
+        if !world.has_children(id) {
             ui.allocate_exact_size(size, egui::Sense::hover());
             return;
         }
@@ -545,6 +595,36 @@ impl Inspector {
         self.pick(id);
         self.open_ancestors(world, id);
         Ok(())
+    }
+
+    /// Submits a Find query against a remote world when full-world local search is disabled.
+    pub(super) fn find_remote(
+        &mut self,
+        world: &dyn Inspected,
+        pass: &mut Pass,
+    ) -> Result<(), String> {
+        let text = self.find.trim().trim_matches('"');
+        match text.parse::<EntityId>() {
+            Ok(id) if world.alive(id) == Some(true) => {
+                self.pick(id);
+                self.open_ancestors(world, id);
+                pass.reveal.push(id);
+                Ok(())
+            }
+            Ok(id) => {
+                pass.find = Some(FindRequest::Id(id));
+                Ok(())
+            }
+            Err(error) if text.is_empty() => Err(error.to_string()),
+            Err(error) => {
+                pass.find = Some(FindRequest::Name {
+                    text: text.to_owned(),
+                    after: self.picked,
+                    bad_id_error: error.to_string(),
+                });
+                Ok(())
+            }
+        }
     }
 }
 
@@ -645,6 +725,20 @@ impl Tree {
         };
         // A root gone since the tree was found leaves the page short.
         places.iter().filter_map(place).collect()
+    }
+
+    /// Maps the visible tree row range `shown` to a padded root-index window for lazy fetching.
+    pub(super) fn root_window(&self, shown: Range<usize>) -> Range<usize> {
+        if self.len == 0 || shown.is_empty() {
+            return 0..WINDOW;
+        }
+        let root_of = |row: usize| match locate(row.min(self.len - 1), &self.spans) {
+            Place::Root(at) => at,
+            Place::Under(span, _) => self.spans[span].0,
+        };
+        let first = root_of(shown.start);
+        let last = root_of(shown.end.saturating_sub(1));
+        pad_window(first..last.saturating_add(1))
     }
 }
 

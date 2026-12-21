@@ -429,24 +429,79 @@ fn paths_lead_to_fields_and_their_hints() {
             Type::Named(types.find("Transform").expect("described"))
         )
     );
-    assert_eq!(at("Transform", "translation.x"), (vec![0, 0], Type::F64));
-    assert_eq!(at("Transform", "scale.z"), (vec![2, 2], Type::F32));
-    assert_eq!(at("Sprite", "rect[1].y"), (vec![2, 1, 1], Type::F32));
+    assert_eq!(
+        at("Transform", "translation.x"),
+        (vec![Step::Part(0), Step::Part(0)], Type::F64)
+    );
+    assert_eq!(
+        at("Transform", "scale.z"),
+        (vec![Step::Part(2), Step::Part(2)], Type::F32)
+    );
+    assert_eq!(
+        at("Transform", "rotation.x"),
+        (vec![Step::Part(1), Step::Euler(0)], Type::F32)
+    );
+    assert_eq!(
+        resolve("Transform", "rotation.y").expect("euler").meta.show,
+        Show::Degrees
+    );
+    assert_eq!(
+        at("Sprite", "rect[1].y"),
+        (vec![Step::Part(2), Step::Part(1), Step::Part(1)], Type::F32)
+    );
     let u16 = Type::Int {
         bits: 16,
         signed: false,
     };
     assert_eq!(
         at("Everything", "pair.0"),
-        (vec![everything("pair"), 0], u16)
+        (vec![Step::Part(everything("pair")), Step::Part(0)], u16)
     );
     assert_eq!(
         at("Everything", "turn"),
-        (vec![everything("turn")], Type::Quat)
+        (vec![Step::Part(everything("turn"))], Type::Quat)
+    );
+    assert_eq!(
+        at("Everything", "turn.z"),
+        (
+            vec![Step::Part(everything("turn")), Step::Euler(2)],
+            Type::F32
+        )
+    );
+    assert_eq!(
+        at("Everything", "maybe.level"),
+        (
+            vec![Step::Part(everything("maybe")), Step::Option, Step::Part(0)],
+            Type::Int {
+                bits: 8,
+                signed: true
+            }
+        )
+    );
+    assert_eq!(
+        at("Everything", "form.Box.size.x"),
+        (
+            vec![
+                Step::Part(everything("form")),
+                Step::Variant("Box".to_owned(), 0),
+                Step::Part(0)
+            ],
+            Type::F32
+        )
+    );
+    assert_eq!(
+        at("Everything", "form.Circle.0"),
+        (
+            vec![
+                Step::Part(everything("form")),
+                Step::Variant("Circle".to_owned(), 0)
+            ],
+            Type::F32
+        )
     );
     // Elements and components keep their field's bounds.
     let list = resolve("Everything", "list[7]").expect("an element");
-    assert_eq!(list.steps, [everything("list"), 7]);
+    assert_eq!(list.steps, [Step::Part(everything("list")), Step::Part(7)]);
     assert_eq!(list.meta.max, Some(Bound::Int(10)));
     assert_eq!(
         resolve("Everything", "angle").expect("a field").meta.show,
@@ -470,8 +525,14 @@ fn paths_lead_to_fields_and_their_hints() {
             "translation.q",
             "whose components are `x`, `y` and `z`",
         ),
-        ("Transform", "rotation.x", "a quaternion, set whole"),
-        ("Sprite", "sampler.x", "an enum, Sampler, set whole"),
+        (
+            "Transform",
+            "rotation.w",
+            "whose Euler angles are `x`, `y` and `z`",
+        ),
+        ("Transform", "rotation.x.y", "which has no `y`"),
+        ("Sprite", "sampler.x", "which has no variant `x`"),
+        ("Sprite", "sampler.LinearClamp", "has no fields"),
         ("Sprite", "rect[2]", "whose elements are `[0]` to `[1]`"),
         ("Sprite", "rect.x", "which has no `x`"),
         (
@@ -479,12 +540,12 @@ fn paths_lead_to_fields_and_their_hints() {
             "spin",
             "its fields are `translation`, `rotation` and `scale`",
         ),
-        (
-            "Everything",
-            "maybe.level",
-            "an option of a struct, Inner, set whole",
-        ),
-        ("Everything", "form.size", "an enum, Form, set whole"),
+        ("Everything", "maybe.nope", "which has no field `nope`"),
+        ("Everything", "form.size", "which has no variant `size`"),
+        ("Everything", "form.Box", "needs a field"),
+        ("Everything", "form.Point", "has no fields"),
+        ("Everything", "form.Box.nope", "which has no field `nope`"),
+        ("Everything", "form.Circle[0]", "which has no `[0]`"),
         ("Everything", "on.x", "a bool, which has no `x`"),
         ("Everything", "[0]", "which has no `[0]`"),
     ] {
@@ -504,11 +565,32 @@ fn paths_lead_to_fields_and_their_hints() {
         "rect[1]y",
         " rect",
         "re-ct",
+        "form.Box.",
     ] {
-        let error = resolve("Sprite", path).expect_err(path);
+        let error = resolve("Sprite", path).or_else(|e| {
+            if path.starts_with("form") {
+                resolve("Everything", path)
+            } else {
+                Err(e)
+            }
+        });
+        let error = error.expect_err(path);
         assert_eq!(error.code(), "reflect.bad_path", "{path}: {error}");
         assert!(error.to_string().contains(&format!("`{path}`")), "{error}");
     }
+
+    // Nested Option<Option<Inner>> resolves transparently without a `Some.` prefix.
+    #[derive(Clone, Reflect)]
+    struct NestedOpt {
+        deep: Option<Option<Inner>>,
+    }
+    let mut nested_types = Types::default();
+    let nested_ty = NestedOpt::describe(&mut nested_types).expect("described");
+    let to = super::resolve(&nested_types, &nested_ty, "deep.level").expect("nested option");
+    assert_eq!(
+        to.steps,
+        vec![Step::Part(0), Step::Option, Step::Option, Step::Part(0)]
+    );
 
     // A field's name is any identifier's.
     #[derive(Clone, Reflect)]
@@ -518,7 +600,7 @@ fn paths_lead_to_fields_and_their_hints() {
     let mut types = Types::default();
     let measure = Measure::describe(&mut types).expect("described");
     let to = super::resolve(&types, &measure, "größe").expect("a field");
-    assert_eq!((to.steps, to.ty), (vec![0], Type::F32));
+    assert_eq!((to.steps, to.ty), (vec![Step::Part(0)], Type::F32));
 }
 
 /// `value` read and made again must come back bit for bit.

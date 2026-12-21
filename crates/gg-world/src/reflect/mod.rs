@@ -33,7 +33,10 @@ use crate::{Entity, Font, Model, Prefab};
 use gg_renderer::Texture;
 #[cfg(feature = "dev")]
 pub(crate) use path::resolve_listing_every;
-pub(crate) use path::{Resolved, reach, reach_mut, resolve};
+pub(crate) use path::{
+    Step, missing_variant_part, no_active_variant, none_option, past_end, past_end_len, reach_mut,
+    resolve, wrong_variant,
+};
 
 /// A type's, field's or variant's name. It is borrowed for Rust's types, and owned when read from
 /// text, copied or declared by Luau scripts.

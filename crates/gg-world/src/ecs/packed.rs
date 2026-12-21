@@ -249,6 +249,24 @@ impl World {
         self.build_world(read, opaque, budget)
     }
 
+    /// Like [`load_packed_within`](Self::load_packed_within), but keeps slots named vacant out of
+    /// the free list instead of freeing them.
+    ///
+    /// A server's client restores its initial joined world this way so predicted spawns take the
+    /// same slots as the server before the first state tick arrives.
+    #[doc(hidden)]
+    pub fn load_packed_keeping_vacant_within(
+        &mut self,
+        bytes: &[u8],
+        opaque: bool,
+        budget: &Budget,
+    ) -> Result<Changes> {
+        let _zone = gg_core::zone!();
+        budget.read(bytes.len());
+        let read = read(bytes, budget)?;
+        self.build_world_with(read, opaque, true, budget)
+    }
+
     /// [`load_packed_within`](Self::load_packed_within) unbounded, as tests and probes load.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]

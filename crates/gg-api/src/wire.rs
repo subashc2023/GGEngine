@@ -275,8 +275,8 @@ impl Session {
 
     /// The sessions whose files are in `dir`, with their paths, in name order.
     ///
-    /// None if `dir` can't be read. A file that isn't a session's is skipped, as one being written
-    /// is.
+    /// None if `dir` can't be read. A file not owned by the current user or that isn't a session's
+    /// is skipped without deleting it, as one being written is.
     pub fn list(dir: &Path) -> Vec<(PathBuf, Self)> {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
@@ -287,7 +287,8 @@ impl Session {
                 if path.extension()? != "json" {
                     return None;
                 }
-                let session = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+                let bytes = crate::private::read_owned(&path).ok()??;
+                let session = serde_json::from_slice(&bytes).ok()?;
                 Some((path, session))
             })
             .collect();

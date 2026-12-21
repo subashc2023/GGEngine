@@ -5,15 +5,15 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read as _};
 use std::mem;
 use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
-use super::handshake::Relayed;
+use super::handshake::{Hangup, RefusalBucket, Relayed, Slot};
 use super::path::{self, Change, Path};
 use super::secure::{self, Keys, Opened, Replays, Sealer};
 #[cfg(test)]
@@ -94,6 +94,29 @@ const MOST_PACKETS: usize = 4096;
 /// [`Reads::waiting`]. The main thread wakes it as it takes them.
 const PARKED: Duration = Duration::from_millis(10);
 
+/// Recycled text buffers kept in [`Outbox::spares`], and the largest capacity kept for reuse.
+const MAX_SPARE_STRINGS: usize = 16;
+const MAX_SPARE_CAPACITY: usize = 4096;
+
+/// Recycled packet buffers kept on [`Link`] for [`secure::open_packet_into`].
+const MAX_SPARE_PACKETS: usize = 32;
+
+/// Bounded wait and byte cap for draining trailing peer bytes after `Shutdown::Write` on a
+/// refused link, preventing a Windows TCP RST before the peer reads the refusal line.
+const REFUSE_LINGER: Duration = Duration::from_millis(500);
+const REFUSE_DRAIN: usize = 64 << 10;
+
+/// Shared outbound queue and recycled string buffers between the main thread and `gg-net-write`.
+struct Outbox {
+    queue: VecDeque<Sent>,
+    spares: Vec<String>,
+    closed: bool,
+    refused: bool,
+    stopped: bool,
+    /// Handshake slot held until a refused link finishes its [`REFUSE_LINGER`] teardown.
+    slot: Option<Slot>,
+}
+
 /// What a link's writing thread writes: a text of its own, or one it shares with other links, such
 /// as a world a server sends clients that see alike.
 pub(super) enum Sent {
@@ -128,6 +151,9 @@ fn line_bytes(line: &str) -> usize {
     line.len() + size_of::<(Instant, String)>()
 }
 
+/// Shared outbox queue and condvar between the main thread and `gg-net-write`.
+type SharedOutbox = Arc<(Mutex<Outbox>, Condvar)>;
+
 /// A connection to the other peer.
 ///
 /// It has a thread each to write and read its stream, so a slow link never holds the main thread.
@@ -138,16 +164,22 @@ pub(super) struct Link {
     /// `unsent` is the bytes sent that it hasn't written yet, at most `most_unsent`:
     /// [`MOST_UNSENT`] but in tests. `overfull` is the bytes a text refused for passing it would
     /// have taken there.
-    to: Sender<Sent>,
+    outbox: SharedOutbox,
     unwritten: Receiver<io::Error>,
     unsent: Arc<AtomicUsize>,
     pub(super) most_unsent: usize,
     overfull: Option<usize>,
     /// The lines read, and the reading thread, which [`take`](Self::take) wakes as it takes them.
+    ///
+    /// `reader_refused` silences the reading thread during refusal teardown, and `hello_came`
+    /// switches its `net.bad_line` warning out of the pre-hello refusal rate bucket once the
+    /// hello succeeds.
     from: Receiver<String>,
     waiting: Arc<Waiting>,
     reads: Reads,
     reader: Thread,
+    reader_refused: Arc<AtomicBool>,
+    hello_came: Arc<AtomicBool>,
     peer: Option<SocketAddr>,
     /// When a line or packet last came. Past [`Link::silence`], the link is lost.
     ///
@@ -210,9 +242,10 @@ pub(super) struct Link {
     plain: Vec<u8>,
     pub(super) sealed: Vec<u8>,
     forged: bool,
-    /// What came, each held until due (`--link`).
+    /// What came, each held until due (`--link`), and recycled packet buffers.
     lines: VecDeque<(Instant, String)>,
     packets: Vec<(Instant, Vec<u8>)>,
+    spare_packets: Vec<Vec<u8>>,
     /// When this peer last sent its packets.
     pub(super) sent: Option<Instant>,
     /// Whether a packet couldn't be sent or read, each warned once a link.
@@ -242,13 +275,24 @@ pub(super) struct Link {
     pub(super) ahead: f64,
 }
 
+impl Drop for Link {
+    fn drop(&mut self) {
+        {
+            let mut outbox = self.outbox.0.lock().unwrap_or_else(PoisonError::into_inner);
+            outbox.closed = true;
+        }
+        self.outbox.1.notify_one();
+        self.reader.unpark();
+    }
+}
+
 impl Link {
     /// Starts a link on `stream`, with its threads and socket.
     ///
     /// - One thread reads `stream`'s lines, in frames the handshake's `keys` open, as `reads` lets
     ///   it. It ends at an invalid line (such as one past `reads.line`), a frame that doesn't open,
     ///   the connection's end, twice [`LOST`] with nothing come, and [`LOST`] waiting for the main
-    ///   thread to take its lines.
+    ///   thread to take its lines. Pre-hello `net.bad_line` warnings share `refusals` when given.
     /// - Another thread runs [`write_from`]. It says the run is there while [`take`](Self::take)
     ///   runs, or while frames are held for what isn't a hang ([`api::frames_held`]).
     /// - It binds the socket. The main thread reads the socket each frame without waiting.
@@ -257,6 +301,10 @@ impl Link {
     /// ([`hello_came`](Self::hello_came)). A `relayed` link sends its packets through the relay.
     /// The link reads the time from `clock`. The reading thread reads `first` before `stream`:
     /// what the handshake already read ([`secure::first_frame`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is an independent link configuration owned by the caller"
+    )]
     pub(super) fn new(
         stream: TcpStream,
         first: Vec<u8>,
@@ -265,6 +313,7 @@ impl Link {
         relayed: Option<Relayed>,
         clock: Clock,
         reads: Reads,
+        refusals: Option<RefusalBucket>,
     ) -> std::io::Result<Self> {
         let udp = UdpSocket::bind(SocketAddr::new(stream.local_addr()?.ip(), 0))?;
         udp.set_nonblocking(true)?;
@@ -288,7 +337,7 @@ impl Link {
             held,
         };
         let unsent = Arc::new(AtomicUsize::new(0));
-        let (to, unwritten) = write_from(
+        let (outbox, unwritten) = write_from(
             stream.try_clone()?,
             Arc::clone(&keys),
             written,
@@ -303,12 +352,22 @@ impl Link {
         let (lines, from) = mpsc::channel();
         let waiting = Arc::new(Waiting::default());
         let shared = Arc::clone(&waiting);
+        let reader_refused = Arc::new(AtomicBool::new(false));
+        let hello_came = Arc::new(AtomicBool::new(!accepted));
+        let refused_flag = Arc::clone(&reader_refused);
+        let hello_flag = Arc::clone(&hello_came);
         let reader = thread::Builder::new()
             .name("gg-net".to_owned())
             .spawn(move || {
                 loop {
+                    if refused_flag.load(Ordering::Acquire) {
+                        break;
+                    }
                     match read_line(&mut reader, reads.line) {
                         Ok(Some(line)) => {
+                            if refused_flag.load(Ordering::Acquire) {
+                                break;
+                            }
                             shared.bytes.fetch_add(line_bytes(&line), Ordering::AcqRel);
                             if lines.send(line).is_err() || !room(&shared, reads.waiting) {
                                 break;
@@ -316,12 +375,25 @@ impl Link {
                         }
                         Ok(None) => break,
                         Err(error) => {
-                            if error.kind() == ErrorKind::InvalidData {
-                                warn!(
-                                    code = codes::NET_BAD_LINE.as_str(),
-                                    peer = peer.map(tracing::field::display),
-                                    "Dropping the connection of a peer, client or server: {error}"
-                                );
+                            if !refused_flag.load(Ordering::Acquire)
+                                && error.kind() == ErrorKind::InvalidData
+                            {
+                                let log = if hello_flag.load(Ordering::Acquire) {
+                                    Some(None)
+                                } else if let Some(refusals) = &refusals {
+                                    refusals.log().map(Some)
+                                } else {
+                                    Some(None)
+                                };
+                                if let Some(unlogged) = log {
+                                    warn!(
+                                        code = codes::NET_BAD_LINE.as_str(),
+                                        peer = peer.map(tracing::field::display),
+                                        unlogged,
+                                        "Dropping the connection of a peer, client or server: \
+                                         {error}"
+                                    );
+                                }
                             }
                             break;
                         }
@@ -329,9 +401,13 @@ impl Link {
                 }
             })?;
         let reader = reader.thread().clone();
+        let mut spare_packets = Vec::with_capacity(MAX_SPARE_PACKETS);
+        for _ in 0..8 {
+            spare_packets.push(Vec::with_capacity(MAX_PACKET));
+        }
         let now = clock.now();
         Ok(Self {
-            to,
+            outbox,
             unwritten,
             unsent,
             most_unsent: MOST_UNSENT,
@@ -340,6 +416,8 @@ impl Link {
             waiting,
             reads,
             reader,
+            reader_refused,
+            hello_came,
             peer,
             heard: now,
             unhello: accepted.then_some(now),
@@ -364,8 +442,9 @@ impl Link {
             plain: Vec::with_capacity(MAX_PACKET),
             sealed: Vec::with_capacity(MAX_PACKET),
             forged: false,
-            lines: VecDeque::new(),
-            packets: Vec::new(),
+            lines: VecDeque::with_capacity(16),
+            packets: Vec::with_capacity(16),
+            spare_packets,
             sent: None,
             unsendable: false,
             unreadable: false,
@@ -388,9 +467,52 @@ impl Link {
         self.queue(Sent::Text(text))
     }
 
+    /// Formats whole lines into a recycled buffer and queues them for the writing thread, like
+    /// [`send`](Self::send).
+    pub(super) fn send_with(&mut self, write: impl FnOnce(&mut String)) -> std::io::Result<()> {
+        let mut text = {
+            let mut outbox = self.outbox.0.lock().unwrap_or_else(PoisonError::into_inner);
+            outbox.spares.pop().unwrap_or_default()
+        };
+        text.clear();
+        write(&mut text);
+        self.queue(Sent::Text(text))
+    }
+
     /// Sends `text`, whole lines it shares with other links, like [`send`](Self::send).
     pub(super) fn send_shared(&mut self, text: Arc<String>) -> std::io::Result<()> {
         self.queue(Sent::Shared(text))
+    }
+
+    /// Queues a refusal line and hands connection teardown to the writing thread.
+    ///
+    /// Marks `hangup` refused so dropping it skips `Shutdown::Read`, silences the reading thread,
+    /// and instructs `gg-net-write` to flush the refusal, call `Shutdown::Write`, drain trailing
+    /// bytes within a short cap, and finish with `Shutdown::Both`.
+    pub(super) fn refuse(&mut self, why: &str, hangup: &mut Hangup) {
+        self.refuse_with_slot(why, hangup, None);
+    }
+
+    /// Like [`refuse`](Self::refuse), retaining `slot` in the writing thread until its
+    /// [`REFUSE_LINGER`] teardown finishes so lingering sockets count against handshake caps.
+    pub(super) fn refuse_with_slot(&mut self, why: &str, hangup: &mut Hangup, slot: Option<Slot>) {
+        hangup.refused = true;
+        self.reader_refused.store(true, Ordering::Release);
+        let text = format!("refused {why}\n");
+        let bytes = text.len();
+        let mut outbox = self.outbox.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !outbox.stopped {
+            let unsent = self.unsent.load(Ordering::Acquire);
+            if unsent.saturating_add(bytes) <= self.most_unsent {
+                self.unsent.fetch_add(bytes, Ordering::AcqRel);
+                outbox.queue.push_back(Sent::Text(text));
+            }
+            outbox.slot = slot;
+        }
+        outbox.refused = true;
+        outbox.closed = true;
+        drop(outbox);
+        self.outbox.1.notify_one();
     }
 
     fn queue(&mut self, sent: Sent) -> std::io::Result<()> {
@@ -405,10 +527,18 @@ impl Link {
             );
             return Err(io::Error::other(why));
         }
+        let mut outbox = self.outbox.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if outbox.stopped {
+            return Err(io::Error::new(
+                ErrorKind::BrokenPipe,
+                "the link no longer writes to it",
+            ));
+        }
         self.unsent.fetch_add(bytes, Ordering::AcqRel);
-        self.to
-            .send(sent)
-            .map_err(|_| io::Error::new(ErrorKind::BrokenPipe, "the link no longer writes to it"))
+        outbox.queue.push_back(sent);
+        drop(outbox);
+        self.outbox.1.notify_one();
+        Ok(())
     }
 
     /// The bytes sent that the writing thread hasn't written yet.
@@ -519,7 +649,7 @@ impl Link {
         let Some(challenge) = hex.then(|| u64::from_str_radix(rest, 16).ok()).flatten() else {
             return Err(format!("the other end's `heard` isn't one: heard {rest}"));
         };
-        self.path.echoed(challenge);
+        self.path.echoed(challenge, self.clock.now());
         Ok(())
     }
 
@@ -540,6 +670,15 @@ impl Link {
                 trip_ms,
                 "The link's packets go direct to the other end, at {at}, past the relay"
             ),
+            Change::Stopped if self.relayed.is_none() => warn!(
+                code = codes::NET_LINK.as_str(),
+                direct_sent,
+                direct_came,
+                trip_ms,
+                "Stopped sending packets to the other end: its address didn't confirm consent \
+                 within {} s",
+                path::CONSENT_EXPIRY.as_secs()
+            ),
             Change::Stopped => info!(
                 code = codes::NET_RELAYED.as_str(),
                 relayed_sent,
@@ -550,6 +689,15 @@ impl Link {
                 "The link's packets go through the relay again: none came direct from an address \
                  the other end proved for {} ms, or the other end had none; probing again for {} s",
                 self.path.quiet().as_millis(),
+                path::PUNCH.as_secs()
+            ),
+            Change::Unpunched if self.relayed.is_none() => warn!(
+                code = codes::NET_LINK.as_str(),
+                direct_sent,
+                direct_came,
+                trip_ms,
+                "Stopped probing the other end's packet port: it never answered within {} s, so \
+                 packets won't go there",
                 path::PUNCH.as_secs()
             ),
             Change::Unpunched => info!(
@@ -568,6 +716,7 @@ impl Link {
 
     pub(super) fn hello_came(&mut self) {
         self.unhello = None;
+        self.hello_came.store(true, Ordering::Release);
     }
 
     pub(super) fn port(&self) -> u16 {
@@ -649,6 +798,22 @@ impl Link {
         now: Instant,
     ) -> (Vec<String>, Vec<Vec<u8>>, Option<String>) {
         let (mut lines, mut packets) = (Vec::new(), Vec::new());
+        let lost = self.take_into(buffer, conditions, random, now, &mut lines, &mut packets);
+        (lines, packets, lost)
+    }
+
+    /// Like [`take`](Self::take), appending into caller-owned `lines` and `packets` buffers so
+    /// steady-state turns reuse their allocations. Return `packets` via
+    /// [`recycle_packets`](Self::recycle_packets) once processed.
+    pub(super) fn take_into(
+        &mut self,
+        buffer: &mut [u8],
+        conditions: Option<Conditions>,
+        random: &mut u64,
+        now: Instant,
+        lines: &mut Vec<String>,
+        packets: &mut Vec<Vec<u8>>,
+    ) -> Option<String> {
         let mut closed = false;
         let latency = conditions.map_or(Duration::ZERO, |link| link.latency);
         self.turns.fetch_add(1, Ordering::Relaxed);
@@ -665,24 +830,27 @@ impl Link {
                 }
             }
         }
+        let had_lines = lines.len();
         while let Some((_, line)) = self.lines.pop_front_if(|(due, _)| *due <= now) {
             self.waiting
                 .bytes
                 .fetch_sub(line_bytes(&line), Ordering::AcqRel);
             lines.push(line);
         }
-        if !lines.is_empty() {
+        if lines.len() > had_lines {
             self.reader.unpark();
         }
         self.bind(now);
         self.receive(buffer, conditions, random, now);
         self.traffic.count(self.clock(now) / 1000);
         self.say_where();
-        self.packets.sort_by_key(|(due, _)| *due);
+        if !self.packets.is_sorted_by_key(|(due, _)| *due) {
+            self.packets.sort_by_key(|(due, _)| *due);
+        }
         let due = self.packets.partition_point(|(due, _)| *due <= now);
         packets.extend(self.packets.drain(..due).map(|(_, packet)| packet));
         // Lost once what came before has been read.
-        let lost = if !self.lines.is_empty() {
+        if !self.lines.is_empty() {
             None
         } else if let Ok(error) = self.unwritten.try_recv() {
             Some(format!("can't write to it: {error}"))
@@ -710,8 +878,22 @@ impl Link {
             Some(format!("it said no hello within {} s", HELLO.as_secs()))
         } else {
             None
-        };
-        (lines, packets, lost)
+        }
+    }
+
+    /// Returns processed packet buffers to this link's spare pool for reuse by
+    /// [`receive`](Self::receive).
+    pub(super) fn recycle_packets(&mut self, packets: &mut Vec<Vec<u8>>) {
+        for packet in packets.drain(..) {
+            self.recycle_packet(packet);
+        }
+    }
+
+    fn recycle_packet(&mut self, mut packet: Vec<u8>) {
+        if self.spare_packets.len() < MAX_SPARE_PACKETS && packet.capacity() <= MAX_PACKET {
+            packet.clear();
+            self.spare_packets.push(packet);
+        }
     }
 
     /// Takes the packets from the other peer's socket, read through `buffer`.
@@ -766,10 +948,15 @@ impl Link {
                         self.traffic.taken[RELAYED].add(size);
                         continue;
                     }
-                    let opened = secure::open_packet(&self.keys, &buffer[..size]);
-                    let fresh = opened.filter(|(nonce, _)| self.replays.fresh(*nonce));
+                    let mut text = self
+                        .spare_packets
+                        .pop()
+                        .unwrap_or_else(|| Vec::with_capacity(MAX_PACKET));
+                    let opened = secure::open_packet_into(&self.keys, &buffer[..size], &mut text);
+                    let fresh = opened.filter(|nonce| self.replays.fresh(*nonce));
                     // Each packet's text follows its byte.
-                    let Some((_, mut text)) = fresh.filter(|(_, text)| !text.is_empty()) else {
+                    if fresh.is_none() || text.is_empty() {
+                        self.recycle_packet(text);
                         if usual && !mem::replace(&mut self.forged, true) {
                             warn!(
                                 code = codes::NET_FORGED.as_str(),
@@ -780,13 +967,14 @@ impl Link {
                             );
                         }
                         continue;
-                    };
+                    }
                     let byte = text.remove(0);
                     let hears_direct = byte & HEARS != 0;
                     let mut due = now;
                     if let Some(conditions) = conditions {
                         if unit(random) < conditions.loss {
                             self.traffic.lost += 1;
+                            self.recycle_packet(text);
                             continue;
                         }
                         due += conditions.latency + conditions.jitter.mul_f64(unit(random));
@@ -808,9 +996,13 @@ impl Link {
                                     clippy::let_underscore_must_use,
                                     reason = "a failed write loses the link at its next take"
                                 )]
-                                let _ = self.send(format!("heard {challenge:016x}\n"));
+                                let _ = self.send_with(|out| {
+                                    writeln!(out, "heard {challenge:016x}")
+                                        .expect("a string takes any text");
+                                });
                             }
                         }
+                        self.recycle_packet(text);
                         continue;
                     }
                     if relayed {
@@ -900,7 +1092,7 @@ impl Link {
     /// - The smoothed round trip and its deviation, if timed.
     ///
     /// IP and UDP headers aren't counted: some 28 bytes a packet over IPv4.
-    pub(super) fn ended(&self, whose: &str) {
+    pub(super) fn ended(&self, whose: &str, unlogged: Option<u64>) {
         let seconds = (self.clock.now()).saturating_duration_since(self.made);
         let seconds = seconds.as_secs_f64();
         let traffic = &self.traffic;
@@ -947,6 +1139,7 @@ impl Link {
             relayed_taken,
             trip_ms,
             trip_deviation_ms,
+            unlogged,
             "The link to {whose} ended after {seconds:.1} s. It sent {bytes_sent} bytes, \
              {per_second_sent} a second on average and {busiest_sent} in its busiest second: \
              {stream_sent} on the stream, and {packet_bytes_sent} in {packets_sent} packets, \
@@ -968,34 +1161,51 @@ struct Presence {
     held: fn() -> bool,
 }
 
-/// Starts the thread that writes to `stream` what's sent through the returned channel.
+/// Starts the thread that writes to `stream` what's queued in the returned [`Outbox`].
 ///
 /// Each text is written whole and in order, sealed under `keys` ([`Sealer`]), and its bytes are
-/// added to `written`. Once written, or failed, its bytes leave `unsent`, and a shared text is let
-/// go of. The thread writes `k` after [`KEEP`] with nothing else, if the main thread
-/// took what came since the last `k` or frames are held ([`Presence`]). So the other end hears
-/// from this one while the main thread is busy for less than [`LOST`] (restoring a world), or held
-/// (stopped at a breakpoint, minimized, loading). It loses this one once the main thread hangs, as
-/// `ping` tells a hang. Also returns where the error that stopped the thread comes.
+/// added to `written`. Once written, its bytes leave `unsent`, a shared text is let go of, and a
+/// small owned `String` is recycled into [`Outbox::spares`]. The thread writes `k` after [`KEEP`]
+/// with nothing else, if the main thread took what came since the last `k` or frames are held
+/// ([`Presence`]). So the other end hears from this one while the main thread is busy for less
+/// than [`LOST`] (restoring a world), or held (stopped at a breakpoint, minimized, loading). It
+/// loses this one once the main thread hangs, as `ping` tells a hang. Also returns where the error
+/// that stopped the thread comes.
 ///
-/// Once the channel closes (the link dropped) and what was sent is written, it shuts the
-/// connection's sending side. The other end reads what was sent, such as a refusal's why, then the
-/// end. At a failed write, such as one that can't go on for [`LOST`], it shuts both sides.
-///
-/// As the link drops, the run's hangup shuts the connection ([`Hangup`](super::handshake::Hangup)).
-/// It shuts both sides, so what this thread has left to write fails, and the thread ends. A
-/// refused link's hangup shuts only the receiving side, so this thread still writes the refusal.
-/// On Windows, what comes after the receiving side shuts resets the connection, such as a relayed
-/// joiner's `at` line, and the other end may then lose the refusal.
+/// Once the outbox closes (the link dropped) and its queue drains, the thread calls
+/// `Shutdown::Write` so the peer reads what was sent before EOF. When the link was refused, it
+/// drains incoming bytes within [`REFUSE_LINGER`] and [`REFUSE_DRAIN`] so trailing peer bytes
+/// (such as a relayed joiner's `at` line) don't trigger a Windows TCP reset before the peer reads
+/// the refusal, then finishes with `Shutdown::Both`. At a failed write, it shuts both sides.
 fn write_from(
     stream: TcpStream,
     keys: Arc<Keys>,
     written: Arc<AtomicU64>,
     unsent: Arc<AtomicUsize>,
     presence: Presence,
-) -> io::Result<(Sender<Sent>, Receiver<io::Error>)> {
-    let (to, texts) = mpsc::channel::<Sent>();
+) -> io::Result<(SharedOutbox, Receiver<io::Error>)> {
+    let mut spares = Vec::with_capacity(MAX_SPARE_STRINGS);
+    for _ in 0..4 {
+        spares.push(String::with_capacity(64));
+    }
+    let outbox = Arc::new((
+        Mutex::new(Outbox {
+            queue: VecDeque::with_capacity(16),
+            spares,
+            closed: false,
+            refused: false,
+            stopped: false,
+            slot: None,
+        }),
+        Condvar::new(),
+    ));
+    let shared = Arc::clone(&outbox);
     let (failed, unwritten) = mpsc::channel();
+    enum Next {
+        Send(Sent),
+        Keep,
+        Close { refused: bool, slot: Option<Slot> },
+    }
     thread::Builder::new()
         .name("gg-net-write".to_owned())
         .spawn(move || {
@@ -1006,30 +1216,79 @@ fn write_from(
             };
             let mut turns = presence.turns.load(Ordering::Relaxed);
             loop {
-                let wrote = match texts.recv_timeout(KEEP) {
-                    Ok(sent) => {
-                        let text = sent.text().as_bytes();
-                        let wrote = sealer.write(&mut out, text);
-                        unsent.fetch_sub(text.len(), Ordering::AcqRel);
-                        wrote
-                    }
-                    Err(RecvTimeoutError::Timeout) => {
-                        let now = presence.turns.load(Ordering::Relaxed);
-                        if mem::replace(&mut turns, now) == now && !(presence.held)() {
+                let next = {
+                    let mut guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut deadline = Instant::now() + KEEP;
+                    loop {
+                        if let Some(sent) = guard.queue.pop_front() {
+                            break Next::Send(sent);
+                        }
+                        if guard.closed {
+                            break Next::Close {
+                                refused: guard.refused,
+                                slot: guard.slot.take(),
+                            };
+                        }
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            let now = presence.turns.load(Ordering::Relaxed);
+                            if mem::replace(&mut turns, now) != now || (presence.held)() {
+                                break Next::Keep;
+                            }
+                            deadline = Instant::now() + KEEP;
                             continue;
                         }
-                        sealer.write(&mut out, b"k\n")
+                        let (g, _) = shared
+                            .1
+                            .wait_timeout(guard, left)
+                            .unwrap_or_else(PoisonError::into_inner);
+                        guard = g;
                     }
-                    Err(RecvTimeoutError::Disconnected) => {
+                };
+                let wrote = match next {
+                    Next::Send(sent) => {
+                        let text = sent.text().as_bytes();
+                        let len = text.len();
+                        let wrote = sealer.write(&mut out, text);
+                        unsent.fetch_sub(len, Ordering::AcqRel);
+                        if let Sent::Text(mut text) = sent
+                            && text.capacity() <= MAX_SPARE_CAPACITY
+                        {
+                            text.clear();
+                            let mut guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                            if !guard.closed && guard.spares.len() < MAX_SPARE_STRINGS {
+                                guard.spares.push(text);
+                            }
+                        }
+                        wrote
+                    }
+                    Next::Keep => sealer.write(&mut out, b"k\n"),
+                    Next::Close { refused, slot } => {
                         #[expect(
                             clippy::let_underscore_must_use,
                             reason = "the connection is being closed, and may have gone"
                         )]
                         let _ = out.stream.shutdown(Shutdown::Write);
+                        if refused {
+                            drain(&mut out.stream, REFUSE_LINGER, REFUSE_DRAIN);
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "the connection is being closed, and may have gone"
+                            )]
+                            let _ = out.stream.shutdown(Shutdown::Both);
+                        }
+                        drop(slot);
                         return;
                     }
                 };
                 if let Err(error) = wrote {
+                    {
+                        let mut guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard.stopped = true;
+                        guard.queue.clear();
+                        guard.spares.clear();
+                        guard.slot = None;
+                    }
                     #[expect(
                         clippy::let_underscore_must_use,
                         reason = "the link may have been dropped, and then nothing reads the error"
@@ -1044,7 +1303,33 @@ fn write_from(
                 }
             }
         })?;
-    Ok((to, unwritten))
+    Ok((outbox, unwritten))
+}
+
+/// Drains incoming bytes from `stream` after `Shutdown::Write` on a refused link, bounded by
+/// `linger` and `limit`, so trailing bytes do not elicit a TCP RST before the peer reads the
+/// refusal line.
+fn drain(stream: &mut TcpStream, linger: Duration, limit: usize) {
+    let until = Instant::now() + linger;
+    let mut buf = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < limit {
+        let Some(left) = until.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => drained = drained.saturating_add(n),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                break;
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 /// A stream that adds the bytes read or written, sealed, to `bytes`.

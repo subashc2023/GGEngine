@@ -671,11 +671,15 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
         t->nodemask8 = cast_byte((1 << lsizenode) - 1);
         t->lastfree = nhsize; // all positions are free
 
+        // GG: live keys re-inserted during element migration, owed once done
+        uint64_t ggreinserted = 0;
+
         // re-insert elements from vanishing array slice
         for (int i = nasize; i < oldsizearray; i++)
         {
             if (!ttisnil(&oldarray[i]))
             {
+                ggreinserted++; // GG: count live key put in again
                 TValue ok;
                 setnvalue(&ok, cast_num(i + 1));
                 if (DFFlag::LuauSplitTableLookups)
@@ -696,6 +700,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
             LuaNode* old = oldnode + i;
             if (!ttisnil(gval(old)))
             {
+                ggreinserted++; // GG: count live key put in again
                 TValue ok;
                 getnodekey(L, &ok, old);
 
@@ -722,6 +727,9 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
         if (oldnode != dummynode)
             luaM_freearray(L, oldnode, oldsizenode, LuaNode, t->memcat);
 
+        if (ggreinserted > 0) // GG: owe for each live key put in again
+            gg_owe(L, ggreinserted * GG_REINSERTED_INTERRUPTS);
+
         return;
     }
 
@@ -734,6 +742,8 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
     setnodevector(L, t, nhsize);
     // used for the migration check at the end
     LuaNode* nnew = t->node;
+    // GG: live keys re-inserted during element migration, owed once done
+    uint64_t ggreinserted = 0;
     if (nasize < oldasize)
     { // array part must shrink?
         if (FFlag::LuauTableArrayShrinkOrder)
@@ -753,6 +763,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
             {
                 if (!ttisnil(&oldarray[i]))
                 {
+                    ggreinserted++; // GG: count live key put in again
                     TValue ok;
                     setnvalue(&ok, cast_num(i + 1));
                     if (DFFlag::LuauSplitTableLookups)
@@ -777,6 +788,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
             {
                 if (!ttisnil(&t->array[i]))
                 {
+                    ggreinserted++; // GG: count live key put in again
                     TValue ok;
                     setnvalue(&ok, cast_num(i + 1));
 
@@ -803,6 +815,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
         LuaNode* old = nold + i;
         if (!ttisnil(gval(old)))
         {
+            ggreinserted++; // GG: count live key put in again
             TValue ok;
             getnodekey(L, &ok, old);
 
@@ -823,6 +836,9 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
 
     if (nold != dummynode)
         luaM_freearray(L, nold, twoto(oldhsize), LuaNode, t->memcat); // free old array
+
+    if (ggreinserted > 0) // GG: owe for each live key put in again
+        gg_owe(L, ggreinserted * GG_REINSERTED_INTERRUPTS);
 }
 
 static int adjustasize_DEPRECATED(LuaTable* t, int size, const TValue* ek)

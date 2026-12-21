@@ -59,7 +59,10 @@ impl Lockstep {
             }
         }
         let hash = world.hash();
-        self.send(format!("h {tick} {hash}\n"));
+        self.send_with(|out| {
+            use std::fmt::Write as _;
+            writeln!(out, "h {tick} {hash}").expect("a string takes any text");
+        });
         self.hashes[0].insert(tick, hash);
         self.compare();
     }
@@ -71,7 +74,8 @@ impl Lockstep {
     /// joiner keeps its own until the host's comes.
     pub(super) fn compare(&mut self) {
         if self.parted {
-            self.hashes = Default::default();
+            self.hashes[0].clear();
+            self.hashes[1].clear();
             return;
         }
         let hosts = self.hosts();
@@ -109,10 +113,10 @@ impl Lockstep {
         // Drop worlds whose hashes went, but keep the one after the parting tick.
         let first = self.hashes[0].first_key_value().map(|(&tick, _)| tick);
         let mut kept = None;
-        while let Some(world) = self.worlds.first_entry()
-            && first.is_none_or(|first| *world.key() < first)
+        while let Some((&tick, _)) = self.worlds.first_key_value()
+            && first.is_none_or(|first| tick < first)
         {
-            let (tick, world) = world.remove_entry();
+            let (tick, world) = self.worlds.pop_first().expect("it has a first");
             if parted == Some(tick) {
                 kept = Some(world);
             } else {

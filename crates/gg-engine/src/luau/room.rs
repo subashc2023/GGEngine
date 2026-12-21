@@ -43,7 +43,10 @@ use crate::audio::Queue;
 use crate::codes;
 use crate::ecs::{ComponentId, Measured};
 use crate::net::MAX_WORLD;
-use crate::{Entity, FogOfWar, NavMeshVolume, NavMeshVolume2D, TileMap, Transform, World};
+use crate::{
+    Entity, FogOfWar, MeshCollider3D, ModelRoot, NavMeshVolume, NavMeshVolume2D, Physics2D,
+    Physics3D, RigidBody2D, RigidBody3D, TileMap, Transform, World,
+};
 
 /// What the world's measures keep between runs, which a context's mods share
 /// ([`Hosts`](super::Hosts)): they measure one world.
@@ -189,11 +192,47 @@ const NAV_MAX_COLUMNS: u64 = 1 << 22;
 /// Maximum navmesh height levels baked (mirrors `gg_sim::navigation::bake::MAX_LEVELS`).
 const NAV_MAX_LEVELS: u64 = u16::MAX as u64 - 2;
 
-/// What `world` measures, with what [`beside`] and [`extra_bytes`] count.
+/// Bytes counted per triangle in a [`MeshCollider3D`]'s trimesh (mirrors `dim3::MADE_TRIANGLE`).
+const MESH_TRIANGLE_BYTES: u64 = 768;
+
+/// Deterministic 64-bit per-row `String` header bytes for `Physics2D`'s cloned [`TileMap`] copy.
+const TILE_ROW_BYTES: u64 = 24;
+
+/// Deterministic 64-bit per-entry `Tile` struct bytes for `Physics2D`'s cloned [`TileMap`] legend.
+const TILE_ENTRY_BYTES: u64 = 128;
+
+/// Deterministic 64-bit CSR band offset (`u32`) bytes in `TileColliders::starts`.
+const TILE_BAND_BYTES: u64 = 4;
+
+/// Deterministic 64-bit chunk slot (`Option<ColliderHandle>`) bytes in `TileColliders::chunks`.
+const TILE_CHUNK_SLOT_BYTES: u64 = 16;
+
+/// Deterministic 64-bit per-solid-chunk collider bytes (mirrors `dim2::MADE_COLLIDER`).
+const TILE_CHUNK_COLLIDER_BYTES: u64 = 1536;
+
+/// Deterministic 64-bit per-merged-box bytes in a chunk's compound shape (mirrors `dim2::MADE_PART`).
+const TILE_BOX_BYTES: u64 = 1024;
+
+/// Tiles across and down each tile-map collider chunk (mirrors `dim2::tiles::CHUNK`).
+const TILE_CHUNK_SIDE: usize = 32;
+
+/// Dynamic 2D and 3D physics state bytes not covered by per-component measures.
+fn physics_state_bytes(world: &World) -> u64 {
+    let p2d = world
+        .resource::<Physics2D>()
+        .map_or(0, Physics2D::state_bytes);
+    let p3d = world
+        .resource::<Physics3D>()
+        .map_or(0, Physics3D::state_bytes);
+    p2d.saturating_add(p3d)
+}
+
+/// What `world` measures, with [`beside`], [`physics_state_bytes`] and [`extra_bytes`].
 fn measured(world: &World, kept: &mut Measured) -> u64 {
     world
         .measure(kept)
         .saturating_add(beside(world))
+        .saturating_add(physics_state_bytes(world))
         .saturating_add(extra_bytes(world))
 }
 
@@ -207,8 +246,9 @@ pub(crate) fn beside(world: &World) -> u64 {
     saves.saturating_add(queued).saturating_add(scene)
 }
 
-/// Unmade fog grids and navmesh volume columns across `world` that depend on sibling components or
-/// transforms and therefore cannot be charged by a single component's `made_bytes`.
+/// Unmade fog grids, navmesh volume columns, mesh collider trimeshes, and tile-map physics copies
+/// across `world` that depend on sibling components or transforms and therefore cannot be charged
+/// by a single component's `made_bytes`.
 fn extra_bytes(world: &World) -> u64 {
     let mut total = 0u64;
     if world.component::<FogOfWar>().is_some() && world.component::<TileMap>().is_some() {
@@ -225,6 +265,283 @@ fn extra_bytes(world: &World) -> u64 {
         for (entity, _) in world.query::<(Entity, &NavMeshVolume2D)>() {
             total = total.saturating_add(navmesh_bytes_2d(world, entity));
         }
+    }
+    if world.component::<RigidBody3D>().is_some()
+        && world.component::<MeshCollider3D>().is_some()
+        && world.component::<ModelRoot>().is_some()
+    {
+        for (_, _, root) in world.query::<(&RigidBody3D, &MeshCollider3D, &ModelRoot)>() {
+            total = total.saturating_add(mesh_collider_bytes(world, *root));
+        }
+    }
+    if world.component::<RigidBody2D>().is_some() && world.component::<TileMap>().is_some() {
+        for (_, map) in world.query::<(&RigidBody2D, &TileMap)>() {
+            total = total.saturating_add(tile_map_body_bytes(map));
+        }
+    }
+    total
+}
+
+/// Trimesh bytes for a [`RigidBody3D`] with [`MeshCollider3D`] and [`ModelRoot`].
+fn mesh_collider_bytes(world: &World, root: ModelRoot) -> u64 {
+    let triangles = world
+        .assets()
+        .nodes(root.0)
+        .map_or(0, |nodes| nodes.triangle_count() as u64);
+    triangles.saturating_mul(MESH_TRIANGLE_BYTES)
+}
+
+/// Counts maximal horizontal 1-runs in `curr` that do not match an identical run in `prev`.
+///
+/// Each unmatched run opens a new merged rectangle in `TileMap::solid_rects`, so summing this
+/// across a chunk's rows (with `prev = 0` on row 0) equals the chunk's exact box count.
+fn new_solid_runs(curr: u32, prev: u32) -> u32 {
+    let c = u64::from(curr);
+    let p = u64::from(prev);
+    let c_starts = c & !(c << 1);
+    let p_starts = p & !(p << 1);
+    let c_ends = c & !(c >> 1);
+    let p_ends = p & !(p >> 1);
+    let same_start = c_starts & p_starts;
+    let same_end = c_ends & p_ends;
+    let both = c & p;
+    let carry_out = (both + same_start) & !both;
+    let matched = (carry_out & (same_end << 1)).count_ones();
+    c_starts.count_ones() - matched
+}
+
+/// Per-band physics stats for one 32-row chunk band of a [`TileMap`].
+struct BandBody {
+    /// UTF-8 byte length across all rows in this band (part of `Physics2D`'s cloned copy).
+    row_bytes: u64,
+    /// Chunk slots in this band (`ceil(max_row_chars / 32)`).
+    slots: u64,
+    /// Chunks in this band containing at least one solid tile.
+    solid_chunks: u64,
+    /// Merged solid rectangles across this band's chunks.
+    boxes: u64,
+}
+
+impl BandBody {
+    /// Bytes contributed by this band beyond the per-map CSR header and fixed row headers.
+    fn bytes(&self) -> u64 {
+        self.row_bytes
+            .saturating_add(self.slots.saturating_mul(TILE_CHUNK_SLOT_BYTES))
+            .saturating_add(self.solid_chunks.saturating_mul(TILE_CHUNK_COLLIDER_BYTES))
+            .saturating_add(self.boxes.saturating_mul(TILE_BOX_BYTES))
+    }
+}
+
+/// Computes [`BandBody`] for one 32-row chunk band, using stack buffers up to `STACK_CHUNKS`
+/// chunks wide and reusing `prev_vec`/`solid_vec` beyond that.
+fn band_body_stats<'a>(
+    rows: impl Iterator<Item = &'a str> + Clone,
+    lookup: Option<&crate::tile_map::Lookup<'_>>,
+    prev_vec: &mut Vec<u32>,
+    solid_vec: &mut Vec<u64>,
+) -> BandBody {
+    const STACK_CHUNKS: usize = 256;
+    const STACK_WORDS: usize = STACK_CHUNKS / 64;
+
+    let mut row_bytes = 0u64;
+    let mut max_chars = 0usize;
+    for row in rows.clone() {
+        row_bytes = row_bytes.saturating_add(row.len() as u64);
+        max_chars = max_chars.max(row.chars().count());
+    }
+    let reach = max_chars.div_ceil(TILE_CHUNK_SIDE);
+    let slots = reach as u64;
+    let Some(lookup) = lookup.filter(|_| reach > 0) else {
+        return BandBody {
+            row_bytes,
+            slots,
+            solid_chunks: 0,
+            boxes: 0,
+        };
+    };
+
+    let mut prev_stack = [0u32; STACK_CHUNKS];
+    let mut solid_stack = [0u64; STACK_WORDS];
+    let words = reach.div_ceil(64);
+    let (prev, solid_bits): (&mut [u32], &mut [u64]) = if reach <= STACK_CHUNKS {
+        (&mut prev_stack[..reach], &mut solid_stack[..words])
+    } else {
+        prev_vec.clear();
+        prev_vec.resize(reach, 0);
+        solid_vec.clear();
+        solid_vec.resize(words, 0);
+        (prev_vec.as_mut_slice(), solid_vec.as_mut_slice())
+    };
+    let mut boxes = 0u64;
+    for row in rows {
+        let mut cx = 0usize;
+        let mut bit = 0u32;
+        let mut mask = 0u32;
+        for ch in row.chars() {
+            if lookup.solid(ch) {
+                mask |= 1u32 << bit;
+            }
+            bit += 1;
+            if bit == TILE_CHUNK_SIDE as u32 {
+                if mask != 0 {
+                    solid_bits[cx >> 6] |= 1u64 << (cx & 63);
+                    boxes = boxes.saturating_add(u64::from(new_solid_runs(mask, prev[cx])));
+                }
+                prev[cx] = mask;
+                cx += 1;
+                bit = 0;
+                mask = 0;
+            }
+        }
+        if bit > 0 {
+            if mask != 0 {
+                solid_bits[cx >> 6] |= 1u64 << (cx & 63);
+                boxes = boxes.saturating_add(u64::from(new_solid_runs(mask, prev[cx])));
+            }
+            prev[cx] = mask;
+            cx += 1;
+        }
+        if cx < reach {
+            prev[cx..reach].fill(0);
+        }
+    }
+    let mut solid_chunks = 0u64;
+    for &word in solid_bits.iter() {
+        solid_chunks = solid_chunks.saturating_add(u64::from(word.count_ones()));
+    }
+    BandBody {
+        row_bytes,
+        slots,
+        solid_chunks,
+        boxes,
+    }
+}
+
+/// Deterministic bytes held by `Physics2D` for a [`RigidBody2D`] carrying `map`: its cloned
+/// `TileMap` copy, CSR band offsets and chunk slots, and each solid chunk's collider and merged
+/// boxes.
+pub(super) fn tile_map_body_bytes(map: &TileMap) -> u64 {
+    let mut copied = (map.tiles.len() as u64).saturating_mul(TILE_ROW_BYTES);
+    for tile in map.legend.iter() {
+        copied = copied
+            .saturating_add(TILE_ENTRY_BYTES)
+            .saturating_add(tile.symbol.len() as u64)
+            .saturating_add(tile.joins_with.len() as u64)
+            .saturating_add(tile.under.len() as u64);
+    }
+
+    let has_solid = map.legend.iter().any(|tile| tile.solid);
+    let lookup = has_solid.then(|| map.legend.lookup());
+    let mut bands = 0u64;
+    let mut slots = 0u64;
+    let mut band_bytes = 0u64;
+    let mut prev_vec = Vec::new();
+    let mut solid_vec = Vec::new();
+
+    for band in map.tiles.chunks(TILE_CHUNK_SIDE) {
+        bands = bands.saturating_add(1);
+        let stats = band_body_stats(
+            band.iter().map(String::as_str),
+            lookup.as_ref(),
+            &mut prev_vec,
+            &mut solid_vec,
+        );
+        slots = slots.saturating_add(stats.slots);
+        band_bytes = band_bytes.saturating_add(stats.bytes());
+    }
+
+    let csr_header = if slots == 0 {
+        0
+    } else {
+        bands.saturating_add(1).saturating_mul(TILE_BAND_BYTES)
+    };
+    copied.saturating_add(csr_header).saturating_add(band_bytes)
+}
+
+/// Physics bytes contributed by the 32-row chunk band holding `row` of `map`.
+///
+/// Because `gg.set_tile` keeps `map.tiles.len()`, `map.legend`, and the non-empty CSR header
+/// unchanged, the difference of this value before and after a single-tile edit equals the exact
+/// change in [`tile_map_body_bytes`].
+pub(super) fn tile_map_band_body_bytes(map: &TileMap, row: usize) -> u64 {
+    let band_start = (row / TILE_CHUNK_SIDE) * TILE_CHUNK_SIDE;
+    let Some(band) = map
+        .tiles
+        .get(band_start..(band_start + TILE_CHUNK_SIDE).min(map.tiles.len()))
+    else {
+        return 0;
+    };
+    let has_solid = map.legend.iter().any(|tile| tile.solid);
+    let lookup = has_solid.then(|| map.legend.lookup());
+    let mut prev_vec = Vec::new();
+    let mut solid_vec = Vec::new();
+    band_body_stats(
+        band.iter().map(String::as_str),
+        lookup.as_ref(),
+        &mut prev_vec,
+        &mut solid_vec,
+    )
+    .bytes()
+}
+
+/// One map's carved tile byte ranges from `crate::tile_map::carve_reached`.
+pub(super) type CarveHit = (Entity, Vec<(usize, std::ops::Range<usize>)>);
+
+/// Positive growth in [`tile_map_body_bytes`] across `(RigidBody2D, TileMap)` entities carved by
+/// `hit` with `with`. Only the 32-row chunk bands touched by `hit` are scanned.
+pub(super) fn carve_body_bytes_delta(world: &World, hit: &[CarveHit], with: char) -> u64 {
+    if world.component::<RigidBody2D>().is_none() {
+        return 0;
+    }
+    let mut encoded = [0u8; 4];
+    let with_str = with.encode_utf8(&mut encoded);
+    let mut total = 0u64;
+    let mut overrides: Vec<(usize, String)> = Vec::new();
+    let mut prev_vec = Vec::new();
+    let mut solid_vec = Vec::new();
+    for (entity, ranges) in hit {
+        if ranges.is_empty() || world.get::<RigidBody2D>(*entity).is_none() {
+            continue;
+        }
+        let map = world.get::<TileMap>(*entity).expect("queried");
+        let has_solid = map.legend.iter().any(|tile| tile.solid);
+        let lookup = has_solid.then(|| map.legend.lookup());
+        let mut before_sub = 0u64;
+        let mut after_sub = 0u64;
+        let mut i = 0;
+        while i < ranges.len() {
+            let band_index = ranges[i].0 / TILE_CHUNK_SIDE;
+            let band_start = band_index * TILE_CHUNK_SIDE;
+            let band_end = (band_start + TILE_CHUNK_SIDE).min(map.tiles.len());
+            overrides.clear();
+            while i < ranges.len() && ranges[i].0 / TILE_CHUNK_SIDE == band_index {
+                let row = ranges[i].0;
+                let start = i;
+                while i < ranges.len() && ranges[i].0 == row {
+                    i += 1;
+                }
+                let mut text = map.tiles[row].clone();
+                for (_, range) in ranges[start..i].iter().rev() {
+                    text.replace_range(range.clone(), with_str);
+                }
+                overrides.push((row, text));
+            }
+            let before = band_body_stats(
+                map.tiles[band_start..band_end].iter().map(String::as_str),
+                lookup.as_ref(),
+                &mut prev_vec,
+                &mut solid_vec,
+            );
+            let after_rows = (band_start..band_end).map(|r| {
+                overrides
+                    .binary_search_by_key(&r, |(row, _)| *row)
+                    .map_or(map.tiles[r].as_str(), |at| overrides[at].1.as_str())
+            });
+            let after = band_body_stats(after_rows, lookup.as_ref(), &mut prev_vec, &mut solid_vec);
+            before_sub = before_sub.saturating_add(before.bytes());
+            after_sub = after_sub.saturating_add(after.bytes());
+        }
+        total = total.saturating_add(after_sub.saturating_sub(before_sub));
     }
     total
 }
@@ -336,13 +653,30 @@ fn navmesh_bytes(world: &World, entity: Entity) -> u64 {
     navmesh_bytes_3d(world, entity).saturating_add(navmesh_bytes_2d(world, entity))
 }
 
-/// Extra unmade fog and navmesh bytes held by `entity`.
+/// Extra unmade fog, navmesh, mesh-collider, and tile-map physics bytes held by `entity`.
 pub(super) fn entity_extra_bytes(world: &World, entity: Entity) -> u64 {
     let fog = match (world.get::<TileMap>(entity), world.get::<FogOfWar>(entity)) {
         (Some(map), Some(fog)) => crate::fog_of_war::made_bytes(map, fog),
         _ => 0,
     };
+    let mesh = match (
+        world.get::<RigidBody3D>(entity),
+        world.get::<MeshCollider3D>(entity),
+        world.get::<ModelRoot>(entity),
+    ) {
+        (Some(_), Some(_), Some(&root)) => mesh_collider_bytes(world, root),
+        _ => 0,
+    };
+    let tile_body = match (
+        world.get::<RigidBody2D>(entity),
+        world.get::<TileMap>(entity),
+    ) {
+        (Some(_), Some(map)) => tile_map_body_bytes(map),
+        _ => 0,
+    };
     fog.saturating_add(navmesh_bytes(world, entity))
+        .saturating_add(mesh)
+        .saturating_add(tile_body)
 }
 
 /// Extra unmade fog and navmesh bytes across `root` and any descendants.
@@ -445,7 +779,7 @@ mod tests {
     use mlua::Value as Lua_;
 
     use super::super::fields::handle;
-    use super::super::tests::{called, code_of};
+    use super::super::tests::{called, called_within, code_of};
     use super::super::{Held, Host};
     use crate::audio::Queue;
     use crate::dirs::tests::Scratch;
@@ -865,15 +1199,31 @@ mod tests {
         };
         for generator in ["TileGen", "TerrainGen"] {
             let (mut world, mut host) = (world(), modded(&grant, 24 << 20));
-            let made: u32 =
-                called(&mut host, &mut world, &spawns(generator, 2048), ()).expect("ran");
+            // Give enough interrupt budget for one 2,048x2,048 refill (~537M for TerrainGen);
+            // the remaining 15 spawns fail `script.world_full` in `room::added` before charging.
+            let made: u32 = called_within(
+                &mut host,
+                &mut world,
+                &spawns(generator, 2048),
+                (),
+                600_000_000,
+            )
+            .expect("ran");
             assert_eq!(
                 made, 1,
                 "{generator}: 24 MiB holds one map of 2,048 by 2,048 tiles"
             );
         }
         let (mut world, mut host) = (world(), modded(&grant, 3 << 20));
-        let made: u32 = called(&mut host, &mut world, &spawns("TileGen", 512), ()).expect("ran");
+        // Give enough interrupt budget for two 512x512 TileGen refills (~6.3M interrupts).
+        let made: u32 = called_within(
+            &mut host,
+            &mut world,
+            &spawns("TileGen", 512),
+            (),
+            8_000_000,
+        )
+        .expect("ran");
         assert_eq!(made, 2, "3 MiB holds two maps of 512 by 512 tiles");
         crate::tile_gen::fill(&mut world);
         let filled = world
@@ -1913,5 +2263,478 @@ mod tests {
         let ran = called::<()>(&mut host, &mut world, add_nav, handle(scaled.to_bits()));
         assert_eq!(code_of(&ran), Some("script.world_full"));
         assert!(world.get::<crate::NavMeshVolume>(scaled).is_none());
+    }
+
+    /// A `MeshCollider3D` on a `RigidBody3D` with a `ModelRoot` counts its model's triangles
+    /// against the room, reverting `gg.add` cleanly when past the limit.
+    #[test]
+    fn mesh_collider_3d_counts_its_models_triangles() {
+        let side = 101u32;
+        let corners = (0..side * side)
+            .map(|at| [(at % side) as f32, 0.0, (at / side) as f32])
+            .collect();
+        let squares = (0..side - 1).flat_map(|z| (0..side - 1).map(move |x| z * side + x));
+        let indices = squares
+            .flat_map(|at| [at, at + side, at + 1, at + 1, at + side, at + side + 1])
+            .collect();
+        let surface = crate::model::tests::surface(corners, indices, Transform::IDENTITY);
+        let mut cx = Context::seeded(7);
+        let (model, _) = crate::model::tests::added(&mut cx, "grid", surface);
+        let world = cx.world_mut();
+        let root_a = model.spawn(world, Transform::IDENTITY);
+        world
+            .insert(root_a, crate::RigidBody3D::default())
+            .expect("alive");
+        assert_eq!(super::entity_extra_bytes(world, root_a), 0);
+
+        let expected = 20_000 * super::MESH_TRIANGLE_BYTES;
+        let grant = ["write:MeshCollider3D", "write:RigidBody3D", "write:Name"];
+        // 4 MiB room: rejects the 20,000-triangle (~14.65 MiB) mesh collider and reverts cleanly.
+        let mut host = modded(&grant, 4 << 20);
+        let add_mesh = "local e = ...\ngg.add(e, \"MeshCollider3D\", {})";
+        let ran = called::<()>(&mut host, world, add_mesh, handle(root_a.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert!(world.get::<crate::MeshCollider3D>(root_a).is_none());
+
+        // Adding RigidBody3D onto an entity already holding (ModelRoot, MeshCollider3D) also
+        // charges and reverts cleanly.
+        let root_b = model.spawn(world, Transform::IDENTITY);
+        world
+            .insert(root_b, crate::MeshCollider3D::default())
+            .expect("alive");
+        assert_eq!(super::entity_extra_bytes(world, root_b), 0);
+        let add_body = "local e = ...\ngg.add(e, \"RigidBody3D\", {})";
+        let ran = called::<()>(&mut host, world, add_body, handle(root_b.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert!(world.get::<crate::RigidBody3D>(root_b).is_none());
+
+        // With 20 MiB room, one mesh collider fits and counts in `measured`; a second is refused.
+        host.shared.room.limit(20 << 20);
+        called::<()>(&mut host, world, add_mesh, handle(root_a.to_bits())).expect("fits once");
+        assert_eq!(super::entity_extra_bytes(world, root_a), expected);
+        assert_eq!(super::extra_bytes(world), expected);
+
+        let ran = called::<()>(&mut host, world, add_body, handle(root_b.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert!(world.get::<crate::RigidBody3D>(root_b).is_none());
+    }
+
+    /// A 2D body's `TileMap` counts its cloned copy, CSR chunk table, and exact solid chunk
+    /// colliders and merged boxes, matching `TileMap::solid_rects` per chunk across ragged rows,
+    /// non-ASCII symbols, and maps wider than 256 chunks.
+    #[test]
+    fn tile_map_body_counts_its_copy_and_chunk_colliders() {
+        // Exhaustive parity check of `new_solid_runs` over all 6-bit pairs plus bit-0/31 edges.
+        let runs_ref = |mask: u32| -> Vec<(u32, u32)> {
+            let mut out = Vec::new();
+            let mut start = None;
+            for bit in 0..32u32 {
+                match ((mask >> bit) & 1 == 1, start) {
+                    (true, None) => start = Some(bit),
+                    (false, Some(s)) => {
+                        out.push((s, bit));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = start {
+                out.push((s, 32));
+            }
+            out
+        };
+        let naive_new = |curr: u32, prev: u32| -> u32 {
+            let prev_runs = runs_ref(prev);
+            runs_ref(curr)
+                .into_iter()
+                .filter(|run| !prev_runs.contains(run))
+                .count() as u32
+        };
+        for curr in 0..64u32 {
+            for prev in 0..64u32 {
+                assert_eq!(
+                    super::new_solid_runs(curr, prev),
+                    naive_new(curr, prev),
+                    "curr={curr:#08b} prev={prev:#08b}"
+                );
+            }
+        }
+        let edges = [
+            0u32,
+            1,
+            1 << 31,
+            0x8000_0001,
+            0x7FFF_FFFF,
+            0xFFFF_FFFE,
+            0xFFFF_FFFF,
+            0x5555_5555,
+            0xAAAA_AAAA,
+            0xF0F0_0F0F,
+            0x0F0F_F0F0,
+            0xC000_0003,
+        ];
+        for &curr in &edges {
+            for &prev in &edges {
+                assert_eq!(
+                    super::new_solid_runs(curr, prev),
+                    naive_new(curr, prev),
+                    "curr={curr:#010x} prev={prev:#010x}"
+                );
+            }
+        }
+
+        // Exact parity against `TileMap::solid_rects()` per 32x32 chunk on ragged non-ASCII rows.
+        let reference_body_bytes = |map: &TileMap| -> u64 {
+            let mut copied = 0u64;
+            for row in &map.tiles {
+                copied += super::TILE_ROW_BYTES + row.len() as u64;
+            }
+            for tile in map.legend.iter() {
+                copied += super::TILE_ENTRY_BYTES
+                    + (tile.symbol.len() + tile.joins_with.len() + tile.under.len()) as u64;
+            }
+            let side = super::TILE_CHUNK_SIDE;
+            let mut bands = 0u64;
+            let mut slots = 0u64;
+            let mut solid_chunks = 0u64;
+            let mut boxes = 0u64;
+            for band in map.tiles.chunks(side) {
+                bands += 1;
+                let reach = band
+                    .iter()
+                    .map(|r| r.chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .div_ceil(side);
+                slots += reach as u64;
+                for cx in 0..reach {
+                    let sub_rows: Vec<String> = band
+                        .iter()
+                        .map(|r| r.chars().skip(cx * side).take(side).collect())
+                        .collect();
+                    let sub = TileMap {
+                        tiles: sub_rows,
+                        legend: map.legend.clone(),
+                        ..TileMap::default()
+                    };
+                    let rects = sub.solid_rects();
+                    if !rects.is_empty() {
+                        solid_chunks += 1;
+                        boxes += rects.len() as u64;
+                    }
+                }
+            }
+            let csr = if slots == 0 {
+                0
+            } else {
+                (bands + 1) * super::TILE_BAND_BYTES + slots * super::TILE_CHUNK_SLOT_BYTES
+            };
+            copied
+                + csr
+                + solid_chunks * super::TILE_CHUNK_COLLIDER_BYTES
+                + boxes * super::TILE_BOX_BYTES
+        };
+
+        // Multi-band ragged non-ASCII map (including duplicate symbol where first is non-solid).
+        let row = |y: usize| -> String {
+            if y % 9 == 4 {
+                return String::new();
+            }
+            let length = (y * 37) % 150;
+            (0..length)
+                .map(|x| match (x * 7 + y * 3) % 6 {
+                    0 | 1 => '#',
+                    2 => 'é',
+                    3 => '█',
+                    4 => '.',
+                    _ => ' ',
+                })
+                .collect()
+        };
+        let ragged = TileMap {
+            tiles: (0..80).map(row).collect(),
+            legend: vec![
+                crate::Tile::new('#', 0).solid(),
+                crate::Tile::new('é', 1).solid(),
+                crate::Tile::new('█', 2),
+                crate::Tile::new('█', 3).solid(),
+                crate::Tile::new('.', 4),
+            ]
+            .into(),
+            ..TileMap::default()
+        };
+        assert_eq!(
+            super::tile_map_body_bytes(&ragged),
+            reference_body_bytes(&ragged)
+        );
+
+        // Fast-exit when no legend tile is solid: cloned copy + CSR slots only, 0 colliders/boxes.
+        let non_solid = TileMap {
+            tiles: vec![".".repeat(100), String::new(), ".".repeat(64)],
+            legend: vec![crate::Tile::new('.', 0)].into(),
+            ..TileMap::default()
+        };
+        assert_eq!(
+            super::tile_map_body_bytes(&non_solid),
+            reference_body_bytes(&non_solid)
+        );
+
+        // Wide row past 256 chunks (260 chunks = 8,320 cols) exercising the Vec fallback path.
+        let wide_row: String = (0..260 * 32)
+            .map(|c| {
+                if c % 32 == 0 || c % 32 == 31 {
+                    '#'
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        let wide = TileMap {
+            tiles: vec![wide_row.clone(), String::new(), wide_row],
+            legend: vec![crate::Tile::new('#', 0).solid()].into(),
+            ..TileMap::default()
+        };
+        let wide_expected = super::TILE_ROW_BYTES * 3
+            + (260 * 32 * 2) as u64
+            + super::TILE_ENTRY_BYTES
+            + 1
+            + 2 * super::TILE_BAND_BYTES
+            + 260 * super::TILE_CHUNK_SLOT_BYTES
+            + 260 * super::TILE_CHUNK_COLLIDER_BYTES
+            + (260 * 4) * super::TILE_BOX_BYTES;
+        assert_eq!(super::tile_map_body_bytes(&wide), wide_expected);
+
+        // Mod enforcement: checkerboard TileMap (~512 boxes/chunk) fails past room on RigidBody2D.
+        let mut world = World::default();
+        world
+            .register_all::<(Transform, crate::RigidBody2D, TileMap)>()
+            .expect("described");
+        let checker_rows: Vec<String> = (0..64)
+            .map(|y| {
+                (0..64)
+                    .map(|x| if (x + y) % 2 == 0 { '#' } else { '.' })
+                    .collect()
+            })
+            .collect();
+        let checker = TileMap {
+            tiles: checker_rows,
+            legend: vec![crate::Tile::new('#', 0).solid()].into(),
+            ..TileMap::default()
+        };
+        let expected_checker = super::tile_map_body_bytes(&checker);
+        assert!(
+            expected_checker > (2 << 20),
+            "64x64 checkerboard makes 2,048 boxes (~2 MiB): {expected_checker}"
+        );
+        let map_entity = world.spawn((Transform::IDENTITY, checker));
+        assert_eq!(super::entity_extra_bytes(&world, map_entity), 0);
+
+        let mut host = modded(&["write:RigidBody2D", "write:Name"], 1 << 20);
+        let add_body = "local e = ...\ngg.add(e, \"RigidBody2D\", {})";
+        let ran = called::<()>(
+            &mut host,
+            &mut world,
+            add_body,
+            handle(map_entity.to_bits()),
+        );
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        assert!(world.get::<crate::RigidBody2D>(map_entity).is_none());
+
+        host.shared.room.limit(4 << 20);
+        called::<()>(
+            &mut host,
+            &mut world,
+            add_body,
+            handle(map_entity.to_bits()),
+        )
+        .expect("fits in 4 MiB");
+        assert_eq!(
+            super::entity_extra_bytes(&world, map_entity),
+            expected_checker
+        );
+        assert_eq!(super::extra_bytes(&world), expected_checker);
+    }
+
+    /// Dynamic 2D and 3D physics state (`Physics2D::state_bytes` + `Physics3D::state_bytes`)
+    /// counts in `measured` against a mod's room without entering `beside` or double-counting in
+    /// `rewind`.
+    #[test]
+    fn physics_state_bytes_counts_touching_bodies_against_room() {
+        use crate::{BoxCollider2D, BoxCollider3D, Physics2D, Physics3D, RigidBody2D, RigidBody3D};
+
+        let mut world = World::seeded(1);
+        world
+            .register_all::<(
+                Transform,
+                RigidBody2D,
+                BoxCollider2D,
+                RigidBody3D,
+                BoxCollider3D,
+                Name,
+            )>()
+            .expect("described");
+        for i in 0..24 {
+            let x = f64::from(i % 4) * 0.1;
+            let y = f64::from(i / 4) * 0.1;
+            world.spawn((
+                Transform::from_xyz(x, y, 0.0),
+                RigidBody2D::default(),
+                BoxCollider2D::default(),
+            ));
+            world.spawn((
+                Transform::from_xyz(x, y, 0.0),
+                RigidBody3D::default(),
+                BoxCollider3D::default(),
+            ));
+        }
+        crate::step_physics(&mut world);
+
+        let p2d = world
+            .resource::<Physics2D>()
+            .expect("2D physics")
+            .state_bytes();
+        let p3d = world
+            .resource::<Physics3D>()
+            .expect("3D physics")
+            .state_bytes();
+        assert!(p2d > 0 && p3d > 0, "p2d={p2d}, p3d={p3d}");
+        assert_eq!(super::physics_state_bytes(&world), p2d + p3d);
+        assert_eq!(
+            super::beside(&world),
+            0,
+            "physics state stays out of `beside` so rewind does not double-count"
+        );
+
+        let base = world.measure(&mut Measured::default());
+        let full_measured = super::measured(&world, &mut Measured::default());
+        assert_eq!(full_measured, base + p2d + p3d);
+
+        // A room limit above `base` but below `base + p2d + p3d` refuses mod additions.
+        let mut host = modded(&["write:Name"], base + (p2d + p3d) / 2);
+        let spawn = "gg.spawn({ Name = \"too much\" })";
+        let ran = called::<()>(&mut host, &mut world, spawn, ());
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+
+        // Rewind counts `p2d + p3d` exactly once (not twice).
+        let content = world.measure(&mut Measured::content());
+        let rewind_bytes = crate::rewind::bytes_of(&world);
+        let expected_rewind = content
+            + super::beside(&world)
+            + p2d
+            + p3d
+            + (64 << 10)
+            + crate::scene_change::REFUSED_MOST;
+        assert_eq!(rewind_bytes, expected_rewind);
+    }
+
+    /// Row 243: painting solid tiles onto an empty `(RigidBody2D, TileMap)` via `gg.set_tile` or
+    /// splitting solid boxes via `gg.carve` enforces `script.world_full` within the same tick and
+    /// reverts the failing edit cleanly.
+    #[test]
+    fn set_tile_and_carve_on_rigid_body_tile_map_enforce_room_immediately() {
+        use crate::{RigidBody2D, Tile};
+
+        // 1. Painting solid tiles in a checkerboard on an empty 64x64 `(RigidBody2D, TileMap)`
+        // grows physics box bytes (without growing string bytes) and hits `script.world_full`
+        // within the same tick, reverting the failing tile edit.
+        let mut world = World::default();
+        world
+            .register_all::<(Transform, RigidBody2D, TileMap)>()
+            .expect("described");
+        let empty = TileMap {
+            tiles: vec![".".repeat(64); 64],
+            legend: vec![Tile::new('#', 0).solid(), Tile::new('.', 1)].into(),
+            ..TileMap::default()
+        };
+        let map_entity = world.spawn((Transform::IDENTITY, RigidBody2D::default(), empty));
+        let base = super::measured(&world, &mut Measured::default());
+        // Allow ~1 chunk collider + ~4 boxes (~6 KiB headroom), well short of 64x64 checkerboard.
+        let limit = base + 6 * 1024;
+        let mut host = modded(&["write:TileMap"], limit);
+        let paint = "local painted = 0\n\
+            for y = 0, 31 do\n\
+                for x = 0, 31 do\n\
+                    if (x + y) % 2 == 0 then\n\
+                        gg.set_tile(vector.create(x + 0.5, -y - 0.5, 0), \"#\")\n\
+                        painted += 1\n\
+                    end\n\
+                end\n\
+            end\n\
+            return painted";
+        let ran = called::<u32>(&mut host, &mut world, paint, ());
+        assert_eq!(code_of(&ran), Some("script.world_full"), "{ran:?}");
+        let after_paint = super::measured(&world, &mut Measured::default());
+        assert!(
+            after_paint <= limit,
+            "reverted failing tile must keep world within limit: {after_paint} <= {limit}"
+        );
+        assert!(
+            after_paint > base,
+            "earlier tiles within headroom succeeded before hitting world_full"
+        );
+
+        // Band-delta matches full `tile_map_body_bytes` before/after a single-tile edit.
+        let map = world.get::<TileMap>(map_entity).expect("map");
+        let full_before = super::tile_map_body_bytes(map);
+        let band_before = super::tile_map_band_body_bytes(map, 40);
+        let mut edited = map.clone();
+        assert!(edited.set(5, 40, '#'));
+        let full_after = super::tile_map_body_bytes(&edited);
+        let band_after = super::tile_map_band_body_bytes(&edited, 40);
+        assert_eq!(
+            full_after.saturating_sub(full_before),
+            band_after.saturating_sub(band_before)
+        );
+
+        // 2. Carving a hole inside a solid `(RigidBody2D, TileMap)` splits its single merged box
+        // into multiple boxes (growing physics bytes) and hits `script.world_full` without
+        // mutating the `TileMap` or a sibling `TileWorld`.
+        let mut world = World::default();
+        world
+            .register_all::<(Transform, RigidBody2D, TileMap, TileWorld)>()
+            .expect("described");
+        let solid_block = TileMap {
+            tiles: vec!["#".repeat(16); 16],
+            legend: vec![Tile::new('#', 0).solid()].into(),
+            ..TileMap::default()
+        };
+        let block_entity = world.spawn((
+            Transform::IDENTITY,
+            RigidBody2D::default(),
+            solid_block.clone(),
+        ));
+        let tile_world = world.spawn((
+            Transform::IDENTITY,
+            TileWorld {
+                legend: vec![Tile::new('#', 0).solid()].into(),
+                ..TileWorld::default()
+            },
+        ));
+        let base = super::measured(&world, &mut Measured::default());
+        // Punching one center tile splits 1 box into 4 boxes (+3,072 bytes). Limit allows +1,024.
+        let mut host = modded(&["write:TileMap", "write:TileWorld"], base + 1024);
+        let carve = "return gg.carve(vector.create(8.5, -8.5, 0), 0.1, \" \")";
+        let ran = called::<u32>(&mut host, &mut world, carve, ());
+        assert_eq!(code_of(&ran), Some("script.world_full"), "{ran:?}");
+        assert_eq!(
+            world.get::<TileMap>(block_entity).expect("block").tiles,
+            solid_block.tiles,
+            "refused carve must leave TileMap untouched"
+        );
+        assert!(
+            world
+                .get::<TileWorld>(tile_world)
+                .expect("tw")
+                .edits
+                .is_empty(),
+            "refused carve must leave sibling TileWorld untouched"
+        );
+
+        // Raising limit lets the carve succeed and updates `measured` by the exact delta.
+        host.shared.room.limit(base + 4096);
+        let carved = called::<u32>(&mut host, &mut world, carve, ()).expect("fits");
+        assert_eq!(carved, 1);
+        let after_carve = super::measured(&world, &mut Measured::default());
+        assert_eq!(after_carve - base, 3 * super::TILE_BOX_BYTES);
     }
 }

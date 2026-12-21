@@ -706,12 +706,23 @@ struct Shared {
     /// What `budget` starts with: [`GAME_BUDGET`] for a game's call, or [`BUDGET`] for a mod's
     /// calls in a tick.
     whole: u32,
+    /// The budget the current call started with: `whole`, or `whole.min(BUDGET)` for a game call
+    /// after an earlier call in the same pass exhausted its budget ([`Self::capped`]).
+    call_whole: Cell<u32>,
+    /// Whether a game script call in this pass exhausted its budget. Remaining game calls in the
+    /// pass clamp to [`BUDGET`] until the next pass clears it in `lent`.
+    capped: Cell<bool>,
     /// The interrupts left of the running call's budget. For a mod, the interrupts left of its
     /// calls this tick, or of its load's stage.
     budget: Cell<u32>,
     /// The safepoints a game's running call has left, of [`BUDGET`]. A mod's stays whole, because
     /// each safepoint takes at least one interrupt of its budget.
     turns: Cell<u32>,
+    /// Digests of `TerrainGen` makers already charged in this pass, most recently used last,
+    /// capped at `MOST_KEPT_MAKERS` and cleared at each pass (`lent`).
+    terrain_makers: RefCell<Vec<u64>>,
+    /// Reusable scratch buffer of `TileWorld` entities sorted by ID for `gg.carve`'s maker charges.
+    carve_worlds: RefCell<Vec<Entity>>,
     /// `None` for a game's own scripts, which reach everything.
     held: Option<Held>,
     /// At most [`NAMES`] names scripts gave calls that take one (`gg.set_param`, `gg.each`,
@@ -845,8 +856,16 @@ impl Shared {
     }
 
     /// Gives a game's call, or a mod's calls in a tick, their whole budget.
+    ///
+    /// Once a game's call in this pass has exhausted its budget (`capped`), later game calls in the
+    /// same pass receive at most [`BUDGET`].
     fn refill(&self) {
-        self.budget.set(self.whole);
+        let whole = match self.held.is_none() && self.capped.get() {
+            true => self.whole.min(BUDGET),
+            false => self.whole,
+        };
+        self.call_whole.set(whole);
+        self.budget.set(whole);
         self.turns.set(BUDGET);
         if let Some(held) = &self.held {
             held.spawns.set(SPAWNS);
@@ -897,13 +916,16 @@ impl Shared {
             return Ok(());
         }
         self.budget.set(0);
+        if self.held.is_none() {
+            self.capped.set(true);
+        }
         let what = match self.held {
             Some(_) => "the mod's calls this tick ran past their",
             None => "the call into the script ran past its",
         };
         Err(mlua::Error::runtime(format!(
             "{what} budget of {} of Luau's interrupts: {}",
-            self.whole,
+            self.call_whole.get(),
             doing()
         )))
     }
@@ -940,6 +962,9 @@ fn interrupted(interrupts: u32) -> Interrupt {
         });
         shared.budget.set(within.unwrap_or(0));
         if within.is_none() {
+            if shared.held.is_none() {
+                shared.capped.set(true);
+            }
             return Interrupt::Over;
         }
         #[cfg(feature = "dev")]
@@ -995,6 +1020,9 @@ fn spend(interrupts: u64) -> bool {
             }
             _ => {
                 shared.budget.set(0);
+                if shared.held.is_none() {
+                    shared.capped.set(true);
+                }
                 false
             }
         }
@@ -1102,7 +1130,10 @@ fn over_budget(script: &str, line: u32) -> String {
     let (held, loading, whole, turns, off) = SHARED.with(|shared| {
         let loading = (shared.loading.try_borrow()).is_ok_and(|loading| loading.is_some());
         let held = shared.held.is_some();
-        let (whole, turns) = (shared.whole, shared.turns.get());
+        if !held {
+            shared.capped.set(true);
+        }
+        let (whole, turns) = (shared.call_whole.get(), shared.turns.get());
         (held, loading, whole, turns, shared.off())
     });
     if off {

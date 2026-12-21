@@ -1700,6 +1700,7 @@ mod tests {
     /// in 4 colors and an outline, kept exact; then it's fresh. Skipped without PhotoCraft outside
     /// CI, and with `GG_SKIP_CRAFT_TESTS`.
     #[test]
+    #[cfg_attr(gg_skip_craft_tests, ignore = "GG_SKIP_CRAFT_TESTS is set")]
     fn a_recipe_crafts_a_picture_and_makes_it_pixel_art() {
         let test = "a_recipe_crafts_a_picture_and_makes_it_pixel_art";
         let photocraft = || App::named("photocraft").and_then(|app| app.find());

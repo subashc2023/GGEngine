@@ -1325,6 +1325,16 @@ impl Snapshot {
     /// Fails like `load_packed_within`, past [`Budget::another_run`] for a snapshot sent
     /// ([`sent`](Self::sent)).
     pub(crate) fn restore(&self, world: &mut World, layers: &[&str]) -> Result<u64> {
+        self.restore_with(world, layers, false)
+    }
+
+    /// Like [`restore`](Self::restore), keeping slots named vacant out of the free list so a
+    /// server's joining client mirrors the server's undo-vacant slots from tick 0.
+    pub(crate) fn restore_keeping_vacant(&self, world: &mut World, layers: &[&str]) -> Result<u64> {
+        self.restore_with(world, layers, true)
+    }
+
+    fn restore_with(&self, world: &mut World, layers: &[&str], keep_vacant: bool) -> Result<u64> {
         let path = &self.from;
         if !self.layers.split_whitespace().eq(layers.iter().copied()) {
             // A layer the snapshot lacks, like one an edit added, picks up without attaching.
@@ -1353,7 +1363,7 @@ impl Snapshot {
                 layers.join(" ")
             );
         }
-        self.load(world, &self.world, self.hash, "world")?;
+        self.load(world, &self.world, self.hash, "world", keep_vacant)?;
         let entities = world.entities(None).map_or(0, |entities| entities.len());
         info!(path = %path, ticks = self.ticks, entities, "Restored the world from a snapshot");
         Ok(self.ticks)
@@ -1370,7 +1380,7 @@ impl Snapshot {
         let Some(held) = &self.held else {
             return Ok(());
         };
-        self.load(world, &held.world, held.hash, "world as edited")?;
+        self.load(world, &held.world, held.hash, "world as edited", false)?;
         let entities = world.entities(None).map_or(0, |entities| entities.len());
         info!(
             path = %self.from,
@@ -1386,7 +1396,14 @@ impl Snapshot {
     ///
     /// Fails like [`World::load_packed_within`], or [`World::load_whole_within`] for text. A
     /// snapshot sent loads within [`Budget::another_run`], and the run's own unbounded.
-    fn load(&self, world: &mut World, at: &WorldAt, hash: WorldHash, what: &str) -> Result<()> {
+    fn load(
+        &self,
+        world: &mut World,
+        at: &WorldAt,
+        hash: WorldHash,
+        what: &str,
+        keep_vacant: bool,
+    ) -> Result<()> {
         let path = &self.from;
         let added = world.assets().added();
         let same = self.assets.len() <= added.len()
@@ -1416,13 +1433,21 @@ impl Snapshot {
             false => Budget::default(),
         };
         let loaded = match at {
+            WorldAt::Packed(bytes) if keep_vacant => {
+                world.load_packed_keeping_vacant_within(&self.file[bytes.clone()], same, &budget)
+            }
             WorldAt::Packed(bytes) => {
                 world.load_packed_within(&self.file[bytes.clone()], same, &budget)
             }
             WorldAt::Lines(first, bytes) => {
                 let text = std::str::from_utf8(&self.file[bytes.clone()]);
                 let text = text.expect("a version 2 file's lines are UTF-8, as it was read");
-                world.load_whole_within((*first..).zip(text.lines()), same, &budget)
+                let lines = (*first..).zip(text.lines());
+                if keep_vacant {
+                    world.load_whole_keeping_vacant_within(lines, same, &budget)
+                } else {
+                    world.load_whole_within(lines, same, &budget)
+                }
             }
         };
         let restored = loaded.as_ref().ok().map(|_| world.hash());

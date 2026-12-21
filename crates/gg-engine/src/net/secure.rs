@@ -582,16 +582,29 @@ pub(super) fn seal_packet(keys: &Keys, nonce: u64, text: &[u8], packet: &mut Vec
     sealed.expect("a packet's text is fewer bytes than a message's");
 }
 
+/// Opens `packet` ([`seal_packet`]) into `out`, returning its nonce.
+///
+/// Reuses `out`'s allocation. Returns `None` if the packet doesn't open, like one forged, changed
+/// on the way or sealed under other keys.
+pub(super) fn open_packet_into(keys: &Keys, packet: &[u8], out: &mut Vec<u8>) -> Option<u64> {
+    let (nonce, sealed) = packet.split_first_chunk::<8>()?;
+    let nonce = u64::from_be_bytes(*nonce);
+    let len = sealed.len().checked_sub(TAG)?;
+    out.clear();
+    out.resize(len, 0);
+    let size = keys.read_message(nonce, sealed, out).ok()?;
+    out.truncate(size);
+    Some(nonce)
+}
+
 /// Opens `packet` ([`seal_packet`]) and returns its nonce and text.
 ///
 /// Returns `None` if the packet doesn't open, like one forged, changed on the way or sealed under
 /// other keys.
+#[cfg(test)]
 pub(super) fn open_packet(keys: &Keys, packet: &[u8]) -> Option<(u64, Vec<u8>)> {
-    let (nonce, sealed) = packet.split_first_chunk::<8>()?;
-    let nonce = u64::from_be_bytes(*nonce);
-    let mut text = vec![0; sealed.len().checked_sub(TAG)?];
-    let size = keys.read_message(nonce, sealed, &mut text).ok()?;
-    text.truncate(size);
+    let mut text = Vec::new();
+    let nonce = open_packet_into(keys, packet, &mut text)?;
     Some((nonce, text))
 }
 

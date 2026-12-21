@@ -32,6 +32,24 @@ pub(super) trait Inspected {
     /// In their order.
     fn children(&self, id: EntityId) -> Box<dyn Iterator<Item = EntityId> + '_>;
 
+    /// Whether `id` has at least one child (used by the Entities tree's expand arrow without
+    /// requiring all children to be loaded).
+    fn has_children(&self, id: EntityId) -> bool {
+        self.children(id).next().is_some()
+    }
+
+    /// Whether `id`'s full child list is currently loaded in memory.
+    #[allow(dead_code)]
+    fn children_known(&self, _id: EntityId) -> bool {
+        true
+    }
+
+    /// Whether Find searches all entities synchronously in memory, vs querying the game over the
+    /// tool API.
+    fn searches_locally(&self) -> bool {
+        true
+    }
+
     /// Component types, in the order they registered.
     fn components(&self, id: EntityId) -> Vec<&str>;
 
@@ -193,17 +211,28 @@ impl Inspected for World {
     }
 }
 
+/// A pending (or applied awaiting refresh) prefab revert on `id`'s `component` at `path`
+/// (empty `path` reverts the whole component).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Reverting {
+    pub(super) id: EntityId,
+    pub(super) component: String,
+    pub(super) path: String,
+}
+
 /// What waits to change what the panels show.
 ///
 /// The panels draw what they show as it will be after:
 ///
 /// - the sets of the picked entity's fields, in order;
 /// - the adds and removes of components (`true` for an add), in order;
+/// - the prefab reverts of components or fields, in order;
 /// - the edits Undo and Redo would step through, in words.
 #[derive(Default)]
 pub(super) struct Pending {
     pub(super) waiting: Vec<Edit>,
     pub(super) changes: Vec<(EntityId, String, bool)>,
+    pub(super) reverts: Vec<Reverting>,
     pub(super) undo: Option<String>,
     pub(super) redo: Option<String>,
 }
@@ -217,5 +246,19 @@ impl Pending {
         let changes = self.changes.iter().rev();
         let mut of = changes.filter(|(entity, component, _)| *entity == id && component == name);
         of.next().map(|&(_, _, adds)| adds)
+    }
+
+    /// Whether a whole-component prefab revert of `component` on `id` waits.
+    pub(super) fn reverts_component(&self, id: EntityId, component: &str) -> bool {
+        self.reverts
+            .iter()
+            .any(|r| r.id == id && r.component == component && r.path.is_empty())
+    }
+
+    /// Whether a prefab revert of `field` (or whole `component`) on `id` waits.
+    pub(super) fn reverts_field(&self, id: EntityId, component: &str, field: &str) -> bool {
+        self.reverts.iter().any(|r| {
+            r.id == id && r.component == component && (r.path.is_empty() || r.path == field)
+        })
     }
 }

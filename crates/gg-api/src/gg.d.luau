@@ -221,8 +221,8 @@ declare gg: {
     set_floor: (at: vector, symbol: string?) -> boolean,
     --- Whether a footprint `columns` across and `rows` up fits from the tile at `at`, its front left, on the map or tile world `gg.tile` reads.
     fits: (at: vector, columns: number, rows: number) -> boolean,
-    --- The room of the tile at `at`, on the map or tile world `gg.tile` reads, as its path grid floods it: its name, alike for each of its tiles, and how many tiles it holds. Nils for a wall, a door, outdoors, or no path grid.
-    room_at: (at: vector) -> (string?, number?),
+    --- The room of the tile at `at`, on the map or tile world `gg.tile` reads, as its path grid floods it: its name, alike for each of its tiles, how many tiles it holds, and whether its tile world draws a room roof. Nils for a wall, a door, outdoors, or no path grid.
+    room_at: (at: vector) -> (string?, number?, boolean?),
     --- Field `name` at the tile at `at` on the tile world with fields of the lowest entity ID: "temperature" in degrees, "gas", "liquid" in levels deep, or "fire", the fuel a burning tile has left, 0 where none burns. Nil where none has fields.
     field_at: (name: "temperature" | "gas" | "liquid" | "fire", at: vector) -> number?,
     --- Adds `amount` to field `name` at the tile at `at`, on the tile world `gg.field_at` reads: heat that warms open ground by `amount` degrees, gas, or liquid `amount` levels deep. Fire is lit by heat. Returns whether it changed.

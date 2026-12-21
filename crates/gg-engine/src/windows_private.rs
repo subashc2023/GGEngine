@@ -18,11 +18,15 @@ use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::path::Path;
 use std::ptr;
 
+#[cfg(any(not(feature = "dev"), test))]
+use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
 use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+#[cfg(any(not(feature = "dev"), test))]
+use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateFileW, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE,
@@ -39,6 +43,98 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// group. Members of that group can take any file anyway.
 const OWNER_ALONE: &str = "D:P(A;;FA;;;OW)";
 
+/// A private directory's DACL, in SDDL: protected and inherited by objects and child containers.
+#[cfg(any(not(feature = "dev"), test))]
+const OWNER_DIR: &str = "D:P(A;OICI;FA;;;OW)";
+
+fn encode_wide(path: &Path) -> io::Result<Vec<u16>> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    if wide[..wide.len() - 1].contains(&0) {
+        let message = "the path has a NUL in it";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    }
+    Ok(wide)
+}
+
+fn parse_sddl(sddl: &str) -> io::Result<PSECURITY_DESCRIPTOR> {
+    let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the SDDL ends in 0 and outlives the call. `descriptor` takes the descriptor made,
+    // which callers free via `LocalFree`. Its size isn't asked for.
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    };
+    if made == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(descriptor)
+}
+
+/// Creates `dir` and any missing ancestors with [`OWNER_DIR`] from creation.
+///
+/// Used by builds without `dev` (which omit `gg-api`). Fails with `InvalidInput` for a path with
+/// a NUL.
+#[cfg(any(not(feature = "dev"), test))]
+pub(crate) fn create_dir_all(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let _ = encode_wide(dir)?;
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut cursor = dir;
+    while !cursor.is_dir() {
+        missing.push(cursor);
+        match cursor.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() && parent != cursor => {
+                cursor = parent;
+            }
+            _ => break,
+        }
+    }
+    let descriptor = parse_sddl(OWNER_DIR)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let created = (|| -> io::Result<()> {
+        for ancestor in missing.into_iter().rev() {
+            let verbatim;
+            let target = match (ancestor.parent(), ancestor.file_name()) {
+                (Some(parent), Some(name))
+                    if !parent.as_os_str().is_empty() && ancestor.as_os_str().len() >= 248 =>
+                {
+                    verbatim = fs::canonicalize(parent)?.join(name);
+                    &verbatim
+                }
+                _ => ancestor,
+            };
+            let wide = encode_wide(target)?;
+            // SAFETY: `wide` ends in 0 and `attributes` holds the live descriptor for the call,
+            // which copies it into the created directory.
+            let made = unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) };
+            if made == 0 {
+                let error = io::Error::last_os_error();
+                if !(error.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) && target.is_dir()) {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    })();
+    // SAFETY: `descriptor` was allocated by `parse_sddl` and is freed once after any error is read.
+    unsafe { LocalFree(descriptor) };
+    created
+}
+
 /// Creates a new file at `path`, open for writing, with [`OWNER_ALONE`] from creation.
 ///
 /// Fails with `AlreadyExists` if anything is there, a link too. A link isn't followed, like
@@ -49,32 +145,14 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     // in that form.
     let verbatim;
     let path = match (path.parent(), path.file_name()) {
-        (Some(dir), Some(name)) if path.as_os_str().len() >= 248 => {
+        (Some(dir), Some(name)) if !dir.as_os_str().is_empty() && path.as_os_str().len() >= 248 => {
             verbatim = fs::canonicalize(dir)?.join(name);
             &verbatim
         }
         _ => path,
     };
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    if wide[..wide.len() - 1].contains(&0) {
-        let message = "the path has a NUL in it";
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
-    }
-    let sddl: Vec<u16> = OWNER_ALONE.encode_utf16().chain([0]).collect();
-    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: the SDDL ends in 0 and outlives the call. `descriptor` takes the descriptor made,
-    // which is freed below. Its size isn't asked for.
-    let made = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            ptr::null_mut(),
-        )
-    };
-    if made == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let wide = encode_wide(path)?;
+    let descriptor = parse_sddl(OWNER_ALONE)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor,
@@ -184,5 +262,12 @@ mod tests {
         crate::dirs::write_private(&long, b"token").expect("written");
         // `GetNamedSecurityInfoW` reaches it through its verbatim form.
         assert_eq!(dacl(&fs::canonicalize(&long).expect("there")), OWNER_ALONE);
+        assert_eq!(
+            dacl(&fs::canonicalize(long.parent().expect("dir")).expect("there")),
+            OWNER_DIR
+        );
+        let direct_dir = scratch.0.join("direct_private").join("nested");
+        create_dir_all(&direct_dir).expect("created with OWNER_DIR");
+        assert_eq!(dacl(&direct_dir), OWNER_DIR);
     }
 }

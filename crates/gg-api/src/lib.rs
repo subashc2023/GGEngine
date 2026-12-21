@@ -551,6 +551,7 @@ mod input;
 mod look;
 pub mod luau;
 pub mod pixel;
+pub mod private;
 pub mod project;
 mod run;
 mod sheet;

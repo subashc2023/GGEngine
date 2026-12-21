@@ -470,13 +470,17 @@ impl Character {
         // A non-finite value is refused and kept as it was. `Links` warns of it.
         let transform = kept(transform, self.transform);
         let (boxed, round) = taken(world, entity, (self.box_collider, self.circle_collider));
-        let body = &mut rapier.bodies[self.body];
-        let moved = transform.translation.truncate();
-        if moved != self.transform.translation.truncate() {
-            body.set_translation(at(moved), true);
-        }
-        if transform.rotation != self.transform.rotation {
-            body.set_rotation(Rotation::new(angle(transform.rotation)), true);
+        let moved_to = transform.translation.truncate();
+        let moved = moved_to != self.transform.translation.truncate();
+        let turned = transform.rotation != self.transform.rotation;
+        if moved || turned {
+            let body = &mut rapier.bodies[self.body];
+            if moved {
+                body.set_translation(at(moved_to), true);
+            }
+            if turned {
+                body.set_rotation(Rotation::new(angle(transform.rotation)), true);
+            }
         }
         let rescaled = transform.scale.truncate() != self.transform.scale.truncate();
         let reshaped = boxed != self.box_collider || round != self.circle_collider;

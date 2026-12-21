@@ -78,14 +78,21 @@ use view::{Capturing, Filming, Picking, input_event};
 use world::list;
 use world::{EntitiesCache, Listing, Subject, Which, assets, entity, field};
 
-/// An `input` with waits or a hold, or a `press` given ticks, waiting for the simulation to reach
-/// `until`.
+/// When a [`Holding`] wait expires: either once the simulation has run up to `Ticks(until_ran)`
+/// ticks ([`Stepper::ran`]), or at wall-clock `Time(at)` while the world is frozen.
+#[derive(Clone, Copy)]
+enum HoldUntil {
+    Ticks(u64),
+    Time(Instant),
+}
+
+/// An `input` with waits or a hold, or a `press` given ticks, waiting for [`Self::until`].
 ///
-/// `until` is the number of the tick after its next run's wait. At `until`, it hands that run's
-/// events. Once no run is left, it lets go of what `handed` left down if `lets_go`, and answers:
-/// the status, or the press's answer with the ticks run.
+/// Once `until` is reached, it hands its next run's events. Once no run is left, it lets go of
+/// what `handed` left down if `lets_go`, and answers: the status, or the press's answer with the
+/// ticks run.
 struct Holding {
-    until: u64,
+    until: HoldUntil,
     /// Each run still to hand, with the ticks it waits. A hold's run has no events.
     runs: VecDeque<(u64, Vec<InputEvent>)>,
     handed: Vec<InputEvent>,
@@ -208,7 +215,7 @@ pub(crate) struct Api {
     /// A message taken while waiting, handled first at the next turn.
     held: Option<Message>,
     shared: Arc<Shared>,
-    /// `step`s waiting for the simulation to have run their ticks.
+    /// `step`s waiting for the simulation to have run up to their [`Stepper::ran`] target.
     steps: Vec<(Reply, u64)>,
     /// Held `input`s waiting to let go as the simulation reaches their ticks. Frames run no tick
     /// past the soonest.
@@ -649,13 +656,19 @@ impl Api {
         let restarting = self.restarting.is_some();
         let ran = self
             .steps
-            .extract_if(.., |&mut (_, until)| until <= stepper.ticks);
+            .extract_if(.., |&mut (_, until)| until <= stepper.ran());
         for (reply, _) in ran.collect::<Vec<_>>() {
             reply.result(&self.status(cx, stepper));
         }
-        let due = self
-            .holds
-            .extract_if(.., |holding| !restarting && holding.until <= stepper.ticks);
+        let now = Instant::now();
+        self.freeze_holds(cx, stepper, now);
+        let due = self.holds.extract_if(.., |holding| {
+            !restarting
+                && match holding.until {
+                    HoldUntil::Ticks(until) => until <= stepper.ran(),
+                    HoldUntil::Time(at) => now >= at,
+                }
+        });
         for mut holding in due.collect::<Vec<_>>() {
             let (_, run) = holding.runs.pop_front().expect("a holding waits for a run");
             let before = holding.handed.len();
@@ -667,7 +680,7 @@ impl Api {
                 continue;
             }
             if let Some(&(ticks, _)) = holding.runs.front() {
-                self.hold_for(stepper, holding, ticks);
+                self.hold_for(cx, stepper, holding, ticks);
                 continue;
             }
             holding.let_go(cx, stack, &mut self.down);
@@ -796,7 +809,16 @@ impl Api {
                 }
             }
         }
-        stepper.stop_before(self.holds.iter().map(|holding| holding.until).min());
+        self.freeze_holds(cx, stepper, Instant::now());
+        let barrier = self
+            .holds
+            .iter()
+            .filter_map(|holding| match holding.until {
+                HoldUntil::Ticks(until_ran) => Some(until_ran),
+                HoldUntil::Time(_) => None,
+            })
+            .min();
+        stepper.stop_before(barrier);
         quit
     }
 
@@ -856,7 +878,7 @@ impl Api {
             },
             Call::Step(ticks) => {
                 stepper.step_by(ticks);
-                let until = stepper.ticks + stepper.steps();
+                let until = stepper.ran().saturating_add(stepper.steps());
                 self.steps.push((reply, until));
             }
             Call::Input(events, Some(Hold { runs, lets_go })) => {
@@ -869,7 +891,7 @@ impl Api {
                     return quit;
                 }
                 let mut holding = Holding {
-                    until: 0,
+                    until: HoldUntil::Ticks(0),
                     runs: runs.into(),
                     handed: Vec::new(),
                     lets_go,
@@ -889,7 +911,7 @@ impl Api {
                 match handed {
                     Ok(()) => {
                         let ticks = holding.runs.front().expect("a hold has runs").0;
-                        self.hold_for(stepper, holding, ticks);
+                        self.hold_for(cx, stepper, holding, ticks);
                     }
                     Err(failure) => {
                         holding.let_go(cx, stack, &mut self.down);
@@ -942,7 +964,7 @@ impl Api {
                     match ticks {
                         Some(ticks) => {
                             let holding = Holding {
-                                until: 0,
+                                until: HoldUntil::Ticks(0),
                                 runs: VecDeque::from([(ticks, Vec::new())]),
                                 handed: Vec::new(),
                                 lets_go: false,
@@ -950,7 +972,7 @@ impl Api {
                                 grant,
                                 reply,
                             };
-                            self.hold_for(stepper, holding, ticks);
+                            self.hold_for(cx, stepper, holding, ticks);
                         }
                         None => reply.result(&pressed),
                     }
@@ -966,13 +988,33 @@ impl Api {
         quit
     }
 
-    /// Has `holding` wait `ticks` for its next run, stepping them while paused.
-    fn hold_for(&mut self, stepper: &mut Stepper, mut holding: Holding, ticks: u64) {
-        if stepper.paused() {
-            stepper.step_by(ticks);
+    /// Has `holding` wait `ticks` for its next run, stepping them while paused unless the world is
+    /// frozen, in which case it waits the equivalent wall-clock time instead.
+    fn hold_for(&mut self, cx: &Context, stepper: &mut Stepper, mut holding: Holding, ticks: u64) {
+        if world_frozen(cx, stepper) {
+            holding.until = HoldUntil::Time(Instant::now() + hold_duration(ticks));
+        } else {
+            if stepper.paused() {
+                stepper.step_by(ticks);
+            }
+            holding.until = HoldUntil::Ticks(stepper.ran().saturating_add(ticks));
         }
-        holding.until = stepper.ticks + ticks;
         self.holds.push(holding);
+    }
+
+    /// Converts pending tick-counted holds to wall-clock holds if the world freezes mid-hold.
+    fn freeze_holds(&mut self, cx: &Context, stepper: &Stepper, now: Instant) {
+        if !world_frozen(cx, stepper) {
+            return;
+        }
+        let ran = stepper.ran();
+        for holding in &mut self.holds {
+            if let HoldUntil::Ticks(until) = holding.until
+                && until > ran
+            {
+                holding.until = HoldUntil::Time(now + hold_duration(until - ran));
+            }
+        }
     }
 
     /// Stops publishing the view when the connection that owns it disconnects.
@@ -1864,11 +1906,12 @@ impl Api {
 
     /// Whether the simulation is paused or stopped and nothing asks for frames.
     ///
-    /// Nothing asks for frames when there are no ticks to step, no capture, `frames`, pick or
-    /// `images` waiting, and no request held.
+    /// Nothing asks for frames when there are no ticks to step, no held inputs waiting, no
+    /// capture, `frames`, pick or `images` waiting, and no request held.
     pub(crate) fn is_idle(&self, stepper: &Stepper) -> bool {
         (stepper.paused() || stepper.stopped())
             && stepper.steps() == 0
+            && self.holds.is_empty()
             && self.asked.is_empty()
             && self.riding.is_empty()
             && self.films.is_empty()
@@ -1914,6 +1957,18 @@ impl Drop for Api {
         )]
         let _ = fs::remove_file(&self.session);
     }
+}
+
+/// Whether the simulation cannot advance ticks on its own while frames keep running:
+/// either a layer holds the world (such as behind a pause menu), or the world runs in real time
+/// with `time_scale == 0.0`.
+fn world_frozen(cx: &Context, stepper: &Stepper) -> bool {
+    cx.world_held() || (!stepper.paused() && cx.world().time_scale() == 0.0)
+}
+
+/// The wall-clock equivalent of `ticks` simulation ticks.
+fn hold_duration(ticks: u64) -> Duration {
+    crate::Tick::DT.saturating_mul(u32::try_from(ticks).unwrap_or(u32::MAX))
 }
 
 /// When the game last looked at every scene, script and asset file it watches, as [`Status`] gives

@@ -70,6 +70,7 @@ fn refused(session: &mut Session, tool: &str, args: serde_json::Value, outside: 
 }
 
 #[test]
+#[cfg_attr(gg_skip_craft_tests, ignore = "GG_SKIP_CRAFT_TESTS is set")]
 fn photocraft_draws_and_exports() {
     let (write, outside) = folders("photocraft");
     let Some(mut app) = session("photocraft_draws_and_exports", "photocraft", &write) else {
@@ -106,6 +107,7 @@ fn photocraft_draws_and_exports() {
 }
 
 #[test]
+#[cfg_attr(gg_skip_craft_tests, ignore = "GG_SKIP_CRAFT_TESTS is set")]
 fn vectorcraft_draws_and_exports() {
     let (write, outside) = folders("vectorcraft");
     let Some(mut app) = session("vectorcraft_draws_and_exports", "vectorcraft", &write) else {
@@ -134,6 +136,7 @@ fn vectorcraft_draws_and_exports() {
 }
 
 #[test]
+#[cfg_attr(gg_skip_craft_tests, ignore = "GG_SKIP_CRAFT_TESTS is set")]
 fn anicraft_animates_and_exports_a_sheet() {
     let (write, outside) = folders("anicraft");
     let Some(mut app) = session("anicraft_animates_and_exports_a_sheet", "anicraft", &write) else {

@@ -1291,52 +1291,68 @@ fn take_changes(
     let rigid_body = kept(rigid_body, linked.rigid_body);
     let transform = *world.get::<Transform>(entity).expect("found with one");
     let transform = kept(transform, linked.transform);
-    let body = &mut rapier.bodies[linked.body];
     let was = linked.rigid_body;
-    if rigid_body.body_type != was.body_type {
-        body.set_body_type(body_type(rigid_body.body_type), true);
-    }
-    if rigid_body.fixed_rotation != was.fixed_rotation {
-        body.lock_rotations(rigid_body.fixed_rotation, true);
-    }
-    if rigid_body.continuous_collision != was.continuous_collision {
-        body.enable_ccd(rigid_body.continuous_collision);
-    }
-    if rigid_body.velocity != was.velocity {
-        body.set_linvel(vector(rigid_body.velocity), true);
-    }
-    if rigid_body.angular_velocity != was.angular_velocity {
-        body.set_angvel(vector(rigid_body.angular_velocity), true);
-    }
+    let type_changed = rigid_body.body_type != was.body_type;
+    let fixed_changed = rigid_body.fixed_rotation != was.fixed_rotation;
+    let ccd_changed = rigid_body.continuous_collision != was.continuous_collision;
+    let linvel_changed = rigid_body.velocity != was.velocity;
+    let angvel_changed = rigid_body.angular_velocity != was.angular_velocity;
     let moved = transform.translation != linked.transform.translation;
     let turned = transform.rotation != linked.transform.rotation;
-    let was_at = *body.position();
-    let to = Pose::from_parts(
-        if moved {
-            at(transform.translation)
-        } else {
-            was_at.translation
-        },
-        if turned {
-            rotation(transform.rotation)
-        } else {
-            was_at.rotation
-        },
-    );
-    let kinematic = rigid_body.body_type == BodyType::Kinematic;
-    let drove = ((moved || turned) && kinematic).then(|| drive(body, to, cap));
-    match drove.flatten() {
-        Some((linvel, angvel)) => {
-            driven.push((linked.body, to, body.linvel(), body.angvel()));
-            body.set_linvel(linvel, true);
-            body.set_angvel(angvel, true);
+    let body_changed = type_changed
+        || fixed_changed
+        || ccd_changed
+        || linvel_changed
+        || angvel_changed
+        || moved
+        || turned;
+    if body_changed {
+        let body = &mut rapier.bodies[linked.body];
+        if type_changed {
+            body.set_body_type(body_type(rigid_body.body_type), true);
         }
-        None => {
-            if moved {
-                body.set_translation(at(transform.translation), true);
-            }
-            if turned {
-                body.set_rotation(rotation(transform.rotation), true);
+        if fixed_changed {
+            body.lock_rotations(rigid_body.fixed_rotation, true);
+        }
+        if ccd_changed {
+            body.enable_ccd(rigid_body.continuous_collision);
+        }
+        if linvel_changed {
+            body.set_linvel(vector(rigid_body.velocity), true);
+        }
+        if angvel_changed {
+            body.set_angvel(vector(rigid_body.angular_velocity), true);
+        }
+        if moved || turned {
+            let was_at = *body.position();
+            let to = Pose::from_parts(
+                if moved {
+                    at(transform.translation)
+                } else {
+                    was_at.translation
+                },
+                if turned {
+                    rotation(transform.rotation)
+                } else {
+                    was_at.rotation
+                },
+            );
+            let kinematic = rigid_body.body_type == BodyType::Kinematic;
+            let drove = kinematic.then(|| drive(body, to, cap));
+            match drove.flatten() {
+                Some((linvel, angvel)) => {
+                    driven.push((linked.body, to, body.linvel(), body.angvel()));
+                    body.set_linvel(linvel, true);
+                    body.set_angvel(angvel, true);
+                }
+                None => {
+                    if moved {
+                        body.set_translation(to.translation, true);
+                    }
+                    if turned {
+                        body.set_rotation(to.rotation, true);
+                    }
+                }
             }
         }
     }
@@ -2614,6 +2630,303 @@ mod tests {
             assert_eq!(touching(&world, walker), [], "character case {case}");
             assert_eq!(touching(&world, ground), [], "char floor case {case}");
             assert_eq!(touching(&world, sensor), [], "char sensor case {case}");
+        }
+    }
+
+    /// Reads the handles currently queued in `physics.rapier.bodies.modified_bodies`.
+    fn modified_bodies(physics: &Physics3D) -> Vec<RigidBodyHandle> {
+        #[derive(Deserialize)]
+        struct BodiesModified {
+            modified_bodies: (Vec<RigidBodyHandle>, ()),
+        }
+        let text = ron::to_string(&physics.rapier.bodies).expect("serializes");
+        ron::from_str::<BodiesModified>(&text)
+            .expect("reads modified_bodies")
+            .modified_bodies
+            .0
+    }
+
+    /// Quiet steps mark zero rapier bodies modified in `take_in`, while changing any synced body,
+    /// transform, kinematic drive, or character field still mutates and applies to that body alone.
+    #[test]
+    fn quiet_step_marks_no_bodies_modified_and_dirty_fields_sync() {
+        let mut world = World::seeded(11);
+        floor(&mut world);
+        let dyn_e = crate_at(&mut world, Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY);
+        let kin_e = world.spawn((
+            Transform::from_xyz(4.0, 2.0, 0.0),
+            RigidBody3D {
+                body_type: BodyType::Kinematic,
+                ..RigidBody3D::default()
+            },
+            BoxCollider3D::default(),
+        ));
+        let char_e = world.spawn((
+            Transform::from_xyz(-3.0, 2.0, 0.0),
+            CharacterController3D::default(),
+            CapsuleCollider3D::default(),
+        ));
+        step(&mut world, 2);
+
+        let take_and_modified = |world: &mut World| {
+            let mut handles = Vec::new();
+            world.resource_scope(|world, physics: &mut Physics3D| {
+                physics.take_in(world);
+                handles = modified_bodies(physics);
+            });
+            handles
+        };
+        assert_eq!(take_and_modified(&mut world), [], "quiet step marks none");
+        let dyn_handle = world
+            .resource::<Physics3D>()
+            .expect("stepped")
+            .body_of(dyn_e)
+            .expect("linked");
+        let kin_handle = world
+            .resource::<Physics3D>()
+            .expect("stepped")
+            .body_of(kin_e)
+            .expect("linked");
+        let char_handle = world
+            .resource::<Physics3D>()
+            .expect("stepped")
+            .body_of(char_e)
+            .expect("linked");
+
+        // 1. body_type
+        world.get_mut::<RigidBody3D>(dyn_e).expect("body").body_type = BodyType::Static;
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        assert_eq!(
+            world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle].body_type(),
+            RigidBodyType::Fixed
+        );
+        step(&mut world, 1);
+        world.get_mut::<RigidBody3D>(dyn_e).expect("body").body_type = BodyType::Dynamic;
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        assert_eq!(
+            world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle].body_type(),
+            RigidBodyType::Dynamic
+        );
+        step(&mut world, 1);
+
+        // 2. fixed_rotation
+        world
+            .get_mut::<RigidBody3D>(dyn_e)
+            .expect("body")
+            .fixed_rotation = true;
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        assert_eq!(
+            world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle]
+                .is_rotation_locked(),
+            [true; 3]
+        );
+        step(&mut world, 1);
+
+        // 3. continuous_collision
+        world
+            .get_mut::<RigidBody3D>(dyn_e)
+            .expect("body")
+            .continuous_collision = true;
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        assert!(
+            world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle].is_ccd_enabled()
+        );
+        step(&mut world, 1);
+
+        // 4. velocity
+        world.get_mut::<RigidBody3D>(dyn_e).expect("body").velocity = Vec3::new(3.5, 1.25, -2.0);
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        let linvel = world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle].linvel();
+        assert!(
+            (linvel.x - 3.5).abs() < 1e-6
+                && (linvel.y - 1.25).abs() < 1e-6
+                && (linvel.z - -2.0).abs() < 1e-6
+        );
+        step(&mut world, 1);
+
+        // 5. angular_velocity
+        world
+            .get_mut::<RigidBody3D>(dyn_e)
+            .expect("body")
+            .fixed_rotation = false;
+        step(&mut world, 1);
+        world
+            .get_mut::<RigidBody3D>(dyn_e)
+            .expect("body")
+            .angular_velocity = Vec3::new(0.5, 2.0, -1.0);
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        let angvel = world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle].angvel();
+        assert!(
+            (angvel.x - 0.5).abs() < 1e-6
+                && (angvel.y - 2.0).abs() < 1e-6
+                && (angvel.z - -1.0).abs() < 1e-6
+        );
+        step(&mut world, 1);
+
+        // 6. translation
+        world
+            .get_mut::<Transform>(dyn_e)
+            .expect("transform")
+            .translation = DVec3::new(1.5, 5.0, -2.0);
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        let pos = world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle].translation();
+        assert!(
+            (pos.x - 1.5).abs() < 1e-6 && (pos.y - 5.0).abs() < 1e-6 && (pos.z - -2.0).abs() < 1e-6
+        );
+        step(&mut world, 1);
+
+        // 7. rotation
+        let target_rot = Quat::from_rotation_y(0.5);
+        world
+            .get_mut::<Transform>(dyn_e)
+            .expect("transform")
+            .rotation = target_rot;
+        assert_eq!(take_and_modified(&mut world), [dyn_handle]);
+        let rb_rot = world.resource::<Physics3D>().expect("p").rapier.bodies[dyn_handle].rotation();
+        let got_rot = Quat::from_array(rb_rot.to_array().map(|x| x as f32));
+        assert!(turned_as(got_rot, target_rot), "{got_rot:?}");
+        step(&mut world, 1);
+
+        // 8. kinematic drive
+        let kin_t = world.get_mut::<Transform>(kin_e).expect("transform");
+        kin_t.translation.x += 0.1;
+        kin_t.rotation = Quat::from_rotation_y(0.05);
+        assert_eq!(take_and_modified(&mut world), [kin_handle]);
+        assert_eq!(
+            world.resource::<Physics3D>().expect("p").driven.len(),
+            1,
+            "kinematic body driven"
+        );
+        step(&mut world, 1);
+        assert!((transform(&world, kin_e).translation.x - 4.1).abs() < 1e-6);
+
+        // 9. character translation and rotation
+        let char_t = world.get_mut::<Transform>(char_e).expect("transform");
+        char_t.translation.x = -2.5;
+        char_t.rotation = Quat::from_rotation_y(0.25);
+        assert_eq!(take_and_modified(&mut world), [char_handle]);
+        let char_rb = &world.resource::<Physics3D>().expect("p").rapier.bodies[char_handle];
+        assert!((char_rb.translation().x - -2.5).abs() < 1e-6);
+        let char_rot = Quat::from_array(char_rb.rotation().to_array().map(|x| x as f32));
+        assert!(turned_as(char_rot, Quat::from_rotation_y(0.25)));
+        step(&mut world, 1);
+
+        // Quiet again after stepping.
+        assert_eq!(take_and_modified(&mut world), [], "quiet step marks none");
+    }
+
+    /// With unmodified bodies across active joints (dynamic-dynamic, dynamic-static, motorized,
+    /// dynamic-kinematic) and settled sleeping bodies, a continuous run stays bit-identical to a
+    /// mid-run `world.clone()` and a `Physics3D::save`/`load` restore.
+    #[test]
+    fn unmodified_bodies_with_joints_stay_identical_across_clone_and_snapshot() {
+        let mut world = World::seeded(17);
+        let ground = floor(&mut world);
+        // Settled body resting on the floor.
+        let sleeper = crate_at(&mut world, Vec3::new(-3.5, 1.0, 0.0), Quat::IDENTITY);
+        // Dynamic-static motorized hinge + chained dynamic-dynamic revolute joint.
+        let anchor = world.spawn((
+            Transform::from_xyz(0.0, 5.0, 0.0),
+            RigidBody3D {
+                body_type: BodyType::Static,
+                ..RigidBody3D::default()
+            },
+            BoxCollider3D::default(),
+        ));
+        let arm = crate_at(&mut world, Vec3::new(1.2, 5.0, 0.0), Quat::IDENTITY);
+        let tip = crate_at(
+            &mut world,
+            Vec3::new(2.4, 5.0, 0.0),
+            Quat::from_rotation_z(0.2),
+        );
+        world.spawn(Joint3D {
+            kind: JointKind3D::Revolute,
+            body_a: Some(anchor),
+            body_b: Some(arm),
+            anchor_a: Vec3::new(0.6, 0.0, 0.0),
+            anchor_b: Vec3::new(-0.6, 0.0, 0.0),
+            axis: Vec3::Z,
+            target_velocity: 1.5,
+            damping: 12.0,
+            ..Joint3D::default()
+        });
+        world.spawn(Joint3D {
+            kind: JointKind3D::Revolute,
+            body_a: Some(arm),
+            body_b: Some(tip),
+            anchor_a: Vec3::new(0.6, 0.0, 0.0),
+            anchor_b: Vec3::new(-0.6, 0.0, 0.0),
+            axis: Vec3::Z,
+            ..Joint3D::default()
+        });
+        // Dynamic-kinematic joint with velocity-driven kinematic body.
+        let mover = world.spawn((
+            Transform::from_xyz(5.0, 5.0, 0.0),
+            RigidBody3D {
+                body_type: BodyType::Kinematic,
+                velocity: Vec3::new(0.25, 0.0, 0.0),
+                ..RigidBody3D::default()
+            },
+            BoxCollider3D::default(),
+        ));
+        let pendant = crate_at(&mut world, Vec3::new(5.0, 3.5, 0.0), Quat::IDENTITY);
+        world.spawn(Joint3D {
+            kind: JointKind3D::Revolute,
+            body_a: Some(mover),
+            body_b: Some(pendant),
+            anchor_a: Vec3::new(0.0, -0.75, 0.0),
+            anchor_b: Vec3::new(0.0, 0.75, 0.0),
+            axis: Vec3::Z,
+            ..Joint3D::default()
+        });
+
+        step(&mut world, 240);
+        let _ = ground;
+        let sleeper_handle = world
+            .resource::<Physics3D>()
+            .expect("stepped")
+            .body_of(sleeper)
+            .expect("linked");
+        assert!(
+            world
+                .resource::<Physics3D>()
+                .expect("stepped")
+                .rapier
+                .bodies[sleeper_handle]
+                .is_sleeping(),
+            "resting box settled to sleep"
+        );
+
+        let mut cloned = world.clone();
+        let saved = world
+            .resource::<Physics3D>()
+            .expect("stepped")
+            .save(&world)
+            .expect("saved");
+        let mut loaded = world.clone();
+        loaded.insert_resource(Physics3D::load(&saved, &loaded).expect("loaded"));
+
+        for tick in 0..120 {
+            world.resource_scope(|w, physics: &mut Physics3D| {
+                physics.take_in(w);
+                assert!(
+                    modified_bodies(physics).is_empty(),
+                    "tick {tick}: quiet take_in modified bodies"
+                );
+            });
+            step(&mut world, 1);
+            step(&mut cloned, 1);
+            step(&mut loaded, 1);
+            assert_eq!(
+                world.hash(),
+                cloned.hash(),
+                "tick {tick}: continuous vs clone"
+            );
+            assert_eq!(
+                world.hash(),
+                loaded.hash(),
+                "tick {tick}: continuous vs snapshot"
+            );
         }
     }
 }

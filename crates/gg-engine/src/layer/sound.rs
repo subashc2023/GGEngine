@@ -527,15 +527,24 @@ impl Context {
     }
 
     /// Applies what tick `tick` asked, like [`follow_asks`](Self::follow_asks), if it's `sure`.
-    /// Else it waits for [`settle_asks`](Self::settle_asks), because rollback may take the tick
-    /// back. A rerun's asks take the place of the run's before it.
+    /// Else it waits for [`settle_asks`](Self::settle_asks), because rollback or server correction
+    /// may take the tick back. A rerun's asks take the place of the run's before it.
     pub(crate) fn follow_asks_of(&mut self, tick: u64, sure: bool) {
         self.run.unsure.retain(|&(asked, _)| asked != tick);
-        let asked = self.world.take_asks();
+        let mut asked = self.world.take_asks();
         if sure {
             self.follow(asked);
-        } else if asked != Asks::default() {
-            self.run.unsure.push((tick, asked));
+        } else {
+            // A client with scripts differing from its server's may never match a state hash, yet
+            // still runs `gg.save` locally and never writes the player's own saves file; log the
+            // one-time `script.unsaved` notice immediately while deferring real side effects.
+            if asked.save && self.session.client && self.session.took_world {
+                self.note_unsaved_scripts();
+                asked.save = false;
+            }
+            if asked != Asks::default() {
+                self.run.unsure.push((tick, asked));
+            }
         }
     }
 
@@ -548,17 +557,27 @@ impl Context {
         }
     }
 
+    /// Drops queued asks whose ticks satisfy `drop`, as when a client's world is replaced or
+    /// corrected past unconfirmed predicted ticks.
+    pub(crate) fn drop_asks(&mut self, drop: impl Fn(u64) -> bool) {
+        self.run.unsure.retain(|&(tick, _)| !drop(tick));
+    }
+
+    fn note_unsaved_scripts(&mut self) {
+        if self.run.state.is_some() && !std::mem::replace(&mut self.run.told_unsaved, true) {
+            info!(
+                code = codes::SCRIPT_UNSAVED.as_str(),
+                file = saves::FILE,
+                "The scripts saved, but this run writes no saves file: its world, saves \
+                 included, came from a lockstep host or a server. The player's own file stays \
+                 as it was"
+            );
+        }
+    }
+
     fn follow(&mut self, asked: Asks) {
         if asked.save && self.session.took_world {
-            if self.run.state.is_some() && !std::mem::replace(&mut self.run.told_unsaved, true) {
-                info!(
-                    code = codes::SCRIPT_UNSAVED.as_str(),
-                    file = saves::FILE,
-                    "The scripts saved, but this run writes no saves file: its world, saves \
-                     included, came from a lockstep host or a server. The player's own file stays \
-                     as it was"
-                );
-            }
+            self.note_unsaved_scripts();
         } else if asked.save
             && let Some(line) = saves::line(&self.world)
         {

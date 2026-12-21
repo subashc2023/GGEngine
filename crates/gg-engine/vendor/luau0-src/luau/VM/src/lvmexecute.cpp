@@ -2140,7 +2140,10 @@ reentry:
                 // fast-path
                 if (ttisnumber(rb) && ttisnumber(rc))
                 {
-                    setnvalue(ra, luai_numpow(nvalue(rb), nvalue(rc))); // GG: libm's pow
+                    double nb = nvalue(rb);
+                    double nc = nvalue(rc);
+                    VM_PROTECT(gg_charge(L, GG_POW_INTERRUPTS)); // GG: charge before libm's pow
+                    setnvalue(VM_REG(LUAU_INSN_A(insn)), luai_numpow(nb, nc)); // GG: libm's pow
                     VM_NEXT();
                 }
                 else
@@ -2371,8 +2374,11 @@ reentry:
                 // fast-path
                 if (ttisnumber(rb))
                 {
+                    double nb = nvalue(rb);
+                    double nc = nvalue(kv);
+                    VM_PROTECT(gg_charge(L, GG_POW_INTERRUPTS)); // GG: charge before libm's pow
                     // GG: libm's pow, without Luau's shortcuts for ^2, ^0.5 and ^3, so a constant power gives the bits a variable one does
-                    setnvalue(ra, luai_numpow(nvalue(rb), nvalue(kv)));
+                    setnvalue(VM_REG(LUAU_INSN_A(insn)), luai_numpow(nb, nc));
                     VM_NEXT();
                 }
                 else
@@ -2601,7 +2607,9 @@ reentry:
                 {
                     VM_PROTECT_PC(); // luaH_resizearray may fail due to OOM
 
+                    L->ggowed = false; // GG: resize owes for live hash nodes put in again
                     luaH_resizearray(L, h, last);
+                    gg_settle(L); // GG: settle re-inserted hash nodes at once
                 }
 
                 TValue* array = h->array;

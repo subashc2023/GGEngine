@@ -3,7 +3,7 @@
 #include "lualib.h"
 
 #include "lstate.h"
-#include "ggcharge.h" // GG: math.noise's conversions
+#include "ggcharge.h" // GG: math.noise's conversions and math.pow's charge
 #include "Luau/ggpow.h" // GG: libm's pow
 
 #include <limits>
@@ -141,7 +141,10 @@ static int math_sqrt(lua_State* L)
 
 static int math_pow(lua_State* L)
 {
-    lua_pushnumber(L, gg_luau_pow(luaL_checknumber(L, 1), luaL_checknumber(L, 2))); // GG: libm's pow
+    double a = luaL_checknumber(L, 1);
+    double b = luaL_checknumber(L, 2);
+    gg_charge(L, GG_POW_INTERRUPTS); // GG: charge before libm's pow
+    lua_pushnumber(L, gg_luau_pow(a, b)); // GG: libm's pow
     return 1;
 }
 

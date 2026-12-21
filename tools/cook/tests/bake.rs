@@ -8,21 +8,11 @@ use std::path::{Path, PathBuf};
 use gg_engine::cook::{Bake, Frame, bake};
 use gg_engine::math::{Vec3, to_radians};
 
-fn skipped() -> bool {
-    let skip = std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty());
-    if skip {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-    }
-    skip
-}
-
 /// A crate bakes into a row per direction: covered in its middle, empty in its corners, its
 /// normals facing the view, and a cube's quarter turns alike.
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn a_model_bakes_into_a_row_per_direction() {
-    if skipped() {
-        return;
-    }
     let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/crate.gltf");
     let options = Bake {
         directions: 4,
@@ -230,10 +220,8 @@ fn pixel(baked: &gg_engine::cook::Baked, sheet: &[u8], x: u32, y: u32) -> [u8; 4
 /// A metre block in the oblique look, framed by its tile: 64 pixels wide, its top as deep as its
 /// front is tall, each facing as it does, its shadow under it, and its gutters its edges.
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn a_block_bakes_square_in_the_oblique_look_framed_by_its_tile() {
-    if skipped() {
-        return;
-    }
     let path = model("block", &[block(1.0)]);
     let options = Bake {
         frame: Frame::Tile(1.0),
@@ -277,10 +265,8 @@ fn a_block_bakes_square_in_the_oblique_look_framed_by_its_tile() {
 /// At a fixed scale framed round its origin, a block's cell holds all it draws with 3 clear
 /// pixels round it, its height stretched as its depth is.
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn a_block_framed_round_its_origin_keeps_its_scale() {
-    if skipped() {
-        return;
-    }
     let path = model("tall", &[block(1.0)]);
     let options = Bake {
         light: None,
@@ -309,10 +295,8 @@ fn a_block_framed_round_its_origin_keeps_its_scale() {
 /// Glow draws only emissive surfaces, scaled to the brightest, keeping their hue; tint draws
 /// only `..._tint` materials; both where they show.
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn glow_and_tint_draw_only_their_materials() {
-    if skipped() {
-        return;
-    }
     let lamp = Part {
         min: [-0.5, 1.0, -0.5],
         max: [0.0, 1.5, 0.5],
@@ -361,10 +345,8 @@ fn glow_and_tint_draw_only_their_materials() {
 
 /// Several models share one framing, a column each, and the sheets wrap past `columns`.
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn models_share_a_framing_in_columns() {
-    if skipped() {
-        return;
-    }
     let low = model("low", &[block(0.5)]);
     let high = model("high", &[block(2.0)]);
     let options = Bake {
@@ -386,10 +368,8 @@ fn models_share_a_framing_in_columns() {
 /// A tile's piece lies on the grid as modeled: a slab on its tile's back left quarter, glTF's -Z
 /// and -X, draws at its cell's top left in row 0, and a quarter turn counterclockwise later.
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn a_tiles_piece_keeps_its_quarters() {
-    if skipped() {
-        return;
-    }
     let slab = Part {
         min: [-0.5, 0.0, -0.5],
         max: [0.0, 0.01, 0.0],

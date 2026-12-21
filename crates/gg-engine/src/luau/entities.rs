@@ -33,7 +33,7 @@ use gg_core::{Error, Result};
 use gg_diag::About;
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
-use super::fields::{bits, handle, named, text_in, value_of};
+use super::fields::{bits, charge_map_refill, handle, named, text_in, value_of};
 use super::{Field, Shared, fail, finding, hooks, room, shared, shown, ungranted};
 use crate::codes;
 use crate::ecs::{ComponentId, ENTITY_BYTES, Measured};
@@ -203,9 +203,49 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             undone.expect("an entity just spawned despawns");
             return Err(error);
         }
+        if let Err(error) = charge_tree_map_refill(lua, &world, spawned, linked) {
+            let undone = world.despawn(spawned);
+            undone.expect("an entity just spawned despawns");
+            return Err(error);
+        }
         shared.fresh.borrow_mut().insert((spawned, None));
         Ok(Lua_::LightUserData(handle(spawned.to_bits())))
     })
+}
+
+/// Charges any [`TileMap`](crate::TileMap) refill triggered by `root` (and its descendants when
+/// `linked`, for a spawned prefab).
+fn charge_tree_map_refill(
+    lua: &Lua,
+    world: &World,
+    root: Entity,
+    linked: bool,
+) -> mlua::Result<()> {
+    if world.component::<crate::TileMap>().is_none()
+        || (world.component::<crate::TileGen>().is_none()
+            && world.component::<crate::TerrainGen>().is_none())
+    {
+        return Ok(());
+    }
+    charge_map_refill(lua, world, root, None)?;
+    if !linked {
+        return Ok(());
+    }
+    let Ok(mut children) = world.children(root) else {
+        return Ok(());
+    };
+    let Some(first) = children.next() else {
+        return Ok(());
+    };
+    let mut stack = vec![first];
+    stack.extend(children);
+    while let Some(entity) = stack.pop() {
+        charge_map_refill(lua, world, entity, None)?;
+        if let Ok(kids) = world.children(entity) {
+            stack.extend(kids);
+        }
+    }
+    Ok(())
 }
 
 /// `gg.despawn(entity)`, like [`World::despawn`]. A mod needs `write` of the whole world, because
@@ -276,6 +316,17 @@ fn add(lua: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Resu
             row.saturating_add(extra)
         });
         if let Err(error) = made {
+            let undone = world.remove_named(entity, &component);
+            undone.expect("a component just given is taken away");
+            return Err(error);
+        }
+        let added_map = world.component::<crate::TileMap>() == Some(id);
+        let added_gen = world.component::<crate::TileGen>() == Some(id)
+            || world.component::<crate::TerrainGen>() == Some(id);
+        if (added_map || added_gen)
+            && let Err(error) =
+                charge_map_refill(lua, &world, entity, if added_map { None } else { Some(id) })
+        {
             let undone = world.remove_named(entity, &component);
             undone.expect("a component just given is taken away");
             return Err(error);

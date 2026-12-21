@@ -22,6 +22,11 @@ impl<T> Unpatched for T {}
 fn main() -> Result<(), gg_api::Failure> {
     // The script reads no file. Without this line, cargo reruns it on any change to the package.
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-env-changed=GG_SKIP_GPU_TESTS");
+    println!("cargo::rustc-check-cfg=cfg(gg_skip_gpu_tests)");
+    if env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
+        println!("cargo::rustc-cfg=gg_skip_gpu_tests");
+    }
     let cargo = |name: &str| {
         env::var(name).map_err(|_| {
             let message = format!("cargo set no `{name}`, as it does for a build script");

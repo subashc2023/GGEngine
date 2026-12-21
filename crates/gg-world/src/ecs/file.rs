@@ -931,6 +931,31 @@ impl World {
         opaque: bool,
         budget: &Budget,
     ) -> Result<Changes> {
+        self.load_whole_with(lines, opaque, false, budget)
+    }
+
+    /// Like [`load_whole_within`](Self::load_whole_within), but keeps slots named `vacant` out of
+    /// the free list instead of freeing them.
+    ///
+    /// A server's client loads states this way so predicted spawns take the same slots as the
+    /// server while the server holds log-vacant slots for undo.
+    #[doc(hidden)]
+    pub fn load_whole_keeping_vacant_within<'t>(
+        &mut self,
+        lines: impl IntoIterator<Item = (usize, &'t str)>,
+        opaque: bool,
+        budget: &Budget,
+    ) -> Result<Changes> {
+        self.load_whole_with(lines, opaque, true, budget)
+    }
+
+    fn load_whole_with<'t>(
+        &mut self,
+        lines: impl IntoIterator<Item = (usize, &'t str)>,
+        opaque: bool,
+        keep_vacant: bool,
+        budget: &Budget,
+    ) -> Result<Changes> {
         let _zone = gg_core::zone!();
         let bad = |line: usize, what: String| {
             Error::new(codes::SNAPSHOT_BAD, format!("line {line}: {what}"))
@@ -1066,7 +1091,7 @@ impl World {
             schema: Schema::default(),
         };
         drop(tally);
-        self.build_world(read, opaque, budget)
+        self.build_world_with(read, opaque, keep_vacant, budget)
     }
 
     /// [`load_whole_within`](Self::load_whole_within) unbounded, as tests and probes load.
@@ -1091,6 +1116,16 @@ impl World {
         &mut self,
         read: Read<'_>,
         opaque: bool,
+        budget: &Budget,
+    ) -> Result<Changes> {
+        self.build_world_with(read, opaque, false, budget)
+    }
+
+    pub(super) fn build_world_with(
+        &mut self,
+        read: Read<'_>,
+        opaque: bool,
+        keep_vacant: bool,
         budget: &Budget,
     ) -> Result<Changes> {
         let Read {
@@ -1331,11 +1366,13 @@ impl World {
                 depth = depth.saturating_add(1);
             }
         }
-        // Log-vacant slots are freed in order, because no log here gives them back. Retired slots
-        // stay retired.
-        vacant.sort_unstable();
-        for index in vacant {
-            world.free_slot(index);
+        // Log-vacant slots are freed in order unless the caller keeps them vacant (a server's
+        // client mirrors the server's free list). Retired slots stay retired either way.
+        if !keep_vacant {
+            vacant.sort_unstable();
+            for index in vacant {
+                world.free_slot(index);
+            }
         }
         for (line, name, state) in resources {
             tally.at(line);
@@ -3972,6 +4009,43 @@ mod tests {
         assert_eq!(vacated(&loaded), 0);
         assert_eq!(loaded.free.len(), x.world.free.len() + kept);
         assert_eq!(loaded.hash(), x.world.hash());
+        check_ids(&loaded);
+    }
+
+    /// [`World::load_whole_keeping_vacant_within`] leaves log-vacant slots out of the free list so
+    /// subsequent spawns take the same slots and hashes as the source world.
+    #[test]
+    fn keeping_vacant_slots_preserves_the_free_list_for_spawns() {
+        let mut x = fixture();
+        x.world.despawn(x.g).expect("alive");
+        let mut log = Log::default();
+        let delete = Operation::Delete { entity: x.id(x.b) };
+        log.apply(&mut x.world, delete).expect("deleted");
+        let kept = vacated(&x.world);
+        assert!(kept > 0, "the delete keeps slots");
+        let mut text = String::new();
+        x.world.save_whole(&mut text).expect("saved");
+
+        let mut loaded = fixture_types(1, &x.world);
+        loaded
+            .load_whole_keeping_vacant_within(lines(&text), true, &Budget::default())
+            .expect("loaded");
+        assert_eq!(vacated(&loaded), kept);
+        assert_eq!(loaded.free, x.world.free);
+        assert_eq!(loaded.hash(), x.world.hash());
+
+        // Spawning more entities than the free list holds takes identical slots in both worlds.
+        for _ in 0..x.world.free.len() + kept + 2 {
+            let a = x.world.spawn((Transform::IDENTITY, Sprite::default()));
+            let b = loaded.spawn((Transform::IDENTITY, Sprite::default()));
+            assert_eq!(a, b);
+        }
+        assert_eq!(loaded.hash(), x.world.hash());
+        // `loaded` keeps vacant slots out of `free` without an undo log (`kept` is empty),
+        // and `renew()` releases those vacant slots back to `free`.
+        assert_eq!(vacated(&loaded), kept);
+        crate::WorldInternal::renew(&mut loaded);
+        assert_eq!(vacated(&loaded), 0);
         check_ids(&loaded);
     }
 

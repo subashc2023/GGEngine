@@ -120,6 +120,9 @@ pub(super) fn stage(
     pool: &mut Pool,
 ) -> std::result::Result<Data, (usize, Short)> {
     let _zone = gg_core::zone!();
+    if !super::mods::spend_rerun(reruns.as_deref_mut(), super::mods::RERUN_VM_START) {
+        return Err((0, Short::Spent));
+    }
     let held = Held::new("data".to_owned(), Grant::default());
     let mut host = Host::new(Some((held, MEMORY))).map_err(|error| (0, Short::Failed(error)))?;
     let lua = host.lua.clone();
@@ -141,28 +144,39 @@ pub(super) fn stage(
             continue;
         }
         // One budget for the mod's data scripts, however many it lists.
-        let budget = budget(reruns.as_deref());
-        if budget == 0 {
-            return Err((index, Short::Spent));
-        }
-        host.shared.budget.set(budget);
-        let ran = staged.files.iter().try_for_each(|(path, text)| {
-            let compiled = compiles.get(staged.name, path, text)?;
+        let mut mod_left = BUDGET;
+        for (path, text) in staged.files {
+            let compiled = compiles.get(staged.name, path, text).map_err(failed)?;
+            let load_cost = super::mods::rerun_bytecode(compiled.bytecode.len());
+            if !super::mods::spend_rerun(reruns.as_deref_mut(), load_cost) {
+                return Err((index, Short::Spent));
+            }
+            let cap = match reruns.as_deref() {
+                Some(&rem) => u32::try_from(rem).map_or(mod_left, |rem| rem.min(mod_left)),
+                None => mod_left,
+            };
+            if cap == 0 && reruns.is_some() && mod_left > 0 {
+                return Err((index, Short::Spent));
+            }
+            host.shared.budget.set(cap);
             let path = format!("{}/{path}", staged.name);
-            run(&mut host, &mut world, &data, &path, &compiled.bytecode)
-        });
-        let left = host.shared.budget.get();
-        if let Some(reruns) = reruns.as_deref_mut() {
-            *reruns = reruns.saturating_sub(u64::from(budget - left));
-        }
-        if let Err(error) = ran {
-            // Past less than its budget, it ran past what the reruns had left.
-            let spent = left == 0 && budget < BUDGET;
-            return Err(if spent {
-                (index, Short::Spent)
-            } else {
-                failed(error)
-            });
+            let ran = run(&mut host, &mut world, &data, &path, &compiled.bytecode);
+            let left = host.shared.budget.get();
+            let used = cap - left;
+            let before_mod = mod_left;
+            mod_left -= used;
+            if let Some(reruns) = reruns.as_deref_mut() {
+                *reruns = reruns.saturating_sub(u64::from(used));
+            }
+            if let Err(error) = ran {
+                // Past less than its own budget left, it ran past what the reruns had left.
+                let spent = left == 0 && cap < before_mod;
+                return Err(if spent {
+                    (index, Short::Spent)
+                } else {
+                    failed(error)
+                });
+            }
         }
         let raw: Table = data
             .raw_get("raw")
@@ -171,14 +185,6 @@ pub(super) fn stage(
         check(staged.name, &kinds).map_err(failed)?;
     }
     Ok(Data::freeze(kinds))
-}
-
-/// A mod's budget for a stage of the load: a whole one, or in a rerun what the reruns have `left`
-/// if that's less.
-pub(super) fn budget(left: Option<&u64>) -> u32 {
-    left.map_or(BUDGET, |&left| {
-        u32::try_from(left).map_or(BUDGET, |left| left.min(BUDGET))
-    })
 }
 
 /// Runs the data script at `path`, compiled to `bytecode`, with `data` in its globals, from what's
@@ -1092,9 +1098,9 @@ mod tests {
                 1,
             ),
             (
-                "local e = table.create(2000000)\n\
-                 for i = 1, 100000 do data.raw[\"k\" .. i] = e end",
-                100_000,
+                "local e = table.create(1000000)\n\
+                 for i = 1, 60000 do data.raw[\"k\" .. i] = e end",
+                60_000,
             ),
         ];
         for (script, kinds) in held {
@@ -1186,11 +1192,21 @@ mod tests {
         let data = stage(&mods, &compiles, Some(&mut left), &mut pool);
         let data = data.expect("within the reruns' interrupts");
         assert_eq!(data.items(), 3);
-        assert!((190_000..200_000).contains(&left), "{left} left");
+        let expected_hi = 200_000u64.saturating_sub(super::super::mods::RERUN_VM_START);
+        let expected_lo = expected_hi.saturating_sub(15_000);
+        assert!(
+            (expected_lo..=expected_hi).contains(&left),
+            "{left} left (expected {expected_lo}..={expected_hi})"
+        );
         let mut left = 1_000_000;
         let stopped = stage(&mods, &compiles, Some(&mut left), &mut pool).map(drop);
         assert!(matches!(stopped, Err((1, Short::Spent))));
         assert_eq!((left, compiled() - before), (0, 3));
+        // A rerun pool smaller than VM startup stops at mod 0 before starting the data VM.
+        let mut left = super::super::mods::RERUN_VM_START - 1;
+        let stopped = stage(&mods, &compiles, Some(&mut left), &mut pool).map(drop);
+        assert!(matches!(stopped, Err((0, Short::Spent))));
+        assert_eq!(left, 0);
     }
 
     /// `data.extend` pays for each prototype from its mod's budget, so a data script extending by a

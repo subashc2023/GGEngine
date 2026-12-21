@@ -585,13 +585,21 @@ pub(crate) fn run_frame(
     }
     // The world's time scale turns the frame's real time into the simulation's.
     let scale = f64::from(cx.world().time_scale());
-    let owed = stack.paced(dt).mul_f64(scale);
+    let mut owed = stack.paced(dt).mul_f64(scale);
     // As the requests served before the frame left it, before its ticks queue sounds.
     cx.follow_playback(stepper.stopped(), stepper.paused());
     cx.hold_sounds();
     // A lockstep run's frames draw whole ticks only, so its ticks copy nothing to draw between.
     let between = !stepper.lockstep;
     let held = cx.world_held();
+    let catch_up = stack.client_needs_tick(stepper.ticks)
+        && scale > 0.0
+        && !held
+        && !stepper.paused()
+        && !stepper.stopped();
+    if catch_up && stepper.owed.saturating_add(owed) < Tick::DT {
+        owed = Tick::DT.saturating_sub(stepper.owed);
+    }
     // Frames whose ticks run away from the main thread draw the world as the frame before would
     // have, from the world before them, while they run.
     let behind = stack.draws_behind(cx);
@@ -599,8 +607,9 @@ pub(crate) fn run_frame(
     // Held, the world runs only the ticks the tool API waits for: a paused run's steps, which its
     // `step` waits for, and those before a held `input`'s barrier. Else it owes nothing, so letting
     // it go on doesn't catch up.
+    let mut ran = 0;
     if !held || stepper.paused() || stepper.barrier.is_some() {
-        stepper.step_batch(owed, |first, most| {
+        ran = stepper.step_batch(owed, |first, most| {
             stack.run_ticks(cx, first, most, between, start, scale)
         });
     } else {
@@ -625,6 +634,7 @@ pub(crate) fn run_frame(
     stack.interpolate(cx, dt);
     let (alpha, ticks) = match behind {
         true => before,
+        false if catch_up && ran == 1 => (1.0, stepper.ticks),
         false => (stepper.alpha(), stepper.ticks),
     };
     gg_core::plot!("alpha", f64::from(alpha));
@@ -847,8 +857,9 @@ pub(crate) struct Stepper {
     stopped: bool,
     /// The ticks still to run while paused, at most [`MOST_TICKS`] a frame.
     steps: u64,
-    /// The tick no frame runs, so the tool API lets go of a held `input` exactly as the tick
-    /// before it ends. Ticks it holds back stay owed.
+    /// The monotonic tick count ([`ran`](Self::ran)) no frame passes, so the tool API lets go of
+    /// a held `input` after the exact number of ticks run, even across [`jump_to`](Self::jump_to).
+    /// Ticks it holds back stay owed.
     barrier: Option<u64>,
     /// The ticks owed and their room before the barrier, while a batch of them runs away from the
     /// main thread ([`step_batch`](Self::step_batch)).
@@ -885,6 +896,12 @@ impl Stepper {
     /// The ticks the run has run, in whichever world.
     pub(crate) fn ran(&self) -> u64 {
         self.ticked
+    }
+
+    /// The fractional time not yet simulated, for tests mirroring [`run_frame`]'s catch-up logic.
+    #[cfg(test)]
+    pub(crate) fn owed(&self) -> Duration {
+        self.owed
     }
 
     /// The whole ticks owed that no frame ran, because the frames' ticks took longer than they
@@ -966,7 +983,7 @@ impl Stepper {
             self.owed = Duration::from_nanos((owed % step) as u64);
             (owed / step) as u64
         };
-        let room = (self.barrier).map_or(u64::MAX, |until| until.saturating_sub(self.ticks));
+        let room = (self.barrier).map_or(u64::MAX, |until| until.saturating_sub(self.ticked));
         match batch(self.ticks, due.min(MOST_TICKS).min(room)) {
             Some((ran, waiting)) => self.count(due, room, ran, waiting),
             None => {
@@ -1049,7 +1066,8 @@ impl Stepper {
         self.steps
     }
 
-    /// Has frames run no tick numbered `until` or later, until it's changed. `None` lifts it.
+    /// Has frames run no tick once [`ran`](Self::ran) reaches `until`, until it's changed. `None`
+    /// lifts it.
     #[cfg(feature = "dev")]
     pub(crate) fn stop_before(&mut self, until: Option<u64>) {
         self.barrier = until;
@@ -1435,7 +1453,7 @@ pub(crate) mod tests {
         };
         cx.hold_world(true);
         // As the tool API holds an `input` 3 ticks: it answers once the run's ticks reach `until`.
-        let until = stepper.ticks + 3;
+        let until = stepper.ran() + 3;
         stepper.stop_before(Some(until));
         frames(&mut cx, &mut stepper, 3);
         assert_eq!(
@@ -1853,6 +1871,35 @@ pub(crate) mod tests {
         stepper.stop_before(None);
         assert_eq!(stepper.step(Duration::ZERO, |_| true, fast), 2);
         assert_eq!((stepper.ticks, stepper.dropped), (9, 0));
+    }
+
+    /// A barrier tracks monotonic ticks run (`Stepper::ran`), so a `jump_to` forward or backward
+    /// between `stop_before` and `step` neither stalls nor overshoots the barrier.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn barrier_tracks_monotonic_ticks_across_mid_frame_jump_to() {
+        let mut stepper = Stepper::default();
+        let fast = || Duration::ZERO;
+        // Advance 10 ticks so `ticks == 10` and `ran() == 10`.
+        assert_eq!(stepper.step(Tick::DT * 8, |_| true, fast), 8);
+        assert_eq!(stepper.step(Tick::DT * 2, |_| true, fast), 2);
+        assert_eq!((stepper.ticks, stepper.ran()), (10, 10));
+
+        // Set barrier 3 ticks ahead (ran == 13), then jump forward to 500 BEFORE stepping:
+        // must still run exactly 3 ticks without stalling.
+        stepper.stop_before(Some(stepper.ran() + 3));
+        stepper.jump_to(500);
+        assert_eq!(stepper.step(Tick::DT * 6, |_| true, fast), 3);
+        assert_eq!((stepper.ticks, stepper.ran()), (503, 13));
+        assert_eq!(stepper.step(Tick::DT * 2, |_| true, fast), 0);
+
+        // Set barrier 2 ticks ahead (ran == 15), then jump backward to 2 BEFORE stepping:
+        // must stop at exactly 2 ticks without overshooting.
+        stepper.stop_before(Some(stepper.ran() + 2));
+        stepper.jump_to(2);
+        assert_eq!(stepper.step(Tick::DT * 6, |_| true, fast), 2);
+        assert_eq!((stepper.ticks, stepper.ran()), (4, 15));
+        assert_eq!(stepper.step(Tick::DT * 2, |_| true, fast), 0);
     }
 
     /// A frame draws the world at the simulation's time: part way through the latest tick, 0

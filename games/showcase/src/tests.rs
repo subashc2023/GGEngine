@@ -3879,3 +3879,678 @@ fn the_horde_scenes_hero_kills_foes_and_collects_their_gems() {
         .collected;
     assert!(collected > 10, "{collected} gems collected of {killed}");
 }
+
+/// Indoor piles spawn their `Stands` look as a direct child of `Ground` (hidden by `RoomRoof`),
+/// hide their count label until a `Peeks` entity enters the room or its door, clean up their look
+/// when emptied or despawned, and keep wall/floor blueprints without `Stands` while cancelled
+/// supplied blueprints refund as `Stands` piles under `Ground`.
+#[test]
+fn indoor_piles_stand_under_roofs_and_blueprints_stay_over() {
+    use gg_engine::{Entity, Name, RoomAt, Stands, Stock, Text, WorldColony};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("building.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let ground = named(cx.world(), "Ground");
+    let explorer = named(cx.world(), "Explorer");
+    let figure = named(cx.world(), "Figure");
+    let outdoor_pile = named(cx.world(), "Stone pile");
+
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Game, cx: &mut Context| {
+        cx.tick_with(
+            &mut showcase.ticks,
+            ticks.next().expect("ticks without end"),
+        );
+    };
+    let middle = |[column, row]: [i32; 2]| Vec2::new(column as f32 + 0.5, -row as f32 - 0.5);
+    let place_peeker = |cx: &mut Context, tile: [i32; 2]| {
+        let m = middle(tile);
+        for entity in [explorer, figure] {
+            let t = cx.world_mut().get_mut::<Transform>(entity).expect("placed");
+            t.translation.x = f64::from(m.x);
+            t.translation.y = f64::from(m.y);
+        }
+    };
+    let pile_entity_field = |world: &World, pile: Entity, field: &str| -> Entity {
+        match world.get_field(pile, "Pile", field) {
+            Ok(Value::Option(Some(inner))) => match *inner {
+                Value::Entity(entity) => entity,
+                other => panic!("unexpected {field}: {other:?}"),
+            },
+            Ok(Value::Entity(entity)) => entity,
+            other => panic!("unexpected {field}: {other:?}"),
+        }
+    };
+    let label_text = |world: &World, pile: Entity| -> String {
+        let label = pile_entity_field(world, pile, "label");
+        world.get::<Text>(label).expect("label text").text.clone()
+    };
+
+    // Confirm both scene rooms exist: cabin [5, 4] (door 'D' at [5, 7]) and workshop [15, 5]
+    // (door 'E' at [13, 5], clear of the furnace at [16, 4]).
+    assert!(matches!(
+        cx.world_mut().room_at(ground, [15, 5]),
+        Some(RoomAt::Room { .. })
+    ));
+    assert!(matches!(
+        cx.world_mut().room_at(ground, [5, 4]),
+        Some(RoomAt::Room { .. })
+    ));
+    assert_eq!(cx.world_mut().room_at(ground, [13, 5]), Some(RoomAt::Door));
+    assert_eq!(cx.world_mut().room_at(ground, [5, 7]), Some(RoomAt::Door));
+
+    // Spawn an indoor stone pile in the workshop and an indoor wood pile in the cabin.
+    let spawn_pile = |world: &mut World, tile: [i32; 2], kind: u32, count: u32| {
+        let m = middle(tile);
+        let pile = world.spawn((
+            Transform::from_xyz(f64::from(m.x), f64::from(m.y), 0.0),
+            Stock {
+                kind,
+                count,
+                reserved: 0,
+            },
+        ));
+        world.set_parent(pile, Some(ground)).expect("parented");
+        pile
+    };
+    let workshop_pile = spawn_pile(cx.world_mut(), [15, 5], 1, 7);
+    let cabin_pile = spawn_pile(cx.world_mut(), [5, 4], 2, 5);
+    run(&mut showcase, &mut cx);
+    run(&mut showcase, &mut cx);
+
+    // Both indoor looks stand directly under Ground with `Stands`; labels are hidden outdoors.
+    let workshop_look = pile_entity_field(cx.world(), workshop_pile, "look");
+    let cabin_look = pile_entity_field(cx.world(), cabin_pile, "look");
+    let outdoor_look = pile_entity_field(cx.world(), outdoor_pile, "look");
+    for (look, expected_tile) in [
+        (workshop_look, [15, 5]),
+        (cabin_look, [5, 4]),
+        (outdoor_look, [20, 15]),
+    ] {
+        assert!(cx.world().contains(look), "look alive");
+        assert!(cx.world().get::<Stands>(look).is_some(), "look has Stands");
+        assert_eq!(
+            cx.world().parent(look).expect("alive"),
+            Some(ground),
+            "look is a direct child of Ground"
+        );
+        let pos = cx
+            .world()
+            .get::<Transform>(look)
+            .expect("placed")
+            .translation;
+        let m = middle(expected_tile);
+        assert!(
+            (pos.x - f64::from(m.x)).abs() < 1e-4
+                && (pos.y - f64::from(m.y)).abs() < 1e-4
+                && pos.z.abs() < 1e-4,
+            "look placed on tile: {pos}"
+        );
+    }
+    assert_eq!(label_text(cx.world(), workshop_pile), "");
+    assert_eq!(label_text(cx.world(), cabin_pile), "");
+    assert_eq!(label_text(cx.world(), outdoor_pile), "40");
+
+    // Standing on the workshop's 'E' door lifts only the workshop's label.
+    place_peeker(&mut cx, [13, 5]);
+    run(&mut showcase, &mut cx);
+    run(&mut showcase, &mut cx);
+    assert_eq!(label_text(cx.world(), workshop_pile), "7");
+    assert_eq!(label_text(cx.world(), cabin_pile), "");
+
+    // Walking inside the workshop keeps its label visible.
+    place_peeker(&mut cx, [16, 5]);
+    run(&mut showcase, &mut cx);
+    assert_eq!(label_text(cx.world(), workshop_pile), "7");
+
+    // Moving to the cabin's 'D' door reveals the cabin's label and hides the workshop's again.
+    place_peeker(&mut cx, [5, 7]);
+    run(&mut showcase, &mut cx);
+    run(&mut showcase, &mut cx);
+    assert_eq!(label_text(cx.world(), cabin_pile), "5");
+    assert_eq!(label_text(cx.world(), workshop_pile), "");
+
+    // Moving a pile updates its Ground-parented look's translation.
+    let moved = middle([14, 5]);
+    let wt = cx
+        .world_mut()
+        .get_mut::<Transform>(workshop_pile)
+        .expect("placed");
+    wt.translation.x = f64::from(moved.x);
+    wt.translation.y = f64::from(moved.y);
+    run(&mut showcase, &mut cx);
+    let look_pos = cx
+        .world()
+        .get::<Transform>(workshop_look)
+        .expect("placed")
+        .translation;
+    assert!((look_pos.x - f64::from(moved.x)).abs() < 1e-4);
+    assert!((look_pos.y - f64::from(moved.y)).abs() < 1e-4);
+
+    // Emptying a pile cleans up its Ground-parented look.
+    cx.world_mut()
+        .get_mut::<Stock>(workshop_pile)
+        .expect("stock")
+        .count = 0;
+    run(&mut showcase, &mut cx);
+    assert!(!cx.world().contains(workshop_pile), "empty pile despawned");
+    assert!(
+        !cx.world().contains(workshop_look),
+        "empty pile cleaned up its Ground-parented look"
+    );
+
+    // Directly despawning a pile cleans up its look via `Pile.removed`.
+    cx.world_mut().despawn(cabin_pile).expect("despawned");
+    run(&mut showcase, &mut cx);
+    assert!(
+        !cx.world().contains(cabin_look),
+        "despawned pile cleaned up its Ground-parented look"
+    );
+
+    // Wall and floor blueprints omit `Stands` (staying over roofs), while cancelling a supplied
+    // blueprint refunds a pile whose `Stands` look sits directly under `Ground`.
+    let hand = |showcase: &mut Game, cx: &mut Context, event: Event| {
+        let _ = showcase.event(cx, &event);
+    };
+    let left = |pressed| Event::MouseButton {
+        button: MouseButton::Left,
+        pressed,
+    };
+    let right = |pressed| Event::MouseButton {
+        button: MouseButton::Right,
+        pressed,
+    };
+    let drag = |showcase: &mut Game,
+                cx: &mut Context,
+                run: &mut dyn FnMut(&mut Game, &mut Context),
+                button: fn(bool) -> Event<'static>,
+                tile: [i32; 2]| {
+        hand(showcase, cx, Event::Pointed { at: middle(tile) });
+        hand(showcase, cx, button(true));
+        run(showcase, cx);
+        hand(showcase, cx, button(false));
+        run(showcase, cx);
+    };
+    // Place a wall blueprint at [16, 12], then switch twice (door -> plank floor) and place a
+    // floor blueprint at [17, 12].
+    drag(&mut showcase, &mut cx, &mut run, left, [16, 12]);
+    for _ in 0..2 {
+        hand(
+            &mut showcase,
+            &mut cx,
+            Event::Key {
+                key: Key::KeyE,
+                pressed: true,
+                repeat: false,
+            },
+        );
+        run(&mut showcase, &mut cx);
+        hand(
+            &mut showcase,
+            &mut cx,
+            Event::Key {
+                key: Key::KeyE,
+                pressed: false,
+                repeat: false,
+            },
+        );
+    }
+    drag(&mut showcase, &mut cx, &mut run, left, [17, 12]);
+    let blueprints: Vec<Entity> = cx
+        .world()
+        .entities(Some("Blueprint"))
+        .expect("Blueprint type")
+        .collect();
+    assert_eq!(blueprints.len(), 2, "wall and floor blueprints");
+    for &plan in &blueprints {
+        assert!(
+            cx.world().get::<Stands>(plan).is_none(),
+            "wall/floor blueprints omit Stands so they draw over roofs"
+        );
+    }
+
+    // Supply the wall blueprint and right-drag cancel it; the refunded pile gets a `Stands` look
+    // directly under `Ground`.
+    let wall_plan = blueprints
+        .iter()
+        .copied()
+        .find(|&plan| {
+            let t = cx
+                .world()
+                .get::<Transform>(plan)
+                .expect("placed")
+                .translation;
+            [t.x.floor() as i32, (-t.y).floor() as i32] == [16, 12]
+        })
+        .expect("wall blueprint");
+    cx.world_mut()
+        .get_mut::<Stock>(wall_plan)
+        .expect("blueprint stock")
+        .count = 2;
+    drag(&mut showcase, &mut cx, &mut run, right, [16, 12]);
+    run(&mut showcase, &mut cx);
+    let refund_pile = cx
+        .world()
+        .query::<(Entity, &Stock, &Transform)>()
+        .find(|&(entity, stock, transform)| {
+            let tile = [
+                transform.translation.x.floor() as i32,
+                (-transform.translation.y).floor() as i32,
+            ];
+            tile == [16, 12]
+                && stock.kind == 1
+                && stock.count == 2
+                && !cx
+                    .world()
+                    .entities(Some("Blueprint"))
+                    .expect("Blueprint")
+                    .any(|bp| bp == entity)
+        })
+        .expect("refunded stone pile")
+        .0;
+    let refund_look = pile_entity_field(cx.world(), refund_pile, "look");
+    assert!(cx.world().contains(refund_look));
+    assert!(cx.world().get::<Stands>(refund_look).is_some());
+    assert_eq!(cx.world().parent(refund_look).expect("alive"), Some(ground));
+}
+
+/// Carried piles strip `Stands` so they draw over colonists outdoors, hide while the colonist
+/// stands under a closed roof, and reappear once a `Peeks` entity opens that roof.
+#[test]
+fn carried_piles_draw_without_stands_and_hide_under_roofs() {
+    use gg_engine::{Entity, Name, Stands, Worker};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("building.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let ground = named(cx.world(), "Ground");
+    let explorer = named(cx.world(), "Explorer");
+    let figure = named(cx.world(), "Figure");
+
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Game, cx: &mut Context| {
+        cx.tick_with(
+            &mut showcase.ticks,
+            ticks.next().expect("ticks without end"),
+        );
+    };
+    let middle = |[column, row]: [i32; 2]| Vec2::new(column as f32 + 0.5, -row as f32 - 0.5);
+    let place = |cx: &mut Context, entity: Entity, tile: [i32; 2]| {
+        let m = middle(tile);
+        let t = cx.world_mut().get_mut::<Transform>(entity).expect("placed");
+        t.translation.x = f64::from(m.x);
+        t.translation.y = f64::from(m.y);
+    };
+    // Spawn a stationary carrier (no Walker so colony does not walk or drop its load).
+    let outdoor = middle([12, 11]);
+    let colonist = cx.world_mut().spawn((
+        Transform::from_xyz(f64::from(outdoor.x), f64::from(outdoor.y), 0.3),
+        Worker {
+            kinds: 0,
+            load: 2,
+            load_kind: 1,
+            ..Worker::default()
+        },
+    ));
+    cx.world_mut()
+        .set_parent(colonist, Some(ground))
+        .expect("parented");
+    let carrier_look = |world: &World| -> Option<Entity> {
+        match world.get_field(colonist, "Carrier", "look") {
+            Ok(Value::Option(Some(inner))) => match *inner {
+                Value::Entity(entity) => Some(entity),
+                other => panic!("unexpected Carrier.look: {other:?}"),
+            },
+            Ok(Value::Option(None)) => None,
+            Ok(Value::Entity(entity)) => Some(entity),
+            other => panic!("unexpected Carrier.look: {other:?}"),
+        }
+    };
+
+    // Outdoors: carried look spawns parented to the carrier without Stands.
+    run(&mut showcase, &mut cx);
+    assert_eq!(cx.world().get::<Worker>(colonist).expect("worker").load, 2);
+    let outdoor_look = carrier_look(cx.world()).expect("carried look spawned outdoors");
+    assert!(cx.world().contains(outdoor_look));
+    assert_eq!(
+        cx.world().parent(outdoor_look).expect("alive"),
+        Some(colonist)
+    );
+    assert!(
+        cx.world().get::<Stands>(outdoor_look).is_none(),
+        "carried look strips Stands so the plain sprite pass renders it"
+    );
+
+    // Move the carrier inside the unpeeked workshop [15, 5]: carried look hides under the roof.
+    place(&mut cx, colonist, [15, 5]);
+    run(&mut showcase, &mut cx);
+    assert_eq!(cx.world().get::<Worker>(colonist).expect("worker").load, 2);
+    assert!(
+        carrier_look(cx.world()).is_none(),
+        "carried look despawns while the colonist is under a closed roof"
+    );
+    assert!(!cx.world().contains(outdoor_look));
+
+    // Move the Peeks figure into the workshop door [13, 5]: roof lifts and carried look returns.
+    place(&mut cx, explorer, [13, 5]);
+    place(&mut cx, figure, [13, 5]);
+    run(&mut showcase, &mut cx);
+    run(&mut showcase, &mut cx);
+    assert_eq!(cx.world().get::<Worker>(colonist).expect("worker").load, 2);
+    let indoor_look = carrier_look(cx.world()).expect("carried look reappears when roof opens");
+    assert!(cx.world().contains(indoor_look));
+    assert!(cx.world().get::<Stands>(indoor_look).is_none());
+}
+
+/// Unroofed rooms (`TileWorld.room_roof == None` in `building.ron`/`fields.ron`, or `TileMap` in
+/// `colony.ron`) keep indoor pile labels and carried loads visible, and a `Peeks` entity only
+/// lifts a roofed room when it matches `standing_on` (`Stands` + `Sprite` + direct child of
+/// `Ground`).
+#[test]
+fn unroofed_rooms_and_non_standing_peekers_match_room_roof() {
+    use gg_engine::{Entity, Name, Peeks, Sprite, Stands, Stock, Text, TileWorld, Worker};
+
+    let middle = |[column, row]: [i32; 2]| Vec2::new(column as f32 + 0.5, -row as f32 - 0.5);
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let entity_field = |world: &World, entity: Entity, comp: &str, field: &str| -> Option<Entity> {
+        match world.get_field(entity, comp, field) {
+            Ok(Value::Option(Some(inner))) => match *inner {
+                Value::Entity(found) => Some(found),
+                other => panic!("unexpected {comp}.{field}: {other:?}"),
+            },
+            Ok(Value::Option(None)) => None,
+            Ok(Value::Entity(found)) => Some(found),
+            other => panic!("unexpected {comp}.{field}: {other:?}"),
+        }
+    };
+    let label_text = |world: &World, pile: Entity| -> String {
+        let label = entity_field(world, pile, "Pile", "label").expect("pile label");
+        world.get::<Text>(label).expect("label text").text.clone()
+    };
+
+    // 1. In `building.ron`, a `Peeks` entity inside the workshop without `Stands`, without
+    // `Sprite`, or unparented from `Ground` does NOT lift the roof; clearing `room_roof = None`
+    // reveals both the indoor pile label and indoor carried load immediately.
+    let (mut cx, mut showcase) = loaded();
+    cx.load_scene_file(dir().join("scenes").join("building.ron"))
+        .expect("building loads");
+    let ground = named(cx.world(), "Ground");
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Game, cx: &mut Context| {
+        cx.tick_with(
+            &mut showcase.ticks,
+            ticks.next().expect("ticks without end"),
+        );
+    };
+    let inside = middle([15, 5]);
+    let pile = cx.world_mut().spawn((
+        Transform::from_xyz(f64::from(inside.x), f64::from(inside.y), 0.0),
+        Stock {
+            kind: 1,
+            count: 9,
+            reserved: 0,
+        },
+    ));
+    cx.world_mut()
+        .set_parent(pile, Some(ground))
+        .expect("parented");
+    let carrier = cx.world_mut().spawn((
+        Transform::from_xyz(f64::from(inside.x), f64::from(inside.y), 0.3),
+        Worker {
+            kinds: 0,
+            load: 3,
+            load_kind: 2,
+            ..Worker::default()
+        },
+    ));
+    cx.world_mut()
+        .set_parent(carrier, Some(ground))
+        .expect("parented");
+
+    // Three invalid peekers inside the workshop: missing Stands, missing Sprite, and unparented.
+    let no_stands = cx.world_mut().spawn((
+        Transform::from_xyz(f64::from(inside.x), f64::from(inside.y), 0.3),
+        Peeks,
+        Sprite::default(),
+    ));
+    cx.world_mut()
+        .set_parent(no_stands, Some(ground))
+        .expect("parented");
+    let no_sprite = cx.world_mut().spawn((
+        Transform::from_xyz(f64::from(inside.x), f64::from(inside.y), 0.3),
+        Peeks,
+        Stands,
+    ));
+    cx.world_mut()
+        .set_parent(no_sprite, Some(ground))
+        .expect("parented");
+    let _unparented = cx.world_mut().spawn((
+        Transform::from_xyz(f64::from(inside.x), f64::from(inside.y), 0.3),
+        Peeks,
+        Stands,
+        Sprite::default(),
+    ));
+    run(&mut showcase, &mut cx);
+    run(&mut showcase, &mut cx);
+    assert_eq!(
+        label_text(cx.world(), pile),
+        "",
+        "non-standing peekers must not lift roofed pile label"
+    );
+    assert!(
+        entity_field(cx.world(), carrier, "Carrier", "look").is_none(),
+        "non-standing peekers must not lift roofed carried load"
+    );
+
+    // Clearing `TileWorld.room_roof` makes indoor pile label and carried load visible.
+    cx.world_mut()
+        .get_mut::<TileWorld>(ground)
+        .expect("ground")
+        .room_roof = None;
+    run(&mut showcase, &mut cx);
+    assert_eq!(label_text(cx.world(), pile), "9");
+    let shown_carry =
+        entity_field(cx.world(), carrier, "Carrier", "look").expect("carried load visible");
+    assert!(cx.world().contains(shown_carry));
+
+    // 2. `fields.ron` (`TileWorld` with `room_roof: None`) and `colony.ron` (`TileMap`) keep
+    // indoor pile labels and carried loads visible.
+    for (scene_name, room_tile) in [("fields.ron", [9, 6]), ("colony.ron", [2, 2])] {
+        let (mut cx, mut showcase) = loaded();
+        cx.load_scene_file(dir().join("scenes").join(scene_name))
+            .unwrap_or_else(|e| panic!("{scene_name}: {e:#}"));
+        let at = middle(room_tile);
+        let pile = cx.world_mut().spawn((
+            Transform::from_xyz(f64::from(at.x), f64::from(at.y), 0.0),
+            Stock {
+                kind: 1,
+                count: 6,
+                reserved: 0,
+            },
+        ));
+        let carrier = cx.world_mut().spawn((
+            Transform::from_xyz(f64::from(at.x), f64::from(at.y), 0.3),
+            Worker {
+                kinds: 0,
+                load: 2,
+                load_kind: 1,
+                ..Worker::default()
+            },
+        ));
+        let mut ticks = (0..).map(|number| Tick { number });
+        for _ in 0..2 {
+            cx.tick_with(
+                &mut showcase.ticks,
+                ticks.next().expect("ticks without end"),
+            );
+        }
+        assert_eq!(
+            label_text(cx.world(), pile),
+            "6",
+            "{scene_name}: unroofed room keeps indoor pile label visible"
+        );
+        let carry_look = entity_field(cx.world(), carrier, "Carrier", "look")
+            .unwrap_or_else(|| panic!("{scene_name}: unroofed room keeps carried load visible"));
+        assert!(cx.world().contains(carry_look));
+    }
+}
+
+/// Piles without a `TileWorld` `Ground` parent their look under the pile without `Stands`, and
+/// changing `Stock.kind` or externally despawning `Pile.look` replaces/respawns the look cleanly.
+#[test]
+fn piles_without_tile_world_and_kind_or_look_changes_recover_cleanly() {
+    use gg_engine::{Entity, Name, Stands, Stock, TileMap};
+
+    let entity_field = |world: &World, entity: Entity, field: &str| -> Option<Entity> {
+        match world.get_field(entity, "Pile", field) {
+            Ok(Value::Option(Some(inner))) => match *inner {
+                Value::Entity(found) => Some(found),
+                other => panic!("unexpected Pile.{field}: {other:?}"),
+            },
+            Ok(Value::Option(None)) => None,
+            Ok(Value::Entity(found)) => Some(found),
+            other => panic!("unexpected Pile.{field}: {other:?}"),
+        }
+    };
+
+    // 1. Missing `Ground` and non-`TileWorld` `Ground` (a `TileMap` named "Ground"): look spawns
+    // under the pile entity WITHOUT `Stands`, keeping its local offset when the pile moves.
+    for with_tile_map_ground in [false, true] {
+        let (mut cx, mut showcase) = loaded();
+        if with_tile_map_ground {
+            cx.world_mut().spawn((
+                Name("Ground".to_owned()),
+                Transform::IDENTITY,
+                TileMap::default(),
+            ));
+        }
+        let pile = cx.world_mut().spawn((
+            Transform::from_xyz(4.5, -3.5, 0.0),
+            Stock {
+                kind: 1,
+                count: 5,
+                reserved: 0,
+            },
+        ));
+        let mut ticks = (0..).map(|number| Tick { number });
+        let mut run = |showcase: &mut Game, cx: &mut Context| {
+            cx.tick_with(
+                &mut showcase.ticks,
+                ticks.next().expect("ticks without end"),
+            );
+        };
+        run(&mut showcase, &mut cx);
+        let look = entity_field(cx.world(), pile, "look").expect("look spawned");
+        assert!(cx.world().contains(look));
+        assert_eq!(
+            cx.world().parent(look).expect("alive"),
+            Some(pile),
+            "non-TileWorld look parents under the pile entity"
+        );
+        assert!(
+            cx.world().get::<Stands>(look).is_none(),
+            "non-TileWorld look removes Stands"
+        );
+        let local_before = cx
+            .world()
+            .get::<Transform>(look)
+            .expect("placed")
+            .translation;
+        assert!(local_before.x.abs() < 1e-4 && local_before.y.abs() < 1e-4);
+
+        // Moving the pile does not overwrite the local offset of a non-standing look.
+        cx.world_mut()
+            .get_mut::<Transform>(pile)
+            .expect("placed")
+            .translation
+            .x = 12.5;
+        run(&mut showcase, &mut cx);
+        let local_after = cx
+            .world()
+            .get::<Transform>(look)
+            .expect("placed")
+            .translation;
+        assert_eq!(local_after, local_before);
+    }
+
+    // 2. Changing `Stock.kind` replaces `Pile.look`, unknown kind clears it, and externally
+    // despawning `Pile.look` respawns it on the next tick even while `Pile.label` stays alive.
+    let (mut cx, mut showcase) = loaded();
+    cx.load_scene_file(dir().join("scenes").join("building.ron"))
+        .expect("building loads");
+    let ground = cx
+        .world()
+        .query::<(Entity, &Name)>()
+        .find(|(_, n)| n.0 == "Ground")
+        .expect("Ground")
+        .0;
+    let pile = cx.world_mut().spawn((
+        Transform::from_xyz(20.5, -14.5, 0.0),
+        Stock {
+            kind: 1,
+            count: 4,
+            reserved: 0,
+        },
+    ));
+    cx.world_mut()
+        .set_parent(pile, Some(ground))
+        .expect("parented");
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Game, cx: &mut Context| {
+        cx.tick_with(
+            &mut showcase.ticks,
+            ticks.next().expect("ticks without end"),
+        );
+    };
+    run(&mut showcase, &mut cx);
+    let stone_look = entity_field(cx.world(), pile, "look").expect("stone look");
+    let label = entity_field(cx.world(), pile, "label").expect("label");
+    assert_eq!(
+        cx.world().get::<Name>(stone_look).expect("named").0,
+        "Stone"
+    );
+
+    // Switch Stock.kind from stone (1) to wood (2).
+    cx.world_mut().get_mut::<Stock>(pile).expect("stock").kind = 2;
+    run(&mut showcase, &mut cx);
+    assert!(
+        !cx.world().contains(stone_look),
+        "old stone look despawned on kind change"
+    );
+    let wood_look = entity_field(cx.world(), pile, "look").expect("wood look");
+    assert_eq!(cx.world().get::<Name>(wood_look).expect("named").0, "Wood");
+    assert_eq!(cx.world().parent(wood_look).expect("alive"), Some(ground));
+    assert!(cx.world().get::<Stands>(wood_look).is_some());
+    assert_eq!(
+        entity_field(cx.world(), pile, "label"),
+        Some(label),
+        "label stays alive across look replacement"
+    );
+
+    // Externally despawn Pile.look while Pile.label stays alive -> respawns cleanly.
+    cx.world_mut().despawn(wood_look).expect("despawned");
+    run(&mut showcase, &mut cx);
+    let respawned = entity_field(cx.world(), pile, "look").expect("respawned wood look");
+    assert!(cx.world().contains(respawned));
+    assert_eq!(cx.world().get::<Name>(respawned).expect("named").0, "Wood");
+    assert_eq!(cx.world().parent(respawned).expect("alive"), Some(ground));
+    assert!(cx.world().get::<Stands>(respawned).is_some());
+
+    // Unknown Stock.kind despawns Pile.look and clears it to nil.
+    cx.world_mut().get_mut::<Stock>(pile).expect("stock").kind = 99;
+    run(&mut showcase, &mut cx);
+    assert!(!cx.world().contains(respawned));
+    assert_eq!(entity_field(cx.world(), pile, "look"), None);
+}

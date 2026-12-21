@@ -26,8 +26,8 @@ use super::scene::{Expanding, NO_HINTS, Template};
 use super::table::{AnyColumn, ComponentId, Row};
 use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
-use crate::reflect::{self, Ident, Reflect, Value};
-use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
+use crate::reflect::{self, Ident, Reflect, Step, Value};
+use crate::{Model, ModelNode, ModelRoot, Prefab, PrefabRoot};
 
 /// An authoring change to a world by a person or an agent; a [`Log`](super::Log) applies and
 /// undoes it.
@@ -317,6 +317,13 @@ enum Undo {
         entity: EntityId,
         column: Box<dyn AnyColumn>,
     },
+    /// Undoes a [`ModelRoot`] change on `entity` while restoring its vacated [`ModelNode`]
+    /// subtrees `nodes` with their exact handles and IDs.
+    Model {
+        entity: EntityId,
+        inner: Box<Undo>,
+        nodes: Vec<Taken>,
+    },
 }
 
 /// What a prefab change took out of an instance's root; [`Undo::Relink`] puts it back.
@@ -324,10 +331,12 @@ enum Undo {
 /// - The root's `PrefabRoot`, if any, as a one-row column.
 /// - The components its prefab gave it.
 /// - The entities its prefab gave under it, each top one's subtree in a delete's order.
+/// - The root's [`ModelNode`] subtrees, if `row` took its `ModelRoot`.
 struct Linked {
     link: Option<Box<dyn AnyColumn>>,
     row: Row,
     taken: Vec<Taken>,
+    nodes: Vec<Taken>,
     /// Its instance and those among the entities ([`World::kept_instances`]); each takes its
     /// prefab file's changes made while it was out.
     #[cfg(feature = "dev")]
@@ -661,6 +670,10 @@ impl World {
     /// A refusal changes neither the world nor `undo` ([`undo`](Self::undo)). If `exact`, a set's
     /// component goes back whole ([`roll_back`](Self::roll_back)).
     fn revert(&mut self, undo: &mut Undo, exact: bool) -> Result<()> {
+        self.revert_inner(undo, exact, true)
+    }
+
+    fn revert_inner(&mut self, undo: &mut Undo, exact: bool, fit_models: bool) -> Result<()> {
         if let Undo::Exclusive {
             undo: inner,
             excluded,
@@ -671,7 +684,7 @@ impl World {
             for excluded in &*excluded {
                 self.can_reset(excluded, *to)?;
             }
-            self.revert(inner, exact)?;
+            self.revert_inner(inner, exact, fit_models)?;
             for Excluded {
                 entity,
                 component,
@@ -685,6 +698,25 @@ impl World {
             *to = !*to;
             return Ok(());
         }
+        if let Undo::Model {
+            entity,
+            inner,
+            nodes,
+        } = undo
+        {
+            let root = self.living(*entity)?;
+            let replacing = self.model_subtree_ids(root);
+            self.can_restore_replacing(nodes, &replacing)?;
+            // Apply the inner ModelRoot change without despawning/respawning nodes so a refusal
+            // leaves the world and `nodes` untouched.
+            self.revert_inner(inner, exact, false)?;
+            // Vacate current ModelNode subtrees into `nodes` for redo (or for `let_go_taken` when
+            // `roll_back` callers immediately `release` the inverse; `take_back` keeps them).
+            let replaced = self.vacate_model_nodes(root);
+            let to_restore = mem::replace(nodes, replaced);
+            self.restore(to_restore);
+            return Ok(());
+        }
         if exact
             && let Undo::Set {
                 set,
@@ -696,7 +728,7 @@ impl World {
                 unreachable!("a set's inverse is a set");
             };
             let put = put.clone();
-            self.put_back(set, &mut **kept)?;
+            self.put_back(set, &mut **kept, fit_models)?;
             // The set now sets back what the field held, over `put`. `kept` holds that whole,
             // opaque parts too, like a set keeps it.
             let Operation::Set { value: held, .. } = &*set else {
@@ -716,11 +748,13 @@ impl World {
                 entity: *entity,
                 prefab,
             };
-            *undo = self.applied(&link)?;
+            *undo = self.applied_inner(&link, fit_models)?;
             return Ok(());
         }
         let redo = match &*undo {
-            Undo::Exclusive { .. } | Undo::Relink { .. } => unreachable!("reverted above"),
+            Undo::Exclusive { .. } | Undo::Model { .. } | Undo::Relink { .. } => {
+                unreachable!("reverted above")
+            }
             // Rolled back, as the unlink left it.
             Undo::Link { entity, .. } => {
                 let id = self
@@ -729,10 +763,10 @@ impl World {
                 self.can_put(*entity, id)?;
                 Undo::Apply(Operation::Unlink { entity: *entity })
             }
-            Undo::Apply(operation) => self.applied(operation)?,
-            Undo::Set { set, before, .. } => match self.applied(set) {
+            Undo::Apply(operation) => self.applied_inner(operation, fit_models)?,
+            Undo::Set { set, before, .. } => match self.applied_inner(set, fit_models) {
                 Err(error) if error.code() == codes::REFLECT_OPAQUE => match before {
-                    Some(before) => self.set_back_from(set, &**before)?,
+                    Some(before) => self.set_back_from(set, &**before, fit_models)?,
                     None => return Err(error),
                 },
                 applied => applied?,
@@ -770,7 +804,9 @@ impl World {
         };
         // Checked, so putting back what the inverse kept can't fail.
         match mem::replace(undo, redo) {
-            Undo::Exclusive { .. } | Undo::Relink { .. } => unreachable!("reverted above"),
+            Undo::Exclusive { .. } | Undo::Model { .. } | Undo::Relink { .. } => {
+                unreachable!("reverted above")
+            }
             Undo::Apply(_) | Undo::Set { .. } | Undo::Uncreate(_) => {}
             Undo::Put {
                 entity,
@@ -780,7 +816,9 @@ impl World {
                 let entity = self.entity(entity).expect("checked alive");
                 let at = self.location(entity).expect("alive");
                 self.give(entity, at, component, column);
-                self.fit_root(entity, component);
+                if fit_models {
+                    self.fit_root(entity, component);
+                }
             }
             Undo::Link { entity, column } => {
                 let entity = self.entity(entity).expect("checked alive");
@@ -832,7 +870,12 @@ impl World {
     ///
     /// Fails, changing nothing, with `ecs.no_entity` for an entity gone since, and like
     /// [`get_field`](Self::get_field) for a component removed or a field gone.
-    fn put_back(&mut self, set: &mut Operation, kept: &mut dyn AnyColumn) -> Result<()> {
+    fn put_back(
+        &mut self,
+        set: &mut Operation,
+        kept: &mut dyn AnyColumn,
+        fit_models: bool,
+    ) -> Result<()> {
         let Operation::Set {
             entity,
             component,
@@ -851,7 +894,7 @@ impl World {
         let column = table.position(id).expect("its field was read");
         (table.row_mut(column, at.row as usize, tick)).swap_row(at.row as usize, kept);
         self.note_component_write(id);
-        if Some(id) == self.component::<ModelRoot>() && now != *value {
+        if fit_models && Some(id) == self.component::<ModelRoot>() && now != *value {
             self.despawn_nodes(handle);
             self.fit_nodes(handle, None);
         }
@@ -868,7 +911,12 @@ impl World {
     ///
     /// Fails, changing nothing, like [`get_field`](Self::get_field), and where the field's
     /// hints now refuse its value.
-    fn set_back_from(&mut self, set: &Operation, before: &dyn AnyColumn) -> Result<Undo> {
+    fn set_back_from(
+        &mut self,
+        set: &Operation,
+        before: &dyn AnyColumn,
+        fit_models: bool,
+    ) -> Result<Undo> {
         let Operation::Set {
             entity,
             component,
@@ -892,22 +940,38 @@ impl World {
         let column = table.position(id).expect("its field was read");
         let row = at.row as usize;
         let column = table.row_mut(column, row, tick);
-        match to.steps.split_first() {
-            None => column.swap_row(row, &mut *set_back),
-            Some((&first, rest)) => {
-                let field = column.part_mut(row, first).expect("its field was read");
-                let field = reflect::reach_mut(field, rest)?;
-                let held = set_back.part_mut(0, first).expect("a field of its type");
-                let held = reflect::reach_mut(held, rest).expect("where its value was read");
-                let swapped = field.swap_reflected(held);
-                assert!(
-                    swapped,
-                    "a field and the same field of a copy are of one type"
-                );
+        if to.steps.is_empty() {
+            column.swap_row(row, &mut *set_back);
+        } else if let Some(root) = column.row_mut(row) {
+            let field = reflect::reach_mut(root, &to.steps)?;
+            let held_root = set_back.row_mut(0).expect("a Rust component");
+            let held = reflect::reach_mut(held_root, &to.steps).expect("where its value was read");
+            let swapped = field.swap_reflected(held);
+            assert!(
+                swapped,
+                "a field and the same field of a copy are of one type"
+            );
+            if let Err(err) = root.validate() {
+                let field = reflect::reach_mut(root, &to.steps).expect("field existed");
+                let held = reflect::reach_mut(held_root, &to.steps).expect("held existed");
+                assert!(field.swap_reflected(held), "restoring swapped field");
+                return Err(err);
             }
+        } else if let Some((&Step::Part(first), rest)) = to.steps.split_first() {
+            let field = column.part_mut(row, first).expect("its field was read");
+            let field = reflect::reach_mut(field, rest)?;
+            let held = set_back.part_mut(0, first).expect("a field of its type");
+            let held = reflect::reach_mut(held, rest).expect("where its value was read");
+            let swapped = field.swap_reflected(held);
+            assert!(
+                swapped,
+                "a field and the same field of a copy are of one type"
+            );
+        } else {
+            unreachable!("only Rust components have non-Part leading steps");
         }
         self.note_component_write(id);
-        if Some(id) == self.component::<ModelRoot>() && now != *value {
+        if fit_models && Some(id) == self.component::<ModelRoot>() && now != *value {
             self.despawn_nodes(handle);
             self.fit_nodes(handle, None);
         }
@@ -945,40 +1009,78 @@ impl World {
             world, undo, trues, ..
         } = later;
         inverse.trues = trues;
-        let Undo::Exclusive { undo, excluded, .. } = undo else {
-            self.let_go_of(world, undo);
-            return;
+        let (inner, excluded) = match undo {
+            Undo::Exclusive { undo, excluded, .. } => (*undo, Some(excluded)),
+            other => (other, None),
         };
-        self.let_go_of(world, *undo);
-        match &mut inverse.undo {
-            Undo::Exclusive {
-                excluded: before, ..
-            } => before.extend(excluded),
-            first => {
-                *first = Undo::Exclusive {
-                    undo: Box::new(mem::replace(first, Undo::Uncreate(Vec::new()))),
-                    excluded,
-                    to: true,
+        // If the first set in a gesture was a same-model no-op (plain `Undo::Set`), and a later
+        // set actually changed the model (`Undo::Model`), promote `inverse` so the original
+        // `ModelNode` handles stay preserved on undo.
+        if let Undo::Model {
+            entity,
+            inner: later_inner,
+            nodes,
+        } = inner
+        {
+            self.let_go_of(world, *later_inner);
+            let mut target = &mut inverse.undo;
+            while let Undo::Exclusive { undo, .. } = target {
+                target = undo;
+            }
+            if matches!(target, Undo::Model { .. }) {
+                if world == self.serial {
+                    self.let_go_taken(nodes);
+                }
+            } else {
+                *target = Undo::Model {
+                    entity,
+                    inner: Box::new(mem::replace(target, Undo::Uncreate(Vec::new()))),
+                    nodes,
+                };
+            }
+        } else {
+            self.let_go_of(world, inner);
+        }
+        if let Some(excluded) = excluded {
+            match &mut inverse.undo {
+                Undo::Exclusive {
+                    excluded: before, ..
+                } => before.extend(excluded),
+                first => {
+                    *first = Undo::Exclusive {
+                        undo: Box::new(mem::replace(first, Undo::Uncreate(Vec::new()))),
+                        excluded,
+                        to: true,
+                    }
                 }
             }
         }
     }
 
+    fn let_go_taken(&mut self, taken: Vec<Taken>) {
+        if !taken.is_empty() {
+            self.author_releases = self.author_releases.wrapping_add(1);
+        }
+        for taken in taken {
+            self.free_slot(taken.entity.index);
+            self.free_id(taken.id);
+            self.forget_marks(taken.id);
+        }
+    }
+
     fn let_go(&mut self, undo: Undo) {
         match undo {
-            Undo::Restore { taken, .. }
-            | Undo::Relink {
-                put: Linked { taken, .. },
+            Undo::Restore { taken, .. } => self.let_go_taken(taken),
+            Undo::Relink {
+                put: Linked { taken, nodes, .. },
                 ..
             } => {
-                if !taken.is_empty() {
-                    self.author_releases = self.author_releases.wrapping_add(1);
-                }
-                for taken in taken {
-                    self.free_slot(taken.entity.index);
-                    self.free_id(taken.id);
-                    self.forget_marks(taken.id);
-                }
+                self.let_go_taken(taken);
+                self.let_go_taken(nodes);
+            }
+            Undo::Model { inner, nodes, .. } => {
+                self.let_go_taken(nodes);
+                self.let_go(*inner);
             }
             Undo::Exclusive { undo, .. } => self.let_go(*undo),
             Undo::Apply(_)
@@ -1078,6 +1180,10 @@ impl World {
     }
 
     fn applied(&mut self, operation: &Operation) -> Result<Undo> {
+        self.applied_inner(operation, true)
+    }
+
+    fn applied_inner(&mut self, operation: &Operation, fit_models: bool) -> Result<Undo> {
         // A duplicate is about the entity it copies, not its copies, which aren't yet.
         let subject = match operation {
             Operation::Duplicate { entity, .. } => Some(*entity),
@@ -1165,12 +1271,29 @@ impl World {
                 if links(component) {
                     return self.relink(handle, Some(column)).map_err(refused);
                 }
-                self.give(handle, at, id, column);
-                self.fit_root(handle, id);
-                Undo::Apply(Operation::Remove {
-                    entity: *entity,
-                    component: component.clone(),
-                })
+                if fit_models && Some(id) == self.component::<ModelRoot>() {
+                    let nodes = self.vacate_model_nodes(handle);
+                    let at = self.location(handle).expect("alive");
+                    self.give(handle, at, id, column);
+                    self.fit_nodes(handle, None);
+                    Undo::Model {
+                        entity: *entity,
+                        inner: Box::new(Undo::Apply(Operation::Remove {
+                            entity: *entity,
+                            component: component.clone(),
+                        })),
+                        nodes,
+                    }
+                } else {
+                    self.give(handle, at, id, column);
+                    if fit_models {
+                        self.fit_root(handle, id);
+                    }
+                    Undo::Apply(Operation::Remove {
+                        entity: *entity,
+                        component: component.clone(),
+                    })
+                }
             }
             Operation::Remove { entity, component } => {
                 let handle = self.living(*entity).map_err(refused)?;
@@ -1180,12 +1303,29 @@ impl World {
                 if links(component) {
                     return self.relink(handle, None).map_err(refused);
                 }
-                let column = self.take_out(handle, at, id);
-                self.fit_root(handle, id);
-                Undo::Put {
-                    entity: *entity,
-                    component: id,
-                    column,
+                if fit_models && Some(id) == self.component::<ModelRoot>() {
+                    let nodes = self.vacate_model_nodes(handle);
+                    let at = self.location(handle).expect("alive");
+                    let column = self.take_out(handle, at, id);
+                    Undo::Model {
+                        entity: *entity,
+                        inner: Box::new(Undo::Put {
+                            entity: *entity,
+                            component: id,
+                            column,
+                        }),
+                        nodes,
+                    }
+                } else {
+                    let column = self.take_out(handle, at, id);
+                    if fit_models {
+                        self.fit_root(handle, id);
+                    }
+                    Undo::Put {
+                        entity: *entity,
+                        component: id,
+                        column,
+                    }
                 }
             }
             Operation::Set {
@@ -1197,8 +1337,15 @@ impl World {
                 let handle = self.living(*entity).map_err(refused)?;
                 // Whole, before anything changes, for a roll back.
                 let kept = self.copy_of(handle, component);
+                let is_model = fit_models
+                    && self
+                        .component::<ModelRoot>()
+                        .is_some_and(|model_id| self.components.named(component) == Some(model_id));
+                let before_model: Option<Model> = is_model
+                    .then(|| self.get::<ModelRoot>(handle).map(|&ModelRoot(model)| model))
+                    .flatten();
                 // Writes a link too. The relink below spawns its instance.
-                let old = self.write_field(handle, component, path, value, true)?;
+                let old = self.write_field_inner(handle, component, path, value, true, false)?;
                 let before = drops_opaque(&old, value)
                     .then(|| kept.as_ref().map(|kept| kept.cloned()))
                     .flatten();
@@ -1212,6 +1359,19 @@ impl World {
                     kept,
                     before,
                 };
+                if is_model {
+                    let after_model = self.get::<ModelRoot>(handle).map(|&ModelRoot(model)| model);
+                    if before_model != after_model {
+                        let nodes = self.vacate_model_nodes(handle);
+                        self.fit_nodes(handle, None);
+                        return Ok(Undo::Model {
+                            entity: *entity,
+                            inner: Box::new(undo),
+                            nodes,
+                        });
+                    }
+                    return Ok(undo);
+                }
                 let (
                     Undo::Set {
                         kept: Some(kept), ..
@@ -1265,12 +1425,15 @@ impl World {
                 let handle = self.living(*entity).map_err(refused)?;
                 let value = self.prefab_value(handle, component, path);
                 let value = value.map_err(refused)?;
-                self.applied(&Operation::Set {
-                    entity: *entity,
-                    component: component.clone(),
-                    path: path.clone(),
-                    value,
-                })?
+                self.applied_inner(
+                    &Operation::Set {
+                        entity: *entity,
+                        component: component.clone(),
+                        path: path.clone(),
+                        value,
+                    },
+                    fit_models,
+                )?
             }
             Operation::Reparent { entity, parent } => {
                 let child = self.living(*entity).map_err(refused)?;
@@ -1562,7 +1725,11 @@ impl World {
         let tops: Vec<Entity> = tops
             .filter(|&top| self.parent(top).expect("alive") == Some(root))
             .collect();
-        let leaving = self.subtree_ids(&tops);
+        let mut leaving = self.subtree_ids(&tops);
+        let model = self.component::<ModelRoot>();
+        if model.is_some_and(|m| given.contains(&m)) {
+            leaving.extend(self.model_subtree_ids(root));
+        }
         let refused = |error: Error| {
             let message = format!("can't put entity {entity}'s prefab back: {error}");
             let about = About::default().entity(entity.get());
@@ -1588,6 +1755,8 @@ impl World {
                 )));
             }
         }
+        self.can_restore_replacing(&put.nodes, &leaving)
+            .map_err(refused)?;
         let at = self.location(root).expect("alive");
         for &(component, _) in &put.row {
             if self.tables[at.table as usize].has(component) && !given.contains(&component) {
@@ -1607,10 +1776,10 @@ impl World {
             link,
             row,
             taken,
+            nodes,
             #[cfg(feature = "dev")]
             instances,
         } = mem::replace(put, current);
-        let model = self.component::<ModelRoot>();
         let fits = row.iter().any(|&(component, _)| Some(component) == model);
         for (component, column) in row {
             let at = self.location(root).expect("alive");
@@ -1626,7 +1795,9 @@ impl World {
                 link,
             );
         }
-        if fits {
+        if !nodes.is_empty() {
+            self.restore(nodes);
+        } else if fits {
             self.fit_nodes(root, None);
         }
         #[cfg(feature = "dev")]
@@ -1699,13 +1870,16 @@ impl World {
             taken.extend(self.vacate_subtree(top));
         }
         let model = self.component::<ModelRoot>();
-        if row.iter().any(|&(component, _)| Some(component) == model) {
-            self.fit_nodes(root, None);
-        }
+        let nodes = if row.iter().any(|&(component, _)| Some(component) == model) {
+            self.vacate_model_nodes(root)
+        } else {
+            Vec::new()
+        };
         Linked {
             link,
             row,
             taken,
+            nodes,
             #[cfg(feature = "dev")]
             instances,
         }
@@ -1827,6 +2001,21 @@ impl World {
             });
         });
         taken
+    }
+
+    /// Vacates every direct [`ModelNode`] child subtree of `root`, keeping slots and IDs.
+    fn vacate_model_nodes(&mut self, root: Entity) -> Vec<Taken> {
+        let mut taken = Vec::new();
+        for node in self.model_node_children(root) {
+            taken.extend(self.vacate_subtree(node));
+        }
+        taken
+    }
+
+    /// The IDs of `root`'s direct [`ModelNode`] children and all of their descendants.
+    fn model_subtree_ids(&self, root: Entity) -> HashSet<EntityId> {
+        let nodes = self.model_node_children(root);
+        self.subtree_ids(&nodes)
     }
 
     /// The root of what a create or duplicate made (`made`, root's ID first), if undo can take
@@ -2109,37 +2298,59 @@ impl World {
 
     /// Whether the entities a delete took, `taken`, can come back.
     fn can_restore(&self, taken: &[Taken]) -> Result<()> {
-        let root = taken.last().expect("a delete takes its entity");
+        self.can_restore_replacing(taken, &HashSet::new())
+    }
+
+    /// Whether vacated entities `taken` (possibly multiple disjoint subtrees) can be restored while
+    /// living entities with IDs in `replacing` are about to be vacated.
+    fn can_restore_replacing(&self, taken: &[Taken], replacing: &HashSet<EntityId>) -> Result<()> {
+        if taken.is_empty() {
+            return Ok(());
+        }
+        let anchor = taken.last().expect("non-empty").id;
         let refused = |error: Error| {
-            let message = format!("can't put entity {} back: {error}", root.id);
-            let about = About::default().entity(root.id.get());
+            let message = format!("can't put entity {anchor} back: {error}");
+            let about = About::default().entity(anchor.get());
             crate::about_too(error.with_message(message), about)
         };
-        for taken in taken {
-            let meta = &self.meta[taken.entity.index as usize];
+        let mut in_taken: HashSet<Entity> = HashSet::with_capacity(taken.len());
+        for item in taken {
+            let meta = &self.meta[item.entity.index as usize];
             assert!(
                 meta.location.is_none()
-                    && meta.generation == taken.entity.generation
-                    && self.kept.contains_key(&taken.id),
+                    && meta.generation == item.entity.generation
+                    && self.kept.contains_key(&item.id),
                 "a slot a delete vacated is freed, and its ID let go, only with its inverse"
             );
-            if self.by_id.contains_key(&taken.id) {
+            if self.by_id.contains_key(&item.id) && !replacing.contains(&item.id) {
                 return Err(refused(Error::new(
                     codes::ECS_ID_TAKEN,
-                    format!("entity {} is in the world again", taken.id),
+                    format!("entity {} is in the world again", item.id),
                 )));
             }
+            in_taken.insert(item.entity);
         }
-        if let Some(parent) = root.parent {
-            if !self.contains(parent) {
-                return Err(refused(Error::new(
-                    codes::ECS_NO_ENTITY,
-                    format!("its parent {parent} isn't in the world"),
-                )));
-            }
-            let parent_depth = self.ancestor_depth(parent.index);
-            let height = taken_subtree_height(taken);
-            if parent_depth.saturating_add(1).saturating_add(height) > MAX_HIERARCHY_DEPTH {
+        // `vacate_subtree` records children before parents, so reverse order visits parents first.
+        let mut depths: HashMap<Entity, u32> = HashMap::with_capacity(taken.len());
+        for item in taken.iter().rev() {
+            let depth = match item.parent {
+                None => 0,
+                Some(parent) if in_taken.contains(&parent) => depths
+                    .get(&parent)
+                    .copied()
+                    .expect("parent visited before child")
+                    .saturating_add(1),
+                Some(parent) => {
+                    if !self.contains(parent) {
+                        return Err(refused(Error::new(
+                            codes::ECS_NO_ENTITY,
+                            format!("its parent {parent} isn't in the world"),
+                        )));
+                    }
+                    self.ancestor_depth(parent.index).saturating_add(1)
+                }
+            };
+            if depth > MAX_HIERARCHY_DEPTH {
                 return Err(refused(Error::new(
                     codes::ECS_PARENT_TOO_DEEP,
                     format!(
@@ -2148,12 +2359,16 @@ impl World {
                     ),
                 )));
             }
+            depths.insert(item.entity, depth);
         }
         Ok(())
     }
 
     /// Puts `taken` back, each in its slot under its handle and ID.
     fn restore(&mut self, taken: Vec<Taken>) {
+        if taken.is_empty() {
+            return;
+        }
         let mut links = Vec::with_capacity(taken.len());
         for Taken {
             entity,
@@ -2255,7 +2470,7 @@ impl World {
             Reach::Entities(entities)
         };
         let mut undo = &inverse.undo;
-        while let Undo::Exclusive { undo: inner, .. } = undo {
+        while let Undo::Exclusive { undo: inner, .. } | Undo::Model { inner, .. } = undo {
             undo = inner;
         }
         match undo {
@@ -2347,6 +2562,7 @@ impl Inverse {
             match undo {
                 Undo::Set { kept, .. } => *kept = None,
                 Undo::Exclusive { undo, .. } => settle(undo),
+                Undo::Model { inner, .. } => settle(inner),
                 Undo::Apply(_)
                 | Undo::Put { .. }
                 | Undo::Uncreate(_)
@@ -2404,6 +2620,7 @@ impl Inverse {
                         link: put.link.as_ref().map(|link| link.cloned()),
                         row: copied_row(&put.row),
                         taken: copied_taken(&put.taken),
+                        nodes: copied_taken(&put.nodes),
                         #[cfg(feature = "dev")]
                         instances: put.instances.clone(),
                     },
@@ -2413,6 +2630,15 @@ impl Inverse {
                 Undo::Link { entity, column } => Undo::Link {
                     entity: *entity,
                     column: column.cloned(),
+                },
+                Undo::Model {
+                    entity,
+                    inner,
+                    nodes,
+                } => Undo::Model {
+                    entity: *entity,
+                    inner: Box::new(copied(inner)),
+                    nodes: copied_taken(nodes),
                 },
                 Undo::Exclusive { undo, excluded, to } => Undo::Exclusive {
                     undo: Box::new(copied(undo)),
@@ -2591,8 +2817,12 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
                     .map_or(0, |col| column_bytes(col, world));
                 link.saturating_add(row_bytes(&put.row, world))
                     .saturating_add(taken_bytes(&put.taken, world))
+                    .saturating_add(taken_bytes(&put.nodes, world))
                     .saturating_add((given.len() as u64).saturating_mul(4))
                     .saturating_add((spawned.len() as u64).saturating_mul(8))
+            }
+            Undo::Model { inner, nodes, .. } => {
+                undo_bytes(inner, world).saturating_add(taken_bytes(nodes, world))
             }
         }
     }
@@ -2628,11 +2858,12 @@ impl Inverse {
     pub(super) fn kept(&self) -> usize {
         fn kept(undo: &Undo) -> usize {
             match undo {
-                Undo::Restore { taken, .. }
-                | Undo::Relink {
-                    put: Linked { taken, .. },
+                Undo::Restore { taken, .. } => taken.len(),
+                Undo::Relink {
+                    put: Linked { taken, nodes, .. },
                     ..
-                } => taken.len(),
+                } => taken.len() + nodes.len(),
+                Undo::Model { inner, nodes, .. } => kept(inner) + nodes.len(),
                 Undo::Exclusive { undo, .. } => kept(undo),
                 Undo::Apply(_)
                 | Undo::Set { .. }
@@ -2690,5 +2921,475 @@ mod reach_tests {
             };
             assert_eq!(ids, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod model_undo_tests {
+    use super::*;
+    use crate::ecs::id::{check_ids, vacated};
+    use crate::ecs::log::Log;
+    use crate::models::{Nodes, Part};
+    use crate::{Transform, WorldInternal};
+
+    fn make_nodes(names: &[(&str, Option<usize>)]) -> Nodes {
+        Nodes {
+            parts: names
+                .iter()
+                .map(|&(name, parent)| Part {
+                    name: Some(Arc::from(name)),
+                    transform: Transform::IDENTITY,
+                    parent,
+                    primitive: None,
+                    light: None,
+                    skin: None,
+                })
+                .collect(),
+            ..Nodes::default()
+        }
+    }
+
+    fn setup_models() -> (World, Model, Model) {
+        let mut world = World::seeded(7);
+        world.register::<Transform>().expect("registered");
+        world.register::<ModelRoot>().expect("registered");
+        world.register::<ModelNode>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        let m1 = world.assets_mut().add_model(
+            "models/a.glb".into(),
+            "models/a.glb".into(),
+            make_nodes(&[("hull", None), ("turret", Some(0)), ("wing", None)]),
+        );
+        let m2 = world.assets_mut().add_model(
+            "models/b.glb".into(),
+            "models/b.glb".into(),
+            make_nodes(&[("body", None), ("head", Some(0))]),
+        );
+        (world, m1, m2)
+    }
+
+    fn model_node_tree(world: &World, root: Entity) -> Vec<(Entity, EntityId)> {
+        let mut out = Vec::new();
+        for node in world.model_node_children(root) {
+            for (entity, _) in world.subtree(node) {
+                out.push((entity, world.id(entity).expect("alive")));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn model_root_swap_undo_redo_and_rollback_preserve_handles_and_hash() {
+        let (mut world, m1, m2) = setup_models();
+        let root = m1.spawn(&mut world, Transform::IDENTITY);
+        let root_id = world.id(root).expect("alive");
+        // Direct non-node child under root must stay alive throughout.
+        let direct_child = world.spawn(Transform::IDENTITY);
+        world
+            .set_parent(direct_child, Some(root))
+            .expect("parented");
+        let m1_nodes = model_node_tree(&world, root);
+        assert_eq!(m1_nodes.len(), 3);
+        // Nested non-node child under a ModelNode (attached by code) must survive undo too.
+        let nested_child = world.spawn(Transform::IDENTITY);
+        let nested_id = world.id(nested_child).expect("alive");
+        world
+            .set_parent(nested_child, Some(m1_nodes[0].0))
+            .expect("parented under node");
+        let m1_with_nested = model_node_tree(&world, root);
+        assert_eq!(m1_with_nested.len(), 4);
+        assert!(m1_with_nested.contains(&(nested_child, nested_id)));
+
+        let hash_before = world.hash();
+        let mut log = Log::default();
+        let set_m2 = Operation::Set {
+            entity: root_id,
+            component: "ModelRoot".into(),
+            path: "0".into(),
+            value: Value::Model(m2),
+        };
+        log.apply(&mut world, set_m2).expect("swap to m2");
+        assert!(
+            world.contains(direct_child),
+            "direct non-node child stays alive"
+        );
+        assert!(
+            !world.contains(nested_child),
+            "nested child vacated with m1 node"
+        );
+        assert_eq!(vacated(&world), log.kept());
+        assert_eq!(vacated(&world), m1_with_nested.len());
+        let m2_nodes = model_node_tree(&world, root);
+        assert_eq!(m2_nodes.len(), 2);
+        let hash_after_m2 = world.hash();
+        check_ids(&world);
+
+        // Undo restores exact original M1 ModelNode handles and nested child handle.
+        log.undo(&mut world).expect("undo swap");
+        assert!(world.contains(direct_child));
+        assert_eq!(model_node_tree(&world, root), m1_with_nested);
+        assert_eq!(world.hash().content, hash_before.content);
+        assert_eq!(vacated(&world), log.kept());
+        assert_eq!(vacated(&world), m2_nodes.len());
+        check_ids(&world);
+
+        // Redo restores exact M2 ModelNode handles.
+        log.redo(&mut world).expect("redo swap");
+        assert!(world.contains(direct_child));
+        assert_eq!(model_node_tree(&world, root), m2_nodes);
+        assert_eq!(world.hash().content, hash_after_m2.content);
+        assert_eq!(vacated(&world), log.kept());
+        check_ids(&world);
+
+        // Rollback of a partly refused edit (swap back to M1 followed by an invalid op)
+        // restores exact M2 handles, world content hash, and frees the rolled-back M1 nodes.
+        let bad_edit = vec![
+            Operation::Set {
+                entity: root_id,
+                component: "ModelRoot".into(),
+                path: "0".into(),
+                value: Value::Model(m1),
+            },
+            Operation::Remove {
+                entity: root_id,
+                component: "NoSuchComponent".into(),
+            },
+        ];
+        log.apply_all(&mut world, bad_edit)
+            .expect_err("second op fails");
+        assert_eq!(model_node_tree(&world, root), m2_nodes);
+        assert_eq!(world.hash().content, hash_after_m2.content);
+        assert_eq!(vacated(&world), log.kept());
+        check_ids(&world);
+
+        // Clearing the log releases all vacated slots cleanly.
+        log.clear(&mut world);
+        assert_eq!(vacated(&world), 0);
+        check_ids(&world);
+    }
+
+    #[test]
+    fn same_model_set_is_noop_and_gesture_join_promotes_to_model_undo() {
+        let (mut world, m1, m2) = setup_models();
+        let root = m1.spawn(&mut world, Transform::IDENTITY);
+        let root_id = world.id(root).expect("alive");
+        let m1_nodes = model_node_tree(&world, root);
+        let hash_before = world.hash();
+
+        // Direct no-op produces plain `Undo::Set` and leaves handles live without vacating.
+        let mut op = Operation::Set {
+            entity: root_id,
+            component: "ModelRoot".into(),
+            path: "0".into(),
+            value: Value::Model(m1),
+        };
+        let inv = world.apply(&mut op).expect("noop set");
+        assert!(matches!(inv.undo, Undo::Set { .. }));
+        assert_eq!(vacated(&world), 0);
+        assert_eq!(model_node_tree(&world, root), m1_nodes);
+        assert_eq!(world.hash(), hash_before);
+        world.release(inv);
+
+        // Gesture: first set is same-model no-op, second set changes to M2.
+        // Undo of the joined gesture must still preserve M1's exact handles!
+        let mut log = Log::default();
+        log.amend(
+            &mut world,
+            Operation::Set {
+                entity: root_id,
+                component: "ModelRoot".into(),
+                path: "0".into(),
+                value: Value::Model(m1),
+            },
+        )
+        .expect("gesture start noop");
+        assert_eq!(vacated(&world), 0);
+        log.amend(
+            &mut world,
+            Operation::Set {
+                entity: root_id,
+                component: "ModelRoot".into(),
+                path: "0".into(),
+                value: Value::Model(m2),
+            },
+        )
+        .expect("gesture swap to m2");
+        assert_eq!(vacated(&world), log.kept());
+        assert_eq!(vacated(&world), m1_nodes.len());
+
+        log.undo(&mut world).expect("undo joined gesture");
+        assert_eq!(model_node_tree(&world, root), m1_nodes);
+        assert_eq!(world.hash().content, hash_before.content);
+        log.clear(&mut world);
+        assert_eq!(vacated(&world), 0);
+        check_ids(&world);
+    }
+
+    #[test]
+    fn add_remove_relink_and_snapshot_retire_preserve_model_node_invariants() {
+        let (mut world, m1, m2) = setup_models();
+        let root = world.spawn(Transform::IDENTITY);
+        let root_id = world.id(root).expect("alive");
+        let mut log = Log::default();
+
+        // Add ModelRoot -> undo -> redo preserves the spawned handles.
+        log.apply(
+            &mut world,
+            Operation::Add {
+                entity: root_id,
+                component: "ModelRoot".into(),
+                value: Value::Struct(vec![("0".into(), Value::Model(m1))]),
+            },
+        )
+        .expect("add model");
+        let added_nodes = model_node_tree(&world, root);
+        assert_eq!(added_nodes.len(), 3);
+        log.undo(&mut world).expect("undo add");
+        assert!(model_node_tree(&world, root).is_empty());
+        assert_eq!(vacated(&world), 3);
+        log.redo(&mut world).expect("redo add");
+        assert_eq!(model_node_tree(&world, root), added_nodes);
+        assert_eq!(vacated(&world), 0);
+
+        // Remove ModelRoot -> undo -> redo preserves handles.
+        log.apply(
+            &mut world,
+            Operation::Remove {
+                entity: root_id,
+                component: "ModelRoot".into(),
+            },
+        )
+        .expect("remove model");
+        assert!(model_node_tree(&world, root).is_empty());
+        assert_eq!(vacated(&world), 3);
+        log.undo(&mut world).expect("undo remove");
+        assert_eq!(model_node_tree(&world, root), added_nodes);
+        assert_eq!(vacated(&world), 0);
+
+        // Swap to M2 so vacated slots exist, then renew the world -> retire_inverses cleans up.
+        log.apply(
+            &mut world,
+            Operation::Set {
+                entity: root_id,
+                component: "ModelRoot".into(),
+                path: "0".into(),
+                value: Value::Model(m2),
+            },
+        )
+        .expect("swap");
+        assert_eq!(vacated(&world), 3);
+        world.renew();
+        assert_eq!(vacated(&world), 0);
+        check_ids(&world);
+        assert_eq!(
+            log.undo(&mut world).expect_err("old world").code(),
+            codes::OPS_OTHER_WORLD.as_str()
+        );
+        log.clear(&mut world);
+
+        // Relink prefab providing ModelRoot preserves its ModelNode handles across undo/redo.
+        let p_a = world.assets_mut().add_prefab(
+            "prefabs/a.prefab".into(),
+            "prefabs/a.prefab".into(),
+            Some(
+                "(entities: {\"0000000000000001\": (ModelRoot: (\"models/a.glb\"), Transform: ())})\n"
+                    .into(),
+            ),
+        );
+        let p_b = world.assets_mut().add_prefab(
+            "prefabs/b.prefab".into(),
+            "prefabs/b.prefab".into(),
+            Some(
+                "(entities: {\"0000000000000001\": (ModelRoot: (\"models/b.glb\"), Transform: ())})\n"
+                    .into(),
+            ),
+        );
+        let inst = world.spawn(Transform::IDENTITY);
+        let inst_id = world.id(inst).expect("alive");
+        log.apply(
+            &mut world,
+            Operation::Add {
+                entity: inst_id,
+                component: "PrefabRoot".into(),
+                value: Value::Struct(vec![("0".into(), Value::Prefab(p_a))]),
+            },
+        )
+        .expect("link p_a");
+        let a_nodes = model_node_tree(&world, inst);
+        assert_eq!(a_nodes.len(), 3);
+        log.apply(
+            &mut world,
+            Operation::Set {
+                entity: inst_id,
+                component: "PrefabRoot".into(),
+                path: "0".into(),
+                value: Value::Prefab(p_b),
+            },
+        )
+        .expect("relink p_b");
+        let b_nodes = model_node_tree(&world, inst);
+        assert_eq!(b_nodes.len(), 2);
+        assert_eq!(vacated(&world), log.kept());
+        log.undo(&mut world).expect("undo relink");
+        assert_eq!(model_node_tree(&world, inst), a_nodes);
+        log.redo(&mut world).expect("redo relink");
+        assert_eq!(model_node_tree(&world, inst), b_nodes);
+        log.clear(&mut world);
+        assert_eq!(vacated(&world), 0);
+        check_ids(&world);
+    }
+
+    #[test]
+    fn model_undo_rejects_colliding_external_id_cleanly() {
+        let (mut world, m1, m2) = setup_models();
+        let root = m1.spawn(&mut world, Transform::IDENTITY);
+        let root_id = world.id(root).expect("alive");
+        let m1_nodes = model_node_tree(&world, root);
+        // Attach a nested non-node child under an M1 node, then swap M1 -> M2 so the nested
+        // child's ID is vacated, then spawn an external entity reusing that exact ID.
+        let nested = world.spawn(Transform::IDENTITY);
+        let nested_id = world.id(nested).expect("alive");
+        world
+            .set_parent(nested, Some(m1_nodes[0].0))
+            .expect("nested");
+
+        let mut set_m2 = Operation::Set {
+            entity: root_id,
+            component: "ModelRoot".into(),
+            path: "0".into(),
+            value: Value::Model(m2),
+        };
+        let mut inv = world.apply(&mut set_m2).expect("swap to m2");
+        let m2_nodes = model_node_tree(&world, root);
+
+        // External entity takes the vacated nested child's ID.
+        let mut create = Operation::Create {
+            entity: Some(nested_id),
+            parent: None,
+            components: vec![],
+        };
+        let create_inv = world.apply(&mut create).expect("create colliding id");
+        let hash_before_refusal = world.hash();
+
+        // Undo must fail cleanly with `ecs.id_taken` and leave the world unchanged.
+        let err = world.undo(&mut inv).expect_err("colliding external id");
+        assert_eq!(err.code(), codes::ECS_ID_TAKEN.as_str(), "{err}");
+        assert_eq!(model_node_tree(&world, root), m2_nodes);
+        assert_eq!(world.hash(), hash_before_refusal);
+
+        world.release(create_inv);
+        world.release(inv);
+        assert_eq!(vacated(&world), 0);
+        check_ids(&world);
+    }
+
+    #[test]
+    fn set_back_from_top_level_enum_preserves_sibling_field_edits() {
+        #[derive(Clone, Debug, PartialEq)]
+        struct OpaqueToken(u32);
+
+        #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+        enum InnerPayload {
+            Held(#[reflect(opaque)] OpaqueToken),
+            Empty,
+        }
+
+        #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+        struct InnerWithOpaque {
+            payload: InnerPayload,
+            tag: u32,
+        }
+
+        #[derive(Clone, Debug, PartialEq, crate::Component)]
+        enum TopMode {
+            Active {
+                payload: InnerPayload,
+                sibling: u32,
+                opt: Option<InnerWithOpaque>,
+            },
+            Idle,
+        }
+
+        let mut world = World::seeded(91);
+        let entity = world.spawn(TopMode::Active {
+            payload: InnerPayload::Held(OpaqueToken(123)),
+            sibling: 1,
+            opt: Some(InnerWithOpaque {
+                payload: InnerPayload::Held(OpaqueToken(456)),
+                tag: 10,
+            }),
+        });
+        let id = world.id(entity).expect("alive");
+
+        // Edit 1 drops an opaque payload inside a top-level enum variant.
+        let mut drop_payload = Operation::Set {
+            entity: id,
+            component: "TopMode".into(),
+            path: "Active.payload".into(),
+            value: Value::Variant("Empty".into(), Vec::new()),
+        };
+        let mut inv_payload = world.apply(&mut drop_payload).expect("drop payload");
+
+        // Edit 2 mutates a sibling field in the same top-level enum variant.
+        let mut edit_sibling = Operation::Set {
+            entity: id,
+            component: "TopMode".into(),
+            path: "Active.sibling".into(),
+            value: Value::UInt(99),
+        };
+        let inv_sibling = world.apply(&mut edit_sibling).expect("edit sibling");
+
+        // Undoing Edit 1 hits `set_back_from` (because restoring `Held` hits `reflect.opaque`).
+        // It must restore `payload` with its opaque token WITHOUT clobbering `sibling == 99`.
+        world.undo(&mut inv_payload).expect("undo drop payload");
+        assert_eq!(
+            *world.get::<TopMode>(entity).expect("alive"),
+            TopMode::Active {
+                payload: InnerPayload::Held(OpaqueToken(123)),
+                sibling: 99,
+                opt: Some(InnerWithOpaque {
+                    payload: InnerPayload::Held(OpaqueToken(456)),
+                    tag: 10,
+                }),
+            }
+        );
+
+        // Same check through an Option nested inside the top-level enum.
+        let mut drop_opt_payload = Operation::Set {
+            entity: id,
+            component: "TopMode".into(),
+            path: "Active.opt.payload".into(),
+            value: Value::Variant("Empty".into(), Vec::new()),
+        };
+        let mut inv_opt_payload = world
+            .apply(&mut drop_opt_payload)
+            .expect("drop opt payload");
+        let mut edit_opt_tag = Operation::Set {
+            entity: id,
+            component: "TopMode".into(),
+            path: "Active.opt.tag".into(),
+            value: Value::UInt(77),
+        };
+        let inv_opt_tag = world.apply(&mut edit_opt_tag).expect("edit opt tag");
+
+        world
+            .undo(&mut inv_opt_payload)
+            .expect("undo drop opt payload");
+        assert_eq!(
+            *world.get::<TopMode>(entity).expect("alive"),
+            TopMode::Active {
+                payload: InnerPayload::Held(OpaqueToken(123)),
+                sibling: 99,
+                opt: Some(InnerWithOpaque {
+                    payload: InnerPayload::Held(OpaqueToken(456)),
+                    tag: 77,
+                }),
+            }
+        );
+
+        world.release(inv_opt_tag);
+        world.release(inv_opt_payload);
+        world.release(inv_sibling);
+        world.release(inv_payload);
     }
 }

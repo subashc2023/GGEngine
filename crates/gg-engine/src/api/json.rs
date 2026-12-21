@@ -55,6 +55,13 @@ pub(crate) trait Names {
     ///
     /// Fails with `api.no_prefab` if none is.
     fn prefab(&self, name: &str) -> Result<Value>;
+    /// Error when JSON gives `null` for a non-optional asset of `kind`.
+    fn unnamed_asset(&self, kind: &str) -> Error {
+        wrong_kind(
+            &format!("a {kind}'s ID or path, a string"),
+            &JsonValue::Null,
+        )
+    }
 }
 
 impl Names for World {
@@ -176,6 +183,15 @@ impl Names for Remote<'_> {
 
     fn prefab(&self, name: &str) -> Result<Value> {
         Ok(Value::String(name.to_owned()))
+    }
+
+    fn unnamed_asset(&self, kind: &str) -> Error {
+        Error::new(
+            gg_world::codes::REFLECT_WRONG_KIND,
+            format!(
+                "a runtime or pathless {kind} has no ID or path and can't be sent over the tool API"
+            ),
+        )
     }
 }
 
@@ -325,18 +341,22 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
         },
         Type::Texture => match json {
             JsonValue::String(name) => names.texture(name)?,
+            JsonValue::Null => return Err(names.unnamed_asset("texture")),
             _ => return Err(wrong("a texture's ID or path, a string")),
         },
         Type::Model => match json {
             JsonValue::String(name) => names.model(name)?,
+            JsonValue::Null => return Err(names.unnamed_asset("model")),
             _ => return Err(wrong("a model's ID or path, a string")),
         },
         Type::Font => match json {
             JsonValue::String(name) => names.font(name)?,
+            JsonValue::Null => return Err(names.unnamed_asset("font")),
             _ => return Err(wrong("a font's ID or path, a string")),
         },
         Type::Prefab => match json {
             JsonValue::String(name) => names.prefab(name)?,
+            JsonValue::Null => return Err(names.unnamed_asset("prefab")),
             _ => return Err(wrong("a prefab's ID or path, a string")),
         },
         Type::Option(inner) => match json {
@@ -1240,5 +1260,40 @@ mod tests {
 
     fn read_json(world: &World, ty: &Type, json: &str) -> Result<Value> {
         read(&serde_json::from_str(json).expect("JSON"), ty, world)
+    }
+
+    #[test]
+    fn remote_explains_null_pathless_assets_while_world_reports_wrong_kind() {
+        let world = World::default();
+        let remote = Remote(world.types());
+        for (ty, kind) in [
+            (Type::Texture, "texture"),
+            (Type::Model, "model"),
+            (Type::Font, "font"),
+            (Type::Prefab, "prefab"),
+        ] {
+            let err = read(&JsonValue::Null, &ty, &remote).expect_err("null asset");
+            assert_eq!(err.code(), "reflect.wrong_kind");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("pathless") && msg.contains(kind) && msg.contains("tool API"),
+                "{msg}"
+            );
+
+            let local_err = read(&JsonValue::Null, &ty, &world).expect_err("null asset");
+            assert_eq!(local_err.code(), "reflect.wrong_kind");
+            assert!(local_err.to_string().contains("got null"), "{local_err}");
+
+            // Optional asset with null still reads cleanly as None on both World and Remote.
+            let opt = Type::Option(Box::new(ty));
+            assert_eq!(
+                read(&JsonValue::Null, &opt, &remote).expect("optional null"),
+                Value::Option(None)
+            );
+            assert_eq!(
+                read(&JsonValue::Null, &opt, &world).expect("optional null"),
+                Value::Option(None)
+            );
+        }
     }
 }

@@ -83,11 +83,8 @@ fn all(pixels: &[u8], color: [u8; 4]) -> bool {
 }
 
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn an_embedded_run_publishes_its_view_as_its_client_takes_it() {
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-        return;
-    }
     let app = App::new("Embedded Test").layer(Lit);
     let status = session::drive(app, "Embedded Test", ["--embedded"], DEADLINE, check);
     assert_eq!(

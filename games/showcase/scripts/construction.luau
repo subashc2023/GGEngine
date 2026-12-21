@@ -1,6 +1,8 @@
 -- What building takes in `scenes/building.ron`, which the builder (`builder.luau`), blueprints
 -- (`blueprint.luau`) and piles (`pile.luau`) share: kinds of item and job, what each wall, door,
 -- floor and building costs and takes to build, and piling items on a tile.
+local Parent = gg.component("Parent")
+local PathGrid = gg.component("PathGrid")
 local Transform = gg.component("Transform")
 local Stock = gg.component("Stock")
 
@@ -60,6 +62,47 @@ function Construction.put(ground, column, row, kind, count)
         Stock = { kind = kind, count = count },
         Transform = { translation = at },
     }, { parent = ground })
+end
+
+local CARDINAL = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+
+-- Whether `at` lies in an enclosed room whose roof no `Peeks` entity lifts, matching `RoomRoof`.
+function Construction.room_hidden(at)
+    local room, _, roofed = gg.room_at(at)
+    if room == nil or not roofed then
+        return false
+    end
+    local ground = gg.find("Ground")
+    if ground == nil or not gg.has(ground, "TileWorld") or not gg.has(ground, "PathGrid") then
+        return false
+    end
+    local doors = ground[PathGrid.doors]
+    for _, peeker in gg.each("Peeks") do
+        if
+            gg.has(peeker, "Transform")
+            and gg.has(peeker, "Stands")
+            and gg.has(peeker, "Sprite")
+            and gg.has(peeker, "Parent")
+            and peeker[Parent["0"]] == ground
+        then
+            local who = peeker[Transform.translation]
+            if gg.room_at(who) == room then
+                return false
+            end
+            local tile = gg.tile(who)
+            if tile ~= nil and tile ~= "" and string.find(doors, tile, 1, true) ~= nil then
+                local column, row = gg.tile_at(who)
+                if column ~= nil then
+                    for _, step in CARDINAL do
+                        if gg.room_at(gg.tile_middle(column + step[1], row + step[2])) == room then
+                            return false
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return true
 end
 
 -- Piles what `cost` names, if anything, on the tile at `column`, `row` of `ground`: what's taken

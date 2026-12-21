@@ -228,6 +228,11 @@ fn list_with_revision(
             let total = listing.len();
             (total, listing.by_ref().skip(skip).take(take).collect())
         }
+        Among::Roots if which.with.is_none() && which.name.is_none() => {
+            let mut roots = world.roots();
+            let total = roots.len();
+            (total, roots.by_ref().skip(skip).take(take).collect())
+        }
         among => {
             let among: Vec<Entity> = match among {
                 Among::All => listing.filter(named).collect(),

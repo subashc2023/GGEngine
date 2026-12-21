@@ -19,7 +19,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gg_api::{Failure, Project};
@@ -81,7 +81,23 @@ pub struct Hub {
     /// The engine's workspace, if the editor runs in one. Its `games` folder holds projects and
     /// gets those `gg new` makes.
     workspace: Option<PathBuf>,
+    /// `None` until the first background scan finishes. Refreshed in the background after
+    /// [`RELIST`], or when `kept` or `current` changes.
     listed: Option<Listed>,
+    /// Cached `(raw, canonical)` pair for `current`, computed by the background scanner so
+    /// [`show`](Self::show) never calls `fs::canonicalize` on the UI thread.
+    current_canonical: Option<(PathBuf, PathBuf)>,
+    /// Last `current` path sent to the background scanner.
+    last_current: Option<PathBuf>,
+    /// Monotonic scan generation; results from older generations are dropped.
+    generation: u64,
+    /// Generation currently running on the background scanner, if any.
+    in_flight: Option<u64>,
+    /// Whether inputs changed since the last scan was dispatched.
+    dirty: bool,
+    /// Channels to the `"editor-hub"` background scanner thread, spawned lazily on first scan.
+    /// Dropping it lets the worker exit without blocking `Drop`.
+    worker: Option<HubWorker>,
     search: String,
     /// The New Project form, while it shows.
     making: Option<Making>,
@@ -89,6 +105,25 @@ pub struct Hub {
     refused: Option<String>,
     /// Whether File > Open Project shows the hub over the open project.
     pub asked: bool,
+}
+
+struct HubWorker {
+    req_tx: Sender<ScanReq>,
+    res_rx: Receiver<ScanRes>,
+}
+
+struct ScanReq {
+    generation: u64,
+    kept: Kept,
+    workspace: Option<PathBuf>,
+    current: Option<PathBuf>,
+    ctx: Option<egui::Context>,
+}
+
+struct ScanRes {
+    generation: u64,
+    listed: Listed,
+    current_canonical: Option<(PathBuf, PathBuf)>,
 }
 
 /// What the editor keeps of the projects per user: those opened, latest first, and whether it opens
@@ -245,10 +280,113 @@ impl Kept {
 
 impl Hub {
     /// The hub for `workspace`, keeping no projects until it [`read`](Self::read)s them.
+    ///
+    /// Spawns the `"editor-hub"` background scanner thread and starts the initial scan immediately.
     pub fn new(workspace: Option<PathBuf>) -> Self {
-        Self {
+        let mut hub = Self {
             workspace,
+            dirty: true,
             ..Self::default()
+        };
+        hub.request_scan(None, None);
+        hub
+    }
+
+    /// Spawns the `"editor-hub"` background scanner thread on first use.
+    fn ensure_worker(&mut self) -> &HubWorker {
+        self.worker.get_or_insert_with(|| {
+            let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
+            let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
+            crate::spawn_named("editor-hub", move || {
+                while let Ok(mut req) = req_rx.recv() {
+                    while let Ok(newer) = req_rx.try_recv() {
+                        req = newer;
+                    }
+                    let listed = list(&req.kept, req.workspace.as_deref(), Instant::now());
+                    let current_canonical = req.current.map(|dir| {
+                        let canonical = found(&dir);
+                        (dir, canonical)
+                    });
+                    let ctx = req.ctx;
+                    let res = ScanRes {
+                        generation: req.generation,
+                        listed,
+                        current_canonical,
+                    };
+                    if res_tx.send(res).is_err() {
+                        break;
+                    }
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+            HubWorker { req_tx, res_rx }
+        })
+    }
+
+    /// Dispatches a new background scan generation and records it in flight.
+    fn request_scan(&mut self, current: Option<&Path>, ctx: Option<egui::Context>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.dirty = false;
+        self.last_current = current.map(Path::to_owned);
+        self.in_flight = Some(self.generation);
+        let req = ScanReq {
+            generation: self.generation,
+            kept: self.kept.clone(),
+            workspace: self.workspace.clone(),
+            current: self.last_current.clone(),
+            ctx,
+        };
+        if self.ensure_worker().req_tx.send(req).is_err() {
+            self.worker = None;
+            self.in_flight = None;
+        }
+    }
+
+    /// Applies one scan result if its generation matches the latest dispatched request.
+    fn apply_result(&mut self, res: ScanRes) {
+        if res.generation != self.generation {
+            return;
+        }
+        self.in_flight = None;
+        self.listed = Some(res.listed);
+        self.current_canonical = res.current_canonical;
+    }
+
+    /// Drains ready results from the background scanner without blocking.
+    fn poll_results(&mut self) {
+        while let Some(worker) = self.worker.as_ref() {
+            match worker.res_rx.try_recv() {
+                Ok(res) => self.apply_result(res),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    self.in_flight = None;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Waits with a bounded poll until the latest background scan has landed. For tests.
+    #[cfg(test)]
+    pub(crate) fn wait_for_scan(&mut self) {
+        if self.dirty && self.in_flight.is_none() {
+            let current = self.last_current.clone();
+            self.request_scan(current.as_deref(), None);
+        }
+        let start = Instant::now();
+        while self.in_flight.is_some() {
+            self.poll_results();
+            if self.in_flight.is_none() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for hub scan"
+            );
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -268,7 +406,11 @@ impl Hub {
                 "can't read the projects the editor kept: {why}; it keeps them afresh"
             ),
         }
-        self.listed = None;
+        self.dirty = true;
+        if self.worker.is_some() {
+            let current = self.last_current.clone();
+            self.request_scan(current.as_deref(), None);
+        }
     }
 
     /// Saves the kept projects per user, if changed. Warns `editor.projects` if it can't.
@@ -290,7 +432,11 @@ impl Hub {
     pub fn opened(&mut self, dir: &Path) {
         self.kept.open(dir, now());
         self.changed = true;
-        self.listed = None;
+        self.dirty = true;
+        if self.worker.is_some() {
+            let current = self.last_current.clone();
+            self.request_scan(current.as_deref(), None);
+        }
         self.refused = None;
         self.asked = false;
     }
@@ -325,12 +471,21 @@ impl Hub {
 
     /// Draws the hub, the editor's cover, over the project in `current` if one's open.
     ///
-    /// Back and Escape go back to that project. Returns this frame's choice. Lists the projects
-    /// first if the listing is older than [`RELIST`].
+    /// Back and Escape go back to that project. Returns this frame's choice. Refreshes the listing
+    /// in the background once it is older than [`RELIST`], keeping the previous listing visible
+    /// while scanning.
     pub fn show(&mut self, ui: &mut egui::Ui, current: Option<&Path>) -> Option<Chosen> {
+        self.poll_results();
+        if current != self.last_current.as_deref() {
+            self.dirty = true;
+        }
         let now = Instant::now();
-        if !(self.listed.as_ref()).is_some_and(|listed| now.duration_since(listed.at) < RELIST) {
-            self.listed = Some(list(&self.kept, self.workspace.as_deref(), now));
+        let fresh = self
+            .listed
+            .as_ref()
+            .is_some_and(|listed| now.duration_since(listed.at) < RELIST);
+        if self.dirty || (!fresh && self.in_flight.is_none()) {
+            self.request_scan(current, Some(ui.ctx().clone()));
         }
         let mut chosen = self.made();
         let full = ui.max_rect();
@@ -339,11 +494,13 @@ impl Hub {
             pos2(full.center().x - width / 2.0, full.min.y + MARGIN),
             pos2(full.center().x + width / 2.0, full.max.y - MARGIN / 2.0),
         );
-        // As the file system finds it, because the cards' folders are listed that way.
-        let current = current.map(found);
+        // Resolve `current` using the worker's canonical cache or already-listed cards, never
+        // calling `fs::canonicalize` on the UI thread.
+        let current_found = current.map(|dir| self.cached_found(dir));
         ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
-            if let Some(dir) = &current {
-                let name = self.name_of(dir, dir);
+            if let Some(dir) = current {
+                let found_dir = current_found.as_deref().unwrap_or(dir);
+                let name = self.name_of(dir, found_dir);
                 let back = ui.add(Button::new(format!("← Back to {name}")).frame(false));
                 let escaped =
                     !ui.ctx().any_popup_open() && ui.input(|i| i.key_pressed(Key::Escape));
@@ -367,7 +524,7 @@ impl Hub {
                 .max_height(lists.max(0.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    chosen = self.lists(ui, current.as_deref()).or(chosen.take());
+                    chosen = self.lists(ui, current_found.as_deref()).or(chosen.take());
                 });
             ui.separator();
             let skip = ui.checkbox(
@@ -379,6 +536,22 @@ impl Hub {
             }
         });
         chosen
+    }
+
+    /// Canonical path for `dir` from the background cache or listed cards, without filesystem I/O.
+    fn cached_found(&self, dir: &Path) -> PathBuf {
+        if let Some((raw, canonical)) = &self.current_canonical
+            && raw == dir
+        {
+            return canonical.clone();
+        }
+        if let Some(listed) = &self.listed {
+            let mut all = listed.recent.iter().chain(&listed.workspace);
+            if let Some(shown) = all.find(|shown| shown.dir == dir || shown.found == dir) {
+                return shown.found.clone();
+            }
+        }
+        dir.to_owned()
     }
 
     /// What `gg new` made, once done: the project's folder, to open. If it made none, the form
@@ -584,7 +757,11 @@ impl Hub {
     /// click on the open project's card. A card's menu has Open, and for a project opened, Remove
     /// From List.
     fn lists(&mut self, ui: &mut egui::Ui, current: Option<&Path>) -> Option<Chosen> {
-        let listed = self.listed.as_ref()?;
+        let Some(listed) = self.listed.as_ref() else {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| ui.weak("Scanning projects..."));
+            return None;
+        };
         let search = self.search.trim().to_lowercase();
         let matches = |shown: &&Shown| {
             search.is_empty()
@@ -643,7 +820,9 @@ impl Hub {
         if let Some(dir) = removed {
             self.kept.opened.retain(|opened| !same(&opened.dir, &dir));
             self.changed = true;
-            self.listed = None;
+            self.dirty = true;
+            let raw = self.last_current.clone();
+            self.request_scan(raw.as_deref(), Some(ui.ctx().clone()));
         }
         chosen
     }
@@ -1110,6 +1289,7 @@ mod tests {
         let scratch = Scratch::new("hub-clicked");
         workspace_in(&scratch.0);
         let mut hub = Hub::new(Some(scratch.0.clone()));
+        hub.wait_for_scan();
         let ctx = egui::Context::default();
         let a = scratch.0.join("games/a");
         let b = scratch.0.join("games/b");
@@ -1202,6 +1382,7 @@ mod tests {
             );
         };
         let mut hub = Hub::new(None);
+        hub.wait_for_scan();
         let (_, shown) = frame(&ctx, &mut hub, None, Vec::new());
         assert_eq!(
             click(&ctx, &mut hub, None, find(&shown, "New Project").center()),
@@ -1242,6 +1423,7 @@ mod tests {
         workspace_in(&scratch.0);
         let games = scratch.0.join("games");
         let mut hub = Hub::new(Some(scratch.0.clone()));
+        hub.wait_for_scan();
         let (_, shown) = frame(&ctx, &mut hub, None, Vec::new());
         click(&ctx, &mut hub, None, find(&shown, "New Project").center());
         hub.making.as_mut().expect("the form shows").name = "probe".to_owned();
@@ -1260,6 +1442,84 @@ mod tests {
             let place = making.place.as_ref().expect("a folder");
             assert_eq!(place.dir(), games);
         }
+    }
+
+    /// A scan result from an older generation is ignored, `current` is canonicalized on the worker
+    /// thread, `Hub::default` spawns no thread, and dropping `Hub` does not block.
+    #[test]
+    fn stale_generation_scan_result_is_discarded_and_drop_is_non_blocking() {
+        let default_hub = Hub::default();
+        assert!(default_hub.worker.is_none());
+
+        let scratch = Scratch::new("hub-stale-gen");
+        workspace_in(&scratch.0);
+        let mut hub = Hub::new(Some(scratch.0.clone()));
+        hub.wait_for_scan();
+        let listed = hub.listed.as_ref().expect("listed");
+        assert_eq!(listed.workspace.len(), 2);
+
+        hub.apply_result(ScanRes {
+            generation: hub.generation.wrapping_sub(1),
+            listed: Listed {
+                at: Instant::now(),
+                recent: Vec::new(),
+                workspace: Vec::new(),
+            },
+            current_canonical: None,
+        });
+        assert_eq!(
+            hub.listed.as_ref().expect("still listed").workspace.len(),
+            2
+        );
+
+        let a = scratch.0.join("games/a");
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut hub, Some(&a), Vec::new());
+        hub.wait_for_scan();
+        assert_eq!(hub.current_canonical, Some((a.clone(), found(&a))));
+
+        let drop_start = Instant::now();
+        drop(hub);
+        assert!(
+            drop_start.elapsed() < Duration::from_millis(500),
+            "dropping Hub must not block"
+        );
+    }
+
+    #[test]
+    fn disconnected_worker_clears_in_flight_and_respawns_on_next_scan() {
+        let scratch = Scratch::new("hub-worker-disconnect");
+        workspace_in(&scratch.0);
+        let mut hub = Hub::new(Some(scratch.0.clone()));
+        hub.wait_for_scan();
+
+        // Simulate a panicked/exited worker whose sender has been dropped while a scan is in flight.
+        let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
+        let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
+        drop(req_rx);
+        drop(res_tx);
+        hub.worker = Some(HubWorker { req_tx, res_rx });
+        hub.in_flight = Some(hub.generation);
+
+        hub.poll_results();
+        assert_eq!(hub.in_flight, None, "disconnected worker clears in_flight");
+        assert!(
+            hub.worker.is_none(),
+            "disconnected worker cleared for respawn"
+        );
+
+        // A subsequent scan respawns the worker cleanly and completes.
+        hub.listed = None;
+        hub.request_scan(None, None);
+        hub.wait_for_scan();
+        assert_eq!(
+            hub.listed
+                .as_ref()
+                .expect("listed after respawn")
+                .workspace
+                .len(),
+            2
+        );
     }
 
     /// A process's exit status of `code`.

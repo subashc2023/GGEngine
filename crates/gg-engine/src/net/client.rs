@@ -108,6 +108,12 @@ const SAMPLES: usize = 16;
 /// How many of the latest states still coming the client gathers the parts of at once.
 const GATHERED: usize = 4;
 
+/// Bounds on post-join asset name lines (`n`) a client accepts from its server over one link.
+#[cfg(feature = "dev")]
+pub(super) const MAX_CLIENT_NAMES: usize = 4096;
+#[cfg(feature = "dev")]
+pub(super) const MAX_CLIENT_NAME_BYTES: usize = 1 << 20;
+
 pub(crate) struct Client {
     /// Where the server is, and the session's code. The client connects by them again each time
     /// the link is lost.
@@ -188,6 +194,17 @@ pub(crate) struct Client {
     hashes: BTreeMap<u64, WorldHash>,
     /// What each tick's runs played, past the latest state taken.
     pub(super) played: BTreeMap<u64, Played>,
+    /// The latest tick passed by an in-time server state.
+    confirmed: Option<u64>,
+    /// Asset names the server added after the join, kept until taken into `Context::name_also`.
+    #[cfg(feature = "dev")]
+    names: Vec<(Arc<str>, Arc<str>)>,
+    /// Cumulative asset name lines and text bytes taken over this link, bounded by
+    /// [`MAX_CLIENT_NAMES`] and [`MAX_CLIENT_NAME_BYTES`].
+    #[cfg(feature = "dev")]
+    names_count: usize,
+    #[cfg(feature = "dev")]
+    names_bytes: usize,
     /// How many ticks before the server ran their tick the client's inputs came, on average.
     ///
     /// - `behind`: how many ticks the client still owes, catching up.
@@ -340,10 +357,10 @@ impl Reader {
 /// It runs on the reading thread. So what a state's world needs before it's compared and taken
 /// belongs here.
 ///
-/// Fails like [`World::load_whole_within`], changing nothing.
+/// Fails like [`World::load_whole_keeping_vacant_within`], changing nothing.
 fn read_state(copy: &mut World, text: &str, budget: &Budget) -> Result<WorldHash> {
     let _zone = gg_core::zone!();
-    copy.load_whole_within((1..).zip(text.lines()), true, budget)?;
+    copy.load_whole_keeping_vacant_within((1..).zip(text.lines()), true, budget)?;
     // Keeps the navmesh up to date in the copy, because no state holds it. So the copy holds the
     // resources the client's world does. A world taken back to the copy copies them all, and a
     // dropped navmesh would be baked again at the next tick.
@@ -407,6 +424,13 @@ impl Client {
             gate: None,
             hashes: BTreeMap::new(),
             played: BTreeMap::new(),
+            confirmed: None,
+            #[cfg(feature = "dev")]
+            names: Vec::new(),
+            #[cfg(feature = "dev")]
+            names_count: 0,
+            #[cfg(feature = "dev")]
+            names_bytes: 0,
             lead: LEAD as f64,
             behind: 0,
             caught: None,
@@ -554,6 +578,7 @@ impl Client {
                 shaken.relayed,
                 self.time.clone(),
                 Reads::PEER,
+                None,
             )?;
             link.send(hello(&link))?;
             Ok((link, hangup))
@@ -663,12 +688,40 @@ impl Client {
                     )),
                 }
             }
+            #[cfg(feature = "dev")]
+            "n" => {
+                let Some((name, path)) = text::read_named(rest) else {
+                    let preview = super::wire_preview(line);
+                    self.lose(&format!("the server sent a line that isn't one: {preview}"));
+                    return None;
+                };
+                let bytes = name.len().saturating_add(path.len());
+                let next_count = self.names_count.saturating_add(1);
+                let next_bytes = self.names_bytes.saturating_add(bytes);
+                if next_count > MAX_CLIENT_NAMES || next_bytes > MAX_CLIENT_NAME_BYTES {
+                    self.lose(&format!(
+                        "the server sent more than {MAX_CLIENT_NAMES} asset names or \
+                         {MAX_CLIENT_NAME_BYTES} bytes of them"
+                    ));
+                    return None;
+                }
+                self.names_count = next_count;
+                self.names_bytes = next_bytes;
+                self.names.push((name, path));
+            }
             _ => {
                 let preview = super::wire_preview(line);
                 self.lose(&format!("the server sent a line that isn't one: {preview}"));
             }
         }
         None
+    }
+
+    /// Takes the asset names the server sent since the last turn (`n` lines), each as `(name,
+    /// path)`.
+    #[cfg(feature = "dev")]
+    pub(crate) fn take_names(&mut self) -> Vec<(Arc<str>, Arc<str>)> {
+        mem::take(&mut self.names)
     }
 
     /// Says the client joined, once the server's world at tick `tick` is `world`, in the client's
@@ -693,6 +746,13 @@ impl Client {
         self.state = None;
         self.hashes.clear();
         self.played.clear();
+        self.confirmed = None;
+        #[cfg(feature = "dev")]
+        {
+            self.names.clear();
+            self.names_count = 0;
+            self.names_bytes = 0;
+        }
         self.samples.clear();
         (self.arrived, self.clock) = (None, None);
         (self.lead, self.behind, self.caught) = (LEAD as f64, 0, None);
@@ -1063,11 +1123,19 @@ impl Client {
         self.played = self.played.split_off(&(tick + 1));
         let predicted = self.hashes.get(&tick) == Some(&state.hash);
         self.hashes = self.hashes.split_off(&(tick + 1));
+        if !late {
+            self.confirmed = Some(self.confirmed.map_or(tick, |was| was.max(tick)));
+        }
         if late || (predicted && tick < next) {
             return None;
         }
         self.local = state.next;
         Some(tick + 1)
+    }
+
+    /// Whether an in-time server state has passed tick `tick`.
+    pub(crate) fn settled(&self, tick: u64) -> bool {
+        self.confirmed.is_some_and(|confirmed| tick <= confirmed)
     }
 
     /// Has the reading thread read the latest whole state into the copy, taking the state.
@@ -1176,8 +1244,7 @@ impl Client {
     /// It doesn't between a correction to a state at or past the client's next tick and that
     /// tick. The state's world lacks the commands the server hadn't applied, and that tick applies
     /// them ([`settle`](Self::settle)).
-    #[cfg(test)]
-    pub(super) fn holds_its_commands(&self) -> bool {
+    pub(crate) fn holds_its_commands(&self) -> bool {
         (self.ours.range(self.local..)).all(|(_, inputs)| inputs.commands.is_empty())
     }
 
@@ -1333,13 +1400,20 @@ impl Client {
     /// Lets go of the link, logging its traffic ([`Link::ended`]) and clearing in-flight state.
     fn drop_link(&mut self) {
         if let Some(link) = self.link.take() {
-            link.ended("the server");
+            link.ended("the server", None);
         }
         self.hangup = None;
         self.stalls.end(self.time.now());
         self.coming = None;
         self.hello = None;
         self.ours.clear();
+        self.confirmed = None;
+        #[cfg(feature = "dev")]
+        {
+            self.names.clear();
+            self.names_count = 0;
+            self.names_bytes = 0;
+        }
     }
 
     /// The client's numbers for the Network overlay.
@@ -1366,7 +1440,7 @@ impl Client {
     /// [`Stalls`].
     pub(crate) fn ended(&self) {
         if let Some(link) = &self.link {
-            link.ended("the server");
+            link.ended("the server", None);
         }
         let [corrections, ticks, most, states] = self.corrected;
         let (stalls, stalled_ms, longest_stall_ms) = self.stalls.logged();
@@ -1804,6 +1878,7 @@ mod tests {
             None,
             Clock::default(),
             Reads::PEER,
+            None,
         );
         client.link = Some(link.expect("a link"));
         let now = Instant::now();
@@ -1837,6 +1912,7 @@ mod tests {
             None,
             Clock::default(),
             Reads::PEER,
+            None,
         );
         let now = Instant::now();
         (client.link, client.hello) = (Some(link.expect("a link")), Some(now));
@@ -2292,6 +2368,7 @@ mod tests {
             None,
             Clock::default(),
             Reads::PEER,
+            None,
         );
         (client.link, client.hello) = (Some(link.expect("a link")), Some(now));
         let later = now + Duration::from_secs(3_600);
@@ -2331,6 +2408,7 @@ mod tests {
                 None,
                 Clock::default(),
                 Reads::PEER,
+                None,
             );
             (link.expect("a link"), other)
         };

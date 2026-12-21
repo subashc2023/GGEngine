@@ -23,17 +23,23 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # --no-deps` lists no patches.
 toml_edit.workspace = true
 
-# The memory a game's view is shared through: a file mapping on Windows, POSIX shared memory
-# elsewhere.
+# The memory a game's view is shared through, and owner-only files and directories (session files,
+# art workers' records): Windows file mappings and DACLs on Windows, rustix syscalls elsewhere.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_Memory",
+    "Win32_System_Threading",
 ] }
 
 [target.'cfg(not(windows))'.dependencies]
-rustix = { workspace = true, features = ["fs", "mm", "shm"] }
+rustix = { workspace = true, features = ["fs", "mm", "process", "shm"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["event", "net"] }
 
 [lints]
 workspace = true

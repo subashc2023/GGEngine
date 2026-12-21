@@ -34,8 +34,9 @@ use std::time::Duration;
 use egui::{KeyboardShortcut, Modifiers};
 
 use commands::Command;
+use entities::{EntitiesView, FindRequest};
 use fields::{Fields, Slot};
-use inspected::{Inspected, Pending};
+use inspected::{Inspected, Pending, Reverting};
 pub use link::{InspectorLink, Play};
 use link::{Linked, Linking, Picking, links_field};
 pub use placed::Placement;
@@ -118,9 +119,9 @@ use crate::{Context, DevUi, EntityId, Layer, Name, Reflect, World};
 /// - A recording keeps them, and a lockstep peer applies them at the same tick. A server's client
 ///   refuses them (`net.no_edit`), because its server's next state would take them away.
 /// - What they create is the open scene's, and they leave it unsaved.
-/// - While a copy plays, they pass through to the world as edited, so `stop` keeps them. The
-///   Inspector panel says how edits go, as the link says ([`InspectorLink::playing`]). A remote
-///   Inspector's edits change only the copy while the link says so ([`Play::CopyOnly`]).
+/// - While a copy plays, edits pass through to the world as edited when [`Play::Kept`] is active
+///   so `stop` keeps them, or change only the playing copy while [`Play::CopyOnly`] is active, as
+///   the link says ([`InspectorLink::playing`]).
 ///
 /// Until an edit applies, a set field is drawn as the set will make it. A refusal, a pick of what
 /// the edit made and the Edit menu's names show only once it applies.
@@ -209,6 +210,8 @@ pub struct Inspector {
     ///
     /// It outlives the pick and the world, so a value goes from one scene's entity to another's.
     copied: Option<(String, Value)>,
+    /// Whether the local Inspector's edits currently target only the playing copy (`Play::CopyOnly`).
+    local_play: bool,
 }
 
 /// What the Inspector had of a world it left, by serial.
@@ -304,11 +307,13 @@ enum Sending {
     /// Operations as one edit.
     ///
     /// Holds the first operation's entity and words, which a refusal names. If the first is an add
-    /// or a remove, also holds the component it adds (`true`) or removes.
+    /// or a remove, also holds the component it adds (`true`) or removes. If it is a prefab
+    /// revert, holds the reverted component/path.
     Operations {
         entity: Option<EntityId>,
         said: String,
         change: Option<(EntityId, String, bool)>,
+        revert: Option<Reverting>,
     },
 }
 
@@ -363,7 +368,7 @@ struct Refusal {
 }
 
 /// A field to set, found as the Inspector panel draws, sent as an edit.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Edit {
     component: String,
     path: String,
@@ -406,6 +411,12 @@ struct Pass {
     chosen: Option<Step>,
     /// A component's value its menu copied, by the type's name.
     copied: Option<(String, Value)>,
+    /// The Entities panel's visible row window and component filter, for lazy remote fetching.
+    view: Option<EntitiesView>,
+    /// A Find request submitted against a remote world.
+    find: Option<FindRequest>,
+    /// Entities whose ancestors need remote expansion (e.g. Find by ID).
+    reveal: Vec<EntityId>,
 }
 
 impl Layer for Inspector {
@@ -482,11 +493,7 @@ impl Layer for Inspector {
                     Some(remote) => remote.pending(self.picked),
                     None => self.pending(log),
                 };
-                // A game's own Inspector keeps every edit.
-                let play = match self.link.borrow().play {
-                    Play::CopyOnly if remote.is_none() => Play::Kept,
-                    play => play,
-                };
+                let play = self.link.borrow().play;
                 // A new panel floats smaller than its contents.
                 let scroll = egui::ScrollArea::vertical();
                 scroll.show(ui, |ui| self.inspect(source, ui, &mut pass, &pending, play));
@@ -559,10 +566,15 @@ impl Inspector {
             Sending::Operations { change, .. } => change.clone(),
             _ => None,
         });
+        let reverts = self.sent.iter().filter_map(|sent| match &sent.what {
+            Sending::Operations { revert, .. } => revert.clone(),
+            _ => None,
+        });
         let first = |edit: Option<&[Operation]>| edit.and_then(<[_]>::first).map(|o| o.to_string());
         Pending {
             waiting: sent.chain(linking).collect(),
             changes: changes.collect(),
+            reverts: reverts.collect(),
             undo: first(log.and_then(Log::undoable)),
             redo: first(log.and_then(Log::redoable)),
         }
@@ -742,7 +754,7 @@ impl Inspector {
     /// Each gesture's first set ends the other gesture's edit going on. The pass's input ends only
     /// the panels' own. A component's value the pass copied is kept for a paste.
     fn queue(&mut self, world: &World, pass: Pass, authored: &mut Authored) {
-        // Only a remote Inspector has saves.
+        // Only a remote Inspector uses saves, view windows, remote find, or remote reveal.
         let Pass {
             sets,
             operations,
@@ -750,9 +762,18 @@ impl Inspector {
             chosen,
             saves: _,
             copied,
+            view: _,
+            find: _,
+            reveal: _,
         } = pass;
         if copied.is_some() {
             self.copied = copied;
+        }
+        // Flipping between kept and play-only ends any open gesture so no edit mixes the two.
+        let play = matches!(self.link.borrow().play, Play::CopyOnly);
+        if self.local_play != play {
+            self.end();
+            self.local_play = play;
         }
         let mut linked = mem::take(&mut self.link.borrow_mut().pending);
         for linking in linked.drain(..) {
@@ -890,6 +911,7 @@ impl Inspector {
         self.end();
         self.forcible = None;
         let mut change = None;
+        let mut revert = None;
         let operations = match command {
             Command::Create { parent, components } => vec![Operation::Create {
                 entity: None,
@@ -923,6 +945,11 @@ impl Inspector {
             }
             Command::Revert(entity, component, path) => {
                 self.forget(entity, &component);
+                revert = Some(Reverting {
+                    id: entity,
+                    component: component.clone(),
+                    path: path.clone(),
+                });
                 let component = component.into();
                 vec![Operation::Revert {
                     entity,
@@ -967,6 +994,7 @@ impl Inspector {
             entity,
             said,
             change,
+            revert,
         };
         self.send(authored, apply, what);
     }
@@ -974,7 +1002,11 @@ impl Inspector {
     /// Puts `edit` in `authored`, the run's queue, keeping `what` it does until the run answers.
     fn send(&mut self, authored: &mut Authored, edit: edits::Edit, what: Sending) {
         let tag = authored.draw();
-        authored.edits.push((tag, edit));
+        let play = match edit {
+            edits::Edit::Undo { .. } | edits::Edit::Redo { .. } => false,
+            _ => self.local_play,
+        };
+        authored.push(tag, edit, play);
         self.sent.push(Sent { tag, what });
     }
 
@@ -1302,12 +1334,28 @@ impl Inspector {
                 else {
                     continue;
                 };
-                let overrides = instance.as_ref().and_then(|i| i.overrides.get(component));
-                let overridden = overrides.map_or(&[][..], Vec::as_slice);
+                let raw_overrides = instance.as_ref().and_then(|i| i.overrides.get(component));
+                let filtered_overrides: Vec<String>;
+                let (has_overrides, overridden) = match raw_overrides {
+                    Some(fields) if !pending.reverts_component(id, component) => {
+                        filtered_overrides = fields
+                            .iter()
+                            .filter(|field| !pending.reverts_field(id, component, field))
+                            .cloned()
+                            .collect();
+                        let still_overridden = if fields.is_empty() {
+                            true
+                        } else {
+                            !filtered_overrides.is_empty()
+                        };
+                        (still_overridden, filtered_overrides.as_slice())
+                    }
+                    _ => (false, &[][..]),
+                };
                 let added =
                     (instance.as_ref()).is_some_and(|i| i.added.iter().any(|a| a == component));
                 let prefab = instance.as_ref().map_or("", |instance| &instance.prefab);
-                let title = match overrides.is_some() || added {
+                let title = match has_overrides || added {
                     true => egui::RichText::new(component).strong(),
                     false => egui::RichText::new(component),
                 };
@@ -1318,7 +1366,7 @@ impl Inspector {
                         let value = match &value {
                             Ok(value) => value,
                             Err(error) => {
-                                ui.label(error.as_str());
+                                ui.label(format!("Can't read `{component}`: {error}"));
                                 return;
                             }
                         };
@@ -1358,19 +1406,19 @@ impl Inspector {
                     let menued = Menued {
                         id,
                         component,
-                        reverts: overrides.is_some(),
+                        reverts: has_overrides,
                         value: value.as_deref().ok(),
                         paste,
                     };
                     component_menu(ui, header.rect, menued, pass);
                 }
-                let said = match (added, overrides) {
+                let said = match (added, has_overrides) {
                     (true, _) => Some(format!("Added to this instance: {prefab} gives it none")),
-                    (false, Some(_)) => Some(format!(
+                    (false, true) => Some(format!(
                         "Differs from {prefab}: its menu reverts it whole, a field's context menu \
                          that field"
                     )),
-                    (false, None) => None,
+                    (false, false) => None,
                 };
                 if said.is_some() {
                     mark(ui, header.rect);

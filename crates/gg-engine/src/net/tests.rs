@@ -3269,6 +3269,7 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     let mut theirs = Link::new(
@@ -3279,6 +3280,7 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     ours.packets_from(theirs.port());
@@ -3352,6 +3354,7 @@ fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     let mut theirs = Link::new(
@@ -3362,6 +3365,7 @@ fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     theirs.packets_from(ours.port());
@@ -3412,6 +3416,7 @@ fn a_heard_names_a_challenge_in_sixteen_hex_digits() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     assert_eq!(link.echoed("0123456789abcdef"), Ok(()));
@@ -3448,6 +3453,7 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
             None,
             Clock::default(),
             Reads::PEER,
+            None,
         )
         .expect("a link"),
         Link::new(
@@ -3458,6 +3464,7 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
             None,
             Clock::default(),
             Reads::PEER,
+            None,
         )
         .expect("a link"),
     ];
@@ -3528,6 +3535,7 @@ fn a_link_s_stream_holds_none_of_its_lines() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     let text = "world 1234 1238 2 50124\ngg-snapshot 2\nend\n";
@@ -3572,6 +3580,7 @@ fn a_link_s_reader_stops_past_its_bound_until_its_lines_are_taken() {
         None,
         Clock::default(),
         reads,
+        None,
     )
     .expect("a link");
     link.hello_came();
@@ -6563,12 +6572,26 @@ fn a_peer_that_withholds_its_hashes_is_dropped_keeping_few_worlds_meanwhile() {
     assert!(codes.iter().any(|code| code == "net.flooded"), "{codes:?}");
 }
 
-/// What `world` measures for a peer's copies, as a fresh measure walks it: its measure, and the
-/// room of its slots, IDs and tables ([`Lockstep::measure`]).
+/// What `world` measures for a peer's copies, as a fresh measure walks it: its measure, the
+/// room of its slots, IDs and tables, dynamic physics state, and what Luau scripts keep beside it
+/// ([`Lockstep::measure`]).
 fn measured(world: &World) -> u64 {
     let [slots, ids] = world.index_bytes();
-    let room = (slots + ids) as u64 + world.tables_unmeasured();
-    world.measure(&mut crate::ecs::Measured::default()) + room
+    let physics2d = world
+        .resource::<crate::Physics2D>()
+        .map_or(0, crate::Physics2D::state_bytes);
+    let physics3d = world
+        .resource::<crate::Physics3D>()
+        .map_or(0, crate::Physics3D::state_bytes);
+    let room = (slots as u64)
+        .saturating_add(ids as u64)
+        .saturating_add(world.tables_unmeasured())
+        .saturating_add(physics2d)
+        .saturating_add(physics3d)
+        .saturating_add(crate::luau::beside(world));
+    world
+        .measure(&mut crate::ecs::Measured::default())
+        .saturating_add(room)
 }
 
 /// A peer that withholds its hashes holds the other's copies to compare within their budget in
@@ -6614,7 +6637,7 @@ fn a_peer_that_withholds_its_hashes_holds_the_copies_within_their_budget() {
         let held: u64 = net.worlds.values().map(|copy| measured(&copy.world)).sum();
         assert!(held <= net.most_copied, "{held} at tick {tick}");
     }
-    assert_eq!(net.worlds.range(first..).count(), 3);
+    assert_eq!(net.worlds.range_from(first).count(), 3);
     assert!(net.link.is_some(), "kept");
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let full = codes.iter().filter(|code| *code == "net.copies_full");
@@ -6671,7 +6694,7 @@ fn a_world_of_empty_tables_holds_its_copies_within_their_budget() {
         allocated += bytes;
         assert!(allocated <= most, "{allocated} at tick {tick}, past {most}");
     }
-    assert!(net.worlds.range(first..).count() > 0, "copies kept");
+    assert!(net.worlds.range_from(first).count() > 0, "copies kept");
 }
 
 /// A rollback peer predicts no further than its predicted starts' budget in bytes allows, and
@@ -7278,6 +7301,7 @@ fn a_lockstep_host_rejects_premature_duplicate_and_malformed_joined() {
             None,
             Clock::default(),
             Reads::PEER,
+            None,
         );
         (link.expect("a link"), other)
     };
@@ -7421,7 +7445,7 @@ fn bad_peer_edits_and_scenes_are_rate_limited_and_bounded() {
 
     let mut cx = Context::seeded(1);
     let burst = super::handshake::WARNING_BURST as usize;
-    let inputs = host.theirs.entry(0).or_default();
+    let inputs = host.theirs.entry_or_default(0);
     inputs.whole = true;
     for _ in 0..(burst + 15) {
         inputs.edits.push((None, "not valid ron(".to_owned()));
@@ -7436,7 +7460,7 @@ fn bad_peer_edits_and_scenes_are_rate_limited_and_bounded() {
 
     // Once time advances, one more warning logs and an oversized malformed scene stays clipped.
     clock.advance(Duration::from_secs(2));
-    let inputs = host.theirs.entry(1).or_default();
+    let inputs = host.theirs.entry_or_default(1);
     inputs.whole = true;
     inputs.scenes.push((None, "x".repeat(64 << 10)));
     let _ = host.inputs(1, &mut cx);
@@ -7475,6 +7499,7 @@ fn refused_peer_logs_net_refused_without_duplicate_net_lost() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     joiner.link = Some(link);
@@ -7498,6 +7523,7 @@ fn refused_peer_logs_net_refused_without_duplicate_net_lost() {
         None,
         Clock::default(),
         Reads::PEER,
+        None,
     )
     .expect("a link");
     client.link = Some(link);
@@ -7520,4 +7546,565 @@ fn refused_peer_logs_net_refused_without_duplicate_net_lost() {
         "oversized refusal reached logs: {}",
         max_logged.load(Ordering::Relaxed)
     );
+}
+
+/// Pre-hello refusal, lost, bad-line, traffic, and server-full logs all share the listener's
+/// refusal token bucket so a flood cannot bypass the rate limit.
+#[test]
+fn pre_hello_flood_logs_stay_within_the_refusal_bucket() {
+    let _real_time = crate::testing::real_time();
+    let burst = super::handshake::WARNING_BURST as usize;
+    let noisy = ["net.refused", "net.lost", "net.bad_line", "net.traffic"];
+
+    // 1. Lockstep host: flood bad hellos, unrecognized pre-hello lines, and invalid UTF-8 lines.
+    {
+        let logged = crate::testing::logged();
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+        let net = host.net();
+        let bad_hello = hello(
+            net.protocol(),
+            net.app,
+            "another-build",
+            &net.layers,
+            &net.data,
+            9,
+        );
+        let start = Instant::now();
+        for i in 0..24usize {
+            let (mut stream, mut sealer) = stranger(&mut host);
+            let payload: &[u8] = match i % 3 {
+                0 => bad_hello.as_bytes(),
+                1 => b"joined 0\n",
+                _ => b"\xff\xfe\xfd\n",
+            };
+            let _ = sealer.write(&mut stream, payload);
+            until_closed(&stream, || host.turn());
+            // Let the host process any final link drop before the next wave.
+            for _ in 0..4 {
+                host.turn();
+            }
+        }
+        let elapsed = start.elapsed().as_secs() as usize;
+        let bucket_logged = match &host.net().find {
+            super::lockstep::Find::Host(accepted) => accepted.refusals_logged() as usize,
+            super::lockstep::Find::Join { .. } => panic!("a host"),
+        };
+        let count = logged
+            .codes
+            .try_iter()
+            .filter(|code| noisy.contains(&code.as_str()))
+            .count();
+        let cap = burst + elapsed + 2;
+        assert!(
+            bucket_logged >= burst && bucket_logged <= cap,
+            "lockstep pre-hello flood consumed {bucket_logged} bucket tokens (expected {burst}..={cap})"
+        );
+        assert!(
+            count <= cap,
+            "lockstep pre-hello flood logged {count} main-thread events (cap {cap})"
+        );
+    }
+
+    // 2. Server: flood bad hellos, unrecognized pre-hello lines, and invalid UTF-8 lines.
+    {
+        let logged = crate::testing::logged();
+        let listen = Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        let bad_hello = hello(
+            super::server::PROTOCOL,
+            "Tested",
+            "another-build",
+            "",
+            "-",
+            1,
+        );
+        let start = Instant::now();
+        let mut next = 0u64;
+        for i in 0..24usize {
+            let mut stream = TcpStream::connect(address).expect("connected");
+            let end = super::secure::End::Makes(&TESTED.code());
+            let keys = super::secure::handshake(&mut stream, end).expect("a handshake");
+            let mut sealer = Sealer::new(Arc::new(keys));
+            let payload: &[u8] = match i % 3 {
+                0 => bad_hello.as_bytes(),
+                1 => b"junk-pre-hello\n",
+                _ => b"\xff\xfe\xfd\n",
+            };
+            let _ = sealer.write(&mut stream, payload);
+            until_closed(&stream, || {
+                let _ = server.turn(next);
+                next += 1;
+            });
+        }
+        let elapsed = start.elapsed().as_secs() as usize;
+        let bucket_logged = server.refusals_logged() as usize;
+        let codes: Vec<_> = logged.codes.try_iter().collect();
+        let warnings = codes
+            .iter()
+            .filter(|code| matches!(code.as_str(), "net.refused" | "net.lost" | "net.bad_line"))
+            .count();
+        let traffic = codes
+            .iter()
+            .filter(|code| code.as_str() == "net.traffic")
+            .count();
+        let cap = burst + elapsed + 2;
+        assert!(
+            bucket_logged >= burst && bucket_logged <= cap,
+            "server pre-hello flood consumed {bucket_logged} bucket tokens (expected {burst}..={cap})"
+        );
+        assert!(
+            warnings <= cap && traffic <= cap,
+            "server pre-hello flood logged {warnings} warnings and {traffic} traffic lines (cap {cap} each)"
+        );
+    }
+}
+
+/// A refused peer or client that sends trailing bytes immediately after its bad hello still reads
+/// the full `refused` line cleanly, and then draws a reset within 2 s if it keeps trickling bytes.
+#[test]
+fn a_refused_peer_sending_trailing_bytes_reads_its_refusal_then_resets() {
+    use std::io::BufReader;
+
+    let _real_time = crate::testing::real_time();
+    let trailing = format!("at 127.0.0.1:9999 127.0.0.1:9999\n{}\n", "z".repeat(4096));
+
+    // 1. Lockstep host.
+    {
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+        let (mut joiner, keys) = keyed_stranger(&mut host);
+        let mut sealer = Sealer::new(Arc::clone(&keys));
+        let net = host.net();
+        let said = hello(
+            net.protocol(),
+            net.app,
+            "another-build",
+            &net.layers,
+            &net.data,
+            9,
+        );
+        joiner.set_read_timeout(Some(LOST)).expect("a timeout");
+        sealer
+            .write(&mut joiner, said.as_bytes())
+            .expect("said hello");
+        sealer
+            .write(&mut joiner, trailing.as_bytes())
+            .expect("sent trailing bytes");
+        let start = Instant::now();
+        while host.net().link.is_none() && start.elapsed() < Duration::from_secs(5) {
+            host.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        while host.net().link.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+            host.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut reading = Opened::new(BufReader::new(&joiner), keys);
+        let mut last = String::new();
+        while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
+            last = line;
+        }
+        assert!(
+            last.starts_with("refused "),
+            "lockstep joiner lost its refusal under trailing bytes: {last:?}"
+        );
+        let reset = resets(&joiner, Duration::from_secs(2));
+        assert!(reset, "lockstep host did not reset after refusal drain");
+    }
+
+    // 2. Server.
+    {
+        let listen = Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        let mut stream = TcpStream::connect(address).expect("connected");
+        let end = super::secure::End::Makes(&TESTED.code());
+        let keys = Arc::new(super::secure::handshake(&mut stream, end).expect("a handshake"));
+        let mut sealer = Sealer::new(Arc::clone(&keys));
+        let said = hello(
+            super::server::PROTOCOL,
+            "Tested",
+            "another-build",
+            "",
+            "-",
+            1,
+        );
+        stream.set_read_timeout(Some(LOST)).expect("a timeout");
+        sealer
+            .write(&mut stream, said.as_bytes())
+            .expect("said hello");
+        sealer
+            .write(&mut stream, trailing.as_bytes())
+            .expect("sent trailing bytes");
+        let start = Instant::now();
+        let mut next = 0u64;
+        let mut saw_client = false;
+        while !saw_client || server.client_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+            let _ = server.turn(next);
+            next += 1;
+            if server.client_count() > 0 {
+                saw_client = true;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut reading = Opened::new(BufReader::new(&stream), keys);
+        let mut last = String::new();
+        while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
+            last = line;
+        }
+        assert!(
+            last.starts_with("refused "),
+            "server client lost its refusal under trailing bytes: {last:?}"
+        );
+        let reset = resets(&stream, Duration::from_secs(2));
+        assert!(reset, "server did not reset after refusal drain");
+    }
+}
+
+/// [`TickMap`](super::lockstep::TickMap) maintains sorted tick order across sequential,
+/// out-of-order, overwrite, removal, sparse-jump, and zero-allocation `trim_before` operations.
+#[test]
+fn tick_map_handles_out_of_order_trim_and_sparse_jumps() {
+    use super::lockstep::TickMap;
+
+    let mut map: TickMap<u64> = TickMap::with_capacity(32);
+    for tick in 0..10u64 {
+        assert_eq!(map.insert(tick, tick * 10), None);
+    }
+    assert_eq!(map.first_key_value(), Some((&0, &0)));
+    assert_eq!(map.last_key_value(), Some((&9, &90)));
+    assert_eq!(map.pop_first(), Some((0, 0)));
+    assert_eq!(map.remove(&5), Some(50));
+    assert_eq!(map.remove(&9), Some(90));
+    assert_eq!(map.remove(&999), None);
+
+    // Out-of-order inserts, sparse jumps, and overwrites.
+    assert_eq!(map.insert(1000, 10_000), None);
+    assert_eq!(map.insert(500, 5_000), None);
+    assert_eq!(map.insert(5, 55), None);
+    assert_eq!(map.insert(500, 5_555), Some(5_000));
+    assert_eq!(map[&500], 5_555);
+    *map.entry_or_default(750) = 7_500;
+    assert_eq!(map.get(&750), Some(&7_500));
+
+    let keys: Vec<u64> = map.keys().copied().collect();
+    assert!(keys.windows(2).all(|w| w[0] < w[1]), "unsorted: {keys:?}");
+    let tail: Vec<u64> = map.range_from(500).map(|(&k, _)| k).collect();
+    assert_eq!(tail, vec![500, 750, 1000]);
+
+    // `trim_before` pops from the front in place without allocating.
+    let (allocs, ()) = crate::allocations::counted(|| {
+        map.trim_before(500);
+    });
+    assert_eq!(allocs, 0, "trim_before allocated {allocs} times");
+    assert_eq!(
+        map.keys().copied().collect::<Vec<_>>(),
+        vec![500, 750, 1000]
+    );
+    assert_eq!(map.pop_first(), Some((500, 5_555)));
+    assert_eq!(map.len(), 2);
+}
+
+/// Steady-state command-free peer turns and ticks perform zero heap allocations on the main thread
+/// in both lockstep and rollback modes.
+#[test]
+fn a_steady_state_command_free_peer_tick_does_not_allocate() {
+    let _real_time = crate::testing::real_time();
+    for rollback in [false, true] {
+        let game = Game {
+            rollback,
+            ..Game::default()
+        };
+        let mut host = Peer::host(Context::seeded(1), game, 2);
+        let mut joiner = Peer::joiner(&mut host);
+        join(&mut host, &mut joiner);
+
+        // Warm up steady-state ring buffers, scratch buffers, spares, and world copies.
+        let target = host.next + 80;
+        let start = Instant::now();
+        while host.next < target || joiner.next < target {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "rollback={rollback} stalled during warmup"
+            );
+            host.turn();
+            joiner.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        // Measure command-free turns and ticks on the host while both peers advance steadily.
+        let mut measured_ticks = 0usize;
+        let mut total_allocs = 0u64;
+        let start = Instant::now();
+        while measured_ticks < 20 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "rollback={rollback} stalled during measured run"
+            );
+            let (allocs, ran) = crate::allocations::counted(|| {
+                let before = host.next;
+                host.turn();
+                host.next > before
+            });
+            total_allocs += allocs;
+            if ran {
+                measured_ticks += 1;
+            }
+            joiner.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            total_allocs, 0,
+            "rollback={rollback}: steady-state command-free peer ticks allocated {total_allocs} times across {measured_ticks} ticks"
+        );
+    }
+}
+
+/// A peer's world copies count dynamic 2D/3D physics state and Luau beside-world state against
+/// their byte budgets ([`Lockstep::measure`]).
+#[test]
+fn a_peer_s_copies_count_physics_state_against_their_budget() {
+    let _real_time = crate::testing::real_time();
+    let mut host = Peer::host(
+        Context::seeded(1),
+        Game {
+            rollback: true,
+            ..Game::default()
+        },
+        1,
+    );
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+
+    let mut world = host.cx.world().clone();
+    let floor = crate::Transform {
+        translation: gg_core::math::DVec3::new(0.0, -0.5, 0.0),
+        scale: gg_core::math::Vec3::new(16.0, 1.0, 16.0),
+        ..crate::Transform::IDENTITY
+    };
+    let fixed2d = crate::RigidBody2D {
+        body_type: crate::BodyType::Static,
+        ..crate::RigidBody2D::default()
+    };
+    world.spawn((floor, fixed2d, crate::BoxCollider2D::default()));
+    for i in 0..8 {
+        let at = crate::Transform {
+            translation: gg_core::math::DVec3::new(f64::from(i) * 0.5, 0.5, 0.0),
+            ..crate::Transform::IDENTITY
+        };
+        world.spawn((
+            at,
+            crate::RigidBody2D::default(),
+            crate::BoxCollider2D::default(),
+        ));
+    }
+    let fixed3d = crate::RigidBody3D {
+        body_type: crate::BodyType::Static,
+        ..crate::RigidBody3D::default()
+    };
+    world.spawn((floor, fixed3d, crate::BoxCollider3D::default()));
+    for i in 0..4 {
+        let at = crate::Transform {
+            translation: gg_core::math::DVec3::new(f64::from(i) * 0.5, 0.5, 0.0),
+            ..crate::Transform::IDENTITY
+        };
+        world.spawn((
+            at,
+            crate::RigidBody3D::default(),
+            crate::BoxCollider3D::default(),
+        ));
+    }
+    for _ in 0..5 {
+        crate::step_physics(&mut world);
+    }
+
+    let p2d = world
+        .resource::<crate::Physics2D>()
+        .map_or(0, crate::Physics2D::state_bytes);
+    let p3d = world
+        .resource::<crate::Physics3D>()
+        .map_or(0, crate::Physics3D::state_bytes);
+    assert!(
+        p2d > 0 && p3d > 0,
+        "physics state populated: 2d={p2d}, 3d={p3d}"
+    );
+
+    let base_without_physics = {
+        let [slots, ids] = world.index_bytes();
+        world
+            .measure(&mut crate::ecs::Measured::default())
+            .saturating_add(slots as u64)
+            .saturating_add(ids as u64)
+            .saturating_add(world.tables_unmeasured())
+    };
+    let net = host.net();
+    let full = net.measure(&world);
+    assert_eq!(full, measured(&world));
+    assert!(
+        full >= base_without_physics + p2d + p3d,
+        "Lockstep::measure ({full}) omitted physics state (base={base_without_physics}, 2d={p2d}, 3d={p3d})"
+    );
+
+    // Budget sized for 2 copies using the full physics-inclusive measure caps desync copies at 2.
+    net.most_copied = net.compared() + 2 * full;
+    let first = net.whole + 1000;
+    for tick in first..first + 5 {
+        let measure = net.measure(&world);
+        net.finish(tick, &world, measure);
+    }
+    assert_eq!(net.worlds.range_from(first).count(), 2);
+}
+
+/// An offered `Edit::Undo` queued across a joiner's join stays in lockstep without desyncing,
+/// both when undoing a pre-join `Apply` (cleared by `Edit::Renew`) and when both `Apply` and
+/// `Undo` sit in `ours[next..from]`.
+#[cfg(feature = "dev")]
+#[test]
+fn an_offered_undo_queued_across_a_join_does_not_desync() {
+    let _real_time = crate::testing::real_time();
+
+    // Case 1: pre-join `Apply` already applied on host + `Undo` queued in `ours[next..from]`.
+    {
+        let logged = crate::testing::logged();
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 2);
+        let apply = host.set("editor", 0, 77);
+        let applied_ticket = host.net().offer(apply);
+        while !host.net().is_done(applied_ticket) {
+            host.turn();
+        }
+        assert_eq!(host.score(), [77, 0]);
+
+        // Raise delay so `Undo` sits in `ours[next..from]` when the joiner connects.
+        host.net().delay = 4;
+        let undo_ticket = host.net().offer(Edit::Undo {
+            author: "editor".to_owned(),
+            force: false,
+        });
+        // Run one tick so `Undo` moves from `offered` into `ours[at]` with `at > host.next`.
+        host.turn();
+        assert!(!host.net().is_done(undo_ticket));
+        let next = host.next;
+        assert!(
+            host.net()
+                .ours
+                .range_from(next)
+                .any(|(_, inputs)| !inputs.edits.is_empty()),
+            "undo queued in ours[next..]"
+        );
+
+        let mut joiner = Peer::joiner(&mut host);
+        join(&mut host, &mut joiner);
+        until(&mut host, &mut joiner, |host, _| {
+            host.net().is_done(undo_ticket)
+        });
+        let (_, done) = host.net().done(undo_ticket).expect("undo done");
+        assert_eq!(done.expect("stepped"), Done::Stepped(None));
+        let at = host.next.max(joiner.next) + 4;
+        meet(&mut host, &mut joiner, at);
+        assert_eq!(host.score(), [77, 0]);
+        assert_eq!(joiner.score(), [77, 0]);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+        let codes: Vec<_> = logged.codes.try_iter().collect();
+        assert!(!codes.iter().any(|c| c == "net.desync"), "{codes:?}");
+    }
+
+    // Case 2: both `Apply` and `Undo` queued in `ours[next..from]` across join.
+    {
+        let logged = crate::testing::logged();
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 2);
+        host.net().delay = 4;
+        let apply = host.set("editor", 0, 99);
+        let apply_ticket = host.net().offer(apply);
+        let undo_ticket = host.net().offer(Edit::Undo {
+            author: "editor".to_owned(),
+            force: false,
+        });
+        // Run one tick so both edits move into `ours[at]` with `at > host.next`.
+        host.turn();
+        assert!(!host.net().is_done(apply_ticket));
+        assert!(!host.net().is_done(undo_ticket));
+
+        let mut joiner = Peer::joiner(&mut host);
+        join(&mut host, &mut joiner);
+        until(&mut host, &mut joiner, |host, _| {
+            host.net().is_done(apply_ticket) && host.net().is_done(undo_ticket)
+        });
+        let (_, applied) = host.net().done(apply_ticket).expect("apply done");
+        assert!(matches!(applied, Ok(Done::Applied(_))), "{applied:?}");
+        let (_, undone) = host.net().done(undo_ticket).expect("undo done");
+        assert!(matches!(undone, Ok(Done::Stepped(Some(_)))), "{undone:?}");
+        let at = host.next.max(joiner.next) + 4;
+        meet(&mut host, &mut joiner, at);
+        assert_eq!(host.score(), [0, 0]);
+        assert_eq!(joiner.score(), [0, 0]);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+        let codes: Vec<_> = logged.codes.try_iter().collect();
+        assert!(!codes.iter().any(|c| c == "net.desync"), "{codes:?}");
+    }
+}
+
+/// A host defers a resync (`Turn::Send`) while an announced patch is in flight until the host has
+/// applied that patch at its chosen tick, then resyncs cleanly.
+#[cfg(feature = "dev")]
+#[test]
+fn a_resync_defers_until_an_announced_patch_applies() {
+    let _real_time = crate::testing::real_time();
+    let table = || subsecond::JumpTable {
+        lib: std::env::temp_dir().join("gg-net-resync-patch.dll"),
+        map: Default::default(),
+        aslr_reference: u64::MAX,
+        new_base_address: 0,
+        ifunc_count: 0,
+    };
+
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 5);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    let settled = host.next.max(joiner.next) + 3;
+    meet(&mut host, &mut joiner, settled);
+
+    // Give enough delay so the announced patch tick `chosen` is strictly ahead of `host.next`.
+    host.net().delay = 5;
+    let Ok(host_ticket) = host.stack.offer_patch(table()) else {
+        panic!("host offers patch");
+    };
+    let due = |host: &mut Peer| host.net().patches.due.last().copied();
+    until(&mut host, &mut joiner, |host, _| {
+        due(host).is_some_and(|(_, at)| at != UNSENT)
+    });
+    let (number, chosen) = due(&mut host).expect("patch announced");
+    assert!(
+        host.next < chosen,
+        "expected host ({}) before announced patch tick ({chosen})",
+        host.next
+    );
+    assert!(host.net().patch_in_flight());
+
+    // Trigger a resync before the patch applies: `Turn::Send` must defer while `patch_in_flight()`.
+    host.net().owed = true;
+    host.wait();
+    assert!(
+        host.net().owed,
+        "resync must defer while announced patch {number} at tick {chosen} is in flight"
+    );
+
+    // Once the joiner also offers its patch and the host reaches and applies tick `chosen`, the
+    // deferred resync sends and both peers finish on the same patch number and world hash.
+    let Ok(joiner_ticket) = joiner.stack.offer_patch(table()) else {
+        panic!("joiner offers patch");
+    };
+    until(&mut host, &mut joiner, |host, joiner| {
+        host.net().is_done(host_ticket)
+            && joiner.net().is_done(joiner_ticket)
+            && !host.net().owed
+            && !joiner.net().waiting()
+    });
+    assert!(!host.net().patch_in_flight());
+    assert_eq!(host.net().patches.applied, number);
+    assert_eq!(joiner.net().patches.applied, number);
+    let at = host.next.max(joiner.next) + 2;
+    meet(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 }

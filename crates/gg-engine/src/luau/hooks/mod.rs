@@ -512,6 +512,42 @@ const DIGESTED: Rate = Rate {
     interrupts: 2,
 };
 
+/// The interrupts `math.pow` pays for libm's `pow`, beside the call's own interrupt. A budget of
+/// `math.pow(x, y)` lasted 1.0 to 1.2 times a loop's.
+pub(super) const POW: u64 = 16;
+
+/// Base interrupts for building a `TerrainGen` maker ([`terrain_maker`]). Together with
+/// [`MAKER_ENTRIES`], a budget of seed-churned makers without sites lasted 0.5 to 0.65 times a
+/// loop's.
+const MAKER_BASE: u64 = 256;
+
+/// Linear entries of a `TerrainGen` processed while building a maker ([`terrain_maker`]).
+const MAKER_ENTRIES: Rate = Rate {
+    units: 1,
+    interrupts: 8,
+};
+
+/// Pattern pairs compared while learning a `TerrainGen` site's WFC model ([`terrain_maker`]). A
+/// budget of dense 16x16 WFC examples (~1,568 patterns) lasted about 0.7 times a loop's.
+const SITE_PAIRS: Rate = Rate {
+    units: 4,
+    interrupts: 1,
+};
+
+/// Tiles a `TileGen` generates for a `TileMap` on the next tick's fill ([`tile_gen_fill`]). A
+/// budget of 128x128 fills lasted about 0.5 times a loop's.
+const TILE_GEN_FILL: Rate = Rate {
+    units: 1,
+    interrupts: 12,
+};
+
+/// Tiles a `TerrainGen` generates for a `TileMap` on the next tick's fill ([`terrain_gen_fill`]).
+/// A budget of 32x32 fills lasted 0.35 to 0.6 times a loop's.
+const TERRAIN_GEN_FILL: Rate = Rate {
+    units: 1,
+    interrupts: 128,
+};
+
 /// What one of the engine's Rust functions scripts call pays for its arguments, before mlua reads
 /// them ([`CALLS`]).
 ///
@@ -953,6 +989,23 @@ pub(super) fn looked_up(entries: u64) -> u64 {
 /// and every tile world's for `gg.carve`.
 pub(super) fn digested(words: u64) -> u64 {
     DIGESTED.cost(words)
+}
+
+/// The interrupts building a `TerrainGen` maker costs for `entries` and `site_pairs`.
+pub(super) fn terrain_maker(entries: u64, site_pairs: u64) -> u64 {
+    MAKER_BASE
+        .saturating_add(MAKER_ENTRIES.cost(entries))
+        .saturating_add(SITE_PAIRS.cost(site_pairs))
+}
+
+/// The interrupts a `TileGen` field write pays for regenerating `tiles` of its `TileMap`.
+pub(super) fn tile_gen_fill(tiles: u64) -> u64 {
+    TILE_GEN_FILL.cost(tiles)
+}
+
+/// The interrupts a `TerrainGen` field write pays for regenerating `tiles` of its `TileMap`.
+pub(super) fn terrain_gen_fill(tiles: u64) -> u64 {
+    TERRAIN_GEN_FILL.cost(tiles)
 }
 
 /// The interrupts a call pays for `fields` it compares, at [`FIELD`]'s rate, and `bytes` of names

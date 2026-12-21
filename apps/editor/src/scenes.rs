@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gg_api::WorldCells;
@@ -49,9 +50,38 @@ pub struct Scenes {
     folders: Vec<PathBuf>,
     /// The start scene, as the asset root names it.
     start: Option<String>,
+    /// `None` until the first background scan finishes. Refreshed in the background after
+    /// [`RELIST`].
     listed: Option<Listed>,
-    /// Each scene file's [`cells_folders`] as last read, and when it was modified then.
-    worlds: HashMap<PathBuf, (SystemTime, Vec<String>)>,
+    /// Monotonic scan generation; results from older generations are dropped.
+    generation: u64,
+    /// Generation currently running on the background scanner, if any.
+    in_flight: Option<u64>,
+    /// Whether a scan should be dispatched on the next frame.
+    dirty: bool,
+    /// Background `"editor-scenes"` scanner worker, respawned cleanly if it ever disconnects.
+    /// Dropping it lets the worker exit without blocking `Drop`.
+    worker: Option<ScenesWorker>,
+}
+
+struct ScenesWorker {
+    req_tx: Sender<ScanReq>,
+    res_rx: Receiver<ScanRes>,
+}
+
+struct ScanReq {
+    generation: u64,
+    root: PathBuf,
+    folders: Vec<PathBuf>,
+    ctx: Option<egui::Context>,
+}
+
+struct ScanRes {
+    generation: u64,
+    at: Instant,
+    scenes: Vec<Scene>,
+    cells: Vec<String>,
+    unlisted: Vec<String>,
 }
 
 /// The scenes as last listed: each folder's scenes in the manifest's order, the folders of their
@@ -76,19 +106,133 @@ struct Scene {
 
 impl Scenes {
     /// The scenes in `folders`, inside asset root `root`. The game starts in `start`.
+    ///
+    /// Spawns the `"editor-scenes"` background scanner thread and starts the initial scan
+    /// immediately.
     pub fn new(root: PathBuf, folders: Vec<PathBuf>, start: Option<&Path>) -> Self {
         let start = start.map(|start| name_under(&root, start));
-        Self {
+        let mut panel = Self {
             root,
             folders,
             start,
             listed: None,
-            worlds: HashMap::new(),
+            generation: 0,
+            in_flight: None,
+            dirty: true,
+            worker: None,
+        };
+        panel.request_scan(None);
+        panel
+    }
+
+    /// Spawns the `"editor-scenes"` background scanner thread on first use or after recovery.
+    fn ensure_worker(&mut self) -> &ScenesWorker {
+        self.worker.get_or_insert_with(|| {
+            let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
+            let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
+            crate::spawn_named("editor-scenes", move || {
+                let mut worlds = HashMap::new();
+                while let Ok(mut req) = req_rx.recv() {
+                    while let Ok(newer) = req_rx.try_recv() {
+                        req = newer;
+                    }
+                    let (scenes, cells, unlisted) =
+                        scan_scenes(&req.root, &req.folders, &mut worlds);
+                    let ctx = req.ctx;
+                    let res = ScanRes {
+                        generation: req.generation,
+                        at: Instant::now(),
+                        scenes,
+                        cells,
+                        unlisted,
+                    };
+                    if res_tx.send(res).is_err() {
+                        break;
+                    }
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+            ScenesWorker { req_tx, res_rx }
+        })
+    }
+
+    /// Dispatches a new background scan generation and records it in flight.
+    fn request_scan(&mut self, ctx: Option<egui::Context>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.dirty = false;
+        self.in_flight = Some(self.generation);
+        let req = ScanReq {
+            generation: self.generation,
+            root: self.root.clone(),
+            folders: self.folders.clone(),
+            ctx,
+        };
+        if self.ensure_worker().req_tx.send(req).is_err() {
+            self.worker = None;
+            self.in_flight = None;
         }
     }
 
-    /// Draws the panel: the scene count and New, then a row per scene. Lists the scenes first if
-    /// the listing is older than [`RELIST`].
+    /// Applies one scan result if its generation matches the latest dispatched request.
+    fn apply_result(&mut self, res: ScanRes) {
+        if res.generation != self.generation {
+            return;
+        }
+        self.in_flight = None;
+        let before = self.listed.as_ref().map(|listed| &listed.unlisted);
+        for why in &res.unlisted {
+            if !before.is_some_and(|before| before.contains(why)) {
+                warn!(code = codes::EDITOR_UNLISTED_FOLDER.as_str(), "{why}");
+            }
+        }
+        self.listed = Some(Listed {
+            at: res.at,
+            scenes: res.scenes,
+            cells: res.cells,
+            unlisted: res.unlisted,
+        });
+    }
+
+    /// Drains ready results from the background scanner without blocking.
+    fn poll_results(&mut self) {
+        while let Some(worker) = self.worker.as_ref() {
+            match worker.res_rx.try_recv() {
+                Ok(res) => self.apply_result(res),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    self.in_flight = None;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Waits with a bounded poll until the latest background scan has landed. For tests.
+    #[cfg(test)]
+    pub(crate) fn wait_for_scan(&mut self) {
+        if self.dirty && self.in_flight.is_none() {
+            self.request_scan(None);
+        }
+        let start = Instant::now();
+        while self.in_flight.is_some() {
+            self.poll_results();
+            if self.in_flight.is_none() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for scenes scan"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Draws the panel: the scene count and New, then a row per scene. Refreshes the listing in
+    /// the background once it is older than [`RELIST`], keeping the previous listing visible while
+    /// scanning.
     ///
     /// - `open`: the open scene, as the asset root names it. `unsaved` marks it.
     /// - `cells`: the open world's cells, as the game last read them. The scenes in its folder go
@@ -104,11 +248,19 @@ impl Scenes {
         enabled: bool,
         cells: Option<&WorldCells>,
     ) -> Option<Chosen> {
+        self.poll_results();
         let now = Instant::now();
-        if !(self.listed.as_ref()).is_some_and(|listed| now.duration_since(listed.at) < RELIST) {
-            self.list(now);
+        let fresh = self
+            .listed
+            .as_ref()
+            .is_some_and(|listed| now.duration_since(listed.at) < RELIST);
+        if self.dirty || (!fresh && self.in_flight.is_none()) {
+            self.request_scan(Some(ui.ctx().clone()));
         }
-        let listed = self.listed.as_ref()?;
+        let Some(listed) = self.listed.as_ref() else {
+            ui.weak("Scanning scenes...");
+            return None;
+        };
         let mut chosen = None;
         // A world's cells' files are its cells, listed under it while it's open.
         let world = cells.map(|cells| format!("{}/", cells.folder));
@@ -178,87 +330,86 @@ impl Scenes {
         });
         chosen
     }
+}
 
-    /// Lists the scenes as of `now`, each once, as [`scene_files`] finds them. Warns of a folder it
-    /// can't list, unless it couldn't last time for the same reason.
-    fn list(&mut self, now: Instant) {
-        let mut scenes: Vec<Scene> = Vec::new();
-        let mut unlisted = Vec::new();
-        for folder in &self.folders {
-            let files = match scene_files(folder) {
-                Ok(files) => files,
-                Err(error) => {
-                    unlisted.push(format!("Can't list {}: {error}", folder.display()));
-                    continue;
-                }
-            };
-            let mut found: Vec<Scene> = (files.into_iter())
-                .filter(|path| !scenes.iter().any(|scene| scene.path == *path))
-                .map(|path| Scene {
-                    name: name_under(&self.root, &path),
-                    label: label(folder, &path),
-                    path,
+/// Lists the scenes in `folders`, named under `root`, each once, as [`scene_files`] finds them,
+/// along with their worlds' cells folders and any unreadable folders' errors.
+///
+/// Reuses the worker-owned `worlds` mtime cache so unchanged scene files are not re-read.
+fn scan_scenes(
+    root: &Path,
+    folders: &[PathBuf],
+    worlds: &mut HashMap<PathBuf, (SystemTime, Vec<String>)>,
+) -> (Vec<Scene>, Vec<String>, Vec<String>) {
+    let mut scenes: Vec<Scene> = Vec::new();
+    let mut unlisted = Vec::new();
+    for folder in folders {
+        let files = match scene_files(folder) {
+            Ok(files) => files,
+            Err(error) => {
+                unlisted.push(format!("Can't list {}: {error}", folder.display()));
+                continue;
+            }
+        };
+        let mut found: Vec<Scene> = (files.into_iter())
+            .filter(|path| !scenes.iter().any(|scene| scene.path == *path))
+            .map(|path| Scene {
+                name: name_under(root, &path),
+                label: label(folder, &path),
+                path,
+            })
+            .collect();
+        found.sort_by_cached_key(|scene| (scene.label.to_lowercase(), scene.label.clone()));
+        scenes.extend(found);
+    }
+    let cells = cells_for_scenes(&scenes, worlds);
+    (scenes, cells, unlisted)
+}
+
+/// The folders where `scenes`' worlds keep their cells' files, each with a `/` after.
+///
+/// The worlds' files name these folders ([`cells_folders`]). A file is read only if it changed
+/// since it was last read, and only if it isn't a cell. A file that doesn't read as a scene has
+/// no cells. Opening it says why.
+fn cells_for_scenes(
+    scenes: &[Scene],
+    worlds: &mut HashMap<PathBuf, (SystemTime, Vec<String>)>,
+) -> Vec<String> {
+    let mut by_depth: Vec<&Scene> = scenes.iter().collect();
+    // A world's cells are in a folder under it, so they're known as cells before they're read.
+    by_depth.sort_by_key(|scene| scene.name.matches('/').count());
+    let mut folders: Vec<String> = Vec::new();
+    let mut next_worlds = HashMap::new();
+    for scene in by_depth {
+        if folders
+            .iter()
+            .any(|folder| scene.name.starts_with(folder.as_str()))
+        {
+            continue;
+        }
+        let Ok(modified) = fs::metadata(&scene.path).and_then(|file| file.modified()) else {
+            continue;
+        };
+        let known = worlds.remove(&scene.path);
+        let found = match known.filter(|(read, _)| *read == modified) {
+            Some((_, found)) => found,
+            // Only a text that says `Cells` is parsed: a debug build parsed the showcase's 44
+            // scenes in 219 ms, its 2 worlds in 21.
+            None => read_scene(&scene.path)
+                .and_then(|text| {
+                    if text.contains("Cells") {
+                        cells_folders(&text)
+                    } else {
+                        Ok(Vec::new())
+                    }
                 })
-                .collect();
-            found.sort_by_cached_key(|scene| (scene.label.to_lowercase(), scene.label.clone()));
-            scenes.extend(found);
-        }
-        let before = self.listed.as_ref().map(|listed| &listed.unlisted);
-        for why in &unlisted {
-            if !before.is_some_and(|before| before.contains(why)) {
-                warn!(code = codes::EDITOR_UNLISTED_FOLDER.as_str(), "{why}");
-            }
-        }
-        self.listed = Some(Listed {
-            at: now,
-            cells: self.cells(&scenes),
-            scenes,
-            unlisted,
-        });
+                .unwrap_or_default(),
+        };
+        folders.extend(found.iter().map(|folder| format!("{folder}/")));
+        next_worlds.insert(scene.path.clone(), (modified, found));
     }
-
-    /// The folders where `scenes`' worlds keep their cells' files, each with a `/` after.
-    ///
-    /// The worlds' files name these folders ([`cells_folders`]). A file is read only if it changed
-    /// since it was last read, and only if it isn't a cell. A file that doesn't read as a scene has
-    /// no cells. Opening it says why.
-    fn cells(&mut self, scenes: &[Scene]) -> Vec<String> {
-        let mut by_depth: Vec<&Scene> = scenes.iter().collect();
-        // A world's cells are in a folder under it, so they're known as cells before they're read.
-        by_depth.sort_by_key(|scene| scene.name.matches('/').count());
-        let mut folders: Vec<String> = Vec::new();
-        let mut worlds = HashMap::new();
-        for scene in by_depth {
-            if folders
-                .iter()
-                .any(|folder| scene.name.starts_with(folder.as_str()))
-            {
-                continue;
-            }
-            let Ok(modified) = fs::metadata(&scene.path).and_then(|file| file.modified()) else {
-                continue;
-            };
-            let known = self.worlds.remove(&scene.path);
-            let found = match known.filter(|(read, _)| *read == modified) {
-                Some((_, found)) => found,
-                // Only a text that says `Cells` is parsed: a debug build parsed the showcase's 44
-                // scenes in 219 ms, its 2 worlds in 21.
-                None => read_scene(&scene.path)
-                    .and_then(|text| {
-                        if text.contains("Cells") {
-                            cells_folders(&text)
-                        } else {
-                            Ok(Vec::new())
-                        }
-                    })
-                    .unwrap_or_default(),
-            };
-            folders.extend(found.iter().map(|folder| format!("{folder}/")));
-            worlds.insert(scene.path.clone(), (modified, found));
-        }
-        self.worlds = worlds;
-        folders
-    }
+    *worlds = next_worlds;
+    folders
 }
 
 /// Draws a world's `cells`, folded under a header that counts the cells in, out of all of them.
@@ -295,9 +446,6 @@ fn show_cells(ui: &mut egui::Ui, cells: &WorldCells) -> Option<Chosen> {
 
 /// The scene files in `folder` and its folders: regular files ending in `.ron`, in any case.
 /// Links aren't followed, because the game's scan takes no asset through a link.
-///
-/// They're listed on the main thread. A folder of many thousands of files would hold the main
-/// thread up some milliseconds each second the panel shows. A watching thread wouldn't.
 fn scene_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut folders = vec![folder.to_owned()];
@@ -388,7 +536,7 @@ mod tests {
         let mut folders = root(&scratch);
         folders.push(scratch.0.join("gone"));
         let mut panel = Scenes::new(scratch.0.clone(), folders, None);
-        panel.list(Instant::now());
+        panel.wait_for_scan();
         let listed = panel.listed.as_ref().expect("listed");
         let shown: Vec<(&str, &str)> = (listed.scenes.iter())
             .map(|scene| (scene.label.as_str(), scene.name.as_str()))
@@ -458,6 +606,7 @@ mod tests {
         let folders = root(&scratch);
         let start = scratch.0.join("scenes/levels/one.ron");
         let mut panel = Scenes::new(scratch.0.clone(), folders, Some(&start));
+        panel.wait_for_scan();
         let ctx = egui::Context::default();
         let click = |panel: &mut Scenes, enabled, at: Pos2| click(&ctx, panel, (enabled, None), at);
         let (_, shown) = frame(&ctx, &mut panel, (true, None), Vec::new());
@@ -503,7 +652,8 @@ mod tests {
         let mut panel = Scenes::new(scratch.0.clone(), folders, None);
         let ctx = egui::Context::default();
         let shown = |panel: &mut Scenes| {
-            panel.list(Instant::now());
+            panel.request_scan(None);
+            panel.wait_for_scan();
             frame(&ctx, panel, (true, None), Vec::new()).1
         };
         let listed = shown(&mut panel);
@@ -542,6 +692,7 @@ mod tests {
             fs::write(path, "(\n    entities: {},\n)\n").expect("written");
         }
         let mut panel = Scenes::new(scratch.0.clone(), folders, None);
+        panel.wait_for_scan();
         let cell = |x: i32, is_in: bool| gg_api::CellAt {
             cell: [x, 0, 0],
             file: true,
@@ -583,6 +734,81 @@ mod tests {
         assert_eq!(
             framed,
             Some(Chosen::Frame([15.0, 5.0, 5.0], 5.0 * 3f32.sqrt()))
+        );
+    }
+
+    /// A scan result from an older generation is ignored, and dropping the panel does not block on
+    /// its background worker.
+    #[test]
+    fn stale_generation_scan_result_is_discarded_and_drop_is_non_blocking() {
+        let scratch = Scratch::new("scenes-stale-gen");
+        let folders = root(&scratch);
+        let mut panel = Scenes::new(scratch.0.clone(), folders.clone(), None);
+        panel.wait_for_scan();
+        let before = panel.listed.as_ref().expect("listed").scenes.len();
+        assert_eq!(before, 4);
+        panel.apply_result(ScanRes {
+            generation: panel.generation.wrapping_sub(1),
+            at: Instant::now(),
+            scenes: Vec::new(),
+            cells: Vec::new(),
+            unlisted: vec!["stale".to_owned()],
+        });
+        let listed = panel.listed.as_ref().expect("still listed");
+        assert_eq!(listed.scenes.len(), before);
+        assert!(listed.unlisted.is_empty());
+
+        let mut worlds = HashMap::new();
+        let (scenes, _, unlisted) = scan_scenes(&scratch.0, &folders, &mut worlds);
+        assert_eq!(scenes.len(), 4);
+        assert!(unlisted.is_empty());
+        assert_eq!(worlds.len(), 4);
+
+        let drop_start = Instant::now();
+        drop(panel);
+        assert!(
+            drop_start.elapsed() < Duration::from_millis(500),
+            "dropping Scenes must not block"
+        );
+    }
+
+    #[test]
+    fn disconnected_worker_clears_in_flight_and_respawns_on_next_scan() {
+        let scratch = Scratch::new("scenes-worker-disconnect");
+        let folders = root(&scratch);
+        let mut panel = Scenes::new(scratch.0.clone(), folders, None);
+        panel.wait_for_scan();
+
+        // Simulate a panicked/exited worker whose sender has been dropped while a scan is in flight.
+        let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
+        let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
+        drop(req_rx);
+        drop(res_tx);
+        panel.worker = Some(ScenesWorker { req_tx, res_rx });
+        panel.in_flight = Some(panel.generation);
+
+        panel.poll_results();
+        assert_eq!(
+            panel.in_flight, None,
+            "disconnected worker clears in_flight"
+        );
+        assert!(
+            panel.worker.is_none(),
+            "disconnected worker cleared for respawn"
+        );
+
+        // A subsequent scan respawns the worker cleanly and completes.
+        panel.listed = None;
+        panel.request_scan(None);
+        panel.wait_for_scan();
+        assert_eq!(
+            panel
+                .listed
+                .as_ref()
+                .expect("listed after respawn")
+                .scenes
+                .len(),
+            4
         );
     }
 }

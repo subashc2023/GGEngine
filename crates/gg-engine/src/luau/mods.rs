@@ -40,6 +40,30 @@ const MOST_FILES: usize = 256;
 /// The budgets of interrupts one load's reruns spend at most, together ([`Set::settle`]).
 const RERUN_BUDGETS: u64 = 16;
 
+/// Interrupts charged to the rerun pool for starting a mod or data VM during a rerun. A budget of
+/// VM starts lasted 0.55 to 0.7 times a loop's.
+pub(super) const RERUN_VM_START: u64 = 65_536;
+
+/// Interrupts charged to the rerun pool for loading `bytes` of compiled bytecode during a rerun. A
+/// budget of string-heavy and code-heavy bytecode loads lasted 0.16 to 0.9 times a loop's.
+pub(super) fn rerun_bytecode(bytes: usize) -> u64 {
+    (bytes as u64).div_ceil(4)
+}
+
+/// Spends `cost` interrupts directly from `reruns` when running a rerun (`Some`), returning
+/// `false` and draining `reruns` to 0 when `cost` exceeds what remains. Free (`true`) on first run.
+pub(super) fn spend_rerun(reruns: Option<&mut u64>, cost: u64) -> bool {
+    let Some(left) = reruns else {
+        return true;
+    };
+    if *left < cost {
+        *left = 0;
+        return false;
+    }
+    *left -= cost;
+    true
+}
+
 /// A layer's mods: scripts a player installs, and those a game ships.
 ///
 /// Mods run like a game's own [`Scripts`](super::Scripts), each mod in a VM of its own.
@@ -499,8 +523,8 @@ impl Set {
     /// Loads the mods of `order`, in it, as [`Mods`] says: the data stage, then the control stage,
     /// again after a refusal of a mod with data. Each refused mod leaves `order`, with those that
     /// depend on it. So it ends: it runs again at most once for each of `order`'s [`MOST_MODS`].
-    /// The VMs a rerun starts and the bytecode it loads spend no interrupts. 64 mods of 16 MiB of
-    /// scripts, 56 of them refused one by one, loaded in 5.7 s in release.
+    /// Reruns also charge their pool for each VM start ([`RERUN_VM_START`]) and bytecode load
+    /// ([`rerun_bytecode`]), so many large refusals stop cleanly with `mod.budget`.
     ///
     /// The types a refused mod declared leave `world`, and so do a run's as the load runs again. A
     /// later mod could reach them otherwise, and a joiner or a replay, which loads only the mods
@@ -683,9 +707,12 @@ impl Set {
         manifest: &Manifest,
         text: ModText,
         compiles: &Compiles,
-        left: Option<&mut u64>,
+        mut left: Option<&mut u64>,
     ) -> std::result::Result<Result<Loaded>, Stopped> {
         let name = &manifest.name;
+        if !spend_rerun(left.as_deref_mut(), RERUN_VM_START) {
+            return Err(Stopped::Spent);
+        }
         let host = Grant::parse(&manifest.capabilities).and_then(|grant| {
             let held = Held::with_pool(name.clone(), grant, self.pool.clone());
             held.limit.set(self.deadline);
@@ -696,27 +723,41 @@ impl Set {
             Err(error) => return Ok(Err(error)),
         };
         *host.shared.data.borrow_mut() = self.data.clone();
-        let budget = data::budget(left.as_deref());
-        if budget == 0 {
-            return Err(Stopped::Spent);
-        }
-        host.shared.budget.set(budget);
         let scripts = &text.files[manifest.data.len()..];
-        let loaded = scripts.iter().try_for_each(|(path, script)| {
-            let compiled = compiles.get(name, path, script)?;
-            let path = format!("{name}/{path}");
-            (host.load_compiled(world, &path, script.clone(), Some(&compiled))).map(drop)
-        });
-        let unspent = host.shared.budget.get();
-        if let Some(left) = left {
-            *left = left.saturating_sub(u64::from(budget - unspent));
-        }
-        if let Err(error) = loaded {
-            // Past less than its budget, it ran past what the reruns had left.
-            return match unspent == 0 && budget < BUDGET {
-                true => Err(Stopped::Spent),
-                false => Ok(Err(error)),
+        let mut mod_left = BUDGET;
+        for (path, script) in scripts {
+            let compiled = match compiles.get(name, path, script) {
+                Ok(compiled) => compiled,
+                Err(error) => return Ok(Err(error)),
             };
+            if !spend_rerun(left.as_deref_mut(), rerun_bytecode(compiled.bytecode.len())) {
+                return Err(Stopped::Spent);
+            }
+            let cap = match left.as_deref() {
+                Some(&rem) => u32::try_from(rem).map_or(mod_left, |rem| rem.min(mod_left)),
+                None => mod_left,
+            };
+            if cap == 0 && left.is_some() && mod_left > 0 {
+                return Err(Stopped::Spent);
+            }
+            host.shared.budget.set(cap);
+            let path = format!("{name}/{path}");
+            let loaded =
+                (host.load_compiled(world, &path, script.clone(), Some(&compiled))).map(drop);
+            let unspent = host.shared.budget.get();
+            let used = cap - unspent;
+            let before_mod = mod_left;
+            mod_left -= used;
+            if let Some(rem) = left.as_deref_mut() {
+                *rem = rem.saturating_sub(u64::from(used));
+            }
+            if let Err(error) = loaded {
+                // Past less than its own budget left, it ran past what the reruns had left.
+                return match unspent == 0 && cap < before_mod {
+                    true => Err(Stopped::Spent),
+                    false => Ok(Err(error)),
+                };
+            }
         }
         Ok(Ok(Loaded {
             text,
@@ -1529,10 +1570,11 @@ mod tests {
         }
         assert_eq!(codes(&logged), ["script.error"]);
         assert_eq!(number(&cx, "power"), libm::pow(1.1, 2.4));
-        // A turn's 8,000 powers cost 3 interrupts for 8, as any instructions do.
+        // A turn's 8,000 powers cost 3 interrupts for 8 instructions plus `hooks::POW` each.
         let turns = number(&cx, "turns");
-        let most = f64::from(BUDGET) / 3000.0;
-        assert!((most - 4.0..=most + 1.0).contains(&turns), "{turns} turns");
+        let per_turn = 3000.0 + 8000.0 * super::super::hooks::POW as f64;
+        let most = f64::from(BUDGET) / per_turn;
+        assert!((most - 2.0..=most + 1.0).contains(&turns), "{turns} turns");
     }
 
     /// A mod's scripts' chunks share one budget as it loads, however many it lists. Two that each
@@ -2823,18 +2865,16 @@ mod tests {
         assert_eq!(gone(&cx), before);
     }
 
-    /// Work that takes far longer than it pays for ends at its mod's deadline, not at its budget:
-    /// here nils written to new keys of a full table, each of which rehashes it (docs/DEFECTS.md).
-    /// The deadline is a tenth of what their budget lasts, so fewer than half the turns run.
+    /// Work that runs past its mod's deadline ends at the deadline rather than its interrupt budget:
+    /// advancing the manual clock every 500 loop iterations stops fewer than half the turns run
+    /// without a deadline.
     #[test]
     fn a_mod_s_slow_work_ends_at_its_deadline() {
         let slow = "local Counter = gg.component(\"Counter\")\n\
             local Slow = gg.declare(\"Slow\", {}, { on = \"Counter\" })\n\
             function Slow.tick(entity, dt)\n\
-                local t = {}\n\
-                for i = 1, 4095 do t[\"k\" .. i] = true end\n\
                 for i = 1, 1e6 do\n\
-                    t[-i] = nil\n\
+                    if i % 500 == 0 then step_clock(1) end\n\
                     if i % 8 == 0 then entity[Counter.count] = i end\n\
                 end\n\
             end\n\
@@ -2843,22 +2883,82 @@ mod tests {
         install(&dir.0, "slow", "Modded", "\"read\", \"write\"", slow);
         let turns = |deadline: Option<Duration>| {
             let (mut cx, counters) = modded(&dir.0, 1);
+            let clock = super::super::ModClock::manual();
+            let pool = Common::new(ModPool::with_clock(clock.clone(), 512, 512));
+            cx.script.mods.set_pool(pool);
             let mut mods = Mods::load(&mut cx, Grant::all());
             cx.script.mods.limit_deadline(deadline);
-            let start = std::time::Instant::now();
+            attach_clock_helpers(&mods, &clock);
             mods.run(cx.world_mut());
             assert_eq!(cx.script.mods.any_off(), deadline.is_some());
             let turns = cx.world().get::<Counter>(counters[0]).expect("one").count;
-            (turns, start.elapsed())
+            let wakeups = clock.now();
+            (turns, wakeups)
         };
-        // The least of three, because others' work on the machine only slows a run.
-        let (whole, took) = [(); 3]
-            .map(|()| turns(None))
-            .into_iter()
-            .min_by_key(|&(_, took)| took)
-            .expect("three");
-        let (cut, _) = turns(Some(took / 10));
-        assert!(cut < whole / 2, "{cut} of {whole} in {took:?}");
+        let (whole, wakeups) = turns(None);
+        assert!(
+            whole > 0 && wakeups >= 10,
+            "{whole} turns, {wakeups} wakeups"
+        );
+        let allowed = (wakeups / 10).max(1);
+        let (cut, _) = turns(Some(super::super::WAKEUP * allowed as u32));
+        assert!(cut < whole / 2, "{cut} of {whole} ({wakeups} wakeups)");
+    }
+
+    /// Many large-bytecode refusals drain the rerun pool via VM start and bytecode load charges
+    /// and stop cleanly with `mod.budget` instead of rerunning all mods to completion.
+    #[test]
+    fn many_large_bytecode_refusals_stop_with_mod_budget() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-rerun-large-bytecode");
+        let payload = "x".repeat(500 * 1024);
+        for at in 0..30 {
+            let name = format!("b{at:02}");
+            let data = format!("local _ = \"{payload}\"\n{}", adding(&name, 0));
+            install_staged(&dir.0, &name, &[], &data, "error(\"no\")");
+        }
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load(&mut cx, Grant::all());
+        let seen = codes(&logged);
+        assert!(
+            seen.iter().any(|code| code == "mod.budget"),
+            "large bytecode reruns should hit mod.budget: {seen:?}"
+        );
+        let script_bad = seen.iter().filter(|code| *code == "script.bad").count();
+        assert!(
+            script_bad < 30,
+            "should stop before refusing all 30 mods one by one: {seen:?}"
+        );
+        assert_loads_again(&cx, &mods, &[], 0);
+    }
+
+    /// A fair large mod whose compiled bytecode load costs more than one mod `BUDGET` survives
+    /// 2 refusals of broken mods because rerun bytecode loads charge the rerun pool directly.
+    #[test]
+    fn fair_large_mod_survives_few_refusals() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-rerun-fair-large");
+        // ~9 MiB string literal -> bytecode > 9 MiB -> rerun_bytecode > BUDGET (1M), yet well
+        // within the 16M rerun pool across 2 refusals.
+        let big_script = format!(
+            "local _ = \"{}\"\n{}",
+            "x".repeat(9 << 20),
+            counting_by("Big", "1")
+        );
+        install_staged(&dir.0, "a-big", &[], &adding("big", 0), &big_script);
+        for at in 0..2 {
+            let name = format!("f{at}");
+            install_staged(&dir.0, &name, &[], &adding(&name, 0), "error(\"no\")");
+        }
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(codes(&logged), ["script.bad", "script.bad"]);
+        assert_loads_again(&cx, &mods, &["a-big"], 1);
+        mods.run(cx.world_mut());
+        assert_eq!(
+            cx.world().get::<Counter>(counters[0]).expect("one").count,
+            1
+        );
     }
 
     /// Broken mod folders stop at the load's folder cap and manifest byte pool, instead of

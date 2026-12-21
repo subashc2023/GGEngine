@@ -186,13 +186,17 @@ pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
     created
 }
 
-/// Makes the directories of `path`, 0700 on Unix.
+/// Makes the directories of `path`, 0700 on Unix and owner-only on Windows.
 fn make_private_dir(path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
             .create(dir)?;
-        #[cfg(not(unix))]
+        #[cfg(all(target_os = "windows", feature = "dev"))]
+        gg_api::private::create_dir_all(dir)?;
+        #[cfg(all(target_os = "windows", not(feature = "dev")))]
+        crate::windows_private::create_dir_all(dir)?;
+        #[cfg(not(any(unix, target_os = "windows")))]
         fs::create_dir_all(dir)?;
     }
     Ok(())

@@ -304,6 +304,39 @@ fn needs_tile_worlds(shared: &Shared, write: bool, what: &str) -> mlua::Result<(
     )
 }
 
+/// Charges for building `entity`'s `TerrainGen` maker if its digest is not among the
+/// `MOST_KEPT_MAKERS` already charged in this pass.
+///
+/// Never inspects process-global maker caches, so every peer charges identically. On a miss,
+/// charges before updating the pass's LRU cache so a failed call leaves the cache unchanged.
+fn charge_terrain_maker(
+    lua: &Lua,
+    shared: &Shared,
+    world: &World,
+    entity: crate::Entity,
+) -> mlua::Result<()> {
+    let Some(crate::Generator::Terrain(generator)) = crate::Generator::of(world, entity) else {
+        return Ok(());
+    };
+    let digest = generator.digest();
+    {
+        let mut kept = shared.terrain_makers.borrow_mut();
+        if let Some(at) = kept.iter().position(|&it| it == digest) {
+            let found = kept.remove(at);
+            kept.push(found);
+            return Ok(());
+        }
+    }
+    let (entries, site_pairs) = generator.maker_work();
+    super::charge(lua, hooks::terrain_maker(entries, site_pairs))?;
+    let mut kept = shared.terrain_makers.borrow_mut();
+    if kept.len() >= crate::terrain::MOST_KEPT_MAKERS {
+        kept.remove(0);
+    }
+    kept.push(digest);
+    Ok(())
+}
+
 /// `gg.carve(at, radius, with)`: [`carve_tiles`](crate::carve_tiles) at `at`'s x and y, putting
 /// `with`, a space by default, in place of each solid tile. Returns how many it replaced.
 ///
@@ -345,14 +378,31 @@ pub(super) fn carve(
         let reach = hooks::walked_rows(rows).saturating_add(hooks::carved(0, 0, tiles));
         let reach = reach.saturating_add(hooks::looked_up(legends.saturating_add(entries)));
         super::charge(lua, reach.saturating_add(hooks::digested(digested)))?;
+        if world.component::<crate::TileWorld>().is_some()
+            && world.component::<crate::TerrainGen>().is_some()
+        {
+            let mut worlds = shared.carve_worlds.borrow_mut();
+            worlds.clear();
+            worlds.extend(
+                world
+                    .query::<(crate::Entity, &crate::TileWorld, &crate::TerrainGen)>()
+                    .map(|(entity, ..)| entity),
+            );
+            worlds.sort_unstable_by_key(|&entity| world.id(entity));
+            for &entity in worlds.iter() {
+                charge_terrain_maker(lua, shared, &world, entity)?;
+            }
+        }
         let (stepped, shifted, compared) = crate::tile_map::carve_work(&world, at, radius);
         let along = hooks::carved(stepped, shifted, 0).saturating_add(hooks::looked_up(compared));
         super::charge(lua, along)?;
         // The tiles it carves are found once, each map's legend read once for them. Tile maps'
-        // tiles grow by `with`'s bytes past those it replaces, and tile worlds keep edits.
+        // tiles grow by `with`'s bytes past those it replaces (plus any positive growth in a
+        // `(RigidBody2D, TileMap)`'s physics boxes/copy), and tile worlds keep edits.
         let hit = crate::tile_map::carve_reached(&world, at, radius);
         room::adds(shared, &world, |world, _| {
             crate::tile_map::carve_bytes(world, &hit, radius, with)
+                .saturating_add(room::carve_body_bytes_delta(world, &hit, with))
         })?;
         Ok(crate::tile_map::carve_hit(
             &mut world, at, radius, with, hit,
@@ -382,6 +432,9 @@ pub(super) fn tile(lua: &Lua, at: Vector) -> mlua::Result<Option<String>> {
         let digested = crate::tile_map::maker_digested(&world, found);
         let read = hooks::walked_along(stepped).saturating_add(hooks::digested(digested));
         super::charge(lua, read)?;
+        if let Some(crate::tile_map::Found::World(entity, _)) = found {
+            charge_terrain_maker(lua, shared, &world, entity)?;
+        }
         Ok(crate::tile_map::tile_in(&world, found).map(String::from))
     })
 }
@@ -416,6 +469,7 @@ pub(super) fn tile_seen(lua: &Lua, at: Vector) -> mlua::Result<(Option<f64>, Opt
                 if tiles.cliffs.is_some() || tiles.ramps.is_some() {
                     let digested = crate::tile_world::digested_of(&world, entity);
                     super::charge(lua, hooks::digested(digested))?;
+                    charge_terrain_maker(lua, shared, &world, entity)?;
                 }
                 tiles.tile_seen(crate::Generator::of(&world, entity), local)
             }
@@ -520,14 +574,18 @@ pub(super) fn fits(lua: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::
         let read = hooks::looked_up(entries).saturating_add(hooks::walked_along(stepped));
         let digested = crate::tile_map::maker_digested(&world, found);
         super::charge(lua, read.saturating_add(hooks::digested(digested)))?;
+        if let Some(crate::tile_map::Found::World(entity, _)) = found {
+            charge_terrain_maker(lua, shared, &world, entity)?;
+        }
         Ok(crate::tile_map::fits_in(&world, found, size))
     })
 }
 
 /// `gg.room_at(at)`: the room of the tile at `at`'s x and y, on the map or tile world `gg.tile`
 /// reads, as its [`PathGrid`](crate::PathGrid) floods it
-/// ([`World::room_at`](crate::WorldColony::room_at)): its name and how many tiles it holds. Two nils
-/// for a wall, a door, outdoors, or a map or tile world without a path grid.
+/// ([`World::room_at`](crate::WorldColony::room_at)): its name, how many tiles it holds, and
+/// whether its tile world roofs rooms (`TileWorld.room_roof`). Three nils for a wall, a door,
+/// outdoors, or a map or tile world without a path grid.
 ///
 /// A room's name is alike for each of its tiles, and on every peer. A change to its walls may
 /// change it.
@@ -535,7 +593,10 @@ pub(super) fn fits(lua: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::
 /// It pays first for each map and tile world it looks among ([`tiles_placed`]). Then it pays for
 /// the tiles its answer holds, as if it flooded them ([`hooks::flooded`]): a room's, or its grid's
 /// `room_most` for outdoors. So it pays alike on every peer, whatever each kept of its rooms.
-pub(super) fn room_at(lua: &Lua, at: Vector) -> mlua::Result<(Option<String>, Option<u32>)> {
+pub(super) fn room_at(
+    lua: &Lua,
+    at: Vector,
+) -> mlua::Result<(Option<String>, Option<u32>, Option<bool>)> {
     shared(|shared| {
         for (component, what) in [
             ("TileMap", "reading a room, which reads `TileMap`s,"),
@@ -554,14 +615,19 @@ pub(super) fn room_at(lua: &Lua, at: Vector) -> mlua::Result<(Option<String>, Op
         let (grid, tile) = match found {
             Some(crate::tile_map::Found::Map(map, tile)) => (map, tile.as_i64vec2().to_array()),
             Some(crate::tile_map::Found::World(tiles, tile)) => (tiles, tile),
-            None => return Ok((None, None)),
+            None => return Ok((None, None, None)),
         };
         let Some(most) = world
             .get::<crate::PathGrid>(grid)
             .map(|grid| grid.room_most)
         else {
-            return Ok((None, None));
+            return Ok((None, None, None));
         };
+        if matches!(found, Some(crate::tile_map::Found::World(..))) {
+            let digested = crate::tile_world::digested_of(&world, grid);
+            super::charge(lua, hooks::digested(digested))?;
+            charge_terrain_maker(lua, shared, &world, grid)?;
+        }
         let room = world.room_at(grid, tile);
         let flooded = match room {
             Some(crate::RoomAt::Room { tiles, .. }) => tiles,
@@ -569,12 +635,19 @@ pub(super) fn room_at(lua: &Lua, at: Vector) -> mlua::Result<(Option<String>, Op
             _ => 1,
         };
         super::charge(lua, hooks::flooded(u64::from(flooded)))?;
+        let roofed = world
+            .get::<crate::TileWorld>(grid)
+            .is_some_and(|tiles| tiles.room_roof.is_some());
         Ok(match room {
             Some(crate::RoomAt::Room { id, tiles }) => {
                 let [row, column] = id.chunk;
-                (Some(format!("{column}:{row}:{}", id.region)), Some(tiles))
+                (
+                    Some(format!("{column}:{row}:{}", id.region)),
+                    Some(tiles),
+                    Some(roofed),
+                )
             }
-            _ => (None, None),
+            _ => (None, None, None),
         })
     })
 }
@@ -619,6 +692,7 @@ pub(super) fn field_at(lua: &Lua, (name, at): (String, Vector)) -> mlua::Result<
             let (entries, digested) = crate::fields::fields_looked(&world, grid, 1);
             let read = hooks::looked_up(entries).saturating_add(hooks::digested(digested));
             super::charge(lua, read)?;
+            charge_terrain_maker(lua, shared, &world, grid)?;
         }
         Ok(world.tile_field(grid, field, tile))
     })
@@ -705,6 +779,9 @@ pub(super) fn room_field(
         else {
             return Ok((None, None));
         };
+        let digested = crate::tile_world::digested_of(&world, grid);
+        super::charge(lua, hooks::digested(digested))?;
+        charge_terrain_maker(lua, shared, &world, grid)?;
         let room = world.room_at(grid, tile);
         let flooded = match room {
             Some(crate::RoomAt::Room { tiles, .. }) => tiles,
@@ -767,6 +844,9 @@ pub(super) fn set_tile(lua: &Lua, (at, symbol): (Vector, String)) -> mlua::Resul
         let digested = crate::tile_map::maker_digested(&world, found);
         let read = hooks::walked_along(stepped).saturating_add(hooks::digested(digested));
         super::charge(lua, read)?;
+        if let Some(crate::tile_map::Found::World(entity, _)) = found {
+            charge_terrain_maker(lua, shared, &world, entity)?;
+        }
         if let Some(map) = crate::tile_map::widest_read(&world, found, symbol) {
             let rows = map.tiles.len() as u64;
             super::charge(lua, hooks::walked_rows(rows.saturating_mul(2)))?;
@@ -774,12 +854,45 @@ pub(super) fn set_tile(lua: &Lua, (at, symbol): (Vector, String)) -> mlua::Resul
                 (map.tiles.iter()).fold(0u64, |bytes, row| bytes.saturating_add(row.len() as u64));
             super::charge(lua, hooks::widest_counted(bytes.saturating_mul(2)))?;
         }
+        let before_body = if shared.held.is_some()
+            && let Some(crate::tile_map::Found::Map(entity, tile)) = found
+            && world.get::<crate::RigidBody2D>(entity).is_some()
+        {
+            let map = world.get::<crate::TileMap>(entity).expect("found");
+            let row_idx = tile.y as usize;
+            let row = map.tiles.get(row_idx).cloned();
+            Some((
+                entity,
+                row_idx,
+                row,
+                room::tile_map_band_body_bytes(map, row_idx),
+            ))
+        } else {
+            None
+        };
         // A map's row grows by its spaces up to the tile and the symbol's bytes past those it
         // replaces, and a tile world keeps an edit where the tile holds none.
         room::adds(shared, &world, |world, _| {
             crate::tile_map::set_in_bytes(world, found, symbol)
         })?;
-        Ok(crate::tile_map::set_in(&mut world, found, symbol))
+        let changed = crate::tile_map::set_in(&mut world, found, symbol);
+        if changed && let Some((entity, row_idx, Some(before_row), before_bytes)) = before_body {
+            let after_bytes = room::tile_map_band_body_bytes(
+                world.get::<crate::TileMap>(entity).expect("found"),
+                row_idx,
+            );
+            let more = after_bytes.saturating_sub(before_bytes);
+            if more > 0
+                && let Err(error) = room::added(shared, &world, |_, _| more)
+            {
+                world
+                    .get_mut::<crate::TileMap>(entity)
+                    .expect("found")
+                    .tiles[row_idx] = before_row;
+                return Err(error);
+            }
+        }
+        Ok(changed)
     })
 }
 

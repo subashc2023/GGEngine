@@ -6,6 +6,7 @@
 use std::any::TypeId;
 use std::slice;
 
+use gg_core::math::{EulerRot, Quat};
 use gg_core::{Error, Result};
 use gg_diag::About;
 
@@ -17,7 +18,7 @@ use super::{
     Bundle, Component, Entity, Location, NonEmptyComponentTables, Parent, World, bump_write,
 };
 use crate::codes;
-use crate::reflect::{self, Ident, Reflect, Resolved, Shape, Type, Types, Value};
+use crate::reflect::{self, Ident, Reflect, Shape, Step, Type, Types, Value};
 use crate::{ModelNode, ModelRoot, PrefabRoot};
 
 impl World {
@@ -133,16 +134,19 @@ impl World {
         Ok(ids.map(|&id| self.components.name(id)))
     }
 
-    /// The value at `path` in `entity`'s `component`, such as `translation.x` or `rect[1]`.
+    /// The value at `path` in `entity`'s `component`, such as `translation.x`, `rect[1]`,
+    /// `rotation.z`, `maybe.level`, or `projection.Perspective.fov`.
     ///
-    /// An empty path is the whole component. A path is a field name, then:
+    /// An empty path is the whole component. A path is a field name (or active enum variant name),
+    /// then:
     ///
-    /// - `.name` for a struct's field;
+    /// - `.name` for a struct's field, or through an `Option` when it is `Some`;
+    /// - `.Variant.name` (or `.Variant.0` for a tuple variant) for an active enum variant's field;
     /// - `.x` to `.w` for a vector's component;
+    /// - `.x`, `.y` or `.z` for a quaternion's ZYX Euler angle in radians;
     /// - `[i]` for an array's or list's element.
     ///
-    /// Paths don't go into enums, options or quaternions, because those are set whole. What's
-    /// opaque reads as [`Value::Opaque`].
+    /// What's opaque reads as [`Value::Opaque`].
     ///
     /// Fails with:
     ///
@@ -150,7 +154,8 @@ impl World {
     /// - `reflect.unknown_type` if no component type is named `component`;
     /// - `reflect.missing_component` if `entity` lacks it;
     /// - `reflect.bad_path` for an unreadable path;
-    /// - `reflect.no_field` for a path to no field.
+    /// - `reflect.no_field` for a path to no field (including `None` options and inactive enum
+    ///   variants).
     ///
     /// Every error names the entity (by ID while alive), the component and the path.
     pub fn get_field(&self, entity: Entity, component: &str, path: &str) -> Result<Value> {
@@ -162,14 +167,10 @@ impl World {
         let to = reflect::resolve(types, &self.components.ty(id), path).map_err(about)?;
         let column = self.tables[at.table as usize].column_at(column);
         let row = at.row as usize;
-        if to.ty.is_opaque(types) {
-            reach(column, row, opaque_steps(&to)).map_err(about)?;
-            return Ok(Value::Opaque);
-        }
-        Ok(match reach(column, row, &to.steps).map_err(about)? {
-            Some(part) => part.to_value(),
-            None => column.value(row),
-        })
+        let opaque = to.ty.is_opaque(types);
+        let value =
+            read_column(column, row, &to.steps, to.ty == Type::Opaque, opaque).map_err(about)?;
+        Ok(if opaque { Value::Opaque } else { value })
     }
 
     /// Sets the field at `path` in `entity`'s `component` and returns the old value.
@@ -202,11 +203,11 @@ impl World {
         path: &str,
         value: &Value,
     ) -> Result<Value> {
-        self.write_field(entity, component, path, value, false)
+        self.write_field_inner(entity, component, path, value, false, true)
     }
 
-    /// [`set_field`](Self::set_field), but sets a [`PrefabRoot`] too if `relinks`, like operations
-    /// and refits do. They respawn its instance's entities themselves.
+    /// [`set_field`](Self::set_field), but sets a [`PrefabRoot`] too if `relinks`, like refits do.
+    #[cfg(feature = "dev")]
     pub(super) fn write_field(
         &mut self,
         entity: Entity,
@@ -214,6 +215,24 @@ impl World {
         path: &str,
         value: &Value,
         relinks: bool,
+    ) -> Result<Value> {
+        self.write_field_inner(entity, component, path, value, relinks, true)
+    }
+
+    /// [`set_field`](Self::set_field), with controls for prefab relinking and [`ModelNode`]
+    /// refitting.
+    ///
+    /// Sets a [`PrefabRoot`] when `relinks` is true, like operations and refits do. Skips
+    /// despawning and respawning [`ModelNode`] children when `fit_models` is false so operations
+    /// can vacate and restore them explicitly.
+    pub(super) fn write_field_inner(
+        &mut self,
+        entity: Entity,
+        component: &str,
+        path: &str,
+        value: &Value,
+        relinks: bool,
+        fit_models: bool,
     ) -> Result<Value> {
         // Named before the closure, because the closure would still borrow the world at
         // `row_mut`.
@@ -229,32 +248,35 @@ impl World {
         let row = at.row as usize;
         if to.ty.is_opaque(types) {
             let column = self.tables[at.table as usize].column_at(column);
-            reach(column, row, opaque_steps(&to)).map_err(about)?;
+            read_column(column, row, &to.steps, to.ty == Type::Opaque, true).map_err(about)?;
             return match value {
                 Value::Opaque => Ok(Value::Opaque),
                 other => Err(about(reflect::not_opaque(other))),
             };
         }
         reflect::check(types, &to.ty, &to.meta, value).map_err(about)?;
+        {
+            let col = self.tables[at.table as usize].column_at(column);
+            validate_write(col, row, &to.steps, value).map_err(about)?;
+        }
         let tick = self.change_tick.now();
         let column = self.tables[at.table as usize].row_mut(column, row, tick);
-        let old = match to.steps.split_first() {
-            None => {
-                let old = column.value(row);
-                column.set_value(row, value).map_err(about)?;
-                old
-            }
-            Some((&first, rest)) => {
-                let field = column.part_mut(row, first).expect(FIELD);
-                let field = reflect::reach_mut(field, rest).map_err(about)?;
-                let old = field.to_value();
-                field.set_value(value).map_err(about)?;
-                old
-            }
+        let old = if to.steps.is_empty() {
+            let old = column.value(row);
+            column.set_value(row, value).map_err(about)?;
+            old
+        } else if let Some(root) = column.row_mut(row) {
+            write_reflect(root, &to.steps, value).map_err(about)?.0
+        } else if let Some((&Step::Part(first), rest)) = to.steps.split_first() {
+            let field = column.part_mut(row, first).expect(FIELD);
+            write_reflect(field, rest, value).map_err(about)?.0
+        } else {
+            unreachable!("only Rust components have non-Part leading steps");
         };
         self.note_component_write(id);
         // A root given another model gets that model's nodes in place of its own.
-        if Some(id) == self.components.get(TypeId::of::<ModelRoot>()) && old != *value {
+        if fit_models && Some(id) == self.components.get(TypeId::of::<ModelRoot>()) && old != *value
+        {
             self.despawn_nodes(entity);
             self.fit_nodes(entity, None);
         }
@@ -702,27 +724,309 @@ const FIELD: &str = "a resolved path's first step is a field of the component";
 
 const HAS: &str = "the table has the component";
 
-/// The part of `row` of `column` that the resolved path `steps` leads to. `None` for the whole row,
-/// because a declared type has no Rust value for it.
+/// Reads the value at resolved `steps` in `row` of `column`.
 ///
-/// Fails with `reflect.no_field` at an index past a list's end.
-fn reach<'a>(
-    column: &'a dyn AnyColumn,
+/// When `opaque_field` is true (`to.ty == Type::Opaque`), a trailing `Step::Part` isn't called
+/// through `part()` because opaque struct fields return `None`. When `skip_leaf_value` is true,
+/// the leaf isn't serialized to a [`Value`] (used to validate reachability without allocating).
+fn read_column(
+    column: &dyn AnyColumn,
     row: usize,
-    steps: &[u32],
-) -> Result<Option<&'a dyn Reflect>> {
-    let Some((&first, rest)) = steps.split_first() else {
-        return Ok(None);
+    steps: &[Step],
+    opaque_field: bool,
+    skip_leaf_value: bool,
+) -> Result<Value> {
+    let Some((first, rest)) = steps.split_first() else {
+        return Ok(if skip_leaf_value {
+            Value::Opaque
+        } else {
+            column.value(row)
+        });
     };
-    let field = column.part(row, first).expect(FIELD);
-    reflect::reach(field, rest).map(Some)
+    let Step::Part(index) = *first else {
+        return read_value(column.value(row), steps);
+    };
+    if rest.is_empty() && opaque_field {
+        return Ok(Value::Opaque);
+    }
+    let field = column.part(row, index).expect(FIELD);
+    read_reflect(field, rest, opaque_field, skip_leaf_value)
 }
 
-/// The steps to the opaque part `to` leads to. An opaque field isn't a part, so its struct is.
-fn opaque_steps(to: &Resolved) -> &[u32] {
-    match to.ty {
-        Type::Opaque => to.steps.split_last().map_or(&[][..], |(_, before)| before),
-        _ => &to.steps,
+fn read_reflect(
+    mut cur: &dyn Reflect,
+    steps: &[Step],
+    opaque_field: bool,
+    skip_leaf_value: bool,
+) -> Result<Value> {
+    let mut rest = steps;
+    while let Some((step, tail)) = rest.split_first() {
+        match step {
+            Step::Part(index) => {
+                if tail.is_empty() && opaque_field {
+                    return Ok(Value::Opaque);
+                }
+                cur = cur
+                    .part(*index)
+                    .ok_or_else(|| reflect::past_end(cur, *index))?;
+            }
+            Step::Option => {
+                cur = cur.option_value().ok_or_else(reflect::none_option)?;
+            }
+            Step::Variant(..) => {
+                return read_value(cur.to_value(), rest);
+            }
+            Step::Euler(axis) => {
+                debug_assert!(tail.is_empty());
+                return read_euler_value(cur.to_value(), *axis);
+            }
+        }
+        rest = tail;
+    }
+    Ok(if skip_leaf_value {
+        Value::Opaque
+    } else {
+        cur.to_value()
+    })
+}
+
+fn read_value(mut cur: Value, steps: &[Step]) -> Result<Value> {
+    for step in steps {
+        cur = match (cur, step) {
+            (Value::Struct(fields), &Step::Part(index)) => {
+                let len = fields.len();
+                fields
+                    .into_iter()
+                    .nth(index as usize)
+                    .map(|(_, value)| value)
+                    .ok_or_else(|| reflect::past_end_len(len, index))?
+            }
+            (Value::List(items), &Step::Part(index)) => {
+                let len = items.len();
+                items
+                    .into_iter()
+                    .nth(index as usize)
+                    .ok_or_else(|| reflect::past_end_len(len, index))?
+            }
+            (Value::Vec2(v), &Step::Part(index)) => match index {
+                0 => Value::F32(v.x),
+                1 => Value::F32(v.y),
+                _ => return Err(reflect::past_end_len(2, index)),
+            },
+            (Value::Vec3(v), &Step::Part(index)) => match index {
+                0 => Value::F32(v.x),
+                1 => Value::F32(v.y),
+                2 => Value::F32(v.z),
+                _ => return Err(reflect::past_end_len(3, index)),
+            },
+            (Value::Vec4(v), &Step::Part(index)) => match index {
+                0 => Value::F32(v.x),
+                1 => Value::F32(v.y),
+                2 => Value::F32(v.z),
+                3 => Value::F32(v.w),
+                _ => return Err(reflect::past_end_len(4, index)),
+            },
+            (Value::DVec3(v), &Step::Part(index)) => match index {
+                0 => Value::F64(v.x),
+                1 => Value::F64(v.y),
+                2 => Value::F64(v.z),
+                _ => return Err(reflect::past_end_len(3, index)),
+            },
+            (Value::Option(Some(inner)), Step::Option) => *inner,
+            (Value::Option(None), Step::Option) => return Err(reflect::none_option()),
+            (Value::Variant(active, fields), Step::Variant(expected, index)) => {
+                if active != expected.as_str() {
+                    return Err(reflect::wrong_variant(&active, expected));
+                }
+                fields
+                    .into_iter()
+                    .nth(*index as usize)
+                    .map(|(_, value)| value)
+                    .ok_or_else(|| reflect::missing_variant_part(expected, *index))?
+            }
+            (value, &Step::Euler(axis)) => read_euler_value(value, axis)?,
+            (_, Step::Part(index)) => return Err(reflect::past_end_len(0, *index)),
+            (_, Step::Option) => return Err(reflect::none_option()),
+            (_, Step::Variant(expected, _)) => return Err(reflect::no_active_variant(expected)),
+        };
+    }
+    Ok(cur)
+}
+
+fn check_unit_quat(q: Quat) -> Result<()> {
+    if !q.is_finite() || !q.is_normalized() {
+        return Err(Error::new(
+            codes::REFLECT_NOT_NORMALIZED,
+            format!(
+                "a rotation is a unit quaternion, but {q} is {} long",
+                q.length()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn read_euler_value(value: Value, axis: u8) -> Result<Value> {
+    let Value::Quat(q) = value else {
+        return Err(reflect::wrong_kind("Quat", &value));
+    };
+    check_unit_quat(q)?;
+    let (z, y, x) = q.to_euler(EulerRot::ZYX);
+    let angle = match axis {
+        0 => x,
+        1 => y,
+        _ => z,
+    };
+    Ok(Value::F32(angle))
+}
+
+/// Validates reachability and Euler invariants before `row_mut` bumps the change tick.
+fn validate_write(column: &dyn AnyColumn, row: usize, steps: &[Step], value: &Value) -> Result<()> {
+    if steps.is_empty() {
+        return Ok(());
+    }
+    if let Some((&Step::Euler(axis), parent_steps)) = steps.split_last() {
+        let current = read_column(column, row, parent_steps, false, false)?;
+        let Value::Quat(q) = current else {
+            return Err(reflect::wrong_kind("Quat", &current));
+        };
+        replace_euler(q, axis, value)?;
+        return Ok(());
+    }
+    read_column(column, row, steps, false, true).map(drop)
+}
+
+/// Replaces one ZYX Euler axis of `q` (in radians) and returns `(old_angle, normalized_quat)`.
+fn replace_euler(q: Quat, axis: u8, value: &Value) -> Result<(f32, Quat)> {
+    let angle = match *value {
+        Value::F32(angle) => angle,
+        ref other => return Err(reflect::wrong_kind("F32", other)),
+    };
+    if !angle.is_finite() {
+        return Err(Error::new(
+            codes::REFLECT_OUT_OF_RANGE,
+            format!("{angle} isn't a finite angle"),
+        ));
+    }
+    check_unit_quat(q)?;
+    let (mut z, mut y, mut x) = q.to_euler(EulerRot::ZYX);
+    let old = match axis {
+        0 => {
+            let old = x;
+            x = angle;
+            old
+        }
+        1 => {
+            let old = y;
+            y = angle;
+            old
+        }
+        _ => {
+            let old = z;
+            z = angle;
+            old
+        }
+    };
+    Ok((old, Quat::from_euler(EulerRot::ZYX, z, y, x).normalize()))
+}
+
+/// Writes `value` at `steps` in place, running [`Reflect::validate`] on unwind and restoring the
+/// prior value on refusal. Returns `(old_leaf_value, old_quat_if_euler)`.
+fn write_reflect(
+    cur: &mut dyn Reflect,
+    steps: &[Step],
+    value: &Value,
+) -> Result<(Value, Option<Quat>)> {
+    let Some((first, rest)) = steps.split_first() else {
+        let old = cur.to_value();
+        cur.set_value(value)?;
+        return Ok((old, None));
+    };
+    match first {
+        Step::Euler(axis) => {
+            debug_assert!(rest.is_empty());
+            let Value::Quat(q) = cur.to_value() else {
+                return Err(reflect::wrong_kind("Quat", &cur.to_value()));
+            };
+            let (old, updated) = replace_euler(q, *axis, value)?;
+            cur.set_value(&Value::Quat(updated))?;
+            Ok((Value::F32(old), Some(q)))
+        }
+        Step::Part(index) => {
+            if cur.part(*index).is_none() {
+                return Err(reflect::past_end(cur, *index));
+            }
+            let part = cur.part_mut(*index).expect("checked part");
+            let (old, old_quat) = write_reflect(part, rest, value)?;
+            if let Err(err) = cur.validate() {
+                let part = cur.part_mut(*index).expect("part existed");
+                restore_reflect(part, rest, &old, old_quat);
+                return Err(err);
+            }
+            Ok((old, old_quat))
+        }
+        Step::Option => {
+            if cur.option_value().is_none() {
+                return Err(reflect::none_option());
+            }
+            let inner = cur.set_some()?;
+            let (old, old_quat) = write_reflect(inner, rest, value)?;
+            if let Err(err) = cur.validate() {
+                let inner = cur.set_some().expect("option was Some");
+                restore_reflect(inner, rest, &old, old_quat);
+                return Err(err);
+            }
+            Ok((old, old_quat))
+        }
+        Step::Variant(expected, index) => {
+            let active = cur
+                .variant_name()
+                .ok_or_else(|| reflect::no_active_variant(expected))?;
+            if active != expected.as_str() {
+                return Err(reflect::wrong_variant(active, expected));
+            }
+            let part = cur
+                .variant_part_mut(*index)
+                .ok_or_else(|| reflect::missing_variant_part(expected, *index))?;
+            let (old, old_quat) = write_reflect(part, rest, value)?;
+            if let Err(err) = cur.validate() {
+                let part = cur.variant_part_mut(*index).expect("variant part existed");
+                restore_reflect(part, rest, &old, old_quat);
+                return Err(err);
+            }
+            Ok((old, old_quat))
+        }
+    }
+}
+
+fn restore_reflect(cur: &mut dyn Reflect, steps: &[Step], old: &Value, old_quat: Option<Quat>) {
+    let Some((first, rest)) = steps.split_first() else {
+        cur.set_value(old)
+            .expect("restoring value just read from field");
+        return;
+    };
+    match first {
+        Step::Euler(_) => {
+            if let Some(q) = old_quat {
+                cur.set_value(&Value::Quat(q))
+                    .expect("restoring quaternion just read from field");
+            }
+        }
+        Step::Part(index) => {
+            if let Some(part) = cur.part_mut(*index) {
+                restore_reflect(part, rest, old, old_quat);
+            }
+        }
+        Step::Option => {
+            if let Ok(inner) = cur.set_some() {
+                restore_reflect(inner, rest, old, old_quat);
+            }
+        }
+        Step::Variant(_, index) => {
+            if let Some(part) = cur.variant_part_mut(*index) {
+                restore_reflect(part, rest, old, old_quat);
+            }
+        }
     }
 }
 
@@ -1706,5 +2010,535 @@ mod tests {
         assert_eq!(world.parent(a[0]).expect("alive"), None);
         let error = world.parent(b[1]).expect_err("despawned");
         assert_eq!(error.code(), "ecs.no_entity");
+    }
+
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    struct NestedOption {
+        deep: Option<Option<Inner>>,
+        opaque: Option<WithOpaque>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    enum TopMode {
+        Idle,
+        Moving { speed: f32, dir: Vec2 },
+        Scaled(f32),
+    }
+
+    #[test]
+    fn option_inner_paths_read_write_and_refuse_none_without_initializing() {
+        let mut world = World::default();
+        let entity = world.spawn(Everything {
+            maybe: Some(Inner {
+                level: 0,
+                name: "sub".to_owned(),
+            }),
+            ..everything()
+        });
+        assert_eq!(
+            world
+                .get_field(entity, "Everything", "maybe.level")
+                .expect("Some"),
+            Value::Int(0)
+        );
+        let old = world
+            .set_field(entity, "Everything", "maybe.level", &Value::Int(1))
+            .expect("set Some inner");
+        assert_eq!(old, Value::Int(0));
+        assert_eq!(
+            world.get::<Everything>(entity).expect("alive").maybe,
+            Some(Inner {
+                level: 1,
+                name: "sub".to_owned(),
+            })
+        );
+        // Bounds on inner fields inside Option are enforced.
+        let oob = world
+            .set_field(entity, "Everything", "maybe.level", &Value::Int(7))
+            .expect_err("out of range");
+        assert_eq!(oob.code(), "reflect.out_of_range", "{oob}");
+
+        // When `maybe` is `None`, inner paths fail with `reflect.no_field` and never auto-init.
+        world
+            .set_field(entity, "Everything", "maybe", &Value::Option(None))
+            .expect("set None");
+        let err = world
+            .get_field(entity, "Everything", "maybe.level")
+            .expect_err("None");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+        let err = world
+            .set_field(entity, "Everything", "maybe.level", &Value::Int(1))
+            .expect_err("None");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+        assert_eq!(world.get::<Everything>(entity).expect("alive").maybe, None);
+
+        // Nested Option<Option<Inner>> and opaque fields inside Option.
+        let nested = world.spawn(NestedOption {
+            deep: Some(Some(Inner {
+                level: -1,
+                name: "hi".to_owned(),
+            })),
+            opaque: Some(WithOpaque { handle: Handle(9) }),
+        });
+        assert_eq!(
+            world
+                .get_field(nested, "NestedOption", "deep.level")
+                .expect("nested Some"),
+            Value::Int(-1)
+        );
+        let old = world
+            .set_field(nested, "NestedOption", "deep.level", &Value::Int(1))
+            .expect("set nested Some");
+        assert_eq!(old, Value::Int(-1));
+        assert_eq!(
+            world
+                .get_field(nested, "NestedOption", "opaque.handle")
+                .expect("opaque in Some"),
+            Value::Opaque
+        );
+        world.get_mut::<NestedOption>(nested).expect("alive").deep = Some(None);
+        let err = world
+            .set_field(nested, "NestedOption", "deep.level", &Value::UInt(1))
+            .expect_err("inner None");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+        assert_eq!(
+            world.get::<NestedOption>(nested).expect("alive").deep,
+            Some(None)
+        );
+        world.get_mut::<NestedOption>(nested).expect("alive").opaque = None;
+        let err = world
+            .get_field(nested, "NestedOption", "opaque.handle")
+            .expect_err("opaque in None");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+    }
+
+    #[test]
+    fn enum_variant_paths_read_write_validate_and_refuse_inactive_variants() {
+        let mut world = World::default();
+        let entity = world.spawn(Everything {
+            form: Form::Box {
+                size: Vec2::new(1.0, 2.0),
+                turn: 0.5,
+            },
+            ..everything()
+        });
+        assert_eq!(
+            world
+                .get_field(entity, "Everything", "form.Box.size.x")
+                .expect("active struct variant"),
+            Value::F32(1.0)
+        );
+        let old = world
+            .set_field(entity, "Everything", "form.Box.size.x", &Value::F32(9.0))
+            .expect("set Box.size.x");
+        assert_eq!(old, Value::F32(1.0));
+        assert_eq!(
+            world.get::<Everything>(entity).expect("alive").form,
+            Form::Box {
+                size: Vec2::new(9.0, 2.0),
+                turn: 0.5,
+            }
+        );
+
+        // Inactive variant fails with `reflect.no_field` and leaves the value untouched.
+        let err = world
+            .get_field(entity, "Everything", "form.Circle.0")
+            .expect_err("inactive variant");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+        let err = world
+            .set_field(entity, "Everything", "form.Circle.0", &Value::F32(4.0))
+            .expect_err("inactive variant");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+        let err = world
+            .get_field(entity, "Everything", "form.Held.0")
+            .expect_err("inactive opaque variant");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+
+        // Switch to tuple variant and edit its element.
+        world.get_mut::<Everything>(entity).expect("alive").form = Form::Circle(2.5);
+        assert_eq!(
+            world
+                .get_field(entity, "Everything", "form.Circle.0")
+                .expect("active tuple variant"),
+            Value::F32(2.5)
+        );
+        let old = world
+            .set_field(entity, "Everything", "form.Circle.0", &Value::F32(6.0))
+            .expect("set Circle.0");
+        assert_eq!(old, Value::F32(2.5));
+        assert_eq!(
+            world.get::<Everything>(entity).expect("alive").form,
+            Form::Circle(6.0)
+        );
+
+        // Active opaque variant field reads as Opaque and refuses non-Opaque values.
+        world.get_mut::<Everything>(entity).expect("alive").form = Form::Held(Handle(42));
+        assert_eq!(
+            world
+                .get_field(entity, "Everything", "form.Held.0")
+                .expect("active opaque variant"),
+            Value::Opaque
+        );
+        let err = world
+            .set_field(entity, "Everything", "form.Held.0", &Value::UInt(1))
+            .expect_err("opaque");
+        assert_eq!(err.code(), "reflect.opaque", "{err}");
+
+        // `Projection` validates on unwind and rolls back an invalid inner edit.
+        #[derive(Clone, Debug, PartialEq, crate::Component)]
+        struct CamHolder {
+            projection: gg_renderer::Projection,
+        }
+        let cam = world.spawn(CamHolder {
+            projection: gg_renderer::Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+        });
+        let old = world
+            .set_field(
+                cam,
+                "CamHolder",
+                "projection.Perspective.near",
+                &Value::F32(0.5),
+            )
+            .expect("valid near");
+        assert_eq!(old, Value::F32(0.1));
+        let before = world.get::<CamHolder>(cam).expect("alive").projection;
+        let err = world
+            .set_field(
+                cam,
+                "CamHolder",
+                "projection.Perspective.near",
+                &Value::F32(0.0),
+            )
+            .expect_err("near must be positive");
+        assert_eq!(err.code(), codes::CAMERA_BAD_PROJECTION.as_str(), "{err}");
+        assert_eq!(
+            world.get::<CamHolder>(cam).expect("alive").projection,
+            before
+        );
+
+        // Top-level enum component get/set works too.
+        let mode = world.spawn(TopMode::Moving {
+            speed: 3.0,
+            dir: Vec2::new(1.0, 0.0),
+        });
+        assert_eq!(
+            world
+                .get_field(mode, "TopMode", "Moving.dir.x")
+                .expect("top-level enum read"),
+            Value::F32(1.0)
+        );
+        let old = world
+            .set_field(mode, "TopMode", "Moving.speed", &Value::F32(8.0))
+            .expect("top-level enum write");
+        assert_eq!(old, Value::F32(3.0));
+        assert_eq!(
+            *world.get::<TopMode>(mode).expect("alive"),
+            TopMode::Moving {
+                speed: 8.0,
+                dir: Vec2::new(1.0, 0.0),
+            }
+        );
+        let err = world
+            .set_field(mode, "TopMode", "Scaled.0", &Value::F32(2.0))
+            .expect_err("wrong top-level variant");
+        assert_eq!(err.code(), "reflect.no_field", "{err}");
+    }
+
+    #[test]
+    fn quat_euler_paths_read_write_normalize_and_reject_invalid_values() {
+        let mut world = World::default();
+        let start = Quat::from_euler(EulerRot::ZYX, 0.4, -0.25, 0.15).normalize();
+        let entity = world.spawn(Transform {
+            rotation: start,
+            ..Transform::IDENTITY
+        });
+
+        let Value::F32(rx) = world
+            .get_field(entity, "Transform", "rotation.x")
+            .expect("x")
+        else {
+            panic!("f32");
+        };
+        let Value::F32(ry) = world
+            .get_field(entity, "Transform", "rotation.y")
+            .expect("y")
+        else {
+            panic!("f32");
+        };
+        let Value::F32(rz) = world
+            .get_field(entity, "Transform", "rotation.z")
+            .expect("z")
+        else {
+            panic!("f32");
+        };
+        assert!((rx - 0.15).abs() < 1e-5, "{rx}");
+        assert!((ry - -0.25).abs() < 1e-5, "{ry}");
+        assert!((rz - 0.4).abs() < 1e-5, "{rz}");
+
+        // Edit only Y and confirm X and Z stay intact and the quaternion stays normalized.
+        let Value::F32(old_y) = world
+            .set_field(entity, "Transform", "rotation.y", &Value::F32(0.6))
+            .expect("set y")
+        else {
+            panic!("f32");
+        };
+        assert!((old_y - -0.25).abs() < 1e-5, "{old_y}");
+        let updated = world.get::<Transform>(entity).expect("alive").rotation;
+        assert!(updated.is_normalized());
+        let (nz, ny, nx) = updated.to_euler(EulerRot::ZYX);
+        assert!((nx - 0.15).abs() < 1e-5, "{nx}");
+        assert!((ny - 0.6).abs() < 1e-5, "{ny}");
+        assert!((nz - 0.4).abs() < 1e-5, "{nz}");
+
+        // Non-finite angle is rejected without changing the rotation.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err = world
+                .set_field(entity, "Transform", "rotation.z", &Value::F32(bad))
+                .expect_err("non-finite angle");
+            assert_eq!(err.code(), "reflect.out_of_range", "{err}");
+            assert_eq!(
+                world.get::<Transform>(entity).expect("alive").rotation,
+                updated
+            );
+        }
+
+        // Non-unit or non-finite stored Quat is rejected with `reflect.not_normalized` on both
+        // reads and writes (never panics inside `Quat::to_euler` in debug builds).
+        for bad_q in [
+            Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+            Quat::from_xyzw(2.0, 0.0, 0.0, 0.0),
+            Quat::NAN,
+            Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0),
+        ] {
+            world.get_mut::<Transform>(entity).expect("alive").rotation = bad_q;
+            for axis in ["rotation.x", "rotation.y", "rotation.z"] {
+                let err = world
+                    .get_field(entity, "Transform", axis)
+                    .expect_err("bad stored quat read");
+                assert_eq!(err.code(), "reflect.not_normalized", "{axis}: {err}");
+            }
+            let err = world
+                .set_field(entity, "Transform", "rotation.x", &Value::F32(0.1))
+                .expect_err("bad stored quat write");
+            assert_eq!(err.code(), "reflect.not_normalized", "{err}");
+        }
+    }
+
+    #[test]
+    fn top_level_enum_and_option_writes_traverse_in_place_preserving_opaque_siblings() {
+        /// Opaque value whose `Reflect::from_value` / `with_value` refuses `Value::Opaque`.
+        #[derive(Clone, Debug, PartialEq)]
+        struct StrictOpaque(u32);
+
+        impl Reflect for StrictOpaque {
+            fn describe(_: &mut Types) -> Result<reflect::Type> {
+                Ok(reflect::Type::Opaque)
+            }
+
+            fn to_value(&self) -> Value {
+                Value::Opaque
+            }
+
+            fn from_value(_: &Value) -> Result<Self> {
+                Err(Error::new(
+                    codes::REFLECT_OPAQUE,
+                    "cannot rebuild opaque value",
+                ))
+            }
+
+            fn with_value(&self, value: &Value) -> Result<Self> {
+                Self::from_value(value)
+            }
+
+            fn set_value(&mut self, value: &Value) -> Result<()> {
+                match value {
+                    Value::Opaque => Ok(()),
+                    other => Err(reflect::not_opaque(other)),
+                }
+            }
+
+            fn part(&self, _: u32) -> Option<&dyn Reflect> {
+                None
+            }
+
+            fn part_mut(&mut self, _: u32) -> Option<&mut dyn Reflect> {
+                None
+            }
+
+            fn digest(&self, to: &mut reflect::Digest<'_>) {
+                to.word(self.0 as u64);
+            }
+
+            fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+            fn placeholder() -> Result<Self> {
+                Ok(Self(0))
+            }
+
+            fn clone_reflected(&self) -> Result<Self> {
+                Ok(self.clone())
+            }
+
+            fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+                *self = reflect::downcast_ref::<Self>(source)?.clone();
+                Ok(())
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+        struct OpaqueSiblingStruct {
+            score: u32,
+            secret: StrictOpaque,
+        }
+
+        #[derive(Clone, Debug, PartialEq, crate::Component)]
+        enum TopOpaqueEnum {
+            Active {
+                count: u32,
+                secret: StrictOpaque,
+                nested: Option<OpaqueSiblingStruct>,
+            },
+            Idle,
+        }
+
+        let mut world = World::default();
+        let entity = world.spawn(TopOpaqueEnum::Active {
+            count: 1,
+            secret: StrictOpaque(77),
+            nested: Some(OpaqueSiblingStruct {
+                score: 10,
+                secret: StrictOpaque(99),
+            }),
+        });
+
+        // Writing a scalar field in a top-level enum variant with an opaque sibling succeeds in
+        // place without round-tripping through `set_value` on the whole component.
+        let old = world
+            .set_field(entity, "TopOpaqueEnum", "Active.count", &Value::UInt(5))
+            .expect("write scalar with opaque sibling");
+        assert_eq!(old, Value::UInt(1));
+
+        // Writing through an Option nested inside the top-level enum preserves its opaque sibling.
+        let old_score = world
+            .set_field(
+                entity,
+                "TopOpaqueEnum",
+                "Active.nested.score",
+                &Value::UInt(42),
+            )
+            .expect("write option-nested scalar with opaque sibling");
+        assert_eq!(old_score, Value::UInt(10));
+
+        assert_eq!(
+            *world.get::<TopOpaqueEnum>(entity).expect("alive"),
+            TopOpaqueEnum::Active {
+                count: 5,
+                secret: StrictOpaque(77),
+                nested: Some(OpaqueSiblingStruct {
+                    score: 42,
+                    secret: StrictOpaque(99),
+                }),
+            }
+        );
+
+        // Top-level validated enum component runs `validate()` on unwind and rolls back on refusal.
+        // `gg_renderer::Projection` is already a `Reflect` enum with `validate()`; wrap it via a
+        // direct Component impl so `to.steps` starts with `Step::Variant`.
+        #[derive(Clone, Debug, PartialEq)]
+        struct TopProjection(gg_renderer::Projection);
+
+        impl Reflect for TopProjection {
+            fn describe(types: &mut Types) -> Result<reflect::Type> {
+                types.add::<Self>(
+                    std::borrow::Cow::Borrowed("TopProjection"),
+                    std::borrow::Cow::Borrowed(""),
+                    |types| {
+                        let reflect::Type::Named(index) = gg_renderer::Projection::describe(types)?
+                        else {
+                            unreachable!("Projection is named");
+                        };
+                        Ok(types.info(index).shape.clone())
+                    },
+                )
+            }
+
+            fn to_value(&self) -> Value {
+                self.0.to_value()
+            }
+
+            fn from_value(value: &Value) -> Result<Self> {
+                gg_renderer::Projection::from_value(value).map(Self)
+            }
+
+            fn with_value(&self, value: &Value) -> Result<Self> {
+                self.0.with_value(value).map(Self)
+            }
+
+            fn set_value(&mut self, value: &Value) -> Result<()> {
+                self.0.set_value(value)
+            }
+
+            fn part(&self, index: u32) -> Option<&dyn Reflect> {
+                self.0.part(index)
+            }
+
+            fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+                self.0.part_mut(index)
+            }
+
+            fn digest(&self, to: &mut reflect::Digest<'_>) {
+                self.0.digest(to);
+            }
+
+            fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity)) {
+                self.0.entities_mut(each);
+            }
+
+            fn variant_name(&self) -> Option<&'static str> {
+                self.0.variant_name()
+            }
+
+            fn variant_part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+                self.0.variant_part_mut(index)
+            }
+
+            fn placeholder() -> Result<Self> {
+                gg_renderer::Projection::placeholder().map(Self)
+            }
+
+            fn clone_reflected(&self) -> Result<Self> {
+                self.0.clone_reflected().map(Self)
+            }
+
+            fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+                let other = reflect::downcast_ref::<Self>(source)?;
+                self.0.copy_from_reflected(&other.0)
+            }
+
+            fn validate(&self) -> Result<()> {
+                self.0.validate()
+            }
+        }
+        impl Component for TopProjection {}
+        impl crate::ecs::Writable for TopProjection {}
+
+        let proj = world.spawn(TopProjection(gg_renderer::Projection::Perspective {
+            fov: 1.0,
+            near: 0.25,
+        }));
+        let err = world
+            .set_field(proj, "TopProjection", "Perspective.near", &Value::F32(0.0))
+            .expect_err("top-level enum validate rejects non-positive near");
+        assert_eq!(err.code(), codes::CAMERA_BAD_PROJECTION.as_str(), "{err}");
+        assert_eq!(
+            *world.get::<TopProjection>(proj).expect("alive"),
+            TopProjection(gg_renderer::Projection::Perspective {
+                fov: 1.0,
+                near: 0.25,
+            })
+        );
     }
 }

@@ -448,6 +448,9 @@ impl Stack {
         match asked {
             Asked::Start(session) => {
                 if let Some(net) = self.ticking.net.take() {
+                    if matches!(net, Session::Client(_)) {
+                        cx.drop_asks(|_| true);
+                    }
                     net.ended();
                 }
                 let player = session.player();
@@ -456,6 +459,9 @@ impl Stack {
             }
             Asked::Leave => {
                 if let Some(net) = self.ticking.net.take() {
+                    if matches!(net, Session::Client(_)) {
+                        cx.drop_asks(|_| true);
+                    }
                     net.ended();
                     info!("Left the session, as the game asked");
                 }
@@ -511,6 +517,15 @@ impl Stack {
     /// It's [`Session::pace`] for a networked run, else `dt`.
     pub(crate) fn paced(&mut self, dt: Duration) -> Duration {
         self.ticking.net.as_mut().map_or(dt, |net| net.pace(dt))
+    }
+
+    /// Whether a server's client corrected to a state that left out its unapplied commands, so
+    /// the frame should run tick `tick` now to reapply them before drawing.
+    pub(crate) fn client_needs_tick(&self, tick: u64) -> bool {
+        match &self.ticking.net {
+            Some(Session::Client(client)) => client.ready(tick) && !client.holds_its_commands(),
+            _ => false,
+        }
     }
 
     /// Has a client's frame draw the other players' entities where the server's states put them.
@@ -626,10 +641,13 @@ impl Stack {
                         cx.script
                             .take(&mut cx.world, Some(&snapshot.scripts), &snapshot.mods);
                     }
-                    self.restore_in_place(cx, &snapshot)
+                    self.restore_in_place(cx, &snapshot, client)
                 });
                 match ticks {
-                    Ok(ticks) => restored = Some(net.restored(ticks, &cx.world)),
+                    Ok(ticks) => {
+                        cx.drop_asks(|_| true);
+                        restored = Some(net.restored(ticks, &cx.world));
+                    }
                     Err(error) if error.code() == codes::NET_SCRIPTS_DIFFER => {
                         gg_core::log_error!(error);
                         net.refuse(&error.to_string());
@@ -642,8 +660,12 @@ impl Stack {
             }
         }
         #[cfg(feature = "dev")]
-        if let Session::Peer(peer) = &mut net {
-            let names = peer.take_names();
+        {
+            let names = match &mut net {
+                Session::Peer(peer) => peer.take_names(),
+                Session::Client(client) => client.take_names(),
+                Session::Server(_) => Vec::new(),
+            };
             if !names.is_empty() {
                 cx.name_also(names);
             }
@@ -655,9 +677,17 @@ impl Stack {
         let from = net.settle(next, &cx.world);
         self.ticking.net = Some(net);
         match from {
-            Some(from) if from < next => self.roll_back(cx, from, next),
+            Some(from) if from < next => {
+                if matches!(self.ticking.net, Some(Session::Client(_))) {
+                    cx.drop_asks(|tick| tick >= from);
+                }
+                self.roll_back(cx, from, next);
+            }
             // Take a client's world to the server's state after the tick before `next`, or past it.
             Some(from) => {
+                if matches!(self.ticking.net, Some(Session::Client(_))) {
+                    cx.drop_asks(|tick| tick >= from);
+                }
                 let net = self.ticking.net.as_mut().expect("it's back");
                 cx.world.rewind(net.start_of(from));
                 cx.share_assets();
@@ -672,12 +702,19 @@ impl Stack {
         // Some of a rollback peer's ticks ran on the other peer's predicted inputs, and those
         // predictions held nothing. Such ticks are final once the real inputs have come, though
         // they don't run again. The final world is the world as the first tick not yet final
-        // started.
-        if let Some(Session::Peer(peer)) = &self.ticking.net {
-            let final_world = peer.final_world();
-            cx.confirm_scene_from(final_world);
-            cx.reclaim_evicted_cells_before(peer.first_predicted_tick(), final_world);
-            cx.settle_asks(|tick| peer.settled(tick));
+        // started. A client's predicted asks settle once an in-time server state passes their
+        // tick (after any earlier state's correction re-ran them).
+        match &self.ticking.net {
+            Some(Session::Peer(peer)) => {
+                let final_world = peer.final_world();
+                cx.confirm_scene_from(final_world);
+                cx.reclaim_evicted_cells_before(peer.first_predicted_tick(), final_world);
+                cx.settle_asks(|tick| peer.settled(tick));
+            }
+            Some(Session::Client(client)) => {
+                cx.settle_asks(|tick| client.settled(tick));
+            }
+            _ => {}
         }
         restored
     }
@@ -782,10 +819,10 @@ impl Stack {
     /// ticks.
     ///
     /// Each applies like [`offer`](Self::offer) applies a client's edit. So a recording keeps it,
-    /// it joins the open scene, and it passes through a playing copy to the world as edited. A
-    /// lockstep session applies it at a tick to come. What each edit did waits in `cx` for the
-    /// Inspectors' next update. So do the results of earlier frames' edits that a lockstep tick has
-    /// applied since.
+    /// it joins the open scene, and it passes through a playing copy to the world as edited unless
+    /// marked play-only. A lockstep session applies it at a tick to come. What each edit did waits
+    /// in `cx` for the Inspectors' next update. So do the results of earlier frames' edits that a
+    /// lockstep tick has applied since.
     ///
     /// [`Authored`]: crate::edits::Authored
     #[cfg(feature = "dev")]
@@ -801,8 +838,8 @@ impl Stack {
                 None => cx.dev.authored.offered.push((ticket, tag)),
             }
         }
-        for (tag, edit) in mem::take(&mut cx.dev.authored.edits) {
-            match self.offer(cx, edit, false) {
+        for (tag, edit, play) in cx.dev.authored.take_edits() {
+            match self.offer(cx, edit, play) {
                 Offered::Now(done) => cx.dev.authored.done.push((tag, done)),
                 Offered::Later(ticket) => cx.dev.authored.offered.push((ticket, tag)),
             }
@@ -1081,7 +1118,7 @@ impl Stack {
             // The world as the layers loaded it, with their types, assets and resources. The
             // world as edited loads into it.
             let loaded = snapshot.held.as_ref().map(|held| (held, cx.world.clone()));
-            let ticks = self.restore_in_place(cx, snapshot)?;
+            let ticks = self.restore_in_place(cx, snapshot, false)?;
             if snapshot.stopped {
                 let queued = self.queued_in(snapshot, &cx.world);
                 self.requeue_all(&queued);
@@ -1119,7 +1156,7 @@ impl Stack {
             return Ok((ticks, snapshot.stopped));
         }
         let _ = serves;
-        let ticks = self.restore_in_place(cx, snapshot)?;
+        let ticks = self.restore_in_place(cx, snapshot, false)?;
         if snapshot.stopped || snapshot.held.is_some() {
             #[cfg(feature = "dev")]
             let why = self
@@ -1314,8 +1351,17 @@ impl Stack {
     /// the world, bottom up. Returns the ticks run when the snapshot was taken.
     ///
     /// Fails like [`Snapshot::restore`].
-    fn restore_in_place(&mut self, cx: &mut Context, snapshot: &Snapshot) -> Result<u64> {
-        let ticks = snapshot.restore(&mut cx.world, &self.names)?;
+    fn restore_in_place(
+        &mut self,
+        cx: &mut Context,
+        snapshot: &Snapshot,
+        keep_vacant: bool,
+    ) -> Result<u64> {
+        let ticks = if keep_vacant {
+            snapshot.restore_keeping_vacant(&mut cx.world, &self.names)?
+        } else {
+            snapshot.restore(&mut cx.world, &self.names)?
+        };
         // The restore keeps the world's unsaved resources, which a rewind's copies are: they're
         // the world before's.
         crate::rewind::forget(&mut cx.world);
@@ -1863,14 +1909,13 @@ impl Stack {
 
     /// Plays the sounds and starts the rumbles the tick queued, or keeps them where the tick may
     /// run again.
-    fn play_queued(mut net: Option<&mut Session>, final_tick: bool, here: &mut Here, tick: Tick) {
-        match net.as_deref_mut().and_then(|net| net.played(tick.number)) {
+    fn play_queued(net: Option<&mut Session>, final_tick: bool, here: &mut Here, tick: Tick) {
+        match net.and_then(|net| net.played(tick.number)) {
             Some(played) => {
                 let cx = here.cx();
                 cx.play_queued_again(&mut played.sounds);
                 cx.rumble_queued_again(&mut played.rumbles);
-                let client = matches!(net.as_deref(), Some(Session::Client(_)));
-                cx.follow_asks_of(tick.number, final_tick || client);
+                cx.follow_asks_of(tick.number, final_tick);
             }
             None => here.play_queued(),
         }

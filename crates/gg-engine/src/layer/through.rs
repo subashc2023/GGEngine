@@ -822,4 +822,64 @@ mod tests {
         assert_eq!((x_of(cx.world(), target_id), edited_x(&cx)), (2.0, 0.0));
         assert!(stack.take_not_kept().is_none());
     }
+
+    #[test]
+    fn local_inspector_play_only_edits_stay_in_the_playing_copy() {
+        use crate::Inspector;
+        use crate::inspector::Play;
+
+        let mut stack = Stack::default();
+        let mut cx = Context::seeded(1);
+        let entity = cx.world_mut().spawn(Transform::IDENTITY);
+        let id = cx.world().id(entity).expect("alive");
+
+        let inspector = Inspector::default();
+        let link = inspector.link();
+        stack.push_overlay(inspector);
+        stack.attach(&mut cx).expect("attached");
+        stack.play(&mut cx, 0);
+
+        let egui = crate::egui_context();
+        let mut dock = crate::dock::Dock::new(None, crate::chrome::Chrome::Os, None, false, &[]);
+        let mut pump = |stack: &mut Stack, cx: &mut Context| {
+            let mut output = egui.run_ui(egui::RawInput::default(), |root| {
+                dock.begin(root);
+                stack.dev_ui(cx, &mut crate::DevUi::new(root, &mut dock));
+                dock.end(root);
+            });
+            output.textures_delta.clear();
+            stack.author(cx);
+            stack.update(cx, std::time::Duration::ZERO);
+        };
+
+        // Play::CopyOnly: local Inspector edit mutates only the playing copy.
+        link.playing(Play::CopyOnly);
+        link.set(id, "Transform", "translation.x", Value::F64(5.0));
+        pump(&mut stack, &mut cx);
+        let edited_x = x_of(&cx.dev.edited.as_ref().expect("held").world, id);
+        assert_eq!(x_of(cx.world(), id), 5.0);
+        assert_eq!(edited_x, 0.0, "CopyOnly must not touch the edited world");
+
+        // Flip to Play::Kept: next edit passes through to both worlds without merging gestures.
+        link.playing(Play::Kept);
+        link.set(id, "Transform", "translation.x", Value::F64(9.0));
+        pump(&mut stack, &mut cx);
+        let edited_x = x_of(&cx.dev.edited.as_ref().expect("held").world, id);
+        assert_eq!(x_of(cx.world(), id), 9.0);
+        assert_eq!(edited_x, 9.0, "Kept edit passes through to edited world");
+
+        // Another CopyOnly edit after Kept is discarded on stop.
+        link.playing(Play::CopyOnly);
+        link.set(id, "Transform", "translation.x", Value::F64(14.0));
+        pump(&mut stack, &mut cx);
+        assert_eq!(x_of(cx.world(), id), 14.0);
+        assert_eq!(x_of(&cx.dev.edited.as_ref().expect("held").world, id), 9.0);
+
+        assert!(stack.stop(&mut cx).is_some());
+        assert_eq!(
+            x_of(cx.world(), id),
+            9.0,
+            "stop keeps Play::Kept edit and discards Play::CopyOnly edits"
+        );
+    }
 }

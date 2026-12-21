@@ -349,6 +349,10 @@ impl Writable for TerrainGen {}
 /// The most sites a maker keeps solved, before it forgets them all.
 const MOST_SOLVED: usize = 1024;
 
+/// The most `TerrainGen` makers a script pass treats as cached for deterministic charging.
+#[doc(hidden)]
+pub const MOST_KEPT_MAKERS: usize = 8;
+
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// The makers asked for ([`TerrainGen::maker`]), each a digest, for tests of what a call reads.
@@ -450,9 +454,10 @@ impl TerrainGen {
     }
 
     /// The words [`digest`](Self::digest) mixes, a string's length and each of its bytes
-    /// included. It reads the lengths of the lists and strings alone: a script's call pays for the
-    /// digest so before [`maker`](Self::maker) makes it.
-    pub(crate) fn digested(&self) -> u64 {
+    /// included. It reads the lengths of the lists and strings alone, so a script's call pays for
+    /// the digest before `TerrainGen::maker` builds or looks up a maker.
+    #[doc(hidden)]
+    pub fn digested(&self) -> u64 {
         let text = |text: &str| 1 + text.len() as u64;
         let biomes = (self.biomes.iter()).fold(0u64, |words, biome| {
             words.saturating_add(text(&biome.symbol) + 4)
@@ -482,6 +487,62 @@ impl TerrainGen {
             .fold(words, u64::saturating_add)
     }
 
+    /// Bounds the work of building this generator's maker: `(entries, site_pairs)`.
+    ///
+    /// Deterministic from the generator's fields alone, respecting `wfc`'s `MOST_EXAMPLE_CELLS`
+    /// and `MOST_PATTERNS` caps.
+    #[doc(hidden)]
+    pub fn maker_work(&self) -> (u64, u64) {
+        let mut entries = self.terraces.len().min(MOST_LEVELS - 1) as u64;
+        entries = entries.saturating_add(self.biomes.len() as u64);
+        entries = entries.saturating_add(self.ramps_on.len() as u64);
+        entries = entries.saturating_add(self.river_through.len() as u64);
+        entries = entries.saturating_add(self.caves_in.len() as u64);
+        for deposit in &self.deposits {
+            entries = entries
+                .saturating_add(1)
+                .saturating_add(deposit.on.len() as u64);
+        }
+        let mut site_pairs = 0u64;
+        for site in &self.sites {
+            entries = entries
+                .saturating_add(1)
+                .saturating_add(site.on.len() as u64);
+            let height = site.example.len();
+            let width = site
+                .example
+                .iter()
+                .map(|row| row.chars().count())
+                .max()
+                .unwrap_or(0);
+            let Some(cells) = width
+                .checked_mul(height)
+                .filter(|&cells| width >= 3 && height >= 3 && cells <= wfc::MOST_EXAMPLE_CELLS)
+            else {
+                continue;
+            };
+            entries = entries.saturating_add(cells as u64);
+            let windows = ((width - 2) as u64).saturating_mul((height - 2) as u64);
+            let looks = windows.saturating_mul(if site.turns { 8 } else { 1 });
+            let patterns = looks.min(wfc::MOST_PATTERNS as u64);
+            site_pairs = site_pairs.saturating_add(patterns.saturating_mul(patterns));
+        }
+        (entries, site_pairs)
+    }
+
+    /// The tiles [`generate`](Self::generate) makes for a [`TileMap`](crate::TileMap).
+    #[doc(hidden)]
+    pub fn fill_tiles(&self) -> u64 {
+        let (width, height) = map_size(self.width, self.height);
+        u64::from(width) * u64::from(height)
+    }
+
+    /// Whether the next tick's fill will regenerate `map`'s tiles.
+    #[doc(hidden)]
+    pub fn needs_fill(&self, map: &crate::TileMap) -> bool {
+        map.tiles.is_empty() || self.made != self.digest()
+    }
+
     /// The map's rows, top first, each `width` characters.
     pub fn generate(&self) -> Vec<String> {
         let _zone = gg_core::zone!();
@@ -503,7 +564,7 @@ impl TerrainGen {
     pub(crate) fn maker(&self) -> Arc<TerrainMaker> {
         /// The makers kept, the last asked for last.
         static KEPT: Mutex<Vec<(u64, Arc<TerrainMaker>)>> = Mutex::new(Vec::new());
-        const MOST_KEPT: usize = 8;
+        const MOST_KEPT: usize = 32;
         #[cfg(any(test, feature = "testing"))]
         MAKERS.with(|asked| asked.set(asked.get() + 1));
         let digest = self.digest();
@@ -606,7 +667,7 @@ struct DepositMaker {
 #[derive(Debug)]
 struct SiteMaker {
     /// `None` for an example it can't learn: such a site stands nowhere.
-    model: Option<Model>,
+    model: Option<Arc<Model>>,
     /// Each of the model's characters as a byte: `None` for `keep`.
     bytes: Vec<Option<u8>>,
     keep: char,
@@ -664,8 +725,8 @@ impl TerrainMaker {
             .zip(&generator.sites)
             .map(|(index, site)| {
                 let keep = one(&site.keep).unwrap_or('?');
-                let model = Model::learn(&site.example, site.turns, keep);
-                let bytes = (model.iter().flat_map(Model::palette))
+                let model = site_model(&site.example, site.turns, keep);
+                let bytes = (model.iter().flat_map(|model| model.palette()))
                     .map(|&symbol| (symbol != keep).then(|| palette.index(Some(symbol))))
                     .collect();
                 let size = [site.across, site.down].map(|side| i64::from(side.clamp(3, 256)));
@@ -1028,6 +1089,54 @@ impl Palette {
         self.symbols.push(symbol);
         (self.symbols.len() - 1) as u8
     }
+}
+
+/// Deterministic digest of a site's WFC inputs (`example`, `turns`, `keep`), independent of seed.
+fn site_model_digest(example: &[String], turns: bool, keep: char) -> u64 {
+    let mut state = 0x7369_7465_6d6f_646c;
+    let mut word = |word: u64| state = mix(state ^ word);
+    word(example.len() as u64);
+    for row in example {
+        word(row.len() as u64);
+        for byte in row.bytes() {
+            word(u64::from(byte));
+        }
+    }
+    word(u64::from(turns));
+    word(u64::from(keep as u32));
+    state
+}
+
+/// Learned site model kept by deterministic digest of `(example, turns, keep)`, most recent last.
+///
+/// Sharing learned models across seeds lets seed mutations build a new maker without re-running
+/// `Model::learn`.
+fn site_model(example: &[String], turns: bool, keep: char) -> Option<Arc<Model>> {
+    static MODELS: Mutex<Vec<(u64, Option<Arc<Model>>)>> = Mutex::new(Vec::new());
+    const MOST_MODELS: usize = 16;
+    let digest = site_model_digest(example, turns, keep);
+    {
+        let mut models = MODELS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = models.iter().position(|(it, _)| *it == digest) {
+            let found = models.remove(at);
+            let model = found.1.clone();
+            models.push(found);
+            return model;
+        }
+    }
+    let model = Model::learn(example, turns, keep).map(Arc::new);
+    let mut models = MODELS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = models.iter().position(|(it, _)| *it == digest) {
+        let found = models.remove(at);
+        let existing = found.1.clone();
+        models.push(found);
+        return existing;
+    }
+    if models.len() >= MOST_MODELS {
+        models.remove(0);
+    }
+    models.push((digest, model.clone()));
+    model
 }
 
 /// `text`'s one character, else `None`.

@@ -12,10 +12,11 @@
 //! frame and how the game ran as it handed the frame off, and how often the game's asset database
 //! has changed.
 //!
-//! On Windows the memory is a named file mapping backed by the paging file. The mapping goes away
-//! with its last handle. Elsewhere the memory is a POSIX shared memory object. The client removes
-//! the object's name once the game has opened it, so the object goes away when the last of the two
-//! processes ends.
+//! On Windows the memory is an owner-only named file mapping backed by the paging file; the
+//! mapping goes away with its last handle. On Linux it is an anonymous `memfd` sealed with
+//! `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL` and handed over a private same-UID Unix domain
+//! socket until unlinked. On macOS it is a POSIX shared memory object whose size XNU fixes after
+//! creation, unlinked once the game opens it.
 
 // Maps memory another process shares and copies its pixel slots, which only unsafe code reaches.
 #[allow(unsafe_code)]
@@ -50,6 +51,9 @@ const FRONT_SHIFT: u32 = 33;
 
 /// The longest side a frame may have, the same as the renderer's textures.
 pub const MAX_SIDE: u32 = 8192;
+
+/// The largest shared-memory mapping accepted for a view: 256 MiB.
+pub(super) const MAX_VIEW_BYTES: usize = 256 * 1024 * 1024;
 
 /// The words a slot holds its frame's viewpoint in, laid out by [`pack_viewpoint`].
 const VIEWPOINT_WORDS: usize = 14;
@@ -301,8 +305,8 @@ impl Reader {
     ///
     /// [`name`](Self::name) gives the memory's name for a `view` request.
     ///
-    /// Fails with `InvalidInput` for a side of 0 or past [`MAX_SIDE`]. Fails with the OS's error
-    /// if the OS can't make the memory.
+    /// Fails with `InvalidInput` for a side of 0 or past [`MAX_SIDE`], or if the triple-buffered
+    /// mapping exceeds 256 MiB. Fails with the OS's error if the OS can't make the memory.
     pub fn create(width: u32, height: u32) -> io::Result<Self> {
         let size = [width, height];
         if !fits_sides(size) {
@@ -310,7 +314,16 @@ impl Reader {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         }
         let capacity = bytes(size).next_multiple_of(SLOTS_AT);
-        let mut memory = Memory::create(SLOTS_AT + SLOTS as usize * capacity)?;
+        let total = capacity
+            .checked_mul(SLOTS as usize)
+            .and_then(|slots| slots.checked_add(SLOTS_AT));
+        let Some(total) = total.filter(|&total| total <= MAX_VIEW_BYTES) else {
+            let message = format!(
+                "a {width}x{height} view exceeds the {MAX_VIEW_BYTES}-byte shared memory limit"
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        };
+        let mut memory = Memory::create(total)?;
         memory.set_capacity(capacity);
         let header = memory.header();
         header.capacity.store(capacity as u64, Ordering::Relaxed);
@@ -511,11 +524,17 @@ impl Writer {
     /// - with the OS's error if the OS can't open the memory, as when it isn't there.
     pub fn open(name: &str) -> io::Result<Self> {
         if !is_name(name) {
-            let message = format!("{name:?} isn't the name of a view's memory, as gg-view-12-3 is");
+            let message = if cfg!(target_os = "linux") {
+                format!(
+                    "{name:?} isn't the name of a view's memory, as gg-view-fd:/path/to/sock is"
+                )
+            } else {
+                format!("{name:?} isn't the name of a view's memory, as gg-view-12-3 is")
+            };
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         }
         let mut memory = Memory::open(name)?;
-        if memory.len() < SLOTS_AT {
+        if !(SLOTS_AT..=MAX_VIEW_BYTES).contains(&memory.len()) {
             let message = format!("the memory {name:?} isn't laid out as a view's");
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
@@ -890,14 +909,24 @@ fn nanos(time: SystemTime) -> u64 {
 
 /// Whether `name` names a view's memory, the way [`Memory::create`] names it.
 ///
-/// Such a name is `gg-view-`, then the process's ID and a number, each in decimal digits.
+/// On Linux, a name is `gg-view-fd:` followed by an absolute socket path without NULs. Elsewhere,
+/// it is `gg-view-`, then the process's ID and a number, each in decimal digits.
 fn is_name(name: &str) -> bool {
-    let digits = |part: &str| {
-        !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit())
-    };
-    name.strip_prefix("gg-view-")
-        .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(pid, number)| digits(pid) && digits(number))
+    #[cfg(target_os = "linux")]
+    {
+        name.strip_prefix("gg-view-fd:").is_some_and(|path| {
+            !path.is_empty() && !path.contains('\0') && std::path::Path::new(path).is_absolute()
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let digits = |part: &str| {
+            !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit())
+        };
+        name.strip_prefix("gg-view-")
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(pid, number)| digits(pid) && digits(number))
+    }
 }
 
 #[cfg(test)]
@@ -1217,6 +1246,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_tiny_shared_memory_object_is_refused_before_reading_its_header() {
         for tiny in [0, 16, size_of::<Header>() - 1] {
@@ -1229,9 +1259,9 @@ mod tests {
             );
         }
 
-        // A freshly created POSIX shm object without `ftruncate` has `st_size == 0` on both Linux
-        // and macOS (where `ftruncate` rounds up to a page), so `Memory::open` itself rejects it.
-        #[cfg(not(windows))]
+        // An empty 0-byte shared memory object (untruncated POSIX shm on macOS, or a 0-byte
+        // sealed memfd on Linux) is rejected by `Memory::open` itself before mapping.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let raw = memory::create_raw(0).expect("empty raw shared memory");
             let refused = Memory::open(&raw.name).map(|_| ()).unwrap_err();
@@ -1328,5 +1358,114 @@ mod tests {
         let mut pixels = vec![0; 4 * 2 * PIXEL];
         reader.read(&mut pixels);
         assert!(pixels.iter().all(|&b| b == 20));
+    }
+
+    #[test]
+    fn views_past_max_view_bytes_are_refused() {
+        // 8192x4096 RGBA8 = 128 MiB per slot -> 384 MiB for 3 slots > MAX_VIEW_BYTES (256 MiB).
+        let err = Reader::create(8192, 4096).err().expect("exceeds limit");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // `Writer::open` also refuses an existing shared-memory object past `MAX_VIEW_BYTES`.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let oversized = memory::create_raw(MAX_VIEW_BYTES + SLOTS_AT).expect("oversized raw");
+            let refused = Writer::open(&oversized.name).map(|_| ()).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        }
+    }
+
+    /// On macOS, XNU rejects `ftruncate` on an already-sized POSIX shm object with `EINVAL`, so a
+    /// client cannot shrink the view memory to trigger `SIGBUS` during `Writer::publish`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_shm_shrink_fails_with_einval_and_publish_completes() {
+        use rustix::fs::{Mode, ftruncate};
+        use rustix::io::Errno;
+        use rustix::shm;
+
+        let mut reader = Reader::create(16, 16).expect("memory for a view");
+        let mut writer = Writer::open(reader.name()).expect("writer opens");
+        let shm_path = format!("/{}", reader.name());
+        let fd = shm::open(shm_path, shm::OFlags::RDWR, Mode::empty()).expect("reopens shm fd");
+        assert_eq!(
+            ftruncate(&fd, 0),
+            Err(Errno::INVAL),
+            "macOS must forbid shrinking an already-sized POSIX shm object"
+        );
+        drop(fd);
+
+        let frame = writer
+            .publish([16, 16], 1, SystemTime::now(), SEEN, 0, gray(42))
+            .expect("publish completes without SIGBUS");
+        let taken = reader.take().expect("frame taken");
+        assert_eq!(taken.number, frame.number);
+        let mut pixels = vec![0u8; taken.bytes()];
+        reader.read(&mut pixels);
+        assert!(pixels.iter().all(|&b| b == 42));
+    }
+
+    /// On Linux, view memory is a sealed `memfd` passed over a same-UID Unix domain socket:
+    /// shrinking fails with `EPERM`, raw POSIX shm names are rejected, and unsealed fds are
+    /// rejected before mapping.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_sealed_memfd_blocks_shrink_and_rejects_raw_shm_and_unsealed_fds() {
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_get_seals, ftruncate, memfd_create};
+        use rustix::io::Errno;
+
+        // 1. Sealed memfd round-trip and EPERM shrink proof.
+        let mut reader = Reader::create(16, 16).expect("sealed memfd reader");
+        assert!(
+            reader.name().starts_with("gg-view-fd:"),
+            "unexpected name: {}",
+            reader.name()
+        );
+        let mut writer = Writer::open(reader.name()).expect("writer opens sealed memfd");
+        let fd = memory::fetch_fd(reader.name()).expect("fetches fd");
+        let seals = fcntl_get_seals(&fd).expect("reads seals");
+        assert!(seals.contains(SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL));
+        assert_eq!(
+            ftruncate(&fd, 0),
+            Err(Errno::PERM),
+            "F_SEAL_SHRINK must reject shrinking with EPERM"
+        );
+        drop(fd);
+
+        let frame = writer
+            .publish([16, 16], 1, SystemTime::now(), SEEN, 0, gray(77))
+            .expect("publish succeeds");
+        let taken = reader.take().expect("frame taken");
+        assert_eq!(taken.number, frame.number);
+        let mut pixels = vec![0u8; taken.bytes()];
+        reader.read(&mut pixels);
+        assert!(pixels.iter().all(|&b| b == 77));
+
+        // After `unlink()`, the socket is gone and future opens fail while existing mappings stay.
+        let sock_name = reader.name().to_owned();
+        reader.unlink();
+        assert!(Writer::open(&sock_name).is_err());
+
+        // 2. Raw POSIX shm names are rejected on Linux.
+        let raw_err = Writer::open("gg-view-123-0").map(|_| ()).unwrap_err();
+        assert_eq!(raw_err.kind(), io::ErrorKind::InvalidInput);
+
+        // 3. An unsealed memfd (even with valid size) is rejected with InvalidData.
+        let unsealed = memfd_create(
+            "gg-unsealed",
+            MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC,
+        )
+        .expect("unsealed memfd");
+        ftruncate(&unsealed, (SLOTS_AT * 4) as u64).expect("sized");
+        let raw_unsealed = memory::serve_custom_fd(unsealed).expect("serves unsealed fd");
+        let unsealed_err = Writer::open(&raw_unsealed.name).map(|_| ()).unwrap_err();
+        assert_eq!(unsealed_err.kind(), io::ErrorKind::InvalidData);
+
+        // 4. A memfd created without MFD_ALLOW_SEALING is rejected with InvalidData.
+        let no_sealing = memfd_create("gg-noseal", MemfdFlags::CLOEXEC).expect("no-seal memfd");
+        ftruncate(&no_sealing, (SLOTS_AT * 4) as u64).expect("sized");
+        let raw_no_seal = memory::serve_custom_fd(no_sealing).expect("serves no-seal fd");
+        let no_seal_err = Writer::open(&raw_no_seal.name).map(|_| ()).unwrap_err();
+        assert_eq!(no_seal_err.kind(), io::ErrorKind::InvalidData);
     }
 }

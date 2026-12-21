@@ -47,11 +47,19 @@ gg.export_glb(turned, os.path.join(out, "ramp_right.glb"))
 
 /// Each kind made, linted, baked and checked.
 #[test]
+#[cfg_attr(
+    all(gg_skip_gpu_tests, gg_skip_blender_tests),
+    ignore = "GG_SKIP_GPU_TESTS and GG_SKIP_BLENDER_TESTS are set"
+)]
+#[cfg_attr(
+    all(gg_skip_gpu_tests, not(gg_skip_blender_tests)),
+    ignore = "GG_SKIP_GPU_TESTS is set"
+)]
+#[cfg_attr(
+    all(not(gg_skip_gpu_tests), gg_skip_blender_tests),
+    ignore = "GG_SKIP_BLENDER_TESTS is set"
+)]
 fn the_terrains_kinds_bake_into_pieces_that_meet() {
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-        return;
-    }
     let test = "the_terrains_kinds_bake_into_pieces_that_meet";
     if !gg_art::test_runs(test, "GG_SKIP_BLENDER_TESTS", Blender::find) {
         return;

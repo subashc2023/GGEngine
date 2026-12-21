@@ -97,30 +97,51 @@ impl Fields<'_> {
     ) -> Option<Value> {
         let (waiting, component) = (self.waiting, self.component);
         let mine = |set: &Edit| set.component == component;
-        let list = waiting
+        let outer = waiting
             .iter()
-            .rposition(|set| mine(set) && in_list(path, &set.path));
-        let waiting = list.map_or(waiting, |at| &waiting[at + 1..]);
+            .rposition(|set| mine(set) && is_ancestor(path, &set.path));
+        let waiting = outer.map_or(waiting, |at| &waiting[at + 1..]);
         let sets = waiting.iter().filter(|set| mine(set));
         // Checked by the type, so a struct's field named `x` isn't mistaken for a component.
-        if !matches!(slot.ty, Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3) {
-            let set = sets.rev().find(|set| set.path == path);
-            let value = set.map_or(value, |set| &set.value);
-            return self.draw(ui, slot, value, path, whole);
+        if matches!(
+            slot.ty,
+            Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3 | Type::Quat
+        ) {
+            let mut drawn = Cow::Borrowed(value);
+            apply_axes(&mut drawn, path, sets);
+            return self.draw(ui, slot, &drawn, path, whole);
         }
-        let mut drawn = Cow::Borrowed(value);
-        for set in sets {
-            if set.path == path {
-                drawn = Cow::Borrowed(&set.value);
-            } else if let Some(axis) = axis_of(path, &set.path) {
-                match set.value {
-                    Value::F32(x) => set_component(drawn.to_mut(), axis, x.into()),
-                    Value::F64(x) => set_component(drawn.to_mut(), axis, x),
-                    _ => {}
-                }
-            }
+        let set = sets.rev().find(|set| set.path == path);
+        let value = set.map_or(value, |set| &set.value);
+        self.draw(ui, slot, value, path, whole)
+    }
+
+    /// Draws the inner value of a `Some(...)` option at `path`, applying waiting per-axis sets
+    /// made after the latest whole-option or ancestor set.
+    fn draw_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: Slot<'_>,
+        value: &Value,
+        path: &str,
+        whole: bool,
+    ) -> Option<Value> {
+        if matches!(
+            slot.ty,
+            Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3 | Type::Quat
+        ) {
+            let (waiting, component) = (self.waiting, self.component);
+            let mine = |set: &Edit| set.component == component;
+            let outer = waiting
+                .iter()
+                .rposition(|set| mine(set) && (set.path == path || is_ancestor(path, &set.path)));
+            let waiting = outer.map_or(waiting, |at| &waiting[at + 1..]);
+            let sets = waiting.iter().filter(|set| mine(set));
+            let mut drawn = Cow::Borrowed(value);
+            apply_axes(&mut drawn, path, sets);
+            return self.draw(ui, slot, &drawn, path, whole);
         }
-        self.draw(ui, slot, &drawn, path, whole)
+        self.draw(ui, slot, value, path, whole)
     }
 
     /// Like [`value`](Self::value), but draws `value` as given.
@@ -164,10 +185,12 @@ impl Fields<'_> {
                                 }
                                 _ => &[],
                             };
+                            let variant_path = reflect::join(path, name);
                             let new = ui.vertical(|ui| {
                                 let picked = self.variant(ui, variants, default, name, given, path);
                                 let fields = &variant.fields;
-                                let changed = self.fields(ui, fields, given, defaults, path, true);
+                                let changed =
+                                    self.fields(ui, fields, given, defaults, &variant_path, whole);
                                 picked.or_else(|| Some(Value::Variant(name.clone(), changed?)))
                             });
                             new.inner
@@ -177,7 +200,7 @@ impl Fields<'_> {
                 }
             }
             (Type::Option(inner), Value::Option(given)) => {
-                self.option(ui, slot, inner, given.as_deref(), path)
+                self.option(ui, slot, inner, given.as_deref(), path, whole)
             }
             (Type::List(inner) | Type::Array(inner, _), Value::List(items)) => {
                 let defaults = match default {
@@ -241,7 +264,7 @@ impl Fields<'_> {
                 let v = self.vector(ui, slot, v.as_dvec4().to_array(), path, whole, true)?;
                 Some(Value::Vec4(Vec4::from(v.map(|x| x as f32))))
             }
-            (Type::Quat, &Value::Quat(q)) => self.rotation(ui, slot, q, path),
+            (Type::Quat, &Value::Quat(q)) => self.rotation(ui, slot, q, path, whole),
             // Matched by the type, because another process's world keeps these values differently
             // from its own.
             (Type::Entity, value) => {
@@ -564,6 +587,7 @@ impl Fields<'_> {
         inner: &Type,
         given: Option<&Value>,
         path: &str,
+        whole: bool,
     ) -> Option<Value> {
         type Kept = (EntityId, Value);
         let id = egui::Id::unique(("inspector option", self.component, path));
@@ -609,8 +633,7 @@ impl Fields<'_> {
                 if ui.checkbox(&mut on, "Some").changed() {
                     return Some(Value::Option(None));
                 }
-                // Drawn as given, because a set waiting at its path is the option's, which drew it.
-                let held = self.draw(ui, inside, value, path, true)?;
+                let held = self.draw_inner(ui, inside, value, path, whole)?;
                 Some(Value::Option(Some(Box::new(held))))
             });
             new.inner
@@ -636,16 +659,25 @@ impl Fields<'_> {
         makeable(made)
     }
 
-    /// A rotation as angles about x, y and z, in degrees, applied z first. Set whole.
+    /// A rotation as angles about x, y and z, in degrees, applied z first.
     ///
-    /// Each angle has a button that sets it to the default rotation's angle at `slot`.
+    /// Each angle has a button that sets it to the default rotation's angle at `slot`. Unless set
+    /// `whole`, a changed axis edits only that axis's Euler path (`path.x`, `path.y`, or `path.z`)
+    /// in radians so concurrent simulation updates on other axes stay intact.
     ///
     /// The angles are kept with the rotation they made. So typed angles stay, instead of jumping
     /// to the same rotation's other angles, while the rotation stays within float noise of that
     /// one. A system renormalizing the rotation each tick changes its last bits, which would
     /// reset the text being typed. They're kept under an id of the component's
     /// field, not the entity's, so the store doesn't grow as entities are picked.
-    fn rotation(&self, ui: &mut egui::Ui, slot: Slot<'_>, q: Quat, path: &str) -> Option<Value> {
+    fn rotation(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: Slot<'_>,
+        q: Quat,
+        path: &str,
+        whole: bool,
+    ) -> Option<Value> {
         type Kept = (Quat, [f32; 3]);
         let id = egui::Id::unique(("inspector rotation", self.component, path));
         let kept = ui.data(|data| data.get_temp::<Kept>(id));
@@ -663,7 +695,7 @@ impl Fields<'_> {
                 angles
             }
         };
-        let mut changed = false;
+        let mut changed_axes = [false; 3];
         ui.horizontal(|ui| {
             let width = axes_row(ui, angles.len());
             for (axis, angle) in angles.iter_mut().enumerate() {
@@ -673,23 +705,34 @@ impl Fields<'_> {
                         && let Some(Value::Quat(default)) = self.default_at(slot, path).as_deref()
                     {
                         *angle = angles_of(*default)[axis];
-                        changed = true;
+                        changed_axes[axis] = true;
                     }
                     let drag = egui::DragValue::new(angle)
                         .speed(0.5)
                         .suffix("°")
                         .custom_formatter(signed);
-                    changed |= ui.add(drag).changed();
+                    changed_axes[axis] |= ui.add(drag).changed();
                 });
             }
         });
-        if !changed {
+        if !changed_axes.iter().any(|&c| c) {
             return None;
         }
         let [x, y, z] = angles.map(math::to_radians);
         let q = Quat::from_euler(EulerRot::ZYX, z, y, x).normalize();
         ui.data_mut(|data| data.insert_temp(id, (q, angles)));
-        Some(Value::Quat(q))
+        if whole {
+            return Some(Value::Quat(q));
+        }
+        for (axis, &changed) in changed_axes.iter().enumerate() {
+            if changed {
+                self.edit(
+                    &reflect::join(path, AXES[axis].0),
+                    Value::F32(math::to_radians(angles[axis])),
+                );
+            }
+        }
+        None
     }
 
     /// Drags a vector's `components` at `path`, each with a button that sets it to the default's.
@@ -809,12 +852,13 @@ impl Fields<'_> {
 
     /// Shows why the field at `path` last refused a value, a row each.
     ///
-    /// For a vector, it also shows each component's refusals.
+    /// For a vector or quaternion (including inside an `Option`), it also shows each axis's
+    /// refusals.
     pub(super) fn refusal(&self, ui: &mut egui::Ui, ty: &Type, path: &str) {
-        let vector = matches!(ty, Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3);
+        let axes = has_axes(ty);
         let refused = self.refusals.iter().filter(|refusal| {
             refusal.component == self.component
-                && (refusal.path == path || (vector && axis_of(path, &refusal.path).is_some()))
+                && (refusal.path == path || (axes && axis_of(path, &refusal.path).is_some()))
         });
         for refusal in refused {
             ui.label("");
@@ -1033,9 +1077,52 @@ fn axis_of(path: &str, at: &str) -> Option<usize> {
     AXES.iter().position(|&(axis, ..)| axis == name)
 }
 
-/// Whether `path` leads into an element of the list or array at `list`, as `tiles[3]` does.
-fn in_list(path: &str, list: &str) -> bool {
-    (path.strip_prefix(list)).is_some_and(|rest| rest.starts_with('['))
+/// Whether `outer` is a strict ancestor of `path` (e.g. `""` of `"a"`, `"form"` of
+/// `"form.Box.size"`, or `"tiles"` of `"tiles[3]"`).
+fn is_ancestor(path: &str, outer: &str) -> bool {
+    if outer.is_empty() {
+        return !path.is_empty();
+    }
+    (path.strip_prefix(outer)).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+}
+
+/// Whether `ty` (unwrapping `Option`) has `.x`/`.y`/`.z`/`.w` axis sub-paths.
+fn has_axes(mut ty: &Type) -> bool {
+    while let Type::Option(inner) = ty {
+        ty = inner;
+    }
+    matches!(
+        ty,
+        Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3 | Type::Quat
+    )
+}
+
+/// Applies waiting whole-field and per-axis sets (vector components or quaternion Euler angles)
+/// onto `drawn` in submission order.
+fn apply_axes<'a>(drawn: &mut Cow<'a, Value>, path: &str, sets: impl Iterator<Item = &'a Edit>) {
+    for set in sets {
+        if set.path == path {
+            *drawn = Cow::Borrowed(&set.value);
+        } else if let Some(axis) = axis_of(path, &set.path) {
+            match (drawn.as_ref(), &set.value) {
+                (&Value::Quat(q), &Value::F32(angle))
+                    if axis < 3 && q.is_finite() && q.is_normalized() && angle.is_finite() =>
+                {
+                    let (mut z, mut y, mut x) = q.to_euler(EulerRot::ZYX);
+                    match axis {
+                        0 => x = angle,
+                        1 => y = angle,
+                        _ => z = angle,
+                    }
+                    *drawn.to_mut() =
+                        Value::Quat(Quat::from_euler(EulerRot::ZYX, z, y, x).normalize());
+                }
+                (_, &Value::F32(x)) => set_component(drawn.to_mut(), axis, x.into()),
+                (_, &Value::F64(x)) => set_component(drawn.to_mut(), axis, x),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Component `axis` of the vector `value`. `None` if `value` is another kind or lacks that one.

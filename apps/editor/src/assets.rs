@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gg_api::ListedAsset;
@@ -82,16 +83,49 @@ pub struct Assets {
     folder: PathBuf,
     /// What the search field holds. The search is this, trimmed and in lowercase.
     search: String,
-    /// `None` until listed. Listed again after [`RELIST`], once another folder shows, or once the
-    /// search changes.
+    /// `None` until the first background scan finishes. Refreshed in the background after
+    /// [`RELIST`], once another folder shows, once `problems` change, or once the search changes.
     listed: Option<Listed>,
     /// The ID files of the assets the game last listed with a problem, each with the problem.
     ///
     /// They're kept while no game serves, because `gg run` restarts the game.
     problems: HashMap<PathBuf, String>,
+    /// Normalized search text last sent to the background scanner.
+    last_search: String,
+    /// Monotonic scan generation; results from older generations are dropped.
+    generation: u64,
+    /// Generation currently running on the background scanner, if any.
+    in_flight: Option<u64>,
+    /// Whether inputs changed since the last scan was dispatched.
+    dirty: bool,
+    /// Background `"editor-assets"` scanner worker, respawned cleanly if it ever disconnects.
+    /// Dropping it lets the worker exit without blocking `Drop`.
+    worker: Option<AssetsWorker>,
     run: Run,
     spectrograms: Spectrograms,
     thumbnails: Thumbnails,
+}
+
+struct AssetsWorker {
+    req_tx: Sender<ScanReq>,
+    res_rx: Receiver<ScanRes>,
+}
+
+struct ScanReq {
+    generation: u64,
+    root: PathBuf,
+    folder: PathBuf,
+    search: String,
+    problems: HashMap<PathBuf, String>,
+    ctx: Option<egui::Context>,
+}
+
+struct ScanRes {
+    generation: u64,
+    folder: PathBuf,
+    search: String,
+    at: Instant,
+    entries: Result<Vec<Entry>, String>,
 }
 
 struct Listed {
@@ -137,25 +171,69 @@ enum Chosen {
 }
 
 impl Assets {
-    /// Makes the panel at folder `root`.
+    /// Makes the panel at folder `root`, spawning its background scanner thread and starting the
+    /// initial scan immediately.
     ///
     /// `root` needn't exist. If it doesn't, the panel says why it can't list it.
     pub fn new(root: PathBuf) -> Self {
-        Self {
+        let mut assets = Self {
             folder: root.clone(),
             root,
             search: String::new(),
             listed: None,
             problems: HashMap::new(),
+            last_search: String::new(),
+            generation: 0,
+            in_flight: None,
+            dirty: true,
+            worker: None,
             run: Box::new(|shell, path| shell.run(path)),
             spectrograms: Spectrograms::default(),
             thumbnails: Thumbnails::default(),
-        }
+        };
+        assets.request_scan(None);
+        assets
+    }
+
+    /// Spawns the `"editor-assets"` background scanner thread on first use or after recovery.
+    fn ensure_worker(&mut self) -> &AssetsWorker {
+        self.worker.get_or_insert_with(|| {
+            let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
+            let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
+            crate::spawn_named("editor-assets", move || {
+                while let Ok(mut req) = req_rx.recv() {
+                    while let Ok(newer) = req_rx.try_recv() {
+                        req = newer;
+                    }
+                    let entries = scan_assets(&req.root, &req.folder, &req.search, &req.problems);
+                    let target = if req.search.is_empty() {
+                        req.folder
+                    } else {
+                        req.root
+                    };
+                    let ctx = req.ctx;
+                    let res = ScanRes {
+                        generation: req.generation,
+                        folder: target,
+                        search: req.search,
+                        at: Instant::now(),
+                        entries,
+                    };
+                    if res_tx.send(res).is_err() {
+                        break;
+                    }
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+            AssetsWorker { req_tx, res_rx }
+        })
     }
 
     /// Takes the game's listing of its assets, `listed`, for the problems with their ID files.
     ///
-    /// The folder is listed again at once if the problems changed.
+    /// Triggers a background rescan at once if the problems changed.
     pub fn take_listed(&mut self, listed: &[ListedAsset]) {
         let problems: HashMap<PathBuf, String> = (listed.iter())
             .filter_map(|asset| {
@@ -166,7 +244,8 @@ impl Assets {
             .collect();
         if problems != self.problems {
             self.problems = problems;
-            self.listed = None;
+            self.dirty = true;
+            self.request_scan(None);
         }
     }
 
@@ -176,20 +255,109 @@ impl Assets {
         &self.problems
     }
 
+    /// Dispatches a new background scan generation and records it in flight.
+    fn request_scan(&mut self, ctx: Option<egui::Context>) {
+        let search = self.search.trim().to_lowercase();
+        self.generation = self.generation.wrapping_add(1);
+        self.last_search = search.clone();
+        self.dirty = false;
+        self.in_flight = Some(self.generation);
+        let req = ScanReq {
+            generation: self.generation,
+            root: self.root.clone(),
+            folder: self.folder.clone(),
+            search,
+            problems: self.problems.clone(),
+            ctx,
+        };
+        if self.ensure_worker().req_tx.send(req).is_err() {
+            self.worker = None;
+            self.in_flight = None;
+        }
+    }
+
+    /// Applies one scan result if its generation matches the latest dispatched request.
+    fn apply_result(&mut self, res: ScanRes) {
+        if res.generation != self.generation {
+            return;
+        }
+        self.in_flight = None;
+        let listed = res
+            .entries
+            .iter()
+            .flatten()
+            .map(|entry| entry.path.as_path());
+        self.thumbnails.keep(listed);
+        if let Err(why) = &res.entries {
+            let before = (self.listed.as_ref()).and_then(|listed| listed.entries.as_ref().err());
+            if before != Some(why) {
+                warn!(
+                    code = codes::EDITOR_UNLISTED_FOLDER.as_str(),
+                    path = %res.folder.display(),
+                    "{why}"
+                );
+            }
+        }
+        self.listed = Some(Listed {
+            at: res.at,
+            search: res.search,
+            entries: res.entries,
+        });
+    }
+
+    /// Drains ready results from the background scanner without blocking.
+    fn poll_results(&mut self) {
+        while let Some(worker) = self.worker.as_ref() {
+            match worker.res_rx.try_recv() {
+                Ok(res) => self.apply_result(res),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    self.in_flight = None;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Waits with a bounded poll until the latest background scan has landed. For tests.
+    #[cfg(test)]
+    pub(crate) fn wait_for_scan(&mut self) {
+        if self.dirty && self.in_flight.is_none() {
+            self.request_scan(None);
+        }
+        let start = Instant::now();
+        loop {
+            self.poll_results();
+            if self.in_flight.is_none() && self.listed.is_some() && !self.dirty {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "assets background scan timed out"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Draws the panel.
     ///
     /// First come Back, off at the root and while searching, where the folder shown is, and
     /// Record. Then come the search field and the folder's entries or the search's finds, or why
-    /// they couldn't be listed. The panel lists first if the listing is older than [`RELIST`] or
-    /// of another search. A click's choice and a search's finds show from the next frame. A
-    /// sound's spectrogram plays and records through `ears`.
+    /// they couldn't be listed. Directory reads run on a background thread so `show` never blocks
+    /// on filesystem I/O, keeping the previous listing visible while a refresh runs.
     pub fn show(&mut self, ui: &mut egui::Ui, ears: &mut dyn Ears) {
+        self.poll_results();
         let now = Instant::now();
         let search = self.search.trim().to_lowercase();
-        let fresh = |listed: &Listed| now.duration_since(listed.at) < RELIST;
-        let current = |listed: &Listed| fresh(listed) && listed.search == search;
-        if !self.listed.as_ref().is_some_and(current) {
-            self.list(now, search);
+        if search != self.last_search {
+            self.dirty = true;
+        }
+        let fresh = self.listed.as_ref().is_some_and(|listed| {
+            now.duration_since(listed.at) < RELIST && listed.search == search
+        });
+        if self.dirty || (!fresh && self.in_flight.is_none()) {
+            self.request_scan(Some(ui.ctx().clone()));
         }
         let searching = (self.listed.as_ref()).is_some_and(|listed| !listed.search.is_empty());
         self.thumbnails.take(ui.ctx());
@@ -233,7 +401,8 @@ impl Assets {
             Some(Chosen::Folder(folder)) => {
                 self.folder = folder;
                 self.search.clear();
-                self.listed = None;
+                self.dirty = true;
+                self.request_scan(Some(ui.ctx().clone()));
             }
             Some(Chosen::Shell(shell, path)) => (self.run)(shell, &path),
             Some(Chosen::Spectrogram(path)) => self.spectrograms.open(path),
@@ -260,40 +429,22 @@ impl Assets {
         }
         place
     }
+}
 
-    /// Lists the folder as of `now`, or what `search` finds under the root unless it's empty.
-    ///
-    /// Warns if it can't, unless it couldn't last time for the same reason.
-    fn list(&mut self, now: Instant, search: String) {
-        let listed = if search.is_empty() {
-            entries(&self.folder, &self.problems)
-        } else {
-            found(&self.root, &search, &self.problems)
-        };
-        let folder = if search.is_empty() {
-            &self.folder
-        } else {
-            &self.root
-        };
-        let entries = listed.map_err(|error| format!("Can't list {}: {error}", folder.display()));
-        let listed = entries.iter().flatten().map(|entry| entry.path.as_path());
-        self.thumbnails.keep(listed);
-        if let Err(why) = &entries {
-            let before = (self.listed.as_ref()).and_then(|listed| listed.entries.as_ref().err());
-            if before != Some(why) {
-                warn!(
-                    code = codes::EDITOR_UNLISTED_FOLDER.as_str(),
-                    path = %folder.display(),
-                    "{why}"
-                );
-            }
-        }
-        self.listed = Some(Listed {
-            at: now,
-            search,
-            entries,
-        });
-    }
+/// Pure directory/search scan run on the `"editor-assets"` worker thread.
+fn scan_assets(
+    root: &Path,
+    folder: &Path,
+    search: &str,
+    problems: &HashMap<PathBuf, String>,
+) -> Result<Vec<Entry>, String> {
+    let listed = if search.is_empty() {
+        entries(folder, problems)
+    } else {
+        found(root, search, problems)
+    };
+    let target = if search.is_empty() { folder } else { root };
+    listed.map_err(|error| format!("Can't list {}: {error}", target.display()))
 }
 
 impl Shell {
@@ -912,6 +1063,7 @@ pub(crate) mod tests {
         fs::write(&bad, "not a PNG").expect("written");
         let ctx = egui::Context::default();
         let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
         frame(&ctx, &mut assets, Vec::new());
         // One drawn a frame, the first asked for first.
         drawn(&ctx, &mut assets);
@@ -921,7 +1073,8 @@ pub(crate) mod tests {
         assert_eq!(images(&shapes), 1);
 
         fs::write(&red, png(&[0, 0, 255, 255].repeat(16), [4, 4])).expect("written");
-        assets.listed = None;
+        assets.dirty = true;
+        assets.wait_for_scan();
         frame(&ctx, &mut assets, Vec::new());
         assert!(!assets.thumbnails.has(&red), "forgotten as it changed");
         let shapes = drawn(&ctx, &mut assets);
@@ -955,6 +1108,7 @@ pub(crate) mod tests {
         fs::write(scenes.join("level.ron"), "").expect("written");
         let root = scratch.0.file_name().expect("named").to_string_lossy();
         let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
         let ctx = egui::Context::default();
         frame(&ctx, &mut assets, Vec::new());
         let shown = frame(&ctx, &mut assets, Vec::new());
@@ -965,6 +1119,7 @@ pub(crate) mod tests {
         assert_eq!(assets.folder, scratch.0, "a single click");
         click(&ctx, &mut assets, find(&shown, "scenes").center(), 2);
         assert_eq!(assets.folder, scenes);
+        assets.wait_for_scan();
         let shown = frame(&ctx, &mut assets, Vec::new());
         find(&shown, "level.ron");
         find(&shown, &format!("{root}/scenes"));
@@ -972,6 +1127,7 @@ pub(crate) mod tests {
             click(&ctx, &mut assets, back, 1);
             assert_eq!(assets.folder, scratch.0);
         }
+        assets.wait_for_scan();
         find(&frame(&ctx, &mut assets, Vec::new()), "scenes");
     }
 
@@ -1017,13 +1173,15 @@ pub(crate) mod tests {
         ];
         assets.take_listed(&problems);
         assert_eq!(names(&assets), ["textures", "sky.png", "sky.png.meta"]);
+        assets.wait_for_scan();
         let ctx = egui::Context::default();
         let shown = frame(&ctx, &mut assets, Vec::new());
         find(&shown, "sky.png.meta");
         assets.folder = textures;
         assert_eq!(names(&assets), ["moss.png", "rock.png", "rock.png.meta"]);
+        let gen_before = assets.generation;
         assets.take_listed(&[listed("textures/rock.png", None)]);
-        assert!(assets.listed.is_none(), "listed again at once");
+        assert_ne!(assets.generation, gen_before, "rescan triggered at once");
         assert_eq!(names(&assets), ["moss.png", "rock.png"]);
     }
 
@@ -1107,6 +1265,7 @@ pub(crate) mod tests {
         );
         let root = scratch.0.file_name().expect("named").to_string_lossy();
         let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
         let ctx = egui::Context::default();
         frame(&ctx, &mut assets, Vec::new());
         let shown = frame(&ctx, &mut assets, Vec::new());
@@ -1114,6 +1273,8 @@ pub(crate) mod tests {
         click(&ctx, &mut assets, field.center(), 1);
         frame(&ctx, &mut assets, vec![Event::Text("STONE".to_owned())]);
         assert_eq!(assets.search, "STONE");
+        frame(&ctx, &mut assets, Vec::new());
+        assets.wait_for_scan();
         let shown = frame(&ctx, &mut assets, Vec::new());
         find(&shown, &format!("Found in all of {root}"));
         find(&shown, "stone.png");
@@ -1140,10 +1301,13 @@ pub(crate) mod tests {
         click(&ctx, &mut assets, find(&shown, "stones").center(), 2);
         assert_eq!(assets.folder, scratch.0.join("textures/stones"));
         assert_eq!(assets.search, "");
+        assets.wait_for_scan();
         let shown = frame(&ctx, &mut assets, Vec::new());
         find(&shown, "moss.png");
         find(&shown, &format!("{root}/textures/stones"));
         assets.search = "rubble".to_owned();
+        frame(&ctx, &mut assets, Vec::new());
+        assets.wait_for_scan();
         find(&frame(&ctx, &mut assets, Vec::new()), "Nothing found");
     }
 
@@ -1178,6 +1342,7 @@ pub(crate) mod tests {
         let scratch = Scratch::new("assets-menu");
         make(&scratch.0, &["stone.png", "notes.txt", "scenes/level.ron"]);
         let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
         let ran = recorded(&mut assets);
         let ctx = egui::Context::default();
         frame(&ctx, &mut assets, Vec::new());
@@ -1215,6 +1380,7 @@ pub(crate) mod tests {
         let scratch = Scratch::new("assets-sound");
         make(&scratch.0, &["hit.wav", "miss.wav", "notes.txt"]);
         let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
         let ctx = egui::Context::default();
         frame(&ctx, &mut assets, Vec::new());
         let shown = frame(&ctx, &mut assets, Vec::new());
@@ -1307,6 +1473,7 @@ pub(crate) mod tests {
     fn the_folder_shown_is_listed_again_a_second_on() {
         let scratch = Scratch::new("assets-relisted");
         let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
         let ctx = egui::Context::default();
         let drew = |shown: &[(String, Rect)], text: &str| shown.iter().any(|(t, _)| t == text);
         assert!(drew(&frame(&ctx, &mut assets, Vec::new()), "Empty"));
@@ -1316,11 +1483,85 @@ pub(crate) mod tests {
         let shown = frame(&ctx, &mut assets, Vec::new());
         assert!(!drew(&shown, "level.ron"), "not yet a second on");
         age(&mut assets);
+        frame(&ctx, &mut assets, Vec::new());
+        assets.wait_for_scan();
         find(&frame(&ctx, &mut assets, Vec::new()), "level.ron");
         fs::remove_dir_all(&scratch.0).expect("removed");
         age(&mut assets);
+        frame(&ctx, &mut assets, Vec::new());
+        assets.wait_for_scan();
         let shown = frame(&ctx, &mut assets, Vec::new());
         let why = |(text, _): &(String, Rect)| text.starts_with("Can't list");
         assert!(shown.iter().any(why), "{shown:?}");
+    }
+
+    #[test]
+    fn stale_generation_scan_result_is_discarded_and_drop_is_non_blocking() {
+        let scratch = Scratch::new("assets-stale");
+        make(&scratch.0, &["fresh.png"]);
+        let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
+        let stale_gen = assets.generation.wrapping_sub(1);
+        assets.apply_result(ScanRes {
+            generation: stale_gen,
+            folder: scratch.0.clone(),
+            search: String::new(),
+            at: Instant::now(),
+            entries: Ok(Vec::new()),
+        });
+        let names: Vec<&str> = assets
+            .listed
+            .as_ref()
+            .expect("kept")
+            .entries
+            .as_ref()
+            .expect("ok")
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, ["fresh.png"], "stale result must be ignored");
+        // Queue another scan and drop immediately without waiting: Drop must not block or panic.
+        assets.request_scan(None);
+        drop(assets);
+    }
+
+    #[test]
+    fn disconnected_worker_clears_in_flight_and_respawns_on_next_scan() {
+        let scratch = Scratch::new("assets-worker-disconnect");
+        make(&scratch.0, &["recovered.png"]);
+        let mut assets = Assets::new(scratch.0.clone());
+        assets.wait_for_scan();
+
+        // Simulate a panicked/exited worker whose sender has been dropped while a scan is in flight.
+        let (req_tx, req_rx) = mpsc::channel::<ScanReq>();
+        let (res_tx, res_rx) = mpsc::channel::<ScanRes>();
+        drop(req_rx);
+        drop(res_tx);
+        assets.worker = Some(AssetsWorker { req_tx, res_rx });
+        assets.in_flight = Some(assets.generation);
+
+        assets.poll_results();
+        assert_eq!(
+            assets.in_flight, None,
+            "disconnected worker clears in_flight"
+        );
+        assert!(
+            assets.worker.is_none(),
+            "disconnected worker cleared for respawn"
+        );
+
+        // A subsequent scan respawns the worker cleanly and completes.
+        assets.listed = None;
+        assets.request_scan(None);
+        assets.wait_for_scan();
+        let entries = assets
+            .listed
+            .as_ref()
+            .expect("listed after respawn")
+            .entries
+            .as_ref()
+            .expect("ok");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "recovered.png");
     }
 }

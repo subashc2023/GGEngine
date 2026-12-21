@@ -30,10 +30,9 @@
 // A rate is GG_<KIND>_INTERRUPTS interrupts for each 2^GG_<KIND>_SHIFT units of work, rounded down,
 // so work under that granule rides on the interrupt or call that comes with it. Each is set so that
 // a budget of its work lasts about as long as one of `while true do end`, which interrupts at each
-// turn: 2.1 to 2.4 ms on an M5 Max, in release, 2.8 to 3.3 on a busy one. REHASHED's lasts far
-// longer on a large hash part (below). Each rate's comment gives how long a budget of its work
-// lasted beside that, over three runs on the busy one, as gg-engine's
-// `charges_last_about_a_loop_s_budget` (luau/tests.rs) prints it.
+// turn: 2.1 to 2.4 ms on an M5 Max, in release, 2.8 to 3.3 on a busy one. Each rate's comment gives
+// how long a budget of its work lasted beside that, over three runs on the busy one, as
+// gg-engine's `charges_last_about_a_loop_s_budget` (luau/tests.rs) prints it.
 
 // Instructions of a Lua function, paid for whole as a call enters it, and of a loop's body, paid for
 // as a back-edge jumps over it, though the loop may end there. So straight-line code pays, which
@@ -112,11 +111,20 @@
 // and hash part's for an integer key, the hash part's for another. Owed, as API functions such as
 // lua_rawset insert too, and settled as the VM's write, or a library function's insert, is done. A
 // budget of an integer key's write and erasure in a table of 65,536 slots, most of which rehash it,
-// lasted 1.2 to 1.4 times a loop's. A rehash also puts each live key of the hash part in again,
-// unpaid: a budget of nils written to new keys of a hash part one short of full, of 2^12-1 to
-// 2^17-1 keys, lasted 70 to 110 times a loop's (docs/DEFECTS.md's Scripts).
+// lasted 1.2 to 1.4 times a loop's.
 #define GG_REHASHED_INTERRUPTS 1
 #define GG_REHASHED_SHIFT 4
+
+// Each live key put into a resized table again (ltable.cpp's resize): from a shrinking array slice
+// or the old hash part. Owed, and settled by the VM's writes and `table.move`'s resize. A budget
+// of nils written to new keys of a 4,095-key hash table lasted 0.7 to 0.8 times a loop's, and
+// `table.move` growing an array with 4,095 hash keys 0.5 to 0.75.
+#define GG_REINSERTED_INTERRUPTS 4
+
+// Each power computed through libm's `pow`: `^` of numbers, of a constant exponent, or of strings
+// converted to numbers, and `math.pow` (whose engine wrapper pays hooks::POW). A budget of `x ^ y`
+// lasted 0.9 to 1.1 times a loop's, and of 4,000 `^=` powers in a loop 1.1 to 1.3.
+#define GG_POW_INTERRUPTS 16
 
 // Each table an `__index` or `__newindex` chain passes through past the first metatable's, up to
 // Luau's 100. Owed, as API functions such as lua_gettable read too, and settled as the VM's read or

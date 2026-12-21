@@ -6011,10 +6011,12 @@ fn digits_given_as_an_integer_pay_for_each_conversion() {
     assert_eq!(paid, 3 * (65_536 * 3 / 8));
 }
 
-/// `^` pays what `+` does: as an instruction, of numbers and of a constant, and for its conversion
-/// where it's given a string.
+/// `^` and `math.pow` pay past `+` for libm's `pow`: `LOP_POW`, `LOP_POWK`, `^=`, `TM_POW`
+/// string-coerced powers, and `math.pow`, naming the exact line when `^` runs past budget.
 #[test]
-fn a_power_pays_what_a_sum_does() {
+fn a_power_pays_past_a_sum() {
+    // Matches `GG_POW_INTERRUPTS` in `vendor/luau0-src/luau/VM/src/ggcharge.h`.
+    const POW_CHARGE: i64 = hooks::POW as i64;
     // Numbers the compiler doesn't know, or it would fold what they're raised or added to.
     let setup = "local s, x = string.rep(\"0\", 65535) .. \"1\", tonumber(\"1.5\")\n\
                  local y, v = x + 1, x";
@@ -6022,13 +6024,41 @@ fn a_power_pays_what_a_sum_does() {
         let [power, sum] = [power, sum].map(|line| format!("{line}\n").repeat(1000));
         paid_beside(setup, "", &power, &sum)
     };
-    assert_eq!(paid("v = x ^ y", "v = x + y"), 0, "of numbers");
-    assert_eq!(paid("v = x ^ 2.5", "v = x + 2.5"), 0, "of a constant");
-    assert_eq!(paid("v ^= y", "v += y"), 0, "assigned");
+    assert_eq!(
+        paid("v = x ^ y", "v = x + y"),
+        1000 * POW_CHARGE,
+        "of numbers"
+    );
+    assert_eq!(
+        paid("v = x ^ 2.5", "v = x + 2.5"),
+        1000 * POW_CHARGE,
+        "of a constant"
+    );
+    assert_eq!(paid("v ^= y", "v += y"), 1000 * POW_CHARGE, "assigned");
     let strings = paid_beside(setup, "", "v = s ^ y", "v = s + y");
-    assert_eq!(strings, 0, "of a string");
+    assert_eq!(strings, POW_CHARGE, "of a string");
     let converted = paid_beside(setup, "", "v = s ^ y", "v = x ^ y");
     assert_eq!(converted, 65_536 * 3 / 8, "a string's conversion");
+    assert_eq!(
+        paid("v = math.pow(x, y)", "v = math.atan2(x, y)"),
+        1000 * POW_CHARGE,
+        "math.pow"
+    );
+    // Exact line number reported when `^` runs past budget.
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let script = "local x = tonumber(\"1.5\")\n\
+                  local y = x + 1\n\
+                  local v = x\n\
+                  v = x ^ y\n\
+                  return v";
+    let err = called_within::<f64>(&mut host, &mut world, script, (), 10)
+        .expect_err("runs past tight budget on line 4");
+    let message = err.to_string();
+    assert!(
+        message.contains(":4:") && message.contains("ran past its budget"),
+        "{message}"
+    );
 }
 
 /// A table made of values given again, as `{...}` or `{f()}` makes it, pays for them twice, as a
@@ -6395,6 +6425,42 @@ fn charges_last_about_a_loop_s_budget() {
             format!("while true do\n{powers}\nend"),
         ),
         (
+            "POW: x ^ y",
+            "local x, y = tonumber(\"1.5\"), tonumber(\"1.0001\")\n\
+             while true do x = x ^ y end"
+                .to_owned(),
+        ),
+        (
+            "POW: math.pow(x, y)",
+            "local x, y = tonumber(\"1.5\"), tonumber(\"1.0001\")\n\
+             while true do x = math.pow(x, y) end"
+                .to_owned(),
+        ),
+        (
+            "REINSERTED: rehash of 4,095 keys",
+            "local t = {}\nfor i = 1, 4095 do t[\"k\" .. i] = true end\n\
+             local k = 1\nwhile true do t[-k] = nil k += 1 end"
+                .to_owned(),
+        ),
+        (
+            "REINSERTED: rehash of 65,535 keys",
+            "local t = {}\nfor i = 1, 65535 do t[\"k\" .. i] = true end\n\
+             local k = 1\nwhile true do t[-k] = nil k += 1 end"
+                .to_owned(),
+        ),
+        (
+            "TMOVE: grow array with 4,095 hash",
+            "local src, dst = { 1 }, {}\nfor i = 1, 4095 do dst[\"k\" .. i] = true end\n\
+             local k = 1\nwhile true do table.move(src, 1, 1, k, dst) k += 1 end"
+                .to_owned(),
+        ),
+        (
+            "TMOVE: grow array 65,536",
+            "local src = { 1 }\n\
+             while true do local d = table.create(65536, 1) table.move(src, 1, 1, 65537, d) end"
+                .to_owned(),
+        ),
+        (
             "SLOT: next over an empty table",
             "local t = table.create(65536) while true do local k = next(t) end".to_owned(),
         ),
@@ -6606,6 +6672,160 @@ fn charges_last_about_a_loop_s_budget() {
     }
     for (name, setup, body) in &worlds {
         show(name, worldly(setup, body));
+    }
+    // Direct measures of TileGen/TerrainGen fills and rerun VM start + bytecode loads against the
+    // loop's budget so their rates stay calibrated in release.
+    {
+        use crate::{TerrainGen, TileGen};
+        let gen_side = TileGen {
+            width: 128,
+            height: 128,
+            ..TileGen::default()
+        };
+        let cost_side = hooks::tile_gen_fill(gen_side.fill_tiles());
+        let runs_side = (u64::from(BUDGET) / cost_side.max(1)).max(1);
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..runs_side {
+                std::hint::black_box(gen_side.generate());
+            }
+            least = least.min(start.elapsed().as_secs_f64());
+        }
+        show("FILL: TileGen 128x128", least);
+
+        let gen_terrain = TerrainGen {
+            width: 32,
+            height: 32,
+            sites: Vec::new(),
+            ..TerrainGen::default()
+        };
+        let cost_terrain = hooks::terrain_gen_fill(gen_terrain.fill_tiles());
+        let runs_terrain = (u64::from(BUDGET) / cost_terrain.max(1)).max(1);
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..runs_terrain {
+                std::hint::black_box(gen_terrain.generate());
+            }
+            least = least.min(start.elapsed().as_secs_f64());
+        }
+        show("FILL: TerrainGen 32x32 (no sites)", least);
+
+        let gen_terrain_sites = TerrainGen {
+            width: 32,
+            height: 32,
+            ..TerrainGen::default()
+        };
+        let cost_terrain_sites = hooks::terrain_gen_fill(gen_terrain_sites.fill_tiles());
+        let runs_terrain_sites = (u64::from(BUDGET) / cost_terrain_sites.max(1)).max(1);
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..runs_terrain_sites {
+                std::hint::black_box(gen_terrain_sites.generate());
+            }
+            least = least.min(start.elapsed().as_secs_f64());
+        }
+        show("FILL: TerrainGen 32x32 (sites)", least);
+
+        let runs_vm = (u64::from(BUDGET) / super::mods::RERUN_VM_START.max(1)).max(1);
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..runs_vm {
+                let held = Held::new("cal".to_owned(), crate::grant::Grant::default());
+                std::hint::black_box(Host::new(Some((held, 64 << 20))).expect("vm"));
+            }
+            least = least.min(start.elapsed().as_secs_f64());
+        }
+        show("RERUN: VM start", least);
+
+        let big = format!("local _ = \"{}\"", "x".repeat(512 << 10));
+        let compiled = super::compile::compiled("cal.luau", &big).expect("compiles");
+        let bc_cost = super::mods::rerun_bytecode(compiled.bytecode.len());
+        let runs_bc = (u64::from(BUDGET) / bc_cost.max(1)).max(1);
+        let host = Host::new(None).expect("vm");
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..runs_bc {
+                let f = host
+                    .lua
+                    .load(&compiled.bytecode[..])
+                    .set_mode(mlua::chunk::ChunkMode::Binary)
+                    .into_function()
+                    .expect("loads");
+                std::hint::black_box(f);
+            }
+            least = least.min(start.elapsed().as_secs_f64());
+        }
+        show("RERUN: 512 KiB string bytecode", least);
+
+        let mut code_src = String::from("local t = {}\n");
+        for i in 0..4000 {
+            code_src.push_str(&format!("t.f{i} = function(a) return a + {i} end\n"));
+        }
+        let code_compiled = super::compile::compiled("cal_code.luau", &code_src).expect("compiles");
+        let code_cost = super::mods::rerun_bytecode(code_compiled.bytecode.len());
+        let runs_code = (u64::from(BUDGET) / code_cost.max(1)).max(1);
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..runs_code {
+                let f = host
+                    .lua
+                    .load(&code_compiled.bytecode[..])
+                    .set_mode(mlua::chunk::ChunkMode::Binary)
+                    .into_function()
+                    .expect("loads");
+                std::hint::black_box(f);
+            }
+            least = least.min(start.elapsed().as_secs_f64());
+        }
+        show("RERUN: code-heavy bytecode load", least);
+
+        // Dense WFC site: 16x16 grid of varied symbols -> ~1,568 unique patterns -> tests worst-case
+        // Model::learn time against `terrain_maker` cost.
+        let mut dense_example = Vec::with_capacity(16);
+        let syms: Vec<char> = ('a'..='p').collect();
+        for y in 0..16usize {
+            let mut row = String::with_capacity(16);
+            for x in 0..16usize {
+                if x == 0 || y == 0 || x == 15 || y == 15 {
+                    row.push('?');
+                } else {
+                    let h = (x * 37 + y * 91 + x * y * 13) % syms.len();
+                    row.push(syms[h]);
+                }
+            }
+            dense_example.push(row);
+        }
+        let mut dense = TerrainGen {
+            width: 1,
+            height: 1,
+            ..TerrainGen::default()
+        };
+        dense.sites[0].example = dense_example;
+        let (entries, site_pairs) = dense.maker_work();
+        let dense_cost = hooks::terrain_maker(entries, site_pairs);
+        let runs_dense = (u64::from(BUDGET) / dense_cost.max(1)).max(1);
+        let mut least = f64::MAX;
+        for round in 0..3u64 {
+            let start = Instant::now();
+            for i in 0..runs_dense {
+                let mut g = dense.clone();
+                // Distinct example per iteration so MODELS cache misses and Model::learn runs.
+                let tag = round * runs_dense + i;
+                let a = char::from_u32('a' as u32 + (tag % 26) as u32).expect("ch");
+                let b = char::from_u32('A' as u32 + ((tag / 26) % 26) as u32).expect("ch");
+                g.sites[0].example[1].replace_range(1..3, &format!("{a}{b}"));
+                g.seed = tag + 100;
+                std::hint::black_box(g.generate());
+            }
+            least = least.min(start.elapsed().as_secs_f64());
+        }
+        show("MAKER: dense 16x16 WFC site", least);
     }
 }
 
@@ -6938,6 +7158,47 @@ fn worldly_cases() -> Vec<(&'static str, Made, &'static str)> {
                 world.spawn((Transform::IDENTITY, map))
             },
             "local at = vector.create(5000.5, -0.5, 0) while true do gg.set_tile(at, \"#\") end",
+        ),
+        (
+            "MAKER: TerrainGen no sites (seed)",
+            |world| {
+                let terrain = crate::TerrainGen {
+                    sites: Vec::new(),
+                    ..crate::TerrainGen::default()
+                };
+                world.spawn((Transform::IDENTITY, crate::TileWorld::default(), terrain))
+            },
+            "local e, T = ..., gg.component(\"TerrainGen\")\n\
+             local at, s = vector.create(0.5, -0.5, 0), 1\n\
+             while true do e[T.seed] = s s += 1 local t = gg.tile(at) end",
+        ),
+        (
+            "MAKER: TerrainGen 17 distinct sites",
+            |world| {
+                // 17 distinct site examples exceed MODELS (16) and MOST_KEPT_MAKERS (8), so
+                // every carve genuinely re-runs Model::learn for each world.
+                for i in 0..17u32 {
+                    let mut terrain = crate::TerrainGen {
+                        seed: u64::from(i) + 1,
+                        ..crate::TerrainGen::default()
+                    };
+                    let ch = char::from_u32('a' as u32 + i).expect("letter");
+                    terrain.sites[0].example[2].replace_range(1..2, &ch.to_string());
+                    world.spawn((Transform::IDENTITY, crate::TileWorld::default(), terrain));
+                }
+                world.spawn(())
+            },
+            "local at = vector.create(0.5, -0.5, 0) while true do gg.carve(at, 0.2) end",
+        ),
+        (
+            "MAKER: TerrainGen default site (seed)",
+            |world| {
+                let terrain = crate::TerrainGen::default();
+                world.spawn((Transform::IDENTITY, crate::TileWorld::default(), terrain))
+            },
+            "local e, T = ..., gg.component(\"TerrainGen\")\n\
+             local at, s = vector.create(0.5, -0.5, 0), 1\n\
+             while true do e[T.seed] = s s += 1 local t = gg.tile(at) end",
         ),
     ]
 }
@@ -9166,4 +9427,743 @@ fn linear_scan_skips_index_sorting_and_entity_reservation() {
         !host.event_order.is_empty(),
         "lazy fallback built event_order after mid-pass shrink"
     );
+}
+
+/// Row 224: rehashing a full hash table owes for every live key put into the table again, so
+/// writing nils to new keys of a 4,095-key table pays proportionally and fails past budget.
+#[test]
+fn rehashing_a_full_hash_table_pays_for_reinserted_keys() {
+    let setup = "local t = {}\nfor i = 1, 4095 do t[\"k\" .. i] = true end";
+    let paid = paid_beside(
+        setup,
+        "",
+        "for i = 1, 10 do t[-i] = nil end",
+        "for i = 1, 10 do end",
+    );
+    assert!(
+        paid >= 10 * 4095,
+        "10 full rehashes of 4,095 keys must pay for reinserted nodes, paid {paid}"
+    );
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let script = format!("{setup}\nfor i = 1, 1000 do t[-i] = nil end");
+    let ran = called::<()>(&mut host, &mut world, &script, ());
+    assert!(over(&ran), "{ran:?}");
+}
+
+/// Row 225: `table.move` growing its destination's array charges for destination room plus growth
+/// before resizing and settles re-inserted hash nodes, stopping runaway growth early.
+#[test]
+fn table_move_growing_destination_array_pays_for_room_and_hash_rebuild() {
+    // Non-nil elements keep `dst`'s 1024-slot array part across hash growth, so moving to index
+    // 1025 triggers `luaH_resizearray` while moving to index 1 does not.
+    let setup = "local src, dst = { 1 }, table.create(1024, 1)\n\
+                 for i = 1, 4095 do dst[\"k\" .. i] = true end";
+    let paid = paid_beside(
+        setup,
+        "",
+        "table.move(src, 1, 1, 1025, dst)",
+        "table.move(src, 1, 1, 1, dst)",
+    );
+    // Room (1024 + 4096 + 1) / 4 = 1280 plus 4095 re-inserted hash keys.
+    assert!(
+        paid >= 1280 + 4095,
+        "growing destination with 4,095 hash keys must charge room + re-insertions, paid {paid}"
+    );
+
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let loop_grow = "local src, dst = { 1 }, {}\n\
+                     for i = 1, 4095 do dst[\"k\" .. i] = true end\n\
+                     for k = 1, 1000 do table.move(src, 1, 1, k, dst) end";
+    let ran = called::<()>(&mut host, &mut world, loop_grow, ());
+    assert!(over(&ran), "{ran:?}");
+
+    // Pure-array repeated growth (`t - 1 == sizearray`) charges `gg_room(dst) + growth` before
+    // resizing, exhausting budget quickly rather than reallocating a huge array for free.
+    let mut host = Host::new(None).expect("Luau starts");
+    let array_grow = "local src, dst = { 1 }, table.create(65536, 1)\n\
+                      for k = 65537, 65700 do table.move(src, 1, 1, k, dst) end";
+    let ran = called::<()>(&mut host, &mut world, array_grow, ());
+    assert!(
+        over(&ran),
+        "repeated pure-array tmove growth must fail budget: {ran:?}"
+    );
+}
+
+/// Row 228: tile-world calls charge deterministically for building `TerrainGen` makers against a
+/// per-pass 8-entry LRU cache (never inspecting process-global `KEPT`/`MODELS`), across all call
+/// sites (`tile`, `tile_seen`, `fits`, `set_tile`, `carve`, `field_at`, `room_field`, `room_at`).
+#[test]
+fn terrain_gen_maker_build_charges_deterministically_across_calls() {
+    use crate::{PathGrid, TerrainGen, Tile, TileFields, TileWorld, Transform};
+
+    // 1. Seed mutation charges every call across all single-world tile calls.
+    for (name, call) in [
+        ("tile", "local t = gg.tile(at)"),
+        ("tile_seen", "local x, y = gg.tile_seen(at)"),
+        ("fits", "local f = gg.fits(at, 1, 1)"),
+        ("set_tile", "gg.set_tile(at, \"x\")"),
+        ("field_at", "local t = gg.field_at(\"temperature\", at)"),
+        ("room_field", "local m = gg.room_field(\"temperature\", at)"),
+        ("room_field_gas", "local m = gg.room_field(\"gas\", at)"),
+        ("room_at", "local r = gg.room_at(at)"),
+    ] {
+        let mut world = World::default();
+        let tiles = TileWorld {
+            cliffs: Some(Tile::new('^', 0)),
+            ..TileWorld::default()
+        };
+        let entity = world.spawn((
+            Transform::IDENTITY,
+            tiles,
+            TerrainGen::default(),
+            TileFields::default(),
+            PathGrid::default(),
+        ));
+        let mut host = Host::new(None).expect("Luau starts");
+        let script = format!(
+            "local e, T = ..., gg.component(\"TerrainGen\")\n\
+             local at = vector.create(0.5, -0.5, 0)\n\
+             for s = 1, 100 do e[T.seed] = s {call} end"
+        );
+        let ran = called::<()>(&mut host, &mut world, &script, of(entity));
+        assert!(
+            over(&ran),
+            "{name}: seed churn should exhaust budget: {ran:?}"
+        );
+    }
+
+    // 2. Per-pass 8-entry LRU: 8 distinct worlds cache after first carve, 9 distinct worlds
+    // thrash every carve even though process-global KEPT holds 32.
+    let spend_carve = |n_worlds: usize, calls: usize| {
+        let mut world = World::default();
+        for i in 0..n_worlds {
+            let mut terrain = TerrainGen {
+                seed: i as u64 + 1,
+                ..TerrainGen::default()
+            };
+            // A 6x6 site (~128 patterns -> ~4,096 interrupts/maker) keeps 8 worlds well within one
+            // budget on the first carve while 9 worlds thrash past budget over repeated carves.
+            terrain.sites[0].example = vec!["??????".into(); 6];
+            world.spawn((Transform::IDENTITY, TileWorld::default(), terrain));
+        }
+        let mut host = Host::new(None).expect("Luau starts");
+        let script = format!(
+            "local at = vector.create(0.5, -0.5, 0)\n\
+             for _ = 1, {calls} do gg.carve(at, 0.2) end"
+        );
+        let ran = called::<()>(&mut host, &mut world, &script, ());
+        let left = host.shared.budget.get();
+        (ran, BUDGET - left)
+    };
+    let (ran_8_once, paid_8_once) = spend_carve(8, 1);
+    assert!(ran_8_once.is_ok(), "{ran_8_once:?}");
+    let (ran_8_twice, paid_8_twice) = spend_carve(8, 2);
+    assert!(ran_8_twice.is_ok(), "{ran_8_twice:?}");
+    let second_carve_delta = paid_8_twice - paid_8_once;
+    assert!(
+        second_carve_delta * 4 < paid_8_once,
+        "8 worlds should hit per-pass LRU on 2nd carve: once={paid_8_once}, twice={paid_8_twice}"
+    );
+    // 9 worlds thrash the 8-entry per-pass LRU -> 40 carves exhaust 1M budget.
+    let (ran_9, _) = spend_carve(9, 40);
+    assert!(
+        over(&ran_9),
+        "9 distinct worlds must thrash 8-entry per-pass LRU: {ran_9:?}"
+    );
+
+    // 3. Clearing cache between passes: a second pass charges again.
+    let mut world = World::default();
+    world.spawn((
+        Transform::IDENTITY,
+        TileWorld::default(),
+        TerrainGen::default(),
+    ));
+    let mut host = Host::new(None).expect("Luau starts");
+    let script = "local at = vector.create(0.5, -0.5, 0) local t = gg.tile(at)";
+    called::<()>(&mut host, &mut world, script, ()).expect("pass 1");
+    let pass1 = BUDGET - host.shared.budget.get();
+    called::<()>(&mut host, &mut world, script, ()).expect("pass 2");
+    let pass2 = BUDGET - host.shared.budget.get();
+    assert_eq!(
+        pass1, pass2,
+        "each pass charges identically regardless of global cache"
+    );
+}
+
+/// Row 230: writing any `TileGen` or `TerrainGen` field on an entity with `TileMap` charges for
+/// the refill it triggers and reverts the write on budget exhaustion.
+#[test]
+fn writing_generator_fields_on_tile_map_charges_for_refill_and_reverts() {
+    use crate::{TerrainGen, TileGen, TileMap, TileWorld};
+
+    // 1. TileGen numeric (`seed`) and string (`stone`) writes on a huge TileMap exhaust budget and
+    // revert the field so `needs_fill` remains false.
+    let mut world = World::default();
+    let mut tg = TileGen {
+        width: 1024,
+        height: 1024,
+        seed: 7,
+        ..TileGen::default()
+    };
+    tg.made = tg.digest();
+    let map = TileMap {
+        tiles: vec![".".to_owned()],
+        ..TileMap::default()
+    };
+    let entity = world.spawn((map, tg));
+    let mut host = Host::new(None).expect("Luau starts");
+
+    let ran = called::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TileGen\") e[G.seed] = 8",
+        of(entity),
+    );
+    assert!(
+        over(&ran),
+        "large TileGen seed write must fail budget: {ran:?}"
+    );
+    assert_eq!(
+        world.get::<TileGen>(entity).expect("tg").seed,
+        7,
+        "seed must revert on budget exhaustion"
+    );
+
+    let ran = called::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TileGen\") e[G.stone] = \"X\"",
+        of(entity),
+    );
+    assert!(
+        over(&ran),
+        "large TileGen string write must fail budget: {ran:?}"
+    );
+    assert_eq!(
+        world.get::<TileGen>(entity).expect("tg").stone,
+        "#",
+        "string field must revert on budget exhaustion"
+    );
+
+    // Writing the same seed (needs_fill == false) succeeds with no refill charge.
+    called::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TileGen\") e[G.seed] = 7",
+        of(entity),
+    )
+    .expect("no-op write pays no refill");
+
+    // 2. Small TileGen write succeeds and pays `tile_gen_fill(32 * 32)`.
+    let mut small = TileGen {
+        width: 32,
+        height: 32,
+        seed: 1,
+        ..TileGen::default()
+    };
+    small.made = small.digest();
+    let small_e = world.spawn((
+        TileMap {
+            tiles: vec![".".to_owned()],
+            ..TileMap::default()
+        },
+        small,
+    ));
+    let mut host = Host::new(None).expect("Luau starts");
+    let paid_noop = {
+        called::<()>(
+            &mut host,
+            &mut world,
+            "local e, G = ..., gg.component(\"TileGen\") e[G.seed] = 1",
+            of(small_e),
+        )
+        .expect("noop");
+        BUDGET - host.shared.budget.get()
+    };
+    let paid_change = {
+        called::<()>(
+            &mut host,
+            &mut world,
+            "local e, G = ..., gg.component(\"TileGen\") e[G.seed] = 2",
+            of(small_e),
+        )
+        .expect("change");
+        BUDGET - host.shared.budget.get()
+    };
+    assert_eq!(
+        u64::from(paid_change - paid_noop),
+        hooks::tile_gen_fill(32 * 32)
+    );
+
+    // 3. TerrainGen numeric (`seed`) and string (`river`) writes on a large TileMap fail and revert.
+    let mut terr = TerrainGen {
+        width: 512,
+        height: 512,
+        seed: 3,
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    terr.made = terr.digest();
+    let terr_e = world.spawn((
+        TileMap {
+            tiles: vec![".".to_owned()],
+            ..TileMap::default()
+        },
+        terr,
+    ));
+    let mut host = Host::new(None).expect("Luau starts");
+    let ran = called::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TerrainGen\") e[G.seed] = 4",
+        of(terr_e),
+    );
+    assert!(
+        over(&ran),
+        "large TerrainGen seed write must fail budget: {ran:?}"
+    );
+    assert_eq!(world.get::<TerrainGen>(terr_e).expect("terr").seed, 3);
+
+    let ran = called::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TerrainGen\") e[G.river] = \"R\"",
+        of(terr_e),
+    );
+    assert!(
+        over(&ran),
+        "large TerrainGen river write must fail budget: {ran:?}"
+    );
+    assert_eq!(world.get::<TerrainGen>(terr_e).expect("terr").river, "w");
+
+    // 4. TerrainGen with huge string still pays `digested` even on a no-op write.
+    let mut huge_str = TerrainGen {
+        width: 4,
+        height: 4,
+        seed: 5,
+        ramps_on: "x".repeat(1 << 20),
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    huge_str.made = huge_str.digest();
+    let huge_e = world.spawn((
+        TileMap {
+            tiles: vec![".".to_owned()],
+            ..TileMap::default()
+        },
+        huge_str,
+    ));
+    let ran = called::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TerrainGen\") e[G.seed] = 5",
+        of(huge_e),
+    );
+    assert!(
+        over(&ran),
+        "no-op write on 1 MiB TerrainGen must still pay digested: {ran:?}"
+    );
+
+    // 5. Game script (GAME_BUDGET) writing a 4096x4096 TerrainGen on TileMap fails and reverts.
+    let mut giant = TerrainGen {
+        width: 4096,
+        height: 4096,
+        seed: 9,
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    giant.made = giant.digest();
+    let giant_e = world.spawn((
+        TileMap {
+            tiles: vec![".".to_owned()],
+            ..TileMap::default()
+        },
+        giant,
+    ));
+    let ran = called_within::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TerrainGen\") e[G.seed] = 10",
+        of(giant_e),
+        GAME_BUDGET,
+    );
+    assert!(
+        over(&ran),
+        "4096x4096 TerrainGen write must exceed GAME_BUDGET and revert: {ran:?}"
+    );
+    assert_eq!(world.get::<TerrainGen>(giant_e).expect("giant").seed, 9);
+
+    // 6. TileWorld (no TileMap) does not trigger TileMap refill charge on seed write.
+    let tw_e = world.spawn((
+        TileWorld::default(),
+        TerrainGen {
+            width: 4096,
+            height: 4096,
+            seed: 1,
+            sites: Vec::new(),
+            ..TerrainGen::default()
+        },
+    ));
+    called::<()>(
+        &mut host,
+        &mut world,
+        "local e, G = ..., gg.component(\"TerrainGen\") e[G.seed] = 2",
+        of(tw_e),
+    )
+    .expect("TileWorld without TileMap pays no TileMap refill");
+    assert_eq!(world.get::<TerrainGen>(tw_e).expect("tw").seed, 2);
+}
+
+/// Row 245: after one game-script call exhausts its budget in a pass, later calls in the same pass
+/// clamp to `BUDGET` (and report `1000000` in budget errors), resetting on the next pass; temporary
+/// `take`/`refund` calls (like `string.unpack`) never trip the cap.
+#[test]
+fn runaway_game_script_caps_remaining_calls_in_pass_to_mod_budget() {
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+
+    // Script AA runs first (alphabetical): when `runaway` is true it exhausts GAME_BUDGET by work
+    // cost (string.rep); when `unpack` is true it exercises `take`/`refund` without exhausting.
+    let script_a = "local AA = gg.declare(\"AA\", { runaway = false, unpack = false, done = 0 })\n\
+                    function AA.tick(e, dt)\n\
+                        if e[AA.runaway] then\n\
+                            for _ = 1, 2000 do local s = string.rep(\"x\", 1048576) end\n\
+                        elseif e[AA.unpack] then\n\
+                            local d = string.pack(\"s4\", \"hi\")\n\
+                            local v = string.unpack(\"s4\", d)\n\
+                        end\n\
+                        e[AA.done] = e[AA.done] + 1\n\
+                    end\n\
+                    return AA";
+    // Script BB runs second: each tick does ~2,000,000 interrupts of work (> BUDGET 1M, << 64M).
+    let script_b = "local BB = gg.declare(\"BB\", { done = 0 })\n\
+                    function BB.tick(e, dt)\n\
+                        for _ = 1, 32 do local s = string.rep(\"x\", 1048576) end\n\
+                        e[BB.done] = e[BB.done] + 1\n\
+                    end\n\
+                    return BB";
+    host.load(&mut world, "scripts/aa.luau", script_a.to_owned())
+        .expect("loads AA");
+    host.load(&mut world, "scripts/bb.luau", script_b.to_owned())
+        .expect("loads BB");
+
+    let ea = world.spawn(());
+    world.add_default(ea, "AA").expect("AA");
+    let eb = world.spawn(());
+    world.add_default(eb, "BB").expect("BB");
+
+    // Pass 1: AA does `string.unpack` (`take`/`refund`), must NOT cap BB (2M interrupts succeeds).
+    world
+        .set_field(ea, "AA", "unpack", &Value::Bool(true))
+        .expect("set");
+    host.run(&mut world);
+    assert_eq!(
+        world.get_field(ea, "AA", "done").expect("a"),
+        Value::F64(1.0)
+    );
+    assert_eq!(
+        world.get_field(eb, "BB", "done").expect("b"),
+        Value::F64(1.0)
+    );
+
+    // Pass 2: AA runs away and exhausts GAME_BUDGET -> BB in the SAME pass is clamped to BUDGET
+    // (1,000,000) and fails.
+    world
+        .set_field(ea, "AA", "runaway", &Value::Bool(true))
+        .expect("set");
+    let logged = crate::testing::logged();
+    host.run(&mut world);
+    let logged_codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(logged_codes, ["script.error", "script.error"]);
+    assert_eq!(
+        world.get_field(eb, "BB", "done").expect("b"),
+        Value::F64(1.0)
+    );
+
+    // Pass 3: disable AA's runaway -> `lent()` resets `capped`, so BB gets full GAME_BUDGET again.
+    world
+        .set_field(ea, "AA", "runaway", &Value::Bool(false))
+        .expect("set");
+    host.run(&mut world);
+    assert_eq!(
+        world.get_field(eb, "BB", "done").expect("b"),
+        Value::F64(2.0),
+        "next pass must restore GAME_BUDGET"
+    );
+
+    // Verify exact reported budget numbers (`64000000` on first exhaustion, `1000000` on capped
+    // follow-up call in the same pass, and `64000000` restored in the next pass).
+    let Host { lua, shared, .. } = &mut host;
+    let (err1, err2) = super::host::lent(shared, &mut world, || {
+        super::host::calling(shared);
+        let e1 = lua
+            .load("for _ = 1, 2000 do local s = string.rep(\"x\", 1048576) end")
+            .exec()
+            .expect_err("first call exhausts GAME_BUDGET")
+            .to_string();
+        super::host::calling(shared);
+        let e2 = lua
+            .load("for _ = 1, 32 do local s = string.rep(\"x\", 1048576) end")
+            .exec()
+            .expect_err("second call in same pass clamped to BUDGET")
+            .to_string();
+        (e1, e2)
+    });
+    assert!(
+        err1.contains(&format!("budget of {GAME_BUDGET}")),
+        "first call must report GAME_BUDGET: {err1}"
+    );
+    assert!(
+        err2.contains(&format!("budget of {BUDGET}")),
+        "capped follow-up must report BUDGET: {err2}"
+    );
+    super::host::lent(shared, &mut world, || {
+        super::host::calling(shared);
+        lua.load("for _ = 1, 32 do local s = string.rep(\"x\", 1048576) end")
+            .exec()
+            .expect("next pass restores GAME_BUDGET");
+    });
+}
+
+/// Row 230: `gg.spawn` and `gg.add` charge for `TileGen`/`TerrainGen` refills on `TileMap`
+/// entities (and revert cleanly on budget exhaustion), while `script.world_full` still wins when
+/// out of room.
+#[test]
+fn spawn_and_add_on_tile_map_charge_for_refill_and_revert() {
+    use crate::{TerrainGen, TileGen, TileMap};
+
+    let mut world = World::default();
+    world
+        .register_all::<(TileMap, TileGen, TerrainGen)>()
+        .expect("registered");
+
+    let mut host = Host::new(None).expect("Luau starts");
+
+    // 1. Removing and re-adding a huge TerrainGen onto an existing TileMap is charged and reverts.
+    let mut terr = TerrainGen {
+        width: 8,
+        height: 8,
+        seed: 1,
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    terr.made = terr.digest();
+    let entity = world.spawn((
+        TileMap {
+            tiles: vec![".".to_owned()],
+            ..TileMap::default()
+        },
+        terr,
+    ));
+    let ran = called::<()>(
+        &mut host,
+        &mut world,
+        "local e = ...\n\
+         gg.remove(e, \"TerrainGen\")\n\
+         gg.add(e, \"TerrainGen\", { width = 4096, height = 4096, seed = 2 })",
+        of(entity),
+    );
+    assert!(
+        over(&ran),
+        "remove+add of 4096x4096 TerrainGen must exhaust budget: {ran:?}"
+    );
+    assert!(
+        world.get::<TerrainGen>(entity).is_none(),
+        "failed gg.add must revert TerrainGen cleanly"
+    );
+
+    // 2. Spawning `{ TileMap = {}, TerrainGen = { width = 4096, height = 4096 } }` or
+    // `{ TileMap = {}, TileGen = { width = 4096, height = 4096 } }` is charged and despawns.
+    let before = world.entities(None).expect("entities").count();
+    for script in [
+        "gg.spawn({ TileMap = {}, TerrainGen = { width = 4096, height = 4096 } })",
+        "gg.spawn({ TileMap = {}, TileGen = { width = 4096, height = 4096 } })",
+    ] {
+        let ran = called::<()>(&mut host, &mut world, script, ());
+        assert!(over(&ran), "{script}: must exhaust budget: {ran:?}");
+        assert_eq!(
+            world.entities(None).expect("entities").count(),
+            before,
+            "{script}: failed gg.spawn must despawn entity cleanly"
+        );
+    }
+
+    // 3. Adding `TileMap` onto an entity that already holds a huge `TerrainGen` or `TileGen` is
+    // charged and reverts cleanly.
+    let lone_terrain = world.spawn(TerrainGen {
+        width: 4096,
+        height: 4096,
+        seed: 3,
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    });
+    let lone_tile = world.spawn(TileGen {
+        width: 4096,
+        height: 4096,
+        seed: 4,
+        ..TileGen::default()
+    });
+    for target in [lone_terrain, lone_tile] {
+        let ran = called::<()>(
+            &mut host,
+            &mut world,
+            "local e = ... gg.add(e, \"TileMap\", {})",
+            of(target),
+        );
+        assert!(
+            over(&ran),
+            "gg.add TileMap onto huge generator must exhaust budget: {ran:?}"
+        );
+        assert!(
+            world.get::<TileMap>(target).is_none(),
+            "failed gg.add TileMap must revert cleanly"
+        );
+    }
+
+    // 4. Out-of-room mod still fails with `script.world_full` before refill charge.
+    let grant = crate::grant::Grant::parse(["write:TileMap", "write:TileGen"]).expect("grant");
+    let held = Held::new("tight".to_owned(), grant);
+    let mut mod_host = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+    mod_host.shared.room.limit(1);
+    let before = world.entities(None).expect("entities").count();
+    let ran = called::<()>(
+        &mut mod_host,
+        &mut world,
+        "gg.spawn({ TileMap = {}, TileGen = { width = 4096, height = 4096 } })",
+        (),
+    );
+    assert_eq!(code_of(&ran), Some("script.world_full"), "{ran:?}");
+    assert_eq!(world.entities(None).expect("entities").count(), before);
+}
+
+/// `LOP_SETLIST` resizing a table literal with hash keys and a trailing multi-return settles its
+/// reinsertion charge immediately before straight-line code continues.
+#[test]
+fn setlist_table_literal_settles_hash_reinsertion_immediately() {
+    let keys: String = (1..=512).map(|i| format!("k{i} = {i}, ")).collect();
+    let base_script = format!(
+        "local out = ...\n\
+         local function tail() return 1, 2 end\n\
+         local t = {{ {keys} }}\n\
+         out.reached = true"
+    );
+    let setlist_script = format!(
+        "local out = ...\n\
+         local function tail() return 1, 2 end\n\
+         local t = {{ {keys}tail() }}\n\
+         out.reached = true"
+    );
+
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let out_base = host.lua.create_table().expect("table");
+    called::<()>(&mut host, &mut world, &base_script, out_base.clone()).expect("base fits");
+    let paid_base = BUDGET - host.shared.budget.get();
+    assert!(out_base.get::<bool>("reached").expect("reached"));
+
+    let out_full = host.lua.create_table().expect("table");
+    called::<()>(&mut host, &mut world, &setlist_script, out_full.clone()).expect("full fits");
+    let paid_full = BUDGET - host.shared.budget.get();
+    assert!(out_full.get::<bool>("reached").expect("reached"));
+    // 512 hash keys reinserted at GG_REINSERTED_INTERRUPTS (4) = 2,048 interrupts.
+    assert!(
+        paid_full.saturating_sub(paid_base) >= 512 * 4,
+        "LOP_SETLIST must pay for reinserted hash keys: base={paid_base}, full={paid_full}"
+    );
+
+    // Budget comfortably builds the hash keys and returns from `tail()`, but falls short of the
+    // 2,048-interrupt reinsertion owed inside `luaH_resizearray`. Immediate `gg_settle` must fail
+    // at `LOP_SETLIST` before the straight-line `out.reached = true` runs.
+    let tight = paid_base + 512;
+    assert!(tight < paid_full, "tight={tight}, paid_full={paid_full}");
+    let out_tight = host.lua.create_table().expect("table");
+    out_tight.set("reached", false).expect("set");
+    let ran = called_within::<()>(
+        &mut host,
+        &mut world,
+        &setlist_script,
+        out_tight.clone(),
+        tight,
+    );
+    assert!(over(&ran), "tight budget must fail at LOP_SETLIST: {ran:?}");
+    assert!(
+        !out_tight.get::<bool>("reached").expect("reached"),
+        "straight-line write after LOP_SETLIST must not execute after budget exhaustion"
+    );
+}
+
+/// `gg.room_at` returns a 3rd value (`roofed`) indicating whether the tile's enclosing room sits
+/// under a `TileWorld` with `room_roof: Some(...)`, `false` for unroofed rooms (`room_roof: None`
+/// or `TileMap`), and `nil` outdoors or on a door.
+#[test]
+fn room_at_reports_whether_room_is_roofed() {
+    use crate::{PathGrid, RoomRoof, Tile, TileGen, TileMap, TileWorld, Transform};
+
+    let mut world = World::default();
+    let mut tiles = TileWorld {
+        legend: vec![
+            Tile::new('#', 0).solid(),
+            Tile::new('+', 1),
+            Tile::new('R', 2),
+        ]
+        .into(),
+        room_roof: Some(RoomRoof::new('R')),
+        ..TileWorld::default()
+    };
+    for (x, y) in (0..=3).flat_map(|x| (0..=3).map(move |y| (x, y))) {
+        if x == 0 || x == 3 || y == 0 || y == 3 {
+            let wall = if [x, y] == [3, 1] { '+' } else { '#' };
+            tiles.set(None::<&TileGen>, [x, y], wall);
+        }
+    }
+    let grid = PathGrid {
+        doors: "+".into(),
+        ..PathGrid::default()
+    };
+    let entity = world.spawn((Transform::IDENTITY, tiles, grid.clone()));
+    let mut host = Host::new(None).expect("Luau starts");
+
+    let ask = "local x, y = ... return gg.room_at(gg.tile_middle(x, y))";
+    let (name, count, roofed): (Option<String>, Option<u32>, Option<bool>) =
+        called(&mut host, &mut world, ask, (1, 1)).expect("in roofed room");
+    assert!(name.is_some());
+    assert_eq!(count, Some(4));
+    assert_eq!(roofed, Some(true));
+
+    let (door_name, door_count, door_roofed): (Option<String>, Option<u32>, Option<bool>) =
+        called(&mut host, &mut world, ask, (3, 1)).expect("on door");
+    assert_eq!((door_name, door_count, door_roofed), (None, None, None));
+
+    let (out_name, out_count, out_roofed): (Option<String>, Option<u32>, Option<bool>) =
+        called(&mut host, &mut world, ask, (5, 5)).expect("outdoors");
+    assert_eq!((out_name, out_count, out_roofed), (None, None, None));
+
+    // Clearing `room_roof` flips the 3rd return value to `false`.
+    world.get_mut::<TileWorld>(entity).expect("tw").room_roof = None;
+    let (name, count, roofed): (Option<String>, Option<u32>, Option<bool>) =
+        called(&mut host, &mut world, ask, (1, 1)).expect("in unroofed room");
+    assert!(name.is_some());
+    assert_eq!(count, Some(4));
+    assert_eq!(roofed, Some(false));
+
+    // A `TileMap` (no `TileWorld`) reports `roofed == false`.
+    world.despawn(entity).expect("despawned");
+    let map = TileMap {
+        tiles: vec![
+            "####".to_owned(),
+            "#..+".to_owned(),
+            "#..#".to_owned(),
+            "####".to_owned(),
+        ],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)].into(),
+        ..TileMap::default()
+    };
+    world.spawn((Transform::IDENTITY, map, grid));
+    let (name, count, roofed): (Option<String>, Option<u32>, Option<bool>) =
+        called(&mut host, &mut world, ask, (1, 1)).expect("in TileMap room");
+    assert!(name.is_some());
+    assert_eq!(count, Some(4));
+    assert_eq!(roofed, Some(false));
 }

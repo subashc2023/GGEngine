@@ -7458,3 +7458,370 @@ fn entities_and_entity_cap_children_with_cache_isolation() {
     assert_eq!(one_exact["children"], json!(child_ids));
     assert!(one_exact.get("children_more").is_none());
 }
+
+/// `step` and held `input` count ticks run (`Stepper::ran`), not world tick numbers, so a
+/// `jump_to` forward or backward (as when a joiner takes its host's world) resolves neither early
+/// nor late and projects the hold's barrier into the jumped tick numbering.
+#[test]
+fn step_and_held_input_track_ticks_run_across_jump_to() {
+    let (mut api, session) = started("Api JumpTo");
+    let mut cx = Context::seeded(11);
+    let mut stack = Stack::default();
+    let mut stepper = Stepper::default();
+    stepper.pause();
+
+    let client = thread::spawn(move || {
+        let mut client = Client::connect(&session, "test", DEADLINE).expect("connects");
+        // 1. `step` across a forward jump (must not answer early) and a backward jump (must not
+        //    answer late).
+        let stepped: Status = client
+            .call_as("step", json!({"ticks": 4}))
+            .expect("stepped across jump_to");
+        // 2. Resume so held `input` runs in real time with frames owing 3 ticks each, then hold
+        //    KeyW for 4 ticks across both a forward and a backward `jump_to`.
+        let _: Status = client.call_as("resume", ()).expect("resumed");
+        let events = json!([{"key": {"key": "KeyW", "pressed": true}}]);
+        let held_fwd: Status = client
+            .call_as("input", json!({"events": events, "hold": 4}))
+            .expect("held across forward jump");
+        let held_back: Status = client
+            .call_as("input", json!({"events": events, "hold": 4}))
+            .expect("held across backward jump");
+        (stepped, held_fwd, held_back)
+    });
+
+    let mut phase = 0u8;
+    let mut step_ran_ticks = 0u64;
+    let mut w_down_ticks = 0u64;
+    let mut jumped_step_fwd = false;
+    let mut jumped_step_back = false;
+    let mut jumped_hold_fwd = false;
+    let mut jumped_hold_back = false;
+    let start = Instant::now();
+    while !client.is_finished() {
+        assert!(start.elapsed() < DEADLINE, "client hung across jump_to");
+        api.serve(&mut cx, &mut stack, &mut stepper);
+        // Track phase transitions once the client has issued each request.
+        if phase == 0 && !api.steps.is_empty() {
+            phase = 1;
+        } else if phase == 1 && api.steps.is_empty() {
+            phase = 2;
+        } else if phase == 2 && !api.holds.is_empty() {
+            phase = 3;
+        } else if phase == 3 && api.holds.is_empty() {
+            phase = 4;
+        } else if phase == 4 && !api.holds.is_empty() {
+            phase = 5;
+        }
+        // Step one tick per frame during phase 1 (via `took`) so jumps happen cleanly between
+        // ticks; owe 3 ticks per frame during holds to prove barrier projection stops on the exact
+        // 4th tick.
+        let dt = if phase <= 1 { Tick::DT } else { Tick::DT * 3 };
+        let ran = stepper.step(
+            dt,
+            |_| {
+                if phase == 1 {
+                    step_ran_ticks += 1;
+                }
+                if cx.input().key_down(Key::KeyW) {
+                    w_down_ticks += 1;
+                }
+                true
+            },
+            || {
+                if phase == 1 {
+                    Tick::DT * 2
+                } else {
+                    Duration::ZERO
+                }
+            },
+        );
+        if phase == 1 && !jumped_step_fwd && ran > 0 {
+            jumped_step_fwd = true;
+            stepper.jump_to(500);
+        } else if phase == 1 && jumped_step_fwd && !jumped_step_back && step_ran_ticks >= 2 {
+            jumped_step_back = true;
+            stepper.jump_to(2);
+        } else if phase == 3 && !jumped_hold_fwd && ran > 0 {
+            jumped_hold_fwd = true;
+            stepper.jump_to(1000);
+        } else if phase == 5 && !jumped_hold_back && ran > 0 {
+            jumped_hold_back = true;
+            stepper.jump_to(5);
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let (stepped, held_fwd, held_back) = client.join().expect("client finished");
+    assert!(jumped_step_fwd && jumped_step_back);
+    assert!(jumped_hold_fwd && jumped_hold_back);
+    assert_eq!(step_ran_ticks, 4, "step ran exactly 4 ticks across jumps");
+    // After 2 ticks ran, jumped to 2, then 2 remaining ticks ran -> world tick 4.
+    assert_eq!(stepped.ticks, 4);
+    assert_eq!(
+        w_down_ticks, 8,
+        "two 4-tick holds kept KeyW down for exactly 8 ticks across jumps"
+    );
+    assert!(held_fwd.ticks >= 1000, "forward jump tick preserved");
+    assert!(
+        held_back.ticks < 100,
+        "backward jump tick preserved: {}",
+        held_back.ticks
+    );
+    assert!(!cx.input().key_down(Key::KeyW));
+}
+
+/// A `jump_to` firing *between* `api.serve(...)` (which sets `stepper.barrier`) and
+/// `stepper.step(...)` — matching `main_loop::run_frame` running `net_turn` mid-frame — must
+/// neither stall (on a forward jump) nor overshoot (on a backward jump).
+#[test]
+fn held_input_barrier_survives_jump_to_between_serve_and_step() {
+    let (mut api, session) = started("Api MidFrame JumpTo");
+    let mut cx = Context::seeded(13);
+    let mut stack = Stack::default();
+    let mut stepper = Stepper::default();
+    // Start at tick 50 so a backward jump to 2 is well below the pre-jump tick number.
+    assert_eq!(stepper.step(Tick::DT * 8, |_| true, || Duration::ZERO), 8);
+    stepper.jump_to(50);
+
+    let client = thread::spawn(move || {
+        let mut client = Client::connect(&session, "test", DEADLINE).expect("connects");
+        let events = json!([{"key": {"key": "KeyW", "pressed": true}}]);
+        let fwd: Status = client
+            .call_as("input", json!({"events": events, "hold": 3}))
+            .expect("held across mid-frame forward jump");
+        let back: Status = client
+            .call_as("input", json!({"events": events, "hold": 3}))
+            .expect("held across mid-frame backward jump");
+        (fwd, back)
+    });
+
+    let mut stage = 0u8;
+    let mut fwd_jumped = false;
+    let mut back_jumped = false;
+    let mut fwd_down_ticks = 0u64;
+    let mut back_down_ticks = 0u64;
+    let start = Instant::now();
+    while !client.is_finished() {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "client hung across mid-frame jump_to"
+        );
+        api.serve(&mut cx, &mut stack, &mut stepper);
+        if stage == 0 && !api.holds.is_empty() {
+            stage = 1;
+            if !fwd_jumped {
+                fwd_jumped = true;
+                // Jump forward AFTER `api.serve` placed the barrier and BEFORE `stepper.step`.
+                stepper.jump_to(500);
+            }
+        } else if stage == 1 && api.holds.is_empty() {
+            stage = 2;
+        } else if stage == 2 && !api.holds.is_empty() {
+            stage = 3;
+            if !back_jumped {
+                back_jumped = true;
+                // Jump backward AFTER `api.serve` placed the barrier and BEFORE `stepper.step`.
+                stepper.jump_to(2);
+            }
+        }
+        // Owe 6 ticks per frame (greater than the 3-tick hold) so a stale barrier would
+        // immediately overshoot on backward jump or stall at 0 ticks on forward jump.
+        let ran = stepper.step(
+            Tick::DT * 6,
+            |_| {
+                if cx.input().key_down(Key::KeyW) {
+                    if stage == 1 {
+                        fwd_down_ticks += 1;
+                    } else if stage == 3 {
+                        back_down_ticks += 1;
+                    }
+                }
+                true
+            },
+            || Duration::ZERO,
+        );
+        if stage == 1 && fwd_down_ticks == 0 {
+            assert_eq!(ran, 3, "forward jump must not stall the barrier");
+        }
+        if stage == 3 && back_down_ticks == 0 {
+            assert_eq!(ran, 3, "backward jump must not overshoot the barrier");
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let (fwd, back) = client.join().expect("client finished");
+    assert!(fwd_jumped && back_jumped);
+    assert_eq!(
+        fwd_down_ticks, 3,
+        "forward jump held KeyW for exactly 3 ticks"
+    );
+    assert_eq!(
+        back_down_ticks, 3,
+        "backward jump held KeyW for exactly 3 ticks without overshooting"
+    );
+    assert_eq!(fwd.ticks, 503);
+    assert_eq!(back.ticks, 5);
+    assert!(!cx.input().key_down(Key::KeyW));
+}
+
+/// Held `input` resolves by wall-clock time when the world starts held (paused or unpaused, as
+/// behind a pause menu) or becomes held mid-hold, keeping `Api::is_idle` false while pending,
+/// leaving `stepper.barrier` unset so `main_loop` ticks nothing, and releasing held keys cleanly.
+#[test]
+fn held_input_resolves_in_wall_clock_time_when_world_is_frozen() {
+    let (mut api, session) = started("Api Frozen Hold");
+    let mut cx = Context::seeded(12);
+    let mut stack = Stack::default();
+    let mut stepper = Stepper::default();
+    // Stage 1: starts frozen via `hold_world(true)` while paused.
+    cx.hold_world(true);
+    stepper.pause();
+
+    let (stage_tx, stage_rx) = mpsc::channel::<u8>();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let client = thread::spawn(move || {
+        let mut client = Client::connect(&session, "test", DEADLINE).expect("connects");
+        let events = json!([{"key": {"key": "KeyW", "pressed": true}}]);
+        // Stage 1: world_held() + paused.
+        let s1: Status = client
+            .call_as("input", json!({"events": events, "hold": 2}))
+            .expect("held while world_held and paused");
+        stage_tx.send(1).expect("stage 1");
+        ready_rx.recv().expect("stage 2 ready");
+
+        // Stage 2: world_held() + unpaused (pause menu while running).
+        let _: Status = client.call_as("resume", ()).expect("resumed");
+        let s2: Status = client
+            .call_as("input", json!({"events": events, "hold": 2}))
+            .expect("held while world_held and unpaused");
+        stage_tx.send(2).expect("stage 2");
+        ready_rx.recv().expect("stage 3 ready");
+
+        // Stage 3: starts unfrozen, then freezes via `hold_world(true)` mid-hold.
+        let s3: Status = client
+            .call_as("input", json!({"events": events, "hold": 4}))
+            .expect("held across mid-hold hold_world");
+        stage_tx.send(3).expect("stage 3");
+        ready_rx.recv().expect("stage 4 ready");
+
+        // Stage 4: unfrozen again — returns to tick-counted holds.
+        let s4: Status = client
+            .call_as("input", json!({"events": events, "hold": 2}))
+            .expect("held after unfreezing");
+        (s1, s2, s3, s4)
+    });
+
+    let mut stage = 0u8;
+    let mut saw_not_idle_while_paused_hold = false;
+    let mut saw_unpaused_held_no_barrier = false;
+    let mut froze_mid_3 = false;
+    let mut ticks_at_freeze_3 = 0u64;
+    let mut ticks_after_stage_2 = 0u64;
+    let mut ticks_after_stage_3 = 0u64;
+    let mut stage_4_w_ticks = 0u64;
+    let start = Instant::now();
+    while !client.is_finished() {
+        assert!(start.elapsed() < DEADLINE, "frozen hold timed out");
+        while let Ok(done) = stage_rx.try_recv() {
+            stage = done;
+            match stage {
+                1 => {
+                    // Stage 2 keeps `hold_world(true)` while client resumes.
+                    ready_tx.send(()).expect("signal stage 2");
+                }
+                2 => {
+                    ticks_after_stage_2 = stepper.ran();
+                    // Stage 3 starts unfrozen.
+                    cx.hold_world(false);
+                    ready_tx.send(()).expect("signal stage 3");
+                }
+                3 => {
+                    ticks_after_stage_3 = stepper.ran();
+                    // Stage 4 unfreezes completely again.
+                    cx.hold_world(false);
+                    ready_tx.send(()).expect("signal stage 4");
+                }
+                _ => {}
+            }
+        }
+        api.serve(&mut cx, &mut stack, &mut stepper);
+        if stage == 0 && !api.holds.is_empty() {
+            assert!(
+                !api.is_idle(&stepper),
+                "wall-clock hold must keep Api::is_idle false while paused"
+            );
+            assert!(
+                matches!(api.holds[0].until, HoldUntil::Time(_)) && stepper.steps() == 0,
+                "frozen paused hold must use wall-clock time without queuing steps"
+            );
+            saw_not_idle_while_paused_hold = true;
+        }
+        if stage == 1 && !api.holds.is_empty() {
+            assert!(
+                matches!(api.holds[0].until, HoldUntil::Time(_)),
+                "frozen unpaused hold must use wall-clock time"
+            );
+            saw_unpaused_held_no_barrier = true;
+        }
+        if stage == 2 && froze_mid_3 && !api.holds.is_empty() {
+            assert!(
+                matches!(api.holds[0].until, HoldUntil::Time(_)),
+                "mid-hold freeze must convert pending hold to wall-clock time"
+            );
+        }
+        // Mirror `main_loop::run_frame`: skip ticks while `world_held` unless paused or a
+        // tick-counted hold places a barrier.
+        let has_tick_barrier = api
+            .holds
+            .iter()
+            .any(|holding| matches!(holding.until, HoldUntil::Ticks(_)));
+        let ran = if !cx.world_held() || stepper.paused() || has_tick_barrier {
+            stepper.step(
+                Tick::DT,
+                |_| {
+                    if stage == 3 && cx.input().key_down(Key::KeyW) {
+                        stage_4_w_ticks += 1;
+                    }
+                    true
+                },
+                || Duration::ZERO,
+            )
+        } else {
+            0
+        };
+        if stage == 2 && !froze_mid_3 && !api.holds.is_empty() && ran > 0 {
+            cx.hold_world(true);
+            ticks_at_freeze_3 = stepper.ran();
+            froze_mid_3 = true;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    let (s1, s2, s3, s4) = client.join().expect("client finished");
+    assert!(saw_not_idle_while_paused_hold);
+    assert!(saw_unpaused_held_no_barrier);
+    assert!(froze_mid_3);
+    assert_eq!(s1.ticks, 0, "stage 1 stepped no ticks while world_held");
+    assert!(s1.paused && s1.held.is_empty());
+    assert_eq!(
+        ticks_after_stage_2, 0,
+        "stage 2 stepped no ticks while world_held and unpaused"
+    );
+    assert_eq!(s2.ticks, 0);
+    assert!(!s2.paused && s2.held.is_empty());
+    assert_eq!(
+        ticks_after_stage_3, ticks_at_freeze_3,
+        "stage 3 stepped no further ticks after mid-hold freeze"
+    );
+    assert!(s3.held.is_empty());
+    assert_eq!(
+        stage_4_w_ticks, 2,
+        "stage 4 resumed normal 2-tick hold after unfreezing"
+    );
+    assert!(s4.ticks >= ticks_after_stage_3 + 2);
+    assert!(s4.held.is_empty());
+    assert!(!cx.input().key_down(Key::KeyW));
+    stepper.pause();
+    assert!(api.is_idle(&stepper), "idle again once holds finish");
+}

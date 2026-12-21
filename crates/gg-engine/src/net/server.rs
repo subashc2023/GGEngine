@@ -15,7 +15,7 @@
 //! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
-//! hello\tgg-server 10\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//! hello\tgg-server 11\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the client: its app, engine, build, layers,
 //!                                                      mods' data (its digest, `-` for none)
 //!                                                      and the port its packets come from
@@ -28,6 +28,8 @@
 //!                                                      ([`pack_world`](super::pack_world)), to
 //!                                                      `end`
 //! joined 1234                                        the client, once it has restored it
+//! n List([String("5f3c9a1e07b2d846"), String(...)])  the name the server gave an asset it added
+//!                                                      after the join, and its path (dev builds)
 //! ```
 //!
 //! A client sends its packets at each tick it runs, and again a tick's time after the last one.
@@ -90,7 +92,7 @@ use gg_core::Result;
 use gg_world::WorldInternal;
 use tracing::{info, warn};
 
-use super::handshake::{Hangup, Slot, Warnings};
+use super::handshake::{Hangup, RefusalBucket, Slot, Warnings};
 use super::link::Reads;
 use super::states::{Base, Limits, States, Wanted, Written, Wrote};
 use super::{
@@ -99,6 +101,8 @@ use super::{
 };
 use crate::World;
 use crate::args::{Conditions, Listen};
+#[cfg(feature = "dev")]
+use crate::assets::Counts;
 use crate::cells::{Cell, Seen, WorldCellsInternal};
 use crate::codes;
 use crate::layer::Commands;
@@ -107,7 +111,7 @@ use crate::recording::text;
 /// The hello's first part: the protocol and its version.
 ///
 /// A client's must match it. A change to the lines or the packets takes it to the next version.
-pub(super) const PROTOCOL: &str = "gg-server 10";
+pub(super) const PROTOCOL: &str = "gg-server 11";
 
 /// The most bytes of a client's inputs a server holds for ticks it hasn't applied: 1 MiB.
 ///
@@ -225,6 +229,11 @@ struct Remote {
     /// The connection's place among the handshakes under way, kept until the hello comes. So links
     /// before their hellos count against the caps ([`DIRECT`](super::handshake::DIRECT)).
     slot: Option<Slot>,
+    /// Shared refusal token bucket for pre-hello warnings from this connection.
+    refusals: Option<RefusalBucket>,
+    /// How many assets the server had when it last sent this client `n` lines.
+    #[cfg(feature = "dev")]
+    named: Counts,
     player: Option<u8>,
     owed: bool,
     /// Once its world has gone: when its link must have written the world by, and the time it was
@@ -253,6 +262,17 @@ struct Remote {
     /// Each is shared with the clients that saw the world alike against the same state.
     cells: BTreeSet<Cell>,
     texts: BTreeMap<u64, Arc<Base>>,
+}
+
+/// Why a client connection is dropped during [`Server::turn`].
+#[derive(Debug, PartialEq, Eq)]
+enum DropClient {
+    /// Lost or protocol error with a reason to log as `net.lost`.
+    Lost(String),
+    /// Already logged; carries the single refusal-bucket decision for `Remote::ended` (`Some(None)`
+    /// for post-hello unthrottled, `Some(Some(u))` for pre-hello granted with `u` unlogged, `None`
+    /// for pre-hello throttled).
+    Logged(Option<Option<u64>>),
 }
 
 impl Server {
@@ -341,6 +361,7 @@ impl Server {
             let number = self.numbered;
             self.numbered += 1;
             let clock = self.time.clone();
+            let bucket = self.accepted.bucket();
             let made = Hangup::of(&shaken.stream).and_then(|hangup| {
                 let link = Link::new(
                     shaken.stream,
@@ -350,6 +371,7 @@ impl Server {
                     shaken.relayed,
                     clock,
                     CLIENT_READS,
+                    Some(bucket.clone()),
                 )?;
                 Ok((link, hangup))
             });
@@ -360,6 +382,9 @@ impl Server {
                     hangup,
                     hello: false,
                     slot: shaken.slot,
+                    refusals: Some(bucket),
+                    #[cfg(feature = "dev")]
+                    named: (0, 0, 0, 0),
                     player: None,
                     owed: false,
                     due: None,
@@ -389,6 +414,7 @@ impl Server {
             &self.data,
         ];
         let Self {
+            accepted,
             clients,
             buffer,
             conditions,
@@ -405,12 +431,14 @@ impl Server {
                 if lost.is_ok() && client.link.joined {
                     lost = match client.read_packet(packet, next) {
                         Some(()) => client.flooded(client.held + client.stream.len()),
-                        None => Err(Some("the client sent a packet that isn't one".to_owned())),
+                        None => Err(DropClient::Lost(
+                            "the client sent a packet that isn't one".to_owned(),
+                        )),
                     };
                 }
             }
             if let (Ok(()), Some(why)) = (&lost, gone) {
-                lost = Err(Some(why));
+                lost = Err(DropClient::Lost(why));
             }
             // A client has taken its world once its link holds nothing unsent, whatever it says:
             // then the link holds none of the world, and the client restores in its own time.
@@ -419,42 +447,61 @@ impl Server {
                     client.due = None;
                 } else if now >= due {
                     let time = time.as_secs_f64();
-                    lost = Err(Some(format!(
+                    lost = Err(DropClient::Lost(format!(
                         "it didn't take its world within {time:.1} s of the world going"
                     )));
                 }
             }
             match lost {
                 Ok(()) => return true,
-                Err(Some(why)) => warn!(
-                    code = codes::NET_LOST.as_str(),
-                    player = client.player,
-                    "Lost a client: {why}"
-                ),
-                Err(None) => {}
+                Err(DropClient::Lost(why)) => {
+                    let log = if client.hello {
+                        Some(None)
+                    } else {
+                        accepted.refused().map(Some)
+                    };
+                    if let Some(unlogged) = log {
+                        warn!(
+                            code = codes::NET_LOST.as_str(),
+                            player = client.player,
+                            unlogged,
+                            "Lost a client: {why}"
+                        );
+                        client.ended(unlogged);
+                    }
+                }
+                Err(DropClient::Logged(log)) => {
+                    if let Some(unlogged) = log {
+                        client.ended(unlogged);
+                    }
+                }
             }
-            client.ended();
             false
         });
         for at in 0..clients.len() {
             if clients[at].hello && clients[at].player.is_none() {
                 let taken = |player: u8| clients.iter().any(|client| client.player == Some(player));
                 match (0..=u8::MAX).find(|&player| !taken(player)) {
-                    Some(player) => clients[at].player = Some(player),
+                    Some(player) => {
+                        clients[at].player = Some(player);
+                        clients[at].slot = None;
+                    }
                     None => {
                         let why = "the server has as many players as it can";
-                        warn!(
-                            code = codes::NET_REFUSED.as_str(),
-                            "Refused a client: {why}"
-                        );
-                        #[expect(
-                            clippy::let_underscore_must_use,
-                            reason = "the client is refused and its link closes, whether or not the line went"
-                        )]
-                        let _ = clients[at].link.send(format!("refused {why}\n"));
-                        clients[at].hangup.refused = true;
-                        clients[at].owed = false;
-                        clients[at].ended();
+                        let log = accepted.refused();
+                        if let Some(unlogged) = log {
+                            warn!(
+                                code = codes::NET_REFUSED.as_str(),
+                                unlogged, "Refused a client: {why}"
+                            );
+                        }
+                        let client = &mut clients[at];
+                        let slot = client.slot.take();
+                        client.link.refuse_with_slot(why, &mut client.hangup, slot);
+                        client.owed = false;
+                        if let Some(unlogged) = log {
+                            client.ended(Some(unlogged));
+                        }
                     }
                 }
             }
@@ -558,14 +605,32 @@ impl Server {
                 return;
             }
             self.held_back = 0;
-            self.send_packed(&alike, &seen, size, packed, next);
+            #[cfg(feature = "dev")]
+            let assets = world.assets().counts();
+            self.send_packed(
+                &alike,
+                &seen,
+                size,
+                packed,
+                next,
+                #[cfg(feature = "dev")]
+                assets,
+            );
             return;
         }
     }
 
     /// Sends the clients numbered `alike`, which see `seen`, the world `packed`, whose text has
     /// `size` bytes, and gives them their time to take it ([`send_world`](Self::send_world)).
-    fn send_packed(&mut self, alike: &[u64], seen: &Seen, size: usize, packed: String, next: u64) {
+    fn send_packed(
+        &mut self,
+        alike: &[u64],
+        seen: &Seen,
+        size: usize,
+        packed: String,
+        next: u64,
+        #[cfg(feature = "dev")] assets: Counts,
+    ) {
         let packed = Arc::new(packed);
         let mebibytes = packed.len() as f64 / f64::from(1 << 20);
         let time = self.join + self.join_per_mib.mul_f64(mebibytes);
@@ -581,6 +646,10 @@ impl Server {
             client.texts.clear();
             client.cells.clone_from(&seen.cells.cells_in);
             (client.next, client.newest, client.lead, client.have) = (next, None, 0, None);
+            #[cfg(feature = "dev")]
+            {
+                client.named = assets;
+            }
             let port = client.link.port();
             let link = &mut client.link;
             let sent = (link.send(format!("world {next} {player} {port} {size}\n")))
@@ -622,13 +691,8 @@ impl Server {
                 player = client.player,
                 "Refused a client: {why}"
             );
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the client is refused and its link closes, whether or not the line went"
-            )]
-            let _ = client.link.send(format!("refused {why}\n"));
-            client.hangup.refused = true;
-            client.ended();
+            client.link.refuse(&why, &mut client.hangup);
+            client.ended(None);
             false
         });
     }
@@ -698,6 +762,29 @@ impl Server {
     /// takes the clients from another place each time, so those it skips are others each time.
     pub(crate) fn end_tick(&mut self, tick: u64, world: &mut World) {
         self.send_written(None);
+        #[cfg(feature = "dev")]
+        {
+            let counts = world.assets().counts();
+            for client in &mut self.clients {
+                if !(client.link.joined && client.player.is_some()) || client.named == counts {
+                    continue;
+                }
+                let mut text = String::new();
+                for (name, path) in world.assets().named_from(client.named) {
+                    text.push_str("n ");
+                    text::write_named(&mut text, name, path);
+                    text.push('\n');
+                }
+                client.named = counts;
+                if !text.is_empty() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a failed write loses the client at the next turn"
+                    )]
+                    let _ = client.link.send(text);
+                }
+            }
+        }
         let joined = |client: &&Remote| client.link.joined && client.player.is_some();
         if tick.is_multiple_of(STATES) && self.clients.iter().any(|client| joined(&client)) {
             if self.states.idle() {
@@ -872,6 +959,16 @@ impl Server {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn client_count(&self) -> usize {
+        self.clients.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn refusals_logged(&self) -> u64 {
+        self.accepted.refusals_logged()
+    }
+
     /// Logs, as the run ends, each client's link ([`Link::ended`]) and what the server sent.
     ///
     /// What the server sent is logged as `net.served`:
@@ -883,7 +980,11 @@ impl Server {
     ///   ticks after.
     pub(crate) fn ended(&self) {
         for client in &self.clients {
-            client.ended();
+            if client.hello {
+                client.ended(None);
+            } else if let Some(unlogged) = self.accepted.refused() {
+                client.ended(Some(unlogged));
+            }
         }
         let [
             worlds,
@@ -916,12 +1017,12 @@ impl Server {
 }
 
 impl Remote {
-    fn ended(&self) {
+    fn ended(&self, unlogged: Option<u64>) {
         let whose = match self.player {
             Some(player) => format!("player {player}'s client"),
             None => "a client".to_owned(),
         };
-        self.link.ended(&whose);
+        self.link.ended(&whose, unlogged);
     }
 
     /// Takes `line` from the client; `next` is the next tick to run.
@@ -938,40 +1039,43 @@ impl Remote {
         line: &str,
         ours: [&str; 6],
         next: u64,
-    ) -> std::result::Result<(), Option<String>> {
+    ) -> std::result::Result<(), DropClient> {
         let (kind, rest) = line.split_once([' ', '\t']).unwrap_or((line, ""));
         match kind {
             // The client's writing thread says it's there.
             "k" => Ok(()),
-            "at" => self.link.at(rest).map_err(Some),
-            "heard" => self.link.echoed(rest).map_err(Some),
+            "at" => self.link.at(rest).map_err(DropClient::Lost),
+            "heard" => self.link.echoed(rest).map_err(DropClient::Lost),
             "hello" if !self.hello => match port_of(line, ours, "the server") {
                 Ok(port) => {
                     self.link.hello_came();
                     self.link.packets_from(port);
                     self.hello = true;
-                    self.slot = None;
                     self.owed = true;
                     Ok(())
                 }
                 Err(why) => {
-                    warn!(
-                        code = codes::NET_REFUSED.as_str(),
-                        "Refused a client: {why}"
-                    );
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "the client is refused and its link closes, whether or not the line went"
-                    )]
-                    let _ = self.link.send(format!("refused {why}\n"));
-                    self.hangup.refused = true;
-                    Err(None)
+                    let log = match &self.refusals {
+                        Some(bucket) => bucket.log().map(Some),
+                        None => Some(None),
+                    };
+                    if let Some(unlogged) = log {
+                        warn!(
+                            code = codes::NET_REFUSED.as_str(),
+                            unlogged, "Refused a client: {why}"
+                        );
+                    }
+                    let slot = self.slot.take();
+                    self.link.refuse_with_slot(&why, &mut self.hangup, slot);
+                    Err(DropClient::Logged(log))
                 }
             },
             "joined" => {
                 let ready = self.hello && !self.owed && self.player.is_some();
                 let Some(tick) = tick_of(rest).filter(|_| ready && !self.link.joined) else {
-                    return Err(Some("the client sent a `joined` that isn't one".to_owned()));
+                    return Err(DropClient::Lost(
+                        "the client sent a `joined` that isn't one".to_owned(),
+                    ));
                 };
                 self.link.joined = true;
                 info!(player = self.player, tick, "A client joined");
@@ -1002,7 +1106,7 @@ impl Remote {
                     self.held += bytes;
                     if read.is_none() || !near {
                         let preview = super::wire_preview(&stream);
-                        return Err(Some(format!(
+                        return Err(DropClient::Lost(format!(
                             "the client sent inputs that aren't, or for a tick too far on: \
                              {preview}"
                         )));
@@ -1012,7 +1116,7 @@ impl Remote {
             }
             _ => {
                 let preview = super::wire_preview(line);
-                Err(Some(format!(
+                Err(DropClient::Lost(format!(
                     "the client sent a line that isn't one: {preview}"
                 )))
             }
@@ -1076,7 +1180,7 @@ impl Remote {
     ///
     /// A client with the session's code could otherwise make the server hold what it likes, for
     /// ticks up to [`AHEAD`] on.
-    fn flooded(&self, holds: usize) -> std::result::Result<(), Option<String>> {
+    fn flooded(&self, holds: usize) -> std::result::Result<(), DropClient> {
         if holds <= MAX_CLIENT_HELD {
             return Ok(());
         }
@@ -1088,7 +1192,7 @@ impl Remote {
             "Dropping a client: it sent {holds} bytes of inputs for ticks the server hasn't \
              applied, past the most it holds, {MAX_CLIENT_HELD}"
         );
-        Err(None)
+        Err(DropClient::Logged(Some(None)))
     }
 }
 
@@ -1184,7 +1288,12 @@ mod tests {
             if let Some(ticks) = self.stack.net_turn(&mut self.cx, self.stepper.ticks) {
                 self.stepper.jump_to(ticks);
             }
-            let owed = self.stack.paced(dt);
+            let mut owed = self.stack.paced(dt);
+            if self.stack.client_needs_tick(self.stepper.ticks)
+                && self.stepper.owed().saturating_add(owed) < Tick::DT
+            {
+                owed = Tick::DT.saturating_sub(self.stepper.owed());
+            }
             let Self {
                 stack,
                 cx,
@@ -1246,6 +1355,7 @@ mod tests {
             None,
             Clock::default(),
             CLIENT_READS,
+            None,
         )
         .expect("a link");
         link.hello_came();
@@ -1255,6 +1365,9 @@ mod tests {
             hangup,
             hello: true,
             slot: None,
+            refusals: None,
+            #[cfg(feature = "dev")]
+            named: (0, 0, 0, 0),
             player: Some(player),
             owed: true,
             due: None,
@@ -1595,6 +1708,7 @@ mod tests {
             None,
             Clock::default(),
             CLIENT_READS,
+            None,
         )
         .expect("a link");
         link.joined = true;
@@ -1604,6 +1718,9 @@ mod tests {
             hangup,
             hello: true,
             slot: None,
+            refusals: None,
+            #[cfg(feature = "dev")]
+            named: (0, 0, 0, 0),
             player: Some(0),
             owed: false,
             due: None,
@@ -1639,7 +1756,10 @@ mod tests {
         client.stream.clear();
         let half = format!("c 12 0 String(\"{}\")", "x".repeat(MAX_CLIENT_HELD / 2));
         assert!(client.read(&half, ours, next).is_ok());
-        assert_eq!(client.read(&half, ours, next), Err(None));
+        assert_eq!(
+            client.read(&half, ours, next),
+            Err(DropClient::Logged(Some(None)))
+        );
         assert!(logged.codes.try_iter().any(|code| code == "net.flooded"));
 
         // Whole ticks' inputs count until they apply.
@@ -1655,7 +1775,7 @@ mod tests {
         }
         assert_eq!(
             client.read(&more.replace("c 14", "c 15"), ours, next),
-            Err(None)
+            Err(DropClient::Logged(Some(None)))
         );
         let commands = |client: &Remote| client.inputs.values().flatten().count();
         assert_eq!(commands(&client), 2);
@@ -1666,7 +1786,7 @@ mod tests {
         let packet = packet("i - 10\nc 20 0 String(\"x\")\nt 20\n");
         assert!(flooded.read_packet(&packet, next).is_some());
         let holds = flooded.held + flooded.stream.len();
-        assert_eq!(flooded.flooded(holds), Err(None));
+        assert_eq!(flooded.flooded(holds), Err(DropClient::Logged(Some(None))));
     }
 
     /// A server reads its client's lines, and its packets once opened, without a panic at any
@@ -1690,6 +1810,7 @@ mod tests {
             None,
             Clock::default(),
             CLIENT_READS,
+            None,
         )
         .expect("a link");
         link.joined = true;
@@ -1699,6 +1820,9 @@ mod tests {
             hangup,
             hello: true,
             slot: None,
+            refusals: None,
+            #[cfg(feature = "dev")]
+            named: (0, 0, 0, 0),
             player: Some(1),
             owed: false,
             due: None,
@@ -1933,6 +2057,7 @@ mod tests {
             None,
             Clock::default(),
             CLIENT_READS,
+            None,
         )
         .expect("a link");
         link.joined = true;
@@ -1943,6 +2068,9 @@ mod tests {
             hangup,
             hello: true,
             slot: None,
+            refusals: None,
+            #[cfg(feature = "dev")]
+            named: (0, 0, 0, 0),
             player: Some(0),
             owed: false,
             due: None,
@@ -2333,6 +2461,7 @@ mod tests {
             None,
             Clock::default(),
             CLIENT_READS,
+            None,
         )
         .expect("a link");
         let mut client = Remote {
@@ -2341,6 +2470,9 @@ mod tests {
             hangup,
             hello: true,
             slot: None,
+            refusals: None,
+            #[cfg(feature = "dev")]
+            named: (0, 0, 0, 0),
             player: Some(0),
             owed: false,
             due: None,
@@ -2357,7 +2489,10 @@ mod tests {
         let ours = [""; 6];
         assert_eq!(client.read("heard 0123456789abcdef", ours, 10), Ok(()));
         let why = "the other end's `heard` isn't one: heard 12".to_owned();
-        assert_eq!(client.read("heard 12", ours, 10), Err(Some(why)));
+        assert_eq!(
+            client.read("heard 12", ours, 10),
+            Err(DropClient::Lost(why))
+        );
     }
 
     /// A client's `joined` is taken only once after its world has gone, with a valid tick.
@@ -2406,6 +2541,7 @@ mod tests {
             None,
             Clock::default(),
             CLIENT_READS,
+            None,
         )
         .expect("a link");
         let mut client = Remote {
@@ -2414,6 +2550,9 @@ mod tests {
             hangup,
             hello: false,
             slot: None,
+            refusals: None,
+            #[cfg(feature = "dev")]
+            named: (0, 0, 0, 0),
             player: None,
             owed: false,
             due: None,
@@ -2446,7 +2585,7 @@ mod tests {
         // After world is sent: malformed and oversized lines are rejected cleanly.
         client.owed = false;
         for bad in ["joined", "joined abc", "joined 9223372036854775808", &huge] {
-            let Err(Some(why)) = client.read(bad, ours, 10) else {
+            let Err(DropClient::Lost(why)) = client.read(bad, ours, 10) else {
                 panic!("accepted bad joined");
             };
             assert!(why.len() < 256, "bounded reason: {}", why.len());
@@ -2459,7 +2598,7 @@ mod tests {
 
         // Duplicate `joined` (normal or oversized) is rejected.
         for dup in ["joined 10", &huge] {
-            let Err(Some(why)) = client.read(dup, ours, 10) else {
+            let Err(DropClient::Lost(why)) = client.read(dup, ours, 10) else {
                 panic!("accepted duplicate joined");
             };
             assert!(why.len() < 256, "bounded reason: {}", why.len());
@@ -3505,5 +3644,1249 @@ mod tests {
             !codes.iter().any(|code| parted.contains(&code.as_str())),
             "{codes:?}"
         );
+    }
+
+    /// A full server (256 players) refuses additional clients and keeps both `net.refused` and
+    /// `net.traffic` within its refusal token bucket.
+    #[test]
+    fn a_full_server_rate_limits_refusals_within_the_bucket() {
+        use std::io::BufReader;
+        use std::net::TcpStream;
+
+        use super::super::MAX_LINE;
+        use super::super::handshake::WARNING_BURST;
+        use super::super::link::read_line;
+        use super::super::secure::{Opened, Sealer};
+
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+
+        // Occupy all 256 player slots (0..=255) with inert joined remotes.
+        let mut peers = Vec::with_capacity(256);
+        for player in 0..=u8::MAX {
+            let [other, (stream, keys)] = secure::linked();
+            let hangup = Hangup::of(&stream).expect("a hangup");
+            let mut link = Link::new(
+                stream,
+                Vec::new(),
+                keys,
+                true,
+                None,
+                Clock::default(),
+                CLIENT_READS,
+                None,
+            )
+            .expect("a link");
+            link.hello_came();
+            link.joined = true;
+            server.clients.push(Remote {
+                number: u64::from(player),
+                link,
+                hangup,
+                hello: true,
+                slot: None,
+                refusals: None,
+                #[cfg(feature = "dev")]
+                named: (0, 0, 0, 0),
+                player: Some(player),
+                owed: false,
+                due: None,
+                inputs: BTreeMap::new(),
+                next: 0,
+                stream: String::new(),
+                held: 0,
+                newest: None,
+                lead: 0,
+                have: None,
+                cells: BTreeSet::new(),
+                texts: BTreeMap::new(),
+            });
+            peers.push(other);
+        }
+
+        let valid_hello = super::super::hello(PROTOCOL, "Tested", BUILD, "", "-", 1);
+        let start = Instant::now();
+        let mut next = 0u64;
+        for _ in 0..20 {
+            let mut stream = TcpStream::connect(address).expect("connected");
+            let keys = Arc::new(
+                secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake"),
+            );
+            let mut sealer = Sealer::new(Arc::clone(&keys));
+            stream
+                .set_read_timeout(Some(super::super::LOST))
+                .expect("a timeout");
+            sealer
+                .write(&mut stream, valid_hello.as_bytes())
+                .expect("said hello");
+            let reader = thread::spawn(move || {
+                let mut reading = Opened::new(BufReader::new(&stream), keys);
+                let mut last = String::new();
+                while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
+                    last = line;
+                    if last.starts_with("refused ") {
+                        break;
+                    }
+                }
+                last
+            });
+            let wait = Instant::now();
+            while !reader.is_finished() {
+                assert!(wait.elapsed() < Duration::from_secs(5), "never refused");
+                let _ = server.turn(next);
+                next += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
+            let last = reader.join().expect("reader thread");
+            assert!(
+                last.starts_with("refused ") && last.contains("as many players"),
+                "expected server-full refusal, got {last:?}"
+            );
+        }
+        drop(peers);
+
+        let elapsed = start.elapsed().as_secs() as usize;
+        let bucket_logged = server.refusals_logged() as usize;
+        let codes: Vec<_> = logged.codes.try_iter().collect();
+        let warnings = codes
+            .iter()
+            .filter(|code| matches!(code.as_str(), "net.refused" | "net.lost" | "net.bad_line"))
+            .count();
+        let traffic = codes
+            .iter()
+            .filter(|code| code.as_str() == "net.traffic")
+            .count();
+        let cap = WARNING_BURST as usize + elapsed + 2;
+        assert!(
+            bucket_logged >= WARNING_BURST as usize && bucket_logged <= cap,
+            "server-full flood consumed {bucket_logged} bucket tokens (expected {}..={cap})",
+            WARNING_BURST
+        );
+        assert!(
+            warnings <= cap && traffic <= cap,
+            "server-full flood logged {warnings} warnings and {traffic} traffic lines (cap {cap} each)"
+        );
+    }
+
+    /// Each pre-hello lost, bad-hello refused, or server-full refused client consumes exactly 1
+    /// token from the shared `RefusalBucket` (reused for both its warning and `ended` traffic log).
+    #[test]
+    fn a_pre_hello_lost_or_refused_client_consumes_one_refusal_token() {
+        use std::io::BufReader;
+        use std::net::TcpStream;
+
+        use super::super::MAX_LINE;
+        use super::super::link::read_line;
+        use super::super::secure::{Opened, Sealer};
+
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        let mut next = 0u64;
+
+        let connect_and_send = |payload: &[u8]| {
+            let mut stream = TcpStream::connect(address).expect("connected");
+            let keys = Arc::new(
+                secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake"),
+            );
+            let mut sealer = Sealer::new(Arc::clone(&keys));
+            stream
+                .set_read_timeout(Some(super::super::LOST))
+                .expect("a timeout");
+            sealer.write(&mut stream, payload).expect("sent");
+            (stream, keys)
+        };
+
+        // 1. Pre-hello lost (bogus line): consumes exactly 1 token.
+        {
+            let (stream, keys) = connect_and_send(b"junk-pre-hello\n");
+            let reader = thread::spawn(move || {
+                let mut reading = Opened::new(BufReader::new(&stream), keys);
+                while let Ok(Some(_)) = read_line(&mut reading, MAX_LINE) {}
+            });
+            let wait = Instant::now();
+            while !reader.is_finished() || server.client_count() > 0 {
+                assert!(wait.elapsed() < Duration::from_secs(5), "never dropped");
+                let _ = server.turn(next);
+                next += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
+            reader.join().expect("reader finished");
+            assert_eq!(
+                server.refusals_logged(),
+                1,
+                "pre-hello lost client must consume exactly 1 token"
+            );
+        }
+
+        // 2. Pre-hello bad hello refusal: consumes exactly 1 token (total = 2).
+        {
+            let bad_hello = super::super::hello(PROTOCOL, "Tested", "other-build", "", "-", 1);
+            let (stream, keys) = connect_and_send(bad_hello.as_bytes());
+            let reader = thread::spawn(move || {
+                let mut reading = Opened::new(BufReader::new(&stream), keys);
+                let mut last = String::new();
+                while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
+                    last = line;
+                    if last.starts_with("refused ") {
+                        break;
+                    }
+                }
+                last
+            });
+            let wait = Instant::now();
+            while !reader.is_finished() || server.client_count() > 0 {
+                assert!(wait.elapsed() < Duration::from_secs(5), "never refused");
+                let _ = server.turn(next);
+                next += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
+            let last = reader.join().expect("reader finished");
+            assert!(last.starts_with("refused "), "got {last:?}");
+            assert_eq!(
+                server.refusals_logged(),
+                2,
+                "pre-hello bad-hello refusal must consume exactly 1 token"
+            );
+        }
+
+        // 3. Server-full refusal: fill all 256 player slots, then refuse 1 client -> exactly +1.
+        let mut peers = Vec::with_capacity(256);
+        for player in 0..=u8::MAX {
+            let (client, peer) = owed(u64::from(player) + 1000, player);
+            server.clients.push(client);
+            peers.push(peer);
+        }
+        {
+            let valid_hello = super::super::hello(PROTOCOL, "Tested", BUILD, "", "-", 1);
+            let (stream, keys) = connect_and_send(valid_hello.as_bytes());
+            let reader = thread::spawn(move || {
+                let mut reading = Opened::new(BufReader::new(&stream), keys);
+                let mut last = String::new();
+                while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
+                    last = line;
+                    if last.starts_with("refused ") {
+                        break;
+                    }
+                }
+                last
+            });
+            let wait = Instant::now();
+            while !reader.is_finished() || server.client_count() > 256 {
+                assert!(
+                    wait.elapsed() < Duration::from_secs(5),
+                    "never refused full"
+                );
+                let _ = server.turn(next);
+                next += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
+            let last = reader.join().expect("reader finished");
+            assert!(last.contains("as many players"), "got {last:?}");
+            assert_eq!(
+                server.refusals_logged(),
+                3,
+                "server-full refusal must consume exactly 1 token"
+            );
+        }
+        drop(peers);
+    }
+
+    /// A client reading a server state keeps log-vacant entity slots out of the free list so its
+    /// predicted spawns take the exact same slots as the server's without misprediction.
+    #[test]
+    fn a_client_spawns_into_the_same_slots_as_a_server_with_log_vacant_slots() {
+        #[derive(Clone, Copy, Debug, Reflect)]
+        struct SpawnOne {
+            player: u8,
+            marker: u32,
+        }
+
+        struct Spawner;
+        impl crate::Layer for Spawner {
+            fn ticks(&mut self) -> Option<Ticks> {
+                Some(applying(
+                    Vec::new(),
+                    |world, _, commands: &mut Vec<SpawnOne>| {
+                        for SpawnOne { marker, .. } in commands.drain(..) {
+                            world.spawn((
+                                Transform {
+                                    translation: DVec3::new(f64::from(marker), 0.0, 0.0),
+                                    ..Transform::IDENTITY
+                                },
+                                Score {
+                                    points: [marker, 0],
+                                },
+                            ));
+                        }
+                    },
+                ))
+            }
+        }
+
+        let _real_time = crate::testing::real_time();
+        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+        let mut server = Node::of(&serve, Context::seeded(1), Spawner);
+        let address = server.server().listening.expect("listening").to_string();
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let mut clients = [Node::of(&connect, Context::seeded(2), Spawner)];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+
+        // After join, create four entities (the fourth carrying a Transform so state hashes
+        // change) and delete the first three through `apply_edit` so the server holds three
+        // log-vacant slots.
+        let create = || crate::ecs::Operation::Create {
+            entity: None,
+            parent: None,
+            components: Vec::new(),
+        };
+        let keeper_op = crate::ecs::Operation::Create {
+            entity: None,
+            parent: None,
+            components: vec![(
+                "Transform".into(),
+                Transform {
+                    translation: DVec3::new(9.0, 0.0, 0.0),
+                    ..Transform::IDENTITY
+                }
+                .to_value(),
+            )],
+        };
+        let made = match server
+            .cx
+            .apply_edit(super::super::Edit::Apply {
+                author: "editor".to_owned(),
+                operations: vec![create(), create(), create(), keeper_op],
+            })
+            .expect("created")
+        {
+            super::super::Done::Applied(ids) => ids,
+            super::super::Done::Stepped(_) => panic!("an apply"),
+        };
+        let deletes = made[..3]
+            .iter()
+            .copied()
+            .map(|entity| crate::ecs::Operation::Delete { entity })
+            .collect();
+        server
+            .cx
+            .apply_edit(super::super::Edit::Apply {
+                author: "editor".to_owned(),
+                operations: deletes,
+            })
+            .expect("deleted");
+        assert!(
+            server.cx.world().keeps_ids(),
+            "server world holds log-vacant slots"
+        );
+
+        // Wait until the client corrects from a server state via `read_state`
+        // (`load_whole_keeping_vacant_within`) and mirrors the surviving keeper entity.
+        until(&mut server, &mut clients, |_, clients| {
+            clients[0]
+                .cx
+                .world()
+                .query::<&Transform>()
+                .any(|at| at.translation.x == 9.0)
+                && clients[0].client().corrected[0] > 0
+        });
+        let settled_after = server.stepper.ticks + 12;
+        until(&mut server, &mut clients, |server, clients| {
+            server.stepper.ticks >= settled_after && clients[0].client().settled(settled_after - 6)
+        });
+        let before_corrections = clients[0].client().corrected[0];
+
+        // Queue a spawn command on the client and let both server and client execute and settle it.
+        let queue = clients[0].stack.commands_of(0).expect("spawner commands");
+        queue
+            .push(
+                &SpawnOne {
+                    player: 0,
+                    marker: 42,
+                }
+                .to_value(),
+            )
+            .expect("queued");
+        let spawned_on = |node: &Node| -> Option<Entity> {
+            node.cx
+                .world()
+                .query::<(Entity, &Score)>()
+                .find(|(_, score)| score.points[0] == 42)
+                .map(|(entity, _)| entity)
+        };
+        until(&mut server, &mut clients, |server, clients| {
+            spawned_on(server).is_some() && spawned_on(&clients[0]).is_some()
+        });
+        let settle_at = server.stepper.ticks + 12;
+        until(&mut server, &mut clients, |server, clients| {
+            server.stepper.ticks >= settle_at && clients[0].client().settled(settle_at - 6)
+        });
+
+        let server_entity = spawned_on(&server).expect("server spawned");
+        let client_entity = spawned_on(&clients[0]).expect("client spawned");
+        assert!(
+            server_entity.slot() >= 4,
+            "expected spawn past the 3 log-vacant slots + keeper, got slot {}",
+            server_entity.slot()
+        );
+        assert_eq!(
+            client_entity, server_entity,
+            "client predicted spawn took a different slot than server"
+        );
+        assert_eq!(
+            clients[0].client().corrected[0],
+            before_corrections,
+            "client mispredicted spawn slot and needed a server correction"
+        );
+    }
+
+    /// A client joining a server that already holds undo-vacant slots preserves those vacant slots
+    /// during its initial `snapshot::restore_keeping_vacant` so its very first predicted spawn
+    /// picks the exact same slot as the server even before the first server state tick arrives.
+    #[test]
+    fn a_client_keeps_undo_vacant_slots_on_initial_join_before_first_state() {
+        #[derive(Clone, Copy, Debug, Reflect)]
+        struct SpawnOne {
+            player: u8,
+            marker: u32,
+        }
+
+        struct Spawner;
+        impl crate::Layer for Spawner {
+            fn ticks(&mut self) -> Option<Ticks> {
+                Some(applying(
+                    Vec::new(),
+                    |world, _, commands: &mut Vec<SpawnOne>| {
+                        for SpawnOne { marker, .. } in commands.drain(..) {
+                            world.spawn((
+                                Transform {
+                                    translation: DVec3::new(f64::from(marker), 0.0, 0.0),
+                                    ..Transform::IDENTITY
+                                },
+                                Score {
+                                    points: [marker, 0],
+                                },
+                            ));
+                        }
+                    },
+                ))
+            }
+        }
+
+        let _real_time = crate::testing::real_time();
+        let clock = Clock::driven();
+        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+        let mut server = Node::driven(&serve, Context::seeded(1), Spawner, clock.clone());
+        server.server().conditions = None;
+        let address = server.server().listening.expect("listening").to_string();
+
+        // Create four entities and delete the first three BEFORE the client connects so the
+        // server's initial joined world carries 3 log-vacant slots.
+        let create = || crate::ecs::Operation::Create {
+            entity: None,
+            parent: None,
+            components: Vec::new(),
+        };
+        let keeper_op = crate::ecs::Operation::Create {
+            entity: None,
+            parent: None,
+            components: vec![(
+                "Transform".into(),
+                Transform {
+                    translation: DVec3::new(9.0, 0.0, 0.0),
+                    ..Transform::IDENTITY
+                }
+                .to_value(),
+            )],
+        };
+        let made = match server
+            .cx
+            .apply_edit(super::super::Edit::Apply {
+                author: "editor".to_owned(),
+                operations: vec![create(), create(), create(), keeper_op],
+            })
+            .expect("created")
+        {
+            super::super::Done::Applied(ids) => ids,
+            super::super::Done::Stepped(_) => panic!("an apply"),
+        };
+        let deletes = made[..3]
+            .iter()
+            .copied()
+            .map(|entity| crate::ecs::Operation::Delete { entity })
+            .collect();
+        server
+            .cx
+            .apply_edit(super::super::Edit::Apply {
+                author: "editor".to_owned(),
+                operations: deletes,
+            })
+            .expect("deleted");
+        assert!(
+            server.cx.world().keeps_ids(),
+            "server world holds log-vacant slots before client joins"
+        );
+
+        // Connect and join without ticking the server so ZERO server states have been sent yet.
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let mut client = Node::driven(&connect, Context::seeded(2), Spawner, clock.clone());
+        client.client().conditions = None;
+        let start = Instant::now();
+        while !client.joined() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never joined");
+            clock.advance(Tick::DT);
+            if let Some(ticks) = server.stack.net_turn(&mut server.cx, server.stepper.ticks) {
+                server.stepper.jump_to(ticks);
+            }
+            if let Some(ticks) = client.stack.net_turn(&mut client.cx, client.stepper.ticks) {
+                client.stepper.jump_to(ticks);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        server.last = clock.now();
+        client.last = clock.now();
+        assert_eq!(
+            client.client().corrected[3],
+            0,
+            "must have taken 0 server states so far"
+        );
+
+        // Queue a spawn on the client right away and step 1 predicted client tick (still 0 states).
+        let queue = client.stack.commands_of(0).expect("spawner commands");
+        queue
+            .push(
+                &SpawnOne {
+                    player: 0,
+                    marker: 77,
+                }
+                .to_value(),
+            )
+            .expect("queued");
+        clock.advance(Tick::DT);
+        client.turn();
+        assert_eq!(
+            client.client().corrected[3],
+            0,
+            "still before any server state tick"
+        );
+
+        let spawned_on = |node: &Node| -> Option<Entity> {
+            node.cx
+                .world()
+                .query::<(Entity, &Score)>()
+                .find(|(_, score)| score.points[0] == 77)
+                .map(|(entity, _)| entity)
+        };
+        let predicted = spawned_on(&client).expect("client spawned immediately on tick 0");
+        assert!(
+            predicted.slot() >= 4,
+            "initial join must preserve the 3 log-vacant slots + keeper, got slot {}",
+            predicted.slot()
+        );
+
+        // Now run both server and client until the server executes and confirms the spawn:
+        // server must assign the exact same slot with zero corrections!
+        let start = Instant::now();
+        let mut spawned_at = None;
+        while spawned_at.is_none_or(|tick| !client.client().settled(tick)) {
+            assert!(start.elapsed() < Duration::from_secs(5), "never settled");
+            clock.advance(Tick::DT);
+            server.turn();
+            client.turn();
+            if spawned_at.is_none() && spawned_on(&server).is_some() {
+                spawned_at = Some(server.stepper.ticks);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let server_entity = spawned_on(&server).expect("server spawned");
+        assert_eq!(
+            predicted, server_entity,
+            "client's first spawn before any state must match server's slot and generation"
+        );
+        assert_eq!(
+            spawned_on(&client),
+            Some(server_entity),
+            "client kept the exact predicted entity after server state settled"
+        );
+    }
+
+    /// A client behind a server state with unapplied client commands catches up on both a short
+    /// (< Tick::DT) frame and a 60 Hz frame (~16.67 ms, leaving non-zero `stepper.owed`) via
+    /// `main_loop::run_frame`, presenting the post-catch-up world at `alpha == 1.0`.
+    #[test]
+    fn a_client_catches_up_behind_a_server_state_on_a_short_frame() {
+        struct MovingSprite;
+        impl crate::Layer for MovingSprite {
+            fn attach(&mut self, cx: &mut Context) {
+                cx.world_mut().spawn((
+                    Transform::IDENTITY,
+                    crate::Sprite::default(),
+                    Score { points: [0; 2] },
+                ));
+            }
+
+            fn ticks(&mut self) -> Option<Ticks> {
+                Some(applying(
+                    Vec::new(),
+                    |world, _, commands: &mut Vec<Command>| {
+                        for Command::Add { player, points } in commands.drain(..) {
+                            for (transform, score) in
+                                world.query_mut::<(&mut Transform, &mut Score)>()
+                            {
+                                score.points[usize::from(player)] += points;
+                                transform.translation.x += f64::from(points);
+                            }
+                        }
+                    },
+                ))
+            }
+        }
+
+        let drawn_x = |cx: &mut Context| -> f32 {
+            let mut extracted = crate::render_thread::Extracted::default();
+            let viewport = gg_renderer::Viewport {
+                origin: [0, 0],
+                size: [640, 360],
+            };
+            cx.extract(&mut extracted, viewport);
+            let transforms = extracted.draws.transforms();
+            assert_eq!(transforms.len(), 1, "one moving sprite");
+            transforms[0].w_axis.x
+        };
+
+        for (label, frame_dt, expect_nonzero_owed) in [
+            ("short 1 ms frame", Duration::from_millis(1), false),
+            ("60 Hz frame", Duration::from_nanos(16_666_667), true),
+        ] {
+            let _real_time = crate::testing::real_time();
+            let clock = Clock::driven();
+            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+            let mut server = Node::driven(&serve, Context::seeded(1), MovingSprite, clock.clone());
+            let address = server.server().listening.expect("listening").to_string();
+            let connect = Net::Connect(crate::args::Endpoint::Address(address));
+            let mut clients = [Node::driven(
+                &connect,
+                Context::seeded(2),
+                MovingSprite,
+                clock.clone(),
+            )];
+            until(&mut server, &mut clients, |_, clients| clients[0].joined());
+
+            // Queue a command on the client and step one tick so the command moves into
+            // `client.ours` and moves the sprite locally to x = 17.
+            clients[0].queue(Command::Add {
+                player: 0,
+                points: 17,
+            });
+            let start = Instant::now();
+            while clients[0].score() != [17, 0] {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "{label}: command never ticked"
+                );
+                clock.advance(Tick::DT);
+                clients[0].turn();
+            }
+            // Drop client->server input packets so the server advances past `client.stepper.ticks`
+            // without applying the client's command, while the server's states still reach client.
+            server.server().conditions = Some(Conditions { loss: 1.0, ..SLOW });
+            let start = Instant::now();
+            while !clients[0].stack.client_needs_tick(clients[0].stepper.ticks) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{label}: client never entered behind-state-with-commands condition"
+                );
+                clock.advance(Tick::DT);
+                server.turn();
+                if let Some(ticks) = clients[0]
+                    .stack
+                    .net_turn(&mut clients[0].cx, clients[0].stepper.ticks)
+                {
+                    clients[0].stepper.jump_to(ticks);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                !clients[0].client().holds_its_commands(),
+                "{label}: server state overwrote unapplied client command"
+            );
+            assert_eq!(clients[0].score(), [0, 0]);
+            assert!(clients[0].stack.client_needs_tick(clients[0].stepper.ticks));
+
+            // Stop any further server states from arriving during the single `run_frame` call.
+            clients[0].client().conditions = Some(Conditions { loss: 1.0, ..SLOW });
+            let client = &mut clients[0];
+            let before = client.stepper.ticks;
+            let before_ran = client.stepper.ran();
+            assert!(
+                crate::main_loop::run_frame(
+                    &mut client.stack,
+                    &mut client.cx,
+                    frame_dt,
+                    &mut client.stepper,
+                    None,
+                )
+                .is_none()
+            );
+            assert_eq!(
+                client.stepper.ticks,
+                before + 1,
+                "{label}: ran 1 catch-up tick"
+            );
+            assert_eq!(
+                client.stepper.ran(),
+                before_ran + 1,
+                "{label}: ran monotonic"
+            );
+            assert_eq!(
+                !client.stepper.owed().is_zero(),
+                expect_nonzero_owed,
+                "{label}: residual owed mismatch ({:?})",
+                client.stepper.owed()
+            );
+            assert!(
+                client.client().holds_its_commands(),
+                "{label}: commands reapplied"
+            );
+            assert_eq!(client.score(), [17, 0], "{label}: score restored");
+            assert_eq!(
+                drawn_x(&mut client.cx),
+                17.0,
+                "{label}: catch-up frame must draw at alpha == 1.0 (not interpolated toward uncorrected state)"
+            );
+        }
+    }
+
+    /// A client speaking the previous protocol (`gg-server 10`) is refused by a `gg-server 11`
+    /// server.
+    #[test]
+    fn a_client_on_gg_server_10_is_refused() {
+        use std::io::BufReader;
+        use std::net::TcpStream;
+
+        use super::super::MAX_LINE;
+        use super::super::link::read_line;
+        use super::super::secure::{Opened, Sealer};
+
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        let mut stream = TcpStream::connect(address).expect("connected");
+        let keys =
+            Arc::new(secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake"));
+        let mut sealer = Sealer::new(Arc::clone(&keys));
+        stream
+            .set_read_timeout(Some(super::super::LOST))
+            .expect("a timeout");
+        let old = super::super::hello("gg-server 10", "Tested", BUILD, "", "-", 1);
+        sealer
+            .write(&mut stream, old.as_bytes())
+            .expect("said hello");
+
+        let start = Instant::now();
+        let mut next = 0u64;
+        let mut reading = Opened::new(BufReader::new(&stream), keys);
+        // Pump the server until the old-protocol client is refused and reads the refusal line.
+        let server_thread = {
+            let mut refused = false;
+            while !refused {
+                assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+                let _ = server.turn(next);
+                next += 1;
+                if logged.codes.try_iter().any(|c| c == "net.refused") {
+                    refused = true;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            refused
+        };
+        assert!(server_thread);
+        let mut last = String::new();
+        while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
+            last = line;
+            if last.starts_with("refused ") {
+                break;
+            }
+        }
+        assert!(
+            last.starts_with("refused ")
+                && last.contains("gg-server 10")
+                && last.contains(PROTOCOL),
+            "expected protocol refusal mentioning gg-server 10 and {PROTOCOL}, got {last:?}"
+        );
+    }
+
+    /// A client takes asset names the server adds after the client joins (`n` lines), renames its
+    /// local texture table via `Context::name_also`, and reads subsequent server states referencing
+    /// that asset without warnings or desync.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_client_takes_names_the_server_adds_after_it_joins() {
+        #[derive(Default)]
+        struct ServerPainter {
+            stone: Option<crate::Texture>,
+        }
+
+        impl crate::Layer for ServerPainter {
+            fn load(&mut self, cx: &mut Context) -> Result<()> {
+                let root = cx.project.root.clone().expect("a root");
+                self.stone = Some(cx.add_texture("stone", root.join("assets/stone.png"))?);
+                Ok(())
+            }
+
+            fn attach(&mut self, cx: &mut Context) {
+                cx.world_mut().spawn(crate::Sprite {
+                    texture: self.stone,
+                    ..crate::Sprite::default()
+                });
+            }
+        }
+
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("server-post-join-names");
+        let png =
+            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+        let [ours, theirs] = ["server", "client"].map(|end| dir.0.join(end));
+        for root in [&ours, &theirs] {
+            fs::create_dir_all(root.join("assets")).expect("a directory");
+            for name in ["stone.png", "late.png"] {
+                fs::write(root.join("assets").join(name), &png).expect("a PNG");
+            }
+        }
+        let (stone, late) = ("5f3c9a1e07b2d846", "0a1b2c3d4e5f6071");
+        for (name, id) in [("stone", stone), ("late", late)] {
+            let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
+            let file = ours.join("assets").join(format!("{name}.png.meta"));
+            fs::write(file, meta.text()).expect("its ID file");
+        }
+
+        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+        let mut server = Node::of(
+            &serve,
+            Context::seeded(1).root(&ours),
+            ServerPainter::default(),
+        );
+        let address = server.server().listening.expect("listening").to_string();
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let mut cx = Context::seeded(2).root(&theirs);
+        cx.name_as([]);
+        let mut clients = [Node::of(&connect, cx, ServerPainter::default())];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+
+        let textured = |node: &Node, path: &str| {
+            let assets = node.cx.world().assets();
+            let texture = assets.texture(path)?;
+            assets.name(texture).map(str::to_owned)
+        };
+        assert_eq!(
+            textured(&clients[0], "assets/stone.png").as_deref(),
+            Some(stone)
+        );
+
+        // Add `late.png` on both ends AFTER join: server names it by `.meta` ID, client starts
+        // naming it by path. Server spawns a sprite referencing `late` so subsequent states name it.
+        let late_tex = server
+            .cx
+            .add_texture("late", ours.join("assets/late.png"))
+            .expect("server late texture");
+        clients[0]
+            .cx
+            .add_texture("late", theirs.join("assets/late.png"))
+            .expect("client late texture");
+        assert_eq!(
+            textured(&clients[0], "assets/late.png").as_deref(),
+            Some("assets/late.png")
+        );
+        server
+            .cx
+            .apply_edit(super::super::Edit::Apply {
+                author: "editor".to_owned(),
+                operations: vec![crate::ecs::Operation::Create {
+                    entity: None,
+                    parent: None,
+                    components: vec![(
+                        "Sprite".into(),
+                        crate::Sprite {
+                            texture: Some(late_tex),
+                            ..crate::Sprite::default()
+                        }
+                        .to_value(),
+                    )],
+                }],
+            })
+            .expect("spawned late sprite");
+
+        // Wait until the client takes the `n` rename and mirrors the new sprite cleanly.
+        until(&mut server, &mut clients, |_, clients| {
+            textured(&clients[0], "assets/late.png").as_deref() == Some(late)
+                && clients[0].cx.world().query::<&crate::Sprite>().count() == 2
+        });
+        assert_eq!(
+            clients[0].cx.world().hash(),
+            server.cx.world().hash(),
+            "client and server hashes match after post-join asset rename"
+        );
+        let codes: Vec<_> = logged.codes.try_iter().collect();
+        let bad = ["net.desync", "net.bad_state", "net.lost"];
+        assert!(
+            !codes.iter().any(|c| bad.contains(&c.as_str())),
+            "unexpected warnings: {codes:?}"
+        );
+    }
+
+    /// Hostile `n` lines (malformed, exceeding `MAX_CLIENT_NAMES`, or exceeding
+    /// `MAX_CLIENT_NAME_BYTES`) drop the client link cleanly.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_hostile_names_line_drops_the_client() {
+        use super::super::client::{MAX_CLIENT_NAME_BYTES, MAX_CLIENT_NAMES};
+        use super::super::link::Reads;
+
+        let _real_time = crate::testing::real_time();
+        let make_client = || {
+            let endpoint = crate::args::Endpoint::Address("127.0.0.1:1".to_owned());
+            let mut client =
+                Client::start(&endpoint, TESTED.code(), "Tested", BUILD, &[]).expect("started");
+            let [_other, (stream, keys)] = secure::linked();
+            let link = Link::new(
+                stream,
+                Vec::new(),
+                keys,
+                false,
+                None,
+                Clock::default(),
+                Reads::PEER,
+                None,
+            )
+            .expect("a link");
+            client.link = Some(link);
+            (client, _other)
+        };
+        let now = Instant::now();
+
+        // 1. Malformed `n` line drops the link.
+        {
+            let (mut client, _other) = make_client();
+            let _ = client.read("n not-a-quoted-pair", now);
+            assert!(client.link.is_none(), "malformed n line must drop client");
+        }
+
+        // 2. Exceeding `MAX_CLIENT_NAMES` across `n` lines drops the link.
+        {
+            let (mut client, _other) = make_client();
+            for i in 0..MAX_CLIENT_NAMES {
+                let mut line = String::from("n ");
+                text::write_named(&mut line, &format!("id{i}"), &format!("a/{i}.png"));
+                let _ = client.read(&line, now);
+                assert!(client.link.is_some(), "dropped early at {i}");
+            }
+            let _ = client.take_names();
+            let mut extra = String::from("n ");
+            text::write_named(&mut extra, "overflow", "a/overflow.png");
+            let _ = client.read(&extra, now);
+            assert!(
+                client.link.is_none(),
+                "exceeding MAX_CLIENT_NAMES must drop client"
+            );
+        }
+
+        // 3. Exceeding `MAX_CLIENT_NAME_BYTES` drops the link.
+        {
+            let (mut client, _other) = make_client();
+            let big_path = "p".repeat(16_384);
+            let mut dropped = false;
+            for i in 0..=(MAX_CLIENT_NAME_BYTES / big_path.len() + 2) {
+                let mut line = String::from("n ");
+                text::write_named(&mut line, &format!("id{i}"), &big_path);
+                let _ = client.read(&line, now);
+                if client.link.is_none() {
+                    dropped = true;
+                    break;
+                }
+            }
+            assert!(dropped, "exceeding MAX_CLIENT_NAME_BYTES must drop client");
+        }
+    }
+
+    /// A client defers tick asks (`quit`, `set_unsaved`) until an in-time server state passes
+    /// their tick, drops retracted asks when rollback re-execution no longer asks for them, and
+    /// still settles legitimate asks when unrelated remote-peer state changes cause non-matching
+    /// server hashes.
+    #[test]
+    fn a_client_follows_script_asks_only_once_its_predicted_tick_is_confirmed() {
+        use std::sync::atomic::Ordering;
+
+        /// Shared simulation: at `ask_at`, asks `quit` + `set_unsaved(true)` when `score.points[0]
+        /// == 0`. Optionally sets `score.points[0] = 1` at `block_at` (to retract the prediction on
+        /// server rollback) or increments `score.points[1]` every tick (modeling a moving remote
+        /// peer whose changes cause every server state hash to diverge from the client's).
+        struct Asking {
+            ask_at: Arc<std::sync::atomic::AtomicU64>,
+            block_at: Option<Arc<std::sync::atomic::AtomicU64>>,
+            remote_moves: bool,
+        }
+
+        impl crate::Layer for Asking {
+            fn attach(&mut self, cx: &mut Context) {
+                cx.world_mut().spawn(Score { points: [0; 2] });
+            }
+
+            fn ticks(&mut self) -> Option<Ticks> {
+                let ask_at = Arc::clone(&self.ask_at);
+                let block_at = self.block_at.clone();
+                let remote_moves = self.remote_moves;
+                Some(applying(Vec::<Command>::new(), move |world, tick, _| {
+                    if let Some(block_at) = &block_at
+                        && tick.number == block_at.load(Ordering::Acquire)
+                    {
+                        for score in world.query_mut::<&mut Score>() {
+                            score.points[0] = 1;
+                        }
+                    }
+                    if remote_moves {
+                        for score in world.query_mut::<&mut Score>() {
+                            score.points[1] += 1;
+                        }
+                    }
+                    if tick.number == ask_at.load(Ordering::Acquire) {
+                        let allowed = world
+                            .query::<&Score>()
+                            .next()
+                            .is_some_and(|score| score.points[0] == 0);
+                        if allowed {
+                            world.asks().quit = true;
+                            world.set_unsaved(true);
+                        }
+                    }
+                }))
+            }
+        }
+
+        let _real_time = crate::testing::real_time();
+
+        // Subcase A (Retracted): client predicts `quit` + `set_unsaved(true)` at `target` seeing
+        // `points[0] == 0`, then receives a server state from `block_at < target` setting
+        // `points[0] = 1`; rollback drops and re-runs `target` without asking, so neither fires.
+        {
+            let clock = Clock::driven();
+            let ask_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+            let block_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+            let mut server = Node::driven(
+                &serve,
+                Context::seeded(1),
+                Asking {
+                    ask_at: Arc::clone(&ask_at),
+                    block_at: Some(Arc::clone(&block_at)),
+                    remote_moves: false,
+                },
+                clock.clone(),
+            );
+            server.server().conditions = None;
+            let address = server.server().listening.expect("listening").to_string();
+            let connect = Net::Connect(crate::args::Endpoint::Address(address));
+            let mut clients = [Node::driven(
+                &connect,
+                Context::seeded(2),
+                Asking {
+                    ask_at: Arc::clone(&ask_at),
+                    block_at: None,
+                    remote_moves: false,
+                },
+                clock.clone(),
+            )];
+            clients[0].client().conditions = None;
+            // Wait until the client has joined and taken at least one state so the direct UDP
+            // path is already proven before we schedule `block` and `target`.
+            until(&mut server, &mut clients, |_, clients| {
+                clients[0].joined() && clients[0].client().corrected[3] > 0
+            });
+
+            let block = server.stepper.ticks.max(clients[0].stepper.ticks) + 4;
+            // Make `block` even so the server sends a state right after `block` (< `target`).
+            let block = block + (block % 2);
+            let target = block + 4;
+            block_at.store(block, Ordering::Release);
+            ask_at.store(target, Ordering::Release);
+
+            // Step ONLY the client past `target` while server stays behind `block`.
+            let start = Instant::now();
+            while clients[0].stepper.ticks <= target {
+                assert!(start.elapsed() < Duration::from_secs(5), "client stalled");
+                clock.advance(Tick::DT);
+                clients[0].turn();
+            }
+            assert!(
+                !clients[0].cx.exiting(),
+                "predicted quit must not fire eagerly"
+            );
+            assert!(
+                !clients[0].cx.unsaved(),
+                "predicted unsaved must not fire eagerly"
+            );
+
+            // Advance server just through `block` (1 tick per step) so state `S_{block}` arrives
+            // and rolls client back across `target` (`from = block + 1 <= target`).
+            let corrections_before = clients[0].client().corrected[0];
+            server.last = clock.now();
+            let start = Instant::now();
+            while clients[0].client().corrected[0] == corrections_before {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "client never corrected to blocking state"
+                );
+                clock.advance(Tick::DT);
+                if server.stepper.ticks <= block {
+                    server.turn();
+                } else {
+                    if let Some(ticks) = server.stack.net_turn(&mut server.cx, server.stepper.ticks)
+                    {
+                        server.stepper.jump_to(ticks);
+                    }
+                    server.last = clock.now();
+                }
+                if let Some(ticks) = clients[0]
+                    .stack
+                    .net_turn(&mut clients[0].cx, clients[0].stepper.ticks)
+                {
+                    clients[0].stepper.jump_to(ticks);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(clients[0].score()[0], 1, "rollback applied server block");
+
+            // Now let both run well past `target` so `settled(target)` becomes true.
+            server.last = clock.now();
+            clients[0].last = clock.now();
+            let done = target + 8;
+            let start = Instant::now();
+            while !clients[0].client().settled(done) {
+                assert!(start.elapsed() < Duration::from_secs(5), "never settled");
+                clock.advance(Tick::DT);
+                server.turn();
+                clients[0].turn();
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                !clients[0].cx.exiting(),
+                "retracted predicted quit must stay dropped after server correction"
+            );
+            assert!(
+                !clients[0].cx.unsaved(),
+                "retracted predicted unsaved must stay dropped after server correction"
+            );
+        }
+
+        // Subcase B (Confirmed on matching state): server and client agree on `target`; asks
+        // stay deferred until an in-time server state passes `target`, then both apply.
+        {
+            let ask_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+            let mut server = Node::of(
+                &serve,
+                Context::seeded(1),
+                Asking {
+                    ask_at: Arc::clone(&ask_at),
+                    block_at: None,
+                    remote_moves: false,
+                },
+            );
+            let address = server.server().listening.expect("listening").to_string();
+            let connect = Net::Connect(crate::args::Endpoint::Address(address));
+            let mut clients = [Node::of(
+                &connect,
+                Context::seeded(2),
+                Asking {
+                    ask_at: Arc::clone(&ask_at),
+                    block_at: None,
+                    remote_moves: false,
+                },
+            )];
+            until(&mut server, &mut clients, |_, clients| clients[0].joined());
+
+            let target = clients[0].stepper.ticks.max(server.stepper.ticks) + 12;
+            ask_at.store(target, Ordering::Release);
+
+            until(&mut server, &mut clients, |_, clients| {
+                clients[0].stepper.ticks > target
+            });
+            if !clients[0].client().settled(target) {
+                assert!(!clients[0].cx.exiting(), "unconfirmed quit must wait");
+                assert!(!clients[0].cx.unsaved(), "unconfirmed unsaved must wait");
+            }
+
+            until(&mut server, &mut clients, |_, clients| {
+                clients[0].client().settled(target)
+            });
+            assert!(clients[0].cx.exiting(), "confirmed quit must apply");
+            assert!(clients[0].cx.unsaved(), "confirmed unsaved must apply");
+        }
+
+        // Subcase C (Confirmed while remote peer moves): server mutates `points[1]` every tick so
+        // every server state hash differs from client prediction (`predicted == false`, triggering
+        // corrections continuously). Legitimate local asks at `target` must NOT be dropped and
+        // must apply once an in-time server state passes `target`.
+        {
+            let ask_at = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+            let mut server = Node::of(
+                &serve,
+                Context::seeded(1),
+                Asking {
+                    ask_at: Arc::clone(&ask_at),
+                    block_at: None,
+                    remote_moves: true,
+                },
+            );
+            let address = server.server().listening.expect("listening").to_string();
+            let connect = Net::Connect(crate::args::Endpoint::Address(address));
+            let mut clients = [Node::of(
+                &connect,
+                Context::seeded(2),
+                Asking {
+                    ask_at: Arc::clone(&ask_at),
+                    block_at: None,
+                    remote_moves: false,
+                },
+            )];
+            until(&mut server, &mut clients, |_, clients| {
+                clients[0].joined() && clients[0].client().corrected[0] > 0
+            });
+
+            let target = clients[0].stepper.ticks.max(server.stepper.ticks) + 12;
+            let corrections_before = clients[0].client().corrected[0];
+            ask_at.store(target, Ordering::Release);
+
+            until(&mut server, &mut clients, |_, clients| {
+                clients[0].stepper.ticks > target
+            });
+            if !clients[0].client().settled(target) {
+                assert!(!clients[0].cx.exiting(), "unsettled quit must wait");
+                assert!(!clients[0].cx.unsaved(), "unsettled unsaved must wait");
+            }
+
+            until(&mut server, &mut clients, |_, clients| {
+                clients[0].client().settled(target)
+            });
+            assert!(
+                clients[0].client().corrected[0] > corrections_before,
+                "remote peer movement must have caused non-matching states across target"
+            );
+            assert!(
+                clients[0].cx.exiting(),
+                "legitimate quit must settle despite non-matching remote-peer states"
+            );
+            assert!(
+                clients[0].cx.unsaved(),
+                "legitimate unsaved must settle despite non-matching remote-peer states"
+            );
+        }
     }
 }

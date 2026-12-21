@@ -200,30 +200,90 @@ impl World {
                     continue;
                 };
                 // The world's own entities that hold the IDs the link gives, as an unlink left
-                // them. The file holds them as the prefab's. An entity of the world's own under one
-                // goes with it.
+                // them. The file holds them as the prefab's. Reparent non-held, non-ModelNode
+                // children out of them before deleting so those children survive the relink.
                 let mut expanding = Expanding::default();
                 let giving = self.instance(entity, &mut expanding)?;
                 let giving = giving.map_or_else(Vec::new, |instance| instance.ids);
                 let to_give = after.instance(after.entity(id).expect("alive"), &mut expanding)?;
-                let held: Vec<Entity> = (to_give.expect("linked").ids[1..].iter())
-                    .filter(|id| !giving.contains(id))
-                    .filter_map(|&id| self.entity(id))
+                let held: HashSet<EntityId> = (to_give.expect("linked").ids[1..].iter())
+                    .copied()
+                    .filter(|id| !giving.contains(id) && self.entity(*id).is_some())
                     .collect();
-                let above_held = |entity: Entity| {
-                    let mut at = entity;
-                    while let Some(up) = self.parent(at).expect("alive") {
-                        if held.contains(&up) {
-                            return true;
+                let mut held_sorted: Vec<EntityId> = held.iter().copied().collect();
+                held_sorted.sort_unstable();
+                for &h_id in &held_sorted {
+                    let Some(h) = self.entity(h_id) else {
+                        continue;
+                    };
+                    // Descend recursively through ModelNode subtrees to rescue non-held,
+                    // non-ModelNode descendants before `h` (and its ModelNodes) are deleted.
+                    let mut rescued = Vec::new();
+                    let mut stack: Vec<Entity> = self.children(h).expect("alive").collect();
+                    while let Some(child) = stack.pop() {
+                        let child_id = self.id(child).expect("alive");
+                        if held.contains(&child_id) {
+                            continue;
                         }
-                        at = up;
+                        if self.get::<ModelNode>(child).is_some() {
+                            stack.extend(self.children(child).expect("alive"));
+                            continue;
+                        }
+                        rescued.push(child_id);
                     }
-                    false
-                };
-                let held = held.iter().filter(|&&entity| !above_held(entity));
-                creates.extend(held.map(|&entity| Operation::Delete {
-                    entity: self.id(entity).expect("alive"),
-                }));
+                    if rescued.is_empty() {
+                        continue;
+                    }
+                    rescued.sort_unstable();
+                    let mut up = self.parent(h).expect("alive");
+                    let new_parent = loop {
+                        match up {
+                            None => break None,
+                            Some(anc) => {
+                                let anc_id = self.id(anc).expect("alive");
+                                if !held.contains(&anc_id) && self.get::<ModelNode>(anc).is_none() {
+                                    break Some(anc_id);
+                                }
+                                up = self.parent(anc).expect("alive");
+                            }
+                        }
+                    };
+                    for child_id in rescued {
+                        creates.push(Operation::Reparent {
+                            entity: child_id,
+                            parent: new_parent,
+                        });
+                    }
+                }
+                for &h_id in &held_sorted {
+                    let Some(h) = self.entity(h_id) else {
+                        continue;
+                    };
+                    // Skip Delete if walking ancestors through ModelNodes reaches another held
+                    // entity: deleting that ancestor recursively despawns the ModelNode subtree
+                    // including `h`. Stop at non-held, non-ModelNode entities because Loop 1
+                    // already reparented them out.
+                    let mut up = self.parent(h).expect("alive");
+                    let deleted_by_ancestor = loop {
+                        match up {
+                            None => break false,
+                            Some(anc) => {
+                                let anc_id = self.id(anc).expect("alive");
+                                if held.contains(&anc_id) {
+                                    break true;
+                                }
+                                if self.get::<ModelNode>(anc).is_some() {
+                                    up = self.parent(anc).expect("alive");
+                                } else {
+                                    break false;
+                                }
+                            }
+                        }
+                    };
+                    if !deleted_by_ancestor {
+                        creates.push(Operation::Delete { entity: h_id });
+                    }
+                }
                 creates.push(match now {
                     Some(_) => Operation::Set {
                         entity: id,
@@ -1220,5 +1280,322 @@ mod tests {
         assert_ne!(world.hash().layout, other.hash().layout);
         assert_eq!(world.difference(&other), None);
         assert_eq!(world.dump(), other.dump());
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn prefab_relink_reparents_non_link_children_before_deleting_held_entities() {
+        use crate::models::{Nodes, Part};
+        use crate::{ModelRoot, PrefabRoot, WorldInternal};
+        use std::sync::Arc;
+
+        let mut world = World::seeded(21);
+        world.register::<Transform>().expect("registered");
+        world.register::<Count>().expect("registered");
+        world.register::<PrefabRoot>().expect("registered");
+        world.register::<ModelRoot>().expect("registered");
+        world.register::<ModelNode>().expect("registered");
+
+        // A model with one node so we verify ModelNode children are not reparented.
+        let model = world.assets_mut().add_model(
+            "models/prop.glb".into(),
+            "models/prop.glb".into(),
+            Nodes {
+                parts: vec![Part {
+                    name: Some(Arc::from("mesh")),
+                    transform: Transform::IDENTITY,
+                    parent: None,
+                    primitive: None,
+                    light: None,
+                    skin: None,
+                }],
+                ..Nodes::default()
+            },
+        );
+
+        // Prefab with root -> h1 -> h2 (3 entities: root + 2 linked descendants).
+        let prefab_text = "\
+(entities: {
+    \"0000000000000001\": (Transform: ()),
+    \"0000000000000002\": (Parent: (\"0000000000000001\"), Transform: ()),
+    \"0000000000000003\": (Parent: (\"0000000000000002\"), Transform: ()),
+})\n";
+        let prefab = world.assets_mut().add_prefab(
+            "prefabs/rig.prefab".into(),
+            "prefabs/rig.prefab".into(),
+            Some(prefab_text.into()),
+        );
+
+        // Build `after` (the file with the prefab linked) and get its mixed child IDs.
+        let mut file = World::seeded(22);
+        file.register::<Transform>().expect("registered");
+        file.register::<Count>().expect("registered");
+        file.register::<PrefabRoot>().expect("registered");
+        file.register::<ModelRoot>().expect("registered");
+        file.register::<ModelNode>().expect("registered");
+        let _ = file.assets_mut().add_model(
+            "models/prop.glb".into(),
+            "models/prop.glb".into(),
+            Nodes {
+                parts: vec![Part {
+                    name: Some(Arc::from("mesh")),
+                    transform: Transform::IDENTITY,
+                    parent: None,
+                    primitive: None,
+                    light: None,
+                    skin: None,
+                }],
+                ..Nodes::default()
+            },
+        );
+        let file_prefab = file.assets_mut().add_prefab(
+            "prefabs/rig.prefab".into(),
+            "prefabs/rig.prefab".into(),
+            Some(prefab_text.into()),
+        );
+        let file_root = file.spawn(Transform::IDENTITY);
+        let root_id = file.id(file_root).expect("alive");
+        let mut log_file = crate::ecs::Log::default();
+        log_file
+            .apply_all(
+                &mut file,
+                vec![Operation::Add {
+                    entity: root_id,
+                    component: "PrefabRoot".into(),
+                    value: Value::Struct(vec![("0".into(), Value::Prefab(file_prefab))]),
+                }],
+            )
+            .expect("link in file");
+        let new_scene = file.save_scene(&[file_root]).expect("saved");
+
+        let mut expanding = Expanding::default();
+        let inst = file
+            .instance(file_root, &mut expanding)
+            .expect("instance")
+            .expect("linked");
+        let [_, h1_id, h2_id] = [inst.ids[0], inst.ids[1], inst.ids[2]];
+
+        // Case 1: Interleaved `root -> h1 -> c -> h2 -> d`, plus a ModelRoot on `h1` (with a
+        // ModelNode child that must NOT be reparented). All entities are unlinked in `world`.
+        let root = world.spawn_as(Some(root_id), Transform::IDENTITY);
+        let h1 = world.spawn_as(Some(h1_id), Transform::IDENTITY);
+        world.put(h1, ModelRoot(model)).expect("model root");
+        world.fit_nodes(h1, None);
+        world.set_parent(h1, Some(root)).expect("parent");
+        let c = world.spawn((Transform::IDENTITY, Count(10)));
+        let c_id = world.id(c).expect("alive");
+        world.set_parent(c, Some(h1)).expect("parent");
+        let h2 = world.spawn_as(Some(h2_id), Transform::IDENTITY);
+        world.set_parent(h2, Some(c)).expect("parent");
+        let d = world.spawn((Transform::IDENTITY, Count(20)));
+        let d_id = world.id(d).expect("alive");
+        world.set_parent(d, Some(h2)).expect("parent");
+
+        let SceneEdit::Creates(ops) = world.scene_edit(None, &new_scene).expect("scene edit")
+        else {
+            panic!("expected Creates pass for relink");
+        };
+        let mut log = crate::ecs::Log::default();
+        log.apply_all(&mut world, ops)
+            .expect("relink applies cleanly");
+        assert!(world.entity(root_id).is_some());
+        assert!(world.entity(h1_id).is_some(), "re-spawned by prefab");
+        assert!(world.entity(h2_id).is_some(), "re-spawned by prefab");
+        let c_now = world.entity(c_id).expect("c survived relink");
+        let d_now = world.entity(d_id).expect("d survived relink");
+        assert_eq!(world.get::<Count>(c_now).map(|c| c.0), Some(10));
+        assert_eq!(world.get::<Count>(d_now).map(|c| c.0), Some(20));
+        assert_eq!(world.parent(c_now).expect("alive"), Some(root));
+        assert_eq!(world.parent(d_now).expect("alive"), Some(c_now));
+
+        // Case 2: Nested `root -> h1 -> h2 -> e`, and root-level held entity `h1 -> f` (when
+        // unlinked and moved to root).
+        let mut w2 = World::seeded(23);
+        w2.register::<Transform>().expect("registered");
+        w2.register::<Count>().expect("registered");
+        w2.register::<PrefabRoot>().expect("registered");
+        w2.register::<ModelRoot>().expect("registered");
+        w2.register::<ModelNode>().expect("registered");
+        let _ = w2.assets_mut().add_prefab(
+            "prefabs/rig.prefab".into(),
+            "prefabs/rig.prefab".into(),
+            Some(prefab_text.into()),
+        );
+        let r2 = w2.spawn_as(Some(root_id), Transform::IDENTITY);
+        let h1_2 = w2.spawn_as(Some(h1_id), Transform::IDENTITY);
+        let h2_2 = w2.spawn_as(Some(h2_id), Transform::IDENTITY);
+        // Put h1_2 as a root (no parent) and h2_2 under h1_2, with non-held `e` under h2_2.
+        w2.set_parent(h2_2, Some(h1_2)).expect("parent");
+        let e = w2.spawn((Transform::IDENTITY, Count(99)));
+        let e_id = w2.id(e).expect("alive");
+        w2.set_parent(e, Some(h2_2)).expect("parent");
+        let _ = (r2, prefab);
+
+        let SceneEdit::Creates(ops2) = w2.scene_edit(None, &new_scene).expect("scene edit 2")
+        else {
+            panic!("expected Creates pass 2");
+        };
+        crate::ecs::Log::default()
+            .apply_all(&mut w2, ops2)
+            .expect("nested root-held relink applies cleanly");
+        let e_now = w2.entity(e_id).expect("e survived nested held delete");
+        assert_eq!(w2.get::<Count>(e_now).map(|c| c.0), Some(99));
+        assert_eq!(w2.parent(e_now).expect("alive"), None);
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn relink_handles_held_and_non_held_descendants_under_model_nodes() {
+        use std::sync::Arc;
+
+        use crate::models::{Nodes, Part};
+        use crate::{ModelRoot, PrefabRoot, WorldInternal};
+
+        let make_model = |world: &mut World| {
+            world.assets_mut().add_model(
+                "models/rig.glb".into(),
+                "models/rig.glb".into(),
+                Nodes {
+                    parts: vec![
+                        Part {
+                            name: Some(Arc::from("bone0")),
+                            transform: Transform::IDENTITY,
+                            parent: None,
+                            primitive: None,
+                            light: None,
+                            skin: None,
+                        },
+                        Part {
+                            name: Some(Arc::from("bone1")),
+                            transform: Transform::IDENTITY,
+                            parent: Some(0),
+                            primitive: None,
+                            light: None,
+                            skin: None,
+                        },
+                    ],
+                    ..Nodes::default()
+                },
+            )
+        };
+        let prefab_text = "\
+(entities: {
+    \"0000000000000001\": (Transform: ()),
+    \"0000000000000002\": (Parent: (\"0000000000000001\"), Transform: ()),
+    \"0000000000000003\": (Parent: (\"0000000000000002\"), Transform: ()),
+})\n";
+        let register_all = |world: &mut World| {
+            world.register::<Transform>().expect("registered");
+            world.register::<Count>().expect("registered");
+            world.register::<PrefabRoot>().expect("registered");
+            world.register::<ModelRoot>().expect("registered");
+            world.register::<ModelNode>().expect("registered");
+        };
+
+        let mut file = World::seeded(31);
+        register_all(&mut file);
+        let _ = make_model(&mut file);
+        let file_prefab = file.assets_mut().add_prefab(
+            "prefabs/rig.prefab".into(),
+            "prefabs/rig.prefab".into(),
+            Some(prefab_text.into()),
+        );
+        let file_root = file.spawn(Transform::IDENTITY);
+        let root_id = file.id(file_root).expect("alive");
+        crate::ecs::Log::default()
+            .apply_all(
+                &mut file,
+                vec![Operation::Add {
+                    entity: root_id,
+                    component: "PrefabRoot".into(),
+                    value: Value::Struct(vec![("0".into(), Value::Prefab(file_prefab))]),
+                }],
+            )
+            .expect("link in file");
+        let new_scene = file.save_scene(&[file_root]).expect("saved");
+
+        let mut expanding = Expanding::default();
+        let inst = file
+            .instance(file_root, &mut expanding)
+            .expect("instance")
+            .expect("linked");
+        let (low_id, high_id) = if inst.ids[1] < inst.ids[2] {
+            (inst.ids[1], inst.ids[2])
+        } else {
+            (inst.ids[2], inst.ids[1])
+        };
+
+        // Test BOTH `outer_held < inner_held` and `outer_held > inner_held`:
+        // `root -> outer (held, ModelRoot) -> mn0 -> mn1 -> { inner (held) -> leaf_under_inner,
+        // rescued_under_mn }`!
+        for (outer_id, inner_id, attach_to_root) in [
+            (low_id, high_id, true),
+            (high_id, low_id, true),
+            (low_id, high_id, false),
+        ] {
+            let mut world = World::seeded(32);
+            register_all(&mut world);
+            let model = make_model(&mut world);
+            let _ = world.assets_mut().add_prefab(
+                "prefabs/rig.prefab".into(),
+                "prefabs/rig.prefab".into(),
+                Some(prefab_text.into()),
+            );
+            let root = world.spawn_as(Some(root_id), Transform::IDENTITY);
+            let outer = world.spawn_as(Some(outer_id), Transform::IDENTITY);
+            world.put(outer, ModelRoot(model)).expect("model root");
+            world.fit_nodes(outer, None);
+            if attach_to_root {
+                world.set_parent(outer, Some(root)).expect("parent");
+            }
+            let mn0 = world
+                .children(outer)
+                .expect("alive")
+                .find(|&e| world.get::<ModelNode>(e).is_some())
+                .expect("bone0 node");
+            let mn1 = world
+                .children(mn0)
+                .expect("alive")
+                .find(|&e| world.get::<ModelNode>(e).is_some())
+                .expect("bone1 node");
+
+            // Held entity nested two ModelNodes deep under `outer`.
+            let inner = world.spawn_as(Some(inner_id), Transform::IDENTITY);
+            world.set_parent(inner, Some(mn1)).expect("parent");
+
+            // Non-held child under `inner` (ancestors are inner -> mn1 -> mn0 -> outer -> root/None).
+            let leaf_under_inner = world.spawn((Transform::IDENTITY, Count(11)));
+            let leaf_id = world.id(leaf_under_inner).expect("alive");
+            world
+                .set_parent(leaf_under_inner, Some(inner))
+                .expect("parent");
+
+            // Non-held child directly under ModelNode `mn1`.
+            let rescued_under_mn = world.spawn((Transform::IDENTITY, Count(22)));
+            let rescued_id = world.id(rescued_under_mn).expect("alive");
+            world
+                .set_parent(rescued_under_mn, Some(mn1))
+                .expect("parent");
+
+            let SceneEdit::Creates(ops) = world.scene_edit(None, &new_scene).expect("scene edit")
+            else {
+                panic!("expected Creates pass for relink");
+            };
+            crate::ecs::Log::default()
+                .apply_all(&mut world, ops)
+                .expect("relink with held/non-held under ModelNode applies cleanly");
+
+            let expected_parent = attach_to_root.then_some(root);
+            let leaf_now = world.entity(leaf_id).expect("leaf_under_inner survived");
+            assert_eq!(world.get::<Count>(leaf_now).map(|c| c.0), Some(11));
+            assert_eq!(world.parent(leaf_now).expect("alive"), expected_parent);
+
+            let rescued_now = world.entity(rescued_id).expect("rescued_under_mn survived");
+            assert_eq!(world.get::<Count>(rescued_now).map(|c| c.0), Some(22));
+            assert_eq!(world.parent(rescued_now).expect("alive"), expected_parent);
+
+            assert!(world.entity(outer_id).is_some(), "re-spawned by prefab");
+            assert!(world.entity(inner_id).is_some(), "re-spawned by prefab");
+        }
     }
 }

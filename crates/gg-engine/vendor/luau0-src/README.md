@@ -30,14 +30,14 @@ Each edit is marked `GG:`. Every rate is in `luau/VM/src/ggcharge.h`, beside how
 | `luau/VM/src/ggcharge.h` (new) | The rates, and the helpers that charge and owe |
 | `luau/VM/include/lua.h`, `lapi.cpp` | `lua_setcharge`, which sets the function charges go to; `lua_tableroom`, a table's slots in constant time |
 | `lstate.h`, `lstate.cpp` | `global_State::ggcharge`, NULL until set; `lua_State::ggowed`, whether an operation owed |
-| `lvmexecute.cpp` | Safepoints pass the interrupt `-1 - n` for n interrupts more: a call for its Lua callee's code and its `...`, a return for its `...`, a back-edge for the body it jumps back over. Charges inside operations: `pairs`' walk (FORGLOOP), `<` and `<=` of strings, `..`, `...` (GETVARARGS), a table made of `...` or a call's results (SETLIST), a builtin's `...` (FASTCALL), a `__call`'s code, and `luau_precall`'s, for a Lua function entered from C, a metamethod or a coroutine's start. Reads and writes of a table settle what they owed (`VM_PROTECT_OWING`) |
-| `lvmutils.cpp`, `lvm.h` | `luaV_ggstrcmp`, a comparison paid for in chunks; arithmetic on strings; a numeric `for`'s string bounds; a metamethod's code (`callTMluau`); what an `__index` or `__newindex` chain owes past its first metatable |
-| `ltable.cpp`, `ltable.h`, `lapi.h` | `luaH_next`'s `charged`, which only `luaA_ggnext` asks for: `next` and `table.foreach`; what a rehash owes for the slots it scans |
+| `lvmexecute.cpp` | Safepoints pass the interrupt `-1 - n` for n interrupts more: a call for its Lua callee's code and its `...`, a return for its `...`, a back-edge for the body it jumps back over. Charges inside operations: `pairs`' walk (FORGLOOP), `<` and `<=` of strings, `..`, `^` (POW and POWK), `...` (GETVARARGS), a table made of `...` or a call's results (SETLIST, also settling re-inserted hash nodes on array growth), a builtin's `...` (FASTCALL), a `__call`'s code, and `luau_precall`'s, for a Lua function entered from C, a metamethod or a coroutine's start. Reads and writes of a table settle what they owed (`VM_PROTECT_OWING`) |
+| `lvmutils.cpp`, `lvm.h` | `luaV_ggstrcmp`, a comparison paid for in chunks; arithmetic on strings and `TM_POW`; a numeric `for`'s string bounds; a metamethod's code (`callTMluau`); what an `__index` or `__newindex` chain owes past its first metatable |
+| `ltable.cpp`, `ltable.h`, `lapi.h` | `luaH_next`'s `charged`, which only `luaA_ggnext` asks for: `next` and `table.foreach`; what a rehash owes for the slots it scans and what `resize` owes for each live key it puts in again |
 | `ldo.cpp` | What an error owes for the C calls it unwinds past, as `luaD_rawrunprotected` catches it; a build with `LUA_USE_LONGJMP` refused |
 | `lbaselib.cpp` | `next`, `tonumber`, `error`'s and `assert`'s messages, and the errors `pcall` and `xpcall` catch |
 | `lcorolib.cpp` | The errors a resume catches, and a wrapped coroutine's message |
-| `ltablib.cpp` | `table.foreach`, `table.maxn`, `table.clear` and `table.clone`. `table.move`, `table.insert` and `table.remove` settle what each value they move owed |
-| `lbuiltins.cpp`, `laux.cpp`, `lmathlib.cpp`, `lutf8lib.cpp` | Strings converted to numbers: the `tonumber` builtin, `luaL_checknumber`, `luaL_checkinteger`, `luaL_checkunsigned`, `math.noise` and a `utf8.codes` iterator's place; `luaL_addvalueany`'s `__tostring` strings. The `table.insert` and `rawset` builtins settle what their insert owed |
+| `ltablib.cpp` | `table.foreach`, `table.maxn`, `table.clear`, `table.clone`, and `table.move`'s destination array growth (charging its room and growth, and settling re-inserted hash nodes). `table.move`, `table.insert` and `table.remove` settle what each value they move owed |
+| `lbuiltins.cpp`, `laux.cpp`, `lmathlib.cpp`, `lutf8lib.cpp` | Strings converted to numbers: the `tonumber` builtin, `luaL_checknumber`, `luaL_checkinteger`, `luaL_checkunsigned`, `math.noise` and a `utf8.codes` iterator's place; `luaL_addvalueany`'s `__tostring` strings; `math.pow` and the `math.pow` builtin. The `table.insert` and `rawset` builtins settle what their insert owed |
 | `luau/Compiler/src/Builtins.cpp`, `Compiler.cpp` | `disabledBuiltins` disables matching builtins unconditionally; `--!optimize`, `--!native` and `@native` cannot override `optimizationLevel` |
 | `luau/Common/include/Luau/ggpow.h` (new) | `gg_luau_pow`, which gg-engine's `luau/hooks/raw.rs` defines |
 | `lnumutils.h`, `lvmexecute.cpp`, `lbuiltins.cpp`, `lmathlib.cpp` | The VM's powers through `gg_luau_pow`: `^` of numbers, of a constant exponent and of strings, and Luau's own `math.pow`, which the engine's replaces. POWK goes without its shortcuts for 2, 0.5 and 3 |
@@ -82,7 +82,7 @@ The edits keep these rules:
    repository's head, limited to this folder, or a search for `GG:`. Apply each to the new copy.
 4. Read the code around each edit: an opcode, an iterator or a library function that walks, copies,
    compares or converts by a size Luau doesn't charge, or inserts in a loop, needs an edit of its
-   own. `tmove`'s growth of its destination's array has none yet (docs/DEFECTS.md's Scripts).
+   own.
 5. Search `luau/` for other calls of `pow`, and send each through `gg_luau_pow`:
    `grep -rnE '(^|[^_[:alnum:]])pow[fl]? *\(' luau`. An opcode or a fold that computes a power
    otherwise needs a way of its own in gg-engine's `luau/powers.rs`.

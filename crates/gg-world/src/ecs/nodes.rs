@@ -144,15 +144,19 @@ impl World {
         }
     }
 
+    /// Direct children of `root` that are model nodes, in [`children`](Self::children) order.
+    pub(super) fn model_node_children(&self, root: Entity) -> Vec<Entity> {
+        let Ok(children) = self.children(root) else {
+            return Vec::new();
+        };
+        children
+            .filter(|&child| self.get::<ModelNode>(child).is_some())
+            .collect()
+    }
+
     /// Despawns `root`'s nodes with what's under them.
     pub(crate) fn despawn_nodes(&mut self, root: Entity) {
-        let Ok(children) = self.children(root) else {
-            return;
-        };
-        let nodes: Vec<Entity> = children
-            .filter(|&child| self.get::<ModelNode>(child).is_some())
-            .collect();
-        for node in nodes {
+        for node in self.model_node_children(root) {
             self.despawn(node).expect("a node is alive");
         }
     }

@@ -108,7 +108,7 @@ pub fn start(tag: Option<&str>) -> Result<Record, Failure> {
     let scripts = crate::scripts()?;
     let dir = records()?;
     let logs = dir.join("logs");
-    fs::create_dir_all(&logs).map_err(|error| io_failure(&logs, &error))?;
+    gg_api::private::create_dir_all(&logs).map_err(|error| io_failure(&logs, &error))?;
     let token = gg_api::nonce().map_err(|error| io_failure(&dir, &error))?;
     let name = gg_api::nonce().map_err(|error| io_failure(&dir, &error))?;
     let name = &name[..16];
@@ -222,15 +222,22 @@ fn record_or_abandon(
 
 /// The workers recorded, and what each is doing. Forgets those that ended.
 ///
+/// Files not owned by the current user are skipped and left untouched.
+///
 /// # Errors
 ///
 /// - `art.io`: the records' folder can't be read.
 pub fn list() -> Result<Vec<(Record, State)>, Failure> {
-    let dir = records()?;
-    let entries = match fs::read_dir(&dir) {
+    list_in(&records()?)
+}
+
+/// Lists worker records in `dir`, skipping files not owned by the current user without deleting
+/// them, and forgetting corrupt or dead records owned by the current user.
+fn list_in(dir: &Path) -> Result<Vec<(Record, State)>, Failure> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(io_failure(&dir, &error)),
+        Err(error) => return Err(io_failure(dir, &error)),
     };
     let mut found = Vec::new();
     for entry in entries.flatten() {
@@ -238,9 +245,20 @@ pub fn list() -> Result<Vec<(Record, State)>, Failure> {
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
-        let Some(record) =
-            (fs::read(&path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        else {
+        let bytes = match gg_api::private::read_owned(&path) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(_) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an unreadable record is dropped, and a file left behind is dropped next time"
+                )]
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "an unreadable record is dropped, and a file left behind is dropped next time"
@@ -539,17 +557,8 @@ fn write_record(dir: &Path, record: &Record) -> Result<(), Failure> {
     let nonce = gg_api::nonce().map_err(|error| io_failure(dir, &error))?;
     let temp = dir.join(format!(".{}.{}.tmp", record.port, &nonce[..16]));
     let bytes = serde_json::to_vec_pretty(record).expect("JSON");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // It holds the token: the user's alone.
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temp)
-        .map_err(|error| io_failure(&temp, &error))?;
+    // It holds the token: the user's alone (0600 on Unix, owner-only DACL on Windows).
+    let mut file = gg_api::private::create_new(&temp).map_err(|error| io_failure(&temp, &error))?;
     let written = file
         .write_all(&bytes)
         .and_then(|()| file.sync_all())
@@ -923,5 +932,31 @@ mod tests {
 
         let ok = parse_reply(br#"{"ok":true,"result":42}"#, 4242, &crashed).expect("valid object");
         assert_eq!(ok["result"], json!(42));
+    }
+
+    /// `list_in` skips non-regular/unowned `.json` entries without deleting them, while pruning
+    /// malformed owned records.
+    #[test]
+    fn list_in_skips_non_owned_entries_without_deleting_them() {
+        let dir = std::env::temp_dir().join(format!("gg-art-worker-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        gg_api::private::create_dir_all(&dir).expect("private dir");
+        // A directory with `.json` extension yields `Ok(None)` from `read_owned` and must stay.
+        let non_file = dir.join("9999.json");
+        fs::create_dir(&non_file).expect("dir entry");
+        // A corrupt owned record is pruned.
+        let corrupt = dir.join("8888.json");
+        let mut file = gg_api::private::create_new(&corrupt).expect("owned corrupt file");
+        file.write_all(b"{bad json").expect("written");
+        drop(file);
+
+        let listed = list_in(&dir).expect("listed");
+        assert!(listed.is_empty());
+        assert!(
+            non_file.is_dir(),
+            "entries skipped by read_owned must not be deleted"
+        );
+        assert!(!corrupt.exists(), "corrupt owned record is pruned");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

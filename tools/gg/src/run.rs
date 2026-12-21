@@ -93,27 +93,97 @@ impl Run {
     }
 }
 
-/// The path given to the last `--restore PATH` or `--restore=PATH` in `args`.
-fn restore_arg(args: &[String]) -> Option<&str> {
-    let mut restore = None;
-    let mut iter = args.iter().map(String::as_str);
-    while let Some(arg) = iter.next() {
-        if arg == "--restore" {
-            restore = iter.next();
-        } else if let Some(value) = arg.strip_prefix("--restore=") {
-            restore = Some(value);
+/// The index and spelling of the last `--restore` argument in `args`.
+enum RestoreSlot {
+    /// `--restore` followed by `args[idx]` holding the path.
+    Separate(usize),
+    /// `args[idx]` holding `--restore=<path>`.
+    Joined(usize),
+}
+
+/// The last `--restore PATH` or `--restore=PATH` slot in `args`, with its path value.
+fn last_restore_slot(args: &[String]) -> Option<(RestoreSlot, &str)> {
+    let mut slot = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--restore" {
+            slot = args
+                .get(i + 1)
+                .map(|value| (RestoreSlot::Separate(i + 1), value.as_str()));
+            i += 2;
+        } else if let Some(value) = args[i].strip_prefix("--restore=") {
+            slot = Some((RestoreSlot::Joined(i), value));
+            i += 1;
+        } else {
+            i += 1;
         }
     }
-    restore
+    slot
+}
+
+/// The path given to the last `--restore PATH` or `--restore=PATH` in `args`.
+fn restore_arg(args: &[String]) -> Option<&str> {
+    last_restore_slot(args).map(|(_, value)| value)
 }
 
 /// The initial `--restore` path if it is a `.restoring` recovery snapshot, removed once this run
-/// writes its first snapshot.
+/// writes its first snapshot or exits cleanly.
 fn restoring_path(args: &[String]) -> Option<PathBuf> {
     let path = PathBuf::from(restore_arg(args)?);
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("restoring"))
         .then_some(path)
+}
+
+/// Moves `snapshots_dir/<package>.recovery` to `<package>.restoring` and rewrites `args` in place
+/// when `args`'s last `--restore` names that recovery file.
+///
+/// Matches by direct or canonicalized path equality so relative or non-canonical paths from the
+/// command line claim the recovery file too. Returns `Ok(None)` without modifying `args` when
+/// `--restore` is absent, names another snapshot, or the recovery file does not exist.
+///
+/// # Errors
+///
+/// - `gg.recovery` if the `.restoring` path is not UTF-8 or renaming fails.
+fn claim_recovery(
+    args: &mut [String],
+    snapshots_dir: &Path,
+    package: &str,
+) -> Result<Option<PathBuf>, Failure> {
+    let Some((slot, given)) = last_restore_slot(args) else {
+        return Ok(None);
+    };
+    let expected = snapshots_dir.join(recovery_name(package));
+    let given_path = Path::new(given);
+    let matched = given_path == expected
+        || match (fs::canonicalize(given_path), fs::canonicalize(&expected)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+    if !matched || !expected.exists() {
+        return Ok(None);
+    }
+    let restoring = snapshots_dir.join(restoring_name(package));
+    let Some(restoring_str) = restoring.to_str() else {
+        let message = format!(
+            "the recovery snapshot path {} isn't UTF-8",
+            restoring.display()
+        );
+        return Err(Failure::new(codes::GG_RECOVERY, message));
+    };
+    fs::rename(&expected, &restoring).map_err(|error| {
+        let message = format!(
+            "can't move recovery snapshot {} to {}: {error}",
+            expected.display(),
+            restoring.display()
+        );
+        Failure::new(codes::GG_RECOVERY, message)
+    })?;
+    match slot {
+        RestoreSlot::Separate(idx) => args[idx] = restoring_str.to_owned(),
+        RestoreSlot::Joined(idx) => args[idx] = format!("--restore={restoring_str}"),
+    }
+    Ok(Some(restoring))
 }
 
 /// What `gg check` runs.
@@ -294,6 +364,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         )]
         let _ = fs::create_dir_all(&snapshots);
     }
+    let mut args = run.args.clone();
     remove_leftovers(&exe, pid);
     remove_snapshots_left(&snapshots, &run.package, pid);
     let recovery = snapshots.join(recovery_name(&run.package));
@@ -309,6 +380,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     }
     let key = snapshots.join(format!("{}.key", run.package));
     let peers = peers_args(run.peers, &key)?.into_iter().enumerate();
+    let claimed = claim_recovery(&mut args, &snapshots, &run.package)?;
     let peers = peers.map(|(peer, mut args)| {
         args.insert(0, "--supervised".to_owned());
         if run.embedded {
@@ -325,6 +397,15 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         .as_ref()
         .is_some_and(|closed| closed.load(Ordering::Acquire))
     {
+        if !DISCARDED.load(Ordering::Relaxed)
+            && let Some(restoring) = &claimed
+        {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort: put the recovery file back if the tool closed before launch"
+            )]
+            let _ = fs::rename(restoring, &recovery);
+        }
         event(&json!({"event": "closed", "why": CLOSED}));
         return Ok(true);
     }
@@ -339,8 +420,8 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     }
     let mut supervisor = Supervisor {
         run,
-        args: run.args.clone(),
-        restoring: restoring_path(&run.args),
+        args,
+        restoring: claimed.or_else(|| restoring_path(&run.args)),
         peers,
         exe,
         dir,
@@ -598,10 +679,16 @@ fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// The file name of the snapshot a run keeps for recovery, like `sandbox.recovery`.
 ///
-/// One per package: a run whose game says edits are unsaved as it ends replaces it. Only the tool
-/// removes it, as its user answers `recoverable`. [`remove_snapshots_left`] leaves it.
+/// One per package: a run whose game says edits are unsaved as it ends replaces it. A run restored
+/// from it moves it to [`restoring_name`] ([`claim_recovery`]). [`remove_snapshots_left`] leaves
+/// it.
 fn recovery_name(package: &str) -> String {
     format!("{package}.recovery")
+}
+
+/// The file name of a recovery snapshot while a run restores from it, like `sandbox.restoring`.
+fn restoring_name(package: &str) -> String {
+    format!("{package}.restoring")
 }
 
 /// What an embedded run keeps for recovery as its tool ends.
@@ -653,7 +740,8 @@ struct Supervisor<'a> {
     /// Game arguments passed to each launch; any initial `--restore` flags are stripped after the
     /// first launch so `gg rebuild --fresh` and `Happened::Refused` start cleanly afresh.
     args: Vec<String>,
-    /// Initial `.restoring` recovery snapshot, removed once this run writes its first snapshot.
+    /// Initial `.restoring` recovery snapshot, removed once this run writes its first snapshot or
+    /// exits cleanly.
     restoring: Option<PathBuf>,
     exe: PathBuf,
     peers: Vec<Peer>,
@@ -757,9 +845,7 @@ impl Supervisor<'_> {
             self.tell(&games, waits, looked);
             if self.asked_to_quit(&games) {
                 event(&json!({"event": "quit", "why": QUIT_ASKED}));
-                for peer in &self.peers {
-                    ops::remove_if_present(&peer.snapshot);
-                }
+                self.finish_end(true);
                 return Ok(true);
             }
             let mut happened = None;
@@ -871,11 +957,7 @@ impl Supervisor<'_> {
                     }
                 }
                 Next::End(clean) => {
-                    if clean {
-                        for peer in &self.peers {
-                            ops::remove_if_present(&peer.snapshot);
-                        }
-                    }
+                    self.finish_end(clean);
                     return Ok(clean);
                 }
             }
@@ -1232,8 +1314,11 @@ impl Supervisor<'_> {
     /// Keeps the lone game's latest snapshot for recovery as the tool ends, if `recovery` says to.
     ///
     /// The snapshot kept is [`recovery_name`]'s, beside the peers' snapshots, which the run's end
-    /// removes. A run started without `--restore` says it's there (`recoverable`).
-    fn recover(&self, recovery: Recovery) {
+    /// removes. A run started without `--restore` says it's there (`recoverable`). If no new
+    /// snapshot was taken before the tool ended and `recovery` isn't [`Recovery::Drop`], any
+    /// initial `.restoring` snapshot is moved back to [`recovery_name`] so clean exit doesn't
+    /// delete the user's only recovery file.
+    fn recover(&mut self, recovery: Recovery) {
         let Some(peer) = self.peers.first() else {
             return;
         };
@@ -1243,7 +1328,32 @@ impl Supervisor<'_> {
         match (recovery, latest) {
             // An earlier run's stays. A run that ends before the tool's user answers its prompt,
             // closed or crashed, discards nothing of it.
-            (Recovery::Drop, _) | (_, None) => {}
+            (Recovery::Drop, _) => {}
+            // No new snapshot succeeded before the tool ended; restore `.restoring` back to
+            // `.recovery` so `finish_end(true)` cannot delete it.
+            (_, None) => {
+                if let Some(restoring) = self.restoring.take() {
+                    match fs::rename(&restoring, &kept) {
+                        Ok(()) => {
+                            let restore = format!("-- --restore {}", kept.display());
+                            event(
+                                &json!({"event": "kept", "snapshot": kept, "restore": restore,
+                                          "why": KEPT}),
+                            );
+                        }
+                        Err(error) => {
+                            let message = format!(
+                                "can't keep the recovery snapshot {} at {}: {error}",
+                                restoring.display(),
+                                kept.display()
+                            );
+                            let error =
+                                json!({"code": codes::GG_RECOVERY.as_str(), "message": message});
+                            event(&json!({"event": "snapshot_failed", "error": error}));
+                        }
+                    }
+                }
+            }
             // Without a game to ask, it stays too: its edits are known unsaved, unlike the latest
             // snapshot's. A run restored from it by hand took its edits, so its latest replaces it.
             (Recovery::Latest, _) if kept.exists() && !self.run.restores(&kept) => {}
@@ -1352,7 +1462,21 @@ impl Supervisor<'_> {
         Ok(ended.flatten().map(|taken| (taken, sent)))
     }
 
-    /// Removes the initial `.restoring` snapshot once this run has written a snapshot of its own.
+    /// Removes the peers' snapshots and any initial `.restoring` recovery snapshot on clean exit.
+    ///
+    /// An unclean exit leaves snapshots and `.restoring` intact so unsaved edits aren't lost
+    /// before a snapshot replaces them.
+    fn finish_end(&mut self, clean: bool) {
+        if clean {
+            for peer in &self.peers {
+                ops::remove_if_present(&peer.snapshot);
+            }
+            self.clear_restoring();
+        }
+    }
+
+    /// Removes the initial `.restoring` snapshot once this run has written a snapshot of its own
+    /// or exited cleanly.
     fn clear_restoring(&mut self) {
         if let Some(path) = self.restoring.take() {
             ops::remove_if_present(&path);
@@ -2630,7 +2754,7 @@ mod tests {
         fs::write(&other, "another run's").expect("written");
         let ended = |args: &[&str]| {
             let run = run(args, 5);
-            let supervisor = Supervisor {
+            let mut supervisor = Supervisor {
                 run: &run,
                 args: run.args.clone(),
                 restoring: None,
@@ -3342,6 +3466,205 @@ mod tests {
             ".restoring removed after first snapshot"
         );
         assert!(regular.exists(), "regular .snapshot untouched");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `claim_recovery` moves `<package>.recovery` to `<package>.restoring` and rewrites
+    /// `--restore` in place for direct and relative/non-canonical paths, leaves non-recovery
+    /// snapshots untouched, and clean exit removes `.restoring` while an unclean exit preserves it.
+    #[test]
+    fn claim_recovery_moves_and_rewrites_args_and_clean_exit_removes_restoring() {
+        let dir = std::env::temp_dir().join(format!("gg-claim-recovery-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let snapshots = dir.join("snapshots").join("gg");
+        fs::create_dir_all(&snapshots).expect("snapshots dir");
+
+        let recovery = snapshots.join(recovery_name("sandbox"));
+        let restoring = snapshots.join(restoring_name("sandbox"));
+        let other = snapshots.join("other.snapshot");
+        fs::write(&other, "other bytes").expect("other");
+
+        // 1. Direct `--restore <PATH>` claims `.recovery` -> `.restoring` and rewrites arg.
+        fs::write(&recovery, "direct bytes").expect("recovery");
+        let mut args = vec![
+            "--stopped".to_owned(),
+            "--restore".to_owned(),
+            recovery.to_string_lossy().into_owned(),
+        ];
+        let claimed = claim_recovery(&mut args, &snapshots, "sandbox").expect("claimed");
+        assert_eq!(claimed, Some(restoring.clone()));
+        assert!(!recovery.exists(), "original .recovery moved away");
+        assert_eq!(
+            fs::read_to_string(&restoring).expect("moved"),
+            "direct bytes"
+        );
+        assert_eq!(
+            args,
+            ["--stopped", "--restore", restoring.to_str().expect("utf8")]
+        );
+
+        // 2. Relative / non-canonical `--restore=<PATH>` matches via canonicalize and rewrites.
+        let _ = fs::remove_file(&restoring);
+        fs::write(&recovery, "relative bytes").expect("recovery");
+        let non_canonical = snapshots
+            .join("..")
+            .join("gg")
+            .join(".")
+            .join(recovery_name("sandbox"));
+        let mut args = vec![format!("--restore={}", non_canonical.display())];
+        let claimed = claim_recovery(&mut args, &snapshots, "sandbox").expect("claimed");
+        assert_eq!(claimed, Some(restoring.clone()));
+        assert!(!recovery.exists());
+        assert_eq!(
+            fs::read_to_string(&restoring).expect("moved"),
+            "relative bytes"
+        );
+        assert_eq!(args, [format!("--restore={}", restoring.display())]);
+
+        // 3. Non-recovery snapshot and overridden earlier `--restore` pass through untouched.
+        fs::write(&recovery, "kept recovery").expect("recovery");
+        let mut non_recovery = vec![
+            "--restore".to_owned(),
+            recovery.to_string_lossy().into_owned(),
+            "--restore".to_owned(),
+            other.to_string_lossy().into_owned(),
+        ];
+        let before = non_recovery.clone();
+        assert_eq!(
+            claim_recovery(&mut non_recovery, &snapshots, "sandbox").expect("pass-through"),
+            None
+        );
+        assert_eq!(non_recovery, before);
+        assert!(recovery.exists(), "untouched when last --restore is other");
+
+        // Missing `.recovery` file passes through without modifying args.
+        fs::remove_file(&recovery).expect("removed");
+        let mut missing = vec![
+            "--restore".to_owned(),
+            recovery.to_string_lossy().into_owned(),
+        ];
+        let before = missing.clone();
+        assert_eq!(
+            claim_recovery(&mut missing, &snapshots, "sandbox").expect("missing pass-through"),
+            None
+        );
+        assert_eq!(missing, before);
+
+        // 4. Crash (`finish_end(false)`) preserves `.restoring`; clean exit (`finish_end(true)`)
+        //    removes both `.restoring` and the peer's snapshot.
+        let peer_snap = snapshots.join("sandbox-1.snapshot");
+        fs::write(&peer_snap, "peer").expect("peer snapshot");
+        let run = run(&["--stopped"], 5);
+        let mut supervisor = Supervisor {
+            run: &run,
+            args: Vec::new(),
+            restoring: Some(restoring.clone()),
+            exe: dir.join("gg-sandbox"),
+            peers: vec![Peer {
+                args: Vec::new(),
+                copy: dir.join("gg-sandbox-running"),
+                snapshot: peer_snap.clone(),
+                latest: None,
+            }],
+            dir: dir.clone(),
+            serves: true,
+            restarts: true,
+            served: true,
+            scan_told: false,
+            failed: None,
+            patches: None,
+            closed: None,
+            told: None,
+            crash: None,
+            ended: Vec::new(),
+        };
+        supervisor.finish_end(false);
+        assert!(
+            restoring.exists(),
+            "unclean exit before first snapshot preserves .restoring"
+        );
+        assert!(peer_snap.exists(), "unclean exit preserves peer snapshot");
+
+        supervisor.finish_end(true);
+        assert!(!restoring.exists(), "clean exit removes claimed .restoring");
+        assert!(!peer_snap.exists(), "clean exit removes peer snapshot");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On `Happened::Closed` before any new snapshot succeeds (`latest == None`), `Recovery::Latest`
+    /// and `Recovery::Snapshot` restore `.restoring` back to `.recovery` before `finish_end(true)`
+    /// runs, whereas `Recovery::Drop` lets `finish_end(true)` delete `.restoring`.
+    #[test]
+    fn closed_before_first_snapshot_restores_or_drops_restoring_by_recovery_policy() {
+        let dir = std::env::temp_dir().join(format!("gg-closed-restoring-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let snapshots = dir.join("snapshots").join("gg");
+        fs::create_dir_all(&snapshots).expect("snapshots dir");
+
+        let recovery = snapshots.join(recovery_name("sandbox"));
+        let restoring = snapshots.join(restoring_name("sandbox"));
+        let run = run(&["--stopped"], 5);
+        let make_supervisor = |restoring_file: PathBuf| Supervisor {
+            run: &run,
+            args: Vec::new(),
+            restoring: Some(restoring_file),
+            exe: dir.join("gg-sandbox"),
+            peers: vec![Peer {
+                args: Vec::new(),
+                copy: dir.join("gg-sandbox-running"),
+                snapshot: snapshots.join("sandbox-1.snapshot"),
+                latest: None,
+            }],
+            dir: dir.clone(),
+            serves: true,
+            restarts: true,
+            served: true,
+            scan_told: false,
+            failed: None,
+            patches: None,
+            closed: None,
+            told: None,
+            crash: None,
+            ended: Vec::new(),
+        };
+
+        for (label, policy) in [
+            ("Recovery::Latest", Recovery::Latest),
+            ("Recovery::Snapshot", Recovery::Snapshot),
+        ] {
+            let _ = fs::remove_file(&recovery);
+            let _ = fs::remove_file(&restoring);
+            fs::write(&restoring, format!("unsaved-{label}")).expect("restoring written");
+            let mut supervisor = make_supervisor(restoring.clone());
+            // Mirror `Happened::Closed`: `recover(policy)`, then `Next::End(true)` -> `finish_end(true)`.
+            supervisor.recover(policy);
+            assert_eq!(next(Happened::Closed, None, true), Next::End(true));
+            supervisor.finish_end(true);
+            assert!(!restoring.exists(), "{label}: .restoring moved away");
+            assert_eq!(
+                fs::read_to_string(&recovery).expect("recovery preserved"),
+                format!("unsaved-{label}"),
+                "{label}: .recovery must survive Happened::Closed + finish_end(true)"
+            );
+        }
+
+        // `Recovery::Drop` discards `.restoring` on clean exit without writing `.recovery`.
+        let _ = fs::remove_file(&recovery);
+        let _ = fs::remove_file(&restoring);
+        fs::write(&restoring, "discarded edits").expect("restoring written");
+        let mut supervisor = make_supervisor(restoring.clone());
+        supervisor.recover(Recovery::Drop);
+        supervisor.finish_end(true);
+        assert!(
+            !restoring.exists(),
+            "Recovery::Drop must remove .restoring on clean exit"
+        );
+        assert!(
+            !recovery.exists(),
+            "Recovery::Drop must not create .recovery"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -536,6 +536,21 @@ fn may_log(shakes: &Mutex<Shakes>) -> Option<u64> {
     lock(shakes).refusals.log(Instant::now())
 }
 
+/// Shared handle to a listening run's refusal token bucket ([`WARNINGS`]).
+///
+/// Accepted links share it with their listener so pre-hello warnings from a link's reading thread
+/// stay within the same bounded rate as refused handshakes.
+#[derive(Clone)]
+pub(super) struct RefusalBucket(Arc<Mutex<Shakes>>);
+
+impl RefusalBucket {
+    /// Counts a pre-hello refusal or error. Returns how many went unlogged before it if it may be
+    /// logged ([`WARNINGS`]).
+    pub(super) fn log(&self) -> Option<u64> {
+        may_log(&self.0)
+    }
+}
+
 /// Takes a place among `shakes` for a handshake from `address`, or through the relay for `None`.
 ///
 /// Fails, saying why, past a cap.
@@ -689,6 +704,11 @@ impl Accepted {
         may_log(&self.shakes)
     }
 
+    /// Returns a shared handle to this listener's refusal token bucket for accepted links.
+    pub(super) fn bucket(&self) -> RefusalBucket {
+        RefusalBucket(Arc::clone(&self.shakes))
+    }
+
     /// The handshakes under way: direct, and through the relay.
     #[cfg(test)]
     pub(super) fn under_way(&self) -> [usize; 2] {
@@ -720,10 +740,10 @@ impl Accepted {
 ///   for packets. A server of 256 players holds about 1,024, Linux's default soft limit.
 pub(super) struct Hangup {
     stream: TcpStream,
-    /// Whether a refusal was sent, for the writing thread to write still. Then only the reading
-    /// side shuts, and the writing thread shuts the sending side once it has written. On Windows,
-    /// what comes after the reading side shuts resets the connection, and the refusal may be lost
-    /// with it.
+    /// Whether a refusal was sent for the writing thread to flush and tear down. When set,
+    /// `Hangup::drop` skips `Shutdown::Read` so trailing bytes from the peer do not elicit a TCP
+    /// reset on Windows before the peer reads the refusal; the writing thread shuts `Write`,
+    /// drains within a bounded cap, and finishes with `Shutdown::Both`.
     pub(super) refused: bool,
 }
 
@@ -743,17 +763,15 @@ impl Hangup {
 
 impl Drop for Hangup {
     fn drop(&mut self) {
-        let how = if self.refused {
-            Shutdown::Read
-        } else {
-            Shutdown::Both
-        };
+        if self.refused {
+            return;
+        }
         // Fails only once the connection has gone, which is what this is for.
         #[expect(
             clippy::let_underscore_must_use,
             reason = "fails only once the connection has gone, which is what this is for"
         )]
-        let _ = self.stream.shutdown(how);
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 

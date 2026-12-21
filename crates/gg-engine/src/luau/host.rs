@@ -111,8 +111,12 @@ impl Host {
                 loading: RefCell::new(None),
                 batch: RefCell::new(None),
                 whole,
+                call_whole: Cell::new(whole),
+                capped: Cell::new(false),
                 budget: Cell::new(whole),
                 turns: Cell::new(BUDGET),
+                terrain_makers: RefCell::new(Vec::with_capacity(crate::terrain::MOST_KEPT_MAKERS)),
+                carve_worlds: RefCell::new(Vec::new()),
                 held,
                 names: RefCell::default(),
                 names_full: Cell::new(false),
@@ -192,7 +196,10 @@ impl Host {
         let atan2 = hooks::function(&lua, |_, (y, x): (f64, f64)| Ok(libm::atan2(y, x)))?;
         math.raw_set("atan2", atan2)?;
         // The function `^` calls.
-        let pow = hooks::function(&lua, |_, (x, y): (f64, f64)| Ok(hooks::gg_luau_pow(x, y)))?;
+        let pow = hooks::function(&lua, |lua, (x, y): (f64, f64)| {
+            super::charge(lua, hooks::POW)?;
+            Ok(hooks::gg_luau_pow(x, y))
+        })?;
         math.raw_set("pow", pow)?;
         // Luau's `log` on libm; bases 2 and 10 use their own functions.
         let log = hooks::function(&lua, |_, (x, base): (f64, Option<f64>)| {
@@ -584,6 +591,7 @@ impl Host {
             ..
         } = self;
         // A mod's calls this tick share one budget, one spawn cap and one deadline.
+        shared.capped.set(false);
         shared.refill();
         if let Some(held) = &shared.held {
             held.begin_tick();
@@ -1745,6 +1753,8 @@ pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R)
     let _back = Back { world, shared };
     // A pass: what calls charge as if it lasted only the pass starts afresh.
     shared.navigated.set(false);
+    shared.capped.set(false);
+    shared.terrain_makers.borrow_mut().clear();
     shared.index.borrow_mut().pass();
     SHARED.set(shared, f)
 }

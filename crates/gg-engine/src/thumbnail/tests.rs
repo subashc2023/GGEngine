@@ -153,11 +153,8 @@ fn a_sounds_thumbnail_is_its_spectrogram() {
 /// A model, the fox, skinned, draws at rest: centered, filling the square across or down, covering
 /// none of its corners. Its files are its own, then those it names.
 #[test]
+#[cfg_attr(gg_skip_gpu_tests, ignore = "GG_SKIP_GPU_TESTS is set")]
 fn a_skinned_model_draws_at_rest() {
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("skipped: GG_SKIP_GPU_TESTS is set");
-        return;
-    }
     let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox/Fox.gltf");
     let mut thumbnails = Thumbnails::in_dir(None);
     let drawn = thumbnails.of(&fox, 64).expect("drawn").expect("a model's");

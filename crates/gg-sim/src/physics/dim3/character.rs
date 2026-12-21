@@ -421,12 +421,16 @@ impl Character {
         let transform = kept(transform, self.transform);
         let capsule = *world.get::<CapsuleCollider3D>(entity).expect("not unmoved");
         let capsule = kept(capsule, self.capsule);
-        let body = &mut rapier.bodies[self.body];
-        if transform.translation != self.transform.translation {
-            body.set_translation(at(transform.translation), true);
-        }
-        if transform.rotation != self.transform.rotation {
-            body.set_rotation(rotation(transform.rotation), true);
+        let moved = transform.translation != self.transform.translation;
+        let turned = transform.rotation != self.transform.rotation;
+        if moved || turned {
+            let body = &mut rapier.bodies[self.body];
+            if moved {
+                body.set_translation(at(transform.translation), true);
+            }
+            if turned {
+                body.set_rotation(rotation(transform.rotation), true);
+            }
         }
         if capsule != self.capsule || transform.scale != self.transform.scale {
             let mut collider = Some(self.collider);

@@ -2840,7 +2840,9 @@ fn a_texture_dragged_from_the_assets_panel_is_let_go_on_the_view() {
     }
     let (mut game, ends) = serving();
     game.folders = Some(folders(&scratch.0));
-    game.assets = Some(Assets::new(scratch.0.clone()));
+    let mut assets = Assets::new(scratch.0.clone());
+    assets.wait_for_scan();
+    game.assets = Some(assets);
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
     let (panel, view) = screen.split_left_right_at_x(400.0);

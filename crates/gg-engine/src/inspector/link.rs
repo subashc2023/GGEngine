@@ -97,8 +97,6 @@ pub enum Play {
     Kept,
     /// A copy plays, and edits change only the copy, like the tool API's `apply` with `play`. A
     /// stop drops them.
-    ///
-    /// Only a remote Inspector's edits go so. A game's own Inspector's edits are kept.
     CopyOnly,
 }
 
@@ -466,36 +464,72 @@ impl InspectorLink {
     }
 }
 
-/// Whether `path`'s text is a field name and at most an axis.
+/// Whether `path`'s text is a non-empty dot-separated field path without list indexing.
 fn own_field(path: &str) -> bool {
-    let (field, axis) = path.split_once('.').unwrap_or((path, "x"));
-    let named = !field.is_empty() && !field.contains('[');
-    named && AXES.iter().any(|&(name, ..)| name == axis)
+    !path.is_empty() && !path.contains('[') && path.split('.').all(|segment| !segment.is_empty())
 }
 
 /// Whether a link's `edit` sets what a link may, as `types` describe its component.
 ///
-/// See [`InspectorLink::set`]'s `path`.
+/// Accepts:
+/// - a field of the component's own other than a whole struct (scalars, lists, vectors,
+///   quaternions, options, enums);
+/// - an axis of a vector (`.x`..`.w`) or Euler angle of a quaternion (`.x`, `.y`, `.z`);
+/// - an inner field path through `Option` or an active `Enum` variant (`<Variant>.<field>`),
+///   never a bare `<Variant>` or a whole struct.
 pub(super) fn links_field(types: &Types, edit: &Edit) -> bool {
+    if !own_field(&edit.path) {
+        return false;
+    }
     let Some(index) = types.find(&edit.component) else {
         return false;
     };
-    let Shape::Struct { fields, .. } = &types.info(index).shape else {
-        return false;
-    };
-    let (name, axis) = match edit.path.split_once('.') {
-        Some((name, axis)) => (name, Some(axis)),
-        None => (edit.path.as_str(), None),
-    };
-    let Some(field) = fields.iter().find(|field| field.name == name) else {
-        return false;
-    };
-    match (&field.ty, axis) {
-        (Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3, Some(axis)) => {
-            AXES.iter().any(|&(named, ..)| named == axis)
+    let mut ty = &Type::Named(index);
+    let mut segments = edit.path.split('.').peekable();
+    loop {
+        while let Type::Option(inner) = ty {
+            if segments.peek().is_none() {
+                return true;
+            }
+            ty = inner;
         }
-        (_, Some(_)) => false,
-        (&Type::Named(index), None) => !matches!(types.info(index).shape, Shape::Struct { .. }),
-        (_, None) => true,
+        let Some(seg) = segments.next() else {
+            return match ty {
+                Type::Named(idx) => !matches!(types.info(*idx).shape, Shape::Struct { .. }),
+                _ => true,
+            };
+        };
+        match ty {
+            Type::Named(idx) => match &types.info(*idx).shape {
+                Shape::Struct { fields, .. } => {
+                    let Some(field) = fields.iter().find(|field| field.name == seg) else {
+                        return false;
+                    };
+                    ty = &field.ty;
+                }
+                Shape::Enum(variants) => {
+                    let Some(variant) = variants.iter().find(|v| v.name == seg) else {
+                        return false;
+                    };
+                    let Some(field_seg) = segments.next() else {
+                        // Bare enum variant name without a field is refused.
+                        return false;
+                    };
+                    let Some(field) = variant.fields.iter().find(|f| f.name == field_seg) else {
+                        return false;
+                    };
+                    ty = &field.ty;
+                }
+                Shape::Opaque => return false,
+            },
+            Type::Vec2 => return segments.next().is_none() && matches!(seg, "x" | "y"),
+            Type::Vec3 | Type::DVec3 | Type::Quat => {
+                return segments.next().is_none() && matches!(seg, "x" | "y" | "z");
+            }
+            Type::Vec4 => {
+                return segments.next().is_none() && AXES.iter().any(|&(named, ..)| named == seg);
+            }
+            _ => return false,
+        }
     }
 }

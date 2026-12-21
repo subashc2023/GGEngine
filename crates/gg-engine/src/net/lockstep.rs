@@ -1,6 +1,6 @@
 //! A peer of a lockstep session, as [`net`](super) describes it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
 use std::io::ErrorKind;
@@ -57,6 +57,170 @@ const ROLLBACK: &str = "gg-rollback 14";
 /// damage that a friend mustn't do (ARCHITECTURE.md's Trust).
 const HOSTS_ALONE: &str = "only the host sends scripts, scene files' texts and saves, and \
                            renewals, because only the host watches files";
+
+/// Sorted tick-keyed map backed by a [`VecDeque`] so monotonic pushes, front pops, and front
+/// trims allocate nothing in steady state.
+pub(super) struct TickMap<T>(VecDeque<(u64, T)>);
+
+impl<T> Default for TickMap<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T> TickMap<T> {
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self(VecDeque::with_capacity(capacity))
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_key_value(&self) -> Option<(&u64, &T)> {
+        self.0.back().map(|(k, v)| (k, v))
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Locates `tick`, checking the back and front first so monotonic access stays O(1).
+    fn find(&self, tick: u64) -> std::result::Result<usize, usize> {
+        let len = self.0.len();
+        if len == 0 {
+            return Err(0);
+        }
+        let back = self.0[len - 1].0;
+        if tick > back {
+            return Err(len);
+        }
+        if tick == back {
+            return Ok(len - 1);
+        }
+        let front = self.0[0].0;
+        if tick < front {
+            return Err(0);
+        }
+        if tick == front {
+            return Ok(0);
+        }
+        self.0.binary_search_by_key(&tick, |&(k, _)| k)
+    }
+
+    pub(super) fn contains_key(&self, tick: &u64) -> bool {
+        self.find(*tick).is_ok()
+    }
+
+    pub(super) fn get(&self, tick: &u64) -> Option<&T> {
+        let at = self.find(*tick).ok()?;
+        Some(&self.0[at].1)
+    }
+
+    pub(super) fn get_mut(&mut self, tick: &u64) -> Option<&mut T> {
+        let at = self.find(*tick).ok()?;
+        Some(&mut self.0[at].1)
+    }
+
+    pub(super) fn insert(&mut self, tick: u64, value: T) -> Option<T> {
+        match self.find(tick) {
+            Ok(at) => Some(mem::replace(&mut self.0[at].1, value)),
+            Err(at) if at == self.0.len() => {
+                self.0.push_back((tick, value));
+                None
+            }
+            Err(0) => {
+                self.0.push_front((tick, value));
+                None
+            }
+            Err(at) => {
+                self.0.insert(at, (tick, value));
+                None
+            }
+        }
+    }
+
+    pub(super) fn entry_or_default(&mut self, tick: u64) -> &mut T
+    where
+        T: Default,
+    {
+        match self.find(tick) {
+            Ok(at) => &mut self.0[at].1,
+            Err(at) if at == self.0.len() => {
+                self.0.push_back((tick, T::default()));
+                &mut self.0[at].1
+            }
+            Err(0) => {
+                self.0.push_front((tick, T::default()));
+                &mut self.0[0].1
+            }
+            Err(at) => {
+                self.0.insert(at, (tick, T::default()));
+                &mut self.0[at].1
+            }
+        }
+    }
+
+    pub(super) fn remove(&mut self, tick: &u64) -> Option<T> {
+        let at = self.find(*tick).ok()?;
+        if at == 0 {
+            self.0.pop_front().map(|(_, v)| v)
+        } else if at + 1 == self.0.len() {
+            self.0.pop_back().map(|(_, v)| v)
+        } else {
+            self.0.remove(at).map(|(_, v)| v)
+        }
+    }
+
+    pub(super) fn first_key_value(&self) -> Option<(&u64, &T)> {
+        self.0.front().map(|(k, v)| (k, v))
+    }
+
+    pub(super) fn pop_first(&mut self) -> Option<(u64, T)> {
+        self.0.pop_front()
+    }
+
+    /// Drops every entry before `cutoff` in place without allocating.
+    pub(super) fn trim_before(&mut self, cutoff: u64) {
+        while self.0.front().is_some_and(|&(tick, _)| tick < cutoff) {
+            self.0.pop_front();
+        }
+    }
+
+    pub(super) fn range_from(&self, start: u64) -> impl Iterator<Item = (&u64, &T)> {
+        let from = match self.find(start) {
+            Ok(at) | Err(at) => at,
+        };
+        self.0.range(from..).map(|(k, v)| (k, v))
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &T> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    pub(super) fn drain_values(&mut self) -> impl Iterator<Item = T> + '_ {
+        self.0.drain(..).map(|(_, v)| v)
+    }
+
+    #[cfg(test)]
+    pub(super) fn keys(&self) -> impl Iterator<Item = &u64> {
+        self.0.iter().map(|(k, _)| k)
+    }
+}
+
+impl<T> std::ops::Index<&u64> for TickMap<T> {
+    type Output = T;
+
+    fn index(&self, tick: &u64) -> &Self::Output {
+        self.get(tick).expect("tick not present in TickMap")
+    }
+}
 
 /// A copy of the world a peer keeps, and its room: the most that the worlds copied into its memory
 /// measured ([`Lockstep::measure`]).
@@ -201,13 +365,13 @@ pub(crate) struct Lockstep {
     held: Option<Inputs>,
     /// This peer's inputs by tick, kept until the other has them and the tick has run on both
     /// peers'.
-    ours: BTreeMap<u64, Inputs>,
+    pub(super) ours: TickMap<Inputs>,
     /// The other peer's, by tick, kept until the tick has run on them.
     ///
     /// `theirs_held` is the bytes they hold, at most `most_held`: [`MAX_HELD`], or less in a
     /// test. It counts what has come since they were last trimmed, so edits taken out of them
     /// still count until their tick goes.
-    pub(super) theirs: BTreeMap<u64, Inputs>,
+    pub(super) theirs: TickMap<Inputs>,
     pub(super) theirs_held: usize,
     pub(super) most_held: usize,
     /// The tick from which the other peer's inputs are needed. Before it, they're empty.
@@ -224,7 +388,7 @@ pub(crate) struct Lockstep {
     /// Packets name it. So packets sent before it, which may come after, are dropped.
     since: u64,
     /// The ticks run on predicted inputs and not since on the real ones, by tick.
-    pub(super) predicted: BTreeMap<u64, Predicted>,
+    pub(super) predicted: TickMap<Predicted>,
     /// How many times this peer rolled back, how many ticks it reran, and the most at once.
     pub(super) rolled: [u64; 3],
     buffer: Vec<u8>,
@@ -233,6 +397,9 @@ pub(crate) struct Lockstep {
     ///
     /// They're kept, so ticks allocate nothing for packets once packets as long have gone.
     sending: [String; 3],
+    /// Reusable scratch buffers filled by [`Link::take_into`] each turn.
+    taken_lines: Vec<String>,
+    taken_packets: Vec<Vec<u8>>,
     /// What this peer offered since its last tick, an answered one with its ticket.
     ///
     /// It goes out with the next inputs.
@@ -242,13 +409,13 @@ pub(crate) struct Lockstep {
     /// What the edits and patches this peer offered did, by ticket, and the tick applied before.
     done: Vec<(Ticket, u64, Result<Done>)>,
     /// The world's hash after each tick, this peer's and the other's, until compared.
-    pub(super) hashes: [BTreeMap<u64, WorldHash>; 2],
+    pub(super) hashes: [TickMap<WorldHash>; 2],
     /// A copy of this peer's world after each tick not yet compared.
     ///
     /// With them, a desync names where the worlds parted. The joiner keeps its copy after the
     /// parting tick until its host's comes. `spares` are earlier copies, reused by these and by the
     /// predicted ticks'. They share no rewind ring.
-    pub(super) worlds: BTreeMap<u64, Copied>,
+    pub(super) worlds: TickMap<Copied>,
     pub(super) spares: Vec<Copied>,
     /// The budgets of the copies, by their rooms ([`Copied`]): the most bytes `worlds` hold
     /// together, and `predicted` ([`Predicted::counted`]). Each is [`MAX_WORLD`], or less in a
@@ -297,7 +464,7 @@ pub(super) struct Patches {
     /// Each patch, numbered from 1 by its place, until it applies.
     got: Vec<Option<Got>>,
     /// How many patches have applied, from the first. It gives the code the peer runs.
-    applied: usize,
+    pub(super) applied: usize,
     /// Each patch that's to apply, by number, with the tick it applies before.
     ///
     /// The host chooses the tick, and its joiner takes it. The tick is [`UNSENT`] until the host's
@@ -408,25 +575,34 @@ impl Lockstep {
             next: 0,
             tagged: 0,
             held: None,
-            ours: BTreeMap::new(),
-            theirs: BTreeMap::new(),
+            ours: TickMap::with_capacity(AHEAD as usize),
+            theirs: TickMap::with_capacity(AHEAD as usize),
             theirs_held: 0,
             most_held: MAX_HELD,
             from: (!host).then_some(0),
             whole: 0,
             acked: 0,
             since: 0,
-            predicted: BTreeMap::new(),
+            predicted: TickMap::with_capacity(MOST_PREDICTED as usize + 1),
             rolled: [0; 3],
             buffer: vec![0; 1 << 16],
-            sending: Default::default(),
+            sending: [
+                String::with_capacity(64),
+                String::with_capacity(MAX_PACKET_TEXT),
+                String::with_capacity(128),
+            ],
+            taken_lines: Vec::with_capacity(16),
+            taken_packets: Vec::with_capacity(16),
             offered: Vec::new(),
             #[cfg(feature = "dev")]
             tickets: 0,
             done: Vec::new(),
-            hashes: Default::default(),
-            worlds: BTreeMap::new(),
-            spares: Vec::new(),
+            hashes: [
+                TickMap::with_capacity(AHEAD as usize),
+                TickMap::with_capacity(AHEAD as usize),
+            ],
+            worlds: TickMap::with_capacity(super::desync::MOST_WORLDS),
+            spares: Vec::with_capacity(super::desync::MOST_WORLDS + MOST_PREDICTED as usize),
             most_copied: MAX_WORLD as u64,
             most_predicted: MAX_WORLD as u64,
             full: [false; 2],
@@ -553,28 +729,45 @@ impl Lockstep {
     pub(crate) fn turn(&mut self, next: u64) -> Turn {
         let now = self.clock.now();
         self.next = next;
-        let (lines, packets, lost) = match &mut self.link {
-            Some(link) => link.take(&mut self.buffer, self.conditions, &mut self.random, now),
-            None => Default::default(),
+        let mut taken_lines = mem::take(&mut self.taken_lines);
+        let mut taken_packets = mem::take(&mut self.taken_packets);
+        taken_lines.clear();
+        taken_packets.clear();
+        let lost = match &mut self.link {
+            Some(link) => link.take_into(
+                &mut self.buffer,
+                self.conditions,
+                &mut self.random,
+                now,
+                &mut taken_lines,
+                &mut taken_packets,
+            ),
+            None => None,
         };
         let mut turn = Turn::None;
-        for line in lines {
-            if let Some(world) = self.read(&line) {
+        for line in &taken_lines {
+            if let Some(world) = self.read(line) {
                 turn = Turn::Restore(world);
             }
             if self.link.is_none() {
                 break;
             }
         }
-        for packet in packets {
+        for packet in &taken_packets {
             if self.link.is_none() {
                 break;
             }
-            self.read_packet(&packet, now);
+            self.read_packet(packet, now);
         }
         if let Some(link) = &mut self.link {
+            link.recycle_packets(&mut taken_packets);
             link.took();
+        } else {
+            taken_packets.clear();
         }
+        taken_lines.clear();
+        self.taken_lines = taken_lines;
+        self.taken_packets = taken_packets;
         if let Some(why) = lost
             && self.link.is_some()
         {
@@ -587,10 +780,31 @@ impl Lockstep {
         if sent.is_some_and(|sent| now.saturating_duration_since(sent) >= Tick::DT) {
             self.send_packets();
         }
-        if matches!(turn, Turn::None) && self.owed && self.link.is_some() {
+        if matches!(turn, Turn::None) && self.owed && self.link.is_some() && !self.patch_in_flight()
+        {
             turn = Turn::Send;
         }
         turn
+    }
+
+    /// Whether the host has announced a patch to the connected joiner that hasn't applied here yet.
+    ///
+    /// Deferring a resync until the host applies that patch keeps the resync world from rolling
+    /// the joiner back onto an earlier code version.
+    pub(super) fn patch_in_flight(&self) -> bool {
+        #[cfg(feature = "dev")]
+        {
+            self.from.is_some()
+                && self
+                    .patches
+                    .due
+                    .iter()
+                    .any(|&(number, at)| at != UNSENT && number > self.patches.applied)
+        }
+        #[cfg(not(feature = "dev"))]
+        {
+            false
+        }
     }
 
     /// Takes a connection whose handshake held, and logs one whose handshake didn't.
@@ -623,6 +837,7 @@ impl Lockstep {
                             shaken.relayed,
                             self.clock.clone(),
                             Reads::PEER,
+                            Some(accepted.bucket()),
                         )?;
                         Ok((link, hangup))
                     });
@@ -630,16 +845,11 @@ impl Lockstep {
                         Ok((link, hangup)) if self.link.is_none() => {
                             (self.link, self.hangup) = (Some(link), Some(hangup));
                         }
-                        // A second joiner, refused before its hello. Its connection shuts once the
-                        // refusal is written, so the link's threads end whatever it sends.
+                        // A second joiner, refused before its hello. Its writing thread flushes
+                        // the refusal, drains trailing bytes within a short cap, and shuts both
+                        // sides so no threads outlast the link.
                         Ok((mut link, mut hangup)) => {
-                            let why = "refused the session has its two players\n";
-                            #[expect(
-                                clippy::let_underscore_must_use,
-                                reason = "the peer is refused and its link closes, whether or not the line went"
-                            )]
-                            let _ = link.send(why.to_owned());
-                            hangup.refused = true;
+                            link.refuse("the session has its two players", &mut hangup);
                             drop(link);
                         }
                         Err(error) => warn!(
@@ -702,6 +912,7 @@ impl Lockstep {
                 shaken.relayed,
                 self.clock.clone(),
                 Reads::PEER,
+                None,
             )?;
             link.send(hello(&link))?;
             Ok((link, hangup))
@@ -887,7 +1098,7 @@ impl Lockstep {
                         if !self.hold(bytes) {
                             return None;
                         }
-                        let inputs = self.theirs.entry(tick).or_default();
+                        let inputs = self.theirs.entry_or_default(tick);
                         // Already whole if the world carried them.
                         if !inputs.whole {
                             inputs.bytes += bytes;
@@ -903,7 +1114,7 @@ impl Lockstep {
             }
             "t" => match tick_of(rest).filter(|&tick| self.near(tick)) {
                 Some(tick) => {
-                    self.theirs.entry(tick).or_default().whole = true;
+                    self.theirs.entry_or_default(tick).whole = true;
                     self.came_whole();
                 }
                 None => self.bad_line(line),
@@ -939,7 +1150,7 @@ impl Lockstep {
                         if !self.hold(bytes) {
                             return None;
                         }
-                        let inputs = self.theirs.entry(tick).or_default();
+                        let inputs = self.theirs.entry_or_default(tick);
                         if !inputs.whole {
                             inputs.bytes += bytes;
                             inputs.patches.push(number);
@@ -989,7 +1200,7 @@ impl Lockstep {
 
     /// Lets go of the other peer's inputs before tick `tick`, counting the bytes the rest hold.
     fn trim_theirs(&mut self, tick: u64) {
-        self.theirs = self.theirs.split_off(&tick);
+        self.theirs.trim_before(tick);
         self.theirs_held = self.theirs.values().map(|inputs| inputs.bytes).sum();
     }
 
@@ -1029,21 +1240,28 @@ impl Lockstep {
                 }
             }
             Err(why) => {
-                warn!(
-                    code = codes::NET_REFUSED.as_str(),
-                    "Refused a lockstep peer: {why}"
-                );
-                if let Some(link) = &mut self.link {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "the peer is refused and its link closes, whether or not the line went"
-                    )]
-                    let _ = link.send(format!("refused {why}\n"));
+                let log = match &self.find {
+                    Find::Host(accepted) => accepted.refused().map(Some),
+                    Find::Join { .. } => Some(None),
+                };
+                if let Some(unlogged) = log {
+                    warn!(
+                        code = codes::NET_REFUSED.as_str(),
+                        unlogged, "Refused a lockstep peer: {why}"
+                    );
                 }
-                // The writing thread still writes the refusal, then shuts the sending side. Before
-                // the first hello, the link has been sent no more than a few short lines.
-                if let Some(hangup) = &mut self.hangup {
-                    hangup.refused = true;
+                // The writing thread flushes the refusal, calls `Shutdown::Write`, drains within
+                // a short cap, and finishes with `Shutdown::Both`.
+                if let Some(link) = &mut self.link {
+                    if let Some(hangup) = &mut self.hangup {
+                        link.refuse(&why, hangup);
+                    } else {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "the peer is refused and its link closes, whether or not the line went"
+                        )]
+                        let _ = link.send(format!("refused {why}\n"));
+                    }
                 }
                 self.drop_link();
             }
@@ -1091,10 +1309,11 @@ impl Lockstep {
         for tick in next..from {
             write_inputs(&mut text, tick, self.ours.get(&tick).unwrap_or(&none));
         }
-        self.ours = self.ours.split_off(&next);
+        self.ours.trim_before(next);
         self.theirs.clear();
         self.theirs_held = 0;
-        self.hashes = Default::default();
+        self.hashes[0].clear();
+        self.hashes[1].clear();
         self.release();
         self.parted = false;
         (self.from, self.whole, self.acked, self.since) = (Some(from), from, from, next);
@@ -1114,9 +1333,7 @@ impl Lockstep {
     /// (see DEFECTS.md). Drops the host's inputs and hashes, because they're sent again from
     /// `tick`. Patches the host had applied apply before `tick`, if they haven't here.
     fn came(&mut self, tick: u64) {
-        let ours = mem::take(&mut self.ours)
-            .into_values()
-            .chain(self.held.take());
+        let ours = self.ours.drain_values().chain(self.held.take());
         let sent = ours.flat_map(|inputs| inputs.edits.into_iter().chain(inputs.scenes));
         let sent = sent.map(|(ticket, _)| ticket);
         let offered = self.offered.drain(..).map(|(ticket, _)| ticket);
@@ -1130,7 +1347,8 @@ impl Lockstep {
         }
         self.theirs.clear();
         self.theirs_held = 0;
-        self.hashes = Default::default();
+        self.hashes[0].clear();
+        self.hashes[1].clear();
         self.release();
         self.parted = false;
         (self.from, self.whole, self.acked, self.since) = (Some(tick), tick, tick, tick);
@@ -1138,8 +1356,8 @@ impl Lockstep {
             link.joined = true;
         }
         (self.played, self.refused) = (true, None);
-        // A joiner ahead of its host may have applied a patch after `tick`. Then the worlds may
-        // part until the host applies it too. A resync fixes that.
+        // The host defers resyncs while an announced patch is in flight (`patch_in_flight`), so
+        // `patches.hosts` is at least any patch the joiner already applied; catch up if ahead.
         #[cfg(feature = "dev")]
         {
             let patches = &mut self.patches;
@@ -1255,9 +1473,12 @@ impl Lockstep {
     }
 
     /// Measures `world`, this peer's own, for its copies: its measure ([`World::measure`]), the
-    /// room of its slots and IDs ([`World::index_bytes`]), and its tables' room past what the
-    /// measure counts for them ([`World::tables_unmeasured`]). Keeps that as the latest, and
-    /// returns it.
+    /// room of its slots and IDs ([`World::index_bytes`]), its tables' room past what the measure
+    /// counts ([`World::tables_unmeasured`]), dynamic physics state
+    /// ([`Physics2D::state_bytes`](crate::Physics2D::state_bytes),
+    /// [`Physics3D::state_bytes`](crate::Physics3D::state_bytes)), and what Luau scripts keep
+    /// beside it ([`luau::beside`](crate::luau::beside)). Keeps that as the latest, and returns
+    /// it.
     ///
     /// A copy holds a slot for each entity the world held at its most, which the measure leaves
     /// out, and each table, empty or not, which the measure counts only in part. The slots' room is
@@ -1266,9 +1487,18 @@ impl Lockstep {
     /// the change tick on, which nothing hashes.
     pub(super) fn measure(&mut self, world: &World) -> u64 {
         let [slots, ids] = world.index_bytes();
+        let physics2d = world
+            .resource::<crate::Physics2D>()
+            .map_or(0, crate::Physics2D::state_bytes);
+        let physics3d = world
+            .resource::<crate::Physics3D>()
+            .map_or(0, crate::Physics3D::state_bytes);
         let room = (slots as u64)
             .saturating_add(ids as u64)
-            .saturating_add(world.tables_unmeasured());
+            .saturating_add(world.tables_unmeasured())
+            .saturating_add(physics2d)
+            .saturating_add(physics3d)
+            .saturating_add(crate::luau::beside(world));
         let bytes = world.measure(&mut self.measured).saturating_add(room);
         let ring =
             world.component::<Rewind>().is_some() && world.query::<&Rewind>().next().is_some();
@@ -1516,7 +1746,7 @@ impl Lockstep {
         } else {
             tick
         };
-        self.ours = self.ours.split_off(&settled.min(had));
+        self.ours.trim_before(settled.min(had));
         self.trim_theirs(settled);
         if holds {
             self.held = Some(inputs);
@@ -1710,7 +1940,7 @@ impl Lockstep {
             if self.theirs.get(&tick).is_some_and(Inputs::any) || self.patch_due(tick) {
                 return Some(tick);
             }
-            let predicted = self.predicted.remove(&tick).expect("it's the first");
+            let (_, predicted) = self.predicted.pop_first().expect("it's the first");
             self.spare(predicted.spare());
             // The world after the tick: as the next tick started, or as it is if that's yet to run.
             // A copy's measure is kept, because measuring another world walks all its rows.
@@ -1812,7 +2042,13 @@ impl Lockstep {
     /// - In a rollback session (`net.rollback`): rollbacks, ticks run again and the most at once.
     pub(crate) fn ended(&self) {
         if let Some(link) = &self.link {
-            link.ended("the other peer");
+            let log = match &self.find {
+                Find::Host(accepted) if link.unhello.is_some() => accepted.refused().map(Some),
+                _ => Some(None),
+            };
+            if let Some(unlogged) = log {
+                link.ended("the other peer", unlogged);
+            }
         }
         if let Some([least, most]) = self.ranged {
             let (what, waits) = (if self.window > 0 { "window" } else { "delay" }, self.waits);
@@ -1868,10 +2104,11 @@ impl Lockstep {
     ///
     /// The world the peers go on from replaces them.
     fn release(&mut self) {
-        let kept = mem::take(&mut self.worlds).into_values();
-        let predicted = mem::take(&mut self.predicted).into_values();
-        for copy in kept.chain(predicted.map(Predicted::spare)) {
+        while let Some((_, copy)) = self.worlds.pop_first() {
             self.spare(copy);
+        }
+        while let Some((_, predicted)) = self.predicted.pop_first() {
+            self.spare(predicted.spare());
         }
     }
 
@@ -1942,7 +2179,7 @@ impl Lockstep {
             near &= tick < whole + AHEAD;
             // Inputs that came before, or whole on the stream, are the same either way.
             if tick >= whole && near {
-                let inputs = theirs.entry(tick).or_default();
+                let inputs = theirs.entry_or_default(tick);
                 if !inputs.whole {
                     let held = commands
                         .iter()
@@ -1992,7 +2229,7 @@ impl Lockstep {
         link.write_times(header, now);
         header.push('\n');
         packet.clone_from(header);
-        let sent = (self.ours.range(self.acked..)).filter(|(_, inputs)| !inputs.streamed);
+        let sent = (self.ours.range_from(self.acked)).filter(|(_, inputs)| !inputs.streamed);
         for (&tick, inputs) in sent {
             lines.clear();
             write_inputs(lines, tick, inputs);
@@ -2014,15 +2251,29 @@ impl Lockstep {
         }
     }
 
+    /// Formats whole lines into a recycled outbox buffer and sends them to the peer.
+    pub(super) fn send_with(&mut self, write: impl FnOnce(&mut String)) {
+        let Some(link) = &mut self.link else { return };
+        if let Err(error) = link.send_with(write) {
+            self.lose(&format!("can't send to the peer: {error}"));
+        }
+    }
+
     /// Loses the other peer for `why`.
     ///
     /// The host plays on alone. The joiner waits for its host's world again.
     pub(crate) fn lose(&mut self, why: &str) {
-        if self.link.is_some() {
-            warn!(
-                code = codes::NET_LOST.as_str(),
-                "Lost the lockstep peer: {why}"
-            );
+        if let Some(link) = &self.link {
+            let log = match &self.find {
+                Find::Host(accepted) if link.unhello.is_some() => accepted.refused().map(Some),
+                _ => Some(None),
+            };
+            if let Some(unlogged) = log {
+                warn!(
+                    code = codes::NET_LOST.as_str(),
+                    unlogged, "Lost the lockstep peer: {why}"
+                );
+            }
         }
         self.drop_link();
     }
@@ -2045,7 +2296,13 @@ impl Lockstep {
     /// whatever the other peer does.
     fn drop_link(&mut self) {
         if let Some(link) = self.link.take() {
-            link.ended("the other peer");
+            let log = match &self.find {
+                Find::Host(accepted) if link.unhello.is_some() => accepted.refused().map(Some),
+                _ => Some(None),
+            };
+            if let Some(unlogged) = log {
+                link.ended("the other peer", unlogged);
+            }
         }
         self.hangup = None;
         self.stalls.end(self.clock.now());
@@ -2055,7 +2312,8 @@ impl Lockstep {
         self.parted = false;
         self.theirs.clear();
         self.theirs_held = 0;
-        self.hashes = Default::default();
+        self.hashes[0].clear();
+        self.hashes[1].clear();
         // Their memory too. A host may play on alone, with its predicted ticks standing as run.
         self.worlds.clear();
         self.spares.clear();

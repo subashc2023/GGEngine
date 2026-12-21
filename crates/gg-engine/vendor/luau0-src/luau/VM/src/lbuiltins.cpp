@@ -10,7 +10,7 @@
 #include "ldo.h"
 #include "lbuffer.h"
 #include "lvector.h"
-#include "ggcharge.h" // GG: tonumber's charge, and what inserts owe
+#include "ggcharge.h" // GG: tonumber's and pow's charges, and what inserts owe
 
 #include <math.h>
 #include <string.h>
@@ -346,6 +346,7 @@ static int luauF_pow(lua_State* L, StkId res, TValue* arg0, int nresults, StkId 
     {
         double a1 = nvalue(arg0);
         double a2 = nvalue(args);
+        gg_charge(L, GG_POW_INTERRUPTS); // GG: charge before libm's pow
         setnvalue(res, luai_numpow(a1, a2)); // GG: libm's pow
         return 1;
     }

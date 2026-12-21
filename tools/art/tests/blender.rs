@@ -15,6 +15,7 @@ use serde_json::json;
 /// A worker models a cube with a procedural material, bakes it and exports a GLB, keeps
 /// Blender's data between runs, says a script's error, and stops when asked.
 #[test]
+#[cfg_attr(gg_skip_blender_tests, ignore = "GG_SKIP_BLENDER_TESTS is set")]
 fn a_worker_makes_a_model_and_stops() {
     let test = "a_worker_makes_a_model_and_stops";
     if !gg_art::test_runs(test, "GG_SKIP_BLENDER_TESTS", Blender::find) {

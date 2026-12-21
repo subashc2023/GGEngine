@@ -537,6 +537,19 @@ impl TileGen {
         }
     }
 
+    /// The tiles [`generate`](Self::generate) makes for a [`TileMap`].
+    #[doc(hidden)]
+    pub fn fill_tiles(&self) -> u64 {
+        let (width, height) = map_size(self.width, self.height);
+        u64::from(width) * u64::from(height)
+    }
+
+    /// Whether the next tick's fill will regenerate `map`'s tiles.
+    #[doc(hidden)]
+    pub fn needs_fill(&self, map: &TileMap) -> bool {
+        self.fills(map)
+    }
+
     /// Whether it must fill `map`.
     fn fills(&self, map: &TileMap) -> bool {
         map.tiles.is_empty() || self.made != self.digest()
@@ -586,9 +599,7 @@ fn fill_maps(world: &mut World) {
         }
     }
     if world.component::<TerrainGen>().is_some() {
-        let fills = |generator: &TerrainGen, map: &TileMap| {
-            map.tiles.is_empty() || generator.made != generator.digest()
-        };
+        let fills = |generator: &TerrainGen, map: &TileMap| generator.needs_fill(map);
         if (world.query::<(&TerrainGen, &TileMap)>()).any(|(it, map)| fills(it, map)) {
             for (mut generator, mut map) in world.query_mut::<(Mut<TerrainGen>, Mut<TileMap>)>() {
                 if fills(&generator, &map) {

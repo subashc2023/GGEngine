@@ -740,6 +740,7 @@ void luaV_doarithimpl(lua_State* L, StkId ra, const TValue* rb, const TValue* rc
             setnvalue(ra, luai_nummod(nb, nc));
             break;
         case TM_POW:
+            gg_charge(L, GG_POW_INTERRUPTS); // GG: charge before libm's pow
             setnvalue(ra, luai_numpow(nb, nc));
             break;
         case TM_UNM:

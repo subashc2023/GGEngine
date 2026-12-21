@@ -249,6 +249,15 @@ Each phase's milestones, and what each deferred, are in git history.
   hauls, ambient-independent tile fields and band-scoped physics/corridor navigation; whole-paragraph
   BiDi wrapping/selection and multi-state UI styles; cached Luau metatables, wakeup-counted mod
   deadlines, interned `ActionSymbol`s, recovery close and `PROTOCOL = 9` child caps (2026-12-20)
+- **Luau VM, physics, networking, editor and OS security hardening sweep**: calibrated hash rehash,
+  `table.move`, `SETLIST`, `^`/`math.pow`, `TerrainGen`/`TileGen` refill and rerun charging with
+  runaway per-pass caps; dirty-body physics stepping, exact mesh/tile-map/physics memory accounting,
+  and roof-hidden showcase piles; `gg-server 11` incremental names, zero-alloc peer ticks, RFC 7675
+  consent probes, refusal half-close/bucketing, catch-up presentation, vacant-slot parity and
+  confirmed client asks; in-place `Option`/enum/Euler reflection, live `ModelNode` handle undo,
+  lazy visible-tree and draw-ahead remote Inspector, local play-only edits, background editor
+  scanners, monotonic API holds, owner-only DACLs, sealed Linux `memfd` views and `cfg`-ignored CI
+  skip tests (2026-12-21)
 
 ## Open
 

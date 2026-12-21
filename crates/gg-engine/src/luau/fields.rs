@@ -749,9 +749,41 @@ pub(super) fn read(lua: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Res
     })
 }
 
+/// Charges the refill work `entity` triggers on the next tick when it carries `TileMap` and a
+/// `TileGen` or `TerrainGen` needing fill. When `only` is `Some(id)`, only that generator
+/// component is checked.
+pub(super) fn charge_map_refill(
+    lua: &Lua,
+    world: &World,
+    entity: Entity,
+    only: Option<ComponentId>,
+) -> mlua::Result<()> {
+    let Some(map) = world.get::<crate::TileMap>(entity) else {
+        return Ok(());
+    };
+    let check_tile = only.is_none() || only == world.component::<crate::TileGen>();
+    let check_terrain = only.is_none() || only == world.component::<crate::TerrainGen>();
+    if check_tile
+        && let Some(generator) = world.get::<crate::TileGen>(entity)
+        && generator.needs_fill(map)
+    {
+        super::charge(lua, super::hooks::tile_gen_fill(generator.fill_tiles()))?;
+    }
+    if check_terrain && let Some(generator) = world.get::<crate::TerrainGen>(entity) {
+        super::charge(lua, super::hooks::digested(generator.digested()))?;
+        if generator.needs_fill(map) {
+            let (entries, site_pairs) = generator.maker_work();
+            let cost = super::hooks::terrain_gen_fill(generator.fill_tiles())
+                .saturating_add(super::hooks::terrain_maker(entries, site_pairs));
+            super::charge(lua, cost)?;
+        }
+    }
+    Ok(())
+}
+
 /// `entity[key] = value`.
 pub(super) fn write(
-    _: &Lua,
+    lua: &Lua,
     (entity, key, value): (LightUserData, Lua_, Lua_),
 ) -> mlua::Result<()> {
     shared(|shared| {
@@ -778,37 +810,52 @@ pub(super) fn write(
         }
         // A mod's write may call for room the engine makes (such as a sand grid's size, a navmesh
         // volume's columns, or a transform scaling a navmesh volume): counted once set, and set
-        // back where the world hasn't the room. Other writes skip the room check, so they cost
-        // alike in any world. A write that makes less reads none, so it passes in a full world.
+        // back where the world hasn't the room. Any write to a `TileGen` or `TerrainGen` on an
+        // entity with a `TileMap` also snapshots its prior value so a refill cost past budget
+        // reverts the write.
         let numeric = matches!(
             field.ty,
             Field::Bool | Field::F32 | Field::F64 | Field::Int { .. }
         );
-        let tracked = shared.held.is_some().then(|| {
+        let (refills, makes, extra, before_made, before_extra, was) = {
             let world = shared.world.borrow();
-            let makes = numeric && world.makes(id);
-            let extra = room::tracks_extra(&world, entity, id);
-            (makes || extra).then(|| {
-                let was = world
+            let refills = world.get::<crate::TileMap>(entity).is_some()
+                && (world.component::<crate::TileGen>() == Some(id)
+                    || world.component::<crate::TerrainGen>() == Some(id));
+            let mod_tracked = shared.held.is_some();
+            let makes = mod_tracked && numeric && world.makes(id);
+            let extra = mod_tracked && room::tracks_extra(&world, entity, id);
+            let was = if refills || makes || extra {
+                world
                     .field_at(entity, id, field.index)
-                    .map(Reflect::to_value);
-                let before_made = if makes {
-                    world.made_bytes(entity, id)
-                } else {
-                    0
-                };
-                let before_extra = if extra {
-                    room::tree_extra_bytes(&world, entity)
-                } else {
-                    0
-                };
-                (makes, extra, before_made, before_extra, was)
-            })
-        });
+                    .map(Reflect::to_value)
+                    .ok()
+            } else {
+                None
+            };
+            let before_made = if makes {
+                world.made_bytes(entity, id)
+            } else {
+                0
+            };
+            let before_extra = if extra {
+                room::tree_extra_bytes(&world, entity)
+            } else {
+                0
+            };
+            (refills, makes, extra, before_made, before_extra, was)
+        };
         let mut world = shared.world.borrow_mut();
         let set = set(&mut world, (entity, id, field.index), field.ty, &value);
         set.map_err(|error| reaching(&world, entity, field, &error))?;
-        if let Some((makes, extra, before_made, before_extra, Ok(was))) = tracked.flatten() {
+        let revert = |world: &mut World| {
+            if let Some(was) = &was {
+                let reached = world.field_to_set(entity, id, field.index, None);
+                let undone = reached.and_then(|reached| reached.set_value(was));
+                undone.expect("a field takes back the value it held");
+            }
+        };
+        if makes || extra {
             let more_made = if makes {
                 world.made_bytes(entity, id).saturating_sub(before_made)
             } else {
@@ -825,11 +872,13 @@ pub(super) fn write(
                 false => Ok(()),
             };
             if let Err(error) = counted {
-                let reached = world.field_to_set(entity, id, field.index, None);
-                let undone = reached.and_then(|reached| reached.set_value(&was));
-                undone.expect("a field takes back the value it held");
+                revert(&mut world);
                 return Err(error);
             }
+        }
+        if refills && let Err(error) = charge_map_refill(lua, &world, entity, Some(id)) {
+            revert(&mut world);
+            return Err(error);
         }
         Ok(())
     })
