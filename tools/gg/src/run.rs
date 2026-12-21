@@ -363,7 +363,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         .filter(|peer| retrying(|| remove(&peer.copy)).is_err())
         .count();
     if kept == 0
-        && let Some(patches) = &supervisor.patches
+        && let Some(patches) = &mut supervisor.patches
     {
         patches.remove_libs();
     }
@@ -735,7 +735,7 @@ impl Supervisor<'_> {
                 if let (Some(told), Some((asked, failure))) = (told, patches.answered()) {
                     told.answer(asked, failure.as_ref());
                 }
-                // A restart in place's snapshots, the newest of each peer's world.
+                // Each peer's newest snapshot, from a restart in place or a rebuild.
                 for (peer, taken) in patches.taken() {
                     self.peers[peer].latest = Some(taken);
                     if let Some(game) = games.get_mut(peer) {
@@ -1744,7 +1744,7 @@ fn write_luau(session: &Session, manifest: &Path) {
     }
 }
 
-fn snapshot(session: &Session, path: &Path, quit: bool) -> Result<Snapshotted, Failure> {
+pub(crate) fn snapshot(session: &Session, path: &Path, quit: bool) -> Result<Snapshotted, Failure> {
     let path = Some(path.to_owned());
     Client::connect(session, "gg", SNAPSHOT)?.call_as("snapshot", Snapshot { path, quit })
 }
@@ -1862,9 +1862,11 @@ pub(crate) fn written_since(path: &Path, since: SystemTime) -> Option<Snapshotte
 /// such as a minimized window, which answers between frames.
 fn holding(client: &mut Option<Client>, session: &Session) -> Option<String> {
     let waiting = ping(client, session)?.waiting?;
-    ["breakpoint", "dialog", "menu"]
-        .contains(&waiting.as_str())
-        .then_some(waiting)
+    blocks_snapshot(&waiting).then_some(waiting)
+}
+
+pub(crate) fn blocks_snapshot(waiting: &str) -> bool {
+    matches!(waiting, "breakpoint" | "dialog" | "menu")
 }
 
 /// Whether `pulse`, answered at `now`, shows a game that had run `frames` frames going on.
@@ -2195,6 +2197,9 @@ fn sample_stacks(pid: u32, path: &Path) -> bool {
     }
     written
 }
+
+#[cfg(test)]
+pub(crate) use tests::faking;
 
 #[cfg(test)]
 mod tests {
@@ -2794,7 +2799,7 @@ mod tests {
     }
 
     /// Like [`faking_with`], waiting for `waiting` for good.
-    fn faking(waiting: Option<&'static str>, snapshots: bool) -> (Session, Asked) {
+    pub(crate) fn faking(waiting: Option<&'static str>, snapshots: bool) -> (Session, Asked) {
         let snapshots = if snapshots {
             Snapshots::Taken
         } else {

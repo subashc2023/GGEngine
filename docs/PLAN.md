@@ -264,6 +264,8 @@ Each phase's milestones, and what each deferred, are in git history.
   `gg run` tracks embedded files across builds and checks macros for callbacks and retained state.
 - **Platform coverage** (2026-12-21). CI checks native patches on every desktop platform.
   `gg gates --hardware` checks GPU paths and frame allocations offscreen or in a window.
+- **Long editing sessions** (2026-12-21). `gg run` bounds loaded patches and detects changes to
+  small game sources and embedded inputs even when saves preserve timestamps.
 
 ## Open
 

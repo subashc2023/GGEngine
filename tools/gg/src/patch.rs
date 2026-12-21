@@ -17,7 +17,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 use std::{iter, mem};
@@ -35,7 +37,7 @@ use crate::codes;
 use crate::dx::{self, Dx, Fat};
 use crate::hotpatch::Restart;
 use crate::reach::{self, Code, Prints};
-use crate::run::{self, Run, Stamp, event, millis};
+use crate::run::{self, Run, event, millis};
 use crate::runs::{self, Asked, MOST_KEPT, State};
 use crate::test_code::TestCode;
 
@@ -50,6 +52,11 @@ const QUIET: Duration = Duration::from_millis(50);
 /// They aren't scanned each turn of the run's loop, because an edit to one rebuilds, and a rebuild
 /// takes seconds.
 const REST: Duration = Duration::from_millis(100);
+
+/// A patch keeps its library and the jump table it replaced until the process ends.
+/// 256 libraries cost the sandbox about 38 MB in memory and 384 MB on disk.
+/// Each peer builds its own, including for a restart in place.
+const MAX_LIBS: usize = 256;
 
 /// How long connecting to the game for a patch may take.
 ///
@@ -72,6 +79,40 @@ const ASKED: &str = "`gg rebuild` asked";
 
 /// Why a rebuild `gg rebuild --fresh` asked for runs.
 const ASKED_FRESH: &str = "`gg rebuild --fresh` asked";
+
+/// Keep a large `include_bytes!` from blocking the supervisor every 100 ms.
+const POLL_BYTES: u64 = 1024 * 1024;
+
+type Stamp = Option<(SystemTime, Check)>;
+
+/// Full scans replace the length with a digest for the game's modules and embedded inputs.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Check {
+    Length(u64),
+    Content(u64),
+    Large {
+        len: u64,
+        // Even a write that restores the old mtime usually changes ctime on Unix.
+        #[cfg(unix)]
+        change: (u64, i64, i64),
+    },
+}
+
+fn stamped(metadata: fs::Metadata) -> Stamp {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt as _;
+    let len = metadata.len();
+    let check = if len <= POLL_BYTES {
+        Check::Length(len)
+    } else {
+        Check::Large {
+            len,
+            #[cfg(unix)]
+            change: (metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+        }
+    };
+    Some((metadata.modified().ok()?, check))
+}
 
 type Stamps = BTreeMap<PathBuf, Stamp>;
 
@@ -108,8 +149,8 @@ pub(crate) struct Patches {
     /// Each is the snapshot the run restarts that peer from, set by
     /// [`restart_into`](Self::restart_into). With none, the game doesn't restart in place.
     snapshots: Vec<PathBuf>,
-    /// The snapshots the last restart in place wrote, each with its peer's place, until the run
-    /// takes them ([`taken`](Self::taken)).
+    /// The snapshots a restart wrote, each with its peer's place, until the run takes them
+    /// ([`taken`](Self::taken)).
     taken: Vec<(usize, Snapshotted)>,
     /// When the newest file that a rebuild under way or landed was for was saved.
     ///
@@ -138,14 +179,21 @@ pub(crate) struct Patches {
     ///
     /// It is set when a process starts serving, or when the run starts waiting for a rebuild.
     fresh: bool,
-    seen: Stamps,
+    /// While idle, `seen` and `looked` share one map. Even comparing all of a game's
+    /// dependencies every turn costs more than checking its own modules.
+    seen: Arc<Stamps>,
     since: Instant,
-    looked: Stamps,
-    /// The stamps of the files watched outside the game's modules, as scanned at `rested`.
-    rest: Stamps,
+    looked: Arc<Stamps>,
+    /// First observation of saves that kept or backdated the file's modification time.
+    observed: BTreeMap<PathBuf, SystemTime>,
+    /// The same times frozen while a patch builds, even as the next save comes in.
+    looked_times: BTreeMap<PathBuf, SystemTime>,
+    /// The game's modules by time and length, as of the last turn.
+    modules: Stamps,
     /// The stamps of the game's integration tests, as scanned at `rested`. Only [`TestCode`]
     /// checks these tests.
     tested: Stamps,
+    test_hash: Option<u64>,
     /// `None` in tests, which run no cargo.
     test_code: Option<TestCode>,
     rested: Option<Instant>,
@@ -176,9 +224,9 @@ pub(crate) struct Patches {
     ///
     /// Each edit is told once.
     told: BTreeMap<Code, u64>,
-    /// Whether a restart in place waits for the game's window to show ([`HELD`]).
+    /// Whether a restart waits for the game to resume ([`HELD`]).
     ///
-    /// The sources are looked at again once no process is [`MINIMIZED`].
+    /// The sources are looked at again once no process waits for the user.
     held: bool,
     /// Whether `gg hold` holds the edits ([`runs::hold`]). The sources are looked at again once
     /// it lets go.
@@ -262,6 +310,10 @@ impl Process<'_> {
     fn minimized(&self) -> bool {
         self.waiting == Some(MINIMIZED)
     }
+
+    fn waits_for_user(&self) -> bool {
+        self.minimized() || self.waiting.is_some_and(run::blocks_snapshot)
+    }
 }
 
 /// What `ping` answers while frames pause for a minimized window. A game restarts in place only
@@ -271,9 +323,8 @@ const MINIMIZED: &str = "minimized";
 /// Why the edits wait while `gg hold` holds them.
 const HOLDING: &str = "`gg hold` holds the edits until `gg release`";
 
-/// Why a restart in place waits.
-const HELD: &str = "the game's window is minimized, and it restarts in place only between frames, \
-                    which pause meanwhile; the restart waits until the window shows again";
+const HELD: &str = "the game is minimized or waiting for the user, so the restart waits for \
+                    frames to resume";
 
 impl Patches {
     /// Builds `run`'s game with dx and watches its sources, if patches are on.
@@ -375,7 +426,7 @@ impl Patches {
                 "patches": patches,
             }));
         }
-        let seen = baseline.stamps();
+        let seen = Arc::new(baseline.stamps());
         Ok(Some(Self {
             builder,
             sources,
@@ -390,8 +441,11 @@ impl Patches {
             looked: seen.clone(),
             seen,
             since: Instant::now(),
-            rest: Stamps::new(),
+            observed: BTreeMap::new(),
+            looked_times: BTreeMap::new(),
+            modules: Stamps::new(),
             tested: Stamps::new(),
+            test_hash: None,
             test_code: Some(TestCode::new(&run.package, run.release, run.dir())),
             rested: None,
             job: None,
@@ -467,19 +521,23 @@ impl Patches {
     ///
     /// This is the wait from a save to the game running it. `None` if none of `files` is left.
     fn saved_ms(&self, files: &[PathBuf]) -> Option<u64> {
-        let stamps = files
-            .iter()
-            .filter_map(|file| self.looked.get(file)?.as_ref());
-        let newest = stamps.map(|(at, _)| *at).max()?;
+        let newest = files.iter().filter_map(|file| self.saved_at(file)).max()?;
         Some(since_ms(newest))
+    }
+
+    fn saved_at(&self, path: &Path) -> Option<SystemTime> {
+        let (at, _) = self.looked.get(path)?.as_ref()?;
+        Some(*self.looked_times.get(path).unwrap_or(at))
     }
 
     /// When the newest of the files the last look stamped was saved.
     ///
     /// A rebuild that look starts is for this save.
     fn newest_save(&self) -> Option<SystemTime> {
-        let stamps = self.looked.values().flatten();
-        stamps.map(|(at, _)| *at).max()
+        self.looked
+            .keys()
+            .filter_map(|file| self.saved_at(file))
+            .max()
     }
 
     /// Notes that the game's processes all serve again after a rebuild.
@@ -520,7 +578,7 @@ impl Patches {
         self.outcome(ended);
     }
 
-    /// Holds a restart in place until no process is [`MINIMIZED`]. Prints `restart_held` once.
+    /// Holds a restart until no process waits for the user. Prints `restart_held` once.
     fn hold(&mut self, pid: Option<u32>, files: &[PathBuf]) {
         if !mem::replace(&mut self.held, true) {
             event(&json!({"event": "restart_held", "pid": pid, "files": files, "why": HELD}));
@@ -588,17 +646,30 @@ impl Patches {
     pub(crate) fn tend(&mut self, games: &[Process], now: Instant) -> bool {
         let rebuilt = self.job.as_ref().is_some_and(Job::done) && self.land(games);
         let modules = self.sources.scan_modules();
-        if self.rested.is_none_or(|at| now.duration_since(at) >= REST) {
-            let mut rest = self.sources.scan_rest(self.baseline.inputs.as_ref());
-            // A module the build read is watched only as a module.
-            rest.retain(|path, _| !modules.contains_key(path));
-            (self.rest, self.rested) = (rest, Some(now));
-            self.tested = self.sources.scan_tests();
-        }
-        let mut stamps = self.rest.clone();
-        stamps.extend(modules);
-        if stamps != self.seen {
-            (self.seen, self.since) = (stamps, now);
+        let full = self.rested.is_none_or(|at| now.duration_since(at) >= REST);
+        if full || modules != self.modules {
+            let mut stamps = if full {
+                self.rested = Some(now);
+                let tests = self.sources.scan_tests();
+                if tests != self.tested {
+                    self.tested = tests;
+                    self.test_hash = None;
+                }
+                self.sources.scan_rest(self.baseline.inputs.as_ref())
+            } else {
+                let mut stamps = (*self.seen).clone();
+                for path in self.modules.keys() {
+                    stamps.remove(path);
+                }
+                stamps
+            };
+            stamp_modules(&mut stamps, &modules);
+            self.modules = modules;
+            if stamps != *self.seen {
+                self.observe(&stamps, SystemTime::now());
+                (self.seen, self.since) = (Arc::new(stamps), now);
+                self.test_hash = None;
+            }
         }
         let serving = games.iter().all(|game| game.session.is_some());
         if !games.is_empty()
@@ -615,8 +686,8 @@ impl Patches {
                 self.served();
             }
         }
-        // A held restart in place goes ahead once the window shows, through a fresh look.
-        if self.held && !games.iter().any(Process::minimized) {
+        // A held restart goes ahead once frames resume, through a fresh look.
+        if self.held && !games.iter().any(Process::waits_for_user) {
             (self.held, self.fresh) = (false, true);
         }
         let due = self.fresh || self.seen != self.looked;
@@ -660,9 +731,11 @@ impl Patches {
             && !self.holding
             && self.seen == self.looked;
         let sources = idle.then(|| {
-            let mut hasher = DefaultHasher::new();
-            (&self.seen, &self.tested).hash(&mut hasher);
-            hasher.finish()
+            *self.test_hash.get_or_insert_with(|| {
+                let mut hasher = DefaultHasher::new();
+                (&self.seen, &self.tested).hash(&mut hasher);
+                hasher.finish()
+            })
         });
         let test_code = self.test_code.as_mut();
         if let Some(outcome) = test_code.and_then(|test_code| test_code.tend(sources)) {
@@ -693,6 +766,11 @@ impl Patches {
         // A new process runs the build's layouts.
         self.layout = None;
         self.restarts.clear();
+        // A patch still building for an ended process can read its last restart's library.
+        // Keep those files until the next process change or the end of the run.
+        if !matches!(self.job, Some(Job::Patch { .. })) {
+            self.remove_libs();
+        }
         self.applied = self.baseline.modules.clone();
         self.ran.clear();
         if afresh {
@@ -718,29 +796,66 @@ impl Patches {
         }
         match self.job.take() {
             Some(Job::Rebuild { thread, .. }) => drop(thread.join()),
-            Some(Job::Patch { thread, .. }) => drop(thread.join()),
+            Some(Job::Patch { thread, .. }) => {
+                if let Ok(patch) = thread.join() {
+                    self.libs.extend(patch.libs.into_iter().map(|(_, lib)| lib));
+                }
+            }
             None => {}
         }
     }
 
     /// Removes the patch libraries, once the processes that loaded them ended, and what the Windows
     /// linker wrote beside each: import library, exports and PDB (the largest).
-    pub(crate) fn remove_libs(&self) {
-        for lib in &self.libs {
-            let beside = ["lib", "exp", "pdb"].map(|extension| lib.with_extension(extension));
-            for path in iter::once(lib.clone()).chain(beside) {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a library left behind is harmless, and removed with the next patch"
-                )]
-                let _ = run::retrying(|| run::remove(&path));
+    pub(crate) fn remove_libs(&mut self) {
+        let mut files = mem::take(&mut self.libs);
+        for index in 0..files.len() {
+            let lib = &files[index];
+            if lib.extension().is_some_and(|ext| ext == "dll") {
+                let beside = ["lib", "exp", "pdb"].map(|ext| lib.with_extension(ext));
+                files.extend(beside);
+            }
+        }
+        // One deadline for the batch. A locked folder mustn't cost five seconds per file.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a patch left on disk can't affect the next build"
+        )]
+        let _ = run::retrying(|| {
+            let mut result = Ok(());
+            files.retain(|path| match run::remove(path) {
+                Ok(()) => false,
+                Err(error) => {
+                    result = Err(error);
+                    true
+                }
+            });
+            result
+        });
+    }
+
+    fn observe(&mut self, stamps: &Stamps, now: SystemTime) {
+        self.observed
+            .retain(|path, _| stamps.get(path) == self.seen.get(path));
+        for (path, stamp) in stamps {
+            if let Some(current) = stamp
+                && let Some(Some(old)) = self.seen.get(path)
+                && current != old
+                && current.0 <= old.0
+            {
+                self.observed.insert(path.clone(), now);
             }
         }
     }
 
-    fn look(&mut self, games: &[Process]) {
+    fn remember(&mut self) {
         self.looked = self.seen.clone();
+        self.looked_times.clone_from(&self.observed);
         self.fresh = false;
+    }
+
+    fn look(&mut self, games: &[Process]) {
+        self.remember();
         let running = self.layout.as_ref().unwrap_or(&self.baseline);
         let diff = diff(&self.sources, running, &self.seen, &self.ran);
         let new = (self.layout.as_ref()).and_then(|layout| {
@@ -773,6 +888,16 @@ impl Patches {
                 }
             }
             Act::Rebuild(file, why) => self.rebuild(&file, &why),
+            Act::Patch(files, ..) | Act::Restart(_, _, files, ..) if self.full(games) => {
+                // Rebuilding while a dialog or breakpoint holds a peer would kill it without
+                // a snapshot. A minimized window would reopen.
+                if games.iter().any(Process::waits_for_user) {
+                    self.hold(None, &files);
+                } else {
+                    let why = format!("a rebuild frees the {} patch libraries", self.libs.len());
+                    self.rebuild(&files[0], &why);
+                }
+            }
             Act::Patch(files, hashes, unreadable) => {
                 let processes = games
                     .iter()
@@ -830,12 +955,16 @@ impl Patches {
         self.snapshots = paths;
     }
 
-    /// The snapshots the last restart in place wrote, if one did since the last call.
+    /// The snapshots a restart wrote, if one did since the last call.
     ///
     /// Each comes with its peer's place. Each is the newest of that peer's world, and the run
     /// restarts the peer from it.
     pub(crate) fn taken(&mut self) -> Vec<(usize, Snapshotted)> {
         mem::take(&mut self.taken)
+    }
+
+    fn full(&self, games: &[Process]) -> bool {
+        !games.is_empty() && self.libs.len() + games.len() > MAX_LIBS
     }
 
     /// Waits, as a game's process ends, for a restart in place under way, and notes how it went.
@@ -901,7 +1030,7 @@ impl Patches {
     fn rebuild_asked(&mut self, asked: Asked) {
         let why = if asked.fresh { ASKED_FRESH } else { ASKED };
         event(&json!({"event": "rebuilding", "file": null, "why": why}));
-        (self.looked, self.fresh) = (self.seen.clone(), false);
+        self.remember();
         self.start_rebuild(why.to_owned(), Some(asked));
     }
 
@@ -914,6 +1043,7 @@ impl Patches {
         let dep_info = self.fat.dep_info();
         let exe = self.fat.exe.clone();
         let thread = thread::spawn(move || {
+            let started = Instant::now();
             // A patch can discover a new input before cargo has seen it.
             if let (Some(read), Some(path)) = (&mut read, dep_info)
                 && let Some(embedded) = sources.embedded(&path)
@@ -928,14 +1058,14 @@ impl Patches {
             }
             let fat = builder.build()?;
             baseline.built(&sources, &fat);
-            Ok((fat, baseline))
+            Ok(Built {
+                fat,
+                baseline,
+                elapsed: started.elapsed(),
+                backups: Vec::new(),
+            })
         });
-        self.job = Some(Job::Rebuild {
-            started: Instant::now(),
-            why,
-            asked,
-            thread,
-        });
+        self.job = Some(Job::Rebuild { why, asked, thread });
     }
 
     /// Builds a patch for `run` on its own thread.
@@ -998,7 +1128,7 @@ impl Patches {
                 Some(dx::PatchError::Compile(failure)) => vec![(None, Outcome::Failed(failure))],
                 Some(dx::PatchError::Rebuild(why)) => vec![(None, Outcome::NeedsRebuild(why))],
                 // dx built what the files held when it read them. A later save may differ.
-                None if sources.scan(inputs.as_ref()) != looked => {
+                None if sources.scan(inputs.as_ref()) != *looked => {
                     vec![(None, Outcome::Superseded)]
                 }
                 None if !checked => vec![(None, Outcome::Unreadable)],
@@ -1067,6 +1197,16 @@ impl Patches {
     /// Has `games` log failures, and edits to code only `attach` reaches that a patch brought in
     /// (see [`note`]).
     fn land(&mut self, games: &[Process]) -> bool {
+        // A user may have opened a dialog or stopped at a breakpoint during the build.
+        let protect =
+            self.full(games) && matches!(self.job, Some(Job::Rebuild { asked: None, .. }));
+        if protect
+            && games
+                .iter()
+                .any(|game| game.session.is_none() || game.waits_for_user())
+        {
+            return false;
+        }
         let panicked = || Failure::new(codes::GG_BUILD, "the thread making it panicked");
         // The serving sessions: `pid`'s, or all.
         let serving = |pid: Option<u32>| -> Vec<Session> {
@@ -1076,53 +1216,79 @@ impl Patches {
             games.filter_map(|game| game.session.cloned()).collect()
         };
         match self.job.take() {
-            Some(Job::Rebuild {
-                started,
-                thread,
-                why,
-                asked,
-            }) => match thread.join().unwrap_or_else(|_| Err(panicked())) {
-                Ok((fat, baseline)) => {
-                    self.answered = asked.map(|asked| (asked, None));
-                    // The wait for dx's lock isn't the build's time.
-                    let queued = fat.queued;
-                    let ms = millis(started.elapsed().saturating_sub(queued));
-                    let rebuilt = json!({"event": "rebuilt", "exe": fat.exe, "build_ms": ms});
-                    event(&run::with_queued(rebuilt, queued));
-                    let rebuilt = json!({"event": "rebuilt", "why": why, "build_ms": ms});
-                    self.outcome(run::with_queued(rebuilt, queued));
-                    self.reload = self.reloads.last().cloned();
-                    let fresh = asked.is_some_and(|asked| asked.fresh);
-                    self.rebuilt = Some((fat, baseline, fresh));
-                    self.failed = None;
-                    true
-                }
-                Err(failure) => {
-                    self.answered = asked.map(|asked| (asked, Some(failure.clone())));
-                    self.saved = None;
-                    event(&json!({"event": "rebuild_failed", "error": error(&failure)}));
-                    self.outcome(json!({
-                        "event": "rebuild_failed",
-                        "why": why,
-                        "error": error(&failure),
-                    }));
-                    let message = format!(
-                        "A rebuild of the game failed, so it runs on as it was built, and each \
+            Some(Job::Rebuild { thread, why, asked }) => {
+                match thread.join().unwrap_or_else(|_| Err(panicked())) {
+                    // Before switching to free patch libraries, require a fresh snapshot of every
+                    // peer. A refusal keeps the old processes running. The final snapshot and quit
+                    // still happen together so they include edits made during these writes.
+                    Ok(mut built) if protect && built.backups.is_empty() => {
+                        let sessions = serving(None);
+                        let paths = self.snapshots.clone();
+                        let thread = thread::spawn(move || {
+                            if sessions.len() != paths.len() {
+                                return Err(Failure::new(
+                                    codes::GG_BUILD,
+                                    "missing peer snapshot paths",
+                                ));
+                            }
+                            for (session, path) in sessions.iter().zip(paths) {
+                                built.backups.push(run::snapshot(session, &path, false)?);
+                            }
+                            Ok(built)
+                        });
+                        self.job = Some(Job::Rebuild { thread, why, asked });
+                        false
+                    }
+                    Ok(Built {
+                        fat,
+                        baseline,
+                        elapsed,
+                        backups,
+                    }) => {
+                        if protect {
+                            self.taken.extend(backups.into_iter().enumerate());
+                        }
+                        self.answered = asked.map(|asked| (asked, None));
+                        // The wait for dx's lock isn't the build's time.
+                        let queued = fat.queued;
+                        let ms = millis(elapsed.saturating_sub(queued));
+                        let rebuilt = json!({"event": "rebuilt", "exe": fat.exe, "build_ms": ms});
+                        event(&run::with_queued(rebuilt, queued));
+                        let rebuilt = json!({"event": "rebuilt", "why": why, "build_ms": ms});
+                        self.outcome(run::with_queued(rebuilt, queued));
+                        self.reload = self.reloads.last().cloned();
+                        let fresh = asked.is_some_and(|asked| asked.fresh);
+                        self.rebuilt = Some((fat, baseline, fresh));
+                        self.failed = None;
+                        true
+                    }
+                    Err(failure) => {
+                        self.answered = asked.map(|asked| (asked, Some(failure.clone())));
+                        self.saved = None;
+                        event(&json!({"event": "rebuild_failed", "error": error(&failure)}));
+                        self.outcome(json!({
+                            "event": "rebuild_failed",
+                            "why": why,
+                            "error": error(&failure),
+                        }));
+                        let message = format!(
+                            "A rebuild of the game failed, so it runs on as it was built, and each \
                              change rebuilds it until one succeeds: {}",
-                        failure.message
-                    );
-                    let fields = json!({"error": failure.code});
-                    note(
-                        serving(None),
-                        codes::GG_REBUILD_FAILED.as_str(),
-                        &message,
-                        &fields,
-                    );
-                    self.stale = true;
-                    self.failed = Some(failure);
-                    false
+                            failure.message
+                        );
+                        let fields = json!({"error": failure.code});
+                        note(
+                            serving(None),
+                            codes::GG_REBUILD_FAILED.as_str(),
+                            &message,
+                            &fields,
+                        );
+                        self.stale = true;
+                        self.failed = Some(failure);
+                        false
+                    }
                 }
-            },
+            }
             Some(Job::Patch {
                 pids,
                 files,
@@ -1278,8 +1444,9 @@ impl Patches {
                             note(to, codes::GG_PATCH_FAILED.as_str(), &message, &fields);
                             self.failed = Some(failure);
                         }
+                        Outcome::Superseded => self.superseded(),
                         // Only a restart in place is held.
-                        Outcome::Superseded | Outcome::Held => {}
+                        Outcome::Held => {}
                         Outcome::NeedsRebuild(why) => {
                             let file = files.first().cloned().unwrap_or_default();
                             self.rebuild(&file, &why);
@@ -1468,7 +1635,7 @@ impl Patches {
                 let why = format!("{}, after the restart in place failed", restart.why);
                 self.rebuild(&restart.file, &why);
             }
-            Outcome::Superseded => {}
+            Outcome::Superseded => self.superseded(),
             Outcome::Held => self.hold(pid, files),
             Outcome::NeedsRebuild(why) => self.rebuild(&restart.file, &why),
             Outcome::Unreadable => {
@@ -1479,6 +1646,13 @@ impl Patches {
 }
 
 impl Patches {
+    /// The patch's worker saw a save. It may be undone before the next scan, leaving the
+    /// sources as we last saw them even though the game never took the patch.
+    fn superseded(&mut self) {
+        self.rested = None;
+        self.fresh = true;
+    }
+
     /// Takes the snapshot process `pid` wrote since `since`, if it did, as its peer's newest
     /// ([`taken`](Self::taken)).
     ///
@@ -1529,7 +1703,7 @@ impl Watcher {
                 sources.files.extend(includes(path, &text));
             }
         }
-        let seen = sources.initial(previous.as_ref());
+        let seen = Self::scan(&sources, previous.as_ref());
         Ok(Self {
             sources,
             previous,
@@ -1539,10 +1713,17 @@ impl Watcher {
         })
     }
 
+    fn scan(sources: &Sources, previous: Option<&Inputs>) -> Stamps {
+        let mut stamps = sources.initial(previous);
+        // A failed first build has no dep-info yet. Its literal includes are in `files`.
+        stamp_inputs(&mut stamps, &sources.files);
+        stamps
+    }
+
     /// Scans the sources at `now`; returns whether they changed since watching began and have
     /// since been quiet for [`QUIET`].
     pub(crate) fn changed(&mut self, now: Instant) -> bool {
-        let stamps = self.sources.initial(self.previous.as_ref());
+        let stamps = Self::scan(&self.sources, self.previous.as_ref());
         if stamps != self.seen {
             (self.seen, self.since, self.changed) = (stamps, now, true);
         }
@@ -1555,16 +1736,24 @@ impl Watcher {
     }
 }
 
+struct Built {
+    fat: Fat,
+    baseline: Baseline,
+    /// Up to the end of the build, excluding any wait for snapshots or user input.
+    elapsed: Duration,
+    /// One per process before a rebuild to release its libraries. Empty otherwise.
+    backups: Vec<Snapshotted>,
+}
+
 /// A build or patch on its own thread.
 enum Job {
     /// A rebuild, which `gg rebuild` asked for if `asked`.
     ///
     /// It gives the build, and its sources as they were when it started.
     Rebuild {
-        started: Instant,
         why: String,
         asked: Option<Asked>,
-        thread: JoinHandle<Result<(Fat, Baseline), Failure>>,
+        thread: JoinHandle<Result<Built, Failure>>,
     },
     /// A patch of edits to `files` for processes `pids`.
     ///
@@ -2220,7 +2409,7 @@ impl Sources {
     /// The stamps of the files watched: with `inputs`, those of the build that listed them.
     fn scan(&self, inputs: Option<&Inputs>) -> Stamps {
         let mut stamps = self.scan_rest(inputs);
-        stamps.extend(self.scan_modules());
+        stamp_modules(&mut stamps, &self.scan_modules());
         stamps
     }
 
@@ -2259,11 +2448,40 @@ impl Sources {
         let listed = inputs.map_or(&[][..], |inputs| &inputs.files);
         for file in self.files.iter().chain(listed) {
             if let Ok(metadata) = fs::metadata(file) {
-                stamps.insert(file.clone(), run::stamped(metadata));
+                stamps.insert(file.clone(), stamped(metadata));
             }
+        }
+        if let Some(inputs) = inputs {
+            stamp_inputs(&mut stamps, &inputs.embedded);
         }
         stamps
     }
+}
+
+/// A patch must see the same contents before and after it builds. A full scan for `gg wait`
+/// must also catch edits that preserved both file size and time.
+fn stamp_modules(stamps: &mut Stamps, modules: &Stamps) {
+    for (path, stamp) in modules {
+        stamps.insert(path.clone(), content_stamp(path, *stamp));
+    }
+}
+
+fn stamp_inputs<'a>(stamps: &mut Stamps, paths: impl IntoIterator<Item = &'a PathBuf>) {
+    for path in paths {
+        if let Some(stamp) = stamps.get_mut(path) {
+            *stamp = content_stamp(path, *stamp);
+        }
+    }
+}
+
+fn content_stamp(path: &Path, stamp: Stamp) -> Stamp {
+    let (at, Check::Length(len)) = stamp? else {
+        return stamp;
+    };
+    // The file can grow between stat and open. Read at most the length we checked.
+    let mut bytes = vec![0; usize::try_from(len).ok()?];
+    fs::File::open(path).ok()?.read_exact(&mut bytes).ok()?;
+    Some((at, Check::Content(hash_of(&bytes))))
 }
 
 /// Resolves a rustc path like cargo does, without following symlinks.
@@ -2517,10 +2735,7 @@ fn walk(dir: &Path, root: bool, keep: &impl Fn(&Path) -> bool, stamps: &mut Stam
         } else if keep(&path) {
             // Not the entry's own metadata: Windows reads it from the directory, which NTFS may
             // update late, so a save could keep its old stamp. On Unix both are a `stat`.
-            stamps.insert(
-                path.clone(),
-                fs::metadata(&path).ok().and_then(run::stamped),
-            );
+            stamps.insert(path.clone(), fs::metadata(&path).ok().and_then(stamped));
         }
     }
 }
@@ -2555,9 +2770,14 @@ impl Baseline {
     fn new(sources: &Sources, read: Option<&Inputs>) -> Self {
         let since = SystemTime::now();
         let (mut files, mut modules) = (BTreeMap::new(), Hashes::new());
-        for (path, stamp) in sources.initial(read) {
+        for (path, mut stamp) in sources.initial(read) {
             let content = fs::read(&path).unwrap_or_default();
             let hash = hash_of(&content);
+            // A save between the scan and this read must leave the stamp matching the
+            // text we compare edits with. Otherwise an undo can look unchanged.
+            if let Some((_, Check::Content(digest))) = &mut stamp {
+                *digest = hash;
+            }
             let mut text = None;
             if sources.module(&path) {
                 modules.insert(path.clone(), hash);
@@ -2638,13 +2858,17 @@ impl Baseline {
         self.files.retain(|path, _| watched(path));
         for (path, stamp) in stamps {
             if inputs.embedded.contains(&path) {
-                // A save can keep both the old time and length. Compare the bytes at both
-                // ends of the build. Missing from the first scan also counts as changed.
-                if let Some(known) = self.files.get(&path)
-                    && known.stamp == stamp
-                    && !fs::read(&path).is_ok_and(|bytes| hash_of(&bytes) == known.hash)
-                {
-                    self.files.remove(&path);
+                // The first scan may have stamped this file by length. Compare the bytes
+                // from before the build even if cargo first named the input after it.
+                if let Some(known) = self.files.get_mut(&path) {
+                    if let Some((at, Check::Length(_) | Check::Content(_))) = known.stamp {
+                        known.stamp = Some((at, Check::Content(known.hash)));
+                    } else if matches!(stamp, Some((_, Check::Large { .. })))
+                        && known.stamp == stamp
+                        && !fs::read(&path).is_ok_and(|bytes| hash_of(&bytes) == known.hash)
+                    {
+                        self.files.remove(&path);
+                    }
                 }
                 continue;
             }
@@ -2698,7 +2922,7 @@ impl Baseline {
             return;
         };
         let hash = hash_of(&fs::read(path).unwrap_or_default());
-        let (stamp, text) = (run::stamped(metadata), None);
+        let (stamp, text) = (stamped(metadata), None);
         self.files
             .insert(path.to_owned(), Known { stamp, hash, text });
     }
@@ -3211,6 +3435,19 @@ mod tests {
         assert!(matches!(now(&plain), Diff::Bodies(..)));
         write("first level.txt", "new");
         assert!(matches!(now(&plain), Diff::Rebuild(at, _) if at == level));
+        // A large file gets a cheap poll. A build still checks all its bytes when even
+        // the file's change time is too coarse to tell two writes apart.
+        let size = usize::try_from(POLL_BYTES).unwrap();
+        write("first level.txt", &"a".repeat(size));
+        let scan = || sources.scan(plain.inputs.as_ref())[&level];
+        assert!(matches!(scan(), Some((_, Check::Content(_)))));
+        write("first level.txt", &"b".repeat(size + 1));
+        assert!(matches!(scan(), Some((_, Check::Large { .. }))));
+        let mut large = Baseline::new(&sources, plain.inputs.as_ref());
+        write("first level.txt", &"c".repeat(size + 1));
+        large.files.get_mut(&level).unwrap().stamp = scan();
+        large.narrow(&sources, &exe, None);
+        assert!(matches!(now(&large), Diff::Rebuild(at, _) if at == level));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3723,11 +3960,82 @@ impl Ticker for Play {
         );
     }
 
+    /// The clock can stay put across several saves, even a save that undoes a patch.
+    #[test]
+    fn a_run_sees_same_length_saves_with_the_same_time() {
+        let root = std::env::temp_dir().join(format!("gg-coarse-clock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = writer(&root);
+        let main = root.join("src/main.rs");
+        let level = root.join("level.txt");
+        let game = r#"fn main() { show(include_str!("../level.txt")); }
+fn run() { step(1); }"#;
+        write("src/main.rs", game);
+        write("level.txt", "one");
+        let sources = Sources {
+            modules: root.join("src"),
+            game: root.clone(),
+            tests: root.join("tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let mut patches = cargo_patches(&root, sources);
+        patches
+            .baseline
+            .narrow(&patches.sources, &patches.fat.exe, None);
+        patches.seen = Arc::new(patches.baseline.stamps());
+        patches.remember();
+        let mut now = Instant::now();
+        patches.tend(&[], now);
+        let initial = patches.seen.clone();
+        let mut save = |path: &Path, text: &str| {
+            let metadata = fs::metadata(path).expect("a file");
+            let old = patches.saved_at(path);
+            assert_eq!(metadata.len(), text.len() as u64);
+            fs::write(path, text).expect("written");
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("opened")
+                .set_modified(metadata.modified().expect("time"))
+                .expect("stamped");
+            now += REST;
+            patches.tend(&[], now);
+            assert_eq!(
+                patches.saved_at(path),
+                old,
+                "a patch still uses its own times"
+            );
+            let observed = patches.observed[path];
+            assert!(observed > metadata.modified().expect("the old timestamp"));
+            patches.remember();
+            assert_eq!(patches.saved_at(path), Some(observed));
+            assert_eq!(patches.newest_save(), Some(observed));
+            let scanned = patches.sources.scan(patches.baseline.inputs.as_ref());
+            assert_eq!(scanned, *patches.seen, "the patch checks the same inputs");
+            diff(&patches.sources, &patches.baseline, &scanned, &Ran::new())
+        };
+        for step in [2, 3, 1] {
+            let Diff::Bodies(hashes, None, _, _) =
+                save(&main, &game.replace("step(1)", &format!("step({step})")))
+            else {
+                panic!("a body edit");
+            };
+            assert_eq!(hashes[&main] == hash_of(game.as_bytes()), step == 1);
+        }
+        assert!(matches!(save(&level, "two"), Diff::Rebuild(path, _) if path == level));
+        assert_ne!(patches.seen, initial);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// The patches of a game cargo builds, in `root`, whose process 7 runs the build of `sources`
     /// as they are. It builds where cargo can't run, so a rebuild fails at once.
     fn cargo_patches(root: &Path, sources: Sources) -> Patches {
         let baseline = Baseline::new(&sources, None);
-        let seen = baseline.stamps();
+        let seen = Arc::new(baseline.stamps());
         Patches {
             builder: Builder::Cargo {
                 package: "game".to_owned(),
@@ -3746,8 +4054,11 @@ impl Ticker for Play {
             looked: seen.clone(),
             seen,
             since: Instant::now(),
-            rest: Stamps::new(),
+            observed: BTreeMap::new(),
+            looked_times: BTreeMap::new(),
+            modules: Stamps::new(),
             tested: Stamps::new(),
+            test_hash: None,
             test_code: None,
             rested: None,
             job: None,
@@ -3768,6 +4079,108 @@ impl Ticker for Play {
             held: false,
             holding: false,
         }
+    }
+
+    /// A full set of libraries costs the next edit a rebuild. Both peers keep their libraries
+    /// through a failed rebuild and release them together when the new processes start.
+    #[test]
+    fn a_long_run_rebuilds_for_the_next_patch_or_restart_and_releases_the_old_libraries() {
+        let root = std::env::temp_dir().join(format!("gg-long-run-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let package = Package {
+            bin: "game".into(),
+            manifest: root.join("Cargo.toml"),
+            version: "0.1.0".into(),
+            licensed: false,
+            modules: root.join("src"),
+            build_script: None,
+            library: false,
+            deps: Vec::new(),
+            scripts: Vec::new(),
+            subsecond: None,
+            engine: None,
+            root: root.clone(),
+            target: root.join("target"),
+        };
+        fs::create_dir_all(&package.modules).expect("a directory");
+        // The rebuild fails opening the lock, before it could invoke a build tool.
+        fs::write(&package.target, "").expect("block the build");
+        let main = package.modules.join("main.rs");
+        let (mut session, given) = run::faking(None, true);
+        let (refusal, _) = run::faking(None, false);
+        session.aslr_reference = 26064;
+        session.hot = true;
+        let peers = |waiting| {
+            [7, 8].map(|pid| Process {
+                pid,
+                session: Some(&session),
+                waiting: if pid == 8 { waiting } else { None },
+            })
+        };
+        for (edit, blocked) in [
+            ("fn tick() { step(); }", "dialog"),
+            ("struct Field;\nfn tick() {}", MINIMIZED),
+        ] {
+            fs::write(&main, "fn main() {}\nfn tick() {}\n").expect("written");
+            let mut patches = cargo_patches(&root, Sources::new(&package));
+            patches.builder = Builder::Dx(Dx::new("game", &package));
+            patches.restart_into(vec![root.join("a.snapshot"), root.join("b.snapshot")]);
+            // One slot left can't fit both peers.
+            patches.libs = (1..MAX_LIBS)
+                .map(|i| root.join(format!("{i}.dll")))
+                .collect();
+            let kept = ["1.dll", "1.pdb", "1.lib", "1.exp", "2.dll"].map(|file| root.join(file));
+            for file in &kept {
+                fs::write(file, "").expect("written");
+            }
+            let now = Instant::now();
+            patches.tend(&peers(None), now);
+            patches.tend(&peers(None), now + QUIET);
+            assert!(patches.job.is_none(), "no edit");
+            fs::write(&main, format!("fn main() {{}}\n{edit}\n")).expect("written");
+            patches.tend(&peers(Some(blocked)), now + QUIET * 2);
+            patches.tend(&peers(Some(blocked)), now + QUIET * 3);
+            assert!(patches.held && patches.job.is_none(), "wait for both peers");
+            patches.tend(&peers(None), now + QUIET * 4);
+            let state = patches.state(&peers(None));
+            assert_eq!(state.phase, "rebuilding", "{edit}");
+            assert!(state.why.unwrap().contains("patch libraries"));
+            assert!(!patches.land(&[]));
+            assert!(patches.stale && kept.iter().all(|file| file.exists()));
+            for ready in [false, true] {
+                let built = Built {
+                    fat: patches.fat.clone(),
+                    baseline: patches.baseline.clone(),
+                    elapsed: Duration::from_millis(12),
+                    backups: Vec::new(),
+                };
+                patches.job = Some(Job::Rebuild {
+                    why: "free libraries".to_owned(),
+                    asked: None,
+                    thread: thread::spawn(move || Ok(built)),
+                });
+                let mut games = peers(None);
+                if !ready {
+                    games[1].session = Some(&refusal);
+                }
+                assert!(!patches.land(&peers(Some("menu"))));
+                assert!(!patches.land(&games), "first ask for snapshots");
+                assert!(!patches.land(&peers(Some("breakpoint"))));
+                assert_eq!(patches.land(&games), ready, "both peers must snapshot");
+                assert_eq!(patches.rebuilt.is_some(), ready);
+                assert_eq!(patches.taken().len(), if ready { 2 } else { 0 });
+                assert!(kept.iter().all(|file| file.exists()));
+            }
+            assert!(!patches.afresh());
+            assert_eq!(patches.reload.as_ref().unwrap()["build_ms"], 12);
+            assert!(patches.starting(false));
+            assert!(patches.libs.is_empty() && kept.iter().all(|file| !file.exists()));
+            assert!(package.target.is_file(), "leave other outputs alone");
+        }
+        assert!(given.lock().expect("asked").iter().all(|(method, params)| {
+            method != "quit" && (method != "snapshot" || params["quit"] != true)
+        }));
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Each turn scans the game's modules, and the other files watched every [`REST`].
@@ -3800,7 +4213,7 @@ impl Ticker for Play {
         );
         assert_eq!(keys(sources.scan(None)), [manifest.clone(), main.clone()]);
         let mut patches = cargo_patches(&root, sources);
-        patches.seen = patches.sources.scan(None);
+        patches.seen = Arc::new(patches.sources.scan(None));
         patches.looked = patches.seen.clone();
         let start = Instant::now();
         // Each turn's change is too fresh to look at, so only the stamps move.
@@ -3820,9 +4233,10 @@ impl Ticker for Play {
         );
         assert!(patches.job.is_none());
         let ago = Duration::from_millis(1500);
-        patches
-            .looked
-            .insert(main.clone(), Some((SystemTime::now() - ago, 1)));
+        Arc::make_mut(&mut patches.looked).insert(
+            main.clone(),
+            Some((SystemTime::now() - ago, Check::Length(1))),
+        );
         let saved = patches.saved_ms(&[main, root.join("game/src/gone.rs")]);
         assert!(
             saved.is_some_and(|ms| (1500..11_500).contains(&ms)),
@@ -4120,7 +4534,7 @@ impl Ticker for Play {
         let mut patches = cargo_patches(&root, sources);
         let ago = Duration::from_millis(2500);
         let saved = SystemTime::now() - ago;
-        patches.looked.insert(main.clone(), Some((saved, 1)));
+        Arc::make_mut(&mut patches.looked).insert(main.clone(), Some((saved, Check::Length(1))));
         patches.rebuild(&main, "a manifest changed");
         assert_eq!(patches.saved, Some(saved));
         // Only once, even though each peer's failed restart asks.
@@ -4204,14 +4618,14 @@ impl Ticker for Play {
         assert_eq!(told(&patches, &serving), ("running", Some(true), false));
         assert_eq!(patches.state(&serving).pids, [7]);
         let looked = patches.looked.clone();
-        patches.seen = Stamps::new();
+        patches.seen = Arc::default();
         assert_eq!(told(&patches, &serving), ("changed", Some(false), false));
         patches.seen = looked.clone();
         patches.failed = Some(Failure::new(codes::GG_BUILD, "error: expected `;`"));
         assert_eq!(told(&patches, &serving), ("running", Some(false), true));
         assert_eq!(told(&patches, &[]), ("waiting", Some(false), true));
         // While a fix settles, neither a running nor a waiting run reports the old failure.
-        patches.seen = Stamps::new();
+        patches.seen = Arc::default();
         assert_eq!(told(&patches, &serving), ("changed", Some(false), false));
         assert_eq!(told(&patches, &[]), ("changed", Some(false), false));
         patches.seen = looked;
@@ -4225,7 +4639,7 @@ impl Ticker for Play {
         );
         // An edit a patch would carry rebuilds a cargo-built game. Here the rebuild fails.
         fs::write(&main, "fn main() {}\n\nfn run() {\n    step(22);\n}\n").expect("written");
-        patches.seen = patches.sources.scan(None);
+        patches.seen = Arc::new(patches.sources.scan(None));
         patches.look(&serving);
         let state = patches.state(&serving);
         let why = state.why.unwrap_or_default();
@@ -4327,6 +4741,10 @@ impl Ticker for Play {
         while !patches.job.as_ref().is_some_and(Job::done) {
             thread::sleep(Duration::from_millis(10));
         }
+        // Only the worker saw the other edit. The original save still needs to be applied.
+        assert!(!patches.land(&serving));
+        assert_eq!(patches.seen, patches.looked);
+        assert_eq!(patches.state(&serving).phase, "changed");
         assert!(!patches.tend(&serving, quiet()));
         let state = patches.state(&serving);
         assert_eq!(

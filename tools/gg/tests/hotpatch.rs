@@ -132,7 +132,22 @@ fn edit(game: &Path, changes: &[(&str, &str)]) {
         assert_eq!(text.matches(before).count(), 1, "{before} in the template");
         text = text.replace(before, after);
     }
-    fs::write(main, text).expect("edited");
+    save(&main, &text);
+}
+
+/// Model an editor's atomic save on a coarse clock. For equal-length edits to Rust and
+/// embedded data, the supervisor must notice the bytes and the build must use them.
+#[track_caller]
+fn save(path: &Path, text: &str) {
+    use std::io::Write as _;
+
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    let temp = path.with_file_name(".saving");
+    let mut file = fs::File::create_new(&temp).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file.set_modified(stamp).unwrap();
+    drop(file);
+    fs::rename(temp, path).expect("edited");
 }
 
 #[track_caller]
@@ -283,7 +298,7 @@ impl Ticker for Play"#,
     );
     wait(&game, "one", &["rebuilt"]);
     let x = steer(&game, x, 4.0);
-    fs::write(&pace, "5").expect("edit the file alone");
+    save(&pace, "5");
     wait(&game, "one", &["rebuilt"]);
     steer(&game, x, 5.0);
     run.quit(&game);

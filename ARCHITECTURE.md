@@ -354,6 +354,10 @@ the details.
   - `gg run` compares later edits with the sources that restart built.
   - A new process runs the build's layouts again. So after a crash or a hang, the game is rebuilt
     before its snapshot restores.
+  - A process keeps its patch libraries and jump tables because callbacks can still run their code.
+    Before a patch would exceed 256 libraries across the run's processes, gg rebuilds from a
+    snapshot. Each peer must first produce a backup. gg removes old libraries after the processes
+    that loaded them have ended.
 - **Lockstep peers restart in place together.** A restart reaches them like a patch does.
   - The restart is numbered and falls due before the tick the host picks. That tick waits for it on
     both peers.
@@ -375,6 +379,8 @@ the details.
   - `gg run` watches what Cargo lists in the build's dep-info. Before building, it checks the
     last build's inputs and literal includes. A patch that changes the files rustc embeds triggers
     a rebuild so Cargo lists the new inputs too.
+  - Each full scan checks the contents of game modules and embedded files up to 1 MiB each.
+    Larger inputs use metadata so checking a large `include_bytes!` doesn't block the supervisor.
 - **gg builds patchable executables and patches itself on macOS.** Linux and Windows still run dx.
   - For a base build, gg runs `cargo rustc` in `target/debug` with itself as the binary crate's
     wrapper and linker, then links the fat executable against a cached archive of its dependencies'

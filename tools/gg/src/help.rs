@@ -136,9 +136,9 @@ statics start over, and what `input` held down is up. Threads a layer started it
 code through a restart in place until they end. A value the code put in a component, as a shot's
 speed in its velocity, keeps the old constant's. A field a rebuild or restart in place adds takes
 its default, the game warning `snapshot.changed`. A layer's `load` makes its assets; its `attach`,
-which a restart skips, builds the world. A rebuilt `load` that adds assets ahead of its others
-leaves out the draws code made of its meshes, warning `snapshot.changed`; models' nodes draw as
-before.
+which a restart skips, builds the world. If `load` reorders assets, a local restart matches each
+draw by its mesh name, shader path and types. It warns `snapshot.changed` and skips draws it
+can't match safely, including those whose parameters may refer to changed texture slots.
 
 `run` ends as the game comes to its own end (its window closes, `quit` asks or its frames run out),
 whatever its status; as a game that never served the API ends; and, with restarts off
@@ -208,11 +208,21 @@ line declares it. Then:
   keep the world, so it shows once `gg rebuild --fresh` starts the game afresh.
   `gg scene open <SCENE> --discard` reloads the open scene's entities from its file, a fresh world
   without a new run; entities the game's code made stay.
-`run` follows calls by name across PACKAGE's modules. `Game::new` and `Self::new` name the
-method, `x.fire()` any method `fire`. A possible call at startup counts even when the same
+`run` follows calls by name across PACKAGE's modules and local macros. `Game::new` and `Self::new`
+name the method, `x.fire()` any method `fire`. A possible call at startup counts even when the same
 name occurs in a tick. A layer's and ticker's ordinary methods patch because the engine calls
 them through the patch table. A function taken as a value may outlive a patch, so changing it
-restarts the game even if it also has direct callers.
+restarts the game even if it also has direct callers. An unfamiliar macro can keep a function
+it appears to call.
+
+Each patch library stays loaded for the life of its process. If the next edit would take the
+run past 256 libraries, `run` rebuilds and restarts from a snapshot. Each peer counts separately.
+Restarts in place count too. The switch waits while a peer is minimized or waiting for the user.
+Each peer must first write a backup. A failed backup leaves the game running.
+
+For game modules and embedded files up to 1 MiB, `run` also checks the bytes. If an edit keeps
+or backdates the file's modification time, `saved_ms` counts from when `run` saw it.
+
 A game waiting for a rebuild gets one at any change. A restarted one gets the edits since its
 build patched in at once. An unanswered patch (`patch_unanswered`) is sent again with every edit
 since the build. The game logs failures as warnings too: `gg.patch_failed`, `gg.rebuild_failed`. Once the
