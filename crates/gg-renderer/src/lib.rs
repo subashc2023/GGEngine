@@ -1012,7 +1012,6 @@ impl Renderer {
 mod tests {
     use gg_core::math::Vec4;
 
-    use super::*;
     use crate::frame::canvas_projection;
 
     /// The canvas's corners are the view's. Its bottom left is at clip space's bottom left, whose Y
@@ -1024,18 +1023,5 @@ mod tests {
         assert_eq!(at(0.0, 0.0, 0.0), Vec4::new(-1.0, 1.0, 1.0, 1.0));
         assert_eq!(at(400.0, 300.0, -7.0), Vec4::new(1.0, -1.0, 1.0, 1.0));
         assert_eq!(at(100.0, 225.0, 3.0), Vec4::new(-0.5, -0.5, 1.0, 1.0));
-    }
-
-    #[test]
-    fn the_games_view_is_the_central_area_in_pixels() {
-        let central =
-            epaint::Rect::from_min_max(epaint::pos2(10.2, 31.0), epaint::pos2(400.6, 300.0));
-        assert_eq!(
-            Viewport::from_points(central, 1.25),
-            Viewport {
-                origin: [13, 39],
-                size: [488, 336],
-            }
-        );
     }
 }

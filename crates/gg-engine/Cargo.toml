@@ -60,6 +60,11 @@ luau0-src.workspace = true
 [dev-dependencies]
 gg-sim = { workspace = true, features = ["testing"] }
 gg-world = { workspace = true, features = ["testing"] }
+# Check the server's dispatch against the protocol. Match the workspace's default
+# features on syn's dependencies when testing gg-engine alone.
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
 tracing-subscriber.workspace = true
 
 [features]

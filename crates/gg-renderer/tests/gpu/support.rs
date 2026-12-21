@@ -969,6 +969,8 @@ pub(crate) fn shut_down(renderer: Renderer) {
 /// A pixel matches within 16 a channel, and 1 in 100 may not match. A mismatch writes
 /// `<name>-<process ID>.actual.png` in `CARGO_TARGET_TMPDIR`.
 pub(crate) fn compare(name: &str, width: u32, height: u32, pixels: &[u8]) {
+    let count = width as usize * height as usize;
+    assert_eq!(pixels.len(), count * 4, "{name}'s captured RGBA bytes");
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/references")
         .join(format!("{name}.png"));
@@ -983,6 +985,7 @@ pub(crate) fn compare(name: &str, width: u32, height: u32, pixels: &[u8]) {
         [width, height],
         "{name}'s reference is a different size"
     );
+    assert_eq!(expected.len(), count * 4, "{name}'s reference RGBA bytes");
     let mismatched = pixels
         .as_chunks::<4>()
         .0
@@ -990,7 +993,7 @@ pub(crate) fn compare(name: &str, width: u32, height: u32, pixels: &[u8]) {
         .zip(expected.as_chunks::<4>().0)
         .filter(|(got, want)| got.iter().zip(*want).any(|(&a, &b)| a.abs_diff(b) > 16))
         .count();
-    let allowed = (width * height) as usize / 100;
+    let allowed = count / 100;
     if mismatched > allowed {
         let actual = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("{name}-{}.actual.png", std::process::id()));

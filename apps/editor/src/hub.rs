@@ -1478,12 +1478,7 @@ mod tests {
         hub.wait_for_scan();
         assert_eq!(hub.current_canonical, Some((a.clone(), found(&a))));
 
-        let drop_start = Instant::now();
-        drop(hub);
-        assert!(
-            drop_start.elapsed() < Duration::from_millis(500),
-            "dropping Hub must not block"
-        );
+        crate::tests::drop_during_scan(hub, |hub, ctx| hub.request_scan(Some(&a), ctx));
     }
 
     #[test]

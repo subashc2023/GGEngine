@@ -3,6 +3,7 @@
 use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::PI;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use gg_core::math;
 use gg_core::math::DVec3;
@@ -1242,7 +1243,9 @@ pub(crate) fn multi_lod_spheres_cast_no_shadows_on_themselves() {
         },
     ];
     let mut ball = ModelMesh::pack("ball", &vertices, indices, levels).expect("a mesh");
-    cut_meshlets(&mut ball);
+    if CUT_MESHLETS.load(Ordering::Relaxed) {
+        cut_meshlets(&mut ball);
+    }
     let ball = stores.meshes.add_model("ball", &ball).expect("a mesh");
     let blue = Material {
         base_color: Vec4::new(0.08, 0.35, 0.75, 1.0),

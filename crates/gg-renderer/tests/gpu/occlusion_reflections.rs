@@ -3414,13 +3414,10 @@ pub(crate) fn rt_reflections_match_between_queried_and_walked() {
     );
 }
 
-/// Zero SSR misses under `ray_traced: true` dispatch `{0, 1, 1}` cleanly under sync validation.
+/// Ray-traced reflections leave a matte scene lit as before under synchronization validation.
 ///
-/// Every surface is matte (`roughness = 1.0 > max_roughness = 0.6`), so `trace_main` compacts zero
-/// missed pixels, `prepare_dispatch_main` writes `{0, 1, 1}`, and `rt_reflections_main` executes
-/// a zero-workgroup indirect dispatch across 3 frames with finite output and zero Vulkan sync
-/// validation messages.
-pub(crate) fn rt_reflections_zero_misses_clean_sync_validation() {
+/// Every surface is rougher than the cutoff, leaving no misses for the ray-traced fallback.
+pub(crate) fn rt_reflections_leave_matte_surfaces_unchanged() {
     const WIDTH: u32 = 128;
     const HEIGHT: u32 = 96;
     const SIZE: [u32; 2] = [WIDTH, HEIGHT];
@@ -3470,11 +3467,14 @@ pub(crate) fn rt_reflections_zero_misses_clean_sync_validation() {
     };
     let viewport = filling(SIZE);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let without = light_read(&renderer);
     let rt_settings = Some(Reflections {
         ray_traced: true,
+        max_roughness: 0.6,
         ..Reflections::default()
     });
-    // Frame 1 keeps colors; frames 2..=4 execute 3 full RT-reflection frames with 0 misses.
+    // The first frame keeps the colors the next three trace against.
     for _ in 0..4 {
         let data = RenderData {
             reflections: rt_settings,
@@ -3483,11 +3483,18 @@ pub(crate) fn rt_reflections_zero_misses_clean_sync_validation() {
         render_without_ui(&mut renderer, data);
     }
     let hdr = light_read(&renderer);
+    assert_eq!(hdr.len(), (WIDTH * HEIGHT) as usize);
+    assert_eq!(without.len(), hdr.len());
     let mut sum_luma = 0.0f32;
     for (i, pixel) in hdr.iter().enumerate() {
         assert!(
             pixel.is_finite() && pixel.min_element() >= 0.0,
             "non-finite or negative pixel {i}: {pixel:?}"
+        );
+        assert!(
+            (*pixel - without[i]).abs().max_element() < 1.0e-3,
+            "matte pixel {i} changed from {:?} to {pixel:?}",
+            without[i]
         );
         sum_luma += luminance(*pixel);
     }

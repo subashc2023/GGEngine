@@ -2569,6 +2569,7 @@ mod tests {
         let answer = answer(&mut pick, &initialize).expect("answered");
         assert_eq!(answer["id"], 1);
         assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
+        assert!(answer["result"]["capabilities"]["tools"].is_object());
         assert!(pick.client.starts_with("claude-code-"));
         let instructions = answer["result"]["instructions"].as_str();
         assert!(instructions.is_some_and(|text| text.contains("<file>.meta")));
@@ -2585,15 +2586,24 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#,
         )
         .expect("answered");
+        assert_eq!(listed["id"], "a");
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        assert!(tools.len() > 10);
-        for tool in tools {
-            assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        let schema = |name: &str| {
+            let tool = tools.iter().find(|tool| tool["name"] == name);
+            &tool.unwrap_or_else(|| panic!("a `{name}` tool"))["inputSchema"]
+        };
+        for tool in TOOLS {
+            assert_eq!(schema(tool.name)["type"], "object", "{}", tool.name);
         }
-        let assets = tools.iter().find(|tool| tool["name"] == "assets");
-        let kinds = &assets.expect("an `assets` tool")["inputSchema"]["properties"]["kind"]["enum"];
+        assert_eq!(schema("help")["required"], json!(["tool"]));
+        assert_eq!(schema("wait")["properties"]["timeout_s"]["type"], "integer");
+        assert_eq!(schema("apply")["required"], json!(["operations"]));
+        assert_eq!(
+            schema("ui")["properties"]["check"]["items"]["type"],
+            "string"
+        );
+        let kinds = &schema("assets")["properties"]["kind"]["enum"];
         assert_eq!(*kinds, json!(gg_api::asset::KINDS));
-        assert!(tools.iter().any(|tool| tool["name"] == "ui"), "a `ui` tool");
         let unknown = super::answer(&mut pick, r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#);
         assert_eq!(unknown.expect("answered")["error"]["code"], -32601);
         let broken = super::answer(&mut pick, "{").expect("answered");

@@ -37,6 +37,8 @@ pub fn compare(name: &str, size: [u32; 2], pixels: &[u8]) {
 /// A pixel matches if no channel is off by more than 16. Up to one pixel in a hundred may not
 /// match. A mismatch writes the pixels beside the test's directory.
 pub fn matches(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<(), String> {
+    let count = size[0] as usize * size[1] as usize;
+    assert_eq!(pixels.len(), count * 4, "{name}'s captured RGBA bytes");
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/references")
         .join(format!("{name}.png"));
@@ -54,11 +56,12 @@ pub fn matches(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<(), String> 
         reference_size, size,
         "{name}'s reference is a different size"
     );
+    assert_eq!(expected.len(), count * 4, "{name}'s reference RGBA bytes");
     let mismatched = (pixels.as_chunks::<4>().0.iter())
         .zip(expected.as_chunks::<4>().0)
         .filter(|(got, want)| got.iter().zip(*want).any(|(&a, &b)| a.abs_diff(b) > 16))
         .count();
-    let allowed = (size[0] * size[1]) as usize / 100;
+    let allowed = count / 100;
     if mismatched <= allowed {
         return Ok(());
     }

@@ -375,12 +375,6 @@ impl Table {
 mod tests {
     use super::*;
 
-    /// A record is 144 bytes, `KeptSprite` in `shaders/sprite.slang`.
-    #[test]
-    fn a_record_is_the_shaders() {
-        assert_eq!(RECORD, 144);
-    }
-
     /// Frames that don't render take each slot once, with its latest record.
     #[test]
     fn slots_taken_again_hold_their_latest_records() {

@@ -1854,10 +1854,15 @@ mod tests {
             free_slots += list.len() as u32 * (1u32 << order);
         }
         assert_eq!(free_slots + LEAST_RING, MAX_PARTICLES);
-        // Taking a single MAX_PARTICLES-sized emitter after retiring the lone one:
-        rings.plan(&[particles(u64::MAX, LEAST_RING, 0, 0)]);
-        // One more frame releases the lone emitter, leaving only the new 64-slot ring; verify
-        // total time stayed well under 5 s even in debug builds.
+        // The last ring's block is free only from the next frame.
+        let full = [particles(u64::MAX, MAX_PARTICLES, 0, 0)];
+        rings.plan(&full);
+        assert!(rings.planned.is_empty(), "the last block is still held");
+        let pool = rings.plan(&full).expect("the pool");
+        assert_eq!(pool.grown_from, None, "reused the pool");
+        assert_eq!(rings.planned.len(), 1);
+        assert_eq!(rings.planned[0].block.slots(), MAX_PARTICLES);
+        assert_eq!(rings.free.non_empty, 0, "the ring took the whole pool");
         assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
     }
 

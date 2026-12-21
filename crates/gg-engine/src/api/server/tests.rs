@@ -6904,35 +6904,67 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     }
 }
 
-/// `METHODS`, gg-api's methods, which `api.unknown_method` lists, matches the methods there are.
-///
-/// No method is unknown to a connection. `METHODS` holds each one the parser matches or the
-/// connection answers itself ([`OWN`]).
+/// Collect the parser's method names without depending on formatting or matching nested arms.
+fn parsed_methods() -> Vec<String> {
+    use syn::{Expr, Item, Lit, Pat, Stmt};
+
+    fn collect(pattern: &Pat, names: &mut Vec<String>) {
+        match pattern {
+            Pat::Lit(literal) if let Lit::Str(name) = &literal.lit => names.push(name.value()),
+            Pat::Or(either) => {
+                for case in &either.cases {
+                    collect(case, names);
+                }
+            }
+            Pat::Paren(inner) => collect(&inner.pat, names),
+            Pat::Wild(_) => {}
+            _ => panic!("expected method names or the unknown-method fallback"),
+        }
+    }
+
+    let source = syn::parse_file(include_str!("parse.rs")).expect("the parser");
+    for item in source.items {
+        if let Item::Fn(function) = item
+            && function.sig.ident == "parse"
+        {
+            for statement in function.block.stmts {
+                let expression = match &statement {
+                    Stmt::Local(local) => local.init.as_ref().map(|init| init.expr.as_ref()),
+                    Stmt::Expr(expr, _) => Some(expr),
+                    _ => None,
+                };
+                if let Some(Expr::Match(dispatch)) = expression
+                    && let Expr::Path(subject) = dispatch.expr.as_ref()
+                    && subject.path.is_ident("method")
+                {
+                    let mut names = Vec::new();
+                    for arm in &dispatch.arms {
+                        collect(&arm.pat, &mut names);
+                    }
+                    return names;
+                }
+            }
+        }
+    }
+    panic!("missing method dispatch in parse")
+}
+
+/// Each listed method reaches its handler. Every handler belongs to the protocol.
 #[test]
 fn each_method_is_listed_and_each_one_listed_is_answered() {
     let (_api, session) = started("Api Methods");
-    let (mut stream, mut answers) = said_hello(&session);
-    for (id, method) in (1..).zip(METHODS) {
-        // Parameters no method takes: the parser refuses each rather than passing it to the main
-        // loop, which no frame serves here.
-        let request = json!({"id": id, "method": method, "params": "none"});
-        stream
-            .write_all(format!("{request}\n").as_bytes())
-            .expect("written");
-        let answer = gg_api::read_line(&mut answers).expect("an answer");
-        let answer: gg_api::Answer = serde_json::from_str(&answer.expect("a line")).expect("JSON");
-        let code = answer.error.map(|failure| failure.code);
-        assert_ne!(code.as_deref(), Some("api.unknown_method"), "{method}");
+    let (stream, mut answers) = said_hello(&session);
+    for method in METHODS {
+        // No method accepts a string, so the main loop needn't serve a frame.
+        let answer = said(&stream, &mut answers, method, json!("none"));
+        let expected = match method {
+            "hello" | "prove" => "api.bad_request",
+            _ => "api.bad_params",
+        };
+        assert_eq!(answer.error.expect(method).code, expected, "{method}");
     }
-    // The parser's arms (`"step" =>`, `"undo" | "redo" =>`) and the connection's own.
-    let parser = include_str!("parse.rs").split("fn parse(").nth(1);
-    let arms = parser.expect("the parser").lines().filter_map(|line| {
-        let (patterns, _) = line.trim_start().split_once(" =>")?;
-        let names = patterns.split(" | ");
-        let names = names.map(|name| name.strip_prefix('"')?.strip_suffix('"'));
-        names.collect::<Option<Vec<_>>>()
-    });
-    let mut named: Vec<&str> = arms.flatten().chain(OWN).collect();
+    let mut named = parsed_methods();
+    named.extend(OWN.map(String::from));
     named.sort_unstable();
     let mut methods = METHODS;
     methods.sort_unstable();

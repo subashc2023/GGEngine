@@ -677,6 +677,11 @@ impl Board {
                     }
                     break;
                 }
+                #[cfg(test)]
+                assert!(
+                    ring - near_ring < level.chunks.len() as i64,
+                    "searched more rings than occupied chunks"
+                );
                 steps += 1;
                 for y in (hy - ring).max(ly)..=(hy + ring).min(my) {
                     let edge = (y - hy).abs() == ring;

@@ -95,6 +95,7 @@ jobs:
         run: |
           pkgs="ca-certificates curl g++ gcc git libasound2-dev libc6-dev libudev-dev pkgconf"
           pkgs="$pkgs libvulkan1 mesa-vulkan-drivers vulkan-validationlayers"
+          if [ "${{ matrix.part }}" = runs ]; then pkgs="$pkgs jq"; fi
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends $pkgs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,19 +179,17 @@ jobs:
       # Whether the engine runs: rendering offscreen on lavapipe, under validation, it exits 0.
       - name: Run the sandbox headless
         if: matrix.part == 'runs'
+        env:
+          RUST_LOG: info
         run: cargo run -p sandbox --locked -- --headless --size 320x180 --frames 60
-      # Its frame times, which agents read from the log, before the run below adds a log of its own.
-      - name: Check that the run logged its frame times
+      # Each frame renders and ticks once. Check the same report for the frame times agents read.
+      - name: Check the sandbox's frame count, ticks and frame times
         if: matrix.part == 'runs'
-        run: grep -q '"code":"engine.perf"' target/debug/logs/sandbox-*.jsonl
-      # A tick of the simulation each frame, so that a headless run runs as many ticks anywhere.
-      - name: Check that the run ticked once a frame
-        if: matrix.part == 'runs'
-        run: grep -q '"ticks":60,' target/debug/logs/sandbox-*.jsonl
-      # Each frame handed to the render thread renders, the last as the run ends.
-      - name: Check that the run rendered once a frame
-        if: matrix.part == 'runs'
-        run: grep -q '"code":"engine.perf","frames":60,' target/debug/logs/sandbox-*.jsonl
+        run: |
+          jq -es 'any(.[];
+            .code == "engine.perf" and .frames == 60 and .ticks == 60 and
+            (.frame_ms_p95 | type == "number")
+          )' target/debug/logs/sandbox-*.jsonl
       # A run recorded as it goes replays without a GPU to the hashes it recorded, exiting 0: the
       # flags' path, end to end, which the tests take from inside. Recorded on four threads, it
       # replays on the default and on one too, since a tick goes the same way on any number.
@@ -439,7 +438,12 @@ jobs:
       # The temporary game shares the job's cache for dx's build of the engine.
       - name: Check live edits by two agents, player movement and embedded restarts
         if: matrix.part == 'hot-reload'
-        run: CARGO_TARGET_DIR="$PWD/target" cargo test --locked -p gg --test hotpatch -- --ignored --nocapture
+        shell: bash
+        run: |
+          set -o pipefail
+          CARGO_TARGET_DIR="$PWD/target" cargo test --locked -p gg --test hotpatch -- \
+            --ignored --exact patches_and_restarts_change_play_and_keep_the_world --nocapture | tee hotpatch.log
+          grep -Fq 'test result: ok. 1 passed;' hotpatch.log
       # `gg new`'s games build against the engine as it is and run headless: nothing else compiles
       # its templates. First a game of its own, outside the workspace, against this checkout by its
       # path, made and checked with the gg built here, as an installed one does. It shares the

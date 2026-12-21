@@ -1427,33 +1427,18 @@ mod tests {
         }
     }
 
-    /// Each code `gg help` names is one that a `codes.rs` gg builds with declares, or one of
-    /// `ELSEWHERE`'s. So the help can't name a code gg's crates no longer have.
+    /// Each diagnostic code in the help has a declaration.
     #[test]
     fn the_help_names_declared_codes() {
-        // The engine's codes, which gg doesn't build with, and names shaped like codes.
-        const ELSEWHERE: [&str; 29] = [
-            "api.forgotten",
-            "api.no_action",
-            "api.no_system",
-            "api.stopped",
-            "api.unseen",
-            "asset.no_font",
-            "asset.no_sound",
-            "asset.no_texture",
-            "asset.outside_root",
-            "engine.no_root",
-            "ops.overwrites",
-            "scene.applied",
-            "script.error",
-            "script.unattended",
-            "snapshot.changed",
-            "ui.ambiguous_node",
-            "ui.covered",
-            "ui.disabled",
-            "ui.hidden",
-            "ui.no_input",
-            "ui.no_ui",
+        // Like gg-diag's registry, read these declarations without linking the engine into gg.
+        mod engine {
+            include!("../../../crates/gg-engine/src/codes.rs");
+        }
+        mod world {
+            include!("../../../crates/gg-world/src/codes.rs");
+        }
+        // Filenames and a field path that look like codes.
+        const EXAMPLES: &[&str] = &[
             "about.toml",
             "actions.ron",
             "clippy.toml",
@@ -1473,23 +1458,24 @@ mod tests {
             gg_art::codes::ALL,
             gg_core::codes::ALL,
             gg_ui::codes::ALL,
+            engine::ALL,
+            world::ALL,
         ];
         let declared = |name: &str| {
             alls.iter()
                 .flat_map(|all| all.iter())
                 .any(|&(code, _)| code == name)
         };
-        let named: Vec<&str> = (help.split('`').skip(1).step_by(2))
-            .filter(|&name| gg_diag::is_code(name))
-            .collect();
-        for name in &named {
+        for name in help
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|name| gg_diag::is_code(name))
+        {
             assert!(
-                declared(name) || ELSEWHERE.contains(name),
-                "`gg help` names `{name}`, which no `codes.rs` gg builds with declares"
+                declared(name) || EXAMPLES.contains(&name),
+                "`gg help` names `{name}`, which no `codes.rs` declares"
             );
-        }
-        for name in ELSEWHERE {
-            assert!(named.contains(&name), "`gg help` no longer names `{name}`");
         }
     }
 

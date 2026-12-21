@@ -776,18 +776,18 @@ mod tests {
     /// lands, holds these offsets in their order.
     #[test]
     fn the_resolve_offsets_as_the_frames_do() {
-        let source = include_str!("../shaders/taa.slang");
-        let start = source
-            .find("OFFSET_TABLE[MAX_OFFSETS] = {")
-            .expect("the table");
-        let table = &source[start..];
-        let table = &table[..table.find("};").expect("the table's end")];
-        let numbers: Vec<f32> = (table.split("float2(").skip(1))
-            .flat_map(|pair| {
-                let pair = &pair[..pair.find(')').expect("a pair's end")];
-                pair.split(',')
-                    .map(|n| n.trim().parse::<f32>().expect("a number"))
-            })
+        let source: String = include_str!("../shaders/taa.slang")
+            .lines()
+            .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+            .collect();
+        let (_, table) = source.split_once("OFFSET_TABLE").expect("the table");
+        let (_, values) = table.split_once('{').expect("the table's start");
+        let (values, _) = values.split_once('}').expect("the table's end");
+        let numbers: Vec<f32> = values
+            .split(['(', ')', ','])
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "float2")
+            .map(|s| s.trim_end_matches(['f', 'F']).parse().expect("an offset"))
             .collect();
         assert_eq!(numbers.len(), 2 * MAX_OFFSETS);
         for (k, pair) in numbers.chunks(2).enumerate() {

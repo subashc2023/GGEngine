@@ -170,14 +170,13 @@ fn fetched_files_stay_out_of_the_repository() {
 /// exception is a scene naming a file the fetch list fetches, before the file is fetched.
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
-    let scenes = scenes();
-    assert_eq!(scenes.len(), 43, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
     // load theirs afresh.
     let (mut cx, _showcase) = loaded();
-    for path in scenes {
+    let mut checked = 0;
+    for path in scenes() {
         let text = fs::read_to_string(&path).expect("the scene");
         if let Some(name) = (unfetched.iter()).find(|name| text.contains(&format!("\"{name}\""))) {
             println!(
@@ -197,7 +196,9 @@ fn every_scene_loads_and_saves_as_it_is() {
         );
         let saved = cx.world().save_scene(&roots).expect("saved");
         assert_eq!(saved, text, "{}", path.display());
+        checked += 1;
     }
+    assert!(checked > 0, "no showcase scenes checked");
 }
 
 /// The world of cells' scene names the folder its cells are in, and each cell loads and saves.

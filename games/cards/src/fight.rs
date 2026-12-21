@@ -292,8 +292,12 @@ mod tests {
     use super::*;
 
     fn started() -> Fight {
+        seeded(7)
+    }
+
+    fn seeded(seed: u64) -> Fight {
         let mut fight = Fight {
-            rng: Rng::new(7),
+            rng: Rng::new(seed),
             ..Fight::default()
         };
         fight.start();
@@ -309,8 +313,11 @@ mod tests {
     #[test]
     fn a_fight_starts_with_a_hand_of_six_from_ten() {
         let fight = started();
-        assert_eq!(fight.hand.len(), HAND);
-        assert_eq!(fight.deck.len(), 10 - HAND);
+        assert_eq!(fight.hand.len(), 6);
+        assert_eq!(fight.deck.len(), 4);
+        let cards = fight.hand.iter().chain(&fight.deck);
+        let ids: std::collections::BTreeSet<_> = cards.map(|card| card.id).collect();
+        assert_eq!(ids.len(), 10, "each card needs a distinct ID");
         assert_eq!(fight.energy, ENERGY);
     }
 
@@ -387,24 +394,32 @@ mod tests {
 
     #[test]
     fn the_discard_pile_is_reshuffled_when_the_deck_runs_out() {
-        let mut fight = started();
-        fight.end_turn();
-        assert_eq!(fight.hand.len(), HAND);
-        assert_eq!(
-            fight.deck.len() + fight.discard.len() + fight.hand.len(),
-            10
-        );
-        fight.end_turn();
-        assert_eq!(fight.hand.len(), HAND);
-        assert_eq!(
-            fight.deck.len() + fight.discard.len() + fight.hand.len(),
-            10
-        );
+        // Both refills change the order with this seed.
+        let mut fight = seeded(8);
+        for _ in 0..2 {
+            let mut discarded = fight.hand.clone();
+            let remaining: Vec<_> = fight.deck.iter().rev().copied().collect();
+            fight.end_turn();
+            assert_eq!(fight.hand.len(), HAND);
+            assert!(fight.discard.is_empty());
+            let (first, drawn) = fight.hand.split_at(remaining.len());
+            assert_eq!(first, remaining);
+
+            // Put the cards drawn from the refill back on top to check the whole shuffle.
+            let mut refill = fight.deck.clone();
+            refill.extend(drawn.iter().rev());
+            assert_ne!(refill, discarded);
+            refill.sort_unstable_by_key(|card| card.id);
+            discarded.sort_unstable_by_key(|card| card.id);
+            assert_eq!(refill, discarded);
+        }
     }
 
     #[test]
     fn the_same_seed_shuffles_alike() {
-        assert_eq!(started().hand, started().hand);
+        let hand = seeded(7).hand;
+        assert_eq!(hand, seeded(7).hand);
+        assert_ne!(hand, seeded(8).hand);
     }
 
     #[test]

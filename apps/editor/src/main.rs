@@ -120,12 +120,37 @@ where
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
-    use gg_engine::Viewport;
     use gg_engine::math::DVec2;
+    use gg_engine::{Viewport, egui};
 
     use crate::camera::Screen;
     use crate::handles::Reading;
+
+    /// Hold the scanner at its repaint request so it can't finish the next scan until after drop.
+    pub(crate) fn drop_during_scan<P>(mut panel: P, scan: impl Fn(&mut P, Option<egui::Context>)) {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let ctx = egui::Context::default();
+        let (started, waiting) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let (resume, paused) = mpsc::channel();
+            if started.send(resume).is_ok() {
+                // Let even a blocking drop finish so the test can report the failure.
+                let _ = paused.recv_timeout(TIMEOUT);
+            }
+        });
+        scan(&mut panel, Some(ctx));
+        let resume = waiting
+            .recv_timeout(TIMEOUT)
+            .expect("scanner requested a repaint");
+        scan(&mut panel, None);
+        drop(panel);
+        resume
+            .send(())
+            .expect("dropping the panel waited for the scanner");
+    }
 
     /// `--release-game` comes off the arguments wherever it is; the rest go to the engine as given.
     #[test]

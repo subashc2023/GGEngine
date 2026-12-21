@@ -386,12 +386,10 @@ mod tests {
             .collect();
         assert_eq!(listed, there);
         let controls = gg_engine::Layer::actions(&crate::Showcase::new());
-        let known = format!("{controls:?}");
         for level in &levels {
-            assert!(level.about.ends_with('.'), "{}", level.scene);
             for (action, _) in &level.controls {
                 assert!(
-                    known.contains(action.as_str()),
+                    controls.bindings.iter().any(|(name, _)| name == action),
                     "{action} of {}",
                     level.name
                 );

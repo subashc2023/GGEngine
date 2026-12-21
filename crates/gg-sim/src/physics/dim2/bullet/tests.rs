@@ -340,6 +340,7 @@ fn an_emitter_spreads_a_fan_and_aims_at_its_target() {
     let ways: Vec<f32> = (velocities(&world).iter()).map(|v| heading(*v)).collect();
     let down = -FRAC_PI_2;
     let want = [down - FRAC_PI_2 / 2.0, down, down + FRAC_PI_2 / 2.0];
+    assert_eq!(ways.len(), want.len());
     for (got, want) in ways.iter().zip(want) {
         assert!((got - want).abs() < 1.0e-5, "{ways:?}");
     }

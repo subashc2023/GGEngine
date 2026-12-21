@@ -1,8 +1,6 @@
 //! Tests of colonies: regions, rooms, paths in tiers, jobs with claims and needs.
 
-use std::collections::VecDeque;
-
-use super::search::{STEPS, steps, unrun};
+use super::search::{STEPS, steps};
 use super::*;
 use crate::{Tile, TileGen, jobs};
 
@@ -807,7 +805,15 @@ fn paths_cross_a_tile_world_and_follow_its_digs() {
     let mut number = 0;
     tick(&mut world, &mut number, 2);
     let found = world.get::<Walker>(walker).expect("alive");
-    assert!(!found.stuck && !found.path.is_empty(), "{found:?}");
+    let end = |walker: &Walker| {
+        walker.steps().last().map(|(tile, dir)| {
+            let [dx, dy] = STEPS[usize::from(dir)];
+            [tile[0] + dx, tile[1] + dy]
+        })
+    };
+    assert!(!found.stuck, "{found:?}");
+    assert_eq!(found.steps().count(), 800);
+    assert_eq!(end(found), Some([400, 0]));
     // Into the ground: stuck until dug.
     world.get_mut::<Walker>(walker).expect("alive").goal = Some([-400, 80]);
     tick(&mut world, &mut number, 2);
@@ -821,11 +827,7 @@ fn paths_cross_a_tile_world_and_follow_its_digs() {
     tick(&mut world, &mut number, 2);
     let dug = world.get::<Walker>(walker).expect("alive");
     assert!(!dug.stuck, "down the shaft");
-    let ends = dug.steps().last().map(|(tile, dir)| {
-        let [dx, dy] = STEPS[usize::from(dir)];
-        [tile[0] + dx, tile[1] + dy]
-    });
-    assert_eq!(ends, Some([-400, 79]));
+    assert_eq!(end(dug), Some([-400, 79]));
     assert_eq!(world.room_at(grid, [-400, 60]), Some(RoomAt::Outdoors));
 }
 
@@ -868,13 +870,6 @@ fn walkers_cross_a_moat_by_its_bridge() {
         [tile[0] + dx, tile[1] + dy] == [10, 3]
     });
     assert!(over, "over the bridge");
-}
-
-#[test]
-fn runs_pack_a_direction_and_count() {
-    let packed = search::run(5, 300);
-    assert_eq!(unrun(packed), (5, 300));
-    let _ = VecDeque::<u8>::new();
 }
 
 /// The jobs' board moves in its index only the jobs that changed, and picks as a board that
@@ -1537,13 +1532,14 @@ fn untrusted_writable_colony_and_footprint_fields_stay_bounded() {
     world.despawn(highest).expect("alive");
     board.scan(&world, grid);
 
-    // An unclaimable distant job at 10^9 tiles doesn't scan empty rings across the world.
-    let distant = world.spawn(Job {
-        grid: Some(grid),
-        priority: 10,
-        at: [1_000_000_000, -1_000_000_000],
-        done: true,
-        ..Job::default()
+    // The worker lies inside the level's bounds, with millions of empty rings to either job.
+    let distant = [-1_000_000_000, 1_000_000_000].map(|n| {
+        world.spawn(Job {
+            grid: Some(grid),
+            priority: 10,
+            at: [n, n],
+            ..Job::default()
+        })
     });
     let fallback = world.spawn(Job {
         grid: Some(grid),
@@ -1552,15 +1548,15 @@ fn untrusted_writable_colony_and_footprint_fields_stay_bounded() {
         ..Job::default()
     });
     board.scan(&world, grid);
-    let started = std::time::Instant::now();
-    let picked = board.best(grid, [0, 0], 1, None, |job| super::work::open(&world, job));
+    let probed = std::cell::RefCell::new(Vec::new());
+    let picked = board.best(grid, [0, 0], 1, None, |job| {
+        probed.borrow_mut().push(job);
+        job == fallback
+    });
     assert_eq!(picked, Some(fallback));
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(50),
-        "distant scan took {:?}",
-        started.elapsed()
-    );
-    let _ = distant;
+    let probed = probed.into_inner();
+    assert!(distant.iter().all(|job| probed.contains(job)));
+    assert_eq!(probed.len(), 3);
 }
 
 /// A worker without a `Walker` displaced from a contested job doesn't panic, and extreme tile

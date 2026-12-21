@@ -764,12 +764,7 @@ mod tests {
         assert!(unlisted.is_empty());
         assert_eq!(worlds.len(), 4);
 
-        let drop_start = Instant::now();
-        drop(panel);
-        assert!(
-            drop_start.elapsed() < Duration::from_millis(500),
-            "dropping Scenes must not block"
-        );
+        crate::tests::drop_during_scan(panel, Scenes::request_scan);
     }
 
     #[test]

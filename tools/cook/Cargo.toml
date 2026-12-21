@@ -12,7 +12,6 @@ doctest = false
 [[bin]]
 name = "gg-cook"
 path = "src/main.rs"
-test = false
 
 [dependencies]
 # Compresses textures to BC7, in KTX2.

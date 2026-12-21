@@ -1520,9 +1520,7 @@ pub(crate) mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(names, ["fresh.png"], "stale result must be ignored");
-        // Queue another scan and drop immediately without waiting: Drop must not block or panic.
-        assets.request_scan(None);
-        drop(assets);
+        crate::tests::drop_during_scan(assets, Assets::request_scan);
     }
 
     #[test]
