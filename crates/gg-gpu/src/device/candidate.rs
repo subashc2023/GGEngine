@@ -65,6 +65,8 @@ pub(super) struct Candidate {
     /// Whether compute shaders trace rays: `VK_KHR_ray_query` and `VK_KHR_acceleration_structure`,
     /// with `shaderInt64` and packed vertices as builds' input.
     pub(super) ray_query: bool,
+    #[cfg(target_os = "macos")]
+    pub(super) metal_memory: bool,
     /// Whether the GPU lists `VK_KHR_ray_tracing_pipeline`. Slang before 2026.11 declares that
     /// extension's SPIR-V extension beside ray queries.
     pub(super) ray_tracing_pipeline: bool,
@@ -310,6 +312,8 @@ impl Candidate {
                 && has_extension(&extensions, vk::EXT_MESH_SHADER_NAME)
                 && core.geometry_shader == vk::TRUE,
             ray_query,
+            #[cfg(target_os = "macos")]
+            metal_memory: has_extension(&extensions, crate::metal::EXTENSION),
             ray_tracing_pipeline: has_extension(&extensions, vk::KHR_RAY_TRACING_PIPELINE_NAME),
             micromap_level,
             anisotropy: driver_id != vk::DriverId::MESA_LLVMPIPE,
@@ -902,6 +906,8 @@ mod tests {
             present_fences: None,
             mesh_shaders: false,
             ray_query: false,
+            #[cfg(target_os = "macos")]
+            metal_memory: false,
             ray_tracing_pipeline: false,
             micromap_level: 0,
             anisotropy: true,

@@ -707,6 +707,13 @@ void prepare_dispatch_main() {
     push.dispatch_args[0] = min(groups, RT_MAX_GROUPS_X);
     push.dispatch_args[1] = groups > 0u ? (groups + RT_MAX_GROUPS_X - 1u) / RT_MAX_GROUPS_X : 1u;
     push.dispatch_args[2] = 1u;
+    // For Metal, write the same indirect dimensions and count into the shared ray header.
+    if (push.source != 0u) {
+        push.missed_pixels[0] = max(1u, push.dispatch_args[0]);
+        push.missed_pixels[1] = push.dispatch_args[1];
+        push.missed_pixels[2] = 1u;
+        push.missed_pixels[3] = count;
+    }
 }
 
 // Storage slot `slot`'s texel at `at`, of the level read; nothing past its sides.

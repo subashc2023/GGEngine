@@ -3299,6 +3299,15 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - A composite after shading would need normal, roughness and specular weight in images. Every
     pipeline, games' too, would have to draw those images.
   - Rays sampled from GGX by roughness would need roughness before the trace, and a denoiser.
+- Ray-traced reflections send screen-space misses through the shared [traced scene](#reference-path-tracer).
+  - On macOS, `GG_METAL_REFLECTIONS=1` opts into Metal intersections for the first ray on Apple
+    GPU family 9 or newer when Vulkan lacks ray queries and can export a Metal heap.
+  - Vulkan generates rays into the heap. Metal returns triangle IDs and barycentric weights in
+    place. Vulkan shades hits and walks the hierarchy for mask holes and continuations through glass
+    or blends.
+  - The render thread waits for each API to finish with the batch before the other uses it.
+    The option keeps the walked hierarchies and adds Metal acceleration structures. A mesh keeps
+    its source until its first Metal build takes the original index order.
 - A model surface too rough to show a reflection traces no ray. The pass that finds the normals
   reads its roughness and marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5 on an M5
   Max.
@@ -3879,7 +3888,8 @@ A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a strang
 - **macOS: KosmicKrisp,** LunarG's Vulkan 1.4 driver on Metal, for Apple Silicon and macOS 26 or
   later.
   - Not MoltenVK, which Khronos deprecated.
-  - KosmicKrisp has no mesh shaders or ray tracing, so those stay optional paths.
+  - KosmicKrisp has no mesh shaders or Vulkan ray queries. The optional Metal intersector
+    in `gg-gpu` accelerates [reflection rays](#light) alongside Vulkan.
   - macOS has no Vulkan loader. So a shipped game is a bundle holding the SDK's loader and
     KosmicKrisp ([Builds](#builds)).
   - The bundle is signed ad hoc, because Apple Silicon runs nothing unsigned.
@@ -3914,7 +3924,7 @@ The engine vendors Luau's C++, luau0-src, in
 | Area | Choice |
 |---|---|
 | Game code | Rust; Luau through `mlua`, in every build, for mods and quick scripts |
-| GPU API | Vulkan through `ash`: one backend, no multi-API abstraction layer |
+| GPU API | Vulkan through `ash`, with an optional Metal intersection pass on macOS |
 | GPU memory | VMA, through our own binding: budgets, aliasing, pools and defragmentation |
 | A game's UI | Our own, `gg-ui`, drawn on the canvas |
 | Text | Shaped by `harfrust`, ordered by our own `gg-bidi`, drawn from distance fields by our own `gg-msdf`; Inter, then Noto Sans Arabic and Hebrew |
@@ -3922,7 +3932,7 @@ The engine vendors Luau's C++, luau0-src, in
 | Project state | RON in a canonical form, and UIs and themes in `gg-ui`'s language ([Project state](#project-state)) |
 | ECS, navigation | Our own ([ECS](#ecs), [Navigation](#navigation)) |
 | Agent access | MCP and a command-line tool, both clients of the [tool API](#agents-and-tools) |
-| Shaders | Slang, compiled to SPIR-V by the Vulkan SDK's `slangc`, not linked in |
+| Shaders | Slang compiled to SPIR-V by the Vulkan SDK's `slangc`. Metal compiles its intersection kernel from MSL |
 | Assets | A package of our own format, read at offsets; glTF 2.0, KTX2 and Radiance HDR in, through our own readers |
 | Networking | Our own, over std's TCP and UDP sockets, sealed by Noise's `NXpsk0` through `snow` |
 

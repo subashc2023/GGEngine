@@ -1117,6 +1117,8 @@ fn plan_draws(
                 aerial,
             };
             let rt_inputs = rt_reflections.then(|| RtPlanInputs {
+                #[cfg(target_os = "macos")]
+                metal: viewing.metal,
                 skin: reads.skin.map(SkinPlan::buffer),
                 clusters: reads.clusters.map(|clusters| clusters.buffer),
                 shadows: reads.maps,
@@ -1568,6 +1570,8 @@ mod tests {
             image_shown: None,
             path_traced: None,
             uses_queries: false,
+            #[cfg(target_os = "macos")]
+            metal: false,
             raster_skipped: false,
             ids_only: false,
             emitter_room: 1,

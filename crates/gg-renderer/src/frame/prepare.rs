@@ -630,9 +630,16 @@ impl Preparer<'_> {
             let reflections = need
                 .has(Need::REFLECTIONS)
                 .then(|| parallel::make(scope, || ReflectionPass::new(device)));
-            let reflections_rt = need
-                .has(Need::REFLECTIONS_RT)
-                .then(|| parallel::make(scope, || ReflectionPass::make_rt(device, uses_queries)));
+            let reflections_rt = need.has(Need::REFLECTIONS_RT).then(|| {
+                parallel::make(scope, || {
+                    ReflectionPass::make_rt(
+                        device,
+                        uses_queries,
+                        #[cfg(target_os = "macos")]
+                        viewing.metal,
+                    )
+                })
+            });
             let behind = need
                 .has(Need::BEHIND)
                 .then(|| parallel::make(scope, || BehindPass::new(device)));
@@ -1071,7 +1078,7 @@ struct BuiltPipelines {
     atmosphere: Option<AtmospherePass>,
     ao: Option<AoPass>,
     reflections: Option<ReflectionPass>,
-    reflections_rt: Option<gg_gpu::ComputePipeline>,
+    reflections_rt: Option<crate::reflections::RtPipelines>,
     behind: Option<BehindPass>,
     behind_down: Option<gg_gpu::ComputePipeline>,
     exposure: Option<ExposurePass>,

@@ -40,6 +40,11 @@ mod image;
 #[allow(unsafe_code)]
 mod instance;
 mod loader;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod metal;
+#[cfg(target_os = "macos")]
+pub use metal::Metal;
 #[allow(unsafe_code)]
 mod pipeline;
 mod pipeline_cache;

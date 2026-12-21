@@ -156,7 +156,8 @@ struct Trace {
 // (`emitters_*_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the
 // sky's (`sky_weights_main`, `sky_main`) `frame`'s sky and `sky`; ray-traced reflections'
 // (`rt_reflections_main`) `trace`, `frame`, `traced`, `coat`, missed pixels at `sums`, indirect
-// dispatch count at `sky[3]`, and `RtReflectionData` at `probes`.
+// dispatch count at `sky[3]`, and `RtReflectionData` at `probes`. A nonzero `pass_param`
+// selects Metal's shared ray batch at `emitters`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
@@ -2891,7 +2892,13 @@ struct RtReflectionData {
 // ray verified an unobstructed sky path while `sky_lobe` still shades the sky without
 // double-counting.
 [ForceInline]
-void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
+void rt_reflect_pixel<S : IScene>(S scene, uint idx, bool generate) {
+#if defined(METAL_INTERSECTIONS)
+    // The first uint4 holds dispatch arguments. A zero reach marks a rejected ray.
+    if (generate) {
+        ((float4*)push.emitters)[1u + 2u * idx] = float4(0.0);
+    }
+#endif
     uint packed = ((uint*)push.sums)[idx];
     uint2 pixel = uint2(packed & 0xFFFFu, packed >> 16u);
     RtReflectionData rt = loadAligned<8>((RtReflectionData*)push.probes);
@@ -2928,6 +2935,14 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
     float spread_angle = abs(rt.view_mul.y) / float(max(rt.size.y, 1u));
     float bias = max(1.0e-3, 2.0e-3 * d_eye);
     float3 origin = offset_ray(world_pos + normal_world * bias, normal_world);
+#if defined(METAL_INTERSECTIONS)
+    if (generate) {
+        float4* batch = (float4*)push.emitters;
+        batch[1u + 2u * idx] = float4(origin, rt.distance);
+        batch[2u + 2u * idx] = float4(R, 0.0);
+        return;
+    }
+#endif
     float3 start = origin;
 
     float3 accum = float3(0.0);
@@ -2938,7 +2953,32 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         && frame.probes.irradiance == 0u;
 
     for (uint pass = 0u; pass < RT_REFLECTION_PASSES; pass++) {
-        Hit hit = scene.nearest_face(frame.materials, origin, R);
+        Hit hit = {};
+#if defined(METAL_INTERSECTIONS)
+        // Metal returns the nearest triangle on either side. Walk again only for a rejected
+        // candidate (including a hole in a mask) or a continuation through glass or a blend.
+        bool walk = true;
+        if (pass == 0u && push.pass_param != 0u) {
+            uint4 result = ((uint4*)push.emitters)[1u + 2u * idx];
+            if (result.x == 0xFFFFFFFFu) {
+                break;
+            }
+            if (result.x < push.trace->instance_count) {
+                if (covers(frame.materials, result.x, result.y, asfloat(result.zw))) {
+                    hit.found = true;
+                    hit.instance = result.x;
+                    hit.primitive = result.y;
+                    hit.weights = asfloat(result.zw);
+                    hit.object_to_world = world_from_unorm_of(push.traced[result.x]);
+                    walk = false;
+                }
+            }
+        }
+        if (walk)
+#endif
+        {
+            hit = scene.nearest_face(frame.materials, origin, R);
+        }
         if (!hit.found) {
             break;
         }
@@ -3198,9 +3238,8 @@ void rt_reflect_pixel<S : IScene>(S scene, uint idx) {
         float4(view_normal * (1.0 + sky_escape), min(spread_out, BRIGHTEST));
 }
 
-[shader("compute")]
-[numthreads(RT_REFLECTION_GROUP, 1, 1)]
-void rt_reflections_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
+[ForceInline]
+void rt_reflections(uint3 group, uint3 local, bool generate) {
     uint idx = (group.y * RT_REFLECTION_MAX_GROUPS_X + group.x) * RT_REFLECTION_GROUP + local.x;
     uint count = push.sky[3];
     if (idx >= count) {
@@ -3215,13 +3254,26 @@ void rt_reflections_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID)
     scene.count = trace.instance_count;
     scene.center = trace.center;
     scene.rows = trace.rows;
-    rt_reflect_pixel(scene, idx);
 #else
     Queried scene;
     scene.address = push.trace->scene;
-    rt_reflect_pixel(scene, idx);
 #endif
+    rt_reflect_pixel(scene, idx, generate);
 }
+
+[shader("compute")]
+[numthreads(RT_REFLECTION_GROUP, 1, 1)]
+void rt_reflections_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
+    rt_reflections(group, local, false);
+}
+
+#if defined(METAL_INTERSECTIONS)
+[shader("compute")]
+[numthreads(RT_REFLECTION_GROUP, 1, 1)]
+void rt_generate_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
+    rt_reflections(group, local, true);
+}
+#endif
 
 // Emitter `emitter`'s corners, `transform` taking them to the world, and their places there, a row
 // each.

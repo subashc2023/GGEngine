@@ -190,6 +190,11 @@ impl Plan {
         for (i, pass) in graph.passes.iter().enumerate() {
             let queue = queue_of(pass.queue);
             let (own, other) = (queue.index(), queue.other().index());
+            #[cfg(target_os = "macos")]
+            if graph.after_metal == Some(i) {
+                assert_eq!(queue, Queue::Graphics);
+                open[own] = None;
+            }
             let uses = graph.buffer_uses(PassId(i as u32));
             let mut wait = (uses.iter())
                 .map(|&(buffer, use_)| self.crossings[buffer.0 as usize].wait(queue, use_.writes()))

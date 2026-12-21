@@ -680,8 +680,8 @@ enum TlasAction {
 /// A model mesh's level 0 as its hierarchy is built from.
 ///
 /// Where the renderer traces without ray queries, the mesh pass keeps one for each unskinned model
-/// mesh, from when the mesh streams until its hierarchy is built and copied: 6 bytes a vertex and
-/// 12 a triangle.
+/// mesh until its hierarchy is copied and any requested Metal build has its inputs.
+/// It holds 6 bytes a vertex and 12 a triangle.
 pub(crate) struct Source {
     /// Each vertex's position, in counts.
     positions: Vec<[u16; 3]>,
@@ -1511,8 +1511,13 @@ impl Walked {
         geometry: &mut Vec<GeometryKey>,
         emitters: &mut Vec<[u32; 2]>,
         warned: &mut bool,
+        #[cfg(target_os = "macos")] mut metal: Option<&mut gg_gpu::Metal>,
     ) -> Result<bool> {
         let _zone = gg_core::zone!("traced walked gather");
+        #[cfg(target_os = "macos")]
+        let keep_source = metal.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let keep_source = false;
         // A mesh gone, skinned, or streamed anew has another hierarchy built when next traced.
         for (index, held) in self.hierarchies.iter_mut().enumerate() {
             let address = meshes
@@ -1524,6 +1529,10 @@ impl Walked {
                 .is_some_and(|built| Some(built.built_from) != address)
             {
                 *held = None;
+                #[cfg(target_os = "macos")]
+                if let Some(metal) = &mut metal {
+                    metal.remove(index as u32);
+                }
             }
         }
         // Collect unique unbuilt unskinned meshes that still have their CPU source.
@@ -1603,8 +1612,8 @@ impl Walked {
                 waiting = true;
                 continue;
             }
-            // Drop CPU source only after GPU creation and upload completed cleanly.
-            if !hierarchy.source_dropped {
+            // Metal also needs the original index order, which the walked hierarchy rearranges.
+            if !hierarchy.source_dropped && !keep_source {
                 meshes.drop_traced_source(found.mesh);
                 hierarchy.source_dropped = true;
             }
@@ -1639,6 +1648,29 @@ impl Walked {
             });
         }
         Ok(waiting)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn build_metal(&mut self, metal: &mut gg_gpu::Metal, meshes: &mut MeshPass) -> Result<()> {
+        let _zone = gg_core::zone!("prepare Metal triangles");
+        for &(index, _, _) in &self.placed {
+            let hierarchy = self.hierarchies[index as usize]
+                .as_mut()
+                .expect("placed with hierarchy");
+            if !hierarchy.source_dropped {
+                let source = meshes
+                    .traced_source(index)
+                    .expect("held until Metal upload");
+                metal.triangles(index, &source.positions, &source.indices)?;
+                meshes.drop_traced_source(index);
+                hierarchy.source_dropped = true;
+            }
+        }
+        // Metal transforms counts with four packed columns. Instance IDs index Traced directly.
+        metal.build(self.placed.iter().map(|&(index, _, transform)| {
+            let columns = transform.as_mat4().to_cols_array_2d();
+            (index, columns.map(|[x, y, z, _]| [x, y, z]))
+        }))
     }
 
     /// Builds hierarchies listed in `to_build` within [`BUILD_TIME`], deferring on GPU OOM so
@@ -2424,6 +2456,8 @@ impl Since {
 pub(crate) struct TracedScene {
     device: Arc<Device>,
     scene: Scene,
+    #[cfg(target_os = "macos")]
+    metal: Option<gg_gpu::Metal>,
     emitter_pipelines: Option<EmitterPipelines>,
     since: Since,
     /// Cached deduplicated retained-scene model instances and their [`Bits`], re-scanned only when
@@ -2467,6 +2501,40 @@ pub(crate) struct TracedScene {
 }
 
 impl TracedScene {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn metal(&self) -> Option<&gg_gpu::Metal> {
+        self.metal.as_ref()
+    }
+
+    /// Builds Metal geometry only for a view tracing reflection misses. A change during path
+    /// tracing or probe updates still invalidates the last instance structure.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepare_metal(
+        &mut self,
+        meshes: &mut MeshPass,
+        changed: bool,
+        active: bool,
+    ) -> Result<()> {
+        let (Some(metal), Scene::Walked(walked)) = (&mut self.metal, &mut self.scene) else {
+            return Ok(());
+        };
+        if changed {
+            metal.invalidate();
+        }
+        if !active || metal.ready() || walked.placed.is_empty() {
+            return Ok(());
+        }
+        if let Err(error) = walked.build_metal(metal, meshes) {
+            if error.code() == gg_gpu::codes::GPU_HANG {
+                return Err(error);
+            }
+            warn!(code = error.code().as_str(), %error, instances = walked.placed.len(),
+                "Can't build Metal instances, walking hierarchies");
+            self.metal = None;
+        }
+        Ok(())
+    }
+
     /// Creates a traced scene using ray queries when supported, or walked BVH hierarchies.
     ///
     /// Walked mode requires [`MeshPass`] to retain mesh [`Source`]s (`keeps_sources = true`).
@@ -2516,6 +2584,8 @@ impl TracedScene {
         Ok(Self {
             device: device.clone(),
             scene,
+            #[cfg(target_os = "macos")]
+            metal: gg_gpu::Metal::open(device),
             emitter_pipelines: None,
             since: Since::default(),
             scene_found: Vec::new(),
@@ -2854,7 +2924,16 @@ impl TracedScene {
             }
             Scene::Walked(walked) => {
                 let waiting = walked.gather(
-                    device, frame, meshes, found, traced, geometry, emitters, warned,
+                    device,
+                    frame,
+                    meshes,
+                    found,
+                    traced,
+                    geometry,
+                    emitters,
+                    warned,
+                    #[cfg(target_os = "macos")]
+                    self.metal.as_mut(),
                 )?;
                 (waiting, false, false, false)
             }

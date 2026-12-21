@@ -552,9 +552,15 @@ pub(crate) struct ReflectionPass {
     reduce: ComputePipeline,
     trace: ComputePipeline,
     prepare_dispatch: ComputePipeline,
-    rt: Option<ComputePipeline>,
+    rt: Option<RtPipelines>,
     blur: ComputePipeline,
     keep: ComputePipeline,
+}
+
+pub(crate) struct RtPipelines {
+    shade: ComputePipeline,
+    #[cfg(target_os = "macos")]
+    generate: Option<ComputePipeline>,
 }
 
 /// Optional medium textures sampled by `trace_main` for SSR un-fogging/un-hazing and re-fogging.
@@ -568,6 +574,8 @@ pub(crate) struct MediumPlanInputs {
 /// Graph resources read by `rt_reflections_main` when ray-traced reflection fallback is planned.
 #[derive(Clone, Copy)]
 pub(crate) struct RtPlanInputs {
+    #[cfg(target_os = "macos")]
+    pub(crate) metal: bool,
     pub(crate) skin: Option<BufferId>,
     pub(crate) clusters: Option<BufferId>,
     pub(crate) shadows: Option<[ImageId; CASCADES]>,
@@ -592,6 +600,7 @@ struct RtPlan {
     missed_pixels: BufferId,
     dispatch_args: BufferId,
     prepare_dispatch: PassId,
+    generate: Option<PassId>,
     rt_pass: PassId,
 }
 
@@ -717,12 +726,29 @@ impl ReflectionPass {
     }
 
     /// Builds the ray-traced reflection fallback pipeline on a worker thread.
-    pub(crate) fn make_rt(device: &Arc<Device>, uses_queries: bool) -> Result<ComputePipeline> {
+    pub(crate) fn make_rt(
+        device: &Arc<Device>,
+        uses_queries: bool,
+        #[cfg(target_os = "macos")] metal: bool,
+    ) -> Result<RtPipelines> {
         let spirv = if uses_queries { QUERIED } else { WALKED };
-        ComputePipeline::new(device, "reflections rt", spirv, c"rt_reflections_main")
+        #[cfg(target_os = "macos")]
+        let (spirv, generate) = if metal {
+            let code: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_metal.spv"));
+            let generate =
+                ComputePipeline::new(device, "reflection rays", code, c"rt_generate_main")?;
+            (code, Some(generate))
+        } else {
+            (spirv, None)
+        };
+        Ok(RtPipelines {
+            shade: ComputePipeline::new(device, "reflections rt", spirv, c"rt_reflections_main")?,
+            #[cfg(target_os = "macos")]
+            generate,
+        })
     }
 
-    pub(crate) fn install_rt(&mut self, rt: ComputePipeline) {
+    pub(crate) fn install_rt(&mut self, rt: RtPipelines) {
         self.rt = Some(rt);
     }
 
@@ -835,30 +861,43 @@ impl ReflectionPass {
                 .compute(label!("reflections dispatch"))
                 .write_buffer(dispatch_args)
                 .add();
-            let mut rt_pass = graph
-                .compute(label!("reflections rt"))
-                .indirect(dispatch_args)
-                .read_buffer(missed_pixels);
-            if let Some(skin) = inputs.skin {
-                rt_pass = rt_pass.read_buffer(skin);
-            }
-            if let Some(clusters) = inputs.clusters {
-                rt_pass = rt_pass.read_buffer(clusters);
-            }
-            let sampled = distinct
-                .iter()
-                .copied()
-                .chain(inputs.shadows.into_iter().flatten())
-                .chain(inputs.passing.into_iter().flatten())
-                .chain(inputs.bounce.into_iter().flatten())
-                .chain(inputs.sky.into_iter().flatten())
-                .chain(inputs.aerial);
-            let rt_pass = sampled
-                .fold(rt_pass, ComputePass::sample)
-                .write(reflected)
-                .write(surfaces)
-                .add();
+            // Both passes use one upload of the frame and its bindless slots.
+            let declare = |graph: &mut Graph, label| {
+                let mut rt_pass = graph
+                    .compute(label)
+                    .indirect(dispatch_args)
+                    .read_buffer(missed_pixels);
+                if let Some(skin) = inputs.skin {
+                    rt_pass = rt_pass.read_buffer(skin);
+                }
+                if let Some(clusters) = inputs.clusters {
+                    rt_pass = rt_pass.read_buffer(clusters);
+                }
+                let sampled = distinct
+                    .iter()
+                    .copied()
+                    .chain(inputs.shadows.into_iter().flatten())
+                    .chain(inputs.passing.into_iter().flatten())
+                    .chain(inputs.bounce.into_iter().flatten())
+                    .chain(inputs.sky.into_iter().flatten())
+                    .chain(inputs.aerial);
+                sampled
+                    .fold(rt_pass, ComputePass::sample)
+                    .write(reflected)
+                    .write(surfaces)
+                    .add()
+            };
+            #[cfg(target_os = "macos")]
+            let generate = inputs.metal.then(|| {
+                let pass = declare(graph, label!("reflection rays"));
+                graph.metal_intersection();
+                pass
+            });
+            #[cfg(not(target_os = "macos"))]
+            let generate = None;
+            let rt_pass = declare(graph, label!("reflections rt"));
             RtPlan {
+                generate,
                 missed_pixels,
                 dispatch_args,
                 prepare_dispatch,
@@ -1093,9 +1132,24 @@ impl ReflectionPass {
         if let Some(rt_plan) = &plan.rt {
             let rt_inputs =
                 rt.expect("ray-traced reflection record inputs match a planned RT fallback");
+            #[cfg(target_os = "macos")]
+            let metal = rt_inputs
+                .traced
+                .metal()
+                .filter(|m| m.ready())
+                .and_then(|m| {
+                    let count = u64::from(plan.size[0]) * u64::from(plan.size[1]);
+                    frame.metal_rays(count).map(|address| (m, address))
+                });
+            #[cfg(target_os = "macos")]
+            let rays = metal.map_or(0, |(_, address)| address);
+            #[cfg(not(target_os = "macos"))]
+            let rays = 0;
             {
                 let mut pass = frame.compute(rt_plan.prepare_dispatch);
                 let push = Push {
+                    source: u32::from(rays != 0),
+                    missed_pixels: rays,
                     dispatch_args: pass.address(rt_plan.dispatch_args),
                     ..Push::default()
                 };
@@ -1104,7 +1158,7 @@ impl ReflectionPass {
                 pass.dispatch([1, 1, 1]);
             }
             {
-                let mut pass = frame.compute(rt_plan.rt_pass);
+                let mut pass = frame.compute(rt_plan.generate.unwrap_or(rt_plan.rt_pass));
                 let traced = rt_inputs.traced;
                 if traced.traced_address() != 0
                     && (!traced.uses_queries() || traced.tree_address() != 0)
@@ -1130,21 +1184,39 @@ impl ReflectionPass {
                         frame: pass.upload(bytemuck::bytes_of(&rt_frame))?.address(),
                         traced: traced.traced_address(),
                         sums: pass.address(rt_plan.missed_pixels),
-                        emitters: 0,
+                        emitters: rays,
                         tree: 0,
                         sky: pass.address(rt_plan.dispatch_args),
                         coat: rt_inputs.coat,
                         emitter_count: 0,
-                        pass_param: 0,
+                        pass_param: u32::from(rays != 0),
                         probes: pass.upload(bytemuck::bytes_of(&rt_data))?.address(),
                     };
                     let pipeline = self
                         .rt
                         .as_ref()
                         .expect("ray-traced reflection pipeline built by ensure_rt");
-                    pass.set_pipeline(pipeline);
+                    #[cfg(target_os = "macos")]
+                    if rt_plan.generate.is_some() {
+                        if metal.is_some() {
+                            pass.set_pipeline(
+                                pipeline.generate.as_ref().expect("planned ray generation"),
+                            );
+                            pass.push_constants(bytemuck::bytes_of(&push));
+                            pass.dispatch_indirect(rt_plan.dispatch_args, 0);
+                        }
+                        drop(pass);
+                        if let Some((tracer, _)) = metal {
+                            frame.intersect_metal(tracer);
+                        }
+                        pass = frame.compute(rt_plan.rt_pass);
+                    }
+                    pass.set_pipeline(&pipeline.shade);
                     pass.push_constants(bytemuck::bytes_of(&push));
                     pass.dispatch_indirect(rt_plan.dispatch_args, 0);
+                } else if rt_plan.generate.is_some() {
+                    drop(pass);
+                    drop(frame.compute(rt_plan.rt_pass));
                 }
             }
         }

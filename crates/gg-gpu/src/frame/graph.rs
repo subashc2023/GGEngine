@@ -62,6 +62,8 @@ pub struct Graph {
     pub(crate) buffer_uses: Vec<(BufferId, BufferUse)>,
     /// The image it takes as the frames before left it ([`Graph::held`]), if any.
     pub(crate) held: Option<ImageId>,
+    #[cfg(target_os = "macos")]
+    pub(crate) after_metal: Option<usize>,
 }
 
 /// A buffer of a graph's own: its debug name and its bytes.
@@ -478,6 +480,20 @@ impl Graph {
         self.uses.clear();
         self.buffer_uses.clear();
         self.held = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.after_metal = None;
+        }
+    }
+
+    /// Starts a graphics batch after the frame's optional Metal intersection.
+    ///
+    /// # Panics
+    ///
+    /// - The graph already has an intersection.
+    #[cfg(target_os = "macos")]
+    pub fn metal_intersection(&mut self) {
+        assert!(self.after_metal.replace(self.passes.len()).is_none());
     }
 
     /// The frame's `target`th target, as [`Frames::begin`](crate::Frames::begin) takes them. It's

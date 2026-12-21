@@ -770,6 +770,8 @@ struct Viewing<'a> {
     path_traced: Option<bool>,
     /// Whether the traced scene uses hardware ray queries ([`TracedScene::uses_queries`]).
     uses_queries: bool,
+    #[cfg(target_os = "macos")]
+    metal: bool,
     raster_skipped: bool,
     ids_only: bool,
     /// The emitters the traced scene plans its tree's room for ([`TracedScene::emitter_room`]).
@@ -1524,6 +1526,13 @@ impl Renderer {
             smaa: decided.antialiasing == Antialiasing::Smaa,
             image_shown: decided.image_shown,
             path_traced: decided.path_traced,
+            #[cfg(target_os = "macos")]
+            metal: self
+                .passes
+                .traced
+                .as_ref()
+                .and_then(TracedScene::metal)
+                .is_some(),
             uses_queries: self
                 .passes
                 .traced
@@ -1805,14 +1814,21 @@ impl Renderer {
         let gathered = match &mut self.passes.traced {
             Some(traced) if traces_paths || has_before_traced => {
                 let uploaded = self.passes.meshes.uploaded();
-                Some(traced.gather(
+                let gathered = traced.gather(
                     &mut frame,
                     &mut self.passes.meshes,
                     &self.passes.skinning,
                     skin_buffer,
                     data.draws,
                     uploaded,
-                )?)
+                )?;
+                #[cfg(target_os = "macos")]
+                traced.prepare_metal(
+                    &mut self.passes.meshes,
+                    gathered.geometry_changed,
+                    viewing.rt_reflections && !traces_paths,
+                )?;
+                Some(gathered)
             }
             _ => None,
         };

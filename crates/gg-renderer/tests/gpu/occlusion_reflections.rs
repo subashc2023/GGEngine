@@ -3031,6 +3031,19 @@ pub(crate) fn rt_reflections_show_geometry_behind_the_camera() {
     });
     let mirror = MeshDraw::with_material(square, mirror, &stores.materials, &mut stores.shaders);
     let red = MeshDraw::with_material(square, red, &stores.materials, &mut stores.shaders);
+    let hole = stores.materials.add(&Material {
+        base_color: Vec4::new(0.0, 1.0, 0.0, 0.1),
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        unlit: true,
+        ..Material::default()
+    });
+    let glass = stores.materials.add(&Material {
+        transmission: 1.0,
+        workflow: metallic(0.0, 0.0),
+        ..Material::default()
+    });
+    let hole = MeshDraw::with_material(square, hole, &stores.materials, &mut stores.shaders);
+    let glass = MeshDraw::with_material(square, glass, &stores.materials, &mut stores.shaders);
     let mut draws = Draws::default();
     draws.push_draw(facing_up(12.0, Vec3::ZERO), &mirror, 0);
     // Overhead behind the camera (`y = 4.0 > camera.y = 2.0`), facing -Y, spanning x in [-6, -0.5].
@@ -3078,10 +3091,44 @@ pub(crate) fn rt_reflections_show_geometry_behind_the_camera() {
         render_without_ui(&mut renderer, data);
     }
     let rt = frame_pixels(&mut renderer);
+
+    // Move the red wall to the right behind glass and a hole in a green mask. All three
+    // instances share the floor's triangles. Only their transforms and materials differ.
+    draws.clear();
+    draws.push_draw(facing_up(12.0, Vec3::ZERO), &mirror, 0);
+    for (y, draw) in [(4.0, &red), (3.0, &glass), (2.5, &hole)] {
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(5.5, 10.0, 1.0),
+                Quat::from_rotation_x(FRAC_PI_2),
+                Vec3::new(3.25, y, 0.0),
+            ),
+            draw,
+            0,
+        );
+    }
+    for _ in 0..3 {
+        let data = RenderData {
+            reflections: rt_settings,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let moved = frame_pixels(&mut renderer);
     shut_down(renderer);
 
     let left_px = pixel_of(viewpoint, SIZE, Vec3::new(-0.8, 0.0, 0.0));
     let right_px = pixel_of(viewpoint, SIZE, Vec3::new(0.8, 0.0, 0.0));
+    let open = pixel_at(&moved, WIDTH, left_px).map(i32::from);
+    let through = pixel_at(&moved, WIDTH, right_px).map(i32::from);
+    assert!(
+        open[2] > open[0] + 40,
+        "the moved wall still blocks sky: {open:?}"
+    );
+    assert!(
+        through[0] > through[1] + 60 && through[0] > through[2] + 60,
+        "the red wall should show through the mask and glass: {through:?}"
+    );
     let ssr_left = pixel_at(&ssr_only, WIDTH, left_px).map(i32::from);
     let rt_left = pixel_at(&rt, WIDTH, left_px).map(i32::from);
     let ssr_right = pixel_at(&ssr_only, WIDTH, right_px);

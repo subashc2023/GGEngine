@@ -277,6 +277,17 @@ fn main() {
         ("sky_main", "compute"),
     ];
     jobs.add_defined("trace", "trace_walked", walked, &["WALKED_PROBES"]);
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        jobs.add_defined(
+            "trace",
+            "trace_metal",
+            &[
+                ("rt_generate_main", "compute"),
+                ("rt_reflections_main", "compute"),
+            ],
+            &["WALKED_PROBES", "METAL_INTERSECTIONS"],
+        );
+    }
     jobs.run(&slangc, &out);
 }
 

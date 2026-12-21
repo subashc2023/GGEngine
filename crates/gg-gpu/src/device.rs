@@ -31,6 +31,8 @@ use candidate::{Candidate, pick, ranked};
 /// be running on the GPU.
 pub(crate) enum Retired {
     Buffer(vk::Buffer, Allocation),
+    #[cfg(target_os = "macos")]
+    External(vk::Buffer, vk::DeviceMemory),
     Image(vk::Image, vk::ImageView, Allocation),
     /// An image with a slot in the bindless sets.
     Texture(vk::Image, vk::ImageView, Allocation, u32),
@@ -257,6 +259,8 @@ pub struct Device {
     mesh_shader_fn: Option<ext::mesh_shader::Device>,
     /// The acceleration structures' functions, for a device that traces rays.
     acceleration_structure_fn: Option<khr::acceleration_structure::Device>,
+    #[cfg(target_os = "macos")]
+    pub(crate) metal_memory: bool,
     /// `minAccelerationStructureScratchOffsetAlignment`, for a device that traces rays; else 0.
     scratch_alignment: u64,
     /// The opacity micromaps' functions, for a device whose BLASes take them, and the most
@@ -391,6 +395,14 @@ impl Device {
             .collect();
         let calibrated = chosen.calibrated.filter(|_| gg_core::profile::ENABLED);
         let mut extensions = Vec::new();
+        #[cfg(target_os = "macos")]
+        let metal_memory = !ray_query
+            && chosen.metal_memory
+            && std::env::var_os("GG_METAL_REFLECTIONS").is_some_and(|v| v == "1");
+        #[cfg(target_os = "macos")]
+        if metal_memory {
+            extensions.push(crate::metal::EXTENSION.as_ptr());
+        }
         if let Some(calibrated) = calibrated {
             extensions.push(calibrated.as_ptr());
         }
@@ -597,6 +609,8 @@ impl Device {
             renderdoc,
             mesh_shader_fn: mesh_shaders
                 .then(|| loader::walking(|| ext::mesh_shader::Device::new(instance.raw(), &raw))),
+            #[cfg(target_os = "macos")]
+            metal_memory,
             acceleration_structure_fn: ray_query.then(|| {
                 loader::walking(|| khr::acceleration_structure::Device::new(instance.raw(), &raw))
             }),
@@ -1381,6 +1395,11 @@ impl Device {
                     }
                     self.allocator.destroy_buffer(buffer, allocation);
                 }
+                #[cfg(target_os = "macos")]
+                Retired::External(buffer, memory) => {
+                    self.raw.destroy_buffer(buffer, None);
+                    self.raw.free_memory(memory, None);
+                }
                 Retired::Image(image, view, allocation) => {
                     self.raw.destroy_image_view(view, None);
                     self.allocator.destroy_image(image, allocation);
@@ -1677,6 +1696,19 @@ impl Device {
         let work = format_args!("{work} on device {:?}'s transfer queue", self.name);
         // SAFETY: the caller guarantees the submissions.
         unsafe { self.submit_to(queue, submits, work) }.map(drop)
+    }
+
+    /// Submits through the release to Metal and waits only for that graphics submission.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Device::submit`].
+    #[cfg(target_os = "macos")]
+    pub(crate) unsafe fn release_to_metal(&self, submits: &[vk::SubmitInfo2<'_>]) -> Result<()> {
+        let _zone = gg_core::zone!("release rays to Metal");
+        // SAFETY: the caller meets the same requirements as for a normal graphics submission.
+        let value = unsafe { self.submit_to(&self.graphics, submits, "rays for Metal") }?;
+        self.wait_semaphores(&[self.graphics.idle], &[value], "rays for Metal")
     }
 
     /// Submits `submits` to `queue`, then a signal of the queue's idle timeline after them.

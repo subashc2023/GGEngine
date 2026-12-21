@@ -19,6 +19,8 @@ gg_diag::codes! {
     GPU_NO_MESH_SHADERS = "gpu.no_mesh_shaders";
     /// Ray queries were asked for, but the device hasn't what they need.
     GPU_NO_RAY_QUERY = "gpu.no_ray_query";
+    /// The optional Metal intersector couldn't start, build geometry or trace rays.
+    GPU_METAL = "gpu.metal";
     /// Opacity micromaps were asked for, but the device hasn't them or traces no rays.
     GPU_NO_MICROMAPS = "gpu.no_micromaps";
     /// Uploads by a path the device lacks were asked for.
