@@ -85,8 +85,8 @@ jobs:
           echo "VULKAN_SDK=$RUNNER_TEMP/VulkanSDK/macOS" >> "$GITHUB_ENV"
           echo "SLANGC=$RUNNER_TEMP/slang/bin/slangc" >> "$GITHUB_ENV"
         env:
-          SDK: "1.4.363.1"
-          DIGEST: a65c707cf0a32bf8c2ca6b9af1985b7af61dbadfc19b352dae51a323f3a547a6
+          SDK: "1.4.370.0"
+          DIGEST: 9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348
       # The game's name, as the folder's files take it: its package's, capitalized.
       - name: Ship the game
         shell: bash

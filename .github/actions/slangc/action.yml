@@ -13,15 +13,15 @@ runs:
       run: |
         case "$RUNNER_OS-$RUNNER_ARCH" in
           Linux-X64) asset=linux-x86_64-glibc-2.28
-            digest=84ebd777968caceea26b21bfd014341078be6047be6c5a963a69f984f896cebd ;;
+            digest=043e3a4e6ad9a22354e4eb7f4ee4738557f65c49bf6174d22b5369d45707c633 ;;
           Linux-ARM64) asset=linux-aarch64-glibc-2.28
-            digest=9959d741713162efdbd863ff6d32400432b6e103eae3a9ee0afbdba6a00c6a9e ;;
+            digest=fd9cd662183037efcd58c477d2d72c946c9063faaff35d5f06c6ab8acb7a39ee ;;
           Windows-X64) asset=windows-x86_64
-            digest=7b9bb838b105de0bb86390196ac5bcb02efc610c0542517204105cf87ec98399 ;;
+            digest=b02d0ed88d9268734266d41f42b9b813aa55df7aef0d7356bce8f27eaf14bf60 ;;
           Windows-ARM64) asset=windows-aarch64
-            digest=b5802a24e810b2b82e18cc796166692b4431431b66a65b108d111b668a920e7c ;;
+            digest=e401dedf5f610581bd14c14dafc4f423e4d6212dead834a8afe2aad5ad1b4eb7 ;;
           macOS-ARM64) asset=macos-aarch64
-            digest=07fa8833fdbb343c3674c84fdd885910f495f3daaaa0c732b32980151e8b58c4 ;;
+            digest=e32ec16326f23a1fe707d8006c185497f74e85075645ecf87c628d7d7b1f362f ;;
           *) echo "no Slang release is listed for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
         esac
         {
@@ -30,7 +30,7 @@ runs:
           echo "digest=$digest"
         } >> "$GITHUB_OUTPUT"
       env:
-        SLANG: "2026.20"
+        SLANG: "2026.24.2"
     - name: Cache slangc
       id: cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

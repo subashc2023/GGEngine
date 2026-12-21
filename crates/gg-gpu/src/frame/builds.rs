@@ -324,9 +324,9 @@ impl Build<'_, '_> {
         let commands = self.frame.commands();
         // SAFETY: the commands are recording inside the build pass. The micromap and scratch are
         // new and live until the frame has finished, the micromap as long as the BLAS; the buffer
-        // is the graph's, which retires until then, holds the states, triangles and indices the
-        // builds read, the first two at multiples of 256, as `Opacity` lays them out and its
-        // buffers start, and the pass's barrier made its writes visible to the builds.
+        // is the graph's, which retires until then, holds the states and triangles the build
+        // reads, both at multiples of 256, as `Opacity` lays them out and its buffers start, and
+        // the pass's barrier made its writes visible to the builds.
         unsafe {
             device.begin_label(commands, c"build micromap");
             (functions.fp().cmd_build_micromaps_ext)(commands, 1, &info);
@@ -336,15 +336,9 @@ impl Build<'_, '_> {
                 &vk::DependencyInfo::default().memory_barriers(slice::from_ref(&built)),
             );
         }
-        // Indices, though none (`NONE_KHR`) would take triangle i's own: the Vulkan SDK 1.4.335's
-        // validation layer refuses none (VUID-vkCmdBuildAccelerationStructuresKHR-pInfos-10904,
-        // its check inverted), which its 1.4.350 fixed.
+        // `NONE_KHR` maps triangle `i` directly to micromap triangle `i` with no index buffer.
         let mut over = vk::AccelerationStructureTrianglesOpacityMicromapEXT::default()
-            .index_type(vk::IndexType::UINT32)
-            .index_buffer(vk::DeviceOrHostAddressConstKHR {
-                device_address: address + Opacity::indices_at(count, level),
-            })
-            .index_stride(4)
+            .index_type(vk::IndexType::NONE_KHR)
             .usage_counts(slice::from_ref(&usage))
             .micromap(micromap.raw);
         let geometry = vk::AccelerationStructureGeometryKHR::default()

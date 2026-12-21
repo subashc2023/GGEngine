@@ -1,8 +1,7 @@
 // Bakes opacity micromaps, as src/trace.rs plans them: what a masked material's alpha test
 // (trace.slang's `covers`) answers on each micro-triangle of a mesh's triangles, into gg-gpu's
 // `Opacity` layout. A workgroup per triangle: its threads OR each micro-triangle's state into the
-// triangle's words in its order, then write them, the triangle's `VkMicromapTriangleEXT` and its
-// index.
+// triangle's words in its order, then write them and the triangle's `VkMicromapTriangleEXT`.
 //
 // A state is known only where the test's answer is the same anywhere in the micro-triangle, so rays
 // that skip the test find what testing finds:
@@ -30,11 +29,10 @@ struct OpacityPush {
     uint* indices;
     // Only its materials are read.
     Frame* frame;
-    // Where the triangles' `Opacity` starts, and where its `VkMicromapTriangleEXT`s and indices
-    // start in it, in words.
+    // Where the triangles' `Opacity` starts, and where its `VkMicromapTriangleEXT`s start in it,
+    // in words.
     uint* opacity;
     uint records;
-    uint indexed;
     uint material;
     uint triangles;
     uint level;
@@ -215,6 +213,5 @@ void opacity_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         // Where its states start, in bytes; its level, and the format: 4 states.
         push.opacity[push.records + 2 * t] = t * words * 4u;
         push.opacity[push.records + 2 * t + 1] = level | (2u << 16);
-        push.opacity[push.indexed + t] = t;
     }
 }

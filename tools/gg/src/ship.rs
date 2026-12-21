@@ -168,11 +168,12 @@ const LOADER: &str = "libvulkan.1.dylib";
 const DRIVER: &str = "libvulkan_kosmickrisp.dylib";
 const DRIVER_MANIFEST: &str = "libkosmickrisp_icd.json";
 
-/// The oldest loader a bundle holds: SDK 1.4.363.0's. That SDK is the first with a conformant
-/// Vulkan 1.4 KosmicKrisp and a loader that honors `VK_LOADER_SEARCH_ONLY_IN_BUNDLE`.
-const OLDEST_LOADER: [u32; 3] = [1, 4, 363];
+/// The oldest loader a bundle holds: SDK 1.4.370.0's. That SDK ships the Metal 4 KosmicKrisp with
+/// the OOM kernel-panic fix and reworked barriers, and a loader that honors
+/// `VK_LOADER_SEARCH_ONLY_IN_BUNDLE`.
+const OLDEST_LOADER: [u32; 3] = [1, 4, 370];
 
-/// The loader's and KosmicKrisp's licenses at SDK 1.4.363, with the copyright holders their
+/// The loader's and KosmicKrisp's licenses at SDK 1.4.370, with the copyright holders their
 /// sources name. A later SDK's licenses need reading again.
 const BUNDLED_NOTICES: [&str; 2] = [
     include_str!("../notices/vulkan-loader.txt"),
@@ -686,7 +687,7 @@ struct Sdk {
 /// - `gg.no_sdk`: no `dir`, or a file isn't there or doesn't read.
 /// - `gg.sdk_version`: the loader is older than [`OLDEST_LOADER`] or its file names no release.
 fn sdk(dir: Option<OsString>) -> Result<Sdk, Failure> {
-    let install = "run `gg setup`, or install the Vulkan SDK, 1.4.363.0 or later, and set VULKAN_SDK \
+    let install = "run `gg setup`, or install the Vulkan SDK, 1.4.370.0 or later, and set VULKAN_SDK \
                    to its `macOS` folder, whose loader and KosmicKrisp a macOS bundle holds";
     let missing = |what: String| Failure::new(codes::GG_NO_SDK, format!("{what}; {install}"));
     let dir = dir.filter(|dir| !dir.is_empty()).map(PathBuf::from);
@@ -698,7 +699,7 @@ fn sdk(dir: Option<OsString>) -> Result<Sdk, Failure> {
     let release = (loader.file_name().and_then(|name| name.to_str())).and_then(loader_release);
     if !release.is_some_and(|release| release >= OLDEST_LOADER) {
         let message = format!(
-            "the Vulkan SDK's loader is {}, older than 1.4.363, or of no release its name gives; \
+            "the Vulkan SDK's loader is {}, older than 1.4.370, or of no release its name gives; \
              {install}",
             loader.display()
         );
@@ -722,7 +723,7 @@ fn sdk(dir: Option<OsString>) -> Result<Sdk, Failure> {
     })
 }
 
-/// The release in a loader file's `name`: `[1, 4, 363]` for `libvulkan.1.4.363.dylib`.
+/// The release in a loader file's `name`: `[1, 4, 370]` for `libvulkan.1.4.370.dylib`.
 fn loader_release(name: &str) -> Option<[u32; 3]> {
     let release = name.strip_prefix("libvulkan.")?.strip_suffix(".dylib")?;
     let mut numbers = release.split('.').map(|number| number.parse::<u32>().ok());
@@ -1232,7 +1233,7 @@ mod tests {
     #[test]
     fn a_bundle_holds_the_game_its_icon_and_the_sdk_with_its_notices_beside_it() {
         let sdk = Sdk {
-            loader: PathBuf::from("/sdk/lib/libvulkan.1.4.363.dylib"),
+            loader: PathBuf::from("/sdk/lib/libvulkan.1.4.370.dylib"),
             driver: PathBuf::from("/sdk/lib/libvulkan_kosmickrisp.dylib"),
             manifest: "{}\n".to_owned(),
         };
@@ -1407,13 +1408,16 @@ mod tests {
 
     #[test]
     fn a_loaders_release_is_its_files_name() {
-        assert_eq!(loader_release("libvulkan.1.4.363.dylib"), Some([1, 4, 363]));
-        assert!(loader_release("libvulkan.1.4.335.dylib") < Some(OLDEST_LOADER));
+        assert_eq!(
+            loader_release("libvulkan.1.4.370.dylib"),
+            Some(OLDEST_LOADER)
+        );
+        assert!(loader_release("libvulkan.1.4.363.dylib") < Some(OLDEST_LOADER));
         assert!(loader_release("libvulkan.1.10.0.dylib") > Some(OLDEST_LOADER));
         for name in [
             "libvulkan.1.dylib",
             "libvulkan.1.4.dylib",
-            "libvulkan.1.4.363.1.dylib",
+            "libvulkan.1.4.370.1.dylib",
             "libvulkan.1.4.x.dylib",
             "libMoltenVK.dylib",
         ] {
@@ -1449,14 +1453,14 @@ mod tests {
             fs::write(icd.join(DRIVER_MANIFEST), SHIPPED).expect("written");
             dir
         };
-        let (new, old) = (fake("1.4.363"), fake("1.4.341"));
+        let (new, old) = (fake("1.4.370"), fake("1.4.363"));
         let found = sdk(Some(new.clone().into()));
         let refused = sdk(Some(old.clone().into()))
             .err()
             .map(|failure| failure.code);
         let canonical = |path: PathBuf| fs::canonicalize(path).expect("there");
         let want = Sdk {
-            loader: canonical(new.join("lib/libvulkan.1.4.363.dylib")),
+            loader: canonical(new.join("lib/libvulkan.1.4.370.dylib")),
             driver: new.join("lib").join(DRIVER),
             manifest: bundled_manifest(SHIPPED).expect("a manifest"),
         };

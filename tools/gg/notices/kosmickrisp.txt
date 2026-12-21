@@ -1,10 +1,16 @@
 KosmicKrisp, Mesa's Vulkan driver over Metal, which a macOS app bundle holds, of the Vulkan SDK
-1.4.363: the MIT License, as Mesa (https://mesa3d.org) gives it. Its sources' copyright holders
+1.4.370: the MIT License, as Mesa (https://mesa3d.org) gives it. Its sources' copyright holders
 include:
 
-Copyright (c) 2022 Collabora Ltd. and Red Hat Inc.
-Copyright 2025 LunarG, Inc.
-Copyright 2025 Google LLC
+Copyright (c) 2022-2024 Collabora Ltd. and Red Hat Inc.
+Copyright 2025-2026 LunarG, Inc.
+Copyright 2025-2026 Google LLC
+Copyright 2020-2024 Valve Corporation
+Copyright 2021-2024 Alyssa Rosenzweig
+Copyright 2016-2020 Intel Corporation
+Copyright 2016 Broadcom
+Copyright 2023 Advanced Micro Devices, Inc.
+Copyright 2025 Imagination Technologies Ltd.
 
 and the authors of Mesa's other code it is built with, each named in its source.
 

@@ -66,7 +66,7 @@ static OPACITY_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/opacity.
 
 /// The opacity micromaps' subdivision level, at most: 4^5 micro-triangles a triangle.
 ///
-/// Each triangle's [`Opacity`] is 268 bytes. On Bistro, alpha-test candidates on known
+/// Each triangle's [`Opacity`] is 264 bytes. On Bistro, alpha-test candidates on known
 /// micro-triangles were half at level 5, a fifth to a third at 4, and 59% at 6. Matches
 /// `MOST_LEVEL` in `shaders/opacity.slang`.
 const MICROMAP_LEVEL: u32 = 5;
@@ -366,26 +366,22 @@ struct OpacityPush {
     frame: u64,
     opacity: u64,
     records: u32,
-    indexed: u32,
     material: u32,
     triangles: u32,
     level: u32,
-    padding: u32,
 }
 
 const _: () = {
     assert!(size_of::<OpacityPush>() <= 128);
-    assert!(size_of::<OpacityPush>() == 56);
+    assert!(size_of::<OpacityPush>() == 48);
     assert!(offset_of!(OpacityPush, vertices) == 0);
     assert!(offset_of!(OpacityPush, indices) == 8);
     assert!(offset_of!(OpacityPush, frame) == 16);
     assert!(offset_of!(OpacityPush, opacity) == 24);
     assert!(offset_of!(OpacityPush, records) == 32);
-    assert!(offset_of!(OpacityPush, indexed) == 36);
-    assert!(offset_of!(OpacityPush, material) == 40);
-    assert!(offset_of!(OpacityPush, triangles) == 44);
-    assert!(offset_of!(OpacityPush, level) == 48);
-    assert!(offset_of!(OpacityPush, padding) == 52);
+    assert!(offset_of!(OpacityPush, material) == 36);
+    assert!(offset_of!(OpacityPush, triangles) == 40);
+    assert!(offset_of!(OpacityPush, level) == 44);
 };
 
 /// The 10 compute pipelines building and refitting the multi-workgroup emitter light tree
@@ -1927,11 +1923,9 @@ fn bake_opacity(
             frame: partial,
             opacity: start + bake.offset,
             records: (Opacity::triangles_at(mesh.triangles, level) / 4) as u32,
-            indexed: (Opacity::indices_at(mesh.triangles, level) / 4) as u32,
             material: bake.material,
             triangles: mesh.triangles,
             level,
-            padding: 0,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         let groups = mesh.triangles.min(MOST_GROUPS);

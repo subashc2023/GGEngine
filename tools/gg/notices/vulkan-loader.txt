@@ -1,11 +1,11 @@
-The Vulkan loader a macOS app bundle holds, of the Vulkan SDK 1.4.363: Vulkan-Loader's license, at
-its tag vulkan-sdk-1.4.363.0 (https://github.com/KhronosGroup/Vulkan-Loader), whose sources say:
+The Vulkan loader a macOS app bundle holds, of the Vulkan SDK 1.4.370: Vulkan-Loader's license, at
+its tag vulkan-sdk-1.4.370.0 (https://github.com/KhronosGroup/Vulkan-Loader), whose sources say:
 
-Copyright (c) 2014-2023 The Khronos Group Inc.
-Copyright (c) 2014-2023 Valve Corporation
-Copyright (c) 2014-2023 LunarG, Inc.
-Copyright (C) 2015 Google Inc.
-Copyright (c) 2021-2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Copyright (c) 2014-2026 The Khronos Group Inc.
+Copyright (c) 2014-2026 Valve Corporation
+Copyright (c) 2014-2026 LunarG, Inc.
+Copyright (C) 2015-2018 Google Inc.
+Copyright (c) 2021-2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 Copyright (c) 2023-2023 RasterGrid Kft.
 
 The majority of files in this project use the Apache 2.0 License.

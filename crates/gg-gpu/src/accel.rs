@@ -192,8 +192,6 @@ impl<'a, 'b: 'a> From<&'a GraphTriangles<'b>> for TrianglesInput<'a> {
 ///   from the low bits of each byte up.
 /// - From [`Opacity::triangles_at`], each triangle's `VkMicromapTriangleEXT`: a `u32` of where its
 ///   states start, then `u16`s of `level` and the format, 2 for 4 states.
-/// - From [`Opacity::indices_at`], a `u32` for each of the BLAS's triangles: the micromap's
-///   triangle it takes, its own index.
 ///
 /// [`Build::blas`]: crate::Build::blas
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,15 +215,9 @@ impl Opacity {
         (triangles as u64 * Self::state_bytes(level)).next_multiple_of(256)
     }
 
-    /// Where the BLAS's triangles' indices into the micromap's start: past the
-    /// `VkMicromapTriangleEXT`s.
-    pub const fn indices_at(triangles: u32, level: u32) -> u64 {
-        Self::triangles_at(triangles, level) + triangles as u64 * 8
-    }
-
     /// The bytes they take from `offset`.
     pub const fn bytes(triangles: u32, level: u32) -> u64 {
-        Self::indices_at(triangles, level) + triangles as u64 * 4
+        Self::triangles_at(triangles, level) + triangles as u64 * 8
     }
 }
 
@@ -435,5 +427,20 @@ impl Scratch {
             _buffer: buffer,
             address,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Opacity;
+
+    #[test]
+    fn opacity_layout_holds_states_and_triangles_without_indices() {
+        assert_eq!(Opacity::state_bytes(1), 1);
+        assert_eq!(Opacity::state_bytes(5), 256);
+        assert_eq!(Opacity::triangles_at(2, 1), 256);
+        assert_eq!(Opacity::bytes(2, 1), 256 + 2 * 8);
+        assert_eq!(Opacity::triangles_at(1, 5), 256);
+        assert_eq!(Opacity::bytes(1, 5), 264);
     }
 }

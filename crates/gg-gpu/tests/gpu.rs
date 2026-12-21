@@ -1885,8 +1885,6 @@ fn rays_find_what_micromaps_say() {
             bytes[at..at + 4].copy_from_slice(&offset.to_ne_bytes());
             bytes[at + 4..at + 6].copy_from_slice(&(level as u16).to_ne_bytes());
             bytes[at + 6..at + 8].copy_from_slice(&2u16.to_ne_bytes());
-            let at = Opacity::indices_at(2, level) as usize + 4 * triangle as usize;
-            bytes[at..at + 4].copy_from_slice(&triangle.to_ne_bytes());
         }
         bytes
     });
