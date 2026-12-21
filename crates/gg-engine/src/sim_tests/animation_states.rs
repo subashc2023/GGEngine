@@ -9,7 +9,7 @@ use Playback::{Loop, Once};
 use gg_core::Result;
 use gg_core::math::DVec3;
 
-use super::animation_player::{at, clips, node, spawned, weights};
+use super::animation_player::{at, clips, node, plays_of, run, spawned, weights};
 use crate::animation::*;
 use crate::model::tests::added;
 use crate::reflect::Value;
@@ -86,19 +86,6 @@ fn machine_of(world: &World, root: Entity) -> &AnimationStates {
     world.get::<AnimationStates>(root).expect("a state machine")
 }
 
-fn plays_of(world: &World, root: Entity) -> &[Play] {
-    &world
-        .get::<AnimationPlayer>(root)
-        .expect("an animation player")
-        .0
-}
-
-fn run(world: &mut World, ticks: usize) {
-    for _ in 0..ticks {
-        step_animation(world);
-    }
-}
-
 /// A rest that slides, a move blending slide and lift by speed, and a swing played once at a
 /// trigger from any state, then back to moving.
 fn moving() -> AnimationStates {
@@ -131,25 +118,23 @@ fn moving() -> AnimationStates {
 /// each kind of test. It doesn't fire while one condition doesn't hold.
 #[test]
 fn a_transition_fires_once_its_conditions_all_hold() {
-    let cases = [
-        (Float(1.0), Above(0.5), true),
-        (Float(0.5), Above(0.5), false),
-        (Float(0.2), Below(0.5), true),
-        (Float(1.0), Below(0.5), false),
-        (Bool(true), True, true),
-        (Bool(false), True, false),
-        (Bool(false), False, true),
-        (Bool(true), False, false),
-        (Trigger(true), True, true),
-        (Trigger(false), True, false),
-        (Trigger(false), False, true),
-    ];
-    for (on, value, test, fires) in (cases.iter().map(|&(v, t, f)| (true, v, t, f))).chain([(
-        false,
-        Float(1.0),
-        Above(0.5),
-        false,
-    )]) {
+    for (on, value, test, fires) in [
+        (true, Float(1.0), Above(0.5), true),
+        (true, Float(0.5), Above(0.5), false),
+        (true, Float(0.2), Above(0.5), false),
+        (true, Float(0.2), Below(0.5), true),
+        (true, Float(0.5), Below(0.5), false),
+        (true, Float(1.0), Below(0.5), false),
+        (true, Bool(true), True, true),
+        (true, Bool(false), True, false),
+        (true, Bool(false), False, true),
+        (true, Bool(true), False, false),
+        (true, Trigger(true), True, true),
+        (true, Trigger(false), True, false),
+        (true, Trigger(false), False, true),
+        (true, Trigger(true), False, false),
+        (false, Float(1.0), Above(0.5), false),
+    ] {
         let machine = AnimationStates {
             params: vec![param("p", value), param("on", Bool(on))],
             states: vec![state("A", "Slide", Loop), state("B", "Lift", Loop)],
@@ -164,7 +149,7 @@ fn a_transition_fires_once_its_conditions_all_hold() {
         let (state, clip) = if fires { ("B", "Lift") } else { ("A", "Slide") };
         let what = format!("{value:?} {test:?}, on {on}");
         assert_eq!(machine_of(world, root).state, state, "{what}");
-        assert_eq!(weights(world, root), [(clip.to_owned(), 1.0)], "{what}");
+        assert_eq!(weights(world, root), [(clip, 1.0)], "{what}");
     }
 }
 
@@ -233,13 +218,10 @@ fn an_exit_time_waits_for_its_share_and_a_fade_cross_fades() {
     assert_eq!(plays_of(world, root)[0].speed, 2.0);
     run(world, 1);
     assert_eq!(machine_of(world, root).state, "B");
-    let eased = [
-        ("Lift".to_owned(), 1.0 - 4.0 / 64.0),
-        ("Slide".to_owned(), 4.0 / 64.0),
-    ];
+    let eased = [("Lift", 1.0 - 4.0 / 64.0), ("Slide", 4.0 / 64.0)];
     assert_eq!(weights(world, root), eased);
     run(world, 15);
-    assert_eq!(weights(world, root), [("Slide".to_owned(), 1.0)]);
+    assert_eq!(weights(world, root), [("Slide", 1.0)]);
     assert_eq!(plays_of(world, root)[0].fade, 0.25);
     run(world, 1);
     assert_eq!(plays_of(world, root)[0].fade, 0.0, "its fade done");
@@ -262,7 +244,7 @@ fn a_blend_weights_its_nearest_clips_and_keeps_them_in_step() {
     let (mut cx, root) = driven(machine);
     let world = cx.world_mut();
     run(world, 1);
-    let blended = [("Slide".to_owned(), 0.75), ("Lift".to_owned(), 0.25)];
+    let blended = [("Slide", 0.75), ("Lift", 0.25)];
     assert_eq!(weights(world, root), blended);
     // Length 1.25 s: Slide's 1 s and Lift's 2 s, weighted.
     let speeds: Vec<f32> = plays_of(world, root)
@@ -282,10 +264,10 @@ fn a_blend_weights_its_nearest_clips_and_keeps_them_in_step() {
     in_step(world);
     world.set_param(root, "speed", 6.0).expect("a float");
     run(world, 1);
-    assert_eq!(weights(world, root), [("Swing".to_owned(), 1.0)]);
+    assert_eq!(weights(world, root), [("Swing", 1.0)]);
     world.set_param(root, "speed", 4.0).expect("a float");
     run(world, 1);
-    let joined = [("Swing".to_owned(), 0.5), ("Lift".to_owned(), 0.5)];
+    let joined = [("Swing", 0.5), ("Lift", 0.5)];
     assert_eq!(weights(world, root), joined);
     in_step(world);
 }
@@ -424,7 +406,7 @@ fn what_it_names_and_hasnt_is_warned_of_once() {
     ];
     assert_eq!(codes, warned);
     assert_eq!(machine_of(world, root).state, "Rest");
-    assert_eq!(weights(world, root), [("Slide".to_owned(), 1.0)]);
+    assert_eq!(weights(world, root), [("Slide", 1.0)]);
     // A tool enters a state blending a missing clip along a missing parameter: what played
     // leaves, and the clip is left out.
     let dance = Value::String("Dance".to_owned());
@@ -433,7 +415,7 @@ fn what_it_names_and_hasnt_is_warned_of_once() {
     run(world, 4);
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["animation.no_param", "animation.no_clip"]);
-    assert!(weights(world, root).is_empty());
+    assert!(plays_of(world, root).is_empty());
     let refused = |result: Result<()>| result.expect_err("refused").code();
     assert_eq!(
         refused(world.set_param(root, "missing", 1.0)),

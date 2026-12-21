@@ -178,83 +178,45 @@ mod tests {
         (world, entity)
     }
 
-    /// The sheet index of the cell shown after each of `ticks` steps.
-    fn cells(world: &mut World, entity: crate::Entity, ticks: usize) -> Vec<u32> {
-        let mut shown = Vec::new();
-        for _ in 0..ticks {
-            step(world);
-            let flipbook = *world.get::<Flipbook>(entity).expect("a flipbook");
-            let [a, b] = world.get::<Sprite>(entity).expect("a sprite").rect;
-            let column = (a.x.min(b.x) * flipbook.columns as f32).round() as u32;
-            let row = (a.y.min(b.y) * flipbook.rows as f32).round() as u32;
-            shown.push(row * flipbook.columns + column);
-        }
-        shown
-    }
-
-    /// At 16 cells a second a cell lasts 4 of 64 ticks a second. Frames play row by row from
-    /// `first`. Loops go round, ping-pongs go back and forth, and once stays on the last.
+    /// At 16 cells a second each cell lasts four ticks. Time wraps with the round or stops at
+    /// the end. A delay ending mid-tick leaves the rest of that tick to play.
     #[test]
     fn a_flipbook_plays_its_cells_as_its_playback_says() {
-        let flipbook = Flipbook {
-            columns: 4,
-            rows: 2,
-            first: 2,
-            frames: 4,
-            rate: 16.0,
-            ..Flipbook::default()
-        };
-        // The cell at the first of each cell's four steps.
-        let every_fourth = |shown: Vec<u32>| shown.into_iter().step_by(4).collect::<Vec<_>>();
-        for (playback, want) in [
-            (Playback::Loop, [2, 3, 4, 5, 2, 3, 4, 5, 2, 3]),
-            (Playback::PingPong, [2, 3, 4, 5, 4, 3, 2, 3, 4, 5]),
-            (Playback::Once, [2, 3, 4, 5, 5, 5, 5, 5, 5, 5]),
+        for (playback, delay, cells) in [
+            (Playback::Loop, 0.0, [2, 3, 4, 5, 2, 3, 4, 5, 2, 3]),
+            (Playback::PingPong, 1.5, [2, 3, 4, 5, 4, 3, 2, 3, 4, 5]),
+            (Playback::Once, 2.0, [2, 3, 4, 5, 5, 5, 5, 5, 5, 5]),
         ] {
             let (mut world, entity) = playing(Flipbook {
+                columns: 4,
+                rows: 2,
+                first: 2,
+                frames: 4,
+                rate: 16.0,
                 playback,
-                ..flipbook
+                delay: delay / 64.0,
+                time: 0.0,
             });
-            let shown = cells(&mut world, entity, 40);
-            assert_eq!(every_fourth(shown), want, "{playback:?}");
+            for tick in 1..4 * cells.len() {
+                step(&mut world);
+                let elapsed = (tick as f32 - delay).max(0.0);
+                let played = match playback {
+                    Playback::Loop => elapsed % 16.0,
+                    Playback::PingPong => elapsed % 24.0,
+                    Playback::Once => elapsed.min(16.0),
+                };
+                let book = world.get::<Flipbook>(entity).expect("a flipbook");
+                assert_eq!(book.time, played / 64.0, "{playback:?} at tick {tick}");
+                let cell = cells[elapsed as usize / 4];
+                let origin = Vec2::new((cell % 4) as f32 * 0.25, (cell / 4) as f32 * 0.5);
+                let rect = world.get::<Sprite>(entity).expect("a sprite").rect;
+                assert_eq!(
+                    rect,
+                    [origin, origin + Vec2::new(0.25, 0.5)],
+                    "{playback:?} at tick {tick}, cell {cell}"
+                );
+            }
         }
-    }
-
-    /// A loop's time stays within a round, so a long run plays like its start. Played once, the
-    /// time stays at its end. A delay shows the first cell until it ends.
-    #[test]
-    fn a_flipbook_s_time_stays_within_its_round_and_waits_out_its_delay() {
-        let looped = Flipbook {
-            columns: 8,
-            frames: 8,
-            rate: 8.0,
-            playback: Playback::Loop,
-            ..Flipbook::default()
-        };
-        let (mut world, entity) = playing(looped);
-        let time = |world: &World| world.get::<Flipbook>(entity).expect("a flipbook").time;
-        for _ in 0..64 * 10 {
-            step(&mut world);
-            assert!((0.0..1.0).contains(&time(&world)), "{}", time(&world));
-        }
-        let once = Flipbook {
-            playback: Playback::Once,
-            ..looped
-        };
-        let (mut world, entity) = playing(once);
-        let time = |world: &World| world.get::<Flipbook>(entity).expect("a flipbook").time;
-        for _ in 0..200 {
-            step(&mut world);
-        }
-        assert_eq!(time(&world), 1.0);
-        let waiting = Flipbook {
-            delay: 0.5,
-            first: 3,
-            ..looped
-        };
-        let (mut world, entity) = playing(waiting);
-        assert_eq!(cells(&mut world, entity, 32), vec![3; 32]);
-        assert_eq!(cells(&mut world, entity, 8)[7], 4);
     }
 
     /// A flipped sprite stays flipped, and cells past the sheet's last show the last.
@@ -269,23 +231,27 @@ mod tests {
             playback: Playback::Loop,
             ..Flipbook::default()
         };
-        let (mut world, entity) = playing(flipbook);
-        let flipped = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
-        world.get_mut::<Sprite>(entity).expect("a sprite").rect = flipped;
-        step(&mut world);
-        let rect = world.get::<Sprite>(entity).expect("a sprite").rect;
-        // Cell 3, bottom right, flipped across.
-        assert_eq!(rect, [Vec2::new(1.0, 0.5), Vec2::new(0.5, 1.0)]);
-        step(&mut world);
-        let rect = world.get::<Sprite>(entity).expect("a sprite").rect;
-        // Cell 4 is past the sheet, so the sprite shows cell 3.
-        assert_eq!(rect, [Vec2::new(1.0, 0.5), Vec2::new(0.5, 1.0)]);
+        for flipped in [
+            [Vec2::X, Vec2::Y],
+            [Vec2::Y, Vec2::X],
+            [Vec2::ONE, Vec2::ZERO],
+        ] {
+            let (mut world, entity) = playing(flipbook);
+            world.get_mut::<Sprite>(entity).expect("a sprite").rect = flipped;
+            // Cell 3 is the bottom right quarter. Cell 4 is past the sheet and shows it again.
+            let last = flipped.map(|corner| (Vec2::ONE + corner) * 0.5);
+            for cell in [3, 4] {
+                step(&mut world);
+                let rect = world.get::<Sprite>(entity).expect("a sprite").rect;
+                assert_eq!(rect, last, "cell {cell}, {flipped:?}");
+            }
+        }
     }
 
     /// Huge sheet dimensions and `first = u32::MAX` clamp cleanly to `u32::MAX` without panicking.
     #[test]
     fn huge_sheet_cells_clamp_to_u32_max() {
-        for columns in [65536, 65537] {
+        for (columns, column) in [(65536, 65535), (65537, 0)] {
             let flipbook = Flipbook {
                 columns,
                 rows: 65536,
@@ -296,8 +262,12 @@ mod tests {
                 ..Flipbook::default()
             };
             assert_eq!(flipbook.cell(), u32::MAX);
-            let rect = flipbook.rect();
-            assert!(rect[0].is_finite() && rect[1].is_finite());
+            let left = column as f32 / columns as f32;
+            let right = (column + 1) as f32 / columns as f32;
+            assert_eq!(
+                flipbook.rect(),
+                [Vec2::new(left, 65535.0 / 65536.0), Vec2::new(right, 1.0)]
+            );
         }
     }
 }

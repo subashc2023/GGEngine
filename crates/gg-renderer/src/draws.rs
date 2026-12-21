@@ -724,6 +724,14 @@ impl Draws {
         &self.transforms
     }
 
+    /// Compares draw lists for tests that check transform rounding separately.
+    #[doc(hidden)]
+    pub fn same_except_transforms(mut self, mut other: Self) -> bool {
+        self.transforms.clear();
+        other.transforms.clear();
+        self == other
+    }
+
     /// These draws with each run of kept sprites drawn as sprites instead, at the transforms
     /// `kept`'s records blend to at the frame's alpha. For tests that compare them with sprites.
     ///

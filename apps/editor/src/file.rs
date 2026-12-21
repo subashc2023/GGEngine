@@ -282,6 +282,13 @@ mod tests {
             let mut events = others.clone();
             assert_eq!(shortcut(&mut events), None);
             assert_eq!(events, others);
+
+            // A repeat can't win. All shortcuts leave the queue, even after the first press.
+            events.insert(1, pressed(egui::Key::N, command, true));
+            events.insert(2, pressed(egui::Key::O, command, false));
+            events.push(pressed(egui::Key::S, command, false));
+            assert_eq!(shortcut(&mut events), Some(Item::Open));
+            assert_eq!(events, others);
         }
     }
 
@@ -308,184 +315,135 @@ mod tests {
         assert_eq!(events, elsewhere);
     }
 
-    /// A message shows until Escape or a click outside dismisses it.
-    ///
-    /// The prompt shows until it's answered. Escape and a click outside answer it with Cancel.
+    fn click(pos: egui::Pos2) -> [egui::Event; 3] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        [egui::Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    fn escape() -> egui::Event {
+        pressed(egui::Key::Escape, Modifiers::NONE, false)
+    }
+
+    fn outside() -> [egui::Event; 3] {
+        click(egui::pos2(4.0, 4.0))
+    }
+
+    /// Each input gets its own frame once the dialog has settled.
+    fn dialog<T>(
+        ctx: &egui::Context,
+        mut show: impl FnMut(&egui::Context) -> Option<T>,
+    ) -> impl FnMut(egui::Event) -> Option<T> {
+        let mut frame = move |event: Option<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events: event.into_iter().collect(),
+                ..egui::RawInput::default()
+            };
+            let mut answer = None;
+            let mut output = ctx.run_ui(input, |ui| answer = show(ui.ctx()));
+            output.textures_delta.clear();
+            answer
+        };
+        assert!(frame(None).is_none());
+        assert!(frame(None).is_none());
+        move |event| frame(Some(event))
+    }
+
+    /// The bottom row of buttons from left to right, excluding the full-screen backdrop.
+    fn buttons(ctx: &egui::Context) -> [egui::Pos2; 3] {
+        let mut buttons: Vec<_> = ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, widgets)| widgets)
+                .filter(|widget| widget.sense.senses_click() && widget.rect.width() < 400.0)
+                .map(|widget| widget.rect.center())
+                .collect()
+        });
+        let bottom = buttons.iter().map(|at| at.y).fold(f32::MIN, f32::max);
+        buttons.retain(|at| at.y == bottom);
+        buttons.sort_by(|a, b| a.x.total_cmp(&b.x));
+        buttons.try_into().expect("three buttons")
+    }
+
     #[test]
     fn a_message_and_the_prompt_show_until_theyre_dismissed() {
         let message = Message {
             title: "Can't save arena.ron".into(),
             text: "why".into(),
         };
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let frame = |events: Vec<egui::Event>, prompting: bool| {
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                events,
-                ..egui::RawInput::default()
-            };
-            let mut shown = None;
-            let mut output = ctx.run_ui(input, |ui| {
-                shown = Some(if prompting {
-                    prompt(ui.ctx(), "Save arena.ron?", "Or not", SaveMode::Enabled)
-                        == Some(Choice::Cancel)
-                } else {
-                    message.show(ui.ctx())
-                });
+        for events in [vec![escape()], outside().to_vec()] {
+            let ctx = egui::Context::default();
+            let close = dialog(&ctx, |ctx| message.show(ctx).then_some(()));
+            assert_eq!(events.iter().cloned().filter_map(close).count(), 1);
+            let ctx = egui::Context::default();
+            let cancel = dialog(&ctx, |ctx| {
+                prompt(ctx, "Save arena.ron?", "Or not", SaveMode::Enabled)
             });
-            // Like the renderer would.
-            output.textures_delta.clear();
-            shown.expect("shown")
-        };
-        // A corner is outside the message and the prompt, because they show in the middle.
-        let corner = egui::pos2(4.0, 4.0);
-        let click = |pressed| egui::Event::PointerButton {
-            pos: corner,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let escape = vec![pressed(egui::Key::Escape, Modifiers::NONE, false)];
-        let outside = vec![egui::Event::PointerMoved(corner), click(true), click(false)];
-        for prompting in [false, true] {
-            for dismissal in [escape.clone(), outside.clone()] {
-                assert!(!frame(Vec::new(), prompting), "{dismissal:?}");
-                // One frame per event, like egui gets them.
-                let mut frames = dismissal.into_iter();
-                let dismissed = frames.any(|event| frame(vec![event], prompting));
-                assert!(dismissed, "prompting: {prompting}");
-            }
+            assert_eq!(
+                events.into_iter().filter_map(cancel).collect::<Vec<_>>(),
+                [Choice::Cancel]
+            );
         }
     }
 
-    /// The recovery prompt stays until the user chooses an action.
-    ///
-    /// Escape and a click outside answer nothing, so the kept edits never go unasked.
+    /// Escape and a click outside leave the kept edits waiting for an explicit answer.
     #[test]
     fn the_recovery_prompt_stays_until_answered() {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let click = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
         let kept = [Kept {
             snapshot: "sandbox.recovery".into(),
             label: "One".into(),
         }];
-        for (button, want) in [
-            (0, Recovery::Recover),
-            (1, Recovery::Discard),
-            (2, Recovery::Later),
-        ] {
+        for (index, want) in [Recovery::Recover, Recovery::Discard, Recovery::Later]
+            .into_iter()
+            .enumerate()
+        {
             let ctx = egui::Context::default();
-            let frame = |event: Option<egui::Event>| {
-                let input = egui::RawInput {
-                    screen_rect: Some(screen),
-                    events: event.into_iter().collect(),
-                    ..egui::RawInput::default()
-                };
-                let mut answer = None;
-                let mut selected = 0;
-                let mut output = ctx.run_ui(input, |ui| {
-                    answer = recovery(ui.ctx(), &kept, &mut selected)
-                });
-                // Like the renderer would.
-                output.textures_delta.clear();
-                answer
-            };
-            assert_eq!(frame(None), None);
-            let corner = egui::pos2(4.0, 4.0);
-            let dismissals = [
-                pressed(egui::Key::Escape, Modifiers::NONE, false),
-                egui::Event::PointerMoved(corner),
-                click(corner, true),
-                click(corner, false),
-            ];
-            for event in dismissals {
-                assert_eq!(frame(Some(event.clone())), None, "{event:?}");
+            let mut selected = 0;
+            let mut frame = dialog(&ctx, |ctx| recovery(ctx, &kept, &mut selected));
+            for event in std::iter::once(escape()).chain(outside()) {
+                assert_eq!(frame(event.clone()), None, "{event:?}");
             }
-            // The prompt's buttons, left to right, where they settled: its bottom row of what
-            // takes clicks. The backdrop takes clicks too, across the screen.
-            let mut buttons: Vec<egui::Pos2> = ctx.viewport(|viewport| {
-                let widgets = viewport.prev_pass.widgets.layers();
-                let widgets = widgets.flat_map(|(_, widgets)| widgets);
-                let clicked = widgets.filter(|widget| {
-                    widget.sense.senses_click() && widget.rect.width() < screen.width() / 2.0
-                });
-                clicked.map(|widget| widget.rect.center()).collect()
-            });
-            let bottom = buttons.iter().map(|at| at.y).fold(f32::MIN, f32::max);
-            buttons.retain(|at| at.y == bottom);
-            buttons.sort_by(|a, b| a.x.total_cmp(&b.x));
-            assert_eq!(buttons.len(), 3, "{buttons:?}");
-            let at = buttons[button];
-            let clicks = [
-                egui::Event::PointerMoved(at),
-                click(at, true),
-                click(at, false),
-            ];
-            let answers: Vec<_> = (clicks.into_iter())
-                .filter_map(|event| frame(Some(event)))
+            let answers: Vec<_> = click(buttons(&ctx)[index])
+                .into_iter()
+                .filter_map(frame)
                 .collect();
             assert_eq!(answers, [want]);
         }
     }
 
-    /// With `SaveMode::KeepForRecovery`, clicking the first button chooses `Choice::Keep`.
     #[test]
-    fn keep_for_recovery_mode_chooses_keep() {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let click = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let ctx = egui::Context::default();
-        let frame = |event: Option<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                events: event.into_iter().collect(),
-                ..egui::RawInput::default()
-            };
-            let mut answer = None;
-            let mut output = ctx.run_ui(input, |ui| {
-                answer = prompt(
-                    ui.ctx(),
-                    "Save?",
-                    "No game serves.",
-                    SaveMode::KeepForRecovery("Keep snapshot for next launch"),
-                );
-            });
-            output.textures_delta.clear();
-            answer
-        };
-        assert_eq!(frame(None), None);
-        assert_eq!(frame(None), None);
-        let mut buttons: Vec<egui::Pos2> = ctx.viewport(|viewport| {
-            let widgets = viewport.prev_pass.widgets.layers();
-            let widgets = widgets.flat_map(|(_, widgets)| widgets);
-            let clicked = widgets.filter(|widget| {
-                widget.sense.senses_click() && widget.rect.width() < screen.width() / 2.0
-            });
-            clicked.map(|widget| widget.rect.center()).collect()
-        });
-        let bottom = buttons.iter().map(|at| at.y).fold(f32::MIN, f32::max);
-        buttons.retain(|at| at.y == bottom);
-        buttons.sort_by(|a, b| a.x.total_cmp(&b.x));
-        assert_eq!(buttons.len(), 3, "{buttons:?}");
-        let at = buttons[0];
-        let answers: Vec<_> = [
-            egui::Event::PointerMoved(at),
-            click(at, true),
-            click(at, false),
-        ]
-        .into_iter()
-        .filter_map(|event| frame(Some(event)))
-        .collect();
-        assert_eq!(answers, [Choice::Keep]);
+    fn the_save_prompt_only_accepts_actions_available_in_its_mode() {
+        use Choice::{Cancel, DontSave, Keep, Save};
+
+        for (mode, first, discard) in [
+            (SaveMode::Enabled, Some(Save), Some(DontSave)),
+            (SaveMode::Disabled("Read only"), None, Some(DontSave)),
+            (SaveMode::Waiting, None, None),
+            (
+                SaveMode::KeepForRecovery("No game serves"),
+                Some(Keep),
+                Some(DontSave),
+            ),
+        ] {
+            for (index, want) in [first, discard, Some(Cancel)].into_iter().enumerate() {
+                let ctx = egui::Context::default();
+                let frame = dialog(&ctx, |ctx| prompt(ctx, "Save?", "Unsaved edits", mode));
+                let answers: Vec<_> = click(buttons(&ctx)[index])
+                    .into_iter()
+                    .filter_map(frame)
+                    .collect();
+                assert_eq!(answers, want.as_slice(), "{mode:?}, button {index}");
+            }
+        }
     }
 }

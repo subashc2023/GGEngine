@@ -1,7 +1,7 @@
 //! Animation players' tests: clips sampled, plays moving a model's parts, blends and cross-fades,
 //! and their reference hash. They play a model read as glTF is, which a context adds.
 
-use gg_core::math::{DVec3, Quat};
+use gg_core::math::{DVec3, Quat, Vec4};
 
 use crate::animation::*;
 use crate::ecs::node_id;
@@ -98,22 +98,26 @@ pub(crate) fn at(world: &World, entity: Entity) -> Transform {
     *world.get::<Transform>(entity).expect("placed")
 }
 
-/// The clips and weights of `root`'s plays.
-pub(crate) fn weights(world: &World, root: Entity) -> Vec<(String, f32)> {
-    let AnimationPlayer(plays) = world
+pub(super) fn run(world: &mut World, ticks: usize) {
+    for _ in 0..ticks {
+        step_animation(world);
+    }
+}
+
+pub(super) fn plays_of(world: &World, root: Entity) -> &[Play] {
+    &world
         .get::<AnimationPlayer>(root)
-        .expect("an animation player");
-    plays
+        .expect("an animation player")
+        .0
+}
+
+pub(super) fn weights(world: &World, root: Entity) -> Vec<(&str, f32)> {
+    plays_of(world, root)
         .iter()
-        .map(|play| (play.clip.clone(), play.weight))
+        .map(|play| (play.clip.as_str(), play.weight))
         .collect()
 }
 
-/// Channels sample along their keys.
-///
-/// A line goes between keys, with rotation the shorter way. A step is held until the next key.
-/// A cubic spline goes through the values with its tangents. Before the first key the first
-/// key holds, and after the last key the last key holds.
 /// A clip finds the first channel that moves a part's path, whatever order its channels come
 /// in, and none for a part or path none moves.
 #[test]
@@ -146,6 +150,8 @@ fn a_clip_finds_the_first_channel_moving_a_parts_path() {
     assert!(empty.moving(0, Path::Translation).is_none());
 }
 
+/// A line turns the shorter way. A step holds until the next key. A cubic spline uses each
+/// key's tangents and the span between keys.
 #[test]
 fn channels_sample_along_their_keys() {
     let clips = clips().clips;
@@ -157,9 +163,17 @@ fn channels_sample_along_their_keys() {
         [x(-1.0), x(0.25), x(0.5), x(1.0), x(5.0)],
         [0.0, 0.5, 1.0, 2.0, 2.0]
     );
-    let eighth = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
-    let turned = Quat::from_vec4(slide.channels[1].sample(0.5));
-    assert!(turned.abs_diff_eq(eighth, 1e-6), "{turned}");
+    // Negating the second quaternion leaves the turn and its rate unchanged.
+    let turn = &slide.channels[1];
+    let mut negated = turn.clone();
+    for component in &mut negated.values[4..] {
+        *component = -*component;
+    }
+    for channel in [turn, &negated] {
+        let turned = Quat::from_vec4(channel.sample(0.25));
+        let want = Quat::from_rotation_z(std::f32::consts::FRAC_PI_8);
+        assert!(turned.abs_diff_eq(want, 1e-6), "{turned}");
+    }
     let y = |time| lift.channels[0].sample(time).y;
     assert_eq!(
         [y(0.0), y(0.99), y(1.0), y(1.5), y(2.0)],
@@ -174,6 +188,24 @@ fn channels_sample_along_their_keys() {
     assert!(angle(0.25) < quarter / 4.0, "{}", angle(0.25));
     assert!((angle(0.5) - quarter / 2.0).abs() < 1e-5, "{}", angle(0.5));
     assert!((angle(1.0) - quarter).abs() < 1e-5, "{}", angle(1.0));
+
+    // X = 4t - t² and Y = t², so the outgoing and incoming tangents affect different axes.
+    let arc = Channel {
+        part: 0,
+        path: Path::Translation,
+        interpolation: Interpolation::CubicSpline,
+        times: vec![0.0, 2.0],
+        values: [
+            [0.0; 3],
+            [0.0; 3],
+            [4.0, 0.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [0.0; 3],
+        ]
+        .concat(),
+    };
+    assert_eq!(arc.sample(1.0), Vec4::new(3.0, 1.0, 0.0, 0.0));
 }
 
 /// A play moves its model's parts as its clip samples at the play's time.
@@ -182,12 +214,13 @@ fn channels_sample_along_their_keys() {
 /// doesn't move keeps its transform.
 #[test]
 fn a_play_moves_its_parts_through_its_clip_as_its_playback_says() {
-    for (playback, ticks, x) in [
-        (Playback::Loop, 16, 0.5),
-        (Playback::Loop, 80, 0.5),
-        (Playback::Once, 80, 2.0),
-        (Playback::PingPong, 80, 1.5),
-        (Playback::PingPong, 144, 0.5),
+    for (playback, poses) in [
+        (Playback::Loop, &[(16, 0.5), (64, 0.0), (80, 0.5)][..]),
+        (Playback::Once, &[(64, 2.0), (80, 2.0)]),
+        (
+            Playback::PingPong,
+            &[(64, 2.0), (80, 1.5), (128, 0.0), (144, 0.5)],
+        ),
     ] {
         let (mut cx, root) = spawned();
         let world = cx.world_mut();
@@ -198,15 +231,23 @@ fn a_play_moves_its_parts_through_its_clip_as_its_playback_says() {
         world
             .insert(root, AnimationPlayer(vec![slide]))
             .expect("alive");
-        for _ in 0..ticks {
-            step_animation(world);
+        let mut last = 0;
+        for &(tick, x) in poses {
+            run(world, tick - last);
+            last = tick;
+            let moved = at(world, node(world, root, 0)).translation;
+            assert_eq!(
+                moved,
+                DVec3::new(x, 0.0, 0.0),
+                "{playback:?} at tick {tick}"
+            );
+            let turned = at(world, node(world, root, 1)).rotation;
+            let want = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4 * x as f32);
+            assert!(
+                turned.abs_diff_eq(want, 1e-6),
+                "{playback:?} at tick {tick}: {turned}"
+            );
         }
-        let moved = at(world, node(world, root, 0)).translation;
-        assert_eq!(
-            moved,
-            DVec3::new(x, 0.0, 0.0),
-            "{playback:?} after {ticks} ticks"
-        );
     }
     // Lift moves only the root, so the child keeps its spawned transform.
     let (mut cx, root) = spawned();
@@ -216,9 +257,7 @@ fn a_play_moves_its_parts_through_its_clip_as_its_playback_says() {
         .expect("alive");
     let child = node(world, root, 1);
     let rest = at(world, child);
-    for _ in 0..70 {
-        step_animation(world);
-    }
+    run(world, 70);
     assert_eq!(
         at(world, node(world, root, 0)).translation,
         DVec3::new(0.0, 2.0, 0.0)
@@ -247,29 +286,25 @@ fn plays_blend_by_their_weights_and_cross_fade() {
     world
         .insert(root, AnimationPlayer(vec![slide, lift]))
         .expect("alive");
-    for _ in 0..128 {
-        step_animation(world);
-    }
+    run(world, 128);
     // A quarter of Slide's (2, 0, 0) and three quarters of Lift's (0, 4, 0).
     let root_node = node(world, root, 0);
     assert_eq!(at(world, root_node).translation, DVec3::new(0.5, 3.0, 0.0));
     world.play(root, "Slide", 0.25).expect("its clip");
     // Slide is at 1 already; Lift eases from 3 toward 0 at 4 a second.
     step_animation(world);
-    let eased = [
-        ("Slide".to_owned(), 1.0),
-        ("Lift".to_owned(), 3.0 - 4.0 / 64.0),
-    ];
+    let eased = [("Slide", 1.0), ("Lift", 3.0 - 4.0 / 64.0)];
     assert_eq!(weights(world, root), eased);
-    for _ in 0..47 {
-        step_animation(world);
-    }
-    assert_eq!(weights(world, root), [("Slide".to_owned(), 1.0)]);
+    run(world, 47);
+    assert_eq!(weights(world, root), [("Slide", 1.0)]);
     assert_eq!(at(world, root_node).translation, DVec3::new(2.0, 0.0, 0.0));
     world.play(root, "Swing", 0.5).expect("its clip");
     step_animation(world);
-    let joined = weights(world, root);
-    assert_eq!(joined[1], ("Swing".to_owned(), 2.0 / 64.0), "{joined:?}");
+    let joined = [("Slide", 31.0 / 32.0), ("Swing", 1.0 / 32.0)];
+    assert_eq!(weights(world, root), joined);
+    assert_eq!(plays_of(world, root)[1].time, 1.0 / 64.0);
+    run(world, 31);
+    assert_eq!(weights(world, root), [("Swing", 1.0)]);
 }
 
 /// A play of a clip its model lacks leaves with a warning, and the others go on.
@@ -284,7 +319,8 @@ fn a_clip_its_model_hasnt_is_refused_or_left_out() {
     step_animation(world);
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["animation.no_clip"]);
-    assert_eq!(weights(world, root), [("Slide".to_owned(), 1.0)]);
+    assert_eq!(weights(world, root), [("Slide", 1.0)]);
+    let playing = plays_of(world, root).to_vec();
     let refused = world.play(root, "Dance", 0.0).expect_err("no such clip");
     assert_eq!(refused.code(), "animation.no_clip");
     let named = refused.to_string();
@@ -295,10 +331,12 @@ fn a_clip_its_model_hasnt_is_refused_or_left_out() {
     let bare = world.spawn(Transform::IDENTITY);
     let unmodeled = world.play(bare, "Slide", 0.0).expect_err("no model");
     assert_eq!(unmodeled.code(), "animation.no_clip");
-    let fade = world
-        .play(root, "Slide", f32::NAN)
-        .expect_err("a fade of no number");
-    assert_eq!(fade.code(), "reflect.out_of_range");
+    assert!(world.get::<AnimationPlayer>(bare).is_none());
+    for fade in [-0.25, f32::NAN] {
+        let error = world.play(root, "Lift", fade).expect_err("invalid fade");
+        assert_eq!(error.code(), "reflect.out_of_range", "{fade}");
+    }
+    assert_eq!(plays_of(world, root), playing, "refusals leave plays alone");
 }
 
 /// A play adds to the world's measure no more than a mod's `gg.play` counts before it: the

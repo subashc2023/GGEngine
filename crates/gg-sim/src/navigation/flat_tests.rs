@@ -131,8 +131,7 @@ fn paths_go_round_a_tile_maps_walls() {
     let lowest = corners.iter().map(|corner| corner.y).fold(0.0, f32::min);
     assert!(lowest < -4.0, "down to the bottom row: {corners:?}");
 
-    let walled = rooms(&["#####", "# # #", "#####"]);
-    let mut walled = walled;
+    let mut walled = rooms(&["#####", "# # #", "#####"]);
     let none = walled.find_path(Vec3::new(1.5, -1.5, 0.0), Vec3::new(3.5, -1.5, 0.0));
     assert_eq!(none, None, "no way between rooms walled apart");
 }
@@ -161,20 +160,19 @@ fn an_agent_walks_round_the_wall_keeping_its_z() {
     );
 }
 
-/// A 2D character takes its agent's velocity, across and up, for physics to move it.
+/// Physics moves a 2D agent through its character controller first, otherwise its rigid body.
 #[test]
 fn a_2d_character_takes_its_agents_velocity() {
     let mut world = rooms(&ROOMS);
-    let agent = walker(
-        &mut world,
-        Vec3::new(2.0, -3.5, 0.0),
-        Vec3::new(2.0, -1.5, 0.0),
-    );
+    let from = Vec3::new(2.0, -3.5, 0.0);
+    let agent = walker(&mut world, from, Vec3::new(2.0, -1.5, 0.0));
     let character = CharacterController2D {
         gravity: 0.0,
         ..CharacterController2D::default()
     };
     world.insert(agent, character).expect("alive");
+    world.insert(agent, RigidBody2D::default()).expect("alive");
+    let body = |world: &World| world.get::<RigidBody2D>(agent).expect("body").velocity;
     step_navigation(&mut world);
     let velocity = world.get::<NavAgent>(agent).expect("an agent").velocity;
     let moved = world
@@ -186,11 +184,32 @@ fn a_2d_character_takes_its_agents_velocity() {
         "straight up, at its speed"
     );
     assert_eq!(moved.velocity, Vec2::new(0.0, 3.0));
-    let at = world.get::<Transform>(agent).expect("placed").translation;
+    assert_eq!(body(&world), Vec2::ZERO, "the character takes precedence");
     assert_eq!(
-        at,
-        DVec3::new(2.0, -3.5, 0.0),
-        "physics moves it, not navigation"
+        world.get::<Transform>(agent).expect("placed").translation,
+        from.as_dvec3()
+    );
+
+    world.remove::<CharacterController2D>(agent).expect("alive");
+    world
+        .get_mut::<NavAgent>(agent)
+        .expect("an agent")
+        .destination = Some(from + Vec3::X);
+    step_navigation(&mut world);
+    assert_eq!(body(&world), Vec2::new(3.0, 0.0));
+    assert_eq!(
+        world.get::<Transform>(agent).expect("placed").translation,
+        from.as_dvec3()
+    );
+    world
+        .get_mut::<NavAgent>(agent)
+        .expect("an agent")
+        .destination = None;
+    step_navigation(&mut world);
+    assert_eq!(
+        body(&world),
+        Vec2::ZERO,
+        "stopped when the destination clears"
     );
 }
 
@@ -219,30 +238,40 @@ fn a_door_opened_in_a_tile_map_bakes_again() {
     assert!(around.len() > through.len());
 }
 
-/// Of a 2D and a 3D volume, the least ID's is baked, and the other warned of.
+/// The least ID wins either way round. A second step keeps the winner without another warning.
 #[test]
 fn of_a_2d_and_a_3d_volume_the_least_ids_bakes() {
-    let logged = crate::testing::logged();
-    let mut world = World::default();
-    map(&mut world, &ROOMS);
-    let flat = volume(&mut world, &ROOMS);
-    let solid = world.spawn((Transform::IDENTITY, NavMeshVolume::default()));
-    let mesh = baked(&mut world);
-    let flat_first = world.id(flat) < world.id(solid);
-    assert_eq!(
-        mesh.min.y == 0.0,
-        flat_first,
-        "flat at height 0, a 3D box below"
-    );
-    assert_eq!(
-        world.resource::<Navigation>().expect("stepped").flat,
-        flat_first
-    );
-    let codes: Vec<String> = logged.codes.try_iter().collect();
-    assert!(
-        codes.iter().any(|code| code == "navigation.volumes"),
-        "{codes:?}"
-    );
+    for flat_first in [true, false] {
+        let logged = crate::testing::logged();
+        let mut world = World::seeded(7);
+        map(&mut world, &ROOMS);
+        let mut volumes = [0, 1].map(|_| world.spawn(Transform::IDENTITY));
+        volumes.sort_by_key(|&entity| world.id(entity));
+        let [low, high] = volumes;
+        let (flat, solid) = if flat_first { (low, high) } else { (high, low) };
+        world
+            .insert(flat, NavMeshVolume2D::default())
+            .expect("alive");
+        world
+            .insert(solid, NavMeshVolume::default())
+            .expect("alive");
+        let mesh = baked(&mut world);
+        assert_eq!(
+            mesh.min.y == 0.0,
+            flat_first,
+            "flat at height 0, a 3D box below"
+        );
+        step_navigation(&mut world);
+        let nav = world.resource::<Navigation>().expect("stepped");
+        assert_eq!(nav.volume, world.id(low));
+        assert_eq!(nav.flat, flat_first);
+        let codes: Vec<_> = logged
+            .codes
+            .try_iter()
+            .filter(|code| !code.is_empty())
+            .collect();
+        assert_eq!(codes, ["navigation.volumes"]);
+    }
 }
 
 /// The world's navmesh, once navigation has stepped.
