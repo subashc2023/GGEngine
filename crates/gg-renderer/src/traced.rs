@@ -2940,21 +2940,16 @@ impl TracedScene {
         };
         let was_gpu_dirty = self.gpu_dirty;
         let needs_initial = self.scene.needs_initial_write();
-        let walked_staged = matches!(&self.scene, Scene::Walked(w) if w.has_staged_tables());
         let geometry_changed = was_gpu_dirty
             || self.next_geometry != self.geometry
             || skinned_pose_changed
-            || needs_initial
-            || walked_staged;
+            || needs_initial;
         let table_changed = was_gpu_dirty
             || bytemuck::cast_slice::<Traced, u8>(&self.next_traced)
                 != bytemuck::cast_slice::<Traced, u8>(&self.traced)
-            || !self.traced_table.is_active()
-            || self.traced_table.has_staged();
-        let emitters_changed = was_gpu_dirty
-            || self.next_emitters != self.emitters
-            || !self.emitter_table.is_active()
-            || self.emitter_table.has_staged();
+            || !self.traced_table.is_active();
+        let emitters_changed =
+            was_gpu_dirty || self.next_emitters != self.emitters || !self.emitter_table.is_active();
         let (instances_changed, write_queried_table, desired_tlas_action) = match &self.scene {
             Scene::Queried(queried) => {
                 let instances_changed = queried.instances_changed();
@@ -2997,14 +2992,20 @@ impl TracedScene {
             }
             Scene::Walked(_) => (false, false, TlasAction::None),
         };
-        if table_changed || geometry_changed || emitters_changed || write_queried_table {
+        // A smaller buffer needs the same rows at a new address. The scene is still the same
+        // for accumulated paths, the emitter tree and Metal's instances.
+        let write_hits = table_changed || self.traced_table.has_staged();
+        let write_walked =
+            geometry_changed || matches!(&self.scene, Scene::Walked(w) if w.has_staged_tables());
+        let write_emitters = emitters_changed || self.emitter_table.has_staged();
+        if write_hits || write_walked || write_emitters || write_queried_table {
             self.gpu_dirty = true;
         }
         self.write_tables(
             frame,
-            table_changed,
-            geometry_changed,
-            emitters_changed,
+            write_hits,
+            write_walked,
+            write_emitters,
             write_queried_table,
         )?;
         self.gpu_dirty = false;
@@ -3027,7 +3028,7 @@ impl TracedScene {
                 queried.commit_micromaps(meshes)
             }
             Scene::Walked(walked) => {
-                if geometry_changed {
+                if write_walked {
                     walked.commit_write();
                 }
                 false
@@ -3049,14 +3050,14 @@ impl TracedScene {
     fn write_tables(
         &mut self,
         frame: &mut Frame<'_>,
-        table_changed: bool,
-        geometry_changed: bool,
-        emitters_changed: bool,
+        write_hits: bool,
+        write_walked: bool,
+        write_emitters: bool,
         write_queried_table: bool,
     ) -> Result<()> {
         let _zone = gg_core::zone!("traced write tables");
         let device = &self.device;
-        if table_changed {
+        if write_hits {
             let table = &mut self.traced_table;
             write_table(device, frame, table, &self.next_traced, "traced hits")?;
         } else {
@@ -3066,13 +3067,13 @@ impl TracedScene {
             Scene::Queried(queried) if write_queried_table => {
                 queried.write(device, frame)?;
             }
-            Scene::Walked(walked) if geometry_changed => {
+            Scene::Walked(walked) if write_walked => {
                 walked.write(device, frame)?;
             }
             Scene::Queried(queried) => queried.tick_tables(),
             Scene::Walked(walked) => walked.tick_tables(),
         }
-        if emitters_changed {
+        if write_emitters {
             let table = &mut self.emitter_table;
             write_table(device, frame, table, &self.next_emitters, "traced emitters")?;
         } else {

@@ -1409,7 +1409,20 @@ pub(crate) fn path_traced_light_accumulates_until_the_view_moves() {
         values.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / values.len() as f32
     };
     let few = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-    let many = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+    // One path per frame crosses the 128-frame shrink window even on a fast GPU.
+    // Relocating the scene's tables must preserve every accumulated path.
+    for samples in 65..=256 {
+        let data = RenderData {
+            view_mode: Some(ViewMode::PathTraced {
+                samples: Some(samples),
+                bounces: TRACED_BOUNCES,
+            }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        assert_eq!(renderer.path_traced(), Some(samples));
+    }
+    let many = frame_pixels(&mut renderer);
     let ratio = variance(&few) / variance(&many);
     assert!(
         (3.4..4.6).contains(&ratio),
