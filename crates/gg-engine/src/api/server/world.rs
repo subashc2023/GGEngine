@@ -464,6 +464,7 @@ pub(super) fn entity(
     meshes: &Meshes,
     id: EntityId,
     children: Option<usize>,
+    observation: Option<&gg_api::Observation>,
 ) -> Result<String, Failure> {
     let entity = found(world, id)?;
     let about = |error: Error| failure(&error);
@@ -559,6 +560,10 @@ pub(super) fn entity(
     if let Some(instanced) = instanced(world, entity) {
         out.push_str(",\"instance\":");
         out.push_str(&serde_json::to_string(&instanced).expect("an instance serializes"));
+    }
+    if let Some(observation) = observation {
+        out.push_str(r#","observation":"#);
+        out.push_str(&serde_json::to_string(observation).expect("an observation serializes"));
     }
     out.push('}');
     Ok(out)

@@ -364,6 +364,9 @@ struct Game {
     /// no game serves, because `gg run` restarts the game.
     scene: Option<String>,
     unsaved: bool,
+    scene_generation: Option<u64>,
+    /// The last reload's diagnostic if it left this scene's prior values in use.
+    reload_error: Option<String>,
     /// Whether the game's world has cells, as its last status said, and its cells.
     ///
     /// When the world has cells, a `cells` asked with each status reads them. The cells are as the
@@ -482,6 +485,8 @@ impl Game {
             served: false,
             scene: None,
             unsaved: false,
+            scene_generation: None,
+            reload_error: None,
             streams: false,
             cells: None,
             request: None,
@@ -724,6 +729,12 @@ impl Layer for Game {
             let tip = match &self.scene {
                 Some(file) => format!("The open scene, {file}{unsaved}"),
                 None => format!("The open scene, which has no file yet{unsaved}"),
+            };
+            let tip = match &self.reload_error {
+                Some(code) => format!(
+                    "{tip}\n[{code}] Reload failed. The last applied scene is still in use."
+                ),
+                None => tip,
             };
             (scene, tip)
         });

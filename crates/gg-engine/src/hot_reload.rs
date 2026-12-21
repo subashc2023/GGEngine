@@ -302,7 +302,7 @@ impl Source {
                 let text: Arc<str> = crate::ecs::read_scene(path)?.into();
                 let reloaded = Reloaded::Scene {
                     author: author.clone(),
-                    text,
+                    text: Ok(text),
                 };
                 Ok((reloaded, vec![path.clone()]))
             }
@@ -375,7 +375,7 @@ pub(crate) enum Reloaded {
     },
     Scene {
         author: String,
-        text: Arc<str>,
+        text: crate::scene_files::SceneRead,
     },
     Cells {
         folder: String,
@@ -875,12 +875,22 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
                     path = %path,
                     "{why}; the music plays as it did"
                 ),
-                Source::Scene { author, .. } if news => gg_core::log_warn!(
-                    error,
-                    scene = author,
-                    path = %path,
-                    "{why}; the scene stays as it was"
-                ),
+                Source::Scene { author, .. } if news => {
+                    gg_core::log_warn!(
+                        error,
+                        scene = author,
+                        path = %path,
+                        "{why}; the scene stays as it was"
+                    );
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the main thread let go, which ends the thread next"
+                    )]
+                    let _ = back.send(Reloaded::Scene {
+                        author: author.clone(),
+                        text: Err(error.code()),
+                    });
+                }
                 Source::Cells { folder, .. } if news => gg_core::log_warn!(
                     error,
                     folder,

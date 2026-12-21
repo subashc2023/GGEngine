@@ -782,6 +782,10 @@ impl Context {
         self.drawing.environment = environment::seen(world, camera, is_camera, tie);
         (self.drawing.lit).sync(world, past, placed, alpha, self.drawing.tick_started);
         self.drawing.time = time;
+        #[cfg(feature = "dev")]
+        {
+            self.drawing.draw = (ticks, alpha);
+        }
         // Counts what each World overlay draws, for the tool API's `overlays`.
         #[cfg(feature = "dev")]
         let mut drew = [0; Overlay::ALL.len()];

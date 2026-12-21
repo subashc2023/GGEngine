@@ -21,13 +21,13 @@ use super::connection::Reply;
 use super::files::{Png, Writing, pixel_at};
 use super::parse::{WorldToScreenTarget, bad_params};
 use super::world::Subject;
-use super::{Api, failure};
+use super::{Api, Stamp, failure};
 use crate::api::ViewMode;
 use crate::codes;
 use crate::grid::Plane;
 use crate::layer::Outlining;
 use crate::main_loop::Stepper;
-use crate::render_thread::{Extracted, Publish, Shot};
+use crate::render_thread::{Extracted, Outcome, Publish, Shot};
 use crate::{
     Context, Entity, EntityId, Event, Key, MouseButton, Pad, Scroll, WorldPhysics, bounds,
 };
@@ -50,13 +50,23 @@ pub(super) const TRACE_WAIT: Duration = Duration::from_secs(25);
 /// why in the log.
 const CAPTURE_STUCK: Duration = Duration::from_secs(15);
 
-/// The last frame handed off for a pixel reading.
+/// The last handoff, and what a pixel reading compares across handoffs.
 #[derive(Default)]
 pub(super) struct Samples {
     frame: u64,
+    submitted: Option<Submission>,
+    output: Outcome,
     revision: u64,
     // Keep the hash here. A connection granted only `view` may not ask for the world's hash.
     world: Option<(u64, crate::ecs::WorldHash, u64)>,
+}
+
+struct Submission {
+    stamp: Stamp,
+    ticks: u64,
+    alpha: f32,
+    viewport: u64,
+    source: gg_api::FrameCamera,
 }
 
 impl Samples {
@@ -150,6 +160,48 @@ pub(super) struct FilmShot {
 }
 
 impl Api {
+    fn submitting(&mut self, frame: &mut Extracted, cx: &Context, number: u64) {
+        let viewport = &cx.dev.viewport;
+        let source = if viewport.bare {
+            gg_api::FrameCamera::Own
+        } else if self.film_viewpoint {
+            gg_api::FrameCamera::Film
+        } else if viewport.viewpoint.is_some() {
+            gg_api::FrameCamera::Viewport
+        } else {
+            gg_api::FrameCamera::Game
+        };
+        self.samples.frame = number;
+        self.samples.submitted = Some(Submission {
+            stamp: self.stamp(cx),
+            ticks: cx.drawing.draw.0,
+            alpha: cx.drawing.draw.1,
+            viewport: viewport.revision,
+            source,
+        });
+        self.samples.output.submit(frame);
+    }
+
+    /// Extraction alone writes `seen` and the view area, after `frame_back` and before the
+    /// next request. Even a viewport change leaves them with the frame handed off.
+    pub(super) fn drawn(&self, cx: &Context) -> Option<gg_api::Drawn> {
+        let submitted = self.samples.submitted.as_ref()?;
+        let viewpoint = api_viewpoint(cx.dev.viewport.seen.as_ref()?);
+        Some(gg_api::Drawn {
+            run: submitted.stamp.run,
+            generation: submitted.stamp.generation,
+            revision: submitted.stamp.to_string(),
+            frame: self.samples.frame,
+            ticks: submitted.ticks,
+            alpha: submitted.alpha,
+            viewport: submitted.viewport,
+            source: submitted.source,
+            viewpoint: viewpoint.is_finite().then_some(viewpoint),
+            size: cx.view().map(|view| view.size),
+            output: self.samples.output.read(),
+        })
+    }
+
     /// Sets `given`'s parts of the viewport as `client`, and hands the viewport to `cx` for frames
     /// to draw with.
     ///
@@ -255,6 +307,7 @@ impl Api {
     ///   riding.
     pub(crate) fn frame_back(&mut self, frame: &mut Extracted, cx: &Context, stepper: &Stepper) {
         let ticks = stepper.ticks;
+        let number = self.shared.frames.load(Ordering::Relaxed);
         if let Some(viewing) = self.viewing.take() {
             frame.dev.publish = viewing.map(|writer| Publish {
                 writer,
@@ -271,7 +324,7 @@ impl Api {
             publish.writer.set_cursor_grabbed(cx.cursor_grabbed());
             publish.writer.set_asset_changes(cx.asset_changes());
             publish.writer.set_run(gg_api::view::Run {
-                frame: self.shared.frames.load(Ordering::Relaxed),
+                frame: number,
                 paused: stepper.paused(),
                 stopped: stepper.stopped(),
             });
@@ -491,9 +544,9 @@ impl Api {
             !picks(capturing) || !mem::replace(&mut picking, true)
         });
         self.riding.extend(kind);
+        self.submitting(frame, cx, number);
         frame.dev.probe = None;
         if self.riding.iter().any(|c| c.probe.is_some()) {
-            self.samples.frame = self.shared.frames.load(Ordering::Relaxed);
             self.samples.revision(cx);
             if let Some(at) = self.riding.iter().find(|c| picks(c)).and_then(|c| c.at) {
                 frame.dev.probe = Some(gg_renderer::PixelPick {

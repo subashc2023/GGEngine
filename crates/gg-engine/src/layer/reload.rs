@@ -329,6 +329,7 @@ impl Context {
             if let Some(edited) = &mut self.dev.edited {
                 edited.world.fit_model(model, &was);
             }
+            self.dev.advance_edit(true);
         }
         info!(
             code = gg_api::events::MODEL_RELOADED,
@@ -402,6 +403,7 @@ impl Context {
             edited.world.refit_prefab(refits);
         }
         self.add_assets(|assets| assets.set_prefab_text(prefab, text));
+        self.dev.advance_edit(true);
         info!(
             code = gg_api::events::PREFAB_RELOADED,
             prefab = &*named,

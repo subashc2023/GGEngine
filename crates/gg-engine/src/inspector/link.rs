@@ -62,6 +62,8 @@ pub(super) struct Linked {
     pub(super) along: Option<Vec<Placement>>,
     /// The game a remote Inspector shows from its next pass. `Some(None)` leaves the game.
     pub(super) reach: Option<Option<gg_api::Session>>,
+    /// The last status's authored scene and fallback guard for edits without a picked entity.
+    pub(super) observed: Option<(u64, Option<String>)>,
     /// Why the Inspector shows no game as it leaves one, if the caller said
     /// ([`InspectorLink::unreachable`]).
     pub(super) why: Option<String>,
@@ -281,6 +283,16 @@ impl InspectorLink {
     pub fn reach(&self, session: Option<gg_api::Session>) {
         let mut linked = self.0.borrow_mut();
         (linked.reach, linked.why) = (Some(session), None);
+        linked.observed = None;
+    }
+
+    /// Tells a remote Inspector which scene the game's last status saw.
+    ///
+    /// Reopening even the same file invalidates the old pick and edits. Playing a copy keeps
+    /// the pick. A field edit uses the revision that came with the value the Inspector showed.
+    pub fn observe(&self, observation: &gg_api::Observation) {
+        let guard = observation.guarded.then(|| observation.revision.clone());
+        self.0.borrow_mut().observed = Some((observation.scene_generation, guard));
     }
 
     /// Like [`reach`](Self::reach) with no game, with the panels saying `why`.

@@ -22,10 +22,12 @@
 //! A windowed game still shows bare frames in its window for a frame or two.
 
 mod actions;
+mod change;
 mod connection;
 mod edits;
 mod explain;
 mod files;
+mod observation;
 mod observe;
 mod parse;
 mod trial;
@@ -75,6 +77,7 @@ use crate::{Context, patch};
 use connection::{Reply, accept};
 use edits::{Offer, assets_named, operations, save_prefab, words};
 use files::{Fitting, Hearing, Refining, Taken, Writing, write_pngs, write_snapshots};
+use observation::Stamp;
 use parse::{Call, Hold, WorldToScreenTarget, bad_params};
 use view::{Capturing, Filming, Picking, input_event};
 #[cfg(test)]
@@ -287,6 +290,7 @@ pub(crate) struct Api {
     snapshotted: u64,
     /// Successful, nonempty `apply` calls across connections and restarts in place.
     edits: u64,
+    patches: u64,
     taken: Sender<Taken>,
     /// Edits and patches offered to a lockstep session, waiting for the tick they apply before.
     offered: Vec<(Reply, Ticket, Offer)>,
@@ -507,6 +511,7 @@ impl Api {
             snapshots: crate::beside_exe("snapshots"),
             snapshotted: 0,
             edits: 0,
+            patches: 0,
             taken,
             offered: Vec::new(),
             written: session,
@@ -673,7 +678,7 @@ impl Api {
             .steps
             .extract_if(.., |&mut (_, until)| until <= stepper.ran());
         for (reply, _) in ran.collect::<Vec<_>>() {
-            reply.result(&self.status(cx, stepper));
+            reply.result(&self.status(cx, stack, stepper, false));
         }
         let now = Instant::now();
         self.freeze_holds(cx, stepper, now);
@@ -704,7 +709,9 @@ impl Api {
                     ticks: stepper.ticks,
                     ..pressed
                 }),
-                None => holding.reply.result(&self.status(cx, stepper)),
+                None => holding
+                    .reply
+                    .result(&self.status(cx, stack, stepper, false)),
             }
         }
         let answered = cx.assets_answered();
@@ -726,7 +733,7 @@ impl Api {
             .extract_if(.., |(_, ticket, _)| stack.offered_is_done(*ticket));
         for (reply, ticket, offer) in applied.collect::<Vec<_>>() {
             if let Some((ticks, done)) = stack.offered(ticket) {
-                self.answer_done(reply, &offer, ticks, done);
+                self.answer_done(reply, offer, ticks, done);
             }
         }
         let mut quit = false;
@@ -827,7 +834,14 @@ impl Api {
                 | Call::FitSound { .. }
                 | Call::RefineSound { .. }
                 | Call::Cells
-                | Call::Edits(..) => self.answer_read(cx, stack, stepper, call, paused, reply),
+                | Call::Edits(..) => self.answer_read(
+                    cx,
+                    stack,
+                    stepper,
+                    call,
+                    (paused, grant.has(&Capability::View)),
+                    reply,
+                ),
                 Call::Snapshot { .. } => {
                     quit = self.answer_snapshot(cx, stack, stepper, call, reply, decision);
                 }
@@ -871,14 +885,16 @@ impl Api {
                 let message = "the game is stopped, and runs no ticks until `play`";
                 reply.send(Err(Failure::new(codes::API_STOPPED, message)));
             }
-            Call::Status => reply.result(&self.status(cx, stepper)),
+            Call::Status => {
+                reply.result(&self.status(cx, stack, stepper, grant.has(&Capability::View)))
+            }
             Call::Pause => {
                 stepper.pause();
-                reply.result(&self.status(cx, stepper));
+                reply.result(&self.status(cx, stack, stepper, false));
             }
             Call::Resume => {
                 stepper.resume();
-                let status = self.status(cx, stepper);
+                let status = self.status(cx, stack, stepper, false);
                 for (waiting, _) in self.steps.drain(..) {
                     waiting.result(&status);
                 }
@@ -889,7 +905,7 @@ impl Api {
                     stack.play(cx, stepper.ticks);
                     stepper.play();
                 }
-                reply.result(&self.status(cx, stepper));
+                reply.result(&self.status(cx, stack, stepper, false));
             }
             Call::Stop => match stack.refuses_stop() {
                 Some(why) => {
@@ -900,11 +916,11 @@ impl Api {
                     if !stepper.stopped() {
                         self.stop(cx, stack, stepper);
                     }
-                    reply.result(&self.status(cx, stepper));
+                    reply.result(&self.status(cx, stack, stepper, false));
                 }
             },
             Call::Scene(scene) => match self.scene(cx, stack, stepper, scene) {
-                Ok(()) => reply.result(&self.status(cx, stepper)),
+                Ok(()) => reply.result(&self.status(cx, stack, stepper, false)),
                 Err(error) => reply.send(Err(failure(&error))),
             },
             Call::Step(ticks) => {
@@ -1237,7 +1253,7 @@ impl Api {
         stack: &Stack,
         stepper: &Stepper,
         call: Call,
-        paused: bool,
+        (paused, view): (bool, bool),
         reply: Reply,
     ) {
         let world = cx.world();
@@ -1263,14 +1279,27 @@ impl Api {
                 );
             }
             Call::Entity(id, children) => reply.send(match id.resolve(world) {
-                Ok(id) => entity(world, cx.meshes(), id, children),
+                Ok(id) => entity(
+                    world,
+                    cx.meshes(),
+                    id,
+                    children,
+                    Some(&self.observation(cx, stack, stepper, view)),
+                ),
                 Err(error) => Err(failure(&error)),
             }),
             Call::Get {
                 id,
                 component,
                 path,
+                context,
             } => reply.send(match id.resolve(world) {
+                Ok(id) if context => field(world, id, &component, &path).map(|value| {
+                    let observation = self.observation(cx, stack, stepper, view);
+                    let context =
+                        serde_json::to_string(&observation).expect("an observation serializes");
+                    format!(r#"{{"id":"{id}","value":{value},"observation":{context}}}"#)
+                }),
                 Ok(id) => field(world, id, &component, &path),
                 Err(error) => Err(failure(&error)),
             }),
@@ -1279,7 +1308,10 @@ impl Api {
                 component,
                 path,
             } => match explain::field(cx, stepper.ticks, &id, component, path) {
-                Ok(answer) => reply.result(&answer),
+                Ok(mut answer) => {
+                    answer.observation = Some(self.observation(cx, stack, stepper, view));
+                    reply.result(&answer);
+                }
                 Err(error) => reply.send(Err(error)),
             },
             Call::Types(asked) => match json::describe(world, &asked) {
@@ -1735,6 +1767,9 @@ impl Api {
     /// The answer is how the restart went and the ticks the restored run goes on from, or why it
     /// failed. A failure waits for the answer to be written, because the run ends after it.
     pub(crate) fn restarted(&mut self, done: Result<gg_api::Restarted>, ticks: u64) {
+        if done.is_ok() {
+            self.patches += 1;
+        }
         let Some(mut reply) = self.restart_reply.take() else {
             return;
         };
@@ -1771,7 +1806,7 @@ impl Api {
                 Err(table) => {
                     let patched = stack.patch(table, stepper.ticks);
                     let done = patched.map(|()| Done::Applied(Vec::new()));
-                    self.answer_done(reply, &Offer::Patch, stepper.ticks, done);
+                    self.answer_done(reply, Offer::Patch, stepper.ticks, done);
                 }
             },
             Call::Apply(asked) if asked.play && stepper.stopped() => {
@@ -1780,7 +1815,10 @@ impl Api {
                 reply.send(Err(Failure::new(codes::API_STOPPED, message)));
             }
             Call::Apply(mut asked) => {
-                if let Err(error) = edits::check_expected(cx, stack, &mut asked) {
+                if let Err(error) = self
+                    .guard(cx, stack, &asked)
+                    .and_then(|()| edits::check_expected(cx, stack, &mut asked))
+                {
                     reply.send(Err(error));
                     return;
                 }
@@ -1788,8 +1826,20 @@ impl Api {
                     operations: given,
                     gesture,
                     play,
+                    preview,
+                    if_revision,
                     ..
                 } = asked;
+                if preview {
+                    let result = operations(cx.world(), given)
+                        .and_then(|ops| self.preview(cx, stepper.ticks, client, ops, play));
+                    match result {
+                        Ok(preview) => reply.result(&preview),
+                        Err(error) => reply.send(Err(error)),
+                    }
+                    return;
+                }
+                let before = self.stamp(cx);
                 // Assets the edit's values name are loaded first, like a scene's are.
                 let named = assets_named(cx.world(), &given);
                 cx.load_named(named, false);
@@ -1814,7 +1864,19 @@ impl Api {
                         };
                         let offered = stack.offer(cx, edit, play);
                         let not_kept = stack.take_not_kept().map(|error| failure(&error));
+                        let change = (if_revision.is_some()
+                            && matches!(offered, crate::layer::Offered::Now(Ok(_))))
+                        .then(|| {
+                            Box::new(self.committed(
+                                cx,
+                                stepper.ticks,
+                                client,
+                                before,
+                                play || not_kept.is_some(),
+                            ))
+                        });
                         let offer = Offer::Apply {
+                            change,
                             author: client[..client.floor_char_boundary(64)].to_owned(),
                             operation,
                             count,
@@ -1882,6 +1944,8 @@ impl Api {
         self.finish_trial(cx, stack, stepper, Some("the game stopped"));
         if let Some(ticks) = stack.stop(cx) {
             stepper.jump_to(ticks);
+        } else {
+            cx.dev.advance_edit(false);
         }
         stepper.stop();
         let message = "the game stopped before the ticks ran: its world is the world as edited";
@@ -1978,10 +2042,11 @@ impl Api {
 
     /// The game as the answering frame starts, with the open scene of the world as edited and
     /// whether it's unsaved ([`scene_files::unsaved`]).
-    fn status(&self, cx: &mut Context, stepper: &Stepper) -> Status {
+    fn status(&self, cx: &mut Context, stack: &Stack, stepper: &Stepper, view: bool) -> Status {
         let unsaved = scene_files::unsaved(cx, stepper.ticks);
         let entities = cx.world().entities(None);
         Status {
+            observation: Some(self.observation(cx, stack, stepper, view)),
             ticks: stepper.ticks,
             paused: stepper.paused(),
             stopped: stepper.stopped(),

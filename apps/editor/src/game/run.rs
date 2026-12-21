@@ -242,6 +242,8 @@ impl Game {
         self.statusing = false;
         self.polled = None;
         self.run_at = 0;
+        self.scene_generation = None;
+        self.reload_error = None;
         self.listing = Listing::default();
     }
 
@@ -401,6 +403,29 @@ impl Game {
     /// paused or stopped. The last two are taken as [`take_run`](Self::take_run) says, unless a
     /// frame of the view said how the game runs as of later.
     fn take_status(&mut self, status: &Status) {
+        if let Some(seen) = &status.observation {
+            self.view.link.observe(seen);
+            self.viewport_sync.observed(seen.viewport);
+            if self
+                .scene_generation
+                .is_some_and(|old| old != seen.scene_generation)
+            {
+                // Picks on another connection can still answer after even a same-file open.
+                self.view.asked = None;
+                self.view.hover = Default::default();
+                self.hovering = None;
+                self.dropping = None;
+                self.pixel_reading = None;
+                self.framing = None;
+                self.took_pick = None;
+            }
+            self.scene_generation = Some(seen.scene_generation);
+            self.reload_error = seen
+                .reload
+                .as_ref()
+                .filter(|reload| status.scene.as_ref() == Some(&reload.path))
+                .and_then(|reload| reload.error.clone());
+        }
         self.scene.clone_from(&status.scene);
         self.unsaved = status.unsaved;
         self.window = status.window;

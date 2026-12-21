@@ -79,6 +79,10 @@ pub(crate) struct Stack {
     /// come from its snapshot, which is the session's, rather than from its files.
     #[cfg(feature = "dev")]
     in_place: bool,
+    /// A restart in place keeps the API connections. Their counters stay with the stack
+    /// while the context drops, without crossing into a snapshot for another run.
+    #[cfg(feature = "dev")]
+    counts: Option<super::RevisionCounts>,
     /// The refusal, `play.not_kept`, of the last edit [`offer`](Self::offer) applied, where the
     /// playing copy took it and the world as edited didn't. Its answer takes it.
     #[cfg(feature = "dev")]
@@ -275,6 +279,7 @@ impl Stack {
     /// [`Lockstep::tearing_down`]: crate::net::Lockstep::tearing_down
     #[cfg(feature = "dev")]
     pub(crate) fn tearing_down(&mut self, cx: &mut Context) {
+        self.counts = Some(cx.dev.counts);
         if let Some(Session::Peer(peer)) = &mut self.ticking.net {
             let given = cx.dev.given.take().unwrap_or_default();
             let given = given.into_iter().map(|(path, name)| (name, path)).collect();
@@ -874,6 +879,7 @@ impl Stack {
                     && !missing.is_empty()
                     && let Err(error) = cx.world().scene_loads(&text)
                 {
+                    cx.note_scene_reload(&author, Some(error.code()));
                     gg_core::log_warn!(
                         error,
                         path = author,
@@ -886,8 +892,11 @@ impl Stack {
             }
             _ => {
                 let edit = &mut |cx: &mut Context, edit| self.edit(cx, edit);
-                let took = crate::scene_files::apply_save(cx, edit, &author, text.clone());
-                crate::scene_files::pass_save(cx, &author, text, took.is_ok());
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "`apply_save` logs and records the refusal"
+                )]
+                let _ = crate::scene_files::apply_save(cx, edit, &author, text);
             }
         }
     }
@@ -1083,6 +1092,10 @@ impl Stack {
         serves: bool,
     ) -> Result<(u64, bool)> {
         let _zone = gg_core::zone!();
+        #[cfg(feature = "dev")]
+        if let Some(counts) = self.counts.take() {
+            cx.dev.counts = counts;
+        }
         // A joiner's or a client's snapshot holds its host's or server's world, saves included.
         // So does a snapshot that says so, as of a run whose game's menu joined, restored alone.
         self.took_world |= self.joins() || snapshot.took;
@@ -1267,6 +1280,7 @@ impl Stack {
             played: Vec::new(),
             queued: self.queued(),
         });
+        cx.dev.advance_edit(false);
         info!(ticks, entities, "Playing a copy of the world as edited");
     }
 
@@ -1292,6 +1306,9 @@ impl Stack {
         cx.scene.scenes.cached = edited.cached;
         cx.scene.scenes.open = edited.open;
         cx.scene.scenes.changed();
+        // The serial is the same as before play. A guard from then must still expire.
+        cx.dev.advance_edit(false);
+        cx.forget_closed_reload();
         // The seen scene is the world as edited's, like its scene files and open scene.
         cx.seen_scene();
         cx.resync_cell_assets();
@@ -1344,6 +1361,8 @@ impl Stack {
         drop(log);
         cx.world.renew();
         cx.scene.authors = Authors::default();
+        cx.dev.advance_edit(true);
+        cx.dev.reload = None;
         cx.scene.scenes.changed();
         cx.script.hosts.migrate(&mut cx.world);
         // What the layers queued for the world as edited goes with it, pushed since or not.

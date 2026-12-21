@@ -58,6 +58,8 @@ gg_diag::codes! {
     API_SESSION = "api.session";
     /// `fit_sound` can't write the sound file it fitted.
     API_SOUND_FILE = "api.sound_file";
+    /// The world, code or author edits changed after a client read its revision.
+    API_STALE_REVISION = "api.stale_revision";
     /// A guarded edit found a different value or world.
     API_STALE_VALUE = "api.stale_value";
     /// The tool API's server can't start: no listener, no session file or no thread.

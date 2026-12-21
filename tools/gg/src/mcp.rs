@@ -801,7 +801,11 @@ const TOOLS: &[Tool] = &[
         name: "get",
         description: "A component's value, or its field at a path, such as `translation.x` or \
                       `rect[1]`.",
-        properties: field,
+        properties: || {
+            let mut properties = field();
+            properties["context"] = json!({"type": "boolean", "description": "Return id, value and observation including the edit revision"});
+            properties
+        },
         required: &["id", "component"],
     },
     Tool {
@@ -990,7 +994,7 @@ const TOOLS: &[Tool] = &[
                                 \"in_place\"?}}, {\"unlink\": {\"id\"}}, {\"revert\": {\"id\", \
                                 \"component\", \"path\"?}}. Values are JSON as `entity` shows \
                                 them; a struct missing fields takes their defaults",
-            }, "play": play(), "expect": expected()})
+            }, "play": play(), "expect": expected(), "if_revision": revision(), "preview": preview()})
         },
         required: &["operations"],
     },
@@ -1022,6 +1026,8 @@ const TOOLS: &[Tool] = &[
                 "path": {"type": "string", "default": ""},
                 "value": {"description": "As `entity` shows values"},
                 "expect": expected(),
+                "if_revision": revision(),
+                "preview": preview(),
                 "play": play(),
             })
         },
@@ -1200,6 +1206,14 @@ fn observe() -> Value {
         },
         "required": ["entity", "fields"]
     })
+}
+
+fn revision() -> Value {
+    json!({"type":"string", "description":"Require observation.revision on a local edit. Read again on api.stale_revision."})
+}
+
+fn preview() -> Value {
+    json!({"type":"boolean", "description":"Validate on private copies without applying. Needs read and write."})
 }
 
 fn expected() -> Value {
@@ -1842,6 +1856,8 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             call(name, Value::Object(arguments))
         }
         "set" => {
+            let revision = arguments.remove("if_revision");
+            let preview = arguments.remove("preview");
             let expect = arguments.remove("expect");
             let play = match arguments.remove("play") {
                 None | Some(Value::Null) => false,
@@ -1875,11 +1891,15 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             }
             let mut params = json!({"operations": [{"set": arguments}]});
             if let Some(expect) = expect {
-                serde_json::from_value::<gg_api::Expected>(expect.clone()).map_err(|error| {
-                    Failure::new(codes::GG_ARGS, format!("invalid `expect`: {error}"))
-                })?;
                 params["expect"] = expect;
             }
+            if let Some(revision) = revision {
+                params["if_revision"] = revision;
+            }
+            if let Some(preview) = preview {
+                params["preview"] = preview;
+            }
+            validate_api_args("apply", params.as_object().expect("an apply is an object"))?;
             // `play` is left out unless true, because an older game's API refuses it.
             if play {
                 params["play"] = json!(true);
@@ -2425,7 +2445,13 @@ mod tests {
             ("entities", "entities", fields!(gg_api::Entities), &[], &[]),
             ("entity", "entity", fields!(gg_api::Entity), &[], &[]),
             ("get", "get", fields!(gg_api::Field), &[], &[]),
-            ("explain", "explain", fields!(gg_api::Field), &[], &[]),
+            (
+                "explain",
+                "explain",
+                fields!(gg_api::Field),
+                &["context"],
+                &[],
+            ),
             ("types", "types", fields!(gg_api::Describe), &[], &[]),
             ("assets", "assets", fields!(gg_api::Assets), &[], &[]),
             // The game names the file. Only the supervisor can hold the frame for a quit.
@@ -2446,7 +2472,13 @@ mod tests {
                 &[],
             ),
             // `set` is an `apply` of one `set` operation, and `play` is the apply's.
-            ("set", "apply", set_fields(), &[], &["play", "expect"]),
+            (
+                "set",
+                "apply",
+                set_fields(),
+                &[],
+                &["play", "expect", "if_revision", "preview"],
+            ),
             ("undo", "undo", fields!(gg_api::Undo), &[], &[]),
             ("redo", "redo", fields!(gg_api::Undo), &[], &[]),
             ("edits", "edits", fields!(gg_api::Edits), &[], &[]),

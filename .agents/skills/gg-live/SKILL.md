@@ -52,6 +52,21 @@ The game plays a copy of the world as edited.
 - `--play` on `gg set` or `gg apply` changes only the copy. Use it for a test's setup, such as a
   health of 0 to see an end screen.
 
+### Editing alongside another author
+
+1. Read `gg get --context ENTITY Component.field` for the ID, value and `observation` together.
+   `gg explain` and `gg status` give the same context. A scene reload with a `reload.error`
+   leaves the last good scene in use.
+2. In a local game, try `gg set` or `gg apply` with `--preview --if-revision REV` using
+   `observation.revision`. Check the worlds and fields in `change`. A preview uses loaded assets
+   and reserves no IDs.
+3. Repeat without `--preview`. On `api.stale_revision`, read again and reconsider the edit.
+   Ticks can change a field at the same revision, so use `--expect` too for such a field.
+
+Before judging the picture, compare `revision`, `ticks` and `viewport` in `observation.frame`
+with those in `observation`. The last frame can still show the previous camera or edit.
+See `gg help status` for what the frame tells you.
+
 ### Testing a change in local play
 
 1. Use `gg explain ENTITY Component.field` to find its ID, live and authored values, default

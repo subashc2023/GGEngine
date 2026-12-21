@@ -548,6 +548,17 @@ impl Log {
         self.done.back().map(|entry| entry.operations.as_slice())
     }
 
+    /// The writes undo checks, including implicit clears and exclusions.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn undoable_fields(&self) -> impl Iterator<Item = (super::EntityId, &str, &str)> {
+        self.done
+            .back()
+            .into_iter()
+            .flat_map(|entry| &entry.fields)
+            .map(|(field, _)| (field.entity, field.component.as_ref(), field.path.as_str()))
+    }
+
     /// The operations of the edit [`redo`](Self::redo) redoes next.
     pub fn redoable(&self) -> Option<&[Operation]> {
         self.undone.last().map(|entry| entry.operations.as_slice())

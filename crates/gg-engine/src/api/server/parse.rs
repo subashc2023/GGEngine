@@ -138,6 +138,7 @@ pub(super) enum Call {
     },
     Entity(Subject, Option<usize>),
     Get {
+        context: bool,
         id: Subject,
         component: String,
         path: String,
@@ -420,6 +421,19 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
         "apply" => {
             let mut apply: Apply = take(method, params)?;
             let operations = &mut apply.operations;
+            if apply.preview && apply.gesture.is_some() {
+                return Err(bad_params(method, "takes no gesture with a preview"));
+            }
+            if apply
+                .if_revision
+                .as_ref()
+                .is_some_and(|r| r.is_empty() || r.len() > 80)
+            {
+                return Err(bad_params(method, "takes a revision of 1 to 80 bytes"));
+            }
+            if (apply.preview || apply.if_revision.is_some()) && operations.is_empty() {
+                return Err(bad_params(method, "needs operations to preview or guard"));
+            }
             if let Some(expected) = &apply.expect {
                 if !matches!(&operations[..], [gg_api::Operation::Set { .. }]) {
                     return Err(bad_params(method, "takes exactly one `set` with `expect`"));
@@ -920,6 +934,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
         }
         "get" | "explain" => {
             let Field {
+                context,
                 id,
                 mut component,
                 mut path,
@@ -927,6 +942,9 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             split_field(&mut component, &mut path);
             let id = Subject::of(&id);
             if method == "explain" {
+                if context {
+                    return Err(bad_params(method, "always includes context"));
+                }
                 Call::Explain {
                     id,
                     component,
@@ -934,6 +952,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 }
             } else {
                 Call::Get {
+                    context,
                     id,
                     component,
                     path,

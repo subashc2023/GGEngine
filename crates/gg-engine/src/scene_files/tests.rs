@@ -195,6 +195,7 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     // A first look sees it as loaded, applying nothing.
     look_now(&mut cx, &mut stack);
     assert_eq!(cx.scene.authors.logs(cx.world()).count(), 0);
+    assert!(cx.dev.reload.is_none());
     let moved = Transform {
         translation: DVec3::new(1.0, 2.0, 3.0),
         ..Transform::IDENTITY
@@ -213,16 +214,24 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
         .collect();
     assert_eq!(logs, ["scenes/level.ron"]);
     assert_eq!(&*cx.scene.scenes.files[0].text, new);
+    assert_eq!((cx.dev.counts.edits, cx.dev.counts.authored), (1, 1));
     let undo = Edit::Undo {
         author: "scenes/level.ron".to_owned(),
         force: false,
     };
-    stack.edit(&mut cx, undo).expect("undone");
+    client(&mut cx, &mut stack, undo);
+    let before = (cx.dev.counts.edits, cx.dev.counts.authored);
+    assert_eq!(before, (2, 2));
     assert_eq!(at(&cx), Transform::IDENTITY);
     // Broken, it changes nothing. Fixed, it's compared with the file as last applied, which the
     // undo didn't change. So the world stays as it is except for what the save changes.
     save(&path, "(entities: {", 4);
     look_now(&mut cx, &mut stack);
+    let failed = cx.dev.reload.as_ref().expect("a refusal");
+    assert_eq!(failed.path, "scenes/level.ron");
+    assert_eq!(failed.attempt, 2);
+    assert_eq!(failed.error.as_deref(), Some("scene.syntax"));
+    assert_eq!((cx.dev.counts.edits, cx.dev.counts.authored), before);
     assert_eq!(at(&cx), Transform::IDENTITY);
     assert_eq!(&*cx.scene.scenes.files[0].text, new);
     let turned = Transform {
@@ -232,6 +241,9 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     file.insert(a, turned).expect("alive");
     save(&path, &file.save_scene(&[a]).expect("saved"), 6);
     look_now(&mut cx, &mut stack);
+    let fixed = cx.dev.reload.as_ref().expect("applied");
+    assert_eq!((fixed.attempt, fixed.error.as_ref()), (3, None));
+    assert_eq!((cx.dev.counts.edits, cx.dev.counts.authored), (3, 3));
     assert_eq!(
         at(&cx),
         Transform {
@@ -537,7 +549,10 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
         (x(cx.world(), id), x(held(cx), id))
     };
     let both = |cx: &Context| (x(cx.world(), id), x(held(cx), id));
+    let revisions = |cx: &Context| (cx.dev.counts.edits, cx.dev.counts.authored);
+    assert_eq!(revisions(&cx), (1, 0), "play");
     apply(&mut cx, &mut stack, "gg", vec![set_x(id, 2.0)]);
+    assert_eq!(revisions(&cx), (2, 1), "one edit in both worlds");
     play(&mut cx, &mut stack, 7.0);
     assert_eq!(both(&cx), (7.0, 2.0));
     // The world as edited's last edit's operations.
@@ -545,6 +560,7 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
     assert_eq!(step(&mut cx, &mut stack, true), (7.0, 2.0));
     assert_eq!(step(&mut cx, &mut stack, true), (2.0, 2.0));
     assert_eq!(step(&mut cx, &mut stack, false), (7.0, 2.0));
+    assert_eq!(revisions(&cx), (7, 1), "five steps in the copy");
     open_scene::save(&mut cx, None, false).expect("saved");
     let text = fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read");
     let mut saved = World::seeded(3);
@@ -561,12 +577,14 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
     assert_eq!(step(&mut cx, &mut stack, true), (7.0, 2.0));
     assert_eq!(step(&mut cx, &mut stack, true), (2.0, 2.0));
     assert_eq!(step(&mut cx, &mut stack, true), (0.0, 0.0));
+    assert_eq!(revisions(&cx), (11, 4), "the copy's undo stayed there");
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert!(
         !codes.iter().any(|code| code == "play.not_kept"),
         "{codes:?}"
     );
     assert_eq!(stack.stop(&mut cx), Some(0));
+    assert_eq!(revisions(&cx), (12, 4), "stop");
     assert_eq!(x(cx.world(), id), 0.0);
 }
 
@@ -1173,6 +1191,18 @@ fn a_save_is_refused_what_would_lose_an_edit_and_saves_as_another_file() {
     save(&other, "(entities: {})\n", 0);
     cx.load_scene_file(&other).expect("loaded");
     look_now(&mut cx, &mut stack);
+    let original = fs::read(&main).expect("read");
+    fs::write(&main, [0xff]).expect("invalid UTF-8");
+    look_now(&mut cx, &mut stack);
+    let failed = cx.dev.reload.as_ref().expect("failed read");
+    assert_eq!(failed.error.as_deref(), Some("scene.file"));
+    let refused = open_scene::save(&mut cx, None, false).expect_err("an unreadable edit");
+    assert_eq!(refused.code(), "scene.changed");
+    assert_eq!(fs::read(&main).expect("read"), [0xff]);
+    fs::write(&main, original).expect("restored");
+    look_now(&mut cx, &mut stack);
+    assert_eq!(cx.dev.reload.as_ref().expect("recovered").error, None);
+    assert_eq!(cx.dev.counts.edits, 0, "the same text came back");
     // An agent's edit to the file, which the watch hasn't looked at.
     let a = file.entity(ids[0]).expect("alive");
     file.insert(
@@ -1199,7 +1229,10 @@ fn a_save_is_refused_what_would_lose_an_edit_and_saves_as_another_file() {
     let watched = open_scene::save(&mut cx, Some(to), false).expect_err("another's");
     assert_eq!(watched.code(), "scene.watched", "{watched}");
     let to = resolve(&cx, "scenes/copy.ron").expect("in the scenes folder");
+    let revision = cx.dev.counts.edits;
     open_scene::save(&mut cx, Some(to), false).expect("saved as");
+    assert_ne!(cx.dev.counts.edits, revision);
+    assert!(cx.dev.reload.is_none(), "the old file is no longer open");
     let copy = dir.0.join("scenes").join("copy.ron");
     assert_eq!(crate::ecs::read_scene(&copy).expect("read"), edited);
     assert_eq!(open_scene::title(&cx), Some("scenes/copy.ron"));
@@ -1950,6 +1983,9 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
     apply(&mut cx, &mut stack, "agent", vec![set_x(ids[0], 6.0)]);
     assert!(cx.scene.scenes.open.edited);
     let text = cx.scene.scenes.files[0].text.to_string();
+    save(&dir.0.join("scenes/main.ron"), "(entities: {", 2);
+    look_now(&mut cx, &mut stack);
+    assert!(cx.scene.scenes.open.edited, "a refused save keeps the mark");
     let applied = super::apply_save(
         &mut cx,
         &mut |cx, edit| cx.apply_edit(edit),
@@ -1961,6 +1997,7 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
     apply(&mut cx, &mut stack, "agent", vec![set_x(ids[0], 8.0)]);
     open_scene::new(&mut cx, &mut stack).expect("emptied");
     assert!(!cx.scene.scenes.open.edited, "New clears it");
+    assert!(cx.dev.reload.is_none(), "the old file's reload is past");
 }
 
 /// The world's own entity in [`world_project`]'s start scene, beside its `Cells`.

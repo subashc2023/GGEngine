@@ -170,7 +170,7 @@ impl Game {
                 self.view.toolbar.set_world_camera(false);
             }
         }
-        self.viewport_sync.drew(frame.viewport_revision);
+        self.viewport_sync.observed(frame.viewport_revision);
     }
 
     /// Where the view shows the game's last frame, in the main window's pixels, with the view at

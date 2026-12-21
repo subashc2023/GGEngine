@@ -233,6 +233,7 @@ fn status(stopped: bool, paused: bool) -> Result<Value, Failure> {
 /// `frames`.
 fn status_in(frames: u64, stopped: bool, paused: bool) -> Result<Value, Failure> {
     let status = Status {
+        observation: None,
         ticks: 0,
         paused,
         stopped,
@@ -256,6 +257,7 @@ fn status_in(frames: u64, stopped: bool, paused: bool) -> Result<Value, Failure>
 /// Its open scene's file is `scene`, and it has unsaved edits if `unsaved`.
 fn scene_status(scene: Option<&str>, unsaved: bool) -> Result<Value, Failure> {
     let status = Status {
+        observation: None,
         ticks: 0,
         paused: false,
         stopped: true,
@@ -1769,6 +1771,74 @@ fn another_project_opens_as_a_close_goes() {
     assert!(text.contains("the editor closes"), "{text}");
     game.answer(Choice::DontSave);
     assert_eq!(game.event(&mut cx, &close), ControlFlow::Continue(()));
+}
+
+#[test]
+fn status_reports_a_failed_reload_and_a_camera_override_before_the_next_frame() {
+    let (mut game, ends) = serving();
+    let mut cx = Context::seeded(1);
+    game.stopped = true;
+    game.view.toolbar.set_world_camera(true);
+    game.update(&mut cx, Duration::ZERO);
+    assert!(viewports(&ends).is_empty());
+    let file = "scenes/main.ron";
+    let mut status = scene_status(Some(file), false).expect("scene");
+    status["observation"] = json!({
+        "run":1,"generation":1,"scene_generation":1,"world":"stopped","ticks":0,
+        "scene":file,"revision":"first","guarded":true,"authored":0,"code":0,"viewport":1,
+        "reload":{"attempt":1,"path":file,"error":"scene.syntax"}
+    });
+    let mut report = |game: &mut Game, status: &Value| {
+        ends.answer
+            .send(("status".to_owned(), Ok(status.clone())))
+            .expect("sent");
+        game.update(&mut cx, Duration::ZERO);
+    };
+    report(&mut game, &status);
+    assert_eq!(
+        game.scene_label().as_deref(),
+        Some("main.ron (reload failed)")
+    );
+    assert_eq!(game.reload_error.as_deref(), Some("scene.syntax"));
+    assert_eq!(
+        viewports(&ends),
+        [ViewportSettings::default()],
+        "read the override"
+    );
+    let camera = gg_api::Viewpoint {
+        position: [3.0, 7.0, 5.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        projection: gg_api::Projection::Orthographic {
+            height: 4.0,
+            near: -40.0,
+            far: 40.0,
+        },
+    };
+    let viewport = json!({
+        "viewpoint":camera, "by":{"viewpoint":"agent"}, "revision":1, "run":1
+    });
+    ends.answer
+        .send(("viewport".to_owned(), Ok(viewport)))
+        .expect("sent");
+    status["observation"]["reload"] = json!({"attempt":2,"path":file});
+    report(&mut game, &status);
+    assert_eq!(game.scene_label().as_deref(), Some("main.ron"));
+    assert_eq!(
+        game.view.camera.viewpoint().position.truncate(),
+        DVec2::new(3.0, 7.0)
+    );
+    game.view.asked = Some(7);
+    status["observation"]["scene_generation"] = json!(2);
+    status["observation"]["generation"] = json!(2);
+    report(&mut game, &status);
+    assert_eq!(
+        game.view.asked, None,
+        "old pick discarded on same-file reopen"
+    );
+    assert_eq!(
+        game.view.camera.viewpoint().position.truncate(),
+        DVec2::new(3.0, 7.0)
+    );
 }
 
 /// A viewport's part goes to the game only as the user changes it.

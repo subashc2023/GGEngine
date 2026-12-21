@@ -5469,6 +5469,16 @@ fn restore_migrates_luau_component_schemas_in_held_edited_world() {
     let id = cx.world().id(entity).expect("id");
 
     stack.play(&mut cx, 0);
+    let script = "counter.luau";
+    let changed = "local Counter = gg.declare(\"Counter\", { a = 2 })\nreturn Counter\n";
+    stack.offer_script(&mut cx, script.to_owned(), changed.to_owned());
+    let before = cx.dev.counts;
+    assert_eq!(before.scripts, 1);
+    stack.offer_script(&mut cx, script.to_owned(), "local Counter = (".to_owned());
+    assert_eq!(
+        cx.dev.counts, before,
+        "a refused script changed no revision"
+    );
     let edited = cx.dev.edited.as_ref().expect("held");
     let held = Run::Held {
         world: Box::new(edited.world.clone()),
@@ -5492,6 +5502,7 @@ fn restore_migrates_luau_component_schemas_in_held_edited_world() {
     };
     let text = snapshot::write(&of, &held, "Tested", &["Scripted"], 0).expect("snapshot written");
     let snapshot = Snapshot::parse(text, "kept".to_owned(), "Tested").expect("snapshot parsed");
+    crate::restart::Restart::tear_down(&mut stack, &mut cx);
 
     // Update the script on disk (adding field `b`), and also reload during `Layer::restored`
     // (adding field `c` after `Stack::restore` cloned `loaded` for `restore_held`).
@@ -5507,10 +5518,15 @@ fn restore_migrates_luau_component_schemas_in_held_edited_world() {
         scripts: crate::Scripts::new().expect("vm"),
         reload_on_restore: Some(v3.to_owned()),
     });
+    stack.take_layers(restored_stack);
     let mut restored_cx = Context::seeded(2).root(dir.0.clone());
-    restored_stack
+    stack
         .restore(&mut restored_cx, &snapshot, true)
         .expect("restored");
+    let after = restored_cx.dev.counts;
+    assert_eq!(after.scripts, before.scripts + 1);
+    assert_eq!(after.edits, before.edits + 1);
+    assert_eq!(after.authored, before.authored + 1);
 
     let held = &restored_cx.dev.edited.as_ref().expect("held").world;
     let at = held.entity(id).expect("entity in held world");

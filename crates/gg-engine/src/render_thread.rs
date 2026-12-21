@@ -10,6 +10,10 @@
 use std::any::Any;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
+#[cfg(feature = "dev")]
+use std::sync::Arc;
+#[cfg(feature = "dev")]
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
 #[cfg(not(target_os = "windows"))]
 use std::sync::mpsc::{Receiver, SyncSender};
@@ -117,6 +121,7 @@ pub(crate) struct Extracted {
 #[cfg(feature = "dev")]
 #[derive(Default)]
 pub(crate) struct ExtractedDev {
+    output: Option<Outcome>,
     /// Whether the frame reads the game's view back, for the tool API's captures.
     pub(crate) capture: bool,
     /// An ID to read with the capture, in view pixels. Extraction gives it a fresh ticket.
@@ -143,6 +148,44 @@ pub(crate) struct ExtractedDev {
     pub(crate) list_images: bool,
     /// The images listed ([`Renderer::images`]).
     pub(crate) images: Option<Vec<gg_renderer::FrameImage>>,
+}
+
+/// One frame travels to the renderer at a time. The API can read its result without waiting.
+///
+/// The channel returns the previous frame before `submit` resets the byte. No other data
+/// travels with this byte, so a relaxed load suffices.
+#[cfg(feature = "dev")]
+#[derive(Clone, Default)]
+pub(crate) struct Outcome(Arc<AtomicU8>);
+
+#[cfg(feature = "dev")]
+impl Outcome {
+    pub(crate) fn submit(&self, frame: &mut Extracted) {
+        frame.dev.output.get_or_insert_with(|| self.clone());
+        self.0.store(0, Ordering::Relaxed);
+    }
+
+    fn finish(&self, rendered: &thread::Result<Rendered>) {
+        let result = rendered
+            .as_ref()
+            .ok()
+            .and_then(|r| r.presented.as_ref().ok());
+        let output = match result {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 3,
+        };
+        self.0.store(output, Ordering::Relaxed);
+    }
+
+    pub(crate) fn read(&self) -> gg_api::FrameOutput {
+        match self.0.load(Ordering::Relaxed) {
+            0 => gg_api::FrameOutput::Submitted,
+            1 => gg_api::FrameOutput::Rendered,
+            2 => gg_api::FrameOutput::Skipped,
+            _ => gg_api::FrameOutput::Failed,
+        }
+    }
 }
 
 /// The client a game's view is published to, as the tool API's `view` asked.
@@ -721,9 +764,12 @@ fn serve<R: Render>(handed: &mpsc::Receiver<Box<Trip<R>>>, back: &SyncSender<Box
         } = &mut *trip;
         // Unwinding drops nothing of the trip, and the trip goes back as usual. The panic resumes
         // on the main thread, and the main thread drops the renderer.
-        *rendered = Some(panic::catch_unwind(AssertUnwindSafe(|| {
-            renderer.render(frame)
-        })));
+        let result = panic::catch_unwind(AssertUnwindSafe(|| renderer.render(frame)));
+        #[cfg(feature = "dev")]
+        if let Some(output) = &frame.dev.output {
+            output.finish(&result);
+        }
+        *rendered = Some(result);
         if let Err(mpsc::SendError(trip)) = back.send(trip) {
             // This happens only if the main thread let go without taking the renderer back. It
             // never does. Even so, the trip isn't dropped here, because a window's last reference
@@ -765,9 +811,9 @@ mod tests {
     /// A renderer stand-in that renders nothing.
     ///
     /// A frame tags itself with its clear color's red. The tag comes back as
-    /// `Rendered::drawn.draws`, and `setting` comes back in `instances`. If `failing`, frame 2
-    /// fails and frame 3 panics. It answers each pick in its frame: the ID's low half is the
-    /// pixel's column, and the high half is its row.
+    /// `Rendered::drawn.draws`, and `setting` comes back in `instances`. If `failing`, frame 1
+    /// skips, frame 2 fails and frame 3 panics. The answer to a pick has the pixel's column
+    /// in the ID's low half and its row in the high half.
     #[derive(Default)]
     struct Fake {
         setting: usize,
@@ -801,6 +847,7 @@ mod tests {
             });
             frame.picked.extend(answers);
             let presented = match tag {
+                1 if self.failing => Ok(false),
                 2 if self.failing => Err(Error::new(TEST_FAILED, "frame 2 fails")),
                 3 if self.failing => panic!("frame 3 panics"),
                 _ => Ok(true),
@@ -848,6 +895,26 @@ mod tests {
         let (fake, last) = render.stop();
         assert_eq!(last.expect("the last frame").drawn.draws, 5);
         assert_eq!(*fake.rendered.lock().unwrap(), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn the_observed_outcome_is_reset_on_every_handoff() {
+        use gg_api::FrameOutput::{Failed, Rendered, Skipped, Submitted};
+
+        let fake = Fake {
+            failing: true,
+            ..Fake::default()
+        };
+        let mut render = RenderThread::start(fake).expect("the render thread");
+        let outcome = Outcome::default();
+        for (tag, expected) in [Rendered, Skipped, Failed].into_iter().enumerate() {
+            outcome.submit(render.frame_mut());
+            assert_eq!(outcome.read(), Submitted);
+            hand(&mut render, tag);
+            render.take().expect("the frame came back");
+            assert_eq!(outcome.read(), expected);
+        }
     }
 
     /// A renewed renderer publishes the view to the memory its client gave the old one.

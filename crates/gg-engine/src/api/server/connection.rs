@@ -126,7 +126,7 @@ impl Drop for KeyedGuard {
 
 /// What identifies a kept answer in [`Keyed`]: its method, client key, canonical parameters,
 /// whether a method whose answer carries entity names (`pick` or `cast`) includes them, and
-/// whether an `input` caller holds `view` (for `ActionKind::Point` actions).
+/// whether a caller can see a frame or aim a point action.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct KeptKey {
     method: String,
@@ -143,7 +143,9 @@ impl KeptKey {
             key: key.to_owned(),
             params: canonical_params(params),
             names: matches!(method, "pick" | "cast") && grant.reads("Name"),
-            view: method == "input" && grant.has(&Capability::View),
+            view: (matches!(method, "input" | "status" | "entity" | "explain")
+                || (method == "get" && params.get("context") == Some(&Value::Bool(true))))
+                && grant.has(&Capability::View),
         }
     }
 }
@@ -746,7 +748,11 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
             narrowed(&mut needs, &Read(None), reads);
         }
         Call::Apply(gg_api::Apply {
-            operations, expect, ..
+            operations,
+            expect,
+            if_revision,
+            preview,
+            ..
         }) => {
             if !operations.is_empty() {
                 let writes = (operations.iter()).map(|operation| match operation {
@@ -757,6 +763,9 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
                     _ => Write(None),
                 });
                 narrowed(&mut needs, &Write(None), writes.collect());
+            }
+            if if_revision.is_some() || *preview {
+                needs.push(Read(None));
             }
             if expect.is_some()
                 && let [gg_api::Operation::Set { component, .. }] = &operations[..]

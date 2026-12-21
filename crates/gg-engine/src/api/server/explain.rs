@@ -75,6 +75,7 @@ pub(super) fn field(
         .get(&(component.as_str(), path.as_str()))
         .cloned();
     Ok(Explanation {
+        observation: None,
         id: id.to_string(),
         component,
         path,

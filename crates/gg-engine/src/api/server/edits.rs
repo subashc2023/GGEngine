@@ -24,6 +24,7 @@ use crate::{Context, Entity, EntityId, Font, Model, Prefab, Texture, World};
 pub(super) enum Offer {
     /// An `apply`, with the world as edited's refusal of what the playing copy took, if any.
     Apply {
+        change: Option<Box<gg_api::Change>>,
         author: String,
         operation: Option<String>,
         count: usize,
@@ -52,7 +53,7 @@ impl Api {
         ticks: u64,
     ) {
         match offered {
-            Offered::Now(done) => self.answer_done(reply, &offer, ticks, done),
+            Offered::Now(done) => self.answer_done(reply, offer, ticks, done),
             Offered::Later(ticket) => self.offered.push((reply, ticket, offer)),
         }
     }
@@ -61,7 +62,7 @@ impl Api {
     pub(super) fn answer_done(
         &mut self,
         reply: Reply,
-        offer: &Offer,
+        offer: Offer,
         ticks: u64,
         done: Result<Done>,
     ) {
@@ -69,6 +70,7 @@ impl Api {
             (_, Err(error)) => reply.send(Err(failure(&error))),
             (
                 Offer::Apply {
+                    change,
                     author,
                     operation,
                     count,
@@ -88,35 +90,37 @@ impl Api {
                         author,
                         operation,
                         count,
-                        play = *play || not_kept.is_some(),
+                        play = play || not_kept.is_some(),
                         "Applied an edit"
                     );
                     self.edits
                 });
                 reply.result(&Applied {
+                    change: change.map(|change| *change),
                     ticks,
                     entities: made.iter().map(EntityId::to_string).collect(),
                     pid: edit.map(|_| std::process::id()),
                     edit,
-                    not_kept: not_kept.clone(),
+                    not_kept,
                 });
             }
             (Offer::Step { author }, Ok(Done::Stepped(stepped))) => {
                 let edit = stepped.map(|operations| gg_api::Edit {
-                    author: author.clone(),
+                    author,
                     operations: words(&operations),
                 });
                 reply.result(&edit);
             }
-            (Offer::Patch, Ok(_)) => reply.result(&Patched {
-                ticks,
-                restarted: None,
-            }),
-            (Offer::Prefab { path, name }, Ok(Done::Applied(_))) => reply.result(&SavedPrefab {
-                path: path.clone(),
-                name: name.clone(),
-                ticks,
-            }),
+            (Offer::Patch, Ok(_)) => {
+                self.patches += 1;
+                reply.result(&Patched {
+                    ticks,
+                    restarted: None,
+                });
+            }
+            (Offer::Prefab { path, name }, Ok(Done::Applied(_))) => {
+                reply.result(&SavedPrefab { path, name, ticks })
+            }
             (Offer::Apply { .. } | Offer::Prefab { .. }, Ok(Done::Stepped(_))) => {
                 unreachable!("an apply applies")
             }

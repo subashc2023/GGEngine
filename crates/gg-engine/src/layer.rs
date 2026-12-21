@@ -726,6 +726,9 @@ pub(crate) struct DrawingPart {
     lit: light::Lit,
     /// The simulation's time in seconds as the world was last drawn.
     time: f32,
+    /// The source tick count and interpolation fraction. Ticks can run ahead of this frame.
+    #[cfg(feature = "dev")]
+    pub(crate) draw: (u64, f32),
 }
 
 /// A [`Context`]'s part: the world's scene files, the edits of it from outside the layers, and its
@@ -849,6 +852,19 @@ pub(crate) enum Asked {
     Leave,
 }
 
+/// Run-local counters kept across a restart in place, independent of the code's layout.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RevisionCounts {
+    /// Successful changes from outside the simulation, including changes of the world in use.
+    pub(crate) edits: u64,
+    /// Changes that reached the world as edited. A play-only edit leaves this alone.
+    pub(crate) authored: u64,
+    pub(crate) scripts: u64,
+    /// Attempts, including failures. A refused reload leaves the edits unchanged.
+    pub(crate) reloads: u64,
+}
+
 /// What a development build's context keeps for its tools.
 ///
 /// A build without `dev` has a twin that holds nothing. The twin's methods do nothing.
@@ -895,6 +911,8 @@ pub(crate) struct Dev {
     pub(crate) hot_reload: Option<HotReload>,
     /// File reloads and accepted local edits since startup. Either interrupts sampling.
     pub(crate) revisions: u64,
+    pub(crate) counts: RevisionCounts,
+    pub(crate) reload: Option<gg_api::SceneReload>,
     /// The script files the layers loaded, which development builds watch.
     pub(crate) scripts: crate::luau::Files,
     /// The actions the layers share, to check those scripts read.
@@ -951,6 +969,8 @@ impl Dev {
             asset_watch: None,
             hot_reload: None,
             revisions: 0,
+            counts: RevisionCounts::default(),
+            reload: None,
             scripts: crate::luau::Files::default(),
             actions: crate::luau::Known::default(),
             field_uses: HashMap::new(),
@@ -973,6 +993,12 @@ impl Dev {
     /// Sets [`started`](Self::started) to now.
     pub(crate) fn start_frame(&mut self) {
         self.started = std::time::SystemTime::now();
+    }
+
+    /// Counts each change once, even when it passed through a playing copy.
+    pub(crate) fn advance_edit(&mut self, authored: bool) {
+        self.counts.edits += 1;
+        self.counts.authored += u64::from(authored);
     }
 }
 

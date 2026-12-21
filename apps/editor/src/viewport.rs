@@ -50,7 +50,7 @@ pub struct ViewportSync {
     known: Parts,
     by: By,
     revision: u64,
-    drawn: u64,
+    latest: u64,
     /// Per [`Part`], whether the part changed since the last ask, by the user or by following a
     /// part taken.
     changed: [bool; 8],
@@ -66,7 +66,7 @@ impl ViewportSync {
             known: Parts::default(),
             by: By::default(),
             revision: 0,
-            drawn: 0,
+            latest: 0,
             changed: [true; 8],
             asked: None,
         }
@@ -107,10 +107,11 @@ impl ViewportSync {
         }
     }
 
-    /// Notes that a frame drew with viewport `revision`. A revision past the one the editor knows
-    /// makes it read the viewport.
-    pub fn drew(&mut self, revision: u64) {
-        self.drawn = revision;
+    /// A newer viewport in a frame or status makes the editor read it.
+    ///
+    /// A late frame mustn't hide a change the status already saw.
+    pub fn observed(&mut self, revision: u64) {
+        self.latest = self.latest.max(revision);
     }
 
     /// Whether a frame drawn with viewport revision `drawn` drew through the game's own camera, as
@@ -118,7 +119,7 @@ impl ViewportSync {
     ///
     /// It did if all of these hold:
     ///
-    /// - The viewport last read is the frame's, and it has no viewpoint.
+    /// - The viewport last read is the latest observed and the frame's, and it has no viewpoint.
     /// - The editor hasn't changed the viewpoint since.
     /// - The editor hasn't asked to set the viewpoint in a `viewport` request that awaits its
     ///   answer.
@@ -127,6 +128,7 @@ impl ViewportSync {
     pub fn through_games_camera(&self, drawn: u64) -> bool {
         let asked = (self.asked.as_ref()).is_some_and(|viewport| viewport.viewpoint.is_some());
         drawn == self.revision
+            && drawn >= self.latest
             && self.known.viewpoint.is_none()
             && !self.changed[Part::Viewpoint as usize]
             && !asked
@@ -135,8 +137,8 @@ impl ViewportSync {
     /// The `viewport` request to send, while none awaits its answer.
     ///
     /// The request holds the parts changed since the last ask that the game's viewport doesn't hold
-    /// as `wanted`, with their values as wanted now. If no part goes, and a frame drew with a later
-    /// viewport revision than the editor knows, the request is a read, which sets nothing.
+    /// as `wanted`, with their values as wanted now. If no part goes, a newer revision in a
+    /// frame or status triggers a read, setting nothing.
     pub fn ask(&mut self, wanted: &Parts) -> Option<ViewportSettings> {
         if self.asked.is_some() {
             return None;
@@ -162,7 +164,7 @@ impl ViewportSync {
             max_fps: sent(max_fps, &wanted.max_fps, &known.max_fps),
             render_scale: sent(render_scale, &wanted.render_scale, &known.render_scale),
         };
-        if viewport == ViewportSettings::default() && self.drawn <= self.revision {
+        if viewport == ViewportSettings::default() && self.latest <= self.revision {
             return None;
         }
         self.asked = Some(viewport.clone());
@@ -407,13 +409,14 @@ mod tests {
         );
         // A frame drawn with the viewport at the revision known reads nothing; one drawn later
         // does.
-        sync.drew(4);
+        sync.observed(4);
         assert_eq!(sync.ask(&wanted), None);
-        sync.drew(5);
+        sync.observed(5);
+        sync.observed(4);
         assert_eq!(
             sync.ask(&wanted),
             Some(ViewportSettings::default()),
-            "a read"
+            "a read even after a late frame"
         );
         assert_eq!(sync.ask(&wanted), None, "one at a time");
         sync.failed();
@@ -461,7 +464,7 @@ mod tests {
             render_scale: None,
         };
         let agent = by([Some("agent"); 4]);
-        sync.drew(2);
+        sync.observed(2);
         assert_eq!(
             sync.ask(&wanted),
             Some(ViewportSettings::default()),
@@ -492,12 +495,12 @@ mod tests {
             render_scale: None,
         };
         assert_eq!(sync.ask(&wanted), None, "nothing the user changed");
-        sync.drew(3);
+        sync.observed(3);
         assert!(sync.ask(&wanted).is_some());
         let taken = sync.read(state(&theirs, agent.clone(), 3));
         assert_eq!(taken, ViewportSettings::default(), "unchanged since");
         // The agent gives back the grid and outlines another, while the user changes the grid.
-        sync.drew(4);
+        sync.observed(4);
         assert!(sync.ask(&wanted).is_some());
         sync.change(Part::Grid);
         let changed = Parts {
@@ -524,7 +527,7 @@ mod tests {
             sync.read(state(&mine, setters.clone(), 5)),
             ViewportSettings::default()
         );
-        sync.drew(6);
+        sync.observed(6);
         assert!(sync.ask(&wanted).is_some());
         let read = sync.read(state(&mine, setters, 6));
         assert_eq!(read, ViewportSettings::default(), "its own grid");
@@ -565,7 +568,7 @@ mod tests {
         assert_eq!(sync.read(answer), ViewportSettings::default(), "its own");
         assert_eq!(sync.ask(&wanted), None, "sent once");
         // An agent sets another, which the editor takes.
-        sync.drew(3);
+        sync.observed(3);
         assert_eq!(
             sync.ask(&wanted),
             Some(ViewportSettings::default()),
@@ -581,7 +584,7 @@ mod tests {
         wanted.view_mode = Some(ViewMode::Roughness);
         assert_eq!(sync.ask(&wanted), None, "taken, not the user's change");
         // The user picks one as an agent sets an image: the user's goes next.
-        sync.drew(4);
+        sync.observed(4);
         assert!(sync.ask(&wanted).is_some());
         wanted.view_mode = Some(ViewMode::Metallic);
         sync.change(Part::ViewMode);
@@ -604,12 +607,12 @@ mod tests {
             "the editor's null"
         );
         // An agent sets an image, then gives it back: both are taken.
-        sync.drew(7);
+        sync.observed(7);
         assert!(sync.ask(&wanted).is_some());
         let theirs = modes(Some(ViewMode::Image("view ids".to_owned())));
         let taken = sync.read(state(&theirs, setters(Some("agent")), 7));
         assert_eq!(taken.view_mode, Some(theirs.view_mode));
-        sync.drew(8);
+        sync.observed(8);
         assert!(sync.ask(&wanted).is_some());
         let taken = sync.read(state(&wanted, setters(None), 8));
         assert_eq!(taken.view_mode, Some(None), "the agent's null");
@@ -649,7 +652,7 @@ mod tests {
             ViewportSettings::default()
         );
         // An agent leaves out others, which are taken, then gives them back, which is taken too.
-        sync.drew(4);
+        sync.observed(4);
         assert_eq!(
             sync.ask(&wanted),
             Some(ViewportSettings::default()),
@@ -662,7 +665,7 @@ mod tests {
         let taken = sync.read(state(&theirs, setters(Some("agent")), 4));
         assert_eq!(taken, skips(theirs.skip.clone()));
         wanted.skip = theirs.skip;
-        sync.drew(5);
+        sync.observed(5);
         assert!(sync.ask(&wanted).is_some());
         wanted.skip = None;
         let taken = sync.read(state(&wanted, setters(None), 5));

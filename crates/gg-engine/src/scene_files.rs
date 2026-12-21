@@ -173,8 +173,8 @@ pub(crate) struct ScenesDev {
     cells_tracker: CellsTracker,
     /// Generation bumped whenever watched `.ron` scene files change, synced to `gg-watch`.
     pub(crate) watch_gen: u64,
-    /// Scene file texts reread off the main thread by `gg-watch`, waiting for `sync_watch`.
-    pub(crate) reloaded: Vec<(String, Arc<str>)>,
+    /// The reads of scene files by `gg-watch`, waiting for `sync_watch`.
+    pub(crate) reloaded: Vec<(String, SceneRead)>,
     /// Cells folder listing reread off the main thread by `gg-watch`, waiting for `sync_watch`.
     pub(crate) reloaded_cells: Option<(String, Arc<crate::cells::CellIndex>)>,
     /// How many times the edited world or its open scene may have changed, as
@@ -535,6 +535,29 @@ pub(crate) fn client_edit(
     edit: Edit,
     apply: impl FnOnce(&mut Context, Edit) -> Result<Done>,
 ) -> Result<Done> {
+    // A refused append can roll back the preceding edit without taking a new log step.
+    #[cfg(feature = "dev")]
+    let (before, entries) = {
+        let append = matches!(edit, Edit::Append { .. });
+        let entries = append.then(|| cx.scene.authors.entries(cx.world()));
+        (cx.world().author_steps(), entries)
+    };
+    let done = edit_open(cx, edit, apply);
+    #[cfg(feature = "dev")]
+    if cx.world().author_steps() != before
+        || entries.is_some_and(|count| cx.scene.authors.entries(cx.world()) < count)
+    {
+        cx.dev.advance_edit(cx.dev.edited.is_none());
+    }
+    done
+}
+
+/// Adds new entities to the scene of the world in place, including when an edit passes through.
+pub(crate) fn edit_open(
+    cx: &mut Context,
+    edit: Edit,
+    apply: impl FnOnce(&mut Context, Edit) -> Result<Done>,
+) -> Result<Done> {
     let done = apply(cx, edit);
     if cx.project.start.is_some()
         && let Ok(Done::Applied(created)) = &done
@@ -547,6 +570,9 @@ pub(crate) fn client_edit(
     }
     done
 }
+
+#[cfg(feature = "dev")]
+pub(crate) type SceneRead = Result<Arc<str>, gg_diag::Code>;
 
 #[cfg(feature = "dev")]
 mod watch {
@@ -567,6 +593,39 @@ mod watch {
     use crate::layer::Stack;
     use crate::{Context, EntityId, World};
 
+    impl Context {
+        // A cached file alone hasn't been interpreted. A copy and the world as edited
+        // can have different files loaded.
+        fn scene_loaded(&self, author: &str) -> bool {
+            let held = self.dev.edited.iter().flat_map(|edited| &edited.scenes);
+            self.scene
+                .scenes
+                .files
+                .iter()
+                .chain(held)
+                .any(|file| file.author == author)
+        }
+
+        pub(crate) fn note_scene_reload(&mut self, author: &str, error: Option<gg_diag::Code>) {
+            if self.scene_loaded(author) && super::scene_name(author) {
+                self.dev.counts.reloads += 1;
+                self.dev.reload = Some(gg_api::SceneReload {
+                    attempt: self.dev.counts.reloads,
+                    path: author.to_owned(),
+                    error: error.map(String::from),
+                });
+            }
+        }
+
+        pub(crate) fn forget_closed_reload(&mut self) {
+            if let Some(reload) = &self.dev.reload
+                && !self.scene_loaded(&reload.path)
+            {
+                self.dev.reload = None;
+            }
+        }
+    }
+
     /// Applies `.ron` scene and cells-folder reloads sent back by `gg-watch` and synchronizes the
     /// watched scene files and cells folder with `gg-watch`, at a frame's start, between ticks.
     pub(crate) fn sync_watch(cx: &mut Context, stack: &mut Stack) {
@@ -576,7 +635,10 @@ mod watch {
             return;
         }
         for (author, text) in reloaded {
-            reloaded_scene(cx, stack, author, text);
+            match text {
+                Ok(text) => reloaded_scene(cx, stack, author, text),
+                Err(code) => cx.note_scene_reload(&author, Some(code)),
+            }
         }
         if let Some((folder, listed)) = reloaded_cells
             && stack.refuses_stop().is_none()
@@ -630,16 +692,25 @@ mod watch {
         if !stack.watches_files() || cx.reads_package() {
             return;
         }
+        let recovered = cx.dev.reload.as_ref().is_some_and(|reload| {
+            reload.path == author
+                && reload.error.as_deref() == Some(gg_world::codes::SCENE_FILE.as_str())
+        });
         let scenes = &mut cx.scene.scenes;
         let mut changed = false;
         for file in scenes.files.iter_mut().chain(&mut scenes.cached) {
-            if file.author == author && **file.last_read() != *text {
+            if file.author == author
+                && (**file.last_read() != *text || (recovered && file.dev.read.is_some()))
+            {
                 file.set_read(Arc::clone(&text));
                 changed = true;
             }
         }
         if changed {
             stack.offer_save(cx, author, text.to_string());
+        } else if recovered {
+            // The same applied text came back after a failed read. No edit is due.
+            cx.note_scene_reload(&author, None);
         }
     }
 
@@ -650,23 +721,20 @@ mod watch {
         if !stack.watches_files() || cx.reads_package() {
             return;
         }
-        let mut saves: Vec<(String, Arc<str>)> = Vec::new();
-        let scenes = &cx.scene.scenes;
+        let scenes = &mut cx.scene.scenes;
+        let saves = &mut scenes.dev.reloaded;
         for file in scenes.files.iter().chain(&scenes.cached) {
             if file.path.as_os_str().is_empty()
                 || saves.iter().any(|(author, _)| *author == file.author)
             {
                 continue;
             }
-            if let Ok(text) = crate::ecs::read_scene(&file.path)
-                && text != **file.last_read()
-            {
-                saves.push((file.author.clone(), text.into()));
-            }
+            let text = crate::ecs::read_scene(&file.path)
+                .map(Arc::from)
+                .map_err(|error| error.code());
+            saves.push((file.author.clone(), text));
         }
-        for (author, text) in saves {
-            reloaded_scene(cx, stack, author, text);
-        }
+        sync_watch(cx, stack);
         if stack.refuses_stop().is_none() {
             cx.list_cells_again();
         }
@@ -690,10 +758,32 @@ mod watch {
         author: &str,
         text: String,
     ) -> Result<Done> {
+        let pass = cx.dev.edited.is_some().then(|| text.clone());
+        let applied = apply_file(cx, edit, author, text);
+        let held = pass.map(|text| pass_save(cx, author, text, applied.is_ok()));
+        let authored = held.as_ref().map_or(applied.is_ok(), Result::is_ok);
+        if applied.is_ok() || authored {
+            cx.dev.advance_edit(authored);
+        }
+        let refused = applied.as_ref().err().or_else(|| {
+            held.as_ref()?
+                .as_ref()
+                .err()
+                .filter(|error| error.code() != codes::SCENE_NOT_WATCHED)
+        });
+        cx.note_scene_reload(author, refused.map(Error::code));
+        applied
+    }
+
+    fn apply_file(
+        cx: &mut Context,
+        edit: &mut dyn FnMut(&mut Context, Edit) -> Result<Done>,
+        author: &str,
+        text: String,
+    ) -> Result<Done> {
         // `edited` keeps its value, except it clears for the open scene's own file, because that
         // file's save leaves the scene as saved.
-        let edited =
-            cx.scene.scenes.open.edited && cx.scene.scenes.open.author.as_deref() != Some(author);
+        let edited = cx.scene.scenes.open.edited;
         let mut files = mem::take(&mut cx.scene.scenes.files);
         let kept = Edit::Scene {
             path: author.to_owned(),
@@ -720,7 +810,8 @@ mod watch {
         cx.scene.scenes.files = files;
         // The open scene's file text as last applied may have changed.
         cx.scene.scenes.changed();
-        cx.scene.scenes.open.edited = edited;
+        let own = cx.scene.scenes.open.author.as_deref() == Some(author);
+        cx.scene.scenes.open.edited = edited && (!own || applied.is_err());
         applied.map(|()| Done::Applied(Vec::new()))
     }
 
@@ -731,34 +822,36 @@ mod watch {
     /// `stop` keeps it, and a scene save writes it. It warns `play.not_kept` where that world
     /// refuses a save the copy `took`. A file the copy's layers loaded since `play` isn't that
     /// world's.
-    pub(crate) fn pass_save(cx: &mut Context, author: &str, text: String, took: bool) {
-        if cx.dev.edited.is_none() {
-            return;
-        }
+    fn pass_save(cx: &mut Context, author: &str, text: String, took: bool) -> Result<Done> {
         let scenes = &cx.scene.scenes;
         let mut files = scenes.files.iter().chain(&scenes.cached);
         let read = files.find(|file| file.author == author);
         let read = read.and_then(|file| file.dev.read.clone());
-        let refused = cx.in_edited(|cx| {
-            let scenes = &mut cx.scene.scenes;
-            let files = scenes.files.iter_mut().chain(&mut scenes.cached);
-            for file in files.filter(|file| file.author == author) {
-                file.dev.read.clone_from(&read);
-            }
-            let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
-            apply_save(cx, edit, author, text).err()
-        });
-        match refused.flatten() {
-            Some(error) if took && error.code() != codes::SCENE_NOT_WATCHED => warn!(
+        let held = cx
+            .in_edited(|cx| {
+                let scenes = &mut cx.scene.scenes;
+                let files = scenes.files.iter_mut().chain(&mut scenes.cached);
+                for file in files.filter(|file| file.author == author) {
+                    file.dev.read.clone_from(&read);
+                }
+                let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
+                apply_file(cx, edit, author, text)
+            })
+            .expect("a copy plays");
+        if let Err(error) = &held
+            && took
+            && error.code() != codes::SCENE_NOT_WATCHED
+        {
+            warn!(
                 code = codes::PLAY_NOT_KEPT.as_str(),
                 author,
                 refused = error.code().as_str(),
                 "the world as edited refuses the save of {author} the playing copy took, so a stop \
                  brings that world back without it, and a scene save is refused until the file \
                  applies there: {error:#}"
-            ),
-            _ => {}
+            );
         }
+        held
     }
 
     /// Applies the edit from `file`'s text to `text`, its text now, through `edit`, as
@@ -941,7 +1034,7 @@ mod watch {
 #[cfg(all(test, feature = "dev"))]
 pub(crate) use watch::look_now;
 #[cfg(feature = "dev")]
-pub(crate) use watch::{apply_save, pass_save, sync_watch};
+pub(crate) use watch::{apply_save, sync_watch};
 
 #[cfg(feature = "dev")]
 mod open_scene {
@@ -1274,17 +1367,7 @@ mod open_scene {
             let file = file.filter(|_| cached.iter().any(|file| file.author == author));
             let refused = match file.as_deref() {
                 _ if outside => Some(outside_folders(Some(root), folders, &path)),
-                Some(file) => crate::ecs::read_scene(&path)
-                    .ok()
-                    .filter(|now| now != file)
-                    .map(|_| {
-                        let message = format!(
-                            "{} holds another text than the one the game last applied, as after an \
-                         edit the game hasn't applied yet, or refused; saving would lose it",
-                            path.display()
-                        );
-                        Error::new(codes::SCENE_CHANGED, message)
-                    }),
+                Some(file) => unchanged(&path, file).err(),
                 None if fs::metadata(&path).is_ok() => {
                     let message = format!(
                         "{} is the file of cell {cell}, which a streamed root is in, but it hasn't \
@@ -1313,6 +1396,25 @@ mod open_scene {
         Ok(saves)
     }
 
+    /// A missing file can be recreated. Even a change that broke UTF-8 must survive a save.
+    fn unchanged(path: &Path, applied: &str) -> Result<()> {
+        match crate::dirs::read_file(path, applied.len() as u64 + 1) {
+            Ok(bytes) if bytes == applied.as_bytes() => Ok(()),
+            Ok(_) => {
+                let message = format!(
+                    "{} differs from what the game last applied. Saving would lose the change.",
+                    path.display()
+                );
+                Err(Error::new(codes::SCENE_CHANGED, message))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => {
+                let message = format!("can't check {} before saving", path.display());
+                Err(Error::new(gg_world::codes::SCENE_FILE, message).with_source(error))
+            }
+        }
+    }
+
     /// Saves the edited world's open scene (the tool API's `scene save`).
     ///
     /// It saves to `to`, a path and author from [`resolve`], or else to the scene's own file. `to`
@@ -1338,6 +1440,7 @@ mod open_scene {
     /// - with `scene.changed`, naming the file, for a save to the open scene's file while the file
     ///   holds another text than the one last applied. That happens after an edit the watch
     ///   hasn't applied yet, or refused, and the refusal keeps the edit from being lost;
+    /// - with `scene.file` if the existing file can't be read;
     /// - when `cell_saves` fails;
     /// - when [`World::save_entities`] fails.
     ///
@@ -1384,16 +1487,8 @@ mod open_scene {
         if !in_folders(folders, &super::canonical(&path)) {
             return Err(outside_folders(cx.project.root.as_deref(), folders, &path));
         }
-        if let Some(file) = file.filter(|_| own)
-            && let Ok(text) = crate::ecs::read_scene(&path)
-            && text != *file.text
-        {
-            let message = format!(
-                "{} holds another text than the one the game last applied, as after an edit the \
-                 game hasn't applied yet, or refused; saving would lose it",
-                path.display()
-            );
-            return Err(Error::new(codes::SCENE_CHANGED, message));
+        if let Some(file) = file.filter(|_| own) {
+            unchanged(&path, &file.text)?;
         }
         let made = made_for(cx, world);
         let (mut owned, under) = held(world, files, (cached, made), open);
@@ -1461,6 +1556,10 @@ mod open_scene {
             scenes.cache(file.clone());
         }
         scenes.changed();
+        if !own {
+            cx.dev.advance_edit(false);
+            cx.forget_closed_reload();
+        }
         cx.note_filed(
             cells
                 .iter()

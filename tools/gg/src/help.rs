@@ -383,6 +383,12 @@ a game built with another CARGO_TARGET_DIR is under that directory, which gg the
 - `cells`: in a world of cells, how many are in, and how many out keep what they held.
 - `cursor_grabbed`: whether the game wants the cursor grabbed, so it looks about by `motion`.
 - `held`: what `input` holds down, as `KeyR` or `mouse left`, until an event lets go of it.
+- `observation` names the run, current world, edited scene, code and edit revisions and tick.
+  Compare `scene_generation` across opens and `generation` across plays. A failed scene reload
+  leaves the applied text in use. See the `error` code under `reload`.
+- With the view grant, compare `frame` under `observation` with the observation's revision, ticks and
+  viewport. The last frame can predate an edit or camera override. Its `source` says which
+  camera it used. A rendered frame can still be streaming.
 ",
             },
             Help {
@@ -937,13 +943,16 @@ its ID, name, parent, its first N children (16; `children_more` counts the rest,
             },
             Help {
                 name: "get",
-                usage: "get <ENTITY> <COMPONENT>[.<PATH>]",
+                usage: "get [--context] <ENTITY> <COMPONENT>[.<PATH>]",
                 summary: "A component's value, or its field at PATH, such as `translation.x`",
                 details: "\
 ENTITY is an ID or a name, as `entity` takes it. PATH follows its component's type and `.`, as
 `entities --fields` takes it, or comes as an argument of its own:
   gg get Player Transform.translation.x
   gg get Player Transform translation.x
+
+`--context` returns the resolved `id`, `value` and `observation` together. See `gg help status`.
+Use its `revision` with `--if-revision` to guard an edit against other authors.
 ",
             },
             Help {
@@ -1126,10 +1135,17 @@ checkout, by name: `gg ui check crates/gg-engine/assets/front_end/*.ui`.
             },
             Help {
                 name: "apply",
-                usage: "apply [--play] [--expect <VALUE> [--expect-authored <VALUE>]] <OPERATIONS>",
+                usage: "apply [--play] [--preview] [--if-revision <REV>] [--expect <VALUE> [--expect-authored <VALUE>]] <OPERATIONS>",
                 summary: "Apply operations as one edit, all or none, which `undo` takes back",
                 details: "\
 For a single set, `--expect` guards the edit as in `gg help set`.
+
+`--preview` validates on private copies with the assets already loaded. Nothing applies.
+`--if-revision` checks the revision from `get --context`, `explain` or `status` before the edit.
+On `api.stale_revision`, read again. Ticks and viewport changes leave that revision alone.
+Use `--expect` too for a field the game can change. Both options need a local game and
+read access to the world. The `change` result names the target worlds, field writes tracked
+for undo and current scene dirtiness. A preview reserves no IDs and leaves no undo entry.
 OPERATIONS is a JSON array of the API's operations, applied between ticks, in order. Each `id` and
 `parent` is an entity's ID or the name of the one entity with it. A value V is shaped as `entity`
 shows it, a field left out taking its default; `types` describes each type's fields.
@@ -1175,9 +1191,10 @@ it only where code loads it (`Context::add_prefab`) or a scene names it, as a sc
             },
             Help {
                 name: "set",
-                usage: "set [--play] <ENTITY> <COMPONENT>[.<PATH>] <VALUE> [--expect <VALUE> [--expect-authored <VALUE>]]",
+                usage: "set [--play] [--preview] [--if-revision <REV>] <ENTITY> <COMPONENT>[.<PATH>] <VALUE> [--expect <VALUE> [--expect-authored <VALUE>]]",
                 summary: "Set a component's field, or the whole component, as one edit",
                 details: "\
+See `gg help apply` for `--preview` and `--if-revision`.
 As with `apply`, keep the answer's `pid` and `edit` to check against `wait` after a crash or hang.
 PATH is a field, such as `translation.x`; without one, VALUE is the whole component. It follows its
 component's type and `.`, as `get` takes it, or comes as an argument of its own, empty for the

@@ -199,6 +199,17 @@ pub struct Field {
     pub component: String,
     #[serde(default)]
     pub path: String,
+    /// Ask `get` for a [`Reading`] instead of the bare JSON value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
+}
+
+/// A `get` with `context`, including the ID a name resolved to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    pub id: String,
+    pub value: Value,
+    pub observation: crate::Observation,
 }
 
 /// What `explain` knows about a [field](Field) at one tick.
@@ -213,6 +224,8 @@ pub struct Field {
 /// - `declared` is the game's description of the field's use, independent of the readings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Explanation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<crate::Observation>,
     pub id: String,
     pub component: String,
     pub path: String,
@@ -801,6 +814,19 @@ pub struct Apply {
     pub gesture: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub play: bool,
+    /// Require the edit revision from an [observation](crate::Observation) in a local game.
+    ///
+    /// A mismatch refuses the whole request with `api.stale_revision`. This and `preview`
+    /// need `read` of the world and return a [`Change`] on success.
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub if_revision: Option<String>,
+    /// Validate on private world copies. Loads no assets and joins no gesture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
     /// Guard a single `set` with the value the author read.
     #[serde(
         default,
@@ -844,6 +870,9 @@ pub struct Expected {
 /// without the edit, and a scene save leaves it out. An edit of the copy alone (`play`) has none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
+    /// The local outcome for a preview or an edit guarded by revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
     pub ticks: u64,
     pub entities: Vec<String>,
     /// The process and its number for this edit, for a crash's [`EditsAtRisk`](crate::events::EditsAtRisk).
@@ -854,6 +883,55 @@ pub struct Applied {
     pub edit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_kept: Option<Failure>,
+}
+
+/// What a revision-guarded edit did, or what a preview would do.
+///
+/// A preview leaves the current revision and dirty state untouched. Its IDs aren't reserved.
+/// A commit records no file save or recovery snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub before: String,
+    pub revision: String,
+    pub preview: bool,
+    pub target: EditTarget,
+    /// The first 64 operations' entity IDs in log order. A duplicate names the new root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub targets_more: u32,
+    /// The current world's field writes tracked for undo, including implicit reference clears.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldWrite>,
+    /// How many more writes the log tracked beyond the first 64.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fields_more: u32,
+    pub scene: Option<String>,
+    pub unsaved: bool,
+    pub author: String,
+    /// One-based place in this author's history, shared by a gesture. Absent for previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<usize>,
+}
+
+/// The worlds taking the edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditTarget {
+    /// Both the playing copy and the world as edited.
+    Both,
+    /// Only the playing copy, by request or because the edit wasn't kept.
+    Play,
+    /// A game without a playing copy.
+    Current,
+}
+
+/// A field an undo could write back. An empty path covers the whole component.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldWrite {
+    pub id: String,
+    pub component: String,
+    pub path: String,
 }
 
 /// What `undo` and `redo` take: whose last edit, and whether to force it.

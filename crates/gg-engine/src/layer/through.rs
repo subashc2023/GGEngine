@@ -264,7 +264,14 @@ impl Through {
         };
         let author = edit.author().to_owned();
         let applied = |cx: &mut Context, edit| cx.apply_edit(edit);
-        let refused = cx.in_edited(|cx| scene_files::client_edit(cx, edit, applied).err());
+        let refused = cx.in_edited(|cx| {
+            let before = cx.world().author_steps();
+            let done = scene_files::edit_open(cx, edit, applied);
+            if cx.world().author_steps() != before {
+                cx.dev.counts.authored += 1;
+            }
+            done.err()
+        });
         let error = refused.flatten()?;
         // Entities code spawned as the copy played, such as a round's, belong only to the copy.
         let why = if error.code() == gg_world::codes::ECS_NO_ENTITY {

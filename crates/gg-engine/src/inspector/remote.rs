@@ -87,6 +87,11 @@ mod imp {
         /// doesn't.
         state: Option<String>,
         troubles: [Option<String>; 3],
+        /// The scene and revision from the editor's status poll. A picked value has its own.
+        scene: Option<u64>,
+        status_guard: Option<String>,
+        /// A link sets from the last pass, before this pass takes a fresher entity answer.
+        link_guard: Option<String>,
         /// The game's types.
         ///
         /// `components` holds its component types in registration order, each with what an add
@@ -149,7 +154,7 @@ mod imp {
         ///
         /// Numbers start from a random draw. So another connection of the client's name (after a
         /// game restart) never continues one.
-        open: Option<(Gesture, u64)>,
+        open: Option<Open>,
         gestures: u64,
         /// The sets (and speculative undo/redo/revert values) waiting until an `entity` refresh.
         waiting: Vec<Waiting>,
@@ -173,13 +178,21 @@ mod imp {
         /// The edits in words that the client's `undo` and `redo` would step through next.
         undo: Option<String>,
         redo: Option<String>,
-        /// How many times it has been reached, to a game or none ([`Placement::generation`]).
+        /// Changes when the Inspector reaches another game or scene ([`Placement::generation`]).
         generation: u64,
         /// The assets' paths by ID, as the link last named them
         /// ([`InspectorLink::name_assets`](super::super::InspectorLink::name_assets)).
         paths: HashMap<String, String>,
         /// Whether edits change only the copy that plays, as the link said at the last pass.
         play: bool,
+    }
+
+    /// Another author's edit during a drag must interrupt it even if a poll saw the new value.
+    struct Open {
+        gesture: Gesture,
+        number: u64,
+        guard: Option<String>,
+        refused: bool,
     }
 
     /// The connection to the game: the requests going to its thread, and what the thread hears.
@@ -212,6 +225,7 @@ mod imp {
     struct Other {
         id: EntityId,
         read: Option<Option<Placement>>,
+        guard: Option<String>,
         asked: Option<Instant>,
     }
 
@@ -238,6 +252,8 @@ mod imp {
 
     /// A request, as what's to be done with its answer.
     enum Ask {
+        /// An answer still in flight when the game changed scenes.
+        Discard,
         Types,
         /// O(1) revision probe: `entities { skip: 0, take: 0, since }`.
         Probe,
@@ -283,6 +299,7 @@ mod imp {
             sets: Vec<Made>,
             gesture: u64,
             play: bool,
+            guard: Option<String>,
         },
         /// An operation the menus chose.
         ///
@@ -294,6 +311,7 @@ mod imp {
             parent: Option<EntityId>,
             number: u64,
             play: bool,
+            guard: Option<String>,
         },
         /// An undo or redo, carrying its overlay tag `number` and popped shadow entry.
         Step {
@@ -561,6 +579,7 @@ mod imp {
     /// - for an instance, what differs from its prefab.
     struct Known {
         id: EntityId,
+        guard: Option<String>,
         name: Option<String>,
         parent: Option<EntityId>,
         children: Vec<EntityId>,
@@ -577,6 +596,7 @@ mod imp {
     /// `instance`, or `children_more`.
     #[derive(Deserialize)]
     struct Answered {
+        observation: Option<gg_api::Observation>,
         name: Option<String>,
         parent: Option<String>,
         children: Vec<String>,
@@ -599,6 +619,9 @@ mod imp {
                 protocol: None,
                 state: Some(NOT_SERVING.to_owned()),
                 troubles: Default::default(),
+                scene: None,
+                status_guard: None,
+                link_guard: None,
                 types: Types::default(),
                 components: Vec::new(),
                 typed: false,
@@ -690,6 +713,18 @@ mod imp {
             if let Some(paths) = inspector.link.borrow_mut().assets.take() {
                 self.paths = paths;
             }
+            let observed = inspector.link.borrow_mut().observed.take();
+            if let Some((scene, guard)) = observed {
+                if self.scene.is_some_and(|previous| previous != scene) {
+                    self.change_scene(scene, inspector);
+                }
+                inspector.world = Some(scene);
+                self.scene = Some(scene);
+                self.status_guard = guard;
+            }
+            if !inspector.link.borrow().pending.is_empty() {
+                self.link_guard = self.guard();
+            }
             if inspector.picked != self.wanted {
                 self.picked = None;
             }
@@ -703,6 +738,7 @@ mod imp {
                     self.others.push(other.unwrap_or(Other {
                         id,
                         read: None,
+                        guard: None,
                         asked: None,
                     }));
                 }
@@ -755,6 +791,40 @@ mod imp {
             };
         }
 
+        /// Keep the connection but discard every answer or edit that could name an old ID.
+        fn change_scene(&mut self, scene: u64, inspector: &mut Inspector) {
+            let pending = !self.queued.is_empty()
+                || inspector
+                    .link
+                    .borrow()
+                    .pending
+                    .iter()
+                    .any(|link| !matches!(link, Linking::Seal));
+            inspector.swap_to(scene);
+            inspector.left = None;
+            inspector.forcible = None;
+            if pending {
+                inspector.not_done = Some("Scene changed. Pending edits were dropped.".to_owned());
+            }
+            *self = Self {
+                connection: self.connection.take(),
+                protocol: self.protocol,
+                state: self.state.take(),
+                paths: mem::take(&mut self.paths),
+                gestures: self.gestures,
+                generation: self.generation + 1,
+                sent: self.sent.take().map(|_| Ask::Discard),
+                ..Self::new(&self.client)
+            };
+        }
+
+        fn guard(&self) -> Option<String> {
+            match &self.picked {
+                Some((_, Some(entity))) => entity.guard.clone(),
+                _ => self.status_guard.clone(),
+            }
+        }
+
         /// Expands any known ancestors of `id` and queues an iterative `Ask::Ancestor` walk if
         /// the chain stops at a parent whose own parent isn't cached yet.
         fn reveal_entity(&mut self, target: EntityId, inspector: &mut Inspector) {
@@ -797,6 +867,7 @@ mod imp {
                 }
             }
             match ask {
+                Ask::Discard => {}
                 Ask::Types => match answer.and_then(|json| read::<gg_api::Types>(&json)) {
                     Ok(given) => match json::described(&given) {
                         Ok(described) => {
@@ -882,7 +953,7 @@ mod imp {
                 }
                 // All of the sets apply or none, like an apply.
                 Ask::Set { sets, gesture, .. } => {
-                    inspector.not_done = None;
+                    let answer = self.applied(answer, inspector);
                     for Made { number, id, edit } in sets {
                         let shown = inspector.picked == Some(id);
                         if shown {
@@ -913,6 +984,7 @@ mod imp {
                                         component, path, ..
                                     } = edit;
                                     let message = failure.message.clone();
+                                    inspector.not_done = None;
                                     inspector.refuse(&*self, id, component, path, message);
                                 }
                             }
@@ -927,10 +999,9 @@ mod imp {
                     picked,
                     parent,
                     number,
-                    play: _,
-                } => match answer.and_then(|json| read::<gg_api::Applied>(&json)) {
+                    ..
+                } => match self.applied(answer, inspector) {
                     Ok(applied) => {
-                        inspector.not_done = None;
                         if let Command::Add(id, component, _) | Command::Remove(id, component) =
                             &command
                         {
@@ -1052,6 +1123,67 @@ mod imp {
                             inspector.not_done = Some(failure.message);
                         }
                     }
+                }
+            }
+        }
+
+        /// Only our own commit can advance the revision of a queued edit or an open drag.
+        fn applied(
+            &mut self,
+            answer: Result<String, Failure>,
+            inspector: &mut Inspector,
+        ) -> Result<gg_api::Applied, Failure> {
+            let answer = answer.and_then(|json| read::<gg_api::Applied>(&json));
+            match &answer {
+                Ok(applied) => {
+                    inspector.not_done = applied.not_kept.as_ref().map(|why| why.message.clone());
+                    if let Some(change) = &applied.change {
+                        self.advance(change);
+                    }
+                }
+                Err(failure) if failure.code == crate::codes::API_STALE_REVISION => {
+                    // These edits depend on the speculative result. Drop them and read back the
+                    // authoritative history before drawing any more speculative undos.
+                    self.queued.clear();
+                    self.waiting.clear();
+                    self.changes.clear();
+                    self.reverts.clear();
+                    self.shadow_done.clear();
+                    self.shadow_undone.clear();
+                    self.shadow_authoritative = true;
+                    self.sync_shadow_labels();
+                    if let Some(open) = &mut self.open {
+                        open.refused = true;
+                    }
+                    inspector.not_done = Some(failure.message.clone());
+                }
+                Err(_) => inspector.not_done = None,
+            }
+            answer
+        }
+
+        fn advance(&mut self, change: &gg_api::Change) {
+            let advance = |guard: &mut Option<String>| {
+                if let Some(revision) = guard
+                    && *revision == change.before
+                {
+                    revision.clone_from(&change.revision);
+                }
+            };
+            advance(&mut self.status_guard);
+            advance(&mut self.link_guard);
+            if let Some((_, Some(entity))) = &mut self.picked {
+                advance(&mut entity.guard);
+            }
+            for other in &mut self.others {
+                advance(&mut other.guard);
+            }
+            if let Some(open) = &mut self.open {
+                advance(&mut open.guard);
+            }
+            for ask in &mut self.queued {
+                if let Ask::Operation { guard, .. } | Ask::Set { guard, .. } = ask {
+                    advance(guard);
                 }
             }
         }
@@ -1651,6 +1783,10 @@ mod imp {
             let has_children = !children.is_empty() || answered.children_more > 0;
             Known {
                 id,
+                guard: answered
+                    .observation
+                    .filter(|seen| seen.guarded)
+                    .map(|seen| seen.revision),
                 name: answered.name,
                 parent: answered.parent.and_then(|parent| parent.parse().ok()),
                 children,
@@ -1806,6 +1942,15 @@ mod imp {
                 }
             };
             self.troubles[Of::Entity as usize] = None;
+            // The editor's status is on another connection. Keep the guard on the old pick
+            // until status catches up and drops that pick.
+            if let Some(seen) = &answered.observation
+                && self
+                    .scene
+                    .is_some_and(|scene| seen.scene_generation != scene)
+            {
+                return;
+            }
             let entity = self.parse_answered(id, answered);
             self.types_due |= entity
                 .components
@@ -1818,6 +1963,7 @@ mod imp {
                 self.picked = Some((id, Some(entity)));
             } else if let Some(at) = other {
                 self.others[at].read = Some(self.place(&entity));
+                self.others[at].guard = entity.guard;
             }
         }
 
@@ -1910,10 +2056,19 @@ mod imp {
         /// [`InspectorLink::along`]: crate::inspector::InspectorLink::along
         pub(in super::super) fn along(&self, picks: &[EntityId]) -> Option<Vec<Placement>> {
             let &active = picks.last()?;
+            let (_, Some(entity)) = self.picked.as_ref()? else {
+                return None;
+            };
             let mut along = Vec::new();
             for &id in picks {
                 let placed = match self.others.iter().find(|other| other.id == id) {
-                    Some(other) => other.read?,
+                    Some(other) => {
+                        let read = other.read?;
+                        if read.is_some() && other.guard != entity.guard {
+                            return None;
+                        }
+                        read
+                    }
                     None if id == active => Some(self.placed(Some(id))?),
                     // Picked since the last update, so no read of it has come.
                     None => return None,
@@ -2287,14 +2442,29 @@ mod imp {
         /// It begins that edit if another edit or none goes on. Only the latest set of a field in
         /// the gesture waits to be sent, after those made since its last.
         fn set(&mut self, id: EntityId, edit: Edit, gesture: Gesture) {
-            let number = match self.open {
-                Some((open, number)) if open == gesture => number,
-                _ => {
-                    self.gestures = self.gestures.wrapping_add(1);
-                    self.open = Some((gesture, self.gestures));
-                    self.gestures
-                }
-            };
+            if self
+                .open
+                .as_ref()
+                .is_none_or(|open| open.gesture != gesture)
+            {
+                self.gestures = self.gestures.wrapping_add(1);
+                let guard = match gesture {
+                    Gesture::Link => self.link_guard.clone().or_else(|| self.guard()),
+                    Gesture::Panels => self.guard(),
+                };
+                self.open = Some(Open {
+                    gesture,
+                    number: self.gestures,
+                    guard,
+                    refused: false,
+                });
+            }
+            let open = self.open.as_ref().expect("a gesture");
+            if open.refused {
+                return;
+            }
+            let number = open.number;
+            let guard = open.guard.clone();
             // Sets are queued one at a time, like `ask_next` sends them.
             let same = self.queued.iter().position(|ask| {
                 matches!(ask, Ask::Set { sets, gesture, .. }
@@ -2327,6 +2497,7 @@ mod imp {
                 sets: vec![made],
                 gesture: number,
                 play: self.play,
+                guard,
             });
         }
 
@@ -2429,7 +2600,11 @@ mod imp {
 
         /// Ends `gesture`'s edit, if it goes on.
         fn end(&mut self, gesture: Gesture) {
-            if self.open.is_some_and(|(open, _)| open == gesture) {
+            if self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.gesture == gesture)
+            {
                 self.open = None;
             }
         }
@@ -2607,6 +2782,7 @@ mod imp {
                 parent,
                 number,
                 play: self.play,
+                guard: self.guard(),
             });
         }
 
@@ -2742,11 +2918,16 @@ mod imp {
                 serde_json::from_str::<JsonValue>(&out).ok()
             };
             let apply = |operations: Vec<gg_api::Operation>, gesture: Option<u64>, play: bool| {
+                let (Ask::Set { guard, .. } | Ask::Operation { guard, .. }) = ask else {
+                    unreachable!("only sets and operations apply");
+                };
                 let apply = gg_api::Apply {
                     operations,
                     gesture,
                     play,
                     expect: None,
+                    if_revision: guard.clone(),
+                    preview: false,
                 };
                 let params = serde_json::to_value(apply).expect("an apply serializes");
                 Some(("apply".to_owned(), params))
@@ -2754,6 +2935,7 @@ mod imp {
             let id = |id: &EntityId| id.to_string();
             let capped = self.protocol_children();
             match ask {
+                Ask::Discard => None,
                 Ask::Types => Some(("types".to_owned(), JsonValue::Null)),
                 Ask::Probe => {
                     let params = if self.list_revision != 0 {
@@ -2817,6 +2999,7 @@ mod imp {
                     ref sets,
                     gesture,
                     play,
+                    ..
                 } => {
                     let sets = sets.iter().map(|Made { id: of, edit, .. }| {
                         Some(gg_api::Operation::Set {
@@ -3482,6 +3665,114 @@ mod imp {
 
         fn id(n: u64) -> EntityId {
             format!("{n:016x}").parse().expect("an ID")
+        }
+
+        fn observed(scene: u64, revision: &str) -> gg_api::Observation {
+            gg_api::Observation {
+                run: 1,
+                world: gg_api::WorldKind::Stopped,
+                generation: scene,
+                scene_generation: scene,
+                scene: Some("scenes/main.ron".to_owned()),
+                ticks: 0,
+                code: 0,
+                authored: 0,
+                revision: revision.to_owned(),
+                guarded: true,
+                reload: None,
+                viewport: 0,
+                frame: None,
+            }
+        }
+
+        #[test]
+        fn a_drag_follows_its_own_receipts_but_stops_at_another_authors_edit() {
+            let mut remote = Remote::new("editor");
+            let mut inspector = Inspector::default();
+            remote.types = crate::Context::seeded(0).world().types().clone();
+            let a = id(1);
+            inspector.pick(a);
+            let read = |revision, x| {
+                Ok(json!({
+                    "name": null, "parent": null, "children": [],
+                    "components": {"Transform": {
+                        "translation": [x,2,3], "rotation": [0,0,0,1], "scale": [1,1,1]
+                    }},
+                    "observation": observed(1, revision),
+                })
+                .to_string())
+            };
+            let drag = |remote: &mut Remote, x| {
+                remote.set(
+                    a,
+                    Edit {
+                        component: "Transform".to_owned(),
+                        path: "translation.x".to_owned(),
+                        value: Value::F64(x),
+                    },
+                    Gesture::Panels,
+                )
+            };
+            let next = |remote: &mut Remote, guard: &str| {
+                let ask = remote.queued.pop_front().expect("drag");
+                let (_, params) = remote.request(&ask).expect("apply");
+                assert_eq!(params["if_revision"], guard);
+                ask
+            };
+            remote.entity(a, read("first", 1), Some(a));
+            drag(&mut remote, 2.0);
+            let first = next(&mut remote, "first");
+            drag(&mut remote, 3.0);
+            let receipt = json!({"ticks":0,"entities":[],"change":{
+                "before":"first","revision":"mine","target":"current","preview":false,
+                "author":"editor","unsaved":true
+            }});
+            remote.answer(first, Ok(receipt.to_string()), &mut inspector);
+            // The next motion still belongs to this drag, even if the panel saw new values.
+            remote.entity(a, read("theirs", 9), Some(a));
+            let second = next(&mut remote, "mine");
+            drag(&mut remote, 4.0);
+            let pending = remote.queued.front().expect("still dragging");
+            assert_eq!(
+                remote.request(pending).expect("apply").1["if_revision"],
+                "mine"
+            );
+            let conflict = Failure::new(crate::codes::API_STALE_REVISION, "Read again");
+            remote.answer(second, Err(conflict), &mut inspector);
+            drag(&mut remote, 5.0);
+            assert!(remote.queued.is_empty() && remote.waiting.is_empty());
+            assert_eq!(inspector.refusals[0].message, "Read again");
+            remote.end(Gesture::Panels);
+            drag(&mut remote, 10.0);
+            next(&mut remote, "theirs");
+        }
+
+        #[test]
+        fn reopening_the_same_scene_forgets_picks_and_pending_edits_but_play_keeps_them() {
+            let mut remote = Remote::new("editor");
+            let mut inspector = Inspector::default();
+            let link = inspector.link();
+            let mut status = observed(1, "first");
+            link.observe(&status);
+            remote.update(&mut inspector);
+            inspector.pick(id(1));
+            remote.operation(Command::Delete(vec![id(1)]), inspector.picked);
+            status.world = gg_api::WorldKind::Play;
+            status.generation = 2;
+            status.revision = "copy".to_owned();
+            link.observe(&status);
+            remote.update(&mut inspector);
+            assert_eq!(inspector.picked, Some(id(1)));
+            let pending = remote.queued.front().expect("delete");
+            assert_eq!(
+                remote.request(pending).expect("apply").1["if_revision"],
+                "first"
+            );
+            link.observe(&observed(3, "reopened"));
+            remote.update(&mut inspector);
+            assert_eq!(inspector.picked, None);
+            assert!(remote.queued.is_empty());
+            assert!(inspector.not_done.is_some());
         }
 
         /// A page of entities, each with its parent and children by number, as `entities` answers.
@@ -4422,7 +4713,7 @@ mod imp {
                 json!({"set": {"id": of.to_string(), "component": "Transform", "path": path,
                     "value": x}})
             };
-            let gesture = remote.open.expect("a gesture").1;
+            let gesture = remote.open.as_ref().expect("a gesture").number;
             let apply = |operations| {
                 (
                     "apply".to_owned(),
@@ -4446,6 +4737,7 @@ mod imp {
                 let operation = Ask::Operation {
                     command,
                     picked: Some(b),
+                    guard: None,
                     parent: None,
                     number: 1,
                     play: false,
@@ -4495,6 +4787,7 @@ mod imp {
             let operation = |command| Ask::Operation {
                 command,
                 picked: Some(a),
+                guard: None,
                 parent: None,
                 number: 1,
                 play: false,
@@ -4519,6 +4812,7 @@ mod imp {
                 let operation = Ask::Operation {
                     command,
                     picked: Some(a),
+                    guard: None,
                     parent: None,
                     number: 1,
                     play: false,
@@ -5058,6 +5352,7 @@ mod imp {
             )]);
             let entity = Known {
                 id: a,
+                guard: None,
                 name: None,
                 parent: None,
                 children: Vec::new(),

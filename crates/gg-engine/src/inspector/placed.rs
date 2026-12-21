@@ -36,9 +36,9 @@ pub struct Placement {
     /// The world spawns a node from the model under its root. Tools' operations refuse to change a
     /// node, as [`ModelRoot`](crate::ModelRoot) says, so no handles move it.
     pub node: bool,
-    /// How many times the Inspector has been reached, to a game or to none.
+    /// Which game and scene the Inspector has reached.
     ///
-    /// It goes up at each reach, and the Inspector's reads of the game before it are gone. It
-    /// changes like [`World::serial`](crate::World::serial) changes for another world.
+    /// It goes up at each reach and when the editor reports a new scene. A drag begun in
+    /// another scene can't continue on a pick with the same ID here.
     pub generation: u64,
 }

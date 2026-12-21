@@ -25,8 +25,11 @@ pub struct Pulse {
 /// The game as the answering frame starts.
 ///
 /// `status`, `pause`, `resume`, `play`, `stop`, `step` and a held `input` answer it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
+    /// The same context as a field read. Absent from older games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<Observation>,
     /// The ticks run, which number the next tick.
     ///
     /// After a `stop` that brings back the world as edited, they are that world's ticks, so they
@@ -104,6 +107,64 @@ pub struct Status {
     /// Left out when nothing is held, and from an engine older than this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
+}
+
+/// The state a client observed between ticks.
+///
+/// Compare identities for equality. Stopping can restore an earlier generation and tick.
+/// The frame has its own identity because drawing can lag behind a read or a viewport change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    /// The run from `logs` and `viewport`. Counts below are local to it.
+    pub run: u64,
+    pub world: WorldKind,
+    /// The current world's serial, distinct for each playing copy.
+    pub generation: u64,
+    /// The edited world's serial, stable across play and stop.
+    pub scene_generation: u64,
+    /// The edited world's open file, if any.
+    pub scene: Option<String>,
+    pub ticks: u64,
+    /// Successful changes of code in this run, including script reloads.
+    pub code: u64,
+    /// Revision of the world as edited. A play-only change leaves it alone.
+    pub authored: u64,
+    /// An opaque edit revision for [`Apply::if_revision`](crate::Apply::if_revision).
+    ///
+    /// It changes with the run, world, code and local edits. Simulation ticks and camera
+    /// changes don't invalidate it. Guard moving fields with [`Expected`](crate::Expected) too.
+    pub revision: String,
+    /// Whether this run can check a revision at commit.
+    pub guarded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload: Option<SceneReload>,
+    /// The requested viewport revision. Compare with the one in the frame.
+    pub viewport: u64,
+    /// The last handoff, on a read with `view` after the first frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<crate::Drawn>,
+}
+
+/// Which world answers reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorldKind {
+    /// A playing copy, even when paused.
+    Play,
+    /// The world as edited, running no ticks.
+    Stopped,
+    /// A game running without a separate world as edited.
+    Live,
+}
+
+/// The last attempt to reload a watched scene file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneReload {
+    pub attempt: u64,
+    pub path: String,
+    /// The refusal's diagnostic code. Absent after a successful reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// How many of a world's cells are in, and how many out keep what they held.

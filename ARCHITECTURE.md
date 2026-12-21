@@ -590,6 +590,13 @@ port the OS picks. Clients can:
     reads resolved scalar fields after each tick and can end a batch early.
   - A guarded set checks both targets between ticks before applying the edit. A play-only trial
     checks just the playing copy. The [protocol](crates/gg-api/src/world.rs) defines the guards.
+- **Concurrent edits.** The editor and tools read a value and its world revision together.
+  - The revision changes with the world, code and edits. Ticks and the viewport advance separately.
+    Each [frame](crates/gg-api/src/drawn.rs) carries the readings at handoff to the renderer.
+  - Local edits can require the revision read. An Inspector drag follows only its own accepted
+    edits. A conflict ends the drag and the Inspector reads again.
+  - A preview applies a batch to private copies with the assets already loaded. It leaves the
+    worlds and undo logs alone. An accepted edit still needs a scene save to reach disk.
 - **The view** is shared through memory the client makes: a triple buffer neither end waits on.
   - The view isn't shared through the game's window. Only Windows and X11 let a process embed
     another's window, and the embedding process can't draw over it.

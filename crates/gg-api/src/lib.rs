@@ -116,7 +116,7 @@
 //! | `refine_sound` | refines a sound file's numbers | [`RefineSound`] | [`Refined`] | `read`, `files` |
 //! | `entities` | lists entities | [`Entities`] | [`EntityList`] | `read` |
 //! | `entity` | answers an entity whole | [`Entity`] | see notes | `read` |
-//! | `get` | reads a component's field | [`Field`] | a value | `read` |
+//! | `get` | reads a component's field | [`Field`] | a value or [`Reading`] | `read` |
 //! | `explain` | compares a field with its sources | [`Field`] | [`Explanation`] | `read` |
 //! | `types` | describes the component types | [`Describe`] | [`Types`] | `read` |
 //! | `hash` | hashes the world | - | [`struct@Hash`] | `read` |
@@ -322,7 +322,8 @@
 //!   any filter or `fields`.
 //! - `entity` answers an object with `id`, `name`, `parent`, `children` (with `children_more`
 //!   when capped by [`Entity::children`]), `components` (`{"Transform":{...},...}`), `space`
-//!   (`{"matrix":[...],"rotation":[...]}`) and `touching`.
+//!   (`{"matrix":[...],"rotation":[...]}`), `touching` and, since protocol 13, an [`Observation`]
+//!   in `observation`.
 //!   It also has `bounds`, `box` and `instance` where they apply:
 //!   - `name`: as [`Listed`] has it. `components`: in their types' registration order;
 //!   - `space`: where its `Transform`'s space sits in the world, as the last tick left it. That is
@@ -500,6 +501,8 @@
 //! - `get` and `explain` need `read` of the component. So does each field of an [`Observe`]
 //!   and a set guarded by [`Expected`]. `apply` needs `write` of the type each `set`,
 //!   `add`, `remove` and `revert` names, and `write` of the whole world for any other operation;
+//! - [`Apply::preview`] and [`Apply::if_revision`] also need `read` of the world for implicit writes;
+//! - [`Observation::frame`] appears only on reads with `view`;
 //! - naming an entity by `Name` instead of its 16-hex-digit ID (in `get`, `explain`, `observe`,
 //!   `apply`, `pick`'s
 //!   `within`, `cast`'s `exclude`, or `save_prefab`) needs `read` of `Name` too;
@@ -558,6 +561,7 @@ mod client;
 /// read from development builds.
 pub mod codes;
 mod debug;
+mod drawn;
 pub mod events;
 pub mod fetch;
 mod input;
@@ -577,6 +581,7 @@ mod world;
 
 pub use client::*;
 pub use debug::*;
+pub use drawn::*;
 pub use fetch::Fetch;
 pub use gg_diag::About;
 pub use input::*;

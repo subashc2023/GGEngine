@@ -832,6 +832,8 @@ fn an_entity_is_named_by_its_id_or_by_the_one_entity_with_its_name() {
     let hero = id(hero);
     let twins = twins.map(id);
     let mut stepper = Stepper::default();
+    // Compare two names for the same observation, including its tick.
+    stepper.pause();
     let asked = (hero.clone(), twins.clone());
     let client = move |mut client: Client| {
         let (hero, _) = asked;
@@ -1235,6 +1237,10 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
     let delete = json!({"operations": [{"delete": {"id": "00000000000000ff"}}]});
     let mut guarded = set("Sprite");
     guarded["expect"] = json!({"value": {}});
+    let mut revision = set("Sprite");
+    revision["if_revision"] = json!("previous");
+    let mut preview = set("Sprite");
+    preview["preview"] = json!(true);
     let asked = [
         ("status", Value::Null, None),
         ("get", get("Transform"), None),
@@ -1258,6 +1264,8 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
         ("viewport", Value::Null, None),
         ("apply", set("Sprite"), None),
         ("apply", guarded, Some("read:Sprite")),
+        ("apply", preview, Some("read")),
+        ("apply", revision, Some("read")),
         ("apply", set("Transform"), Some("write:Transform")),
         ("apply", delete, Some("write")),
         (
@@ -5501,6 +5509,55 @@ fn the_viewport_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     );
 }
 
+/// Play and a camera override both take effect before another frame can show them.
+#[test]
+fn the_observed_frame_keeps_the_world_and_camera_it_drew() {
+    use gg_api::FrameCamera;
+
+    let (mut api, _) = started("Api Frame Identity");
+    let mut cx = Context::seeded(9);
+    let stepper = Stepper::default();
+    let mut frame = Extracted::default();
+    let view = Viewport {
+        origin: [0, 0],
+        size: [64, 32],
+    };
+    let hand = |api: &mut Api, cx: &mut Context, frame: &mut Extracted| {
+        cx.draw_world(0.25, 0.0, 7);
+        api.frame_back(frame, cx, &stepper);
+        cx.extract(frame, view);
+        api.drawn(cx).expect("a frame")
+    };
+    api.serve_first(&cx);
+    assert_eq!(api.drawn(&cx), None);
+    let first = hand(&mut api, &mut cx, &mut frame);
+    assert_eq!((first.frame, first.ticks, first.alpha), (1, 7, 0.25));
+    assert_eq!(
+        (first.source, first.size),
+        (FrameCamera::Game, Some(view.size))
+    );
+    let mut wanted = first.viewpoint.expect("a finite camera");
+    wanted.position[0] += 1_000.0;
+    let settings = gg_api::ViewportSettings {
+        viewpoint: Some(Some(wanted)),
+        ..gg_api::ViewportSettings::default()
+    };
+    api.set_viewport(&mut cx, settings, "editor");
+    Stack::default().play(&mut cx, 7);
+    assert_eq!(api.drawn(&cx).as_ref(), Some(&first));
+
+    let next = hand(&mut api, &mut cx, &mut frame);
+    assert_ne!(next.generation, first.generation);
+    assert_ne!(next.revision, first.revision);
+    assert_eq!((next.source, next.viewport), (FrameCamera::Viewport, 1));
+    assert_eq!(next.viewpoint, Some(wanted));
+    cx.dev.viewport.bare = true;
+    let own = hand(&mut api, &mut cx, &mut frame);
+    assert_eq!(own.source, FrameCamera::Own);
+    assert_eq!(own.viewpoint, first.viewpoint);
+    assert_eq!(own.revision, next.revision);
+}
+
 /// A viewport's outline of several entity IDs draws the frame's outline over each subtree once,
 /// sorted. A non-entity ID is refused, leaving the viewport. No IDs outline nothing.
 #[test]
@@ -6428,7 +6485,8 @@ fn a_cast_hits_2d_colliders_and_an_entity_says_what_it_touches_and_its_box() {
     let above = cast(Some([50.0, 20.0]), None);
     assert_eq!(above.id, Some(crate_.to_string()));
     let answer = |id| {
-        let text = super::world::entity(cx.world(), cx.meshes(), id, None).expect("an entity");
+        let text =
+            super::world::entity(cx.world(), cx.meshes(), id, None, None).expect("an entity");
         serde_json::from_str::<Value>(&text).expect("JSON")
     };
     let touching =
@@ -6477,7 +6535,7 @@ fn a_pick_within_a_model_is_answered_with_its_node_drawn_there() {
     let (seat, back) = (part(world, 1), part(world, 3));
     assert_eq!(listed(cx.world(), seat).name.as_deref(), Some("seat"));
     let seat_id = cx.world().id(seat).expect("alive");
-    let answered = entity(cx.world(), cx.meshes(), seat_id, None).expect("an entity");
+    let answered = entity(cx.world(), cx.meshes(), seat_id, None, None).expect("an entity");
     let answered: Value = serde_json::from_str(&answered).expect("JSON");
     assert_eq!(answered["name"], "seat");
     let world = cx.world_mut();
@@ -6568,6 +6626,10 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     assert_eq!(parse(&request("stop", json!({}))), Ok(Call::Stop));
     let set = json!({"set": {"id": "Hero", "component": "Name.0", "value": "Player"}});
     for invalid in [
+        json!({"operations": [set], "if_revision": null}),
+        json!({"operations": [set], "if_revision": ""}),
+        json!({"operations": [set], "preview": true, "gesture": 1}),
+        json!({"operations": [], "preview": true}),
         json!({"operations": [set], "expect": null}),
         json!({"operations": [set], "expect": {}}),
         json!({"operations": [set, set], "expect": {"value": "Hero"}}),
@@ -7898,7 +7960,7 @@ fn entities_and_entity_cap_children_with_cache_isolation() {
     // `entity` with `children: Some(0)` returns empty children and `children_more: 5`.
     let meshes = gg_renderer::Meshes::default();
     let one_zero: Value = serde_json::from_str(
-        &super::world::entity(&world, &meshes, root_id, Some(0)).expect("entity"),
+        &super::world::entity(&world, &meshes, root_id, Some(0), None).expect("entity"),
     )
     .expect("json");
     assert_eq!(one_zero["children"], json!([]));
@@ -7906,7 +7968,7 @@ fn entities_and_entity_cap_children_with_cache_isolation() {
 
     // `entity` with `children: Some(5)` omits `children_more`.
     let one_exact: Value = serde_json::from_str(
-        &super::world::entity(&world, &meshes, root_id, Some(5)).expect("entity"),
+        &super::world::entity(&world, &meshes, root_id, Some(5), None).expect("entity"),
     )
     .expect("json");
     assert_eq!(one_exact["children"], json!(child_ids));
@@ -8293,4 +8355,95 @@ fn a_sampled_hold_ends_inside_a_batch_and_releases_only_its_press() {
         assert_eq!(stepper.steps(), 0);
         assert!(!cx.raw_input().key_down(Key::Space));
     }
+}
+
+#[test]
+fn a_revision_guards_both_worlds_and_a_preview_leaves_no_edit() {
+    let (mut api, session) = started("Guarded edits");
+    let other = session.clone();
+    let mut cx = Context::seeded(1);
+    let entity = cx
+        .world_mut()
+        .spawn((Transform::IDENTITY, Name("Hero".into())));
+    let id = cx.world().id(entity).expect("alive").to_string();
+    let mut stack = Stack::default();
+    stack.play(&mut cx, 0);
+    let mut stepper = Stepper::default();
+    stepper.pause();
+    let client = move |mut editor: Client| {
+        let mut agent = Client::connect(&other, "second", DEADLINE).expect("another editor");
+        let field = json!({"id":id, "component":"Transform.translation.x"});
+        let read = |client: &mut Client| {
+            let mut request = field.clone();
+            request["context"] = json!(true);
+            client
+                .call_as::<gg_api::Reading>("get", request)
+                .expect("context")
+        };
+        let initial = read(&mut agent);
+        let hero: Value = editor
+            .call_as("entity", json!({"id":"Hero"}))
+            .expect("hero");
+        assert_eq!(hero["observation"], json!(initial.observation));
+        assert_eq!(initial.id, id);
+        let first = initial.observation.revision;
+        let mut edit = json!({
+            "if_revision":first, "preview":true, "operations":[
+                {"set":{"id":"Hero","component":"Transform.translation.x","value":5}},
+                {"create":{"components":{"Name":"New"}}}
+            ]
+        });
+        let preview: Applied = agent.call_as("apply", &edit).expect("preview");
+        assert!(preview.edit.is_none() && preview.pid.is_none());
+        let planned = preview.change.expect("plan");
+        assert!(planned.preview && planned.undo.is_none());
+        assert_eq!(planned.revision, first);
+        assert_eq!(planned.target, gg_api::EditTarget::Both);
+        assert_eq!(planned.targets, [id.clone(), preview.entities[0].clone()]);
+        assert_eq!(planned.fields[0].id, id);
+        assert_eq!(planned.fields[0].path, "translation.x");
+        assert_eq!(read(&mut editor).observation.revision, first);
+        let empty: History = editor.call_as("edits", ()).expect("history");
+        assert!(empty.authors.is_empty());
+        edit["preview"] = json!(false);
+        let applied: Applied = editor.call_as("apply", &edit).expect("commit");
+        assert_eq!(applied.entities, preview.entities, "preview consumed no ID");
+        let receipt = applied.change.expect("commit");
+        assert_eq!(receipt.targets, planned.targets);
+        assert_eq!(receipt.fields, planned.fields);
+        assert_eq!(receipt.undo, Some(1));
+        assert_eq!(receipt.before, first);
+        assert_ne!(receipt.revision, first);
+        assert_eq!(
+            agent.call("apply", edit.clone()).expect_err("stale").code,
+            "api.stale_revision"
+        );
+        let current = read(&mut agent);
+        assert_eq!(current.observation.revision, receipt.revision);
+        assert!(current.observation.authored > initial.observation.authored);
+        let x: f64 = agent.call_as("get", &field).expect("a legacy scalar");
+        assert_eq!(x, 5.0);
+        let stopped: Status = agent.call_as("stop", ()).expect("stopped");
+        let stopped = stopped.observation.expect("context");
+        assert_eq!(
+            stopped.scene_generation,
+            initial.observation.scene_generation
+        );
+        assert_ne!(stopped.generation, initial.observation.generation);
+        assert_eq!(read(&mut editor).value, json!(x));
+        edit["if_revision"] = json!(receipt.revision);
+        assert_eq!(
+            agent.call("apply", edit).expect_err("world changed").code,
+            "api.stale_revision"
+        );
+    };
+    serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
 }

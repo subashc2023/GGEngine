@@ -274,6 +274,8 @@ Each phase's milestones, and what each deferred, are in git history.
   leave the world intact. Checks verify the binary and its log. Pixels and presses verify their view.
 - **Testing a change in play** (2026-12-21). Agents can locate a field, measure peaks and edges
   through a jump in one call and guard the edit against changes in either world.
+- **Shared observations and edits** (2026-12-21). The editor and tools track the same scene,
+  reload and drawn frame. Local edits can preview a batch and reject a stale revision.
 
 ## Open
 
@@ -341,7 +343,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | More through the API: each pass's GPU time, shadow draw counts, exposure, streaming, sounds playing, mods loaded, a run's last event, each log line's tick, the stats overlays' numbers | An agent needs it |
 | More debug overlays: a script's own, after a `gg.draw_line`; wireframe and overdraw views; sprites and lines counted apart; the stats and panels in a capture's image; a game's own key for the bar; a server's round trips, which its links don't time; a pad gone; a cast's ray and hit; skeletons and axes over their meshes, which needs depth modes; lights in their own colors; colors kept apart from a game's; sounds while paused | A game or an agent needs one |
 | Debug views of lights per cluster, shadow cascades, TAA's history and the navmesh; `gg pixel` at its sources' precision | They need debugging by sight |
-| Full tick readings beyond peaks and transitions, confirmed network samples and guarded batches checked by the host | A local trial of one field change no longer suffices |
+| Full tick readings beyond peaks and transitions | A trial needs the trace between peaks |
+| Confirmed network samples, edit previews and revision checks on the host | Agents test or share edits across peers |
 | Scene locations for inherited and nested values, including prefab overrides | An agent needs the source of a field beyond a scene's explicit scalars |
 | Through the API: `gg mv` with the ID file; in 2D, the way from one entity to another and the pixels a unit; a world reset to its scene file, without what code made | An agent loses IDs, aims by stick or resets a world |
 | A game's rules through the API, as `gg actions` gives its controls: what its enemies do, what wins | An agent plays a game it's given no goal for |

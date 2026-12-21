@@ -91,11 +91,16 @@ impl Closing {
 impl Game {
     /// What the title bar says of the open scene once a game has served.
     ///
-    /// It's the scene file's name, or Untitled, then a `*` while the scene has unsaved edits.
+    /// A `*` marks unsaved edits. A failed reload leaves the previous scene active.
     pub(super) fn scene_label(&self) -> Option<String> {
         let name = self.scene_name().unwrap_or("Untitled");
         let mark = if self.unsaved { "*" } else { "" };
-        self.served.then(|| format!("{name}{mark}"))
+        let reload = if self.reload_error.is_some() {
+            " (reload failed)"
+        } else {
+            ""
+        };
+        self.served.then(|| format!("{name}{mark}{reload}"))
     }
 
     /// The name of the open scene's file, such as `arena.ron`; `None` while it's untitled.

@@ -669,7 +669,10 @@ impl Context {
         };
         self.scene.scenes.files.extend(file);
         #[cfg(feature = "dev")]
-        self.scene.scenes.changed();
+        {
+            self.scene.scenes.changed();
+            self.forget_closed_reload();
+        }
     }
 
     /// Applies `edit`, an author's edit from outside the layers, to the world between ticks.
@@ -691,8 +694,12 @@ impl Context {
                 // The world as edited takes the script's fields too. A snapshot then holds them,
                 // and a restart in place doesn't warn that it added them.
                 #[cfg(feature = "dev")]
-                if let Some(edited) = &mut self.dev.edited {
-                    self.script.hosts.migrate(&mut edited.world);
+                {
+                    if let Some(edited) = &mut self.dev.edited {
+                        self.script.hosts.migrate(&mut edited.world);
+                    }
+                    self.dev.counts.scripts += 1;
+                    self.dev.advance_edit(true);
                 }
                 Ok(Done::Applied(Vec::new()))
             }

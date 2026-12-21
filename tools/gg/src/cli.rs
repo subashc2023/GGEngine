@@ -104,7 +104,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 63] = [
+const VALUED: [&str; 64] = [
     "--parent",
     "--name",
     "--children",
@@ -139,6 +139,7 @@ const VALUED: [&str; 63] = [
     "--until-rising",
     "--expect",
     "--expect-authored",
+    "--if-revision",
     "--fields",
     "--ui",
     "--theme",
@@ -590,9 +591,16 @@ fn edit(parsed: &mut Parsed, mut params: Value) -> Result<Command, Failure> {
             .transpose()?;
         params["expect"] = json!(gg_api::Expected { value, authored });
     }
-    let shown = match params.get("play") {
-        None => Shown::Kept,
-        Some(_) => Shown::Whole,
+    if let Some(revision) = parsed.value("--if-revision") {
+        params["if_revision"] = json!(revision);
+    }
+    let shown = if parsed.switch("--preview") {
+        params["preview"] = json!(true);
+        Shown::Whole
+    } else if params.get("play").is_some() {
+        Shown::Whole
+    } else {
+        Shown::Kept
     };
     shown_as(parsed, "apply", params, shown)
 }
@@ -1215,11 +1223,11 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 String::new()
             };
             let (id, component) = (given.remove(0), given.remove(0));
-            call(
-                parsed,
-                name,
-                json!({"id": id, "component": component, "path": path}),
-            )?
+            let mut params = json!({"id": id, "component": component, "path": path});
+            if name == "get" && parsed.switch("--context") {
+                params["context"] = json!(true);
+            }
+            call(parsed, name, params)?
         }
         _ => unreachable!("`parse` passes the read commands alone"),
     };
@@ -1613,6 +1621,27 @@ mod tests {
         let want =
             json!({"id": "00000000000000ff", "component": "Transform", "path": "translation.x"});
         assert_eq!(params, want);
+        let Ok(Command::Call { params, .. }) = parsed(&["get", "Hero", "Name", "--context"]) else {
+            panic!("a contextual read");
+        };
+        assert_eq!(params["context"], true);
+        let Ok(Command::Call { params, shown, .. }) = parsed(&[
+            "set",
+            "Hero",
+            "Name",
+            "Next",
+            "--preview",
+            "--if-revision",
+            "one",
+        ]) else {
+            panic!("a guarded preview");
+        };
+        assert_eq!(params["if_revision"], "one");
+        assert_eq!(params["preview"], true);
+        assert!(
+            matches!(shown, Shown::Whole),
+            "no note claiming the edit was kept"
+        );
         let Ok(Command::Call { params, .. }) = parsed(&[
             "entities", "--with", "Sprite", "--take", "5", "--app", "Sandbox",
         ]) else {
