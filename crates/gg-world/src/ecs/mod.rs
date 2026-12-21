@@ -534,6 +534,15 @@ impl Default for World {
     }
 }
 
+fn hash_cache(hashes: hash::Hashes) -> Mutex<hash::Hashes> {
+    let cache = Mutex::new(hashes);
+    // On macOS the first lock allocates. Rollback can reuse a snapshot as a destination for
+    // many ticks before it first locks the cache to copy from that snapshot.
+    #[cfg(target_vendor = "apple")]
+    drop(cache.lock().expect("a new hash cache"));
+    cache
+}
+
 /// How many worlds the process has made. It numbers each world.
 static WORLDS: AtomicU64 = AtomicU64::new(0);
 
@@ -643,7 +652,7 @@ impl World {
             slot_lived: Vec::new(),
             life_runs: Vec::new(),
             life_tick: 0,
-            hashes: Mutex::default(),
+            hashes: hash_cache(hash::Hashes::default()),
             ticks_begun: 0,
             tables: Vec::new(),
             by_signature: HashMap::default(),
@@ -1770,7 +1779,7 @@ impl World {
             slot_lived: Vec::new(),
             life_runs: Vec::new(),
             life_tick: self.change_tick.now(),
-            hashes: Mutex::default(),
+            hashes: hash_cache(hash::Hashes::default()),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
             by_signature: HashMap::default(),

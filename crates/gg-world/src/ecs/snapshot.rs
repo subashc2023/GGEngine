@@ -5,11 +5,11 @@
 //! reuses that copy's memory. It allocates as [`World`] describes.
 
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use super::query_cache::{DenseCursor, TableBits};
 use super::table::{Table, copy_stale_tables, copy_tables};
-use super::{Deferred, World, next_serial};
+use super::{Deferred, World, hash_cache, next_serial};
 use crate::jobs;
 
 /// How many change ticks drawing a copy may move on ([`World::copy_to_draw`]). A frame's drawing
@@ -100,7 +100,7 @@ impl Clone for World {
             slot_lived: slot_lived.clone(),
             life_runs: life_runs.clone(),
             life_tick: *life_tick,
-            hashes: Mutex::new(
+            hashes: hash_cache(
                 hashes
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

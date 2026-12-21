@@ -7807,58 +7807,69 @@ fn tick_map_handles_out_of_order_trim_and_sparse_jumps() {
     assert_eq!(map.len(), 2);
 }
 
-/// Steady-state command-free peer turns and ticks perform zero heap allocations on the main thread
-/// in both lockstep and rollback modes.
+/// Command-free peer turns and ticks allocate nothing once their buffers and copies have room.
 #[test]
 fn a_steady_state_command_free_peer_tick_does_not_allocate() {
+    use crate::allocations::counted;
+
     let _real_time = crate::testing::real_time();
     for rollback in [false, true] {
         let game = Game {
             rollback,
+            clock: Some(Clock::driven()),
             ..Game::default()
         };
         let mut host = Peer::host(Context::seeded(1), game, 2);
         let mut joiner = Peer::joiner(&mut host);
         join(&mut host, &mut joiner);
 
-        // Warm up steady-state ring buffers, scratch buffers, spares, and world copies.
-        let target = host.next + 80;
-        let start = Instant::now();
-        while host.next < target || joiner.next < target {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "rollback={rollback} stalled during warmup"
-            );
-            host.turn();
-            joiner.turn();
-            thread::sleep(Duration::from_millis(1));
-        }
-
-        // Measure command-free turns and ticks on the host while both peers advance steadily.
-        let mut measured_ticks = 0usize;
-        let mut total_allocs = 0u64;
-        let start = Instant::now();
-        while measured_ticks < 20 {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "rollback={rollback} stalled during measured run"
-            );
-            let (allocs, ran) = crate::allocations::counted(|| {
-                let before = host.next;
-                host.turn();
-                host.next > before
-            });
-            total_allocs += allocs;
-            if ran {
-                measured_ticks += 1;
+        // A late reader can make the next tick need another world to compare. Start each batch
+        // with every hash compared and both peers holding all the inputs the other has sent.
+        let exchange = |host: &mut Peer, joiner: &mut Peer| {
+            let start = Instant::now();
+            let mut allocs = 0;
+            while host.net().whole < joiner.net().tagged
+                || joiner.net().whole < host.net().tagged
+                || !host.net().hashes[0].is_empty()
+                || !joiner.net().hashes[0].is_empty()
+            {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "exchange stalled"
+                );
+                allocs += counted(|| host.wait()).0;
+                joiner.wait();
+                pause(host);
             }
-            joiner.turn();
-            thread::sleep(Duration::from_millis(1));
+            allocs
+        };
+        let at = host.next.max(joiner.next) + 8;
+        settle(&mut host, &mut joiner, at);
+        exchange(&mut host, &mut joiner);
+
+        // The host runs four ticks first. In rollback it must predict the last two, then
+        // settle them from the saved worlds when the joiner catches up.
+        let mut batch = || {
+            let next = host.next + DELAY;
+            let (allocs, ()) = counted(|| {
+                for _ in 0..DELAY {
+                    host.turn();
+                }
+            });
+            assert_eq!(host.next, next);
+            if rollback {
+                assert_eq!(host.net().predicted.len() as u64, DELAY - ROLLBACK_DELAY);
+            }
+            for _ in 0..DELAY {
+                joiner.turn();
+            }
+            assert_eq!(joiner.next, next);
+            allocs + exchange(&mut host, &mut joiner)
+        };
+        batch();
+        for _ in 0..5 {
+            assert_eq!(batch(), 0, "rollback={rollback}: command-free host ticks");
         }
-        assert_eq!(
-            total_allocs, 0,
-            "rollback={rollback}: steady-state command-free peer ticks allocated {total_allocs} times across {measured_ticks} ticks"
-        );
     }
 }
 
