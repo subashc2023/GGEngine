@@ -362,8 +362,12 @@ mod tests {
         assert!(!jumping.grounded && jumping.velocity.y > 5.0, "{jumping:?}");
         key(&mut cx, &mut game, Key::Space, false);
         run(&mut cx, &mut ticks, 65, 8);
+        let (_, airborne) = player(cx.world());
+        assert!(!airborne.grounded);
         key(&mut cx, &mut game, Key::Space, true);
         run(&mut cx, &mut ticks, 73, 1);
+        let (_, second) = player(cx.world());
+        assert!(second.velocity.y > airborne.velocity.y, "{second:?}");
         let (_, jumped) = (cx.world().query::<(&Player, &PlatformerMotor)>())
             .next()
             .expect("a player");

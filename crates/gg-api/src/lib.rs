@@ -679,6 +679,10 @@ mod tests {
             in_place: false,
         };
         assert_eq!(root, expected);
+        assert_eq!(
+            serde_json::to_value(root).unwrap(),
+            json!({"reparent": {"id": "a", "parent": null}})
+        );
         let json = r#"{"reparent": {"id": "a", "parent": "b", "in_place": true}}"#;
         let expected = Operation::Reparent {
             id: "a".to_owned(),
@@ -693,7 +697,10 @@ mod tests {
             parent: Some("b".to_owned()),
             in_place: false,
         });
-        assert_eq!(moved.unwrap()["reparent"].get("in_place"), None, "left out");
+        assert_eq!(
+            moved.unwrap(),
+            json!({"reparent": {"id": "a", "parent": "b"}})
+        );
         let revert = read(r#"{"revert": {"id": "a", "component": "Sprite"}}"#).unwrap();
         let expected = Operation::Revert {
             id: "a".to_owned(),
@@ -1771,7 +1778,10 @@ mod tests {
         assert_eq!(client.welcome().protocol, Some(PROTOCOL - 1));
         for method in ["nonsense", "bad"] {
             let refused = client.call(method, Value::Null).unwrap_err();
-            let older = format!("revision {} of the tool API, older than", PROTOCOL - 1);
+            let older = format!(
+                "revision {} of the tool API, older than this client's {PROTOCOL}",
+                PROTOCOL - 1
+            );
             assert!(refused.message.contains(&older), "{}", refused.message);
         }
         let missing = client.call("missing", Value::Null).unwrap_err();
@@ -1779,16 +1789,23 @@ mod tests {
 
         // The welcome of an engine older than its `protocol` leaves the session file's.
         let mut session = serve(game);
-        session.protocol = None;
-        let mut client = Client::connect(&session, "test", timeout).unwrap();
-        assert_eq!(client.welcome().protocol, None);
-        let refused = client.call("nonsense", Value::Null).unwrap_err();
-        assert!(
-            refused.message.contains("no revision"),
-            "{}",
-            refused.message
-        );
-        assert!(revisions(Some(PROTOCOL + 1)).is_some_and(|said| said.contains("newer")));
+        let newer = PROTOCOL + 1;
+        for (protocol, expected) in [
+            (
+                Some(newer),
+                format!("revision {newer} of the tool API, newer than this client's {PROTOCOL}"),
+            ),
+            (
+                None,
+                format!("no revision of the tool API, older than this client's {PROTOCOL}"),
+            ),
+        ] {
+            session.protocol = protocol;
+            let mut client = Client::connect(&session, "test", timeout).unwrap();
+            assert_eq!(client.welcome().protocol, protocol);
+            let refused = client.call("nonsense", Value::Null).unwrap_err();
+            assert!(refused.message.contains(&expected), "{}", refused.message);
+        }
         assert_eq!(revisions(Some(PROTOCOL)), None);
     }
 }

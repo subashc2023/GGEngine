@@ -772,9 +772,17 @@ mod tests {
         let _ = game.event(&mut cx, &click(true));
         run(&mut cx, &mut ticks, 0, 1);
         assert_eq!(cx.world().query::<&Shot>().count(), 1, "fired");
-        run(&mut cx, &mut ticks, 1, 48);
+        let every = u64::from(SHOT_EVERY);
+        run(&mut cx, &mut ticks, 1, every - 1);
+        assert_eq!(cx.world().get::<Enemy>(enemy).expect("first hit").health, 2);
+        run(&mut cx, &mut ticks, every, every);
+        assert_eq!(
+            cx.world().get::<Enemy>(enemy).expect("second hit").health,
+            1
+        );
+        run(&mut cx, &mut ticks, 2 * every, 1);
         let _ = game.event(&mut cx, &click(false));
-        run(&mut cx, &mut ticks, 49, 64);
+        run(&mut cx, &mut ticks, 2 * every + 1, 64);
         assert!(!cx.world().contains(enemy), "down");
         let score = cx.world().query::<&Run>().next().expect("a run").score;
         assert_eq!(score, ENEMY_POINTS);

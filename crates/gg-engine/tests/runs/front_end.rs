@@ -18,12 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gg_api::{Captured, Client, UiList};
+use gg_api::{Client, UiList};
 use gg_engine::{App, Context, Error, FrontEnd, GameUi, Layer};
 use serde_json::{Value, json};
 
-use crate::reference::{matches, read_png, updates};
-use crate::session;
+use crate::{reference, session};
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
@@ -129,21 +128,12 @@ fn check(client: &mut Client) {
 
 /// Checks that the view comes to be as the reference `name` has it.
 fn shows(client: &mut Client, name: &str) {
-    if updates() {
+    if reference::updates() {
         thread::sleep(RESTS);
     }
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
     let start = Instant::now();
-    loop {
-        let captured: Captured = client
-            .call_as("capture", json!({"own": true, "path": path}))
-            .expect("a capture");
-        assert_eq!([captured.width, captured.height], SIZE);
-        let (size, pixels) = read_png(&path);
-        match matches(name, size, &pixels) {
-            Ok(()) if !captured.streaming => return,
-            Err(why) if start.elapsed() > DEADLINE => panic!("{why}"),
-            _ => thread::sleep(Duration::from_millis(100)),
-        }
+    while let Err(why) = reference::matches_capture(client, name, SIZE) {
+        assert!(start.elapsed() < DEADLINE, "{why}");
+        thread::sleep(Duration::from_millis(100));
     }
 }

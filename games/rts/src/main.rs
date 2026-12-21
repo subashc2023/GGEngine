@@ -923,19 +923,25 @@ mod tests {
             queue: false,
         });
         run(&mut play, &mut world, 640);
-        assert!(world.contains(inside));
-        for unit in [walker, edge] {
-            assert!(!world.get::<Unit>(unit).expect("alive").moving);
+        let radius = world.get::<Obstacle>(inside).expect("the rock").radius;
+        for entity in [walker, edge] {
+            let unit = world.get::<Unit>(entity).expect("alive");
+            assert!(!unit.moving);
+            let at = on_ground(world.get::<Transform>(entity).expect("placed"));
+            let distance = at.distance(Vec2::new(0.0, -10.0));
+            assert!((distance - (radius + unit.radius)).abs() < 0.01, "{at}");
         }
-        // The first slot lies inside the rock. The other is past the ground's edge.
+        // The next order is past the ground's edge.
         game.commands.push(Command::Order {
             to: Vec2::new(40.0, 0.0),
             queue: false,
         });
         run(&mut play, &mut world, 640);
         let at = on_ground(world.get::<Transform>(edge).expect("alive"));
-        assert!(at.x <= BOUND, "{at}");
-        assert!(!world.get::<Unit>(edge).expect("alive").moving);
+        let unit = world.get::<Unit>(edge).expect("alive");
+        assert_eq!(unit.target.x, BOUND);
+        assert!(at.x > 20.0 && at.x <= BOUND, "{at}");
+        assert!(!unit.moving);
     }
 
     #[test]
@@ -982,33 +988,35 @@ mod tests {
             cooldown: 4,
             wait: 0,
         };
-        for unit in [hero, bystander] {
-            world.insert(unit, attack).expect("alive");
-            world
-                .insert(
-                    unit,
-                    Health {
-                        current: 50.0,
-                        max: 50.0,
-                    },
-                )
-                .expect("alive");
-        }
         let health = Health {
             current: 50.0,
             max: 50.0,
         };
+        for unit in [hero, bystander] {
+            world.insert(unit, attack).expect("alive");
+            world.insert(unit, health).expect("alive");
+        }
         let enemy = |world: &mut World, z: f64| {
             world.spawn((Enemy, health, Transform::from_xyz(0.0, 0.0, z)))
         };
-        let (near, far) = (enemy(&mut world, -3.0), enemy(&mut world, -9.0));
+        // Both are in range. Spawn the nearer one second so the first match is wrong.
+        let next = enemy(&mut world, -4.5);
+        let near = enemy(&mut world, -3.0);
+        let far = enemy(&mut world, -9.0);
         world.get_mut::<Unit>(hero).expect("alive").selected = true;
         run(&mut play, &mut world, 1);
         assert_eq!(world.get::<Health>(near).expect("alive").current, 20.0);
-        run(&mut play, &mut world, 8);
+        assert_eq!(world.get::<Health>(next).expect("alive").current, 50.0);
+        assert_eq!(world.get::<Attack>(bystander).expect("alive").wait, 0);
+        let cooldown = u64::from(attack.cooldown);
+        run(&mut play, &mut world, cooldown);
         assert!(!world.contains(near), "30 damage twice takes 50 health");
+        assert_eq!(world.get::<Health>(next).expect("alive").current, 50.0);
+        run(&mut play, &mut world, 2 * cooldown);
+        assert!(!world.contains(next), "the second target is now nearest");
+        run(&mut play, &mut world, cooldown);
         assert_eq!(world.get::<Health>(far).expect("alive").current, 50.0);
-        assert!(world.contains(bystander), "unselected units don't attack");
+        assert_eq!(world.get::<Health>(bystander), Some(&health));
     }
 
     #[test]

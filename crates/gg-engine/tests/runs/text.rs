@@ -17,13 +17,11 @@
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gg_api::{Captured, Client};
+use gg_api::Client;
 use gg_engine::math::{Mat4, Vec3, Vec4};
 use gg_engine::{Align, App, Context, Error, Font, Layer, Sprite, TextStyle};
-use serde_json::json;
 
 use crate::{reference, session};
 
@@ -131,26 +129,6 @@ pub(super) fn run() {
 
 /// Publishes the view at [`SIZE`], and compares its capture with the reference.
 fn check(client: &mut Client) {
-    let mut reader = gg_api::view::Reader::create(SIZE[0], SIZE[1]).expect("the view's memory");
-    let memory = json!({"memory": reader.name()});
-    client.call("view", memory).expect("the view published");
-    reader.unlink();
-    // Wait for a frame at the size asked for. The capture follows it.
-    let start = Instant::now();
-    while reader.take().is_none_or(|frame| frame.size != SIZE) {
-        assert!(
-            start.elapsed() < DEADLINE,
-            "no frame of the size asked for came"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("text.capture.png");
-    let captured: Captured = client
-        .call_as("capture", json!({"own": true, "path": path}))
-        .expect("a capture");
-    assert_eq!([captured.width, captured.height], SIZE);
-    assert!(!captured.streaming, "every glyph baked");
-    let (size, pixels) = reference::read_png(&path);
-    assert_eq!(size, SIZE);
-    reference::compare("text", SIZE, &pixels);
+    let _view = reference::view(client, SIZE, DEADLINE);
+    reference::matches_capture(client, "text", SIZE).unwrap_or_else(|why| panic!("{why}"));
 }

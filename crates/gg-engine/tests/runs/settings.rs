@@ -8,12 +8,12 @@
 //! written.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gg_api::{Captured, Client, ListedUi, UiList};
+use gg_api::{Client, ListedUi, UiList};
 use gg_engine::{App, Context, FrontEnd, GameSetting, GameSettingKind, Layer};
 use serde_json::{Value, json};
 
@@ -72,10 +72,7 @@ pub(super) fn run() {
 }
 
 fn check(client: &mut Client) {
-    let mut reader = gg_api::view::Reader::create(SIZE[0], SIZE[1]).expect("the view's memory");
-    let memory = json!({"memory": reader.name()});
-    client.call("view", memory).expect("the view published");
-    reader.unlink();
+    let reader = reference::view(client, SIZE, DEADLINE);
     let mut player = Player { client, reader };
     let start = Instant::now();
     // Past the mark, the title and the menu, however long each takes.
@@ -161,20 +158,13 @@ impl Player<'_> {
                 self.frames(1);
             }
         }
-        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
         let start = Instant::now();
         loop {
             self.frames(2);
-            let captured: Captured = (self.client)
-                .call_as("capture", json!({"own": true, "path": path}))
-                .expect("a capture");
-            assert_eq!([captured.width, captured.height], SIZE);
-            let (size, pixels) = reference::read_png(&path);
-            assert_eq!(size, SIZE);
-            match reference::matches(name, SIZE, &pixels) {
-                Ok(()) if !captured.streaming => return,
+            match reference::matches_capture(self.client, name, SIZE) {
+                Ok(()) => return,
                 Err(why) if start.elapsed() > DEADLINE => panic!("{why}"),
-                _ => thread::sleep(Duration::from_millis(40)),
+                Err(_) => thread::sleep(Duration::from_millis(40)),
             }
         }
     }

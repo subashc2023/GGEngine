@@ -1804,51 +1804,51 @@ fn the_rewind_scenes_balls_fly_back_while_r_is_held() {
 /// crates fall into the holes.
 #[test]
 fn the_artillery_scenes_shells_carve_craters() {
-    use gg_engine::{Circle, Name, TileMap};
+    use gg_engine::{Circle, Entity, Name, TileMap};
 
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("artillery.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
-    let solid = |world: &World| {
-        let maps = world.query::<&TileMap>();
-        maps.map(|map| {
-            map.tiles
-                .iter()
-                .map(|row| row.matches('#').count())
-                .sum::<usize>()
-        })
-        .sum::<usize>()
+    let solid = |map: &TileMap| {
+        map.tiles
+            .iter()
+            .map(|row| row.matches('#').count())
+            .sum::<usize>()
     };
-    let crates = |world: &World| {
-        let mut heights: Vec<_> = (world.query::<(&Name, &Transform)>())
-            .filter(|(name, _)| name.0.starts_with("Crate"))
-            .map(|(name, at)| (name.0.clone(), at.translation.y))
-            .collect();
-        heights.sort_by(|a, b| a.0.cmp(&b.0));
-        heights
-    };
-    let (whole, before) = (solid(cx.world()), crates(cx.world()));
+    let maps: Vec<_> = cx
+        .world()
+        .query::<(Entity, &TileMap)>()
+        .map(|(entity, map)| (entity, solid(map)))
+        .collect();
+    let crates: Vec<_> = cx
+        .world()
+        .query::<(Entity, &Name, &Transform)>()
+        .filter(|(_, name, _)| name.0.starts_with("Crate"))
+        .map(|(entity, _, at)| (entity, at.translation.y))
+        .collect();
     let frame = Duration::from_millis(16);
     for number in 0..64 * 30 {
         cx.tick_with(&mut showcase.ticks, Tick { number });
         showcase.update(&mut cx, frame);
     }
     let world = cx.world();
-    let carved = whole - solid(world);
-    assert!(carved > 500, "{carved} of {whole} tiles carved");
+    let mut carved = 0;
+    for (entity, before) in maps {
+        let after = solid(world.get::<TileMap>(entity).expect("the map remains"));
+        carved += before.checked_sub(after).expect("no tiles added");
+    }
+    assert!(carved > 500, "{carved} tiles carved");
     let shells = world.query::<&Circle>().count();
     assert!(
         shells <= 8,
         "{shells} shells and flashes: each goes as it lands"
     );
-    let fell = (before.iter().zip(crates(world)))
-        .filter(|((_, was), (_, is))| is < &(was - 0.5))
-        .count();
-    assert!(
-        fell >= 1,
-        "{fell} crates fell: {before:?}, now {:?}",
-        crates(world)
-    );
+    let mut fell = false;
+    for (entity, before) in crates {
+        let after = world.get::<Transform>(entity).expect("the crate remains");
+        fell |= after.translation.y < before - 0.5;
+    }
+    assert!(fell, "no crate fell by half a unit");
 }
 
 /// The fortress scene's tile rules burn the fort to ash, and the dam's water cools the lava to

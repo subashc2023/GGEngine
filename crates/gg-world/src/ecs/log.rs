@@ -1952,7 +1952,7 @@ pub(super) mod tests {
         let mut applied = 0;
         for step in 0..1000 {
             if rng.below(8) == 0 && !before.is_empty() {
-                let now = saved(world);
+                let now = (saved(world), world.hash().content);
                 let mut undone = Vec::new();
                 for _ in 0..1 + rng.below(before.len().min(6)) {
                     let stepped = log.undo(world);
@@ -1967,7 +1967,7 @@ pub(super) mod tests {
                     assert!(stepped.unwrap_or_else(|error| panic!("step {step}: {error}")));
                     before.push(entry);
                 }
-                assert_eq!(saved(world), now, "step {step}");
+                assert_eq!((saved(world), world.hash().content), now, "step {step}");
             } else {
                 let operation = random(world, &mut rng, step);
                 let said = operation.to_string();
@@ -1985,6 +1985,7 @@ pub(super) mod tests {
                             "step {step}, {said}: {error}"
                         );
                         assert_eq!(saved(world), text, "step {step}, {said}");
+                        assert_eq!(world.hash().content, content, "step {step}, {said}");
                         assert_eq!(world.version(), version, "step {step}, {said}");
                     }
                 }
@@ -1995,7 +1996,7 @@ pub(super) mod tests {
         }
         // Most steps change the world rather than being refused.
         assert!(applied > 500, "{applied} applied");
-        let last = saved(world);
+        let last = (saved(world), world.hash().content);
         while let Some((text, content)) = before.pop() {
             assert!(log.undo(world).expect("undone"));
             assert_eq!(saved(world), text);
@@ -2010,8 +2011,11 @@ pub(super) mod tests {
         let all = world.get::<Everything>(x.f).expect("everything");
         assert_eq!(all.handle, Handle(99));
         assert_eq!(world.get::<Sealed>(x.g), Some(&Sealed(5)));
-        while log.redo(world).expect("redone") {}
-        assert_eq!(saved(world), last);
+        for _ in 0..applied {
+            assert!(log.redo(world).expect("redone"));
+        }
+        assert!(!log.redo(world).expect("nothing to redo"));
+        assert_eq!((saved(world), world.hash().content), last);
         log.clear(world);
         assert_eq!(vacated(world), 0);
         check_ids(world);
@@ -2126,6 +2130,7 @@ pub(super) mod tests {
         let mut x = fixture();
         let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
         let f = x.id(x.f);
+        let start = count_of(&x.world, x.f);
         ours.apply(&mut x.world, count(f, 1)).expect("applied");
         let changed = x
             .world
@@ -2135,6 +2140,12 @@ pub(super) mod tests {
             .apply(&mut x.world, set(f, "weight", Value::F64(2.0)))
             .expect("applied");
         assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), start);
+        assert_eq!(
+            x.world.get::<Everything>(x.f).expect("everything").weight,
+            2.0
+        );
+        let before = sorted(&x.world);
         let (whole, part) = (Vec3::ONE.to_value(), Value::F32(5.0));
         for (ours_at, ours_value, theirs_at, theirs_value) in [
             ("offset", whole.clone(), "offset.x", part.clone()),
@@ -2145,14 +2156,17 @@ pub(super) mod tests {
             theirs
                 .apply(&mut x.world, set(f, theirs_at, theirs_value))
                 .expect("applied");
+            let changed = sorted(&x.world);
             let refused = code(ours.undo(&mut x.world));
             assert_eq!(
                 refused,
                 Err(codes::OPS_OVERWRITES),
                 "{ours_at} under {theirs_at}"
             );
+            assert!(same_snapshots(&sorted(&x.world), &changed));
             assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
             assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+            assert!(same_snapshots(&sorted(&x.world), &before));
         }
     }
 
@@ -2210,8 +2224,10 @@ pub(super) mod tests {
         ours.apply(&mut x.world, add).expect("applied");
         theirs.apply(&mut x.world, count(r, 3)).expect("applied");
         assert_eq!(code(ours.undo(&mut x.world)), Err(codes::OPS_OVERWRITES));
+        assert_eq!(count_of(&x.world, x.r), Value::UInt(3));
         assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
         assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert!(x.world.get::<Everything>(x.r).is_none());
         let create = Operation::Create {
             entity: None,
             parent: Some(r),
@@ -2225,6 +2241,14 @@ pub(super) mod tests {
         let scale = scale_x(made, 2.0);
         theirs.apply(&mut x.world, scale).expect("applied");
         assert_eq!(code(ours.undo(&mut x.world)), Err(codes::OPS_OVERWRITES));
+        let child = x.world.entity(made).expect("still alive");
+        assert_eq!(
+            x.world.get::<Transform>(child).expect("transform").scale.x,
+            2.0
+        );
+        assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert_eq!(x.world.entity(made), None);
     }
 
     /// A gesture's set after another author's set of its field is an edit of its own. Its undo

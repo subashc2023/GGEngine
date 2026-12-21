@@ -1284,10 +1284,9 @@ mod tests {
                 Err(io::ErrorKind::InvalidInput)
             );
         }
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = Arc::clone(&done);
+        const ROUNDS: u64 = 400;
         let publishing = std::thread::spawn(move || {
-            for round in 0..400u64 {
+            for round in 0..ROUNDS {
                 let mut writer = Writer::open(&name).expect("reopened writer");
                 for step in 0..3u64 {
                     let tag = ((round * 3 + step) % 251 + 1) as u8;
@@ -1296,26 +1295,29 @@ mod tests {
                         .expect("published cleanly without slot collision");
                 }
             }
-            stop.store(true, Ordering::Release);
         });
         let mut buf = vec![0u8; 16 * 16 * PIXEL];
-        while !done.load(Ordering::Acquire) {
-            if reader.take().is_some() {
-                reader.read(&mut buf);
-                let first = buf[0];
-                assert_ne!(first, 0);
-                assert!(
-                    buf.iter().all(|&b| b == first),
-                    "frame tore while writer reopened"
+        let mut last = 0;
+        let mut take = || {
+            if let Some(frame) = reader.take() {
+                assert!(frame.number > last, "{frame:?} after {last}");
+                last = frame.number;
+                let index = frame.number - 1;
+                assert_eq!(
+                    (frame.ticks, frame.viewport_revision),
+                    (index / 3, index % 3)
                 );
+                reader.read(&mut buf);
+                let tag = (index % 251 + 1) as u8;
+                assert!(buf.iter().all(|&b| b == tag), "wrong pixels for {frame:?}");
             }
+        };
+        while !publishing.is_finished() {
+            take();
         }
         publishing.join().expect("publisher finished");
-        if reader.take().is_some() {
-            reader.read(&mut buf);
-            let first = buf[0];
-            assert!(buf.iter().all(|&b| b == first));
-        }
+        take();
+        assert_eq!(last, ROUNDS * 3, "the reader received the final frame");
     }
 
     #[test]
@@ -1344,6 +1346,10 @@ mod tests {
             reader.take().is_none(),
             "failed fill must not expose stale or partial pixels"
         );
+        assert_eq!(reader.frame(), Some(first));
+        let mut pixels = vec![0; first.bytes()];
+        reader.read(&mut pixels);
+        assert_eq!(pixels, [10; 4 * 2 * PIXEL]);
 
         let second = writer
             .try_publish([4, 2], 9, started, SEEN, 3, |pixels| {
@@ -1353,11 +1359,9 @@ mod tests {
             .expect("memory layout valid")
             .expect("subsequent publish succeeds");
         assert_eq!(second.number, 2);
-        let taken = reader.take().expect("second frame published");
-        assert_eq!(taken.number, 2);
-        let mut pixels = vec![0; 4 * 2 * PIXEL];
+        assert_eq!(reader.take(), Some(second));
         reader.read(&mut pixels);
-        assert!(pixels.iter().all(|&b| b == 20));
+        assert_eq!(pixels, [20; 4 * 2 * PIXEL]);
     }
 
     #[test]

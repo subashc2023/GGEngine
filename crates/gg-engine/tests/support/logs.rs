@@ -3,18 +3,19 @@
 use std::fs;
 use std::path::Path;
 
+use serde_json::Value;
+
 /// Asserts that this process's latest log in `dir`, named `prefix…-PID.jsonl`, ends in an error
 /// with `code`.
-#[allow(dead_code, reason = "each test uses one of the two")]
 pub fn assert_ends_in_error(dir: &Path, prefix: &str, code: &str) {
     assert_process_ends_in_error(dir, prefix, std::process::id(), code);
 }
 
-/// Like [`assert_ends_in_error`], for the process of ID `pid`. Returns the log's last line.
+/// Like [`assert_ends_in_error`], for the process of ID `pid`. Returns the log's last event.
 ///
 /// Other apps' logs share the folder, and a PID can be an earlier run's, so the latest counts.
 /// Names compare by their app's name first, so `prefix` names the app and the time decides.
-pub fn assert_process_ends_in_error(dir: &Path, prefix: &str, pid: u32, code: &str) -> String {
+pub fn assert_process_ends_in_error(dir: &Path, prefix: &str, pid: u32, code: &str) -> Value {
     assert!(!prefix.is_empty(), "the prefix names the run's app");
     let ending = format!("-{pid}.jsonl");
     let log = fs::read_dir(dir)
@@ -32,9 +33,10 @@ pub fn assert_process_ends_in_error(dir: &Path, prefix: &str, pid: u32, code: &s
         .max()
         .expect("the run's log");
     let text = fs::read_to_string(&log).expect("the log");
-    let last = text.lines().last().unwrap_or_default();
-    let error =
-        last.contains("\"level\":\"ERROR\"") && last.contains(&format!("\"code\":\"{code}\""));
-    assert!(error, "{}: {last}", log.display());
-    last.to_owned()
+    let last = text.lines().next_back().expect("a log event");
+    let event: Value = serde_json::from_str(last)
+        .unwrap_or_else(|error| panic!("{}: {error}: {last}", log.display()));
+    assert_eq!(event["level"], "ERROR", "{}: {event}", log.display());
+    assert_eq!(event["code"], code, "{}: {event}", log.display());
+    event
 }

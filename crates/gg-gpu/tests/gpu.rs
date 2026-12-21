@@ -419,6 +419,11 @@ fn draw_probes(
 /// Each may differ by 1, the most that sRGB's encoding may round by. `what` names the texture.
 fn check_probes(image: &mut ColorImage, probes: &[Probe], what: &str) {
     let pixels = image.read_back().expect("the image's pixels");
+    // A refill reuses an image wide enough for the step with the most probes.
+    assert!(
+        !probes.is_empty() && pixels.len() >= probes.len() * 4,
+        "{what}"
+    );
     for (pixel, probe) in pixels.as_chunks::<4>().0.iter().zip(probes) {
         let close = (pixel.iter().zip(probe.expected)).all(|(&got, want)| got.abs_diff(want) <= 1);
         let Probe {
@@ -1145,9 +1150,8 @@ fn rays_find_a_blas_of_packed_vertices() {
     // for a miss. Below the diagonal, a point (x, y) of the quad is in its first triangle,
     // (-1, -1), (1, -1), (1, 1), with weights ((x - y) / 2, (y + 1) / 2). Above the diagonal, it
     // is in its second, (-1, -1), (1, 1), (-1, 1), with weights ((x + 1) / 2, (y - x) / 2).
-    type Hit = Option<(u32, u32, f32, f32, f32)>;
     let hit = |primitive, t, u, v| Some((5, primitive, t, u, v));
-    let expected: [[Hit; RAYS]; 2] = [
+    let expected: [[TraceHit; RAYS]; 2] = [
         [
             hit(0, 5.0, 0.5, 0.25),
             hit(1, 5.0, 0.375, 0.375),
@@ -1170,27 +1174,8 @@ fn rays_find_a_blas_of_packed_vertices() {
         ],
     ];
     assert_eq!(found.len(), 2, "two frames' hits read back");
-    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
     for (frame, (bytes, expected)) in found.iter().zip(&expected).enumerate() {
-        let words: &[u32] = bytemuck::cast_slice(bytes);
-        for (ray, (words, expected)) in words.chunks(6).zip(expected).enumerate() {
-            let &[is_hit, index, primitive, t, u, v] = words else {
-                unreachable!("6 words a ray")
-            };
-            let [t, u, v] = [t, u, v].map(f32::from_bits);
-            let found = (is_hit == 1).then_some((index, primitive, t, u, v));
-            let matches = match (found, expected) {
-                (None, None) => true,
-                (Some((i, p, t, u, v)), Some((ei, ep, et, eu, ev))) => {
-                    i == *ei && p == *ep && near(t, *et) && near(u, *eu) && near(v, *ev)
-                }
-                _ => false,
-            };
-            assert!(
-                matches,
-                "frame {frame}'s ray {ray} found {found:?}, not {expected:?}"
-            );
-        }
+        check_trace_hits(&format!("frame {frame}"), bytes, expected);
     }
 
     drop((frames, image, trace, tlas, blas, instances, index_buffer));
@@ -1203,11 +1188,11 @@ type TraceHit = Option<(u32, u32, f32, f32, f32)>;
 /// Checks 8 rays read back from `tests/shaders/trace.slang` against `expected`.
 fn check_trace_hits(label: &str, bytes: &[u8], expected: &[TraceHit; 8]) {
     let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-    let words: &[u32] = bytemuck::cast_slice(bytes);
-    for (ray, (words, expected)) in words.chunks(6).zip(expected).enumerate() {
-        let &[is_hit, index, primitive, t, u, v] = words else {
-            unreachable!("6 words a ray")
-        };
+    let hits: &[[u32; 6]] = bytemuck::cast_slice(bytes);
+    assert_eq!(hits.len(), expected.len(), "{label}: one result per ray");
+    for (ray, (&words, expected)) in hits.iter().zip(expected).enumerate() {
+        let [is_hit, index, primitive, t, u, v] = words;
+        assert!(is_hit <= 1, "{label}: ray {ray} has hit flag {is_hit}");
         let [t, u, v] = [t, u, v].map(f32::from_bits);
         let found = (is_hit == 1).then_some((index, primitive, t, u, v));
         let matches = match (found, expected) {

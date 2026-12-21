@@ -13,14 +13,14 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gg_api::{Captured, Client, UiList};
+use gg_api::{Client, UiList};
 use gg_engine::{
     Actions, App, Binding, Commands, Context, Controls, Error, Event, FrontEnd, GameUi, Key, Layer,
     Level, Queue, Queued, Reflect, Source, Tick, Ticker, Ticks, World,
 };
 use serde_json::{Value, json};
 
-use crate::reference::{compare, read_png};
+use crate::reference::{self, compare};
 use crate::session;
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
@@ -203,18 +203,7 @@ pub(super) fn run() {
 }
 
 fn check(client: &mut Client) {
-    let mut reader = gg_api::view::Reader::create(SIZE[0], SIZE[1]).expect("the view's memory");
-    let memory = json!({"memory": reader.name()});
-    client.call("view", memory).expect("the view published");
-    reader.unlink();
-    let start = Instant::now();
-    while reader.take().is_none_or(|frame| frame.size != SIZE) {
-        assert!(
-            start.elapsed() < DEADLINE,
-            "no frame of the size asked for came"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
+    let _view = reference::view(client, SIZE, DEADLINE);
     // Past the mark, to the title, to the menu, to the list of levels.
     press(client, "Enter");
     once_in(client, "", true);
@@ -260,12 +249,7 @@ fn once_in(client: &mut Client, scene: &str, menus: bool) -> Vec<u8> {
         if backdrop.data["scene"] != scene || backdrop.data["menus"] != menus {
             return None;
         }
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("levels.capture.png");
-        let captured: Captured = client
-            .call_as("capture", json!({"own": true, "path": path}))
-            .expect("a capture");
-        assert_eq!([captured.width, captured.height], SIZE);
-        let (_, pixels) = read_png(&path);
+        let pixels = reference::capture(client, SIZE)?;
         // Near the upper right corner, which no page covers.
         let at = ((20 * SIZE[0] + SIZE[0] - 20) * 4) as usize;
         let clear = (pixels[at..at + 3].iter())

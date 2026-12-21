@@ -12,13 +12,24 @@ use crate::{Bidi, Class, Direction, class};
 /// The cases whose failures a message shows.
 const SHOWN: usize = 10;
 
+fn fixture(name: &str) -> String {
+    let text = ucd::read(name);
+    let classes = ucd::read("DerivedBidiClass.txt");
+    assert_eq!(ucd::version(&text), ucd::version(&classes), "{name}");
+    assert!(text.trim_end().ends_with("# EOF"), "{name} is incomplete");
+    text
+}
+
 #[test]
 fn every_case_of_bidi_test_passes() {
-    let text = ucd::read("BidiTest.txt");
+    let text = fixture("BidiTest.txt");
     let mut bidi = Bidi::default();
     let mut levels: Vec<Option<u8>> = Vec::new();
     let mut order: Vec<usize> = Vec::new();
     let mut classes: Vec<Class> = Vec::new();
+    // Unicode counts input rows. A row can request up to three paragraph directions.
+    let mut rows = 0usize;
+    let mut total = None;
     let mut cases = 0;
     let mut failures = Vec::new();
     for (number, line) in text.lines().enumerate() {
@@ -31,6 +42,9 @@ fn every_case_of_bidi_test_passes() {
             order = listed.split_whitespace().map(index).collect();
             continue;
         }
+        if let Some(count) = line.strip_prefix("#Total Count:") {
+            total = Some(count.trim().parse::<usize>().expect("a row count"));
+        }
         // Other lines that start with @ are for later versions.
         if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
             continue;
@@ -39,6 +53,8 @@ fn every_case_of_bidi_test_passes() {
         classes.clear();
         classes.extend(input.split_whitespace().map(class_named));
         let directions = u8::from_str_radix(directions.trim(), 16).expect("directions in hex");
+        assert!((1..=7).contains(&directions), "invalid directions: {line}");
+        rows += 1;
         let tried = [
             (1, None),
             (2, Some(Direction::LeftToRight)),
@@ -64,6 +80,7 @@ fn every_case_of_bidi_test_passes() {
         }
     }
     println!("BidiTest.txt: {cases} cases");
+    assert_eq!(rows, total.expect("BidiTest.txt's total input count"));
     assert!(cases > 0, "BidiTest.txt has cases");
     assert!(
         failures.is_empty(),
@@ -75,7 +92,7 @@ fn every_case_of_bidi_test_passes() {
 
 #[test]
 fn every_case_of_bidi_character_test_passes() {
-    let text = ucd::read("BidiCharacterTest.txt");
+    let text = fixture("BidiCharacterTest.txt");
     let mut bidi = Bidi::default();
     let mut cases = 0;
     let mut failures = Vec::new();
@@ -143,6 +160,11 @@ struct Resolved {
 impl Resolved {
     /// What `bidi` resolved of `classes`, whose characters start at the bytes `starts`.
     fn of(bidi: &mut Bidi, classes: &[Class], starts: &[usize]) -> Self {
+        assert_eq!(
+            bidi.levels().len(),
+            classes.len(),
+            "one level per character"
+        );
         let levels = (bidi.levels().iter().zip(classes))
             .map(|(&level, &class)| (!removed(class)).then_some(level))
             .collect();

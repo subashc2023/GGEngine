@@ -71,7 +71,8 @@ pub(super) fn run() {
     assert_eq!(status.code(), Some(1));
     let dir = gg_engine::log_dir("Hung");
     let last = run_log::assert_process_ends_in_error(&dir, "hung-", run.id(), "engine.hung");
-    for field in [r#""region":"tick""#, r#""limit_s":1"#, r#""mods":"`idle`""#] {
-        assert!(last.contains(field), "{field}: {last}");
-    }
+    assert_eq!(last["region"], "tick", "{last}");
+    assert_eq!(last["limit_s"], 1, "{last}");
+    assert_eq!(last["slow"], false, "{last}");
+    assert_eq!(last["mods"], "`idle`", "{last}");
 }

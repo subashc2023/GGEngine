@@ -15,10 +15,9 @@
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gg_api::{Captured, Client, UiList, UiNode, UiValue};
+use gg_api::{Client, UiList, UiNode, UiValue};
 use gg_engine::{App, Context, Error, Event, GameUi, Layer, UiEvent};
 use serde_json::{Value, json};
 
@@ -169,28 +168,8 @@ fn node<'l>(list: &'l UiList, name: &str) -> &'l UiNode {
 /// Publishes the view at [`SIZE`], compares its capture with the reference, checks the tool API's
 /// `ui` against the capture, and clicks a button.
 fn check(client: &mut Client) {
-    let mut reader = gg_api::view::Reader::create(SIZE[0], SIZE[1]).expect("the view's memory");
-    let memory = json!({"memory": reader.name()});
-    client.call("view", memory).expect("the view published");
-    reader.unlink();
-    // Wait for a frame at the size asked for. The capture follows it.
-    let start = Instant::now();
-    while reader.take().is_none_or(|frame| frame.size != SIZE) {
-        assert!(
-            start.elapsed() < DEADLINE,
-            "no frame of the size asked for came"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui.capture.png");
-    let captured: Captured = client
-        .call_as("capture", json!({"own": true, "path": path}))
-        .expect("a capture");
-    assert_eq!([captured.width, captured.height], SIZE);
-    assert!(!captured.streaming, "everything streamed");
-    let (size, pixels) = reference::read_png(&path);
-    assert_eq!(size, SIZE);
-    reference::compare("ui", SIZE, &pixels);
+    let _view = reference::view(client, SIZE, DEADLINE);
+    reference::matches_capture(client, "ui", SIZE).unwrap_or_else(|why| panic!("{why}"));
 
     // The nodes sit where the capture shows them, half a pixel to a unit.
     let list: UiList = client.call_as("ui", Value::Null).expect("the UIs");

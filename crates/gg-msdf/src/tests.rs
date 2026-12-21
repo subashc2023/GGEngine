@@ -78,12 +78,18 @@ fn by_alpha([.., a]: [f64; 4]) -> f64 {
     a
 }
 
+fn baked(contours: &[Vec<Curve>]) -> Vec<[u8; 4]> {
+    let field = cell(contours, SIZE, RANGE).expect("a plain outline");
+    assert_eq!(field.len(), (SIZE[0] * SIZE[1]) as usize);
+    field
+}
+
 /// How many pixels `scale` to a texel are drawn over half wrong, and how many are covered.
 fn wrong(contours: &[Vec<Curve>], scale: f64, read: fn([f64; 4]) -> f64) -> (usize, usize) {
-    let field = cell(contours, SIZE, RANGE).expect("a plain outline");
     let size = SIZE.map(|side| (f64::from(side) * scale) as usize);
     let real = truth::coverage(contours, |point| point * scale, size);
-    let drawn = drawn(&field, scale, read);
+    let drawn = drawn(&baked(contours), scale, read);
+    assert_eq!(real.len(), drawn.len(), "coverage for every pixel");
     let wrong = real
         .iter()
         .zip(&drawn)
@@ -217,7 +223,7 @@ fn fields_draw_shapes_as_they_cover() {
             for scale in [0.25, 0.5, 1.0, 2.5, 8.0] {
                 let (wrong, covered) = wrong(&contours, scale, by_median);
                 assert!(
-                    wrong * 100 <= covered,
+                    covered > 0 && wrong * 100 <= covered,
                     "{name} at {scale} pixels a texel: {wrong} of {covered} drawn wrong"
                 );
             }
@@ -257,8 +263,7 @@ fn overlapping_contours_have_their_unions_field() {
     ]);
     let median = |[r, g, b, a]: [u8; 4]| [r.min(g).max(r.max(g).min(b)), a];
     let field = |contours: &[Vec<Curve>]| -> Vec<[u8; 2]> {
-        let field = cell(contours, SIZE, RANGE).expect("a plain outline");
-        field.into_iter().map(median).collect()
+        baked(contours).into_iter().map(median).collect()
     };
     let united = field(&[cross]);
     assert!(united == field(&[across.clone(), up.clone()]));
@@ -269,7 +274,7 @@ fn overlapping_contours_have_their_unions_field() {
 #[test]
 fn alpha_is_the_true_distance() {
     let (middle, radius) = (at(16.2, 15.7), 8.0);
-    let field = cell(&[circle(middle, radius)], SIZE, RANGE).expect("a circle");
+    let field = baked(&[circle(middle, radius)]);
     for (index, texel) in field.iter().enumerate() {
         let (x, y) = (index % SIZE[0] as usize, index / SIZE[0] as usize);
         let distance = radius - (at(x as f64, y as f64) + 0.5).distance(middle);
@@ -286,7 +291,7 @@ fn contours_of_no_area_draw_nothing() {
     let point = vec![Curve::Line([at(9.0, 9.0); 2])];
     let there_and_back = polygon(&[at(6.0, 6.0), at(26.0, 20.0)]);
     for contours in [vec![], vec![vec![]], vec![point], vec![there_and_back]] {
-        let field = cell(&contours, SIZE, RANGE).expect("a plain outline");
+        let field = baked(&contours);
         assert!(field.iter().all(|texel| *texel == [0; 4]), "{contours:?}");
     }
 }
