@@ -916,61 +916,45 @@ mod tests {
         }
     }
 
+    /// Players choose from the best kind available. Only `--gpu` searches the rest by substring.
     #[test]
-    fn prefers_discrete_then_memory_and_honors_the_name_filter() {
+    fn gpu_choices_rank_by_kind_then_memory_then_loader_order() {
+        use GpuChoice::{Best, Named, Preferred};
         use vk::PhysicalDeviceType as Kind;
-        let mut old = candidate(0, "Old Discrete", Kind::DISCRETE_GPU, 32768);
+        let mut old = candidate(0, "Old Discrete", Kind::DISCRETE_GPU, 65536);
         old.problem = Some("supports Vulkan 1.3.0, not 1.4".to_owned());
-        // The smaller discrete GPU comes first, so that only memory puts the larger ahead of it.
-        let candidates = [
+        // Each better kind has less memory. The two largest discrete GPUs tie.
+        let gpus = [
             old,
-            candidate(1, "NVIDIA GeForce RTX 3050", Kind::DISCRETE_GPU, 8192),
-            candidate(2, "AMD Radeon(TM) Graphics", Kind::INTEGRATED_GPU, 512),
-            candidate(3, "NVIDIA GeForce RTX 4090", Kind::DISCRETE_GPU, 24000),
-            candidate(4, "llvmpipe", Kind::CPU, 0),
+            candidate(1, "llvmpipe", Kind::CPU, 65536),
+            candidate(2, "Virtual", Kind::VIRTUAL_GPU, 49152),
+            candidate(3, "AMD Radeon", Kind::INTEGRATED_GPU, 32768),
+            candidate(4, "NVIDIA RTX 3050", Kind::DISCRETE_GPU, 8192),
+            candidate(5, "NVIDIA RTX 4090", Kind::DISCRETE_GPU, 24000),
+            candidate(6, "NVIDIA RTX 4090 B", Kind::DISCRETE_GPU, 24000),
         ];
-        assert_eq!(pick(&candidates, GpuChoice::Best).unwrap().index, 3);
-        assert_eq!(pick(&candidates, GpuChoice::Named("amd")).unwrap().index, 2);
+        assert_eq!(ranked(&gpus[..3]), ["Virtual"]);
+        assert_eq!(ranked(&gpus[..4]), ["AMD Radeon"]);
+        assert_eq!(pick(&gpus[..4], Preferred("llvmpipe")).unwrap().index, 3);
         assert_eq!(
-            pick(&candidates, GpuChoice::Named("LLVMPIPE"))
-                .unwrap()
-                .index,
-            4
+            ranked(&gpus),
+            ["NVIDIA RTX 4090", "NVIDIA RTX 4090 B", "NVIDIA RTX 3050"]
         );
-    }
-
-    /// The GPUs offered are those of the best kind that can run the engine, the best first. A
-    /// player's GPU is picked by its whole name where it's offered, else the best.
-    #[test]
-    fn a_preferred_gpu_is_picked_where_it_is_offered() {
-        use vk::PhysicalDeviceType as Kind;
-        let mut old = candidate(0, "Old Discrete", Kind::DISCRETE_GPU, 32768);
-        old.problem = Some("supports Vulkan 1.3.0, not 1.4".to_owned());
-        let mut candidates = vec![
-            old,
-            candidate(1, "AMD Radeon(TM) Graphics", Kind::INTEGRATED_GPU, 512),
-            candidate(2, "llvmpipe", Kind::CPU, 0),
-        ];
-        let preferred = |candidates: &[Candidate], name| {
-            pick(candidates, GpuChoice::Preferred(name)).unwrap().index
-        };
-        // Without a discrete GPU, the integrated one is offered, and no CPU renderer beside it.
-        assert_eq!(ranked(&candidates), ["AMD Radeon(TM) Graphics"]);
-        assert_eq!(preferred(&candidates, "llvmpipe"), 1);
-        // A discrete GPU hides the others.
-        let discrete = |index, name, vram_mib| candidate(index, name, Kind::DISCRETE_GPU, vram_mib);
-        candidates.push(discrete(3, "NVIDIA GeForce RTX 4090", 24000));
-        candidates.push(discrete(4, "NVIDIA GeForce RTX 3050", 8192));
-        let offered = ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 3050"];
-        assert_eq!(ranked(&candidates), offered);
-        assert_eq!(preferred(&candidates, "NVIDIA GeForce RTX 3050"), 4);
-        assert_eq!(preferred(&candidates, "AMD Radeon(TM) Graphics"), 3);
-        // It can't run the engine.
-        assert_eq!(preferred(&candidates, "Old Discrete"), 3);
-        assert_eq!(preferred(&candidates, "NVIDIA"), 3, "by its whole name");
-        assert_eq!(preferred(&candidates, "Gone GPU"), 3);
-        // `--gpu` still names a GPU that isn't offered.
-        assert_eq!(pick(&candidates, GpuChoice::Named("amd")).unwrap().index, 1);
+        let chosen = |choice| pick(&gpus, choice).unwrap().index;
+        assert_eq!(chosen(Best), 5);
+        assert_eq!(chosen(Named("amd")), 3);
+        assert_eq!(chosen(Named("LLVMPIPE")), 1);
+        assert_eq!(chosen(Named("nvidia")), 5);
+        assert_eq!(chosen(Preferred("NVIDIA RTX 3050")), 4);
+        for name in [
+            "AMD Radeon",
+            "Old Discrete",
+            "Gone GPU",
+            "3050",
+            "nvidia rtx 3050",
+        ] {
+            assert_eq!(chosen(Preferred(name)), 5, "{name}");
+        }
     }
 
     #[test]
@@ -999,15 +983,18 @@ mod tests {
             error.to_string().contains("Old GPU supports Vulkan 1.3.0"),
             "{error}"
         );
-        let error = pick(&candidates, GpuChoice::Named("nvidia"))
-            .err()
-            .expect("no GPU fits");
-        assert!(
-            error
-                .to_string()
-                .contains("no GPU's name contains `nvidia`"),
-            "{error}"
-        );
+        for (devices, choice, reason) in [
+            (
+                &candidates[..],
+                GpuChoice::Named("nvidia"),
+                "no GPU's name contains `nvidia`",
+            ),
+            (&[], GpuChoice::Best, "loader found no GPU"),
+        ] {
+            let error = pick(devices, choice).err().expect("no GPU fits");
+            assert_eq!(error.code(), codes::GPU_NO_DEVICE);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]
@@ -1069,6 +1056,19 @@ mod tests {
         let two_compute = families(&[all, Q::COMPUTE, Q::COMPUTE]);
         assert_eq!(transfer_family(&two_compute), Some(1));
         assert_eq!(compute_family(&two_compute, Some(1)), Some(2));
+        // Skip empty queues. Protected capability adds no work, so the earlier family wins.
+        let mut spare = families(&[
+            all,
+            Q::COMPUTE,
+            Q::TRANSFER,
+            Q::COMPUTE | Q::PROTECTED,
+            Q::COMPUTE,
+        ]);
+        spare[1].queue_count = 0;
+        assert_eq!(compute_family(&spare, Some(2)), Some(3));
+        spare[2].queue_count = 0;
+        assert_eq!(transfer_family(&spare), Some(3));
+        assert_eq!(compute_family(&spare, Some(3)), Some(4));
         // A whole-image-only family takes no uploads, because uploads stream by rows. Refusing it
         // leaves a lone compute family for compute passes; a second compute family still serves
         // uploads.
@@ -1121,39 +1121,45 @@ mod tests {
         assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH);
     }
 
-    #[test]
-    fn mesh_shaders_are_used_where_the_gpu_has_them_unless_asked_otherwise() {
-        let gpu = |mesh_shaders| Candidate {
-            mesh_shaders,
-            ..candidate(0, "Some GPU", vk::PhysicalDeviceType::DISCRETE_GPU, 8192)
-        };
-        let (with, without) = (gpu(true), gpu(false));
-        let used = |gpu: &Candidate, wanted| gpu.mesh_shaders(wanted).expect("a choice");
-        assert!(used(&with, None) && used(&with, Some(true)));
-        assert!(!used(&with, Some(false)));
-        assert!(!used(&without, None) && !used(&without, Some(false)));
-        let error = without.mesh_shaders(Some(true)).expect_err("none");
-        assert_eq!(error.code(), codes::GPU_NO_MESH_SHADERS);
-        assert!(error.to_string().contains("Some GPU has none"), "{error}");
+    /// Automatic follows support. Only an explicit request for a missing feature fails.
+    fn check_switch(
+        choose: impl Fn(Option<bool>) -> Result<bool>,
+        supported: bool,
+        code: gg_diag::Code,
+        reason: &str,
+    ) {
+        assert_eq!(choose(None).unwrap(), supported, "{code}");
+        assert!(!choose(Some(false)).unwrap(), "{code}");
+        if supported {
+            assert!(choose(Some(true)).unwrap(), "{code}");
+        } else {
+            let error = choose(Some(true)).expect_err("unsupported");
+            assert_eq!(error.code(), code);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]
-    fn ray_queries_are_used_where_the_gpu_has_them_unless_asked_otherwise() {
-        let gpu = |ray_query| Candidate {
-            ray_query,
-            ..candidate(0, "Some GPU", vk::PhysicalDeviceType::DISCRETE_GPU, 8192)
-        };
-        let (with, without) = (gpu(true), gpu(false));
-        let used = |gpu: &Candidate, wanted| gpu.ray_query(wanted).expect("a choice");
-        assert!(used(&with, None) && used(&with, Some(true)));
-        assert!(!used(&with, Some(false)));
-        assert!(!used(&without, None) && !used(&without, Some(false)));
-        let error = without.ray_query(Some(true)).expect_err("none");
-        assert_eq!(error.code(), codes::GPU_NO_RAY_QUERY);
-        assert!(
-            error.to_string().contains("Some GPU hasn't them"),
-            "{error}"
-        );
+    fn mesh_shaders_and_ray_queries_are_chosen_independently() {
+        let mut gpu = candidate(0, "Some GPU", vk::PhysicalDeviceType::DISCRETE_GPU, 8192);
+        for mesh in [false, true] {
+            for rays in [false, true] {
+                gpu.mesh_shaders = mesh;
+                gpu.ray_query = rays;
+                check_switch(
+                    |want| gpu.mesh_shaders(want),
+                    mesh,
+                    codes::GPU_NO_MESH_SHADERS,
+                    "Some GPU has none",
+                );
+                check_switch(
+                    |want| gpu.ray_query(want),
+                    rays,
+                    codes::GPU_NO_RAY_QUERY,
+                    "Some GPU hasn't them",
+                );
+            }
+        }
     }
 
     /// A buffer limit is the smaller of a device's two, in whole 64 KiB, and never below the 1 GiB
@@ -1170,26 +1176,25 @@ mod tests {
     }
 
     #[test]
-    fn micromaps_are_used_where_the_gpu_has_them_and_traces_rays_unless_asked_otherwise() {
-        let gpu = |micromap_level| Candidate {
-            ray_query: true,
-            micromap_level,
-            ..candidate(0, "Some GPU", vk::PhysicalDeviceType::DISCRETE_GPU, 8192)
-        };
-        let (with, without) = (gpu(12), gpu(0));
-        let used = |gpu: &Candidate, wanted, rays| gpu.micromaps(wanted, rays).expect("a choice");
-        assert!(used(&with, None, true) && used(&with, Some(true), true));
-        assert!(!used(&with, Some(false), true));
-        assert!(!used(&with, None, false) && !used(&with, Some(false), false));
-        assert!(!used(&without, None, true) && !used(&without, Some(false), true));
-        let error = without.micromaps(Some(true), true).expect_err("none");
-        assert_eq!(error.code(), codes::GPU_NO_MICROMAPS);
-        assert!(
-            error.to_string().contains("Some GPU hasn't them"),
-            "{error}"
-        );
-        let error = with.micromaps(Some(true), false).expect_err("no rays");
-        assert_eq!(error.code(), codes::GPU_NO_MICROMAPS);
-        assert!(error.to_string().contains("without ray queries"), "{error}");
+    fn micromaps_need_ray_queries_enabled_and_a_positive_level() {
+        let mut gpu = candidate(0, "Some GPU", vk::PhysicalDeviceType::DISCRETE_GPU, 8192);
+        gpu.ray_query = true;
+        for level in [0, 1, 12] {
+            gpu.micromap_level = level;
+            let choose = |want| gpu.micromaps(want, true);
+            check_switch(
+                choose,
+                level != 0,
+                codes::GPU_NO_MICROMAPS,
+                "Some GPU hasn't them",
+            );
+            let disabled = |want| gpu.micromaps(want, false);
+            check_switch(
+                disabled,
+                false,
+                codes::GPU_NO_MICROMAPS,
+                "without ray queries",
+            );
+        }
     }
 }

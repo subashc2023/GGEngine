@@ -2920,6 +2920,37 @@ mod tests {
         }
     }
 
+    const STONE: &str = "assets/stone.png";
+    const STONE_ID: &str = "5f3c9a1e07b2d846";
+
+    fn stone_dir(name: &str) -> Scratch {
+        let dir = Scratch::new(name);
+        fs::create_dir_all(dir.0.join("assets")).expect("a directory");
+        let png =
+            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+        fs::write(dir.0.join(STONE), png).expect("a PNG");
+        dir
+    }
+
+    fn triangle(cx: &mut Context) -> crate::Mesh<[f32; 3]> {
+        cx.add_mesh("tri", &[[0.0; 3]; 3], &[0, 1, 2])
+            .expect("a mesh")
+    }
+
+    fn named_stone(root: &Path) -> (Context, crate::Entity, crate::Texture) {
+        let meta = gg_api::asset::Meta::new(STONE_ID.parse().expect("an ID"));
+        fs::write(root.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
+        let mut saved = Context::seeded(3).root(root.to_owned());
+        saved.load_named([Asset::Texture(STONE_ID)], false);
+        let stone = saved.world().assets().texture(STONE_ID).expect("loaded");
+        let sprite = Sprite {
+            texture: Some(stone),
+            ..Sprite::default()
+        };
+        let shown = saved.world_mut().spawn((Transform::IDENTITY, sprite));
+        (saved, shown, stone)
+    }
+
     /// What's opaque comes back after the snapshot's run removed and reloaded assets.
     ///
     /// The run loaded a texture where text named it, removed it, reloaded it and removed a mesh.
@@ -2927,25 +2958,15 @@ mod tests {
     /// index lines up.
     #[test]
     fn what_is_opaque_comes_back_after_a_removal_and_a_reload() {
-        let dir = Scratch::new("snapshot-removed");
+        let dir = stone_dir("snapshot-removed");
         let root = dir.0.clone();
-        fs::create_dir_all(root.join("assets")).expect("a directory");
-        let png =
-            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-        fs::write(root.join("assets/stone.png"), png).expect("a PNG");
-        let stone = "assets/stone.png";
-        // The layers' load.
-        let load = |cx: &mut Context| {
-            let tri = cx.add_mesh("tri", &[[0.0f32; 3]; 3], &[0, 1, 2]);
-            tri.expect("a mesh")
-        };
         let mut saved = Context::seeded(3).root(root.clone());
-        let tri = load(&mut saved);
-        saved.load_named([Asset::Texture(stone)], false);
-        let first = saved.world().assets().texture(stone).expect("loaded");
+        let tri = triangle(&mut saved);
+        saved.load_named([Asset::Texture(STONE)], false);
+        let first = saved.world().assets().texture(STONE).expect("loaded");
         saved.remove_texture(first);
-        saved.load_named([Asset::Texture(stone)], false);
-        let anew = saved.world().assets().texture(stone).expect("loaded anew");
+        saved.load_named([Asset::Texture(STONE)], false);
+        let anew = saved.world().assets().texture(STONE).expect("loaded anew");
         assert_ne!(anew, first);
         saved.remove_mesh(tri);
         let draw = MeshDraw::from_parts(tri.index(), 0, false, false, &[]).expect("a draw");
@@ -2962,7 +2983,7 @@ mod tests {
         let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested").expect("read");
 
         let mut restored = Context::seeded(4).root(root);
-        load(&mut restored);
+        triangle(&mut restored);
         restored.load_restored(snapshot.added());
         let notes = restored.world().assets().added().to_vec();
         assert_eq!(notes, saved.world().assets().added(), "every note alike");
@@ -3080,21 +3101,12 @@ mod tests {
     /// at its note. So the texture's note, and every index after it, are the snapshot's.
     #[test]
     fn what_is_opaque_comes_back_after_a_frame_drew_between_loads() {
-        let dir = Scratch::new("snapshot-drew");
+        let dir = stone_dir("snapshot-drew");
         let root = dir.0.clone();
-        fs::create_dir_all(root.join("assets")).expect("a directory");
-        let png =
-            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-        fs::write(root.join("assets/stone.png"), png).expect("a PNG");
-        // The layers' load.
-        let load = |cx: &mut Context| {
-            let tri = cx.add_mesh("tri", &[[0.0f32; 3]; 3], &[0, 1, 2]);
-            tri.expect("a mesh")
-        };
         let mut saved = Context::seeded(3).root(root.clone());
-        let tri = load(&mut saved);
+        let tri = triangle(&mut saved);
         saved.draw_circle(crate::math::Mat4::IDENTITY, crate::Circle::default());
-        saved.load_named([Asset::Texture("assets/stone.png")], false);
+        saved.load_named([Asset::Texture(STONE)], false);
         let draw = MeshDraw::from_parts(tri.index(), 0, false, false, &[]).expect("a draw");
         let drawn = saved.world_mut().spawn((Transform::IDENTITY, draw));
         let text = written(saved.world());
@@ -3102,7 +3114,7 @@ mod tests {
         let snapshot = snapshot.expect("read");
 
         let mut restored = Context::seeded(4).root(root);
-        load(&mut restored);
+        triangle(&mut restored);
         restored.load_restored(snapshot.added());
         let notes = restored.world().assets().added();
         assert_eq!(notes, saved.world().assets().added(), "every note alike");
@@ -3110,48 +3122,60 @@ mod tests {
             .restore(restored.world_mut(), &[])
             .expect("restored");
         assert_eq!(restored.world().get::<MeshDraw>(drawn), Some(&draw));
+        assert_eq!(restored.world().hash(), saved.world().hash());
     }
 
-    /// A removal is taken again only while the restored run's notes match the snapshot's up to it.
-    ///
-    /// Then its index is the asset that run removed. Newer layers add the texture at that index and
-    /// path, then one more mesh, so the notes part before the removal. These layers keep the
-    /// texture.
+    /// Only matching asset notes let a removal replay. Legacy notes omit the named prefix.
     #[test]
     fn a_removal_is_taken_again_only_where_the_notes_line_up() {
-        let dir = Scratch::new("snapshot-parted");
-        let root = dir.0.clone();
-        fs::create_dir_all(root.join("assets")).expect("a directory");
-        let png =
-            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-        let path = root.join("assets/stone.png");
-        fs::write(&path, png).expect("a PNG");
-        let stone = "assets/stone.png";
-        let corners = [[0.0f32; 3]; 3];
-        let mut saved = Context::seeded(3).root(root.clone());
-        saved.add_mesh("tri", &corners, &[0, 1, 2]).expect("a mesh");
-        saved.load_named([Asset::Texture(stone)], false);
-        let loaded = saved.world().assets().texture(stone).expect("loaded");
+        let dir = stone_dir("snapshot-parted");
+        let context = |seed| Context::seeded(seed).root(dir.0.clone());
+        let mut saved = context(3);
+        let tri = triangle(&mut saved);
+        saved.load_named([Asset::Texture(STONE)], false);
+        let loaded = saved.world().assets().texture(STONE).expect("loaded");
         saved.remove_texture(loaded);
         let text = written(saved.world());
-        let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested");
-        let snapshot = snapshot.expect("read");
+        let note = format!(
+            "asset named texture {} 1 {} {STONE}",
+            tri.index() + 1,
+            loaded.index() + 1
+        );
+        let removed = format!("asset removed texture {} {STONE}", loaded.index());
+        assert!(text.contains(&format!("{note}\n{removed}\n")), "{text}");
+        let snapshot = Snapshot::parse(text.clone(), "named".to_owned(), "Tested").expect("read");
 
-        let mut newer = Context::seeded(4).root(root);
-        newer.add_mesh("tri", &corners, &[0, 1, 2]).expect("a mesh");
-        let own = newer.add_texture("stone", &path).expect("a texture");
-        assert_eq!(own, loaded, "at the index the removal gives, from its path");
-        newer
-            .add_mesh("more", &corners, &[0, 1, 2])
-            .expect("a mesh");
-        newer.load_restored(snapshot.added());
-        let assets = newer.world().assets();
-        assert!(!assets.removed(own), "its own texture kept");
-        let removals = assets
-            .added()
-            .iter()
-            .filter(|note| note.starts_with("removed "));
-        assert_eq!(removals.count(), 0);
+        // A rebuilt layer adds its own texture at the old index, with or without a later mesh.
+        for extra_mesh in [false, true] {
+            let mut newer = context(4);
+            triangle(&mut newer);
+            let own = newer
+                .add_texture("stone", dir.0.join(STONE))
+                .expect("a texture");
+            assert_eq!(own, loaded);
+            if extra_mesh {
+                newer
+                    .add_mesh("more", &[[0.0f32; 3]; 3], &[0, 1, 2])
+                    .expect("a mesh");
+            }
+            let notes = newer.world().assets().added().to_vec();
+            newer.load_restored(snapshot.added());
+            let assets = newer.world().assets();
+            assert!(!assets.removed(own), "extra mesh: {extra_mesh}");
+            assert_eq!(assets.added(), notes, "extra mesh: {extra_mesh}");
+        }
+
+        let legacy = text.replace("asset named ", "asset ");
+        let legacy = Snapshot::parse(legacy, "legacy".to_owned(), "Tested").expect("read");
+        for matching in [snapshot, legacy] {
+            let mut restored = context(5);
+            triangle(&mut restored);
+            restored.load_restored(matching.added());
+            let assets = restored.world().assets();
+            assert!(assets.removed(loaded));
+            let notes: Vec<&str> = assets.added().iter().map(AsRef::as_ref).collect();
+            assert_eq!(notes, matching.added());
+        }
     }
 
     /// A run whose ID files since gave a texture another ID still restores each texture the
@@ -3163,12 +3187,8 @@ mod tests {
     #[test]
     fn a_texture_comes_back_by_the_name_its_snapshot_gave_it() {
         let logged = crate::testing::logged();
-        let dir = Scratch::new("snapshot-named");
+        let dir = stone_dir("snapshot-named");
         let root = dir.0.clone();
-        fs::create_dir_all(root.join("assets")).expect("a directory");
-        let png =
-            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-        fs::write(root.join("assets/stone.png"), png).expect("a PNG");
         let named = |id: &str| {
             let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
             fs::write(root.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
@@ -3201,32 +3221,16 @@ mod tests {
         assert_ne!(world.hash(), saved.world().hash());
     }
 
-    /// A texture loaded where text named it (not by a layer) is loaded again from its `asset`
-    /// line's path.
+    /// A missing texture gets a stand-in at the same slot and path.
     ///
-    /// If its file is gone, a stand-in takes its place, named as the snapshot names it. Either way
-    /// the world hashes as saved, with no change warned of. A run that follows another finds such
-    /// a line's ID file (a stand-in's too) by its own database.
+    /// The restore checks the hash with the snapshot's names. Play then uses the local catalog,
+    /// where a missing file has only its path.
     #[test]
     fn a_texture_loaded_where_named_comes_back_or_stands_in() {
         let logged = crate::testing::logged();
-        let dir = Scratch::new("snapshot-loaded");
+        let dir = stone_dir("snapshot-loaded");
         let root = dir.0.clone();
-        fs::create_dir_all(root.join("assets")).expect("a directory");
-        let png =
-            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-        fs::write(root.join("assets/stone.png"), png).expect("a PNG");
-        let id = "5f3c9a1e07b2d846";
-        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
-        fs::write(root.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
-        let mut saved = Context::seeded(3).root(root.clone());
-        saved.load_named([Asset::Texture(id)], false);
-        let stone = saved.world().assets().texture(id).expect("loaded");
-        let sprite = Sprite {
-            texture: Some(stone),
-            ..Sprite::default()
-        };
-        let shown = saved.world_mut().spawn((Transform::IDENTITY, sprite));
+        let (saved, shown, stone) = named_stone(&root);
         let text = written(saved.world());
         let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
@@ -3234,10 +3238,10 @@ mod tests {
         // A run following another, with no name for the file, finds the ID by its own database.
         let mut following = Context::seeded(3).root(root.clone());
         following.name_as([]);
-        following.load_named([Asset::Texture(id)], true);
+        following.load_named([Asset::Texture(STONE_ID)], true);
         let assets = following.world().assets();
-        let found = assets.texture(id).and_then(|texture| assets.name(texture));
-        assert_eq!(found, Some(id));
+        assert_eq!(assets.texture(STONE_ID), Some(stone));
+        assert_eq!(assets.name(stone), Some(STONE_ID));
 
         for (gone, stood_in) in [(false, 0), (true, 1)] {
             if gone {
@@ -3254,7 +3258,15 @@ mod tests {
             assert_eq!(stand_ins.count(), stood_in, "{codes:?}");
             let world = restored.world();
             let texture = world.get::<Sprite>(shown).and_then(|sprite| sprite.texture);
-            assert!(texture.is_some_and(|texture| world.assets().path(texture).is_some()));
+            assert_eq!(texture, Some(stone), "file missing: {gone}");
+            assert_eq!(world.assets().path(stone), Some(STONE));
+            if gone {
+                assert_eq!(world.assets().name(stone), Some(STONE));
+                assert_ne!(world.hash(), saved.world().hash());
+            } else {
+                assert_eq!(world.assets().name(stone), Some(STONE_ID));
+                assert_eq!(world.hash(), saved.world().hash());
+            }
         }
     }
 
@@ -3305,23 +3317,9 @@ mod tests {
     #[test]
     fn a_texture_renamed_since_comes_back_from_where_its_file_is() {
         let logged = crate::testing::logged();
-        let dir = Scratch::new("snapshot-renamed");
+        let dir = stone_dir("snapshot-renamed");
         let root = dir.0.clone();
-        fs::create_dir_all(root.join("assets")).expect("a directory");
-        let png =
-            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-        fs::write(root.join("assets/stone.png"), png).expect("a PNG");
-        let id = "5f3c9a1e07b2d846";
-        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
-        fs::write(root.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
-        let mut saved = Context::seeded(3).root(root.clone());
-        saved.load_named([Asset::Texture(id)], false);
-        let stone = saved.world().assets().texture(id).expect("loaded");
-        let sprite = Sprite {
-            texture: Some(stone),
-            ..Sprite::default()
-        };
-        let shown = saved.world_mut().spawn((Transform::IDENTITY, sprite));
+        let (saved, shown, stone) = named_stone(&root);
         let text = written(saved.world());
         let assets = root.join("assets");
         let parsed = || Snapshot::parse(text.clone(), "a test".to_owned(), "Tested").expect("read");
@@ -3358,8 +3356,9 @@ mod tests {
         );
         let world = restored.world();
         let texture = world.get::<Sprite>(shown).and_then(|sprite| sprite.texture);
-        let path = texture.and_then(|texture| world.assets().path(texture));
-        assert_eq!(path, Some("assets/pillar.png"));
+        assert_eq!(texture, Some(stone));
+        assert_eq!(world.assets().path(stone), Some("assets/pillar.png"));
+        assert_eq!(world.assets().name(stone), Some(STONE_ID));
         assert_eq!(world.hash(), saved.world().hash());
     }
 
@@ -3439,62 +3438,6 @@ mod tests {
         assert!(
             codes.iter().any(|code| code == "snapshot.hash"),
             "unused reshaped type must not suppress snapshot.hash: {codes:?}"
-        );
-    }
-
-    /// Text-loaded assets note `"named ..."`, so rebuilt layers adding the same path at the same
-    /// index never replay a stale text-loaded removal, while legacy unprefixed notes still replay
-    /// identically.
-    #[test]
-    fn rebuilt_layer_add_does_not_replay_stale_text_loaded_removal() {
-        let dir = Scratch::new("snapshot-named-prefix");
-        let root = dir.0.clone();
-        fs::create_dir_all(root.join("assets")).expect("a directory");
-        let png =
-            crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-        let path = root.join("assets/stone.png");
-        fs::write(&path, png).expect("a PNG");
-        let stone = "assets/stone.png";
-        let corners = [[0.0f32; 3]; 3];
-
-        let mut saved = Context::seeded(3).root(root.clone());
-        let tri = saved.add_mesh("tri", &corners, &[0, 1, 2]).expect("a mesh");
-        saved.load_named([Asset::Texture(stone)], false);
-        let loaded = saved.world().assets().texture(stone).expect("loaded");
-        saved.remove_texture(loaded);
-        let text = written(saved.world());
-        assert!(
-            text.contains(&format!(
-                "asset named texture {} 1 2 {stone}\n",
-                tri.index() + 1
-            )) || text.contains("asset named texture "),
-            "text-loaded note carries `named ` prefix: {text}"
-        );
-        let snapshot = Snapshot::parse(text.clone(), "named".to_owned(), "Tested").expect("read");
-
-        // Rebuilt layers now add `stone` directly right after `tri` (same index, no extra mesh).
-        let mut newer = Context::seeded(4).root(root.clone());
-        newer.add_mesh("tri", &corners, &[0, 1, 2]).expect("a mesh");
-        let own = newer.add_texture("stone", &path).expect("a texture");
-        assert_eq!(own, loaded, "same index and path as the removed text load");
-        newer.load_restored(snapshot.added());
-        assert!(
-            !newer.world().assets().removed(own),
-            "rebuilt layer's own texture must not be removed by stale text-loaded removal"
-        );
-
-        // Legacy unprefixed snapshot notes (pre-`named ` prefix) still replay identically when
-        // layers match the original load.
-        let legacy = text.replace("asset named ", "asset ");
-        let legacy_snap = Snapshot::parse(legacy, "legacy".to_owned(), "Tested").expect("read");
-        let mut restored = Context::seeded(5).root(root);
-        restored
-            .add_mesh("tri", &corners, &[0, 1, 2])
-            .expect("a mesh");
-        restored.load_restored(legacy_snap.added());
-        assert!(
-            restored.world().assets().removed(loaded),
-            "legacy snapshot removal still replays when notes match"
         );
     }
 }

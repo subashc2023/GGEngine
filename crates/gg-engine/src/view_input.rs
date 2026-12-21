@@ -252,11 +252,7 @@ mod tests {
     }
 
     fn key(pressed: bool) -> Event<'static> {
-        Event::Key {
-            key: Key::KeyW,
-            pressed,
-            repeat: false,
-        }
+        Event::key(Key::KeyW, pressed, false)
     }
 
     const WHEEL: Event<'static> = Event::Scroll(Scroll::Lines { x: 0.0, y: 1.0 });
@@ -341,17 +337,33 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_the_view_takes_egui_s_focus() {
+    fn pressing_the_view_or_its_overlay_takes_the_keys_but_only_the_view_starts_a_drag() {
         let egui = context(false);
-        egui.memory_mut(|memory| memory.request_focus(Id::unique("text")));
-        assert!(egui.egui_wants_keyboard_input());
-        let mut input = ViewInput::new();
-        let press = button(MouseButton::Right, true);
-        assert_eq!(
-            input.route(&egui, &press, true, Under::View, true),
-            Reach::Event
-        );
-        assert!(!egui.egui_wants_keyboard_input());
+        for (under, mouse, reach) in [
+            (Under::View, MouseButton::Right, Reach::Event),
+            (Under::Overlay, MouseButton::Left, Reach::Nothing),
+        ] {
+            let mut input = unfocused(&egui);
+            egui.memory_mut(|memory| memory.request_focus(Id::unique("text")));
+            assert!(egui.egui_wants_keyboard_input());
+            let press = button(mouse, true);
+            assert_eq!(input.route(&egui, &press, true, under, true), reach);
+            assert!(input.keys(&egui, Under::Other, true));
+            assert!(!egui.egui_wants_keyboard_input());
+            for event in [MOVE, WHEEL] {
+                let routed = input.route(&egui, &event, true, Under::Overlay, true);
+                assert_eq!(routed, reach, "{event:?} held from {under:?}");
+            }
+            let release = button(mouse, false);
+            assert_eq!(
+                input.route(&egui, &release, true, under, true),
+                Reach::Event
+            );
+            for event in [MOVE, WHEEL] {
+                let routed = input.route(&egui, &event, true, Under::Overlay, true);
+                assert_eq!(routed, Reach::Nothing, "{event:?} after {under:?}");
+            }
+        }
     }
 
     /// A layer's control (the editor's Play) gives the view back the keys its press took.
@@ -403,38 +415,25 @@ mod tests {
             input.route(&using, &left(false), true, Under::Other, true),
             Reach::Event
         );
-        // Released: moves and wheel are egui's.
-        for event in [MOVE, WHEEL] {
+        // Only the last missed move precedes the next press, once.
+        let earlier = Event::CursorMoved { x: 1.0, y: 2.0 };
+        for event in [earlier, MOVE, WHEEL] {
             assert_eq!(
                 input.route(&using, &event, true, Under::View, true),
                 Reach::Nothing
             );
         }
-        // The layers get the missed move before the next press.
-        let next = input.route(&egui, &right(true), true, Under::View, true);
-        assert_eq!(next, Reach::MoveThen { x: 10.0, y: 20.0 });
-        input.route(&egui, &right(false), false, Under::View, true);
+        let click = |input: &mut ViewInput| {
+            let press = input.route(&egui, &right(true), true, Under::View, true);
+            input.route(&egui, &right(false), false, Under::View, true);
+            press
+        };
+        assert_eq!(click(&mut input), Reach::MoveThen { x: 10.0, y: 20.0 });
+        assert_eq!(click(&mut input), Reach::Event);
+        // A move that reaches the layers also clears any missed one.
+        input.route(&egui, &earlier, true, Under::View, true);
         input.route(&egui, &MOVE, false, Under::View, true);
-        assert_eq!(
-            input.route(&egui, &right(true), true, Under::View, true),
-            Reach::Event
-        );
-    }
-
-    #[test]
-    fn a_press_over_the_view_while_egui_drags_one_of_its_own_is_egui_s() {
-        let using = context(true);
-        let mut input = ViewInput::new();
-        let press = button(MouseButton::Right, true);
-        assert_eq!(
-            input.route(&using, &press, true, Under::View, true),
-            Reach::Nothing
-        );
-        assert!(!input.keys(&using, Under::Other, true));
-        assert_eq!(
-            input.route(&using, &WHEEL, true, Under::View, true),
-            Reach::Nothing
-        );
+        assert_eq!(click(&mut input), Reach::Event);
     }
 
     /// Raw mouse motion reaches the layers like keys, and also during a drag the view started. Raw
@@ -463,7 +462,18 @@ mod tests {
             input.route(&using, &motion, false, Under::Other, true),
             Reach::Event
         );
+        // The drag continues even while a text field has the keys.
+        using.memory_mut(|memory| memory.request_focus(Id::unique("text")));
+        assert!(!input.keys(&using, Under::Other, true));
+        assert_eq!(
+            input.route(&using, &motion, false, Under::Other, true),
+            Reach::Event
+        );
         input.route(&egui, &right(false), false, Under::View, true);
+        assert_eq!(
+            input.route(&using, &motion, false, Under::Other, true),
+            Reach::Nothing
+        );
         assert_eq!(
             input.route(&egui, &motion, false, Under::View, false),
             Reach::Nothing
@@ -482,36 +492,6 @@ mod tests {
             input.route(&egui, &WHEEL, true, Under::Other, true),
             Reach::Nothing
         );
-    }
-
-    #[test]
-    fn a_press_on_ui_over_the_view_gives_it_the_keys_and_reaches_egui_alone() {
-        let egui = context(false);
-        egui.memory_mut(|memory| memory.request_focus(Id::unique("text")));
-        let mut input = ViewInput::new();
-        let left = |pressed| button(MouseButton::Left, pressed);
-        assert_eq!(
-            input.route(&egui, &left(true), true, Under::Other, true),
-            Reach::Nothing
-        );
-        assert!(!input.focused);
-        assert_eq!(
-            input.route(&egui, &left(true), true, Under::Overlay, true),
-            Reach::Nothing
-        );
-        assert!(input.keys(&egui, Under::Other, true));
-        assert!(!egui.egui_wants_keyboard_input());
-        // Its release reaches the layers, but it holds nothing.
-        assert_eq!(
-            input.route(&egui, &left(false), true, Under::Overlay, true),
-            Reach::Event
-        );
-        for event in [MOVE, WHEEL] {
-            assert_eq!(
-                input.route(&egui, &event, true, Under::Overlay, true),
-                Reach::Nothing
-            );
-        }
     }
 
     #[test]
@@ -571,25 +551,25 @@ mod tests {
     fn keys_follow_the_cursor_onto_the_view_and_the_ui_over_it() {
         let egui = context(false);
         let mut input = unfocused(&egui);
-        let repeat = Event::Key {
-            key: Key::KeyW,
-            pressed: true,
-            repeat: true,
-        };
-        for under in [Under::View, Under::Overlay] {
-            assert!(input.keys(&egui, under, true), "{under:?}");
+        let repeat = Event::key(Key::KeyW, true, true);
+        for (under, shown, reach) in [
+            (Under::View, true, Reach::Event),
+            (Under::Overlay, true, Reach::Event),
+            (Under::Other, true, Reach::Nothing),
+            (Under::View, false, Reach::Nothing),
+            (Under::Overlay, false, Reach::Nothing),
+        ] {
+            assert_eq!(input.keys(&egui, under, shown), reach == Reach::Event);
             for event in [key(true), repeat, Event::Text("w")] {
-                let reached = input.route(&egui, &event, false, under, true);
-                assert_eq!(reached, Reach::Event, "{event:?} over {under:?}");
+                let reached = input.route(&egui, &event, false, under, shown);
+                assert_eq!(reached, reach, "{event:?} over {under:?}, shown {shown}");
             }
-            assert!(!input.keys(&egui, under, false), "{under:?}, hidden");
+            assert_eq!(
+                input.route(&egui, &key(false), true, under, shown),
+                Reach::Event
+            );
         }
-        assert!(!input.keys(&egui, Under::Other, true));
-        for event in [key(true), repeat, Event::Text("w")] {
-            let reached = input.route(&egui, &event, false, Under::Other, true);
-            assert_eq!(reached, Reach::Nothing, "{event:?} over a panel");
-        }
-        assert!(!input.focused);
+        assert!(!input.focused());
     }
 
     /// A focused text field gets the keys, wherever the cursor is.
@@ -600,8 +580,7 @@ mod tests {
         let hovering = unfocused(&egui);
         let mut focused = ViewInput::new();
         focused.route(&egui, &MOVE, false, Under::View, true);
-        for input in [hovering, focused] {
-            let mut input = input;
+        for mut input in [hovering, focused] {
             for under in [Under::View, Under::Overlay, Under::Other] {
                 assert!(!input.keys(&egui, under, true), "{under:?}");
                 // egui-winit says egui keeps them.
@@ -640,11 +619,7 @@ mod tests {
             assert!(!input.keys(&egui, Under::View, true));
             let reached = input.route(&egui, &key(true), false, Under::View, true);
             assert_eq!(reached, Reach::Nothing);
-            let alt = Event::Key {
-                key: Key::AltLeft,
-                pressed: true,
-                repeat: false,
-            };
+            let alt = Event::key(Key::AltLeft, true, false);
             assert_eq!(
                 input.route(&egui, &alt, false, Under::View, true),
                 Reach::Event
@@ -677,7 +652,14 @@ mod tests {
     fn keys_dont_follow_a_drag_of_egui_s_own_across_the_view() {
         let egui = context(false);
         let using = context(true);
-        let mut input = unfocused(&egui);
+        let mut input = ViewInput::new();
+        input.route(&using, &MOVE, true, Under::View, true);
+        let press = button(MouseButton::Right, true);
+        for event in [press, WHEEL] {
+            let routed = input.route(&using, &event, true, Under::View, true);
+            assert_eq!(routed, Reach::Nothing, "{event:?}");
+        }
+        assert!(!input.keys(&using, Under::Other, true));
         assert!(!input.keys(&using, Under::View, true));
         assert_eq!(
             input.route(&using, &key(true), false, Under::View, true),
@@ -702,11 +684,7 @@ mod tests {
             Key::SuperLeft,
             Key::SuperRight,
         ] {
-            let pressed = Event::Key {
-                key: modifier,
-                pressed: true,
-                repeat: false,
-            };
+            let pressed = Event::key(modifier, true, false);
             for shown in [true, false] {
                 let reached = input.route(&egui, &pressed, false, Under::Other, shown);
                 assert_eq!(reached, Reach::Event, "{modifier:?}, shown {shown}");

@@ -277,14 +277,13 @@ fn wrapping_text_sets_its_row_s_height() {
 /// wraps down to its longest word, one that's cut down to nothing, and a scroll along itself.
 #[test]
 fn fits_give_way_where_they_can() {
-    let text = |wide: f32| {
-        format!(
-            "row it {{ width: {wide}; anchor: start start
-                text wraps \"aaaa bb cc\" {{ wrap: true; text.size: 20 }}
-                text stays \"ddd\" {{ text.size: 20 }}
-            }}"
-        )
-    };
+    let mut ui = grow(
+        "row it { anchor: start start
+            text wraps \"aaaa bb cc\" { wrap: true; text.size: 20 }
+            text stays \"ddd\" { text.size: 20 }
+        }",
+    );
+    let [row, text] = ["it", "wraps"].map(|name| named(&ui, name));
     for (room, wraps, lines) in [
         (500.0, 100.0, "aaaa bb cc"),
         (130.0, 100.0, "aaaa bb cc"),
@@ -293,14 +292,13 @@ fn fits_give_way_where_they_can() {
         // No narrower than its longest word, so the row is too small.
         (20.0, 40.0, "aaaa\nbb\ncc"),
     ] {
-        let ui = laid(&text(room), 1920.0);
-        assert_eq!(rect(&ui, "wraps")[2], wraps, "in {room}");
+        ui.tree.boxes[row].size[0] = Size::Fixed(room);
+        again(&mut ui, 1920.0);
+        let height = lines.lines().count() as f32 * 24.0;
+        assert_eq!(rect(&ui, "it"), [0.0, 0.0, room, height]);
+        assert_eq!(rect(&ui, "wraps"), [0.0, 0.0, wraps, height], "in {room}");
         assert_eq!(rect(&ui, "stays")[..3], [wraps, 0.0, 30.0], "in {room}");
-        assert_eq!(
-            broken_text(&ui.tree, named(&ui, "wraps")),
-            lines,
-            "in {room}"
-        );
+        assert_eq!(broken_text(&ui.tree, text), lines, "in {room}");
     }
     let ui = laid(
         "style scroll { }
@@ -482,31 +480,10 @@ const LIST: &str = "
     style scroll { }
     scroll list { anchor: start start; width: 300; height: 250; padding: 0 10; gap: 10
         stack a { width: fill; height: 80; stack inner { width: 10; height: 10 } }
-        stack b { width: fill; height: 80 }
+        stack b { width: fill; height: 80; keep_room: true }
         stack c { width: fill; height: 80 }
         stack d { width: fill; height: 80 }
     }";
-
-/// A hidden child that keeps its room is scrolled past as if it showed, and one that doesn't isn't.
-#[test]
-fn a_scroll_goes_as_far_as_the_room_that_is_taken() {
-    let mut ui = laid(
-        "style scroll { }
-        scroll list { width: 100; height: 100
-            stack a { width: 10; height: 150 }
-            stack b { width: 10; height: 50; keep_room: true }
-            stack c { width: 10; height: 25 }
-        }",
-        1920.0,
-    );
-    assert_eq!(most(&ui, "list"), 125.0);
-    show(&mut ui, "b", false);
-    again(&mut ui, 1920.0);
-    assert_eq!(most(&ui, "list"), 125.0);
-    show(&mut ui, "c", false);
-    again(&mut ui, 1920.0);
-    assert_eq!(most(&ui, "list"), 100.0);
-}
 
 /// How far scroll `name` goes.
 fn most(ui: &UiState, name: &str) -> f32 {
@@ -537,17 +514,27 @@ fn a_scroll_s_children_keep_their_layout_as_it_scrolls() {
     assert_eq!(ui.tree.clips[inner], Some(room));
     assert_eq!(ui.tree.clips[list], None);
     assert_eq!(most(&ui, "list"), 120.0, "350 units in 230");
+    let bar = ui.tree.nodes[list].end as usize - 1;
     let base = ui.tree.base.clone();
     // Past its end, as on its way back there.
     for (to, up) in [(50.0, 50.0), (150.0, 150.0), (-40.0, 0.0), (f32::NAN, 0.0)] {
         scroll_to(&mut ui, "list", to);
         settle(&mut ui.tree, 1.0);
         assert_eq!(rect(&ui, "a")[1], 10.0 - up, "scrolled to {to}");
-        assert_eq!(rect(&ui, "inner")[1], 45.0 - up);
+        assert_eq!(rect(&ui, "inner"), [145.0, 45.0 - up, 10.0, 10.0]);
+        assert_eq!(rect(&ui, "d"), [0.0, 280.0 - up, 300.0, 80.0]);
         assert_eq!(ui.tree.clips[inner], Some(room), "it stays");
         assert_eq!(rect(&ui, "list"), [0.0, 0.0, 300.0, 250.0]);
-        let bar = ui.tree.nodes[list].end as usize - 1;
         assert_eq!(ui.tree.base[..bar], base[..bar], "nothing laid out");
+    }
+
+    // Hiding b keeps its room. Hiding c takes out its height and one gap.
+    scroll_to(&mut ui, "list", 0.0);
+    for (name, visible, limit) in [("b", false, 120.0), ("c", false, 30.0), ("c", true, 120.0)] {
+        show(&mut ui, name, visible);
+        again(&mut ui, 1920.0);
+        assert_eq!(most(&ui, "list"), limit, "{name} visible: {visible}");
+        assert_eq!(rect(&ui, "d")[1], 160.0 + limit);
     }
 }
 
@@ -681,9 +668,9 @@ fn edges_are_on_pixels() {
         })
         .collect();
     let text = format!("column list {{ anchor: start start; margin: 3.3; gap: 0.75; {rows} }}");
+    let mut ui = laid(&text, 1920.0);
     for height in HEIGHTS {
         let pixel = height / 1080.0;
-        let mut ui = laid(&text, 1920.0);
         settle(&mut ui.tree, pixel);
         let edges = |name: String| {
             let Rect { at, size } = ui.tree.rects[named(&ui, &name)];
@@ -696,19 +683,19 @@ fn edges_are_on_pixels() {
         };
         let mut gaps = Vec::new();
         let mut talls = Vec::new();
+        let mut bottom = 0.0;
         for row in 0..40 {
-            let [a, b] = ["a", "b"].map(|name| edges(format!("{name}{row}")));
+            let [outer, a, b, line] =
+                ["r", "a", "b", "line"].map(|name| edges(format!("{name}{row}")));
+            assert_eq!([a[0], a[1], b[2], b[3]], outer, "row {row} at {height}");
             assert_eq!(a[2], b[0], "row {row}'s halves meet at {height}");
             assert_eq!([a[1], a[3]], [b[1], b[3]]);
-            let line = edges(format!("line{row}"));
-            assert!(
-                line[3] - line[1] >= 1.0,
-                "row {row}'s line shows at {height}"
-            );
+            assert_eq!(line[3] - line[1], 1.0, "row {row}'s line at {height}");
             talls.push(a[3] - a[1]);
-            if row < 39 {
-                gaps.push(edges(format!("r{}", row + 1))[1] - a[3]);
+            if row > 0 {
+                gaps.push(a[1] - bottom);
             }
+            bottom = a[3];
         }
         for likes in [gaps, talls] {
             let least = likes.iter().copied().fold(f32::INFINITY, f32::min);
@@ -726,7 +713,7 @@ fn edges_that_meet_round_together() {
         for half in 0..4000 {
             let edge = (half as f32 + 0.5) / pixel;
             let (low, high) = (edge * (1.0 - 1e-6), edge * (1.0 + 1e-6));
-            let [low, high] = [low, high].map(|edge| snapped(Vec2::splat(edge), pixel).x);
+            let [low, high] = [low, high].map(|edge| snapped(Vec2::new(edge, -edge), pixel));
             assert_eq!(low, high, "half {half} at {height}");
         }
     }
@@ -735,37 +722,46 @@ fn edges_that_meet_round_together() {
 /// What's on its way isn't on pixels, nor is what's in it, so it moves smoothly. Once there, it is.
 #[test]
 fn what_moves_is_not_on_pixels() {
-    let text = "style scroll { }
+    let mut ui = laid(
+        "style scroll { }
         stack a { anchor: start start; margin: 10.4
             stack inner { width: 30; height: 30 }
         }
         scroll list { anchor: end start; width: 50; height: 50
             stack row { width: 9; height: 90 }
-        }";
-    let mut ui = laid(text, 1920.0);
-    let (a, list) = (named(&ui, "a"), named(&ui, "list"));
-    assert_eq!(rect(&ui, "inner")[..2], [10.0, 10.0]);
-    let moves: [fn(&mut UiState, usize); 3] = [
-        |ui, a| ui.tree.glide[a] = Vec2::new(0.25, 0.0),
-        |ui, a| ui.tree.shown[a].offset.x = 0.25,
-        |ui, a| ui.tree.shown[a].scale = 1.001,
-    ];
-    for moving in moves {
-        let mut ui = laid(text, 1920.0);
-        moving(&mut ui, a);
+        }",
+        1920.0,
+    );
+    let [a, inner, list, row] = ["a", "inner", "list", "row"].map(|name| named(&ui, name));
+    let rest = ui.tree.rects[inner];
+    assert_eq!(sides_of(rest), [10.0, 10.0, 30.0, 30.0]);
+    for (glide, offset, scale, x, y) in [
+        (0.25, 0.0, 1.0, 10.25, 10.0),
+        (0.0, 0.25, 1.0, 10.25, 9.75),
+        (0.0, 0.0, 1.001, 9.985, 9.985),
+    ] {
+        ui.tree.glide[a].x = glide;
+        ui.tree.shown[a].offset = Vec2::new(offset, -offset);
+        ui.tree.shown[a].scale = scale;
         settle(&mut ui.tree, 1.0);
-        for name in ["a", "inner"] {
-            assert_ne!(rect(&ui, name)[0].fract(), 0.0, "{name}");
-            assert!(!ui.tree.laid.still(named(&ui, name)));
+        for node in [a, inner] {
+            let rect = ui.tree.rects[node];
+            assert!(rect.at.abs_diff_eq(Vec2::new(x, y), 1e-4), "{rect:?}");
+            assert!(rect.size.abs_diff_eq(rest.size * scale, 1e-4), "{rect:?}");
+            assert!(!ui.tree.laid.still(node));
+            assert_eq!(ui.tree.laid.rest(node), (rest, 1.0));
         }
         assert!(ui.tree.laid.still(list), "nothing else moves");
     }
+    ui.tree.shown[a].scale = 1.0;
     let Widget::Scroll { at, to, .. } = &mut ui.tree.nodes[list].widget else {
         panic!("a scroll");
     };
     (*at, *to) = (10.3, 20.0);
     settle(&mut ui.tree, 1.0);
-    assert!((rect(&ui, "row")[1] + 10.3).abs() < 1e-4);
+    assert_eq!(ui.tree.rects[inner], rest);
+    assert!((ui.tree.rects[row].at.y + 10.3).abs() < 1e-4);
+    assert_eq!(ui.tree.laid.rest(row).0.at.y, -20.0);
     scroll_to(&mut ui, "list", 10.3);
     settle(&mut ui.tree, 1.0);
     assert_eq!(rect(&ui, "row")[1], -10.0);
@@ -1064,15 +1060,10 @@ fn each_text_is_measured_once() {
     show(&mut ui, "plain", true);
     assert_eq!(again(&mut ui, 1440.0), 0, "it kept its measure");
 
-    let shown = |ui: &UiState| {
-        ["wraps", "cut"].map(|name| broken_text(&ui.tree, named(ui, name)).to_owned())
-    };
-    let was = shown(&ui);
-    ui.tree.lines.fill(None);
-    ui.tree.wrapped.clear();
-    let rects = ui.tree.rects.clone();
-    again(&mut ui, 1440.0);
-    assert_eq!((shown(&ui), &ui.tree.rects), (was, &rects));
+    fn shown(ui: &UiState) -> [&str; 2] {
+        ["wraps", "cut"].map(|name| broken_text(&ui.tree, named(ui, name)))
+    }
+    assert_eq!(shown(&ui), ["one two three four five six seven eight"; 2]);
 
     let plain = named(&ui, "plain");
     ui.tree.nodes[plain].text_version = 1_000;
@@ -1096,6 +1087,18 @@ fn each_text_is_measured_once() {
     // The cut text measures a start of its line a halving, 6 for its 39 bytes, and the rest would
     // add 4 more.
     assert!(asked > 0 && asked <= 12, "only the two that break: {asked}");
+    let broken = [
+        "one two three four five six\nseven eight",
+        "one two three four five six s\u{2026}",
+    ];
+    assert_eq!(shown(&ui), broken);
+    assert_eq!(again(&mut ui, 1440.0), 0);
+    let rects = ui.tree.rects.clone();
+    ui.tree.lines.fill(None);
+    ui.tree.wrapped.clear();
+    again(&mut ui, 1440.0);
+    assert_eq!(shown(&ui), broken);
+    assert_eq!(ui.tree.rects, rects);
 }
 
 /// Laying a warmed tree out, settling it and scrolling it allocates nothing, though its broken
@@ -1303,55 +1306,43 @@ fn deep_and_wide_trees_lay_out() {
     assert_finite(&ui);
 }
 
-/// Wrapped texts record soft-break byte offsets distinct from explicit `\n`, both with unbounded
-/// lines and with `lines` truncation.
+/// Wrapped spaces and U+2028 are soft breaks. Explicit newlines stay hard, even after a cut or resize.
 #[test]
-fn soft_breaks_record_wrapped_spaces_apart_from_hard_newlines() {
-    let mut ui = laid(
-        "column { width: 65
+fn soft_breaks_survive_cuts_and_repeated_layout() {
+    let mut ui = grow(
+        "column list { width: 65
              text open \"aa bb\\ncc dd\" { wrap: true; width: fill; text.size: 20 }
              text cut \"aa bb cc dd\" { wrap: true; lines: 2; width: fill; text.size: 20 }
-         }",
-        1920.0,
-    );
-    let open = named(&ui, "open");
-    assert_eq!(broken_text(&ui.tree, open), "aa bb\ncc dd");
-    assert_eq!(soft_breaks(&ui.tree, open), &[] as &[u32]);
-    // Narrow to 40 units so `aa bb` soft-wraps between `aa` and `bb`, while `\n` stays a hard break.
-    ui.tree.boxes[0].size[0] = Size::Fixed(40.0);
-    again(&mut ui, 1920.0);
-    assert_eq!(broken_text(&ui.tree, open), "aa\nbb\ncc\ndd");
-    assert_eq!(soft_breaks(&ui.tree, open), &[2, 8]);
-    let cut = named(&ui, "cut");
-    assert_eq!(broken_text(&ui.tree, cut), "aa\nbb\u{2026}");
-    assert_eq!(soft_breaks(&ui.tree, cut), &[2]);
-}
-
-/// Literal U+2028 line separators count toward `lines: N` truncation in `too_long` and `cut`,
-/// record as soft breaks, and keep multi-byte source offsets aligned with subsequent hard `\n`.
-#[test]
-fn line_separator_counts_toward_lines_limit_and_soft_breaks() {
-    let ui = laid(
-        "column { width: 200
+         }
+         column { width: 200
              text one \"a\u{2028}b\" { lines: 1; text.size: 20 }
              text two \"a\u{2028}b\u{2028}c\" { lines: 2; text.size: 20 }
-             text mixed \"aa bb\u{2028}cc\\ndd ee\" { wrap: true; lines: 4; width: 40; text.size: 20 }
+             text mixed \"éa bb\u{2028}cc\\ndd ee\" { wrap: true; lines: 4; width: 40; text.size: 20 }
          }",
-        1920.0,
     );
-    let one = named(&ui, "one");
-    assert_eq!(broken_text(&ui.tree, one), "a\u{2026}");
-    assert_eq!(rect(&ui, "one")[3], 24.0);
-    assert_eq!(soft_breaks(&ui.tree, one), &[] as &[u32]);
-
-    let two = named(&ui, "two");
-    assert_eq!(broken_text(&ui.tree, two), "a\nb\u{2026}");
-    assert_eq!(rect(&ui, "two")[3], 48.0);
-    assert_eq!(soft_breaks(&ui.tree, two), &[1]);
-
-    // Soft space wrap at byte 2 and literal `\u{2028}` at byte 5 are soft breaks; the hard `\n`
-    // after `cc` (at byte 8 in the output) stays a hard break.
-    let mixed = named(&ui, "mixed");
-    assert_eq!(broken_text(&ui.tree, mixed), "aa\nbb\ncc\ndd\u{2026}");
-    assert_eq!(soft_breaks(&ui.tree, mixed), &[2, 5]);
+    let list = named(&ui, "list");
+    for width in [65.0, 40.0, 40.0, 65.0] {
+        ui.tree.boxes[list].size[0] = Size::Fixed(width);
+        again(&mut ui, 1920.0);
+        let check = |name: &str, text: &str, soft: &[u32]| {
+            let i = named(&ui, name);
+            assert_eq!(broken_text(&ui.tree, i), text, "{name} at {width}");
+            assert_eq!(soft_breaks(&ui.tree, i), soft, "{name} at {width}");
+            assert_eq!(
+                rect(&ui, name)[3],
+                24.0 * text.lines().count() as f32,
+                "{name}"
+            );
+        };
+        if width == 65.0 {
+            check("open", "aa bb\ncc dd", &[]);
+            check("cut", "aa bb\ncc dd", &[5]);
+        } else {
+            check("open", "aa\nbb\ncc\ndd", &[2, 8]);
+            check("cut", "aa\nbb\u{2026}", &[2]);
+        }
+        check("one", "a\u{2026}", &[]);
+        check("two", "a\nb\u{2026}", &[1]);
+        check("mixed", "éa\nbb\ncc\ndd\u{2026}", &[3, 6]);
+    }
 }

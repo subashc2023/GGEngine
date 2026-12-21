@@ -5,7 +5,7 @@ use gg_core::math::Vec2;
 use crate::allocations::counted;
 use crate::codes;
 use crate::diag::Warnings;
-use crate::host::{By, Input, Paint, Piece, Way};
+use crate::host::{By, Input, Paint, Piece, UiEvent, Way};
 use crate::library::Library;
 use crate::node::{Dirty, Part, Role, States};
 use crate::testing::{Host, NoFiles, frame, grow, library};
@@ -150,8 +150,73 @@ fn the_first_of_a_container_is_asked_for() {
     assert_eq!(error.code(), codes::UI_NO_NODE);
 }
 
-/// Toggling a conditional branch or `show` binding via `set` defers focusing a newly-opened
-/// branch's control and repairs focus away from a hidden control before input or update.
+fn check_focus_after_update(library: &Library, host: &mut Host, ui: &mut UiInstance, name: &str) {
+    frame(library, host, |frame| ui.update(frame, 0.1));
+    assert_eq!(ui.focused().map(AsRef::as_ref), Some(name));
+}
+
+/// Input comes before the frame's update. Both must agree on the button that got the press.
+fn confirm(library: &Library, host: &mut Host, ui: &mut UiInstance, name: &str) {
+    let pressed = frame(library, host, |frame| {
+        ui.input(
+            frame,
+            Input::Confirm {
+                down: true,
+                by: By::Key,
+            },
+        )
+    });
+    assert_eq!(pressed, Some(UiEvent::Pressed(name.into())));
+    assert_eq!(ui.focused().map(AsRef::as_ref), Some(name));
+    check_focus_after_update(library, host, ui, name);
+}
+
+fn focused_ui(library: &Library, host: &mut Host, name: &str) -> UiInstance {
+    let file = library.file("test.ui").expect("loaded");
+    let mut ui = UiInstance::new(library, file, "test");
+    frame(library, host, |frame| ui.update(frame, 0.1));
+    ui.focus(name).expect("a button");
+    check_focus_after_update(library, host, &mut ui, name);
+    ui
+}
+
+#[test]
+fn input_after_list_removal_moves_focus_to_next_and_confirms() {
+    let library = library(
+        "data { items: [ { key: a }, { key: b }, { key: c }, { key: d } ] }
+         column { focus: group; for one in items { button item } }",
+    );
+    let mut host = Host::default();
+    let mut ui = focused_ui(&library, &mut host, "item:c");
+    // The next item gets the press. Removing the last item falls back to the previous one.
+    for (keys, target) in [
+        (&["a", "b", "d"][..], "item:d"),
+        (&["a", "b"][..], "item:b"),
+    ] {
+        let mut list = ui.list("items");
+        for &key in keys {
+            list.item(key);
+        }
+        drop(list);
+        confirm(&library, &mut host, &mut ui, target);
+    }
+}
+
+#[test]
+fn input_after_trap_reload_moves_focus_into_trap() {
+    let menu = "button behind\nbutton other";
+    let mut library = library(menu);
+    let mut host = Host::default();
+    let mut ui = focused_ui(&library, &mut host, "behind");
+    let modal = "column dialog { focus: group trap first ok; button cancel; button ok }";
+    library
+        .load("test.ui", &format!("{menu}\n{modal}"), &mut NoFiles)
+        .expect("opened");
+    confirm(&library, &mut host, &mut ui, "ok");
+    library.load("test.ui", menu, &mut NoFiles).expect("closed");
+    confirm(&library, &mut host, &mut ui, "behind");
+}
+
 #[test]
 fn conditional_branch_and_show_toggles_keep_focus_valid() {
     let library = library(
@@ -169,81 +234,27 @@ fn conditional_branch_and_show_toggles_keep_focus_valid() {
     let file = library.file("test.ui").expect("just loaded");
     let mut ui = UiInstance::new(&library, file, "test");
     let mut host = Host::default();
-    // Focusing a newly-opened `if` branch before the first `update` applies before `input`.
+    // The branch opens before the first build.
     ui.set("open", true);
-    ui.focus("confirm")
-        .expect("branch opened before first build");
-    let first_press = frame(&library, &mut host, |frame| {
-        ui.input(
-            frame,
-            Input::Confirm {
-                down: true,
-                by: By::Key,
-            },
-        )
-    });
-    assert_eq!(
-        first_press,
-        Some(crate::host::UiEvent::Pressed("confirm".into()))
-    );
+    ui.focus("confirm").expect("opening branch");
+    confirm(&library, &mut host, &mut ui, "confirm");
     ui.set("open", false);
+    check_focus_after_update(&library, &mut host, &mut ui, "fragile");
 
-    let update = |ui: &mut UiInstance, host: &mut Host| {
-        frame(&library, host, |frame| ui.update(frame, 0.1));
-        ui.focused().map(|name| name.to_string())
-    };
-    update(&mut ui, &mut host);
-
-    // Focusing a node in an `if` branch right after `set` turns it waits for the rebuild.
+    // Open it again in a built tree. The focus waits for the rebuild.
     ui.set("open", true);
     ui.focus("confirm").expect("branch opened by set");
-    assert_eq!(update(&mut ui, &mut host).as_deref(), Some("confirm"));
+    check_focus_after_update(&library, &mut host, &mut ui, "confirm");
 
-    // Closing the `if` branch moves focus off `confirm` before `input` runs.
+    // Removing the branch and hiding its neighbor each move the press one control back.
     ui.set("open", false);
-    let pressed = frame(&library, &mut host, |frame| {
-        ui.input(
-            frame,
-            Input::Confirm {
-                down: true,
-                by: By::Key,
-            },
-        )
-    });
-    assert_ne!(
-        pressed,
-        Some(crate::host::UiEvent::Pressed("confirm".into())),
-        "hidden branch's button cannot be pressed"
-    );
-    assert!(matches!(
-        update(&mut ui, &mut host).as_deref(),
-        Some("fragile" | "keep")
-    ));
-
-    // Hiding a focused control via `show` repairs focus instead of leaving it stuck on `fragile`.
-    ui.focus("fragile").expect("visible control");
-    assert_eq!(update(&mut ui, &mut host).as_deref(), Some("fragile"));
+    confirm(&library, &mut host, &mut ui, "fragile");
     ui.set("shown", false);
-    let pressed = frame(&library, &mut host, |frame| {
-        ui.input(
-            frame,
-            Input::Confirm {
-                down: true,
-                by: By::Key,
-            },
-        )
-    });
-    assert_eq!(
-        pressed,
-        Some(crate::host::UiEvent::Pressed("keep".into())),
-        "focus repaired off hidden `fragile` to `keep` before input"
-    );
-    assert_eq!(update(&mut ui, &mut host).as_deref(), Some("keep"));
+    confirm(&library, &mut host, &mut ui, "keep");
 
-    // Showing `extra` via `set` and calling `focus_first` picks the newly-shown first button.
     ui.set("open", true);
     ui.focus_first("menu").expect("a container");
-    assert_eq!(update(&mut ui, &mut host).as_deref(), Some("extra"));
+    check_focus_after_update(&library, &mut host, &mut ui, "extra");
 }
 
 /// A component's parameters place and style its nodes by the words they're given, or by default.

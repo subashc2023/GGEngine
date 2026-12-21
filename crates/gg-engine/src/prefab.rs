@@ -401,6 +401,8 @@ mod tests {
         assert_ne!(again.prefab, first.prefab, "a new prefab");
         let now = Meta::read(&meta).expect("its ID").id;
         assert_ne!(now, was);
+        assert_eq!(cx.catalog().path(was), None);
+        assert_eq!(cx.catalog().path(now), Some(again.path.as_str()));
         let assets = cx.world().assets();
         assert_eq!(assets.prefab_name(again.prefab), now.to_string());
         let text = fs::read_to_string(&file).expect("written");
@@ -415,33 +417,13 @@ mod tests {
         let world = cx.world();
         let saved = world.save_scene(&[world.entity(root).expect("alive")]);
         let saved = saved.expect("saved");
-        assert!(saved.contains(&now.to_string()), "by its ID: {saved}");
+        assert!(
+            saved.contains(&format!("PrefabRoot: (\"{now}\")")),
+            "{saved}"
+        );
     }
 
-    /// A save makes the folders its path names under the root, once nothing refuses it. A path
-    /// through `..` from a missing folder, or into a folder the scan skips, makes none.
-    #[test]
-    fn a_prefab_save_makes_its_folders() {
-        let dir = Scratch::new("prefab-folders");
-        let mut cx = lamp(&dir.0);
-        let root = id(0xa01);
-        for path in ["new/../../x.prefab", "made/.hidden/x.prefab"] {
-            let saved = cx.save_prefab(root, Some(Path::new(path)));
-            assert_eq!(refused(saved), "asset.outside_root", "{path}");
-        }
-        for folder in ["new", "made"] {
-            assert!(!dir.0.join(folder).exists(), "{folder} made");
-        }
-        let saved = cx.save_prefab(root, Some(Path::new("deep/er/x.prefab")));
-        let path = saved.expect("saved").path;
-        let scan = gg_api::asset::scan(&dir.0);
-        let listed = scan.assets.iter().map(|asset| &*asset.path);
-        assert_eq!(listed.collect::<Vec<_>>(), [&*path]);
-        assert_eq!(&*path, "deep/er/x.prefab");
-    }
-
-    /// A prefab is saved only where the asset scan finds it, so the next run finds it by ID and a
-    /// package holds it. Nothing is written in a folder the scan skips, or hidden.
+    /// A save makes missing folders only where the next run can find the prefab by ID.
     #[test]
     fn a_prefab_is_saved_only_where_the_asset_scan_reaches() {
         let dir = Scratch::new("prefab-unscanned");
@@ -451,6 +433,8 @@ mod tests {
             fs::create_dir_all(dir.0.join(folder)).expect("a folder");
         }
         for path in [
+            "new/../../x.prefab",
+            "made/.hidden/x.prefab",
             "tests/x0.prefab",
             ".hidden/x1.prefab",
             "sub/target/x2.prefab",
@@ -458,13 +442,26 @@ mod tests {
         ] {
             let saved = cx.save_prefab(root, Some(Path::new(path)));
             assert_eq!(refused(saved), "asset.outside_root", "{path}");
-            assert!(!dir.0.join(path).exists(), "{path}");
+            let file = dir.0.join(path);
+            assert!(!file.exists() && !Meta::path(&file).exists(), "{path}");
         }
-        let saved = cx.save_prefab(root, Some(Path::new("sub/x.prefab")));
-        let path = saved.expect("saved").path;
+        for folder in ["new", "made"] {
+            assert!(!dir.0.join(folder).exists(), "{folder} made");
+        }
+        // Only the top-level tests folder is skipped.
+        let paths = ["deep/tests/x.prefab", "sub/x.prefab"];
+        for path in paths {
+            let saved = cx.save_prefab(root, Some(Path::new(path))).expect("saved");
+            assert_eq!(saved.path, path);
+        }
         let scan = gg_api::asset::scan(&dir.0);
-        let listed = scan.assets.iter().map(|asset| &*asset.path);
-        assert_eq!(listed.collect::<Vec<_>>(), [&*path]);
+        scan.assert_committed();
+        assert_eq!(scan.assets.len(), paths.len());
+        for (asset, path) in scan.assets.into_iter().zip(paths) {
+            assert_eq!(asset.path, path);
+            let id = asset.meta.expect("ID file").expect("valid").id;
+            assert_eq!(cx.catalog().path(id), Some(path));
+        }
     }
 
     /// A prefab whose text no load would read is refused before writing.
@@ -481,9 +478,9 @@ mod tests {
         assert!(!dir.0.join("prefabs").exists(), "nothing written");
     }
 
-    /// A deleted prefab's name stays taken while its ID file is left, so scenes naming its ID
-    /// find no other prefab. A save without a path is numbered past it, and a save at its path is
-    /// refused.
+    /// Either the prefab or its ID file keeps the name taken.
+    ///
+    /// A save without a path is numbered past it. A save at its path is refused.
     #[test]
     fn a_left_id_file_keeps_its_name_taken() {
         let dir = Scratch::new("prefab-left-id");
@@ -499,6 +496,14 @@ mod tests {
         assert!(!file.exists(), "nothing written");
         let again = cx.save_prefab(root, None).expect("saved");
         assert_eq!(again.path, "prefabs/lamp-2.prefab");
+        let busy = dir.0.join(again.path);
+        fs::remove_file(Meta::path(&busy)).expect("only the prefab left");
+        fs::write(&busy, "kept").expect("edited");
+        assert_eq!(refused(cx.save_prefab(root, Some(&busy))), "asset.exists");
+        let third = cx.save_prefab(root, None).expect("saved");
+        assert_eq!(third.path, "prefabs/lamp-3.prefab");
+        assert_eq!(fs::read_to_string(&busy).expect("left"), "kept");
+        assert!(!Meta::path(&busy).exists());
         assert_eq!(Meta::read(&meta).expect("left").id, was);
     }
 }

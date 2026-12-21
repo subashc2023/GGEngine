@@ -89,13 +89,21 @@ fn the_navmesh_and_paths_draw_while_shown() {
         size: [64, 64],
     };
     let mut frame = Extracted::default();
-    let mut drawn = Vec::new();
-    assert!(!cx.navmesh_shown(), "hidden at first");
-    for shown in [false, true] {
-        cx.set_navmesh_shown(shown);
+    let mut drawn = |cx: &mut Context| {
         cx.draw_world(1.0, 0.0, 0);
         cx.extract(&mut frame, viewport);
-        drawn.push(frame.draws.len());
-    }
-    assert_eq!(drawn[1] - drawn[0], outlined + corners + 4, "{drawn:?}");
+        frame.draws.len()
+    };
+    assert!(!cx.navmesh_shown(), "hidden at first");
+    let hidden = drawn(&mut cx);
+    cx.set_navmesh_shown(true);
+    let shown = hidden + outlined + corners + 4;
+    assert_eq!(drawn(&mut cx), shown);
+    cx.world_mut()
+        .get_mut::<NavAgent>(agent)
+        .expect("an agent")
+        .corner = 1;
+    assert_eq!(drawn(&mut cx), shown - 1, "the first corner is behind it");
+    cx.set_navmesh_shown(false);
+    assert_eq!(drawn(&mut cx), hidden);
 }

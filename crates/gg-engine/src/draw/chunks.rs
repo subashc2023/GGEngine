@@ -664,6 +664,7 @@ mod tests {
     use gg_renderer::{Circle, Draws, Shaders, Sprite, Textures};
     use gg_world::WorldInternal;
 
+    use super::super::tests::assert_same_draws;
     use super::super::{Scratch, draw_world};
     use super::{CHUNK, REACH};
     use crate::font::Fonts;
@@ -766,20 +767,6 @@ mod tests {
         draws
     }
 
-    /// Draws compared bit for bit.
-    fn bits(draws: &Draws) -> String {
-        format!("{draws:?}")
-    }
-
-    /// Where `a` and `b` first differ.
-    fn first_difference(a: &str, b: &str) -> String {
-        let at = a.bytes().zip(b.bytes()).position(|(a, b)| a != b);
-        let at = at.unwrap_or(a.len().min(b.len()));
-        let from = at.saturating_sub(300);
-        let near = |s: &str| s[from..(at + 300).min(s.len())].to_owned();
-        format!("{} and {} long\n{}\n{}", a.len(), b.len(), near(a), near(b))
-    }
-
     /// A tick: moves a third, a few far; despawns and spawns some; recolors some.
     fn tick(world: &mut World, entities: &mut Vec<Entity>, round: u64, next: &mut u64) {
         for (n, &entity) in entities.iter().enumerate() {
@@ -808,11 +795,30 @@ mod tests {
         }
     }
 
-    /// A view seeing everything draws indexed sprites bit for bit as an unculled frame does:
-    /// between ticks, as their rows move, come and go and change, on four threads, keeping the
-    /// quads of rows that didn't change.
+    /// GPU placement may round transforms differently. Runs, IDs and parameters still match exactly.
+    #[track_caller]
+    fn assert_near(a: Draws, b: Draws, case: std::fmt::Arguments<'_>) {
+        assert_eq!(
+            a.transforms().len(),
+            b.transforms().len(),
+            "{case}: transform count"
+        );
+        for (i, (a, b)) in a.transforms().iter().zip(b.transforms()).enumerate() {
+            let (a, b) = (a.to_cols_array(), b.to_cols_array());
+            assert!(
+                a.iter().zip(&b).all(|(a, b)| a.is_finite()
+                    && b.is_finite()
+                    && (a - b).abs() <= 1e-5 * a.abs().max(1.0)),
+                "{case}: transform {i}: {a:?} vs {b:?}"
+            );
+        }
+        assert!(a.same_except_transforms(b), "{case}: draw lists differ");
+    }
+
+    /// A full view matches unculled draws as rows move, come and go on four threads.
+    /// Indexed CPU draws match bit for bit. GPU placement differs only by rounding.
     #[test]
-    fn indexed_sprites_draw_as_unindexed_ones() {
+    fn indexed_and_placed_sprites_draw_as_unindexed_ones() {
         jobs::on_threads(4, || {
             let mut world = World::default();
             let mut entities: Vec<Entity> = (0..6000).map(|i| spawn(&mut world, i)).collect();
@@ -825,72 +831,7 @@ mod tests {
             let mut next = 6000;
             let mut past = Past::default();
             let mut kept = Scratch::default();
-            let everything = Some([Vec2::splat(-1e5), Vec2::splat(1e5)]);
-            for round in 0..8 {
-                past.capture(&mut world);
-                tick(&mut world, &mut entities, round, &mut next);
-                past.resolve(&world);
-                for alpha in [0.25, 0.75, 1.0] {
-                    let culled = frame(&world, &past, alpha, everything, &mut kept);
-                    let unculled = frame(&world, &past, alpha, None, &mut Scratch::default());
-                    assert!(
-                        bits(&culled) == bits(&unculled),
-                        "round {round}, alpha {alpha}: {}",
-                        first_difference(&bits(&culled), &bits(&unculled))
-                    );
-                    world.advance();
-                }
-            }
-        });
-    }
-
-    /// Whether `a` and `b` draw the same: the same runs, IDs and parameters, and transforms within
-    /// a 100,000th of each value or of 1.
-    fn near(a: &Draws, b: &Draws) -> Result<(), String> {
-        let strip = |draws: &Draws| {
-            let text = bits(draws);
-            let at = text.find("transforms: [").expect("draws have transforms");
-            let end = at + text[at..].find("], ids").expect("IDs follow transforms");
-            (
-                text[..at].to_owned() + &text[end..],
-                draws.transforms().to_vec(),
-            )
-        };
-        let ((a_rest, a_at), (b_rest, b_at)) = (strip(a), strip(b));
-        if a_rest != b_rest {
-            return Err(first_difference(&a_rest, &b_rest));
-        }
-        if a_at.len() != b_at.len() {
-            return Err(format!("{} and {} transforms", a_at.len(), b_at.len()));
-        }
-        for (i, (a, b)) in a_at.iter().zip(&b_at).enumerate() {
-            let (a, b) = (a.to_cols_array(), b.to_cols_array());
-            if a.iter()
-                .zip(&b)
-                .any(|(a, b)| (a - b).abs() > 1e-5 * a.abs().max(1.0))
-            {
-                return Err(format!("transform {i}: {a:?} and {b:?}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// A view seeing everything draws indexed sprites the GPU places as an unculled frame draws
-    /// them, within rounding: between ticks, as their rows move, come and go and change, on four
-    /// threads. Each record is set again only when its row changes, or at the tick after it moved.
-    #[test]
-    fn placed_sprites_draw_as_unindexed_ones() {
-        jobs::on_threads(4, || {
-            let mut world = World::default();
-            let mut entities: Vec<Entity> = (0..6000).map(|i| spawn(&mut world, i)).collect();
-            let parent = world.spawn(Transform::IDENTITY);
-            for i in 0..30 {
-                let child = spawn(&mut world, 100_000 + i);
-                world.set_parent(child, Some(parent)).expect("alive");
-            }
-            let mut next = 6000;
-            let mut past = Past::default();
-            let mut kept = Scratch::default();
+            let mut cpu = Scratch::default();
             let mut uploads = gg_renderer::Uploads::default();
             let everything = Some([Vec2::splat(-1e5), Vec2::splat(1e5)]);
             for round in 0..8 {
@@ -899,14 +840,16 @@ mod tests {
                 past.resolve(&world);
                 let mut set = Vec::new();
                 for alpha in [0.25, 0.75, 1.0] {
+                    let case = format_args!("round {round}, alpha {alpha}");
+                    let unculled = frame(&world, &past, alpha, None, &mut Scratch::default());
+                    let indexed = frame(&world, &past, alpha, everything, &mut cpu);
+                    assert_same_draws(&indexed, &unculled, case);
+
                     let at = (alpha, DVec3::ZERO);
                     let placed = placed_frame(&world, &past, at, everything, &mut kept);
                     assert!(!placed.kept_slots().is_empty(), "the GPU places sprites");
-                    let culled = placed.with_kept_drawn(&kept.kept_sprites);
-                    let unculled = frame(&world, &past, alpha, None, &mut Scratch::default());
-                    if let Err(difference) = near(&culled, &unculled) {
-                        panic!("round {round}, alpha {alpha}: {difference}");
-                    }
+                    let expanded = placed.with_kept_drawn(&kept.kept_sprites);
+                    assert_near(expanded, unculled, case);
                     uploads.take_kept_sprites(&mut kept.kept_sprites);
                     set.push(uploads.kept_sprites_set());
                     uploads = gg_renderer::Uploads::default();
@@ -946,7 +889,7 @@ mod tests {
                 }
             }
             let want = frame(&seen, &Past::default(), 1.0, None, &mut Scratch::default());
-            assert!(bits(&culled) == bits(&want), "round {round}");
+            assert_same_draws(&culled, &want, format_args!("round {round}"));
             assert!(
                 culled.len()
                     < frame(&world, &Past::default(), 1.0, None, &mut Scratch::default()).len()
@@ -1037,10 +980,10 @@ mod tests {
                     for view in views {
                         let culled = frame(&world, &past, alpha, Some(view), &mut kept);
                         let all = frame(&world, &past, alpha, Some(view), &mut unindexed);
-                        assert!(
-                            bits(&culled) == bits(&all),
-                            "round {round}, alpha {alpha}, {view:?}: {}",
-                            first_difference(&bits(&culled), &bits(&all))
+                        assert_same_draws(
+                            &culled,
+                            &all,
+                            format_args!("round {round}, alpha {alpha}, {view:?}"),
                         );
                         world.advance();
                     }
@@ -1072,7 +1015,7 @@ mod tests {
             let culled = frame_from(&world, &past, (1.0, origin), everything, &mut kept);
             let mut fresh = Scratch::default();
             let unculled = frame_from(&world, &past, (1.0, origin), None, &mut fresh);
-            assert!(bits(&culled) == bits(&unculled), "from {origin}");
+            assert_same_draws(&culled, &unculled, format_args!("from {origin}"));
         }
     }
 
@@ -1144,17 +1087,13 @@ mod tests {
             tick(&mut world, &mut entities, u64::from(round), &mut next);
             let culled = frame(&world, &past, 1.0, everything, &mut kept);
             let unculled = frame(&world, &past, 1.0, None, &mut Scratch::default());
-            assert!(bits(&culled) == bits(&unculled), "round {round}");
+            assert_same_draws(&culled, &unculled, format_args!("round {round}"));
             world.advance();
             world.rewind(&copy);
             entities.clone_from(&copied);
             let culled = frame(&world, &past, 1.0, everything, &mut kept);
             let unculled = frame(&world, &past, 1.0, None, &mut Scratch::default());
-            assert!(
-                bits(&culled) == bits(&unculled),
-                "round {round}, rewound: {}",
-                first_difference(&bits(&culled), &bits(&unculled))
-            );
+            assert_same_draws(&culled, &unculled, format_args!("round {round}, rewound"));
             world.advance();
         }
     }
@@ -1194,12 +1133,12 @@ mod tests {
             everything,
             &mut scratch,
         );
-        assert!(bits(&placed) == bits(&unculled), "circles culled (placed)");
+        assert_same_draws(&placed, &unculled, format_args!("circles culled (placed)"));
         assert!(scratch.chunks.tables.is_empty());
         assert!(!scratch.mapped);
 
         let drawn = frame(&circles, &past, 1.0, everything, &mut scratch);
-        assert!(bits(&drawn) == bits(&unculled), "circles culled (drawn)");
+        assert_same_draws(&drawn, &unculled, format_args!("circles culled (drawn)"));
 
         // Zoomed-out map view with prepared map pages so `map.shown()` is true.
         let mut textures = Textures::default();
@@ -1208,7 +1147,7 @@ mod tests {
         assert!(scratch.map.shown());
         let mapped = frame(&circles, &past, 1.0, everything, &mut scratch);
         assert!(!scratch.mapped);
-        assert!(bits(&mapped) == bits(&unculled), "circles zoomed-out map");
+        assert_same_draws(&mapped, &unculled, format_args!("circles zoomed-out map"));
         scratch.map.flush(&mut textures, &scratch.chunks);
 
         // Belts + ItemLooks without Sprite registered.
@@ -1238,7 +1177,7 @@ mod tests {
             everything,
             &mut belt_scratch,
         );
-        assert!(bits(&culled) == bits(&unculled), "belts culled (full)");
+        assert_same_draws(&culled, &unculled, format_args!("belts culled (full)"));
         assert!(belt_scratch.chunks.tables.is_empty());
 
         // Partial view still culls belts even without Sprite registered.
@@ -1248,10 +1187,10 @@ mod tests {
             ..Scratch::default()
         };
         let partial_all = frame(&belts, &past, 1.0, partial, &mut unindexed);
-        assert!(
-            bits(&partial_culled) == bits(&partial_all),
-            "belts culled (partial): {}",
-            first_difference(&bits(&partial_culled), &bits(&partial_all))
+        assert_same_draws(
+            &partial_culled,
+            &partial_all,
+            format_args!("belts culled (partial)"),
         );
         let listed: usize = belt_scratch
             .lines
@@ -1267,7 +1206,7 @@ mod tests {
         assert!(belt_scratch.map.shown());
         let mapped = frame(&belts, &past, 1.0, everything, &mut belt_scratch);
         assert!(!belt_scratch.mapped);
-        assert!(bits(&mapped) == bits(&unculled), "belts zoomed-out map");
+        assert_same_draws(&mapped, &unculled, format_args!("belts zoomed-out map"));
         belt_scratch.map.flush(&mut textures, &belt_scratch.chunks);
     }
 
@@ -1307,9 +1246,7 @@ mod tests {
         assert!(!placed.kept_slots().is_empty());
         let culled = placed.with_kept_drawn(&kept.kept_sprites);
         let unculled = frame(&with_sprite, &past, 1.0, None, &mut Scratch::default());
-        if let Err(diff) = near(&culled, &unculled) {
-            panic!("phase 1 placed: {diff}");
-        }
+        assert_near(culled, unculled, format_args!("phase 1 placed"));
         assert!(kept.chunks.len() > 0);
         assert!(kept.chunks.tables.iter().any(|t| t.on));
         assert!(kept.lines.tables.iter().any(|t| t.on));
@@ -1352,7 +1289,7 @@ mod tests {
         assert!(kept.lines.tables.is_empty());
         assert!(kept.lines.seen.is_empty());
         assert_eq!(kept.lines.len(), 0);
-        assert!(bits(&culled) == bits(&unculled), "phase 2 circles only");
+        assert_same_draws(&culled, &unculled, format_args!("phase 2 circles only"));
         kept.map.flush(&mut textures, &kept.chunks);
 
         // 3. Re-populate Sprite index on world 1, then switch DIRECTLY to a Belt-only world (no
@@ -1389,9 +1326,10 @@ mod tests {
         let unculled = frame(&late_sprite, &past, 1.0, None, &mut Scratch::default());
         assert!(kept.chunks.tables.is_empty());
         assert!(kept.lines.tables.iter().any(|t| t.on));
-        assert!(
-            bits(&culled) == bits(&unculled),
-            "phase 3 belts without sprite"
+        assert_same_draws(
+            &culled,
+            &unculled,
+            format_args!("phase 3 belts without sprite"),
         );
 
         // 4. Same world later registers Sprite and spawns sprites (same serial, no advance first).
@@ -1411,19 +1349,21 @@ mod tests {
         assert!(!placed.kept_slots().is_empty());
         let culled = placed.with_kept_drawn(&kept.kept_sprites);
         let unculled = frame(&late_sprite, &past, 1.0, None, &mut Scratch::default());
-        if let Err(diff) = near(&culled, &unculled) {
-            panic!("phase 4 late sprites placed: {diff}");
-        }
+        assert_near(
+            culled,
+            unculled,
+            format_args!("phase 4 late sprites placed"),
+        );
         assert!(kept.chunks.tables.iter().any(|t| t.on));
         assert!(kept.chunks.len() > 0);
 
         late_sprite.advance();
         let drawn = frame(&late_sprite, &past, 1.0, everything, &mut kept);
         let unculled = frame(&late_sprite, &past, 1.0, None, &mut Scratch::default());
-        assert!(
-            bits(&drawn) == bits(&unculled),
-            "phase 4 late sprites drawn: {}",
-            first_difference(&bits(&drawn), &bits(&unculled))
+        assert_same_draws(
+            &drawn,
+            &unculled,
+            format_args!("phase 4 late sprites drawn"),
         );
 
         // And zoomed-out map works again once Sprite is registered.

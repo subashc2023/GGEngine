@@ -68,10 +68,10 @@ fn near(a: f32, b: f32, within: f32) -> bool {
 
 /// A floor bakes as one rectangle, its edge eroded by the agent's radius rounded up to whole cells.
 ///
-/// Cells are a quarter: 2 cells for a radius of a half, 4 for 1.
+/// Cells are a quarter across. A radius just over half needs three cells.
 #[test]
 fn a_floor_bakes_walkable_but_its_edge_eroded_by_the_radius() {
-    for (radius, edge) in [(0.5, 4.5), (1.0, 4.0)] {
+    for (radius, edge) in [(0.5, 4.5), (0.51, 4.25), (1.0, 4.0)] {
         let mut world = World::default();
         floor(&mut world, 10.0);
         let placed = volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
@@ -97,28 +97,8 @@ fn a_floor_bakes_walkable_but_its_edge_eroded_by_the_radius() {
     }
 }
 
-/// A wall across a floor splits it: each side's points join, and no path crosses.
-#[test]
-fn no_path_joins_the_sides_of_a_wall() {
-    let mut world = World::default();
-    floor(&mut world, 10.0);
-    let wall = Vec3::new(0.5, 3.0, 10.0);
-    solid(&mut world, Vec3::new(0.0, 1.5, 0.0), wall, Quat::IDENTITY);
-    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
-    let mesh = baked(&mut world);
-    assert!(
-        !on(&mesh, Vec3::new(0.0, 1.0, 0.0)),
-        "the wall's top is out of reach"
-    );
-    let left = Vec3::new(-3.0, 1.0, -2.0);
-    let right = Vec3::new(3.0, 1.0, 2.0);
-    assert_eq!(world.find_path(left, right), None);
-    let across_left = world.find_path(left, Vec3::new(-3.0, 1.0, 3.0));
-    assert_eq!(across_left.map(|corners| corners.len()), Some(1));
-}
-
 /// A sensor across a floor, like a trigger zone, bakes as nothing: the floor goes on under it, and
-/// a path crosses it. Made solid, it splits the floor like a wall.
+/// a path crosses it. Made solid, it divides two walkable sides.
 #[test]
 fn a_path_crosses_a_sensor_until_it_is_solid() {
     let mut world = World::default();
@@ -134,20 +114,28 @@ fn a_path_crosses_a_sensor_until_it_is_solid() {
     assert!(on(&mesh, Vec3::ZERO), "the floor under the sensor");
     let left = Vec3::new(-3.0, 1.0, -2.0);
     let right = Vec3::new(3.0, 1.0, 2.0);
-    assert!(world.find_path(left, right).is_some());
+    assert_eq!(
+        world.find_path(left, right),
+        Some(vec![Vec3::new(3.0, 0.0, 2.0)])
+    );
     world
         .get_mut::<BoxCollider3D>(trigger)
         .expect("alive")
         .sensor = false;
-    baked(&mut world);
+    let mesh = baked(&mut world);
+    assert!(!on(&mesh, Vec3::Y), "the wall's top is out of reach");
     assert_eq!(world.find_path(left, right), None);
+    for side in [left, right] {
+        let end = Vec3::new(side.x, 0.0, 3.0);
+        assert_eq!(world.find_path(side, end), Some(vec![end]));
+    }
 }
 
 /// A step within the agent's step height joins its floor. A higher step doesn't, though its top is
 /// walkable.
 #[test]
 fn steps_join_their_floor_up_to_the_step_height() {
-    for (height, joined) in [(0.2, true), (0.6, false)] {
+    for (height, joined) in [(0.2, true), (0.3, true), (0.4, false), (0.6, false)] {
         let mut world = World::default();
         floor(&mut world, 10.0);
         let step = Vec3::new(3.0, height, 8.0);
@@ -248,6 +236,15 @@ fn clearance(a: Vec2, b: Vec2, (min, max): (Vec2, Vec2)) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// A wall across the floor with a two-unit gap at one end.
+fn wall_with_gap(world: &mut World, z: f32) -> Entity {
+    floor(world, 10.0);
+    let size = Vec3::new(0.5, 2.0, 7.0);
+    let wall = solid(world, Vec3::new(0.0, 1.0, z), size, Quat::IDENTITY);
+    volume(world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    wall
+}
+
 /// A path goes round a wall's end through the funnel's corners.
 ///
 /// Every point is at least the agent's radius from the wall. Over open floor the path goes
@@ -255,15 +252,7 @@ fn clearance(a: Vec2, b: Vec2, (min, max): (Vec2, Vec2)) -> f32 {
 #[test]
 fn paths_go_round_walls_by_the_funnels_corners() {
     let mut world = World::default();
-    floor(&mut world, 10.0);
-    // From the floor's near edge to 2 short of its far one.
-    solid(
-        &mut world,
-        Vec3::new(0.0, 1.0, -1.5),
-        Vec3::new(0.5, 2.0, 7.0),
-        Quat::IDENTITY,
-    );
-    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    wall_with_gap(&mut world, -1.5);
     step_navigation(&mut world);
     let (from, to) = (Vec3::new(-3.0, 1.0, -3.0), Vec3::new(3.0, 1.0, -3.0));
     let path = world.find_path(from, to).expect("round the wall");
@@ -287,7 +276,7 @@ fn paths_go_round_walls_by_the_funnels_corners() {
     assert!(length > 2.0 * 5.0, "{length}");
 
     let open = world.find_path(Vec3::new(-3.0, 1.0, 3.5), Vec3::new(3.0, 1.0, 3.5));
-    assert_eq!(open.map(|corners| corners.len()), Some(1));
+    assert_eq!(open, Some(vec![Vec3::new(3.0, 0.0, 3.5)]));
 }
 
 /// A way is in sight over the mesh if it crosses none of a wall's eroded cells and cuts no corner
@@ -295,10 +284,7 @@ fn paths_go_round_walls_by_the_funnels_corners() {
 #[test]
 fn sight_over_the_mesh_stops_at_walls() {
     let mut world = World::default();
-    floor(&mut world, 10.0);
-    let wall = Vec3::new(0.5, 2.0, 7.0);
-    solid(&mut world, Vec3::new(0.0, 1.0, -1.5), wall, Quat::IDENTITY);
-    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    wall_with_gap(&mut world, -1.5);
     let mesh = baked(&mut world);
     let sight = |from: Vec2, to: Vec2| mesh.in_sight(from, 0.0, Vec3::new(to.x, 0.0, to.y));
     assert!(
@@ -342,18 +328,40 @@ fn ends_off_the_mesh_snap_to_it_within_reach() {
     assert!(world.find_path(Vec3::new(0.0, 3.5, 0.0), from).is_some());
 }
 
-/// A world without a volume has no navmesh, and finds no path.
+/// An agent without a volume waits and warns once. Adding the volume lets it walk.
 #[test]
 fn a_world_without_a_volume_finds_no_path() {
+    let logged = crate::testing::logged();
     let mut world = World::default();
     floor(&mut world, 10.0);
-    world.spawn((Transform::IDENTITY, NavAgent::default()));
-    step_navigation(&mut world);
+    let agent = walker(&mut world, Vec3::ZERO, Vec3::X);
+    for _ in 0..2 {
+        step_navigation(&mut world);
+        let waiting = world.get::<NavAgent>(agent).expect("an agent");
+        assert!(waiting.corners.is_empty() && !waiting.arrived);
+        assert_eq!(waiting.velocity, Vec3::ZERO);
+        assert_eq!(
+            world.get::<Transform>(agent).expect("placed").translation,
+            DVec3::ZERO
+        );
+    }
+    let codes: Vec<_> = logged
+        .codes
+        .try_iter()
+        .filter(|code| !code.is_empty())
+        .collect();
+    assert_eq!(codes, ["navigation.no_volume"]);
     let navigation = world
         .resource::<Navigation>()
         .expect("an agent's world steps");
     assert!(navigation.mesh.is_none());
     assert_eq!(world.find_path(Vec3::ZERO, Vec3::X), None);
+
+    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    step_navigation(&mut world);
+    let walking = world.get::<NavAgent>(agent).expect("an agent");
+    assert_eq!(walking.corners, [Vec3::X]);
+    assert_eq!(walking.velocity, 2.0 * Vec3::X);
 }
 
 /// An agent at `at` heading for `to`, moved only by navigation.
@@ -478,10 +486,7 @@ fn an_agent_keeps_its_paths_first_corners_and_plans_on_from_the_last() {
 #[test]
 fn moving_a_collider_bakes_again_and_replans() {
     let mut world = World::seeded(5);
-    floor(&mut world, 10.0);
-    let size = Vec3::new(0.5, 2.0, 7.0);
-    let wall = solid(&mut world, Vec3::new(0.0, 1.0, -1.5), size, Quat::IDENTITY);
-    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    let wall = wall_with_gap(&mut world, -1.5);
     let to = Vec3::new(3.0, 0.0, 0.0);
     let agent = walker(&mut world, Vec3::new(-3.0, 0.0, 0.0), to);
     step_navigation(&mut world);
@@ -969,14 +974,8 @@ fn an_agent_no_path_reaches_searches_again_only_on_a_change() {
 #[test]
 #[cfg(feature = "dev")]
 fn a_world_loaded_whole_finds_paths_before_it_steps_as_it_did() {
-    let wall = |world: &mut World, z: f32| {
-        floor(world, 10.0);
-        let size = Vec3::new(0.5, 2.0, 7.0);
-        solid(world, Vec3::new(0.0, 1.0, z), size, Quat::IDENTITY);
-        volume(world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
-    };
     let mut world = World::seeded(7);
-    wall(&mut world, -1.5);
+    wall_with_gap(&mut world, -1.5);
     step_navigation(&mut world);
     let (from, to) = (Vec3::new(-3.0, 1.0, -3.0), Vec3::new(3.0, 1.0, -3.0));
     let path = world.find_path(from, to).expect("round the wall");
@@ -1003,8 +1002,12 @@ fn a_world_loaded_whole_finds_paths_before_it_steps_as_it_did() {
     assert_eq!(loaded.find_path(from, to), Some(path.clone()));
     // The gap at the other end, baked, then the saved world loaded over it.
     let mut stale = World::seeded(9);
-    wall(&mut stale, 1.5);
+    wall_with_gap(&mut stale, 1.5);
     step_navigation(&mut stale);
+    assert_ne!(
+        stale.find_path(from, to).expect("through the other gap"),
+        path
+    );
     let before = navmesh_of(&stale);
     let changes = stale.load_whole((1..).zip(text.lines()), true);
     assert!(changes.expect("loaded").is_empty());
@@ -1157,60 +1160,63 @@ fn disconnected_islands_short_circuit_in_one_search_step() {
     );
 }
 
-/// A rebake caused by editing Room B remaps an unchanged Room A agent's corridor in-place without
-/// running A*, while an agent in Room B whose corridor is invalidated replans.
-#[test]
-fn corridor_scoped_rebake_skips_replan_for_unchanged_room() {
-    let mut world = World::seeded(22);
+/// Two isolated rooms, with a pillar blocking the middle of the western one.
+fn divided_rooms(world: &mut World) -> Entity {
     solid(
-        &mut world,
+        world,
         Vec3::new(0.0, -0.5, 0.0),
         Vec3::new(24.0, 1.0, 12.0),
         Quat::IDENTITY,
     );
-    // Dividing wall between Room A (x < 0) and Room B (x > 0).
     solid(
-        &mut world,
+        world,
         Vec3::new(0.0, 1.5, 0.0),
         Vec3::new(0.5, 3.0, 14.0),
         Quat::IDENTITY,
     );
-    // Pillar in Room A so Agent A's corridor spans multiple polygons and portals.
     solid(
-        &mut world,
+        world,
         Vec3::new(-6.0, 1.0, 0.0),
         Vec3::new(1.5, 2.0, 4.0),
         Quat::IDENTITY,
-    );
-    volume(&mut world, Vec3::ZERO, Vec3::new(26.0, 4.0, 14.0));
+    )
+}
 
-    let agent_a = walker(
-        &mut world,
-        Vec3::new(-9.0, 0.0, 0.0),
-        Vec3::new(-3.0, 0.0, 0.0),
-    );
-    let agent_b = walker(
-        &mut world,
-        Vec3::new(3.0, 0.0, 0.0),
-        Vec3::new(9.0, 0.0, 0.0),
-    );
+fn walkers_in_rooms(world: &mut World) -> [Entity; 2] {
+    volume(world, Vec3::ZERO, Vec3::new(26.0, 4.0, 14.0));
+    [-9.0, 3.0].map(|x| walker(world, Vec3::new(x, 0.0, 0.0), Vec3::new(x + 6.0, 0.0, 0.0)))
+}
+
+/// Count searches during a rebake. The stamp starts over if the polygon count changes.
+fn searches_on_rebake(world: &mut World) -> u32 {
+    let counts = |world: &World| {
+        let nav = world.resource::<Navigation>().expect("stepped");
+        let mesh = nav.mesh.as_ref().expect("baked");
+        (mesh.polygons.len(), nav.search.stamp())
+    };
+    let (polygons, stamp) = counts(world);
+    let before = navmesh_of(world);
+    step_navigation(world);
+    assert_ne!(navmesh_of(world), before, "rebaked");
+    let (after, searches) = counts(world);
+    if after == polygons {
+        searches - stamp
+    } else {
+        searches
+    }
+}
+
+/// Only the agent whose path is blocked searches again after a rebake.
+#[test]
+fn corridor_scoped_rebake_skips_replan_for_unchanged_room() {
+    let mut world = World::seeded(22);
+    divided_rooms(&mut world);
+    let [agent_a, agent_b] = walkers_in_rooms(&mut world);
     step_navigation(&mut world);
-    let corridor_a = world.get::<NavAgent>(agent_a).expect("a").corridor.clone();
-    assert!(corridor_a.len() >= 3, "Room A corridor: {corridor_a:?}");
-    let mesh_before = navmesh_of(&world);
-    let polys_before = world
-        .resource::<Navigation>()
-        .expect("stepped")
-        .mesh
-        .as_ref()
-        .expect("baked")
-        .polygons
-        .len();
-    let stamp_before = world
-        .resource::<Navigation>()
-        .expect("stepped")
-        .search
-        .stamp();
+    let a = world.get::<NavAgent>(agent_a).expect("a");
+    assert!(a.corridor.len() >= 3, "Room A corridor: {:?}", a.corridor);
+    let to = Vec3::new(9.0, 0.0, 0.0);
+    assert_eq!(world.get::<NavAgent>(agent_b).expect("b").corners, [to]);
 
     // Place an obstacle blocking Agent B's path in Room B without touching Room A.
     let blocker = solid(
@@ -1219,62 +1225,26 @@ fn corridor_scoped_rebake_skips_replan_for_unchanged_room() {
         Vec3::new(1.5, 2.0, 4.0),
         Quat::IDENTITY,
     );
-    step_navigation(&mut world);
-
+    assert_eq!(searches_on_rebake(&mut world), 1);
+    let b = world.get::<NavAgent>(agent_b).expect("b");
+    assert_eq!(b.corners.last(), Some(&to));
+    assert!(b.corners[0].z.abs() > 2.0, "around the blocker: {b:?}");
     let nav = world.resource::<Navigation>().expect("stepped");
-    assert_ne!(navmesh_of(&world), mesh_before, "rebaked");
-    let polys_after = nav.mesh.as_ref().expect("baked").polygons.len();
-    let expected_stamp = if polys_after != polys_before {
-        1
-    } else {
-        stamp_before + 1
-    };
-    assert_eq!(
-        nav.search.stamp(),
-        expected_stamp,
-        "only Room B agent should replan; Room A agent rehydrates without A*"
-    );
-    let new_fp = nav.fingerprint;
     let a = world.get::<NavAgent>(agent_a).expect("a");
     assert_eq!(
         a.planned,
-        agents::plan_key(new_fp, Vec3::new(-3.0, 0.0, 0.0))
+        agents::plan_key(nav.fingerprint, Vec3::new(-3.0, 0.0, 0.0))
     );
     assert!(!a.corridor.is_empty());
 
-    // Without Agent B, shifting the obstacle inside Room B preserves polygon count and causes zero
-    // A* searches (`search.stamp()` delta == 0).
+    // With only the agent in Room A left, moving the blocker in Room B costs no search.
     world.despawn(agent_b).expect("alive");
-    let polys_mid = world
-        .resource::<Navigation>()
-        .expect("stepped")
-        .mesh
-        .as_ref()
-        .expect("baked")
-        .polygons
-        .len();
-    let stamp_mid = world
-        .resource::<Navigation>()
-        .expect("stepped")
-        .search
-        .stamp();
     world
         .get_mut::<Transform>(blocker)
         .expect("alive")
         .translation
         .x = 6.5;
-    step_navigation(&mut world);
-    let nav = world.resource::<Navigation>().expect("stepped");
-    let expected_zero = if nav.mesh.as_ref().expect("baked").polygons.len() != polys_mid {
-        0
-    } else {
-        stamp_mid
-    };
-    assert_eq!(
-        nav.search.stamp(),
-        expected_zero,
-        "Room A agent remapped with zero A* searches"
-    );
+    assert_eq!(searches_on_rebake(&mut world), 0);
     for _ in 0..512 {
         step_navigation(&mut world);
         if world.get::<NavAgent>(agent_a).expect("a").arrived {
@@ -1504,27 +1474,7 @@ fn walk_snaps_off_mesh_unbounded_and_keeps_stacked_platform_walkers_on_floor() {
 #[test]
 fn rebake_after_snapshot_restore_matches_live_run_bit_for_bit() {
     let mut live = World::seeded(25);
-    solid(
-        &mut live,
-        Vec3::new(0.0, -0.5, 0.0),
-        Vec3::new(24.0, 1.0, 12.0),
-        Quat::IDENTITY,
-    );
-    // Dividing wall between Room A (x < 0) and Room B (x > 0).
-    solid(
-        &mut live,
-        Vec3::new(0.0, 1.5, 0.0),
-        Vec3::new(0.5, 3.0, 14.0),
-        Quat::IDENTITY,
-    );
-    // Pillar in Room A that forces a multi-corner corridor around it; removing it later opens a
-    // shortcut while Agent A's existing corridor remains valid.
-    let shortcut_pillar = solid(
-        &mut live,
-        Vec3::new(-6.0, 1.0, 0.0),
-        Vec3::new(1.5, 2.0, 4.0),
-        Quat::IDENTITY,
-    );
+    let shortcut_pillar = divided_rooms(&mut live);
     // Movable obstacle in Room B.
     let distant_wall = solid(
         &mut live,
@@ -1532,18 +1482,7 @@ fn rebake_after_snapshot_restore_matches_live_run_bit_for_bit() {
         Vec3::new(1.5, 2.0, 2.0),
         Quat::IDENTITY,
     );
-    volume(&mut live, Vec3::ZERO, Vec3::new(26.0, 4.0, 14.0));
-
-    let agent_a = walker(
-        &mut live,
-        Vec3::new(-9.0, 0.0, 0.0),
-        Vec3::new(-3.0, 0.0, 0.0),
-    );
-    let agent_b = walker(
-        &mut live,
-        Vec3::new(3.0, 0.0, 0.0),
-        Vec3::new(9.0, 0.0, 0.0),
-    );
+    let [agent_a, agent_b] = walkers_in_rooms(&mut live);
     for _ in 0..4 {
         step_navigation(&mut live);
     }

@@ -746,9 +746,16 @@ mod tests {
     }
 
     const NONE: [Change<Act>; 0] = [];
+    const SPACE: Binding = Binding::Button(Source::Key(Key::Space));
+    const WALK: Binding = Binding::Axis {
+        negative: Source::Key(Key::KeyA),
+        positive: Source::Key(Key::KeyD),
+    };
 
-    fn pair(negative: Key, positive: Key) -> [Source; 2] {
-        [Source::Key(negative), Source::Key(positive)]
+    fn bound(bindings: impl IntoIterator<Item = (Act, Binding)>) -> Actions<Act> {
+        let mut actions = Actions::default();
+        actions.bind_all(bindings).expect("bound");
+        actions
     }
 
     fn feed(actions: &mut Actions<Act>, events: &[Event<'_>]) -> Vec<Change<Act>> {
@@ -761,13 +768,8 @@ mod tests {
 
     #[test]
     fn a_button_presses_once_and_releases_once_whichever_of_its_sources_hold_it() {
-        let mut actions = Actions::default();
-        let jump = [Source::Key(Key::Space), Source::Button(MouseButton::Left)];
-        for source in jump {
-            actions
-                .bind(Act::Jump, Binding::Button(source))
-                .expect("bound");
-        }
+        let mouse = Binding::Button(Source::Button(MouseButton::Left));
+        let mut actions = bound([(Act::Jump, SPACE), (Act::Jump, mouse)]);
         // A tap between frames gives both.
         let tap = [
             Event::key(Key::Space, true, false),
@@ -806,15 +808,12 @@ mod tests {
 
     #[test]
     fn controls_are_listed_in_the_order_bound_or_said_by_their_actions_names() {
-        let mut actions = Actions::default();
-        let space = Binding::Button(Source::Key(Key::Space));
         let south = Binding::Button(Source::PadButton(PadButton::South));
-        let bound = [
-            (Act::Jump, space),
+        let mut actions = bound([
+            (Act::Jump, SPACE),
             (Act::Move, Binding::WASD),
             (Act::Jump, south),
-        ];
-        actions.bind_all(bound).expect("bound");
+        ]);
         actions.describe(Act::Move, "Walks");
         actions.describe(Act::Jump, "Hops");
         actions.describe(Act::Move, "Walks: 1 is 5 units a second");
@@ -826,9 +825,14 @@ mod tests {
             described,
             others,
         } = actions.controls();
-        let names: Vec<&str> = bindings.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["Jump", "Move", "Jump"]);
-        assert_eq!(bindings[2].1, south);
+        assert_eq!(
+            bindings,
+            [
+                ("Jump".to_owned(), SPACE),
+                ("Move".to_owned(), Binding::WASD),
+                ("Jump".to_owned(), south),
+            ]
+        );
         let said = |name: &str, does: &str| (name.to_owned(), does.to_owned());
         let described_so = [
             said("Move", "Walks: 1 is 5 units a second"),
@@ -845,23 +849,11 @@ mod tests {
 
     #[test]
     fn axes_add_up_and_stop_at_one() {
-        let mut actions = Actions::default();
-        let walk = Binding::Axis {
-            negative: Source::Key(Key::KeyA),
-            positive: Source::Key(Key::KeyD),
-        };
-        actions.bind(Act::Walk, walk).expect("bound");
-        for (x, y) in [
-            (
-                pair(Key::ArrowLeft, Key::ArrowRight),
-                pair(Key::ArrowDown, Key::ArrowUp),
-            ),
-            (pair(Key::KeyA, Key::KeyD), pair(Key::KeyS, Key::KeyW)),
-        ] {
-            actions
-                .bind(Act::Move, Binding::Axis2 { x, y })
-                .expect("bound");
-        }
+        let mut actions = bound([
+            (Act::Walk, WALK),
+            (Act::Move, Binding::ARROWS),
+            (Act::Move, Binding::WASD),
+        ]);
         // One key moves each action bound to it, in binding order.
         let walked = [
             Change::Axis(Act::Walk, 1.0),
@@ -880,7 +872,10 @@ mod tests {
             feed(&mut actions, &[Event::key(Key::KeyA, true, false)]),
             still
         );
-        feed(&mut actions, &[Event::key(Key::KeyA, false, false)]);
+        assert_eq!(
+            feed(&mut actions, &[Event::key(Key::KeyA, false, false)]),
+            walked
+        );
         // A second binding the same way adds nothing past 1.
         assert_eq!(
             feed(&mut actions, &[Event::key(Key::ArrowRight, true, false)]),
@@ -892,7 +887,7 @@ mod tests {
             panic!("{changes:?}");
         };
         assert!(
-            along.x == along.y && (along.length() - 1.0).abs() < 1e-6,
+            along.x > 0.0 && along.x == along.y && (along.length() - 1.0).abs() < 1e-6,
             "{along}"
         );
         assert_eq!(
@@ -903,22 +898,13 @@ mod tests {
 
     #[test]
     fn losing_focus_lets_go_of_everything_and_a_key_held_through_it_counts_from_its_next_press() {
-        let mut actions = Actions::default();
-        let walk = Binding::Axis {
-            negative: Source::Key(Key::KeyA),
-            positive: Source::Key(Key::KeyD),
-        };
-        actions
-            .bind(Act::Jump, Binding::Button(Source::Key(Key::Space)))
-            .expect("bound");
-        actions.bind(Act::Walk, walk).expect("bound");
-        feed(
-            &mut actions,
-            &[
-                Event::key(Key::Space, true, false),
-                Event::key(Key::KeyD, true, false),
-            ],
-        );
+        let mut actions = bound([(Act::Jump, SPACE), (Act::Walk, WALK)]);
+        let keys = [
+            Event::key(Key::Space, true, false),
+            Event::key(Key::KeyD, true, false),
+        ];
+        let held = [Change::Pressed(Act::Jump), Change::Axis(Act::Walk, 1.0)];
+        assert_eq!(feed(&mut actions, &keys), held);
         let let_go = [Change::Released(Act::Jump), Change::Axis(Act::Walk, 0.0)];
         assert_eq!(feed(&mut actions, &[Event::Focused(false)]), let_go);
         // Space is still down as focus returns, and its repeats don't hold it.
@@ -928,34 +914,34 @@ mod tests {
             Event::key(Key::Space, false, false),
         ];
         assert_eq!(feed(&mut actions, &back), NONE);
-        let pressed = feed(&mut actions, &[Event::key(Key::Space, true, false)]);
-        assert_eq!(pressed, [Change::Pressed(Act::Jump)]);
+        assert_eq!(feed(&mut actions, &keys), held);
     }
 
     #[test]
     fn a_source_held_as_it_is_bound_counts_from_its_next_press() {
-        let mut actions = Actions::default();
-        let walk = Binding::Axis {
-            negative: Source::Key(Key::KeyA),
-            positive: Source::Key(Key::KeyD),
-        };
-        actions
-            .bind(Act::Jump, Binding::Button(Source::Key(Key::Space)))
-            .expect("bound");
-        actions.bind(Act::Walk, walk).expect("bound");
-        feed(&mut actions, &[Event::key(Key::Space, true, false)]);
+        let mut actions = bound([(Act::Jump, SPACE), (Act::Walk, WALK)]);
+        let press = [Event::key(Key::Space, true, false)];
+        let release = [Event::key(Key::Space, false, false)];
+        assert_eq!(feed(&mut actions, &press), [Change::Pressed(Act::Jump)]);
         // Move, bound to Space while held for Jump, isn't held until its next press.
-        let button = Binding::Button(Source::Key(Key::Space));
-        actions.bind(Act::Move, button).expect("bound");
+        actions.bind(Act::Move, SPACE).expect("bound");
         let walked = feed(&mut actions, &[Event::key(Key::KeyD, true, false)]);
         assert_eq!(walked, [Change::Axis(Act::Walk, 1.0)]);
-        let let_go = feed(&mut actions, &[Event::key(Key::Space, false, false)]);
-        assert_eq!(let_go, [Change::Released(Act::Jump)]);
-        let both = [Change::Pressed(Act::Jump), Change::Pressed(Act::Move)];
+        assert_eq!(feed(&mut actions, &release), [Change::Released(Act::Jump)]);
+        let jump = Change::Pressed(Act::Jump);
+        let moved = Change::Pressed(Act::Move);
+        assert_eq!(feed(&mut actions, &press), [jump, moved]);
+
+        // Rebinding Jump puts it last and leaves the shared key held for Move.
+        actions.unbind(Act::Jump);
+        assert!(!actions.held(Act::Jump));
+        actions.bind(Act::Jump, SPACE).expect("rebound");
         assert_eq!(
-            feed(&mut actions, &[Event::key(Key::Space, true, false)]),
-            both
+            feed(&mut actions, &[Event::key(Key::KeyD, false, false)]),
+            [Change::Axis(Act::Walk, 0.0)]
         );
+        assert_eq!(feed(&mut actions, &release), [Change::Released(Act::Move)]);
+        assert_eq!(feed(&mut actions, &press), [moved, jump]);
     }
 
     /// A shared event gives the layer its changes, and queues each for the next tick by the
@@ -963,15 +949,21 @@ mod tests {
     #[test]
     fn a_shared_event_queues_each_change_for_the_next_tick() {
         let mut cx = Context::seeded(0);
-        let mut actions = Actions::default();
-        actions
-            .bind(Act::Jump, Binding::Button(Source::Key(Key::Space)))
-            .expect("bound");
-        actions.bind(Act::Move, Binding::WASD).expect("bound");
+        let forward = Binding::Axis {
+            negative: Source::Key(Key::KeyS),
+            positive: Source::Key(Key::KeyW),
+        };
+        let mut actions = bound([
+            (Act::Jump, SPACE),
+            (Act::Move, Binding::WASD),
+            (Act::Walk, forward),
+        ]);
         let mut changes = Vec::new();
         for event in [
             Event::key(Key::Space, true, false),
             Event::key(Key::KeyD, true, false),
+            Event::key(Key::KeyD, false, false),
+            Event::key(Key::KeyS, true, false),
             Event::key(Key::Space, false, false),
         ] {
             actions.event_shared(&mut cx, &event, |change| changes.push(change));
@@ -979,6 +971,9 @@ mod tests {
         let given = [
             Change::Pressed(Act::Jump),
             Change::Axis2(Act::Move, Vec2::X),
+            Change::Axis2(Act::Move, Vec2::ZERO),
+            Change::Axis2(Act::Move, Vec2::NEG_Y),
+            Change::Axis(Act::Walk, -1.0),
             Change::Released(Act::Jump),
         ];
         assert_eq!(changes, given);
@@ -990,15 +985,24 @@ mod tests {
         let queued = [
             input("Jump", Vec2::X),
             input("Move", Vec2::X),
+            input("Move", Vec2::ZERO),
+            input("Move", Vec2::NEG_Y),
+            input("Walk", Vec2::NEG_X),
             input("Jump", Vec2::ZERO),
         ];
         assert_eq!(cx.player.queued, queued);
         // A plain event shares nothing.
         let mut released = Vec::new();
-        let up = Event::key(Key::KeyD, false, false);
+        let up = Event::key(Key::KeyS, false, false);
         actions.event(&mut cx, &up, |change| released.push(change));
-        assert_eq!(released, [Change::Axis2(Act::Move, Vec2::ZERO)]);
-        assert_eq!(cx.player.queued.len(), 3);
+        assert_eq!(
+            released,
+            [
+                Change::Axis2(Act::Move, Vec2::ZERO),
+                Change::Axis(Act::Walk, 0.0)
+            ]
+        );
+        assert_eq!(cx.player.queued, queued);
     }
 
     fn stick(pad: usize, value: Vec2) -> Event<'static> {
@@ -1027,22 +1031,15 @@ mod tests {
 
     #[test]
     fn a_stick_and_a_trigger_go_as_far_as_they_go_adding_up_with_keys_and_every_pad() {
-        let mut actions = Actions::default();
-        let arrows = Binding::Axis2 {
-            x: pair(Key::ArrowLeft, Key::ArrowRight),
-            y: pair(Key::ArrowDown, Key::ArrowUp),
-        };
         let triggers = Binding::Axis {
             negative: Source::PadTrigger(Trigger::Left),
             positive: Source::PadTrigger(Trigger::Right),
         };
-        for (action, binding) in [
-            (Act::Move, arrows),
+        let mut actions = bound([
+            (Act::Move, Binding::ARROWS),
             (Act::Move, Binding::stick(Stick::Left)),
             (Act::Walk, triggers),
-        ] {
-            actions.bind(action, binding).expect("bound");
-        }
+        ]);
         let moved = |at| [Change::Axis2(Act::Move, at)];
         let half = Vec2::new(0.5, 0.0);
         assert_eq!(feed(&mut actions, &[stick(0, half)]), moved(half));
@@ -1079,9 +1076,8 @@ mod tests {
 
     #[test]
     fn a_button_held_on_two_pads_is_held_until_both_let_go() {
-        let mut actions = Actions::default();
         let jump = Binding::Button(Source::PadButton(PadButton::South));
-        actions.bind(Act::Jump, jump).expect("bound");
+        let mut actions = bound([(Act::Jump, jump)]);
         assert_eq!(
             feed(&mut actions, &[south(0, true)]),
             [Change::Pressed(Act::Jump)]
@@ -1100,14 +1096,16 @@ mod tests {
 
     #[test]
     fn a_stick_away_from_rest_as_it_is_bound_counts_once_it_has_rested() {
-        let mut actions = Actions::default();
         let right = Binding::Axis {
             negative: Source::PadStick(Stick::Left, Direction::Left),
             positive: Source::PadStick(Stick::Left, Direction::Right),
         };
-        actions.bind(Act::Walk, right).expect("bound");
+        let mut actions = bound([(Act::Walk, right)]);
         let half = Vec2::new(0.5, 0.0);
-        feed(&mut actions, &[stick(0, half)]);
+        assert_eq!(
+            feed(&mut actions, &[stick(0, half)]),
+            [Change::Axis(Act::Walk, 0.5)]
+        );
         actions
             .bind(Act::Move, Binding::stick(Stick::Left))
             .expect("bound");
@@ -1126,18 +1124,18 @@ mod tests {
     #[test]
     fn a_binding_of_another_kind_or_of_an_axis_to_one_source_is_refused_binding_nothing() {
         let mut actions = Actions::default();
+        // A batch keeps earlier bindings and stops at the first refusal.
+        let batch = [
+            (Act::Jump, SPACE),
+            (Act::Jump, WALK),
+            (Act::Move, Binding::WASD),
+        ];
+        let refused = actions.bind_all(batch).expect_err("Jump is a button");
+        assert_eq!(refused.code(), "action.bad_binding", "{refused}");
+        let kept = [("Jump".to_owned(), SPACE)];
+        assert_eq!(actions.controls().bindings, kept);
         let [space, a, d, w] = [Key::Space, Key::KeyA, Key::KeyD, Key::KeyW].map(Source::Key);
-        actions
-            .bind(Act::Jump, Binding::Button(space))
-            .expect("bound");
         for (action, binding) in [
-            (
-                Act::Jump,
-                Binding::Axis {
-                    negative: a,
-                    positive: d,
-                },
-            ),
             (
                 Act::Walk,
                 Binding::Axis {
@@ -1164,6 +1162,7 @@ mod tests {
         ] {
             let refused = actions.bind(action, binding).expect_err("refused");
             assert_eq!(refused.code(), "action.bad_binding", "{refused}");
+            assert_eq!(actions.controls().bindings, kept, "{binding:?}");
         }
         // Jump is still Space's button; the others may be any kind.
         let held = [
@@ -1181,10 +1180,7 @@ mod tests {
     /// Losing focus leaves it, and no other kind may bind it.
     #[test]
     fn a_pointer_s_action_takes_each_point_and_keeps_it() {
-        let mut actions = Actions::default();
-        let space = Binding::Button(Source::Key(Key::Space));
-        let bound = [(Act::Move, Binding::Pointer), (Act::Jump, space)];
-        actions.bind_all(bound).expect("bound");
+        let mut actions = bound([(Act::Move, Binding::Pointer), (Act::Jump, SPACE)]);
         let at = Vec2::new(3.5, -4.5);
         let pointed = [Event::Pointed { at }, Event::Pointed { at }];
         let point = Change::Point(Act::Move, at);
@@ -1193,11 +1189,12 @@ mod tests {
         let lost = [Event::Focused(false), Event::key(Key::Space, true, false)];
         assert_eq!(feed(&mut actions, &lost), [Change::Pressed(Act::Jump)]);
         assert_eq!(actions.axis2(Act::Move), at, "kept");
-        let refused = actions.bind(Act::Move, space).expect_err("a point");
+        let refused = actions.bind(Act::Move, SPACE).expect_err("a point");
         assert_eq!(refused.code(), "action.bad_binding", "{refused}");
         let refused = actions
             .bind(Act::Jump, Binding::Pointer)
             .expect_err("a button");
+        assert_eq!(refused.code(), "action.bad_binding", "{refused}");
         assert!(format!("{refused}").contains("a point"), "{refused}");
         assert_eq!(Binding::Pointer.sources().count(), 0);
     }

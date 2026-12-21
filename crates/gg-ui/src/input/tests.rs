@@ -6,8 +6,7 @@ use crate::allocations::counted;
 use crate::host::{By, Edit, Input, Mods, UiEvent, UiValue, Way};
 use crate::motion::bench::Bench;
 use crate::node::{Dirty, Life, Node, Part, Role, States, Widget};
-use crate::testing::grow;
-use crate::ui::{HeldBy, Open, UiInstance};
+use crate::ui::{HeldBy, Open, UiInstance, UiState};
 
 /// Every control with a sound for each event.
 const SOUNDS: &str = "
@@ -57,10 +56,12 @@ fn changed(name: &str, value: UiValue) -> Option<UiEvent> {
     Some(UiEvent::Changed(name.into(), value))
 }
 
-fn number(event: Option<UiEvent>) -> f32 {
+fn volume(event: Option<UiEvent>, wanted: f32) {
     match event {
-        Some(UiEvent::Changed(_, UiValue::Number(number))) => number,
-        other => panic!("a slider's change: {other:?}"),
+        Some(UiEvent::Changed(name, UiValue::Number(value))) if &*name == "volume" => {
+            near(value, wanted);
+        }
+        other => panic!("expected volume to change to {wanted}, got {other:?}"),
     }
 }
 
@@ -312,20 +313,20 @@ fn widgets_of(text: &str) -> Bench {
 #[test]
 fn a_slider_steps_by_moves_and_follows_the_pointer() {
     let mut bench = widgets();
-    near(number(bench.send(down(Way::Right))), 0.6);
-    near(number(bench.send(again(Way::Right))), 0.7);
-    near(number(bench.send(down(Way::Left))), 0.6);
-    near(number(bench.send(edit(Edit::End))), 1.0);
+    volume(bench.send(down(Way::Right)), 0.6);
+    volume(bench.send(again(Way::Right)), 0.7);
+    volume(bench.send(down(Way::Left)), 0.6);
+    volume(bench.send(edit(Edit::End)), 1.0);
     assert_eq!(bench.send(down(Way::Right)), None, "its end");
-    near(number(bench.send(edit(Edit::Home))), 0.0);
+    volume(bench.send(edit(Edit::Home)), 0.0);
     assert_eq!(bench.send(edit(Edit::Home)), None);
     // 73% along is nearest 0.7, a step.
     let at = Vec2::new(784.0 + 352.0 * 0.73, 380.0);
     bench.point(at);
-    near(number(bench.send(click(true))), 0.7);
+    volume(bench.send(click(true)), 0.7);
     // Past its end and off it, it stays at its end and held.
     let past = at + Vec2::new(400.0, -200.0);
-    near(number(bench.point(past)), 1.0);
+    volume(bench.point(past), 1.0);
     bench.frame(0.016);
     assert!(bench.states("volume").has(States::PRESS), "as it's dragged");
     let held = bench.ui.held.expect("held for the whole drag");
@@ -357,23 +358,29 @@ fn a_slider_steps_by_moves_and_follows_the_pointer() {
 /// moves and a drag both reach `max`.
 #[test]
 fn a_slider_steps_to_its_points_and_reaches_its_ends() {
-    let text = WIDGETS.replace("step: 0.1; value: 0.5", "step: 0.3; value: 1");
+    let text = WIDGETS.replace(
+        "step: 0.1; value: 0.5",
+        "min: 2; max: 4; step: 0.6; value: 4",
+    );
     let mut bench = widgets_of(&text);
     for (way, wanted) in [
-        (Way::Left, 0.9),
-        (Way::Left, 0.6),
-        (Way::Right, 0.9),
-        (Way::Right, 1.0),
+        (Way::Left, 3.8),
+        (Way::Left, 3.2),
+        (Way::Right, 3.8),
+        (Way::Right, 4.0),
     ] {
-        near(number(bench.send(down(way))), wanted);
+        volume(bench.send(down(way)), wanted);
     }
     assert_eq!(bench.send(down(Way::Right)), None);
     let along = |share: f32| Vec2::new(784.0 + 352.0 * share, 380.0);
     bench.point(along(0.0));
-    near(number(bench.send(click(true))), 0.0);
-    for (share, wanted) in [(0.5, 0.6), (0.97, 1.0), (0.92, 0.9), (1.0, 1.0)] {
-        near(number(bench.point(along(share))), wanted);
+    volume(bench.send(click(true)), 2.0);
+    for (share, wanted) in [(0.5, 3.2), (0.97, 4.0), (0.92, 3.8), (1.0, 4.0)] {
+        volume(bench.point(along(share)), wanted);
     }
+    assert_eq!(bench.send(click(false)), None);
+    volume(bench.send(edit(Edit::Home)), 2.0);
+    volume(bench.send(edit(Edit::End)), 4.0);
 }
 
 /// A click on the label of a slider's row only gives it the focus.
@@ -654,6 +661,13 @@ fn typed(text: &str) -> Option<UiEvent> {
     changed("player", UiValue::Text(text.to_owned()))
 }
 
+fn editing() -> Bench {
+    let mut bench = widgets();
+    let over = bench.on("player", 0.5);
+    assert_eq!(bench.click(over), [None, focused("player"), None]);
+    bench
+}
+
 fn caret(bench: &mut Bench) -> (u32, u32) {
     match bench.widget("player") {
         Widget::Field { caret, from, .. } => (*from, *caret),
@@ -709,9 +723,7 @@ fn a_text_field_takes_typed_text_at_its_caret() {
 /// the caret moves on the screen.
 #[test]
 fn arrows_move_a_right_to_left_fields_caret_as_it_shows() {
-    let mut bench = widgets();
-    let over = bench.on("player", 0.9);
-    bench.click(over);
+    let mut bench = editing();
     bench.send(Input::Typed("\u{5d0}\u{5d1}\u{5d2}"));
     // As layout measures it: the bench lays nothing out.
     let label = bench.part("player", Part::Label, 0);
@@ -734,9 +746,7 @@ fn arrows_move_a_right_to_left_fields_caret_as_it_shows() {
 /// letters are half an em of 28 units, so 14 wide.
 #[test]
 fn the_pointer_puts_the_caret_and_selects() {
-    let mut bench = widgets();
-    let over = bench.on("player", 0.5);
-    bench.click(over);
+    let mut bench = editing();
     bench.send(Input::Typed("abcdef"));
     let at = |letters: f32| Vec2::new(784.0 + 14.0 * letters, 614.0);
     bench.point(at(2.2));
@@ -766,9 +776,7 @@ fn the_pointer_puts_the_caret_and_selects() {
 /// what's copied or cut.
 #[test]
 fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
-    let mut bench = widgets();
-    let over = bench.on("player", 0.5);
-    bench.click(over);
+    let mut bench = editing();
     assert_eq!(bench.send(Input::Paste("ab\tc\r\nsecond")), typed("abc"));
     bench.send(select(Edit::Home));
     assert_eq!(bench.send(Input::Paste("0123456789")), typed("01234567"));
@@ -785,15 +793,16 @@ fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
     assert_eq!(bench.send(edit(Edit::Copy)), None);
     assert_eq!(bench.send(edit(Edit::Cut)), None);
     assert_eq!(bench.ui.copied, None, "nothing selected");
+    // Three characters fit at the cut. The caret counts their bytes, before the suffix.
+    assert_eq!(bench.send(Input::Paste("é日ab")), typed("01é日a567"));
+    assert_eq!(caret(&mut bench), (8, 8));
 }
 
 /// No edit splits a character, however many bytes it has, and a limit cuts none in half. A caret
 /// that new text leaves behind is put back in it.
 #[test]
 fn editing_keeps_to_characters_of_many_bytes() {
-    let mut bench = widgets();
-    let over = bench.on("player", 0.5);
-    bench.click(over);
+    let mut bench = editing();
     let accent = "e\u{301}";
     let flag = "\u{1f1eb}\u{1f1f7}";
     let text = format!("日{accent}{flag}");
@@ -830,40 +839,45 @@ fn editing_keeps_to_characters_of_many_bytes() {
     );
 }
 
-/// While a field has the focus, keys and text are kept from what's below. A pad's button isn't.
+/// A text field takes keys and text until Back or a click outside lets go of the focus.
+/// A pad's button still reaches what's below.
 #[test]
-fn keys_and_text_are_taken_while_a_text_field_has_the_focus() {
+fn a_text_field_takes_keys_until_back_or_a_click_outside() {
     let mut bench = widgets();
-    let keys = [down(Way::Left), CONFIRM, Input::Typed("w"), Input::Alt];
-    assert!(!keys.iter().any(|key| super::takes(&bench.ui, key)));
-    let over = bench.on("player", 0.5);
-    bench.click(over);
-    assert!(keys.iter().all(|key| super::takes(&bench.ui, key)));
+    let field = bench.on("player", 0.5);
+    let nothing = Vec2::new(200.0, 900.0);
+    let keys = [
+        down(Way::Left),
+        CONFIRM,
+        Input::Typed("w"),
+        Input::Paste("word"),
+        edit(Edit::Backspace),
+        Input::Alt,
+        Input::Back,
+    ];
     let pad = Input::Confirm {
         down: true,
         by: By::Pad,
     };
-    assert!(!super::takes(&bench.ui, &pad));
-}
-
-/// Back in a text field lets go of the focus, and so does a click on no control. Then keys and Back
-/// reach what's below, until a move or a click gives the UI a focus again.
-#[test]
-fn back_or_a_click_on_nothing_takes_the_focus_from_a_text_field() {
-    let mut bench = widgets();
-    let field = bench.on("player", 0.5);
-    let nothing = Vec2::new(200.0, 900.0);
-    for leave in [0, 1] {
+    let check = |bench: &Bench, typing| {
+        assert_eq!(super::typing(&bench.ui).is_some(), typing);
+        for key in &keys {
+            assert_eq!(super::takes(&bench.ui, key), typing, "{key:?}");
+        }
+        assert!(!super::takes(&bench.ui, &pad));
+    };
+    check(&bench, false);
+    for back in [true, false] {
         bench.click(field);
-        assert!(super::typing(&bench.ui).is_some());
-        match leave {
-            0 => assert_eq!(bench.send(Input::Back), None, "it only lets go"),
-            _ => assert_eq!(bench.click(nothing), [None, None, None]),
+        check(&bench, true);
+        if back {
+            assert_eq!(bench.send(Input::Back), None, "it only lets go");
+        } else {
+            assert_eq!(bench.click(nothing), [None, None, None]);
         }
         bench.frame(0.0);
-        assert_eq!(super::typing(&bench.ui), None, "it stays let go");
+        check(&bench, false);
         assert_eq!(bench.focused(), None);
-        assert!(!super::takes(&bench.ui, &Input::Back));
         assert_eq!(bench.send(Input::Back), Some(UiEvent::Back));
     }
     assert_eq!(bench.send(down(Way::Down)), focused("volume"));
@@ -1258,16 +1272,15 @@ fn a_fresh_press_wraps_and_a_held_one_stops() {
     let mut bench = wrapping("focus: group wrap");
     assert_eq!(bench.send(down(Way::Up)), focused("c"), "round");
     assert_eq!(bench.send(down(Way::Down)), focused("a"));
-    bench.send(down(Way::Down));
-    assert_eq!(bench.send(again(Way::Down)), focused("c"));
+    assert_eq!(bench.send(down(Way::Down)), focused("b"));
+    let due = |bench: &mut Bench| (0..4).find_map(|_| super::repeat(&mut bench.ui, 0.1));
+    let way = due(&mut bench).expect("a held move");
+    assert_eq!(bench.send(again(way)), focused("c"));
     bench.sounds();
-    assert_eq!(bench.send(again(Way::Down)), None);
+    let way = due(&mut bench).expect("the next repeat reaches the end");
+    assert_eq!(bench.send(again(way)), None);
     assert_eq!(bench.sounds(), ["deny"]);
-    assert_eq!(
-        super::repeat(&mut bench.ui, 0.1),
-        None,
-        "till the next press"
-    );
+    assert_eq!(due(&mut bench), None, "till the next press");
     assert_eq!(bench.focused(), Some("c"));
     assert_eq!(bench.send(down(Way::Right)), None);
     assert_eq!(
@@ -1660,10 +1673,14 @@ fn going_back_sounds_as_the_page_says() {
 #[test]
 fn sounds_that_nobody_takes_are_bounded() {
     let mut bench = wrapping("focus: group wrap");
-    for _ in 0..1000 {
+    for _ in 0..super::MOST_SOUNDS {
         bench.send(down(Way::Down));
     }
-    assert_eq!(bench.ui.sounds.len(), super::MOST_SOUNDS);
+    bench.send(CONFIRM);
+    assert_eq!(bench.sounds(), ["focus"; super::MOST_SOUNDS]);
+    bench.send(LET_GO);
+    bench.send(CONFIRM);
+    assert_eq!(bench.sounds(), ["press"]);
 }
 
 /// Everything held is let go as a UI hides or stops taking input, and as the window loses the
@@ -1672,42 +1689,53 @@ fn sounds_that_nobody_takes_are_bounded() {
 fn everything_held_is_let_go() {
     type Ends = fn(&mut UiInstance);
     let ends: [Ends; 2] = [|ui| ui.show(false), |ui| ui.set_input(false)];
+    let text = WIDGETS.replace("focus: volume", "focus: difficulty");
     let hold = |input: &[Input<'_>]| {
-        let mut bench = widgets_of(&WIDGETS.replace("focus: volume", "focus: difficulty"));
+        let mut bench = widgets_of(&text);
         for input in input {
             bench.send(*input);
         }
         bench
     };
     let track = Input::Pointer(Some(Vec2::new(900.0, 380.0)));
-    let cases: [&[Input<'_>]; 4] = [
-        &[track, click(true)],
-        &[down(Way::Down), down(Way::Down), CONFIRM],
-        &[down(Way::Left)],
-        &[CONFIRM],
+    let cases: [(&str, &[Input<'_>]); 4] = [
+        ("volume", &[track, click(true)]),
+        ("done", &[down(Way::Down), down(Way::Down), CONFIRM]),
+        ("difficulty", &[down(Way::Left)]),
+        ("difficulty", &[CONFIRM]),
     ];
-    for (at, case) in cases.into_iter().enumerate() {
-        for ends in ends {
-            let mut bench = hold(case);
-            let ui = std::mem::replace(&mut bench.ui, grow("row nothing"));
-            let mut ui = UiInstance(ui);
-            ends(&mut ui);
-            let ui = ui.0;
-            assert_eq!((ui.held, ui.open), (None, None), "case {at}");
+    for (focus, case) in cases {
+        let released = |ui: &UiState| {
+            assert_eq!(ui.held, None, "{case:?}");
             assert!(
                 ui.input.repeating.is_none() && ui.input.drag.is_none(),
-                "case {at}"
+                "{case:?}"
             );
-            assert_eq!(ui.input.down, [false; 4], "case {at}");
-            assert!(ui.focus.is_some(), "it keeps its focus");
+            assert_eq!(ui.input.down, [false; 4], "{case:?}");
+            assert_eq!(ui.focus, Some(ui.find(focus).unwrap()), "{case:?}");
+        };
+        for ends in ends {
+            let mut ui = UiInstance(hold(case).ui);
+            ends(&mut ui);
+            released(&ui.0);
+            assert_eq!(ui.0.open, None, "{case:?}");
         }
         let mut bench = hold(case);
+        let open = if matches!(case, [Input::Confirm { .. }]) {
+            open_options(&mut bench, 300.0);
+            bench.point(Vec2::new(900.0, 450.0));
+            bench.send(click(true));
+            let mut option = bench.ui.open.expect("an open dropdown");
+            assert!(option.held);
+            option.held = false;
+            Some(option)
+        } else {
+            None
+        };
         bench.send(Input::Released);
-        assert!(
-            bench.ui.held.is_none() && bench.ui.input.repeating.is_none(),
-            "case {at}"
-        );
-        assert_eq!(bench.ui.open.is_some(), at == 3, "the options stay open");
+        released(&bench.ui);
+        assert_eq!(bench.ui.open, open, "the options stay open");
+        assert_eq!(bench.send(click(false)), None, "a late release");
     }
 }
 

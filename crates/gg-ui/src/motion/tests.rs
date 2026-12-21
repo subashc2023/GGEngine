@@ -15,54 +15,38 @@ fn near(got: f32, wanted: f32, by: f32) {
     assert!((got - wanted).abs() <= by, "{got}, not {wanted}");
 }
 
-fn ease(seconds: f32, curve: Curve) -> Motion {
+const fn ease(seconds: f32, curve: Curve) -> Motion {
     Motion::Ease { seconds, curve }
 }
 
-/// One of each kind of motion, as files write them.
-const MOTIONS: [(&str, Motion); 5] = [
-    (
-        "ease 0.2",
-        Motion::Ease {
-            seconds: 0.2,
-            curve: Curve::Smooth,
-        },
-    ),
-    (
-        "ease 0.28 arrive",
-        Motion::Ease {
-            seconds: 0.28,
-            curve: Curve::Arrive,
-        },
-    ),
-    (
-        "ease 0.15 linear",
-        Motion::Ease {
-            seconds: 0.15,
-            curve: Curve::Linear,
-        },
-    ),
-    ("spring 22", Motion::Spring { rate: 22.0 }),
-    ("spring 60", Motion::Spring { rate: 60.0 }),
+/// Each motion and the percentage of the way it travels from rest in 1/30 s.
+/// The springs are critically damped. The eases use smoothstep, quartic ease-out and a line.
+const MOTIONS: [(&str, Motion, f32); 5] = [
+    ("ease 0.2", ease(0.2, Curve::Smooth), 7.407),
+    ("ease 0.28 arrive", ease(0.28, Curve::Arrive), 39.770),
+    ("ease 0.15 linear", ease(0.15, Curve::Linear), 22.222),
+    ("spring 22", Motion::Spring { rate: 22.0 }, 16.747),
+    ("spring 60", Motion::Spring { rate: 60.0 }, 59.399),
 ];
 
 /// A button whose offset and opacity move as it's selected.
 fn moving(motion: &str) -> Bench {
-    Bench::new(&format!(
+    let mut bench = Bench::new(&format!(
         "style a {{ transition: {motion}; opacity: 0.2
                     selected {{ offset: 100 -40; opacity: 1 }} }}
          button it {{ style: a }}"
-    ))
+    ));
+    bench.frame(0.0);
+    bench.hold("it", States::SELECTED, true);
+    bench
 }
 
 /// A property is in the same place at 30, 60 and 240 frames a second, all the way and at its end.
 #[test]
 fn a_transition_is_the_same_at_any_frame_rate() {
-    for (motion, _) in MOTIONS {
+    for (motion, _, first) in MOTIONS {
         let run = |rate: u32| {
             let mut bench = moving(motion);
-            bench.frame(0.0);
-            bench.hold("it", States::SELECTED, true);
             let mut seen = Vec::new();
             for _ in 0..30 {
                 bench.run(1.0 / 30.0, rate);
@@ -76,7 +60,9 @@ fn a_transition_is_the_same_at_any_frame_rate() {
             seen
         };
         let slow = run(30);
-        assert!(slow[0][0] > 1.0, "it answers in its first frame: {motion}");
+        near(slow[0][0], first, 0.05);
+        near(slow[0][1], -0.4 * first, 0.05);
+        near(slow[0][2], 20.0 + 0.8 * first, 0.05);
         for rate in [60, 240] {
             for (slow, fast) in slow.iter().zip(run(rate)) {
                 for lane in 0..3 {
@@ -91,13 +77,11 @@ fn a_transition_is_the_same_at_any_frame_rate() {
 /// in a long frame still has its way to go.
 #[test]
 fn a_stall_lands_and_never_goes_past() {
-    for (motion, _) in MOTIONS {
+    for (motion, _, first) in MOTIONS {
         let mut bench = moving(motion);
-        bench.frame(0.0);
-        bench.hold("it", States::SELECTED, true);
         bench.frame(8.0);
         let x = bench.shown("it").offset.x;
-        assert!((1.0..99.0).contains(&x), "{motion}: {x} in its first frame");
+        near(x, first, 0.05);
         for bad in [f32::NAN, -5.0, f32::NEG_INFINITY] {
             bench.frame(bad);
             assert_eq!(
@@ -109,11 +93,10 @@ fn a_stall_lands_and_never_goes_past() {
         for long in [8.0, f32::INFINITY, f32::MAX] {
             bench.frame(long);
             assert_eq!(bench.shown("it").offset.x, 100.0, "{motion}");
-            let on = bench.states("it").has(States::SELECTED);
-            bench.hold("it", States::SELECTED, !on);
+            bench.hold("it", States::SELECTED, false);
             bench.frame(0.01);
             bench.frame(long);
-            assert_eq!(bench.shown("it").offset.x, if on { 0.0 } else { 100.0 });
+            assert_eq!(bench.shown("it").offset.x, 0.0, "{motion}");
             bench.hold("it", States::SELECTED, true);
             bench.frame(0.01);
         }
@@ -130,7 +113,7 @@ fn run_for(run: &mut Run<1>, seconds: f32) {
 /// takes its speed over, and one that starts at once is no slower for it.
 #[test]
 fn a_new_target_is_gone_to_from_there_with_the_speed_so_far() {
-    for (name, motion) in MOTIONS {
+    for (name, motion, _) in MOTIONS {
         for to in [250.0, 120.0, -50.0] {
             let mut run = Run::new([0.0], [100.0], motion);
             run_for(&mut run, 0.05);
@@ -214,12 +197,11 @@ fn turns_never_go_past_where_anything_was_sent() {
 /// A state that comes and goes turns a transition back from where it is, with no jump.
 #[test]
 fn a_transition_turns_back_without_a_jump() {
-    for (motion, _) in MOTIONS {
+    for (motion, ..) in MOTIONS {
         let mut bench = moving(motion);
-        bench.frame(0.0);
         let mut last = 0.0;
         for step in 0..600 {
-            if step % 7 == 0 && step < 300 {
+            if (1..300).contains(&step) && step % 7 == 0 {
                 let on = bench.states("it").has(States::SELECTED);
                 bench.hold("it", States::SELECTED, !on);
             }
@@ -249,7 +231,7 @@ fn each_property_moves_by_its_own_transition() {
     let look = *bench.shown("it");
     near(look.offset.x, 50.0, 1.0);
     assert_eq!(look.radius, 10.0, "at once");
-    assert!(look.opacity > 0.9, "a second long as it's selected");
+    near(look.opacity, 0.972, 0.001); // A tenth of a second into the one-second smooth fade.
     bench.hold("it", States::SELECTED, false);
     bench.frame(0.001);
     assert_eq!(bench.shown("it").opacity, 1.0, "at once as it isn't");
@@ -1166,8 +1148,6 @@ fn calm_transitions_only_fade() {
 #[test]
 fn calm_lands_what_is_on_its_way() {
     let mut bench = moving("ease 0.2 linear");
-    bench.frame(0.0);
-    bench.hold("it", States::SELECTED, true);
     bench.run(0.1, 100);
     near(bench.shown("it").offset.x, 50.0, 0.5);
     bench.ambient.reduce_motion = true;

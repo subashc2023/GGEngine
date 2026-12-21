@@ -2658,6 +2658,29 @@ mod tests {
     #[derive(Clone, Copy, Component)]
     struct Marked;
 
+    /// Keep the sign of zero in transforms. Draws compares sprite parameters as bytes already.
+    #[track_caller]
+    pub(super) fn assert_same_draws(a: &Draws, b: &Draws, case: std::fmt::Arguments<'_>) {
+        fn bits(draws: &Draws) -> &[u32] {
+            bytemuck::cast_slice(draws.transforms())
+        }
+        assert_eq!(a.len(), b.len(), "{case}: draw count");
+        if bits(a) != bits(b) {
+            let draw = a
+                .transforms()
+                .iter()
+                .zip(b.transforms())
+                .position(|(x, y)| bytemuck::bytes_of(x) != bytemuck::bytes_of(y))
+                .expect("different transform");
+            panic!(
+                "{case}: transform {draw}: {:?} vs {:?}",
+                a.transforms()[draw],
+                b.transforms()[draw]
+            );
+        }
+        assert!(a == b, "{case}: draw lists differ");
+    }
+
     fn sprite_of(draws: &mut Draws, matrix: Mat4, sprite: Sprite, id: EntityId) {
         draws.extend_sprites(iter::once((matrix, sprite, id.get())));
     }
@@ -3584,235 +3607,157 @@ mod tests {
         }
     }
 
-    /// A tile world draws the chunks the view sees, each tile a sprite. Billions of units out, seen
-    /// from an origin there, it draws as at the world's origin, bit for bit.
+    fn generated_tiles() -> crate::TileWorld {
+        crate::TileWorld {
+            legend: ['#', ' ', 'g', 'd', 'o', '~']
+                .map(|it| crate::Tile::new(it, 0))
+                .into_iter()
+                .collect(),
+            ..crate::TileWorld::default()
+        }
+    }
+
+    fn draw_tiles(world: &World, origin: DVec3, view: [Vec2; 2]) -> (Draws, usize) {
+        let mut scratch = Scratch {
+            view: Some(view),
+            ..Scratch::default()
+        };
+        let mut draws = Draws::default();
+        let past = Past::default();
+        let placed = Placements::of(world, &past, 1.0);
+        // Chunks made in a frame draw from the next.
+        for _ in 0..2 {
+            draws.clear();
+            draw_world(
+                world,
+                &past,
+                &placed,
+                (1.0, origin),
+                None,
+                Quat::IDENTITY,
+                0,
+                &mut draws,
+                &mut Shaders::default(),
+                &mut Fonts::new(&mut Textures::default()),
+                &mut scratch,
+            );
+        }
+        (draws, scratch.tile_worlds.kept())
+    }
+
+    /// Each visible chunk draws the same tiles even billions of units from the origin.
     #[test]
     fn a_tile_world_draws_the_chunks_seen_as_precisely_far_out() {
-        let draw = |at: DVec3, view: [Vec2; 2]| {
+        let draw = |at: DVec3, view, chunks| {
             let mut world = World::seeded(1);
-            let tiles = crate::TileWorld {
-                legend: ['#', ' ', 'g', 'd', 'o', '~']
-                    .map(|it| crate::Tile::new(it, 0))
-                    .into_iter()
-                    .collect(),
-                ..crate::TileWorld::default()
-            };
-            let generator = crate::TileGen::default();
-            // As every app's world has: a culled view finds indexed sprites by it.
             world.register::<Sprite>().expect("registered");
-            world.spawn((Transform::from_translation(at), tiles, generator));
-            let mut scratch = Scratch {
-                view: Some(view),
-                ..Scratch::default()
-            };
-            let mut draws = Draws::default();
-            for _ in 0..2 {
-                draws.clear();
-                draw_world(
-                    &world,
-                    &Past::default(),
-                    &Placements::of(&world, &Past::default(), 1.0),
-                    (1.0, at),
-                    None,
-                    Quat::IDENTITY,
-                    0,
-                    &mut draws,
-                    &mut Shaders::default(),
-                    &mut Fonts::new(&mut Textures::default()),
-                    &mut scratch,
-                );
-            }
-            assert_eq!(
-                scratch.tile_worlds.kept(),
-                draws.len() / 1024,
-                "made where seen"
-            );
+            world.spawn((
+                Transform::from_translation(at),
+                generated_tiles(),
+                crate::TileGen::default(),
+            ));
+            let (draws, kept) = draw_tiles(&world, at, view);
+            assert_eq!(kept, chunks, "made where seen");
+            assert_eq!(draws.len(), 1024 * chunks);
             draws
         };
         let four = [Vec2::new(1.0, -63.0), Vec2::new(63.0, -1.0)];
-        let near = draw(DVec3::ZERO, four);
-        assert_eq!(near.len(), 4096, "4 chunks");
+        let near = draw(DVec3::ZERO, four, 4);
         let one = [Vec2::new(33.0, -63.0), Vec2::new(63.0, -33.0)];
-        assert_eq!(draw(DVec3::ZERO, one).len(), 1024, "1 chunk");
+        draw(DVec3::ZERO, one, 1);
         let far = DVec3::new(3.0e9, -7.0e9, 0.0);
-        assert!(draw(far, four) == near, "far out");
+        assert_same_draws(&draw(far, four, 4), &near, format_args!("far out"));
     }
 
-    /// A sprite standing on a tile world ([`Stands`]) draws once, with the world's tiles, in
-    /// place of the sprite pass. Without a tile world to stand on, it doesn't draw.
+    // Off the tile centers so the walker's transform identifies it among the tiles.
+    fn walker_at() -> Transform {
+        Transform::from_translation(DVec3::new(4.25, -4.75, 0.0))
+    }
+
+    #[track_caller]
+    fn check_walker(world: &World, bottom: f32, tiles: usize, visible: bool) {
+        let view = [Vec2::new(1.0, bottom), Vec2::new(31.0, -1.0)];
+        let (draws, _) = draw_tiles(world, DVec3::ZERO, view);
+        let at = walker_at().matrix_from(DVec3::ZERO);
+        let walkers = draws
+            .transforms()
+            .iter()
+            .filter(|&&matrix| matrix == at)
+            .count();
+        assert_eq!(walkers, usize::from(visible), "walker at its position");
+        assert_eq!(draws.len() - walkers, tiles, "tiles and roof pieces");
+    }
+
+    /// A standing sprite draws once with the tiles. Without a tile world it doesn't draw.
     #[test]
     fn a_sprite_standing_on_a_tile_world_draws_once_with_it() {
-        let draw = |stands: bool, on_world: bool| {
-            let mut world = World::seeded(1);
-            let tiles = crate::TileWorld {
-                legend: ['#', ' ', 'g', 'd', 'o', '~']
-                    .map(|it| crate::Tile::new(it, 0))
-                    .into_iter()
-                    .collect(),
-                ..crate::TileWorld::default()
-            };
-            world.register::<Sprite>().expect("registered");
-            world.register::<Stands>().expect("registered");
-            let ground = world.spawn((Transform::default(), tiles, crate::TileGen::default()));
-            let at = Transform::from_translation(DVec3::new(4.5, -4.5, 0.0));
-            let walker = world.spawn((at, Sprite::default()));
-            if stands {
-                world.insert(walker, Stands).expect("alive");
-            }
-            if on_world {
-                world.set_parent(walker, Some(ground)).expect("parented");
-            }
-            let mut scratch = Scratch {
-                view: Some([Vec2::new(1.0, -31.0), Vec2::new(31.0, -1.0)]),
-                ..Scratch::default()
-            };
-            let mut draws = Draws::default();
-            // Chunks made in a frame draw from the next.
-            for _ in 0..2 {
-                draws.clear();
-                draw_world(
-                    &world,
-                    &Past::default(),
-                    &Placements::of(&world, &Past::default(), 1.0),
-                    (1.0, DVec3::ZERO),
-                    None,
-                    Quat::IDENTITY,
-                    0,
-                    &mut draws,
-                    &mut Shaders::default(),
-                    &mut Fonts::new(&mut Textures::default()),
-                    &mut scratch,
-                );
-            }
-            draws.len()
-        };
-        let plain = draw(false, true);
-        assert_eq!(plain, 1024 + 1, "a chunk's tiles and the sprite");
-        assert_eq!(draw(true, true), plain, "drawn once, by the world");
-        assert_eq!(
-            draw(true, false),
-            plain - 1,
-            "standing on nothing, it doesn't draw"
-        );
+        let mut world = World::seeded(1);
+        world.register::<Stands>().expect("registered");
+        let ground = world.spawn((
+            Transform::default(),
+            generated_tiles(),
+            crate::TileGen::default(),
+        ));
+        let walker = world.spawn((walker_at(), Sprite::default()));
+        world.set_parent(walker, Some(ground)).expect("parented");
+        check_walker(&world, -31.0, 1024, true);
+        world.insert(walker, Stands).expect("alive");
+        check_walker(&world, -31.0, 1024, true);
+        world.set_parent(walker, None).expect("unparented");
+        check_walker(&world, -31.0, 1024, false);
     }
 
-    /// A sprite standing under a roof doesn't draw, but one that [`Peeks`] lifts the roof and
-    /// draws.
+    fn check_roof(tiles: crate::TileWorld, bottom: f32, covered: usize) {
+        let mut world = World::seeded(1);
+        world.register::<Peeks>().expect("registered");
+        let room = tiles.room_roof.is_some();
+        let ground = world.spawn((Transform::default(), tiles));
+        if room {
+            world
+                .insert(ground, crate::PathGrid::default())
+                .expect("alive");
+        }
+        let walker = world.spawn((walker_at(), Sprite::default(), Stands));
+        world.set_parent(walker, Some(ground)).expect("parented");
+        check_walker(&world, bottom, covered, false);
+        world.insert(walker, Peeks).expect("alive");
+        check_walker(&world, bottom, 1024, true);
+    }
+
     #[test]
     fn a_sprite_under_a_roof_draws_only_if_it_peeks() {
-        let draw = |peeks: bool| {
-            let mut world = World::seeded(1);
-            // No generator: every tile is a space, roofed by `M`.
-            let tiles = crate::TileWorld {
-                legend: [' ', 'M']
-                    .map(|it| crate::Tile::new(it, 0))
-                    .into_iter()
-                    .collect(),
-                roofs: vec![crate::Roof::new(" ", 'M')],
-                ..crate::TileWorld::default()
-            };
-            world.register::<Sprite>().expect("registered");
-            world.register::<Stands>().expect("registered");
-            world.register::<Peeks>().expect("registered");
-            let ground = world.spawn((Transform::default(), tiles));
-            let at = Transform::from_translation(DVec3::new(4.5, -4.5, 0.0));
-            let walker = world.spawn((at, Sprite::default(), Stands));
-            world.set_parent(walker, Some(ground)).expect("parented");
-            if peeks {
-                world.insert(walker, Peeks).expect("alive");
-            }
-            let mut scratch = Scratch {
-                view: Some([Vec2::new(1.0, -31.0), Vec2::new(31.0, -1.0)]),
-                ..Scratch::default()
-            };
-            let mut draws = Draws::default();
-            for _ in 0..2 {
-                draws.clear();
-                draw_world(
-                    &world,
-                    &Past::default(),
-                    &Placements::of(&world, &Past::default(), 1.0),
-                    (1.0, DVec3::ZERO),
-                    None,
-                    Quat::IDENTITY,
-                    0,
-                    &mut draws,
-                    &mut Shaders::default(),
-                    &mut Fonts::new(&mut Textures::default()),
-                    &mut scratch,
-                );
-            }
-            draws.len()
+        // Every tile is a space roofed by M.
+        let tiles = crate::TileWorld {
+            legend: [' ', 'M']
+                .map(|it| crate::Tile::new(it, 0))
+                .into_iter()
+                .collect(),
+            roofs: vec![crate::Roof::new(" ", 'M')],
+            ..crate::TileWorld::default()
         };
-        assert_eq!(draw(false), 1024, "a chunk's roofs alone");
-        assert_eq!(draw(true), 1024 + 1, "its tiles and the sprite");
+        check_roof(tiles, -31.0, 1024);
     }
 
-    /// A sprite standing in a room under its roof doesn't draw, and the roof's pieces do. One that
-    /// [`Peeks`] lifts the room's roof, its walls' and its eaves', and draws.
     #[test]
     fn a_sprite_in_a_roofed_room_draws_only_if_it_peeks() {
-        let draw = |peeks: bool| {
-            let mut world = World::seeded(1);
-            // Every tile an object: spaces, and walls round columns 2 to 6 of rows 2 to 6.
-            let mut tiles = crate::TileWorld {
-                legend: vec![
-                    crate::Tile::new(' ', 0),
-                    crate::Tile::new('#', 1).solid(),
-                    crate::Tile::new('R', 2).joined(crate::Joins::Dual, "", ""),
-                ]
-                .into(),
-                room_roof: Some(crate::RoomRoof::new('R')),
-                ..crate::TileWorld::default()
-            };
-            for (x, y) in (2..=6).flat_map(|x| (2..=6).map(move |y| (x, y))) {
-                if x == 2 || x == 6 || y == 2 || y == 6 {
-                    tiles.set(None::<&crate::TileGen>, [x, y], '#');
-                }
-            }
-            world.register::<Sprite>().expect("registered");
-            world.register::<Stands>().expect("registered");
-            world.register::<Peeks>().expect("registered");
-            let grid = crate::PathGrid::default();
-            let ground = world.spawn((Transform::default(), tiles, grid));
-            let at = Transform::from_translation(DVec3::new(4.5, -4.5, 0.0));
-            let walker = world.spawn((at, Sprite::default(), Stands));
-            world.set_parent(walker, Some(ground)).expect("parented");
-            if peeks {
-                world.insert(walker, Peeks).expect("alive");
-            }
-            // Rows 1 to 29, and the 2 below that the roof raises into view: one chunk.
-            let mut scratch = Scratch {
-                view: Some([Vec2::new(1.0, -29.0), Vec2::new(31.0, -1.0)]),
-                ..Scratch::default()
-            };
-            let mut draws = Draws::default();
-            for _ in 0..2 {
-                draws.clear();
-                draw_world(
-                    &world,
-                    &Past::default(),
-                    &Placements::of(&world, &Past::default(), 1.0),
-                    (1.0, DVec3::ZERO),
-                    None,
-                    Quat::IDENTITY,
-                    0,
-                    &mut draws,
-                    &mut Shaders::default(),
-                    &mut Fonts::new(&mut Textures::default()),
-                    &mut scratch,
-                );
-            }
-            draws.len()
+        let mut tiles = crate::TileWorld {
+            legend: vec![
+                crate::Tile::new(' ', 0),
+                crate::Tile::new('#', 1).solid(),
+                crate::Tile::new('R', 2).joined(crate::Joins::Dual, "", ""),
+            ]
+            .into(),
+            room_roof: Some(crate::RoomRoof::new('R')),
+            ..crate::TileWorld::default()
         };
-        // The roof covers columns and rows 1 to 7, its eaves a tile past the walls: a piece at
-        // each of the 8 by 8 corners round them.
-        assert_eq!(
-            draw(false),
-            1024 + 64,
-            "a chunk's tiles and the roof's pieces"
-        );
-        assert_eq!(draw(true), 1024 + 1, "its tiles and the sprite");
+        for (x, y) in (2..=6).flat_map(|x| (2..=6).map(move |y| (x, y))) {
+            if x == 2 || x == 6 || y == 2 || y == 6 {
+                tiles.set(None::<&crate::TileGen>, [x, y], '#');
+            }
+        }
+        // The roof rises two rows. Its eaves extend one tile beyond each wall, with a piece
+        // at each of the 8 by 8 corners around the covered tiles.
+        check_roof(tiles, -29.0, 1024 + 64);
     }
 
     /// Text draws among the rest back to front by z. At one z it draws over circles and under
@@ -4029,15 +3974,14 @@ mod tests {
                 id,
             );
         }
-        let bits = |draws: &Draws| format!("{draws:?}");
         let (scratch, shaders) = (&mut Scratch::default(), &mut Shaders::default());
         let one = between_ticks(&world, &mut past, 0.3, scratch, shaders);
-        assert_eq!(bits(&one), bits(&want), "outside a pool");
+        assert_same_draws(&one, &want, format_args!("outside a pool"));
         let four = jobs::on_threads(4, || {
             let (scratch, shaders) = (&mut Scratch::default(), &mut Shaders::default());
             between_ticks(&world, &mut past, 0.3, scratch, shaders)
         });
-        assert_eq!(bits(&four), bits(&want), "on four threads");
+        assert_same_draws(&four, &want, format_args!("on four threads"));
     }
 
     /// A child of a drawless pivot turning a quarter turn a tick draws between ticks on its orbit.
@@ -4143,8 +4087,6 @@ mod tests {
             translation: DVec3::new(x, 0.0, z),
             ..Transform::IDENTITY
         };
-        // Bit for bit: `Debug` shows a zero's sign, `==` doesn't.
-        let bits = |draws: &Draws| format!("{draws:?}");
         let mut kept = Scratch::default();
         let id = |entity: Entity| world.id(entity).expect("alive");
         for alpha in [0.3, 0.7] {
@@ -4199,10 +4141,10 @@ mod tests {
             let meshed_at = at(lerp(0.0, 4.0, alpha), f64::from(0.9f32));
             want.push_draw(meshed_at.matrix_from(DVec3::ZERO), &mesh, id(meshed).get());
             let draws = between_ticks(&world, &mut past, alpha, &mut kept, &mut shaders);
-            assert_eq!(bits(&draws), bits(&want), "at {alpha}, a scratch kept");
+            assert_same_draws(&draws, &want, format_args!("at {alpha}, a scratch kept"));
             let fresh = &mut Scratch::default();
             let draws = between_ticks(&world, &mut past, alpha, fresh, &mut shaders);
-            assert_eq!(bits(&draws), bits(&want), "at {alpha}");
+            assert_same_draws(&draws, &want, format_args!("at {alpha}"));
         }
     }
 
@@ -4465,16 +4407,15 @@ mod tests {
             );
             (draws, scratch.line_offsets.capacity())
         };
-        let bits = |draws: &Draws| format!("{draws:?}");
         for view in [None, Some([Vec2::new(-1.0, -8.0), Vec2::new(18.0, 3.0)])] {
             let (seq, seq_cap) = run(view, true);
             assert_eq!(seq_cap, 0, "sequential does not use line_offsets");
             assert!(seq.len() > 200, "drew {} quads", seq.len());
             let (par_one, par_cap) = run(view, false);
             assert!(par_cap > 2 * LINES_CHUNK, "parallel path ran");
-            assert_eq!(bits(&par_one), bits(&seq), "outside pool, view={view:?}");
+            assert_same_draws(&par_one, &seq, format_args!("outside pool, view={view:?}"));
             let (par_four, _) = jobs::on_threads(4, || run(view, false));
-            assert_eq!(bits(&par_four), bits(&seq), "4 threads, view={view:?}");
+            assert_same_draws(&par_four, &seq, format_args!("4 threads, view={view:?}"));
         }
     }
 
@@ -4485,7 +4426,6 @@ mod tests {
         let world = many_belts_scene(None, false);
         let past = Past::default();
         let placed = Placements::of(&world, &past, 1.0);
-        let bits = |draws: &Draws| format!("{draws:?}");
         for room in [137usize, 0] {
             let full = gg_renderer::MAX_DRAWS - room;
             let run = |sequential: bool| {
@@ -4515,7 +4455,7 @@ mod tests {
             assert_eq!(par.len(), full + room, "room={room}");
             assert_eq!(par.dropped(), want.dropped(), "room={room} dropped count");
             assert!(par.dropped() > 0, "room={room} truncated");
-            assert_eq!(bits(&par), bits(&want), "room={room} exact parity");
+            assert_same_draws(&par, &want, format_args!("room={room} exact parity"));
         }
     }
 
@@ -4550,7 +4490,7 @@ mod tests {
         let (want, _) = run(true);
         let (got, cap) = jobs::on_threads(4, || run(false));
         assert_eq!(cap, 0, "cutoff forces sequential fallback");
-        assert_eq!(format!("{got:?}"), format!("{want:?}"));
+        assert_same_draws(&got, &want, format_args!("cut sprites"));
     }
 
     /// Steady-state frames on the parallel lines' items path (`>= 2 * LINES_CHUNK` belts) allocate
@@ -4776,7 +4716,6 @@ mod tests {
 
     #[test]
     fn id_sorted_direct_and_all_placed_sprite_paths_match_general_path() {
-        let bits = |draws: &Draws| format!("{draws:?}");
         let view = Some([Vec2::splat(-500.0), Vec2::splat(500.0)]);
         let render = |world: &World,
                       past: &Past,
@@ -4874,15 +4813,19 @@ mod tests {
             assert!(scratch_unculled.items.is_empty());
 
             let expanded = draws_gpu.with_kept_drawn(&scratch_gpu.kept_sprites);
-            assert_eq!(
-                bits(&expanded),
-                bits(&draws_cpu),
-                "GPU-placed Direct matches CPU culled Direct (count={count}, alt={alternating_z}, cut={with_cut})"
+            assert_same_draws(
+                &expanded,
+                &draws_cpu,
+                format_args!(
+                    "GPU-placed Direct matches CPU culled Direct (count={count}, alt={alternating_z}, cut={with_cut})"
+                ),
             );
-            assert_eq!(
-                bits(&draws_cpu),
-                bits(&draws_unculled),
-                "CPU culled Direct matches unculled Direct (count={count}, alt={alternating_z}, cut={with_cut})"
+            assert_same_draws(
+                &draws_cpu,
+                &draws_unculled,
+                format_args!(
+                    "CPU culled Direct matches unculled Direct (count={count}, alt={alternating_z}, cut={with_cut})"
+                ),
             );
 
             // Build an identical world whose sprite table is unsorted (`!is_id_sorted()`) so it
@@ -4904,18 +4847,22 @@ mod tests {
             assert!(!scratch_u_gpu.items.is_empty());
             assert_eq!(scratch_u_gpu.chunks.tables[u_idx].all_placed, !with_cut);
             let expanded_u = draws_u_gpu.with_kept_drawn(&scratch_u_gpu.kept_sprites);
-            assert_eq!(
-                bits(&expanded),
-                bits(&expanded_u),
-                "Direct GPU matches Items all_placed GPU (count={count}, alt={alternating_z}, cut={with_cut})"
+            assert_same_draws(
+                &expanded,
+                &expanded_u,
+                format_args!(
+                    "Direct GPU matches Items all_placed GPU (count={count}, alt={alternating_z}, cut={with_cut})"
+                ),
             );
 
             let mut scratch_u_cpu = Scratch::default();
             let draws_u_cpu = render(&unsorted, &past, 1.0, view, true, &mut scratch_u_cpu);
-            assert_eq!(
-                bits(&draws_cpu),
-                bits(&draws_u_cpu),
-                "Direct CPU matches Items CPU (count={count}, alt={alternating_z}, cut={with_cut})"
+            assert_same_draws(
+                &draws_cpu,
+                &draws_u_cpu,
+                format_args!(
+                    "Direct CPU matches Items CPU (count={count}, alt={alternating_z}, cut={with_cut})"
+                ),
             );
         }
 
@@ -4939,10 +4886,10 @@ mod tests {
         let mut scratch_cpu = Scratch::default();
         let draws_gpu = render(&multi, &past, 1.0, view, false, &mut scratch_gpu);
         let draws_cpu = render(&multi, &past, 1.0, view, true, &mut scratch_cpu);
-        assert_eq!(
-            bits(&draws_gpu.with_kept_drawn(&scratch_gpu.kept_sprites)),
-            bits(&draws_cpu),
-            "multi-table Items all_placed GPU matches CPU"
+        assert_same_draws(
+            &draws_gpu.with_kept_drawn(&scratch_gpu.kept_sprites),
+            &draws_cpu,
+            format_args!("multi-table Items all_placed GPU matches CPU"),
         );
 
         // Steady-state zero allocations on Direct GPU-placed path.

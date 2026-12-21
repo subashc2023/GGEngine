@@ -1921,38 +1921,10 @@ mod tests {
         assert_eq!(hits(&rebuilt(&world)), hits(&world));
     }
 
-    /// Text naming what its rapier state doesn't hold as the body's is refused (`physics.load`).
+    /// A load refuses inconsistent physics and rapier state with `physics.load` and the reason.
     ///
-    /// It isn't stepped into a panic. The cases are a missing rigid body, another body's rigid
-    /// body, another body's collider, and an entity's second body.
-    #[test]
-    fn saved_bodies_naming_what_rapier_holds_not_are_refused() {
-        let mut world = World::seeded(7);
-        pile(&mut world);
-        step(&mut world, 4);
-        let physics = world.resource::<Physics3D>().expect("stepped");
-        let text = physics.save(&world).expect("saved");
-        Physics3D::load(&text, &world).expect("its own text loads");
-        let changes: [fn(&mut SavedPhysics<Rapier>); 4] = [
-            |saved| saved.linked[0].body = RigidBodyHandle::invalid(),
-            |saved| saved.linked[1].body = saved.linked[0].body,
-            |saved| saved.linked[0].colliders = saved.linked[1].colliders,
-            |saved| saved.linked[1].entity = saved.linked[0].entity,
-        ];
-        for (i, change) in changes.into_iter().enumerate() {
-            let mut saved: SavedPhysics<Rapier> = ron::from_str(&text).expect("read");
-            change(&mut saved);
-            let changed = ron::to_string(&saved).expect("written");
-            let refused = Physics3D::load(&changed, &world)
-                .err()
-                .map(|error| error.code().as_str());
-            assert_eq!(refused, Some("physics.load"), "change {i}");
-        }
-    }
-
-    /// Text whose rapier state holds more than its bodies, characters and joints name, or what
-    /// the engine never makes, is refused (`physics.load`) for its reason, so it never steps.
-    ///
+    /// - Body links naming a missing or shared body, a misplaced collider, another entity or
+    ///   a second body for one entity.
     /// - Changes through rapier: a joint naming a missing body, a body listing another body's
     ///   collider, a collider and a body that nothing names, a joint no `Joint3D` names, a joint
     ///   moved to other bodies, multibody joints, gravity that isn't finite, and a body asking for
@@ -1988,7 +1960,32 @@ mod tests {
         let read = || -> SavedPhysics<Rapier> { ron::from_str(&text).expect("read") };
         // Each change, with what its refusal says.
         type Change = (fn(&mut SavedPhysics<Rapier>), &'static str);
-        let changes: [Change; 10] = [
+        let changes: [Change; 15] = [
+            (
+                |saved| saved.linked[0].body = RigidBodyHandle::invalid(),
+                "names no rigid body",
+            ),
+            (
+                |saved| saved.linked[1].body = saved.linked[0].body,
+                "or another body's",
+            ),
+            (
+                |saved| saved.linked[0].colliders = saved.linked[1].colliders,
+                "names a collider that isn't on its rigid body",
+            ),
+            (
+                |saved| saved.linked[1].entity = saved.linked[0].entity,
+                "names another entity",
+            ),
+            (
+                |saved| {
+                    // Two bodies name one entity in both the links and rapier.
+                    saved.linked[1].entity = saved.linked[0].entity;
+                    let bodies = &mut saved.rapier.bodies;
+                    bodies[saved.linked[1].body].user_data = bodies[saved.linked[0].body].user_data;
+                },
+                "body is its second",
+            ),
             (
                 |saved| {
                     let body = saved.linked[1].body;
@@ -2317,7 +2314,7 @@ mod tests {
             };
             world.spawn((at, upright))
         };
-        let sphere = dropped(&mut world, -3.0, Vec3::new(1.0, 2.0, 3.0));
+        let sphere = dropped(&mut world, -3.0, Vec3::new(1.0, 2.0, -3.0));
         world
             .insert(sphere, SphereCollider3D::default())
             .expect("alive");
@@ -2325,7 +2322,7 @@ mod tests {
         world
             .insert(tall, CapsuleCollider3D::default())
             .expect("alive");
-        let short = dropped(&mut world, 3.0, Vec3::ONE);
+        let short = dropped(&mut world, 3.0, Vec3::new(1.0, 1.0, -2.0));
         let short_capsule = CapsuleCollider3D {
             height: 0.5,
             ..CapsuleCollider3D::default()
@@ -2333,7 +2330,7 @@ mod tests {
         world.insert(short, short_capsule).expect("alive");
         step(&mut world, 240);
         // Floor top plus each one's half height.
-        for (entity, middle) in [(sphere, 2.0), (tall, 2.0), (short, 1.0)] {
+        for (entity, middle) in [(sphere, 2.0), (tall, 2.0), (short, 1.5)] {
             let y = transform(&world, entity).translation.y;
             assert!((y - middle).abs() < 0.02, "{y}, not {middle}");
         }
@@ -2368,33 +2365,42 @@ mod tests {
         assert!((on_box - 1.0).abs() < 0.02, "on its box: {on_box}");
     }
 
-    /// A body set faster than [`Physics3D::max_speed`] moves at the cap, and its velocity reads
-    /// it. The default cap is 400 units a second. A cap of 2,000 lets 1,000 through. Kinematic
-    /// bodies are capped alike.
+    /// The speed cap limits the length of a velocity and preserves its direction.
     #[test]
     fn bodies_move_no_faster_than_the_speed_cap() {
-        let dt = Tick::DT.as_secs_f64();
+        let velocity = Vec3::new(480.0, -640.0, 600.0); // 1,000 units a second.
+        let caps = [
+            (None, 400.0_f32),
+            (Some(2000.0), 1000.0),
+            (Some(f32::INFINITY), 1000.0),
+            (Some(-1.0), 0.0),
+            (Some(f32::NAN), 0.0),
+        ];
         for body_type in [BodyType::Dynamic, BodyType::Kinematic] {
-            for (max_speed, speed) in [(None, 400.0), (Some(2000.0), 1000.0)] {
+            for (cap, speed) in caps {
                 let mut world = World::default();
                 let mut physics = Physics3D {
                     gravity: Vec3::ZERO,
                     ..Physics3D::default()
                 };
-                physics.max_speed = max_speed.unwrap_or(physics.max_speed);
+                physics.max_speed = cap.unwrap_or(physics.max_speed);
                 world.insert_resource(physics);
                 let rigid_body = RigidBody3D {
                     body_type,
-                    velocity: Vec3::new(1000.0, 0.0, 0.0),
+                    velocity,
                     ..RigidBody3D::default()
                 };
                 let body = world.spawn((Transform::IDENTITY, rigid_body, BoxCollider3D::default()));
                 step(&mut world, 1);
                 let went = world.get::<RigidBody3D>(body).expect("alive").velocity;
                 let at = transform(&world, body).translation;
-                let why = format!("{body_type:?} under a cap of {max_speed:?}");
-                assert!((f64::from(went.x) - speed).abs() < 1e-3, "{why}: {went}");
-                assert!((at.x - speed * dt).abs() < 1e-3, "{why}: at {at}");
+                let expected = velocity * (speed / 1000.0);
+                let travel = expected.as_dvec3() * Tick::DT.as_secs_f64();
+                assert!(
+                    went.abs_diff_eq(expected, 1e-3),
+                    "{body_type:?} {cap:?}: {went}"
+                );
+                assert!(at.abs_diff_eq(travel, 1e-3), "{body_type:?} {cap:?}: {at}");
             }
         }
     }
@@ -2491,17 +2497,10 @@ mod tests {
             .collect()
     }
 
-    /// Each step's contact events match the source's, in order, after a snapshot is restored,
-    /// copied, or saved and loaded.
-    ///
-    /// The snapshot is of a pile falling through a sensor, and a character walking into it. A
-    /// restore is what a rollback does. A dynamic body falls through the sensor as without it.
-    #[test]
-    fn contact_events_are_alike_after_a_restore() {
-        let mut world = World::seeded(7);
-        pile(&mut world);
+    /// A static sensor four units wide and deep.
+    fn zone(world: &mut World, y: f64) -> Entity {
         let at = Transform {
-            translation: DVec3::new(0.0, 4.0, 0.0),
+            translation: DVec3::new(0.0, y, 0.0),
             scale: Vec3::new(4.0, 1.0, 4.0),
             ..Transform::IDENTITY
         };
@@ -2513,7 +2512,19 @@ mod tests {
             sensor: true,
             ..BoxCollider3D::default()
         };
-        world.spawn((at, fixed, sensor));
+        world.spawn((at, fixed, sensor))
+    }
+
+    /// Each step's contact events match the source's, in order, after a snapshot is restored,
+    /// copied, or saved and loaded.
+    ///
+    /// The snapshot is of a pile falling through a sensor, and a character walking into it. A
+    /// restore is what a rollback does. A dynamic body falls through the sensor as without it.
+    #[test]
+    fn contact_events_are_alike_after_a_restore() {
+        let mut world = World::seeded(7);
+        pile(&mut world);
+        zone(&mut world, 4.0);
         let walker = super::character::tests::character(&mut world, Vec3::new(-4.0, 1.6, 0.0));
         world
             .get_mut::<CharacterController3D>(walker)
@@ -2542,94 +2553,56 @@ mod tests {
         assert_eq!(events(&mut loaded, 90), went, "loaded");
     }
 
-    /// `touching` drops stale contacts immediately when a 3D body or character loses its
-    /// `Transform`, `RigidBody3D`, or `CharacterController3D`, or is reparented, queried from both
-    /// sides before the next step.
+    /// Both sides of a contact see removal and restoration before the next step.
     #[cfg(feature = "dev")]
     #[test]
     fn touching_drops_stale_contacts_on_component_removal_or_reparent() {
-        let touching = |world: &World, entity| crate::physics::touching(world, entity);
-        let overlap_sensor = |world: &mut World, y: f64| {
-            let at = Transform {
-                translation: DVec3::new(0.0, y, 0.0),
-                scale: Vec3::new(4.0, 1.0, 4.0),
-                ..Transform::IDENTITY
-            };
-            let body = RigidBody3D {
-                body_type: BodyType::Static,
-                ..RigidBody3D::default()
-            };
-            let sensor = BoxCollider3D {
-                sensor: true,
-                ..BoxCollider3D::default()
-            };
-            world.spawn((at, body, sensor))
-        };
+        use crate::physics::touching;
 
-        // Dynamic 3D body resting on a floor and overlapping a sensor.
-        let body_world = || {
-            let mut world = World::default();
-            let ground = floor(&mut world);
-            let sensor = overlap_sensor(&mut world, 1.0);
-            let dropped = crate_at(&mut world, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY);
-            step(&mut world, 30);
-            assert!(touching(&world, dropped).contains(&(ground, false)));
-            assert!(touching(&world, dropped).contains(&(sensor, true)));
-            assert_eq!(touching(&world, ground), [(dropped, false)]);
-            assert_eq!(touching(&world, sensor), [(dropped, true)]);
-            (world, ground, sensor, dropped)
-        };
-        for case in 0..3 {
-            let (mut world, ground, sensor, dropped) = body_world();
-            match case {
-                0 => {
-                    world.remove::<Transform>(dropped).expect("alive");
-                }
-                1 => {
-                    world.remove::<RigidBody3D>(dropped).expect("alive");
-                }
-                _ => {
-                    let parent = world.spawn(Transform::IDENTITY);
-                    world.set_parent(dropped, Some(parent)).expect("alive");
-                }
-            }
-            assert_eq!(touching(&world, dropped), [], "body case {case}");
-            assert_eq!(touching(&world, ground), [], "floor case {case}");
-            assert_eq!(touching(&world, sensor), [], "sensor case {case}");
+        fn without<T: Writable>(world: &mut World, actor: Entity, check: impl Fn(&World, bool)) {
+            let value = world.remove::<T>(actor).expect("alive").expect("present");
+            check(world, false);
+            world.insert(actor, value).expect("alive");
+            check(world, true);
         }
 
-        // 3D character standing on a floor and overlapping a sensor.
-        let char_world = || {
+        for character in [false, true] {
             let mut world = World::default();
             let ground = floor(&mut world);
-            let sensor = overlap_sensor(&mut world, 1.5);
-            let walker = super::character::tests::character(&mut world, Vec3::new(0.0, 1.52, 0.0));
+            let sensor = zone(&mut world, if character { 1.5 } else { 1.0 });
+            let actor = if character {
+                super::character::tests::character(&mut world, Vec3::new(0.0, 1.52, 0.0))
+            } else {
+                crate_at(&mut world, Vec3::Y, Quat::IDENTITY)
+            };
             step(&mut world, 30);
-            assert!(touching(&world, walker).contains(&(ground, false)));
-            assert!(touching(&world, walker).contains(&(sensor, true)));
-            assert_eq!(touching(&world, ground), [(walker, false)]);
-            assert_eq!(touching(&world, sensor), [(walker, true)]);
-            (world, ground, sensor, walker)
-        };
-        for case in 0..3 {
-            let (mut world, ground, sensor, walker) = char_world();
-            match case {
-                0 => {
-                    world.remove::<Transform>(walker).expect("alive");
+            let mut both = [(ground, false), (sensor, true)];
+            both.sort_by_key(|&(entity, _)| world.id(entity));
+            let check = |world: &World, present| {
+                if present {
+                    assert_eq!(touching(world, actor), both);
+                    assert_eq!(touching(world, ground), [(actor, false)]);
+                    assert_eq!(touching(world, sensor), [(actor, true)]);
+                } else {
+                    for entity in [actor, ground, sensor] {
+                        assert_eq!(touching(world, entity), [], "character: {character}");
+                    }
                 }
-                1 => {
-                    world
-                        .remove::<CharacterController3D>(walker)
-                        .expect("alive");
-                }
-                _ => {
-                    let parent = world.spawn(Transform::IDENTITY);
-                    world.set_parent(walker, Some(parent)).expect("alive");
-                }
+            };
+            check(&world, true);
+            without::<Transform>(&mut world, actor, check);
+            if character {
+                without::<CapsuleCollider3D>(&mut world, actor, check);
+                without::<CharacterController3D>(&mut world, actor, check);
+            } else {
+                without::<BoxCollider3D>(&mut world, actor, check);
+                without::<RigidBody3D>(&mut world, actor, check);
             }
-            assert_eq!(touching(&world, walker), [], "character case {case}");
-            assert_eq!(touching(&world, ground), [], "char floor case {case}");
-            assert_eq!(touching(&world, sensor), [], "char sensor case {case}");
+            let parent = world.spawn(Transform::IDENTITY);
+            world.set_parent(actor, Some(parent)).expect("alive");
+            check(&world, false);
+            world.set_parent(actor, None).expect("alive");
+            check(&world, true);
         }
     }
 

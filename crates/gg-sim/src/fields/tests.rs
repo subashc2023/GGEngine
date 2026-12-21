@@ -90,13 +90,17 @@ const SEALED: [&str; 6] = [
     "########", "#......#", "#......#", "#......#", "#......#", "########",
 ];
 
-#[test]
-fn a_sealed_room_keeps_its_heat_and_gas_to_the_unit() {
-    let sealed = TileFields {
+fn sealed_room() -> (World, Entity) {
+    let fields = TileFields {
         matter: vec![sealed_walls()],
         ..TileFields::default()
     };
-    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    world_at(&SEALED, [0, 0], fields, true)
+}
+
+#[test]
+fn a_sealed_room_keeps_its_heat_and_gas_to_the_unit() {
+    let (mut world, grid) = sealed_room();
     assert!(world.add_tile_field(grid, FieldKind::Temperature, [2, 2], 37.3));
     assert!(world.add_tile_field(grid, FieldKind::Gas, [5, 3], 11.1));
     let heat = total(&world, grid, FieldKind::Temperature);
@@ -122,20 +126,12 @@ fn a_sealed_room_keeps_its_heat_and_gas_to_the_unit() {
 
 #[test]
 fn a_room_evens_out_and_sleeps() {
-    let sealed = TileFields {
-        matter: vec![sealed_walls()],
-        ..TileFields::default()
-    };
-    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    let (mut world, grid) = sealed_room();
     world.add_tile_field(grid, FieldKind::Temperature, [1, 1], 240.0);
     let mut tick = 0;
     run(&mut world, &mut tick, 1500);
-    let inside = (1..5).flat_map(|row| (1..7).map(move |column| [column, row]));
-    let temperatures: Vec<f64> = inside
-        .map(|tile| at(&world, grid, FieldKind::Temperature, tile))
-        .collect();
-    let [least, most] =
-        [f64::min, f64::max].map(|pick| temperatures.iter().copied().reduce(pick).unwrap());
+    let temperatures = each(&world, grid, FieldKind::Temperature, &inside());
+    let (least, most) = range(&temperatures);
     // Settled, neighbors differ by less than a flow's unit: a tenth of a 256th's ten.
     assert!(most - least < 0.4, "evened: {least} to {most}");
     let (mean, tiles) = world
@@ -182,37 +178,48 @@ fn walls_insulate() {
     assert!(at(&world, grid, FieldKind::Gas, [0, 20]) > 1.0);
 }
 
-/// The temperature outside [`ROOM`]'s door after a heater warms the room for `ticks`, its door
-/// passed by a walker standing on it or not, and the room's mean.
-fn leaked(open: bool, ticks: u64) -> (f64, f64) {
+/// Walkers and standing sprites let the same heat out. Only walkers count as passing the door.
+#[test]
+fn walkers_and_standing_sprites_open_a_door_to_heat() {
     let (mut world, grid) = world_of(&ROOM);
     let heater = world.spawn((
         Transform::from_translation(DVec3::new(2.5, -2.5, 0.0)),
         FieldSource::heats(40.0, 0.0),
     ));
     world.set_parent(heater, Some(grid)).expect("alive");
-    if open {
-        world.spawn(Walker {
-            tile: [7, 2],
-            ..Walker::default()
-        });
-    }
-    let mut tick = 0;
-    run(&mut world, &mut tick, ticks);
-    let mut doors = Vec::new();
-    world.doors_passed(grid, &mut doors);
-    assert_eq!(doors.len(), usize::from(open));
-    let outside = at(&world, grid, FieldKind::Temperature, [8, 2]);
-    let (mean, _) = world
-        .room_field(grid, FieldKind::Temperature, [3, 3])
-        .expect("a room");
-    (outside, mean)
-}
+    let door = [7, 2];
+    let mut walking = world.clone();
+    walking.spawn(Walker {
+        tile: door,
+        ..Walker::default()
+    });
+    let mut standing = world.clone();
+    let sprite = standing.spawn((
+        crate::Stands,
+        crate::Sprite::default(),
+        Transform::from_translation(TileWorld::middle(door).extend(0.0)),
+    ));
+    standing.set_parent(sprite, Some(grid)).expect("alive");
 
-#[test]
-fn a_door_passes_far_more_open_than_shut() {
-    let (shut, shut_room) = leaked(false, 600);
-    let (open, open_room) = leaked(true, 600);
+    let temperatures = |mut world: World, passed: &[[i64; 2]]| {
+        let mut tick = 0;
+        run(&mut world, &mut tick, 300);
+        let mut copy = world.clone();
+        let mut copied = tick;
+        run(&mut world, &mut tick, 300);
+        run(&mut copy, &mut copied, 300);
+        assert_eq!(world.hash(), copy.hash(), "the same door opens in the copy");
+        let mut doors = Vec::new();
+        world.doors_passed(grid, &mut doors);
+        assert_eq!(doors, passed);
+        let outside = at(&world, grid, FieldKind::Temperature, [8, 2]);
+        let (mean, _) = world
+            .room_field(grid, FieldKind::Temperature, [3, 3])
+            .expect("a room");
+        (outside, mean)
+    };
+    let (shut, shut_room) = temperatures(world, &[]);
+    let (open, open_room) = temperatures(walking, &[door]);
     assert!(shut_room > 25.0, "the room warms: {shut_room}");
     assert!(
         open > shut + 0.5,
@@ -222,6 +229,7 @@ fn a_door_passes_far_more_open_than_shut() {
         open_room < shut_room,
         "the room: {open_room} open, {shut_room} shut"
     );
+    assert_eq!(temperatures(standing, &[]), (open, open_room));
 }
 
 #[test]
@@ -260,11 +268,7 @@ fn outdoors_relaxes_to_ambient_and_vents_gas_then_lets_go() {
 
 #[test]
 fn chunks_sleep_once_settled_and_wake_as_touched() {
-    let sealed = TileFields {
-        matter: vec![sealed_walls()],
-        ..TileFields::default()
-    };
-    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    let (mut world, grid) = sealed_room();
     let awake = |world: &World| world.get::<TileFields>(grid).expect("fields").cells.awake();
     let mut tick = 0;
     run(&mut world, &mut tick, 10);
@@ -273,8 +277,8 @@ fn chunks_sleep_once_settled_and_wake_as_touched() {
     assert_eq!(awake(&world), 1);
     run(&mut world, &mut tick, 2000);
     assert_eq!(awake(&world), 0, "settled");
-    let settled = world.hash();
-    // A walker passing nothing, and a tile changed in a chunk with no field near, wake nothing.
+    assert_eq!(total(&world, grid, FieldKind::Gas), 40 * 256);
+    // An edit far from the room leaves it asleep.
     let tiles = world.get_mut::<TileWorld>(grid).expect("tiles");
     tiles.set(None::<&TileGen>, [200, 200], '#');
     run(&mut world, &mut tick, 1);
@@ -286,7 +290,11 @@ fn chunks_sleep_once_settled_and_wake_as_touched() {
     assert!(awake(&world) > 0, "the tiles changed");
     run(&mut world, &mut tick, 10_000);
     assert_eq!(awake(&world), 0, "settled behind its door");
-    assert_ne!(world.hash(), settled);
+    assert_eq!(
+        total(&world, grid, FieldKind::Gas),
+        40 * 256,
+        "held behind the door"
+    );
     world.spawn(Walker {
         tile: [7, 2],
         ..Walker::default()
@@ -339,6 +347,29 @@ fn heated(ticks: u64) -> (World, Entity, u64) {
     (world, grid, tick)
 }
 
+fn joined(snapshot: &World) -> World {
+    let mut bytes = Vec::new();
+    snapshot
+        .save_packed(&mut bytes, None, false)
+        .expect("saved");
+    let mut joiner = World::seeded(1);
+    for registered in [
+        joiner.register::<Transform>(),
+        joiner.register::<TileWorld>(),
+        joiner.register::<PathGrid>(),
+        joiner.register::<TileFields>(),
+        joiner.register::<FieldSource>(),
+        joiner.register::<Walker>(),
+        joiner.register::<Machine>(),
+    ] {
+        registered.expect("registered");
+    }
+    let changes = joiner.load_packed(&bytes, true).expect("loaded");
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(joiner.hash(), snapshot.hash(), "as sent");
+    joiner
+}
+
 #[test]
 fn copies_restores_and_joiners_step_alike() {
     let (mut world, grid, mut tick) = heated(300);
@@ -355,25 +386,7 @@ fn copies_restores_and_joiners_step_alike() {
     let mut restored_tick = tick - 300;
     run(&mut world, &mut restored_tick, 300);
     assert_eq!(world.hash(), ahead, "restored");
-    // A joiner's world comes as bytes: its chunks all awake, it steps as the host's.
-    let mut bytes = Vec::new();
-    snapshot
-        .save_packed(&mut bytes, None, false)
-        .expect("saved");
-    let mut joiner = World::seeded(1);
-    for registered in [
-        joiner.register::<Transform>(),
-        joiner.register::<TileWorld>(),
-        joiner.register::<PathGrid>(),
-        joiner.register::<TileFields>(),
-        joiner.register::<FieldSource>(),
-        joiner.register::<Walker>(),
-    ] {
-        registered.expect("registered");
-    }
-    let changes = joiner.load_packed(&bytes, true).expect("loaded");
-    assert!(changes.is_empty(), "{changes:?}");
-    assert_eq!(joiner.hash(), snapshot.hash(), "as sent");
+    let mut joiner = joined(&snapshot);
     let mut joined_tick = tick - 300;
     run(&mut joiner, &mut joined_tick, 300);
     assert_eq!(joiner.hash(), ahead, "joined");
@@ -381,12 +394,16 @@ fn copies_restores_and_joiners_step_alike() {
 
 #[test]
 fn steady_ticks_allocate_nothing() {
-    let (mut world, grid, mut tick) = heated(200);
+    let (mut world, grid, tick) = heated(200);
+    assert_no_field_allocations(&mut world, grid, tick);
+}
+
+fn assert_no_field_allocations(world: &mut World, grid: Entity, mut tick: u64) {
     assert!(world.get::<TileFields>(grid).expect("fields").cells.awake() > 0);
     let data = Data::default();
     let (allocated, ()) = crate::allocations::counted(|| {
         for _ in 0..20 {
-            step_fields(&mut world, Tick { number: tick }, &data);
+            step_fields(world, Tick { number: tick }, &data);
             tick += 1;
         }
     });
@@ -420,14 +437,24 @@ fn values_read_back_from_text_and_bad_runs_are_refused() {
     let read = FieldCells::from_value(&cells.to_value()).expect("read");
     assert_eq!(&read, cells);
     assert_eq!(read.awake(), 0, "woken as it next steps");
-    let bad = FieldChunk {
-        x: 0,
-        y: 0,
-        temperature: vec![1000, 5],
+    let chunk = |temperature| FieldChunk {
+        temperature,
         ..FieldChunk::default()
     };
-    let refused = FieldCells::from_value(&vec![bad].to_value()).expect_err("short");
-    assert_eq!(refused.code(), crate::codes::TILE_FIELDS_CELLS);
+    let full = chunk(vec![1024, 5]);
+    for (why, chunks) in [
+        ("short", vec![chunk(vec![1000, 5])]),
+        ("too long", vec![chunk(vec![1024, 5, 1, 2])]),
+        ("missing value", vec![chunk(vec![1024, 5, 1])]),
+        ("empty run", vec![chunk(vec![0, 8, 1024, 5])]),
+        ("negative run", vec![chunk(vec![-1, 8, 1024, 5])]),
+        ("duplicate chunk", vec![full.clone(), full]),
+    ] {
+        let mut current = read.clone();
+        let refused = current.set_value(&chunks.to_value()).expect_err(why);
+        assert_eq!(refused.code(), crate::codes::TILE_FIELDS_CELLS, "{why}");
+        assert_eq!(current, read, "{why} must leave the previous values intact");
+    }
     let set = Value::List(Vec::new());
     assert!(FieldCells::from_value(&set).expect("none").is_empty());
 }
@@ -447,15 +474,28 @@ fn reads_and_writes_by_tile() {
     );
     assert_eq!(at(&world, grid, FieldKind::Temperature, [3, 3]), 30.0);
     // A wall holds four times the heat: the same heat warms it a quarter as much.
-    world.add_tile_field(grid, FieldKind::Temperature, [0, 0], 8.0);
+    assert!(world.add_tile_field(grid, FieldKind::Temperature, [0, 0], 8.0));
     assert_eq!(at(&world, grid, FieldKind::Temperature, [0, 0]), 22.0);
-    world.set_tile_field(grid, FieldKind::Gas, [3, 3], 2.5);
-    world.add_tile_field(grid, FieldKind::Gas, [3, 3], -4.0);
-    assert_eq!(
-        at(&world, grid, FieldKind::Gas, [3, 3]),
-        0.0,
-        "no less than none"
-    );
+    assert!(world.set_tile_field(grid, FieldKind::Temperature, [0, 0], 28.0));
+    assert_eq!(at(&world, grid, FieldKind::Temperature, [0, 0]), 28.0);
+
+    let tile = [3, 3];
+    for (field, unit, cap) in [
+        (FieldKind::Gas, 1.0 / 256.0, 4_194_304.0),
+        (FieldKind::Liquid, 1.0 / 65_536.0, 16_384.0),
+    ] {
+        assert!(world.set_tile_field(grid, field, tile, 2.5));
+        assert!(!world.add_tile_field(grid, field, tile, unit * 0.25));
+        assert!(world.add_tile_field(grid, field, tile, unit * 0.5));
+        assert_eq!(at(&world, grid, field, tile), 2.5 + unit, "{field:?}");
+        assert!(world.add_tile_field(grid, field, tile, -4.0));
+        assert_eq!(at(&world, grid, field, tile), 0.0);
+        assert!(world.set_tile_field(grid, field, tile, cap + 1.0));
+        assert_eq!(at(&world, grid, field, tile), cap);
+        assert!(!world.add_tile_field(grid, field, tile, unit));
+    }
+    assert!(!world.set_tile_field(grid, FieldKind::Fire, tile, 1.0));
+    assert!(!world.add_tile_field(grid, FieldKind::Fire, tile, 1.0));
     assert_eq!(FieldKind::named("gas"), Some(FieldKind::Gas));
     assert_eq!(FieldKind::named("heat"), None);
 }
@@ -531,11 +571,7 @@ fn liquid_levels_out_in_a_basin_whose_walls_hold_it() {
     let (mut world, grid) = world_at(&SEALED, [0, 0], TileFields::default(), true);
     assert!(world.add_tile_field(grid, FieldKind::Liquid, [1, 1], 4.5));
     let poured = total(&world, grid, FieldKind::Liquid);
-    assert_eq!(
-        poured,
-        4.5 as i64 * 65_536 + 32_768,
-        "4.5 levels, in 65,536ths"
-    );
+    assert_eq!(poured, 4 * 65_536 + 32_768, "4.5 levels, in 65,536ths");
     let mut tick = 0;
     for _ in 0..10 {
         run(&mut world, &mut tick, 200);
@@ -802,11 +838,7 @@ fn trader(world: &mut World, grid: Entity, source: FieldSource, kind: &str, unti
 
 #[test]
 fn a_machine_takes_only_while_it_crafts_and_never_below_its_floor() {
-    let sealed = TileFields {
-        matter: vec![sealed_walls()],
-        ..TileFields::default()
-    };
-    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    let (mut world, grid) = sealed_room();
     for tile in inside() {
         world.set_tile_field(grid, FieldKind::Gas, tile, 1.0);
         world.set_tile_field(grid, FieldKind::Temperature, tile, 40.0);
@@ -986,25 +1018,9 @@ fn fire_and_liquid_copies_restores_and_joiners_step_alike() {
     }
     run(&mut copy, &mut copied, 200);
     assert_eq!(copy.hash(), world.hash(), "a copy");
-    let mut bytes = Vec::new();
-    snapshot
-        .save_packed(&mut bytes, None, false)
-        .expect("saved");
-    let mut joiner = World::seeded(1);
-    for registered in [
-        joiner.register::<Transform>(),
-        joiner.register::<TileWorld>(),
-        joiner.register::<PathGrid>(),
-        joiner.register::<TileFields>(),
-        joiner.register::<FieldSource>(),
-        joiner.register::<Machine>(),
-    ] {
-        registered.expect("registered");
-    }
-    let changes = joiner.load_packed(&bytes, true).expect("loaded");
-    assert!(changes.is_empty(), "{changes:?}");
-    let mut joined = tick - 200;
-    run(&mut joiner, &mut joined, 200);
+    let mut joiner = joined(&snapshot);
+    let mut joined_tick = tick - 200;
+    run(&mut joiner, &mut joined_tick, 200);
     assert_eq!(joiner.hash(), world.hash(), "joined");
     let tiles = world.get::<TileWorld>(grid).expect("tiles");
     let burnt = tiles.tile(None::<&TileGen>, [side - 4, side - 2]);
@@ -1047,11 +1063,7 @@ fn multichunk_room() -> (World, Entity) {
 /// (including with a `PathGrid` and living `Footprint`s) allocate nothing.
 #[test]
 fn distant_room_edit_skips_unrelated_held_chunks_and_steady_allocates_nothing() {
-    let sealed = TileFields {
-        matter: vec![sealed_walls()],
-        ..TileFields::default()
-    };
-    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    let (mut world, grid) = sealed_room();
     // Add a second sealed room in chunk (4, 0) (columns 128..=135).
     {
         let tiles = world.get_mut::<TileWorld>(grid).expect("tiles");
@@ -1104,21 +1116,9 @@ fn distant_room_edit_skips_unrelated_held_chunks_and_steady_allocates_nothing() 
     assert_eq!(total(&world, grid, FieldKind::Gas), gas_before);
     assert_eq!(world.hash(), cloned.hash());
 
-    // Steady awake ticks with PathGrid + FootprintIndex allocate nothing.
     world.add_tile_field(grid, FieldKind::Temperature, [2, 2], 80.0);
     run(&mut world, &mut tick, 5);
-    assert!(world.get::<TileFields>(grid).expect("fields").cells.awake() > 0);
-    let data = Data::default();
-    let (allocated, ()) = crate::allocations::counted(|| {
-        for _ in 0..20 {
-            step_fields(&mut world, Tick { number: tick }, &data);
-            tick += 1;
-        }
-    });
-    assert_eq!(
-        allocated, 0,
-        "steady step_fields with PathGrid + Footprint allocates nothing"
-    );
+    assert_no_field_allocations(&mut world, grid, tick);
 }
 
 /// Opening, re-sealing, and changing `room_most` on a multi-chunk room in chunk `(2, 0)`
@@ -1235,12 +1235,7 @@ fn multichunk_room_open_seal_and_room_most_match_cloned_world() {
 /// legacy non-empty temperature chunks to `base = Some(0)`).
 #[test]
 fn ambient_change_preserves_sealed_room_and_vents_outdoors_then_settles_base() {
-    let sealed = TileFields {
-        ambient: 20.0,
-        matter: vec![sealed_walls()],
-        ..TileFields::default()
-    };
-    let (mut world, grid) = world_at(&SEALED, [0, 0], sealed, true);
+    let (mut world, grid) = sealed_room();
     world.add_tile_field(grid, FieldKind::Temperature, [2, 2], 240.0);
     let mut tick = 0;
     run(&mut world, &mut tick, 1200);
@@ -1337,16 +1332,7 @@ fn ambient_change_preserves_sealed_room_and_vents_outdoors_then_settles_base() {
     );
 
     // Absolute FieldSource cooling floor (10°C) holds even when ambient changes.
-    let (mut cool_world, cool_grid) = world_at(
-        &SEALED,
-        [0, 0],
-        TileFields {
-            ambient: 20.0,
-            matter: vec![sealed_walls()],
-            ..TileFields::default()
-        },
-        true,
-    );
+    let (mut cool_world, cool_grid) = sealed_room();
     let cooler = cool_world.spawn((
         Transform::from_translation(DVec3::new(2.5, -2.5, 0.0)),
         FieldSource {
@@ -1385,48 +1371,6 @@ fn ambient_change_preserves_sealed_room_and_vents_outdoors_then_settles_base() {
     };
     let read_legacy = FieldCells::from_value(&vec![legacy].to_value()).expect("legacy");
     assert_eq!(read_legacy.base([0, 0]), Some(0));
-}
-
-/// Row 355: a child `(Stands, Sprite, Transform)` standing on a door opens it to fields without
-/// altering `WorldColony::doors_passed`.
-#[test]
-fn stands_sprite_opens_door_to_fields_without_affecting_doors_passed() {
-    let run_case = |with_stands: bool| -> (f64, usize) {
-        let (mut world, grid) = world_of(&ROOM);
-        let heater = world.spawn((
-            Transform::from_translation(DVec3::new(2.5, -2.5, 0.0)),
-            FieldSource::heats(40.0, 0.0),
-        ));
-        world.set_parent(heater, Some(grid)).expect("alive");
-        if with_stands {
-            let blocker = world.spawn((
-                crate::Stands,
-                crate::Sprite::default(),
-                Transform::from_translation(TileWorld::middle([7, 2]).extend(0.0)),
-            ));
-            world.set_parent(blocker, Some(grid)).expect("alive");
-        }
-        let mut tick = 0;
-        let mut cloned = world.clone();
-        let mut cloned_tick = 0;
-        run(&mut world, &mut tick, 600);
-        run(&mut cloned, &mut cloned_tick, 600);
-        assert_eq!(world.hash(), cloned.hash(), "stands door clone parity");
-        let mut passed = Vec::new();
-        world.doors_passed(grid, &mut passed);
-        (
-            at(&world, grid, FieldKind::Temperature, [8, 2]),
-            passed.len(),
-        )
-    };
-    let (shut, shut_doors) = run_case(false);
-    let (open, open_doors) = run_case(true);
-    assert_eq!(shut_doors, 0);
-    assert_eq!(open_doors, 0, "doors_passed remains walker-only");
-    assert!(
-        open > shut + 0.5,
-        "Stands sprite opened door to fields: open={open} vs shut={shut}"
-    );
 }
 
 /// Row 356: solid footprints do not seal outdoor rooms for fields (even though `World::room_at`
