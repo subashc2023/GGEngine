@@ -1528,9 +1528,8 @@ mod tests {
         }
     }
 
-    /// Answers `hello` with a challenge under the token `secret`, `prove` with a welcome, `status`
-    /// with an object whose keys aren't in order, `slow`, `apply` and `hash` late, and anything
-    /// else with an error; `close` closes the connection.
+    /// Answers `hello` with a challenge under the token `secret`, `prove` with a welcome and
+    /// `status` with an object whose keys aren't in order.
     fn game(request: Request) -> Option<String> {
         let answer = match request.method.as_str() {
             "hello" => {
@@ -1542,10 +1541,8 @@ mod tests {
                 Ok(r#"{"app":"Sandbox","pid":1,"engine":"0.1.0 debug","log":null}"#.to_owned())
             }
             "status" => Ok(r#"{"zebra":1,"apple":2}"#.to_owned()),
-            "slow" | "apply" | "hash" => {
-                thread::sleep(Duration::from_millis(500));
-                Ok("{}".to_owned())
-            }
+            // Write no bytes and keep the connection open until the client times out.
+            "slow" | "apply" | "hash" => return Some(String::new()),
             "close" => return None,
             method => Err(Failure::new(codes::API_UNKNOWN_METHOD, method)),
         };
@@ -1670,28 +1667,28 @@ mod tests {
         );
     }
 
-    /// A read's error doesn't say so.
+    /// Only an unanswered change warns that it may still apply.
     #[test]
     fn an_unanswered_change_is_said_to_maybe_have_applied() {
-        let mut said = Vec::new();
-        for method in ["apply", "hash", "close"] {
+        for (method, code, may_apply) in [
+            ("apply", codes::API_TIMEOUT, true),
+            ("hash", codes::API_TIMEOUT, false),
+            ("close", codes::API_CLOSED, true),
+        ] {
             let session = serve(game);
             let mut client = Client::connect(&session, "test", Duration::from_secs(10)).unwrap();
-            client.set_timeout(Some(Duration::from_millis(50))).unwrap();
+            // Give the server its full deadline to read the request and close the connection.
+            if code == codes::API_TIMEOUT {
+                client.set_timeout(Some(Duration::from_millis(50))).unwrap();
+            }
             let error = client.call(method, Value::Null).unwrap_err();
-            said.push((error.code, error.message.contains("may yet apply")));
+            assert_eq!(error.code, code.as_str(), "{method}");
+            assert_eq!(
+                error.message.contains("may yet apply"),
+                may_apply,
+                "{method}"
+            );
         }
-        let said: Vec<(&str, bool)> = (said.iter())
-            .map(|(code, may)| (code.as_str(), *may))
-            .collect();
-        assert_eq!(
-            said,
-            [
-                (codes::API_TIMEOUT.as_str(), true),
-                (codes::API_TIMEOUT.as_str(), false),
-                (codes::API_CLOSED.as_str(), true)
-            ]
-        );
         assert!(changes("apply") && changes("snapshot") && !changes("status"));
         assert!(changes("nonsense"), "an unknown method may change the game");
     }
