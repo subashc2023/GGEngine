@@ -350,7 +350,6 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     // watcher thread cleanly.
     let _art_watch = (manifest.as_deref())
         .and_then(Path::parent)
-        .filter(|dir| dir.join(gg_art::recipe::FOLDER).is_dir())
         .map(|dir| crate::art::watch(dir.to_path_buf()));
     let dir = exe.parent().unwrap_or(Path::new(".")).to_owned();
     // A directory of its own, which the game's pruning of `snapshots` leaves alone.

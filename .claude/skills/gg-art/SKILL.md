@@ -12,6 +12,7 @@ gg art run make.py --args '{"out":"rock.glb"}'   # Python in a headless Blender,
 gg art bake rock.glb --sheet rock --look oblique  # a model's sheets drawn in a look, and rock.sheet
 gg art lint rock.glb                              # what in a model the engine or baker reads wrongly
 gg art build                                      # rebuilds a game's stale recipes, art/*.art
+gg art status --check                             # fails if any recipe isn't fresh
 gg art craft photocraft run steps.json            # steps in a headless PhotoCraft, in the project
 gg art pixel --sheet rock --colors 16             # a baked sheet made pixel art, kept exact
 cargo run -p cook -- bake MODEL.glb target/prop   # in the engine's workspace: a sprite's sheets
@@ -21,7 +22,8 @@ cargo run -p cook -- bake MODEL.glb target/prop   # in the engine's workspace: a
   empty file, and run until `gg art down`.
 - A recipe, `art/NAME.art`, runs a script, bakes sheets, runs Craft steps and makes pixel art.
   `gg art status` says which are stale, and `gg art build` remakes them; under `gg run`, a recipe
-  builds as it or its sources change.
+  builds as it or its sources change. A save during a bake queues another check. Inspect edited
+  outputs before using `--force`, which overwrites them.
 - Look at a bake's PNGs before using them: a sheet's colors, `.normal`, `.surface`, `.shadow`,
   `.glow` and `.tint` images. To check many, hand them to a subagent that reports what it saw.
 - The design: the engine's ARCHITECTURE.md, its Art section. The Python a worker runs, and

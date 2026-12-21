@@ -9,8 +9,9 @@
 //!
 //! A patch reaches code only as the game runs, through a layer's and a ticker's methods. The engine
 //! calls those methods through subsecond's `HotFn`. So `gg run` handles an edit by what reaches the code:
-//! - code only the game's start reaches: it restarts the game in place;
+//! - code the game's start reaches: it restarts the game in place;
 //! - code only `main` reaches: it rebuilds;
+//! - code a saved callback may call or whose hidden layout may change: it restarts in place;
 //! - code only `attach` reaches: it tells of the edit.
 //!
 //! Calls are followed by name, because rustc's resolution isn't at hand:
@@ -20,12 +21,9 @@
 //! - a macro's arguments are read as expressions. Otherwise each word of its tokens names every
 //!   function of that name, like each word of an attribute's tokens.
 //!
-//! Every mention counts, because a function taken as a value may be called later. A name outside
-//! function bodies, for example in a static, reaches code as the game runs. So does a trait impl's
-//! method, except `Layer`'s, because code calls those methods without naming them (`+`, `{}`,
-//! `for`). Code nothing names is taken to run as the game runs too: a trait object, a function
-//! pointer or the engine may call it. A name that matches too much leaves code reached as the game
-//! runs, and a patch carries that code.
+//! A name can match too much. A possible call at runtime mustn't hide one at startup.
+//! A function taken as a value can outlive a patch, as can a trait object's method table.
+//! Neither goes through `HotFn`, so a change to code they call needs new layers too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -35,9 +33,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use syn::punctuated::Punctuated;
 use syn::visit_mut::{self, VisitMut};
 use syn::{
-    Attribute, Expr, ExprMethodCall, ExprPath, Ident, ImplItemConst, ImplItemFn, ItemConst, ItemFn,
-    ItemImpl, ItemTrait, ItemUse, Macro, MetaList, Signature, Token, TraitItemConst, TraitItemFn,
-    Type,
+    Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, Ident, ImplItemConst, ImplItemFn,
+    ItemConst, ItemFn, ItemImpl, ItemTrait, ItemType, ItemUse, Macro, MetaList, Signature, Token,
+    TraitItemConst, TraitItemFn, Type,
 };
 
 use crate::classify::{self, Binding};
@@ -51,6 +49,10 @@ const ATTACH: u8 = 2;
 const RUNTIME: u8 = 4;
 /// Runs as the game's process starts: `main`. Only a new process runs it.
 const MAIN: u8 = 8;
+/// A function pointer or a trait object's method table may keep the old code.
+const INDIRECT: u8 = 16;
+/// A closure, a future or an opaque return type may keep the old layout.
+const HIDDEN: u8 = 32;
 
 /// A function, by its module and name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,7 +72,7 @@ struct Print {
     /// - what its module's `use`s bring in under the names it holds, and its anonymous (`as _`)
     ///   trait imports.
     hash: u64,
-    /// Which of [`MAIN`], [`STARTUP`], [`ATTACH`] and [`RUNTIME`] reach it.
+    /// What reaches it, including [`INDIRECT`] and [`HIDDEN`] for code a patch can't safely replace.
     from: u8,
 }
 
@@ -79,7 +81,7 @@ struct Print {
 pub(crate) struct Prints(BTreeMap<Code, Print>);
 
 impl Prints {
-    /// The first function only startup reaches whose print differs from `built`'s.
+    /// The first function startup reaches whose print differs from `built`'s.
     ///
     /// Such a function is one an edit changed, and a patch would come too late for it. With it
     /// comes whether only `main` reaches it. A restart in place doesn't run `main` again, so
@@ -98,6 +100,32 @@ impl Prints {
         )
     }
 
+    /// Edits to a callback or a hidden type need fresh layers even when a normal call reaches them.
+    ///
+    /// Check both trees. Removing a closure or replacing a callback can leave the old value live.
+    pub(crate) fn retained<'a>(&'a self, built: &'a Prints) -> Option<(&'a Code, &'static str)> {
+        for (now, old) in [(self, built), (built, self)] {
+            for (code, print) in &now.0 {
+                let flags = print.from & (INDIRECT | HIDDEN);
+                if flags == 0
+                    || old
+                        .0
+                        .get(code)
+                        .is_some_and(|was| was.hash == print.hash && was.from & flags == flags)
+                {
+                    continue;
+                }
+                let why = if flags & HIDDEN != 0 {
+                    "a closure, future or opaque return type may change layout"
+                } else {
+                    "a function pointer or trait object may keep calling the old code"
+                };
+                return Some((code, why));
+            }
+        }
+        None
+    }
+
     /// The functions only `attach` reaches, or only `attach` and startup, whose prints differ both
     /// from `world`'s and from `told`'s.
     ///
@@ -105,6 +133,7 @@ impl Prints {
     /// join `told`.
     pub(crate) fn attached(&self, world: &Prints, told: &mut BTreeMap<Code, u64>) -> Vec<Code> {
         let new: Vec<Code> = (self.differ(ATTACH, world))
+            .filter(|code| self.0[*code].from & RUNTIME == 0)
             .filter(|code| told.get(*code) != Some(&self.0[*code].hash))
             .cloned()
             .collect();
@@ -136,12 +165,10 @@ impl Prints {
             .collect()
     }
 
-    /// The functions that `from` reaches and nothing reaches as the game runs, whose prints differ
-    /// from `other`'s.
+    /// The functions that `from` reaches whose prints differ from `other`'s.
     fn differ<'a>(&'a self, from: u8, other: &'a Prints) -> impl Iterator<Item = &'a Code> {
         self.0.iter().filter_map(move |(code, print)| {
             let differs = print.from & from != 0
-                && print.from & RUNTIME == 0
                 && other.0.get(code).map(|other| other.hash) != Some(print.hash);
             differs.then_some(code)
         })
@@ -204,6 +231,10 @@ struct Module {
     anonymous_uses: Vec<String>,
     /// The functions named as the app's own, `.hot(app)`. A restart in place calls them.
     hot: Vec<Name>,
+    /// Paths used as values. If one names a function it can be kept across a patch.
+    values: Vec<Name>,
+    /// Type aliases and renames, with the last names of their targets.
+    aliases: Vec<(String, String)>,
 }
 
 /// A function as [`Collect`] finds it.
@@ -232,6 +263,7 @@ enum Callee {
 }
 
 /// A mention of a name that may be a function's.
+#[derive(Clone)]
 enum Name {
     /// `step`: a free function.
     Free(String),
@@ -249,8 +281,6 @@ struct Collect {
     read: Module,
     /// The module being visited.
     module: PathBuf,
-    /// The names its `use`s rename, with the names they rename.
-    renames: HashMap<String, String>,
     /// The functions being visited, innermost last, by index in `defs`.
     open: Vec<usize>,
     /// The impl being visited: its type's last name, if gg can tell it, and its trait's.
@@ -282,7 +312,7 @@ impl Collect {
             }
             let last = binding.path.rsplit("::").next().unwrap_or_default();
             if last != name && last != "self" {
-                collect.renames.insert(name.clone(), last.to_owned());
+                collect.read.aliases.push((name.clone(), last.to_owned()));
             }
             collect
                 .read
@@ -330,19 +360,30 @@ impl Collect {
         }
     }
 
+    fn value(&mut self, name: Name) {
+        self.read.values.push(name.clone());
+        self.name(name);
+    }
+
+    /// A direct call doesn't take the function as a value. Neither does `App::hot` for our
+    /// purposes, since the engine looks that pointer up through `HotFn`.
+    fn direct(&mut self, path: &mut ExprPath) {
+        if let Some(name) = self.path_name(path) {
+            self.name(name);
+        }
+        visit_mut::visit_expr_path_mut(self, path);
+    }
+
+    fn hidden(&mut self) {
+        if let Some(&at) = self.open.last() {
+            self.read.defs[at].from |= HIDDEN;
+        }
+    }
+
     fn words(&mut self, words: impl IntoIterator<Item = String>) {
         if let Some(&def) = self.open.last() {
             self.read.defs[def].words.extend(words);
         }
-    }
-
-    /// `name`, and the name it renames if a `use` renames it.
-    fn renamed(&self, name: &str) -> Vec<String> {
-        let renamed = self.renames.get(name).cloned();
-        [Some(name.to_owned()), renamed]
-            .into_iter()
-            .flatten()
-            .collect()
     }
 
     fn constant(&mut self, name: &Ident, value: &mut Expr) {
@@ -351,23 +392,20 @@ impl Collect {
         self.read.consts.push((name.to_string(), hash, words));
     }
 
-    fn path_names(&self, expr: &ExprPath) -> Vec<Name> {
+    fn path_name(&self, expr: &ExprPath) -> Option<Name> {
         let segments = expr.path.segments.iter();
         let path: Vec<String> = segments.map(|segment| segment.ident.to_string()).collect();
         match (&expr.qself, path.as_slice()) {
-            (Some(_), [.., last]) => vec![Name::Method(last.clone())],
-            (None, [one]) => self.renamed(one).into_iter().map(Name::Free).collect(),
+            (Some(_), [.., last]) => Some(Name::Method(last.clone())),
+            (None, [one]) => Some(Name::Free(one.clone())),
             (None, [.., of, last]) => {
                 let of = match (of.as_str(), &self.imp) {
                     ("Self", Some((Some(own), _))) => own.clone(),
                     _ => of.clone(),
                 };
-                self.renamed(&of)
-                    .into_iter()
-                    .map(|of| Name::Path(of, last.clone()))
-                    .collect()
+                Some(Name::Path(of, last.clone()))
             }
-            _ => Vec::new(),
+            _ => None,
         }
     }
 }
@@ -424,25 +462,62 @@ fn prints_of(modules: &[Arc<Module>]) -> Prints {
     Prints(prints)
 }
 
+/// Either a call or its impl can use an alias, through renames in other modules too.
+/// Give all the names linked by aliases one name to look up.
+fn aliases(modules: &[Arc<Module>]) -> HashMap<&str, &str> {
+    let mut links: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (alias, ty) in modules.iter().flat_map(|module| &module.aliases) {
+        links.entry(alias).or_default().push(ty);
+        links.entry(ty).or_default().push(alias);
+    }
+    let mut aliases = HashMap::new();
+    for &name in links.keys() {
+        if aliases.contains_key(name) {
+            continue;
+        }
+        let mut todo = vec![name];
+        while let Some(alias) = todo.pop() {
+            if aliases.insert(alias, name).is_none() {
+                todo.extend(&links[alias]);
+            }
+        }
+    }
+    aliases
+}
+
+fn resolve<'a>(aliases: &HashMap<&str, &'a str>, name: &'a str) -> &'a str {
+    aliases.get(name).copied().unwrap_or(name)
+}
+
 /// What reaches each of `defs`, the functions of `modules`.
 fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
+    let aliases = aliases(modules);
     let mut free: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut methods: HashMap<&str, Vec<(Option<&str>, usize)>> = HashMap::new();
     for (at, (_, def)) in defs.iter().enumerate() {
         match &def.callee {
-            Callee::Free(name) => free.entry(name).or_default().push(at),
+            Callee::Free(name) => {
+                free.entry(resolve(&aliases, name)).or_default().push(at);
+            }
             Callee::Method(of, name) => {
-                methods.entry(name).or_default().push((of.as_deref(), at));
+                let ty = of.as_deref().map(|ty| resolve(&aliases, ty));
+                methods.entry(name).or_default().push((ty, at));
             }
             Callee::Closure => {}
         }
     }
-    let frees = |name: &str| free.get(name).into_iter().flatten().copied();
+    let frees = |name: &str| {
+        free.get(resolve(&aliases, name))
+            .into_iter()
+            .flatten()
+            .copied()
+    };
     let methods = |name: &str| methods.get(name).into_iter().flatten().copied();
     let named = |name: &Name, into: &mut Vec<usize>| match name {
         Name::Free(name) => into.extend(frees(name)),
         Name::Path(ty, name) => {
             into.extend(frees(name));
+            let ty = resolve(&aliases, ty);
             let of = methods(name).filter(|(of, _)| of.is_none_or(|of| of == ty));
             into.extend(of.map(|(_, at)| at));
         }
@@ -464,25 +539,26 @@ fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
         })
         .collect();
     let mut from: Vec<u8> = defs.iter().map(|(_, def)| def.from).collect();
-    let mut hot = Vec::new();
-    for name in modules.iter().flat_map(|module| &module.hot) {
-        named(name, &mut hot);
-    }
-    for at in hot {
-        from[at] |= STARTUP;
-    }
-    let mut elsewhere = Vec::new();
-    for name in modules.iter().flat_map(|module| &module.elsewhere) {
-        named(name, &mut elsewhere);
-    }
-    for at in elsewhere {
-        from[at] |= RUNTIME;
+    let mut found = Vec::new();
+    for module in modules {
+        for (names, flag) in [
+            (&module.hot, STARTUP),
+            (&module.elsewhere, RUNTIME),
+            (&module.values, INDIRECT),
+        ] {
+            for name in names {
+                named(name, &mut found);
+            }
+            for at in found.drain(..) {
+                from[at] |= flag;
+            }
+        }
     }
     spread(&calls, &mut from);
     // A trait object, a function pointer or the engine may call what nothing reaches.
     for from in &mut from {
-        if *from == 0 {
-            *from = RUNTIME;
+        if *from & (MAIN | STARTUP | ATTACH | RUNTIME) == 0 {
+            *from |= RUNTIME;
         }
     }
     spread(&calls, &mut from);
@@ -548,7 +624,8 @@ impl VisitMut for Collect {
                 let from = match (trait_name, method.as_str()) {
                     ("Layer", "load" | "restored" | "ticks") => STARTUP,
                     ("Layer", "attach" | "try_attach") => ATTACH,
-                    _ => RUNTIME,
+                    ("Layer" | "Ticker", _) => RUNTIME,
+                    _ => RUNTIME | INDIRECT,
                 };
                 (format!("<{shown} as {trait_name}>::{method}"), from)
             }
@@ -572,10 +649,15 @@ impl VisitMut for Collect {
         let trait_name = self.trait_name.clone().unwrap_or_default();
         let method = item.sig.ident.to_string();
         let name = format!("{trait_name}::{method}");
-        self.def(name, Callee::Method(None, method), RUNTIME, |collect| {
-            visit_mut::visit_trait_item_fn_mut(collect, item);
-            hash_of(&*item)
-        });
+        self.def(
+            name,
+            Callee::Method(None, method),
+            RUNTIME | INDIRECT,
+            |collect| {
+                visit_mut::visit_trait_item_fn_mut(collect, item);
+                hash_of(&*item)
+            },
+        );
     }
 
     fn visit_item_const_mut(&mut self, item: &mut ItemConst) {
@@ -595,9 +677,53 @@ impl VisitMut for Collect {
         visit_mut::visit_trait_item_const_mut(self, item);
     }
 
+    fn visit_item_type_mut(&mut self, item: &mut ItemType) {
+        if let Some(ty) = type_name(&item.ty) {
+            self.read.aliases.push((item.ident.to_string(), ty));
+        }
+        visit_mut::visit_item_type_mut(self, item);
+    }
+
+    fn visit_signature_mut(&mut self, sig: &mut Signature) {
+        struct Opaque(bool);
+        impl VisitMut for Opaque {
+            fn visit_type_impl_trait_mut(&mut self, _: &mut syn::TypeImplTrait) {
+                self.0 = true;
+            }
+        }
+        let mut opaque = Opaque(false);
+        opaque.visit_return_type_mut(&mut sig.output);
+        if sig.asyncness.is_some() || opaque.0 {
+            self.hidden();
+        }
+        visit_mut::visit_signature_mut(self, sig);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::Closure(_) | Expr::Async(_) => self.hidden(),
+            // An expression macro can expand to a closure without declaring an item.
+            Expr::Macro(expr) if classify::may_declare(&expr.mac) => self.hidden(),
+            _ => {}
+        }
+        visit_mut::visit_expr_mut(self, expr);
+    }
+
+    fn visit_expr_call_mut(&mut self, call: &mut ExprCall) {
+        if let Expr::Path(path) = peel_expr(&mut call.func) {
+            self.visit_attributes_mut(&mut call.attrs);
+            self.direct(path);
+            for arg in &mut call.args {
+                self.visit_expr_mut(arg);
+            }
+        } else {
+            visit_mut::visit_expr_call_mut(self, call);
+        }
+    }
+
     fn visit_expr_path_mut(&mut self, expr: &mut ExprPath) {
-        for name in self.path_names(expr) {
-            self.name(name);
+        if let Some(name) = self.path_name(expr) {
+            self.value(name);
         }
         visit_mut::visit_expr_path_mut(self, expr);
     }
@@ -616,8 +742,8 @@ impl VisitMut for Collect {
             let arg = peel_expr(call.args.first_mut().expect("one argument"));
             match arg {
                 Expr::Path(app) => {
-                    self.read.hot.extend(self.path_names(app));
-                    self.visit_expr_path_mut(app);
+                    self.read.hot.extend(self.path_name(app));
+                    self.direct(app);
                 }
                 Expr::Closure(closure) => {
                     let enclosing =
@@ -652,7 +778,7 @@ impl VisitMut for Collect {
             }
             Err(_) => {
                 for word in &words {
-                    self.name(Name::Word(word.clone()));
+                    self.value(Name::Word(word.clone()));
                 }
             }
         }
@@ -663,7 +789,7 @@ impl VisitMut for Collect {
         visit_mut::visit_meta_list_mut(self, list);
         let words = classify::tokens(&list.tokens);
         for word in &words {
-            self.name(Name::Word(word.clone()));
+            self.value(Name::Word(word.clone()));
         }
         self.words(words);
     }
@@ -896,7 +1022,7 @@ fn describe(text: String, lanes: u32) {}
             ("app", MAIN | STARTUP),
             ("Game::new", MAIN | STARTUP),
             ("describe", MAIN | STARTUP),
-            ("paint", MAIN | STARTUP),
+            ("paint", MAIN | STARTUP | INDIRECT),
             ("greet", MAIN | STARTUP),
             ("<Game as Layer>::load", STARTUP),
             // `ticks`, which hands over the ticker, and what it names.
@@ -912,12 +1038,12 @@ fn describe(text: String, lanes: u32) {}
             ("Game::fire", RUNTIME),
             ("steer", RUNTIME),
             ("helper", RUNTIME),
-            ("wave", MAIN | RUNTIME),
+            ("wave", MAIN | RUNTIME | INDIRECT),
             // Another trait's method, which may be called unnamed, and what it names. A static's
             // value. What nothing names.
-            ("<Game as Default>::default", RUNTIME),
-            ("Game::bind", MAIN | STARTUP | RUNTIME),
-            ("spawned", MAIN | STARTUP | RUNTIME),
+            ("<Game as Default>::default", RUNTIME | INDIRECT),
+            ("Game::bind", MAIN | STARTUP | RUNTIME | INDIRECT),
+            ("spawned", MAIN | STARTUP | RUNTIME | INDIRECT),
             ("unnamed", RUNTIME),
         ] {
             assert_eq!(from("src/main.rs", name), reached, "{name}");
@@ -931,11 +1057,11 @@ fn describe(text: String, lanes: u32) {}
         // An app gg-engine's `game!` begins is built the same.
         let made = game(&GAME.replace("App::new(NAME)", "gg_engine::game!(NAME)"));
         let new = made.0[&code("src/main.rs", "Game::new")].from;
-        assert_eq!(new, MAIN | STARTUP);
+        assert_eq!(new, MAIN | STARTUP | HIDDEN);
     }
 
     #[test]
-    fn an_edit_to_code_only_startup_reaches_is_found() {
+    fn an_edit_to_code_startup_reaches_is_found() {
         let built = game(GAME);
         let started = |prints: Prints| {
             let started = prints.started(&built);
@@ -952,6 +1078,8 @@ fn describe(text: String, lanes: u32) {}
                 "describe",
             ),
             ("fn paint() {}", "fn paint() {\n    dab();\n}", "paint"),
+            // A call from a trait impl doesn't rule out the call at startup.
+            ("fn bind() {}", "fn bind() { tie(); }", "Game::bind"),
             // What only `ticks` reaches: a restart in place hands over a new ticker.
             ("    Sail\n}", "    Sail::default()\n}", "rigged"),
         ] {
@@ -965,10 +1093,9 @@ fn describe(text: String, lanes: u32) {}
             .replace("    wave();\n", "")
             .replace("walks at", "runs at");
         assert_eq!(started(game(&both)), main);
-        // Not what the running game or `attach` reaches, nor a doc comment.
+        // Not what only the running game or `attach` reaches, nor a doc comment.
         for (from, to) in [
             ("steer(SPEED);", "steer(SPEED * 2.0);"),
-            ("fn bind() {}", "fn bind() {\n        tie();\n    }"),
             ("cx.spawn(Wall);", "cx.spawn(Tower);"),
             ("/// A new game.", "/// A game, new."),
         ] {
@@ -983,6 +1110,96 @@ fn describe(text: String, lanes: u32) {}
         let prints = prints(&modules).expect("prints");
         let chart = code("src/ship.rs", "chart");
         assert_eq!(prints.started(&built), Some((&chart, true)));
+    }
+
+    #[test]
+    fn a_runtime_call_by_the_same_name_doesnt_hide_startup_through_an_alias_or_trait() {
+        let source = r#"
+fn main() { run(app()); }
+fn app() -> App { make().hot(app).layer(Alias::default()) }
+type Alias = G;
+type G = Renamed;
+use crate::Game as Renamed;
+impl Default for Game { fn default() -> Self { Self::new() } }
+impl Game { fn new() -> Self { build(1) } }
+impl Ticker for Play { fn tick(&mut self) { self.other.new(); } }
+"#;
+        let constructor = code("src/main.rs", "Game::new");
+        for (source, main) in [
+            (source.to_owned(), false),
+            (source.replace(".hot(app)", ""), true),
+        ] {
+            let built = game(&source);
+            let changed = game(&source.replace("build(1)", "build(2)"));
+            assert_eq!(changed.started(&built), Some((&constructor, main)));
+        }
+    }
+
+    #[test]
+    fn edited_callbacks_and_their_helpers_need_new_layers_but_direct_calls_patch() {
+        let source = r#"
+use crate::pace as speed;
+const RATE: u32 = 1;
+fn pace() -> u32 { rate() }
+fn rate() -> u32 { RATE }
+impl Ticker for Play { fn tick(&mut self) { self.cached.get_or_insert(speed)(); } }
+"#;
+        let built = game(source);
+        for (from, to, name) in [
+            ("rate() }", "rate() * 2 }", "pace"),
+            ("RATE }", "RATE + 1 }", "rate"),
+            ("u32 = 1", "u32 = 2", "rate"),
+        ] {
+            let changed = game(&source.replace(from, to));
+            let (found, why) = changed
+                .retained(&built)
+                .expect("the old pointer may be live");
+            assert_eq!(found.name, name);
+            assert!(why.contains("function pointer"));
+        }
+        let direct = source.replace("self.cached.get_or_insert(speed)()", "(speed)()");
+        let calls = game(&direct);
+        assert!(calls.retained(&built).is_some(), "the pointer went away");
+        assert!(built.retained(&calls).is_some(), "the pointer was taken");
+        let changed = game(&direct.replace("RATE }", "RATE + 1 }"));
+        assert_eq!(changed.retained(&calls), None);
+        assert_eq!(changed.started(&calls), None);
+        let method = r#"
+trait Speed { fn pace(&self) -> u32 { rate() } }
+impl Speed for Game { fn pace(&self) -> u32 { rate() + 2 } }
+fn rate() -> u32 { 1 }
+impl Ticker for Play { fn tick(&mut self) { self.speed.pace(); } }
+"#;
+        let built = game(method);
+        for (from, to) in [
+            ("rate() + 2", "rate() + 3"),
+            ("rate() }", "rate() + 1 }"),
+            ("{ 1 }", "{ 4 }"),
+        ] {
+            let changed = game(&method.replace(from, to));
+            assert!(changed.retained(&built).is_some(), "{from}");
+        }
+    }
+
+    #[test]
+    fn edits_that_can_change_a_hidden_layout_need_new_layers() {
+        for source in [
+            "fn run() { let size = 1u8; store(move || size); }",
+            "async fn run() { let size = 1u8; wait().await; use_size(size); }",
+            "fn run() { store(async { let size = 1u8; wait().await; use_size(size); }); }",
+            "fn run() -> impl Copy { 1u8 }",
+            "fn run() -> Option<impl Copy> { Some(1u8) }",
+            "fn run() { let _ = wrap!(1u8); }",
+            "fn run() { let size = get(); store(move || size); } fn get() -> u8 { 1u8 }",
+        ] {
+            let built = game(source);
+            let changed = game(&source.replace("u8", "u64"));
+            let (_, why) = changed.retained(&built).expect(source);
+            assert!(why.contains("layout"));
+        }
+        let built = game("fn run() { store(move || 1); }");
+        let removed = game("fn run() {}");
+        assert!(removed.retained(&built).is_some());
     }
 
     /// A layer or ticker type added, renamed or moved is new; one edited isn't.

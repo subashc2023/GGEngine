@@ -310,9 +310,10 @@ the details.
 
 | Edit | What happens | Why |
 | --- | --- | --- |
-| Inside function bodies of the game's crate; a constant only bodies use; a function added, removed or re-signed; a `use` whose names only bodies use | `subsecond` patch, applied between ticks | rustc copies a constant's value into bodies; `HotFn` calls only methods a trait fixes |
-| A type, field or component changed or added; a module declared or removed; a constant a type uses; code only `load`, `restored`, `ticks` or the `App::hot` function reach | Restart in place, if the app names its building function (`App::hot`) | No value old code laid out may reach new code |
-| Code only the game's own trait objects or function pointers reach | Waits for a rebuild, which `gg rebuild` asks for | A patch reaches only calls made through `HotFn` |
+| Ordinary function bodies, functions added, removed or re-signed, constants and imports only those bodies use | `subsecond` patch, applied between ticks | `HotFn` reaches the new code |
+| Types, fields, components, modules, constants a type uses, and code `load`, `restored`, `ticks` or the `App::hot` function reach | Restart in place if the app names its building function (`App::hot`) | The game builds its layers again with the new code |
+| Code a saved function pointer or a game's own trait object may call | Restart in place | A stored address can keep calling old code |
+| A function whose closures, futures or `impl Trait` result may change layout | Restart in place | Old values of these types can survive in a layer |
 | Code only `attach` or `try_attach` reaches | Patched, but shows only after `gg rebuild --fresh` | Restarts start from snapshots |
 | Code only `main` reaches; a file outside the game's crate; any change to a game with no app function, or whose flags refuse a restart in place | Rebuild, then restart from a snapshot taken just before | `main` runs once a process |
 | Any change, without `dx` on Linux or Windows (or `--no-patch`) | Rebuild and restart | - |
@@ -321,8 +322,8 @@ the details.
   on macOS, or with Dioxus's `dx` on Linux and Windows) and watches its sources.
   - A patch reaches calls made through `HotFn`. A development build calls each layer method through
     `HotFn`, so a patch reaches the systems and scripts those methods call.
-  - `gg run` follows calls by name across the game's modules to tell where an edit's code runs
-    from.
+  - `gg run` follows calls by name across the game's modules. A possible call at startup still
+    counts when the same name occurs in code that runs each tick.
 - **Other edits to the game's crate restart it in place**, if its app names the function that
   builds it (`App::hot`).
   - A patch carries them all. The reason they restart instead is subsecond's one rule: no value old
@@ -380,8 +381,8 @@ the details.
   - gg reads the executable's symbols once a build. `dx tools hotpatch` pays about 0.35 s a patch
     to start, load cargo's metadata and read the symbols again.
   - gg also reads the last restart in place's patch's symbols once, to map its functions.
-  - Linux and Windows still use `dx`: CI checks hot-reload patches only on Linux x86-64 (through
-    `dx`), not on Windows, and neither ELF nor PE patching is ported to `gg` yet.
+  - Linux and Windows use `dx` for ELF and PE. The [live edit test](tools/gg/tests/hotpatch.rs)
+    runs in CI on Linux x86-64 and locally on machines with Vulkan.
 - **Luau runs in every build, for mods and quick scripts.** Players install sandboxed mods.
   Quests, dialogue and level events reload in milliseconds.
   - A script file declares one component, its fields and a tick per entity, like a native `Script`
@@ -609,6 +610,10 @@ port the OS picks. Clients can:
     its manifest.
   - `gg mcp` gives agents that speak MCP the same reach. It connects afresh at each call, so it
     reaches a restarted game.
+  - Each MCP session gets its own author name. CLI calls share `gg`. Both accept `--agent`
+    or `GG_AGENT` to reuse a name across processes. The option takes precedence.
+  - Each name has its own undo history, unanswered change for `retry` and place in `wait`'s
+    reloads and logs. Grants still control permissions.
   - `gg mcp`'s tools load into every agent's context, so their descriptions say only what each
     does and when to call it. The reference, each answer's fields and failures, is `gg help`'s,
     which the `help` tool answers. Its instructions stay under 2 KB: Claude Code cuts them at about
@@ -757,13 +762,14 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   passes. Craft steps come after the bake, so they can paint over its sheets.
   - A stamp beside each recipe (`art/<name>.stamp`) holds the SHA-256 of every file it read and
     wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
-    without Blender.
+    without Blender. CI runs `gg art status --check` on the showcase to catch any recipe
+    that isn't fresh.
   - `gg art build` runs a stale recipe's script in an idle worker, else one it starts and stops.
     It lints the models the script wrote, and a lint error stops the build.
   - An output edited by hand since its build is the user's: `gg art build` won't overwrite it
     without `--force`.
-  - Under `gg run`, saving any of a recipe's inputs rebuilds it: the recipe, its script, files it
-    uses, models it bakes and the look. The game reloads the textures as it reloads any.
+  - Under `gg run`, saving a recipe or any input rebuilds it once its files settle. The watcher
+    checks again after each build to catch saves during a bake and changes to other recipes' inputs.
   - Packages cook the committed outputs, so cooking and CI need neither Blender nor the Craft
     apps.
 - **The Craft apps are installed tools.** PhotoCraft, VectorCraft and AniCraft are storytold's,

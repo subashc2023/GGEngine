@@ -5,8 +5,8 @@
 //! - A change to function bodies, functions added, removed or re-signed, `use`s, or constants only
 //!   bodies use is built into a patch. The game applies it through the tool API. [`classify`] tells
 //!   these changes from others.
-//! - Another change to the game's modules, or to code only the game's start reaches ([`reach`]),
-//!   is built into a patch the game restarts in place with, if it can.
+//! - Changes to startup code, saved callbacks and hidden types ([`reach`]) need a restart in place,
+//!   as do other changes to the game's modules.
 //! - The rest rebuilds, as do edits to code only `main` reaches and `gg rebuild`'s asks. The run
 //!   then restarts the game from a snapshot.
 //!
@@ -1776,8 +1776,8 @@ fn changed(from: &Hashes, to: &Hashes) -> Vec<PathBuf> {
 /// - A module added or removed, or a change outside function bodies of modules
 ///   ([`classify::classify`]), needs a restart in place. The first by path is the one given. So
 ///   does an edit to a constant used outside function bodies of the modules ([`classify::uses`]),
-///   given with the constant's module. So does an edit that changes a function only the game's
-///   start reaches.
+///   given with the constant's module. So do edits to startup code, saved callbacks and code
+///   whose hidden types could change layout.
 /// - These are no change: a new stamp with the same content; an edit of only doc comments or
 ///   tests, since the text a patch left in a module (`ran`); and a module added that no module
 ///   declares ([`undeclared`]).
@@ -1882,26 +1882,39 @@ fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> D
         _ if texts.is_empty() => baseline.prints.clone(),
         _ => read_prints(&now),
     };
-    if let (Some(prints), Some(built)) = (&prints, &baseline.prints)
-        && let Some((code, main)) = prints.started(built)
-    {
-        let file = match consts.first() {
+    if let (Some(prints), Some(built)) = (&prints, &baseline.prints) {
+        let file = |code: &Code| match consts.first() {
             Some((_, constant)) if !texts.contains_key(&code.module) => constant.clone(),
             _ => code.module.clone(),
         };
-        if main {
+        if let Some((code, main)) = prints.started(built) {
+            if main {
+                let why = format!(
+                    "an edit changing `{}`, which `main` calls as the game's process starts",
+                    code.name
+                );
+                return Diff::Rebuild(file(code), why);
+            }
             let why = format!(
-                "an edit changing `{}`, which only `main` calls, as the game's process starts",
+                "an edit changing `{}`, which runs as the game starts, before the patch",
                 code.name
             );
-            return Diff::Rebuild(file, why);
+            restart.get_or_insert((file(code), why));
+        } else if restart.is_none()
+            && let Some((code, why)) = prints.retained(built)
+        {
+            restart = Some((
+                file(code),
+                format!("an edit affecting `{}`: {why}", code.name),
+            ));
         }
-        let why = format!(
-            "an edit changing `{}`, which only code that runs as the game starts calls, as a \
-             patch comes after",
-            code.name
+    } else if unreadable.is_none()
+        && let Some(file) = texts.keys().next()
+    {
+        return Diff::Rebuild(
+            file.clone(),
+            "a module gg can't read may hide a call".to_owned(),
         );
-        restart.get_or_insert((file, why));
     }
     match restart {
         Some((file, why)) => Diff::Restart(file, why, hashes, unreadable, prints, texts),
@@ -2884,7 +2897,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("gg-sources-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let write = writer(&root);
-        let game = "fn main() {\n    run(1);\n    title();\n}\n\nfn title() {\n    show(1);\n}\n\n\
+        let game = "fn main() {\n    title();\n}\n\nfn title() {\n    show(1);\n}\n\n\
                     fn run(_: u32) {\n    step(1);\n}\n\nimpl Layer for Game {\n    fn load(&mut \
                     self) {\n        paint(1);\n    }\n\n    fn attach(&mut self) {\n        \
                     spawn(1);\n    }\n}\n\nimpl Ticker for Play {\n    fn tick(&mut self) {\n        \
@@ -3001,8 +3014,7 @@ mod tests {
         // An edit in code only `main` reaches rebuilds, naming the function. It rebuilds even if
         // other things changed, because a restart in place doesn't run that code again.
         write("game/src/main.rs", &game.replace("show(1)", "show(55555)"));
-        let main_only = "an edit changing `title`, which only `main` calls, as the game's process \
-                         starts";
+        let main_only = "an edit changing `title`, which `main` calls as the game's process starts";
         assert!(matches!(now(), Diff::Rebuild(file, why) if file == main && why == main_only));
         let ship = game.replace("fn run(", "struct Ship;\n\nfn run(");
         write("game/src/main.rs", &ship.replace("show(1)", "show(666666)"));
@@ -3026,6 +3038,53 @@ mod tests {
         };
         assert_eq!(why, added);
         assert!(hashes.contains_key(&extra));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A cached pointer can still call the old function. A restart gives the ticker a new cache.
+    #[test]
+    fn a_cached_function_changes_by_restart_and_a_direct_call_by_patch() {
+        let root = std::env::temp_dir().join(format!("gg-callback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = writer(&root);
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let path = "game/src/main.rs";
+        let game = r#"
+struct Play { pace: Option<fn(f32) -> f32> }
+fn pace(v: f32) -> f32 { v * 2.0 }
+impl Ticker for Play {
+    fn tick(&mut self) {
+        let _ = self.pace.get_or_insert(pace)(1.0);
+    }
+}
+"#;
+        let edited = |game: &str| {
+            write(path, game);
+            let base = Baseline::new(&sources, None);
+            write(path, &game.replace("2.0", "3.25"));
+            diff(&sources, &base, &sources.scan(None), &Ran::new())
+        };
+        let Diff::Restart(file, why, ..) = edited(game) else {
+            panic!("a cached pointer needs a restart");
+        };
+        assert_eq!(file, root.join(path));
+        assert!(
+            why.contains("`pace`") && why.contains("function pointer"),
+            "{why}"
+        );
+        let direct = game.replace("self.pace.get_or_insert(pace)", "pace");
+        assert!(matches!(edited(&direct), Diff::Bodies(..)));
+        let hidden = direct.replace("v * 2.0", "(|| v * 2.0)()");
+        assert!(matches!(edited(&hidden), Diff::Restart(_, why, ..) if why.contains("layout")));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3211,8 +3270,7 @@ mod tests {
         // A constant used in a format string by a function only `main` reaches. It's named with
         // the constant's module, because the function's module is unedited.
         write("game/src/consts.rs", &consts.replace("Road", "Long road"));
-        let starts = "an edit changing `show`, which only `main` calls, as the game's process \
-                      starts";
+        let starts = "an edit changing `show`, which `main` calls as the game's process starts";
         assert!(matches!(now(), Diff::Rebuild(file, why) if file == path && why == starts));
         // A constant a type uses, which a restart in place carries.
         write("game/src/consts.rs", &consts.replace("3;", "12;"));

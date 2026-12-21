@@ -10,11 +10,12 @@ serves the tool API and applies each edit as it's saved:
 
 | Edit | What happens |
 |---|---|
-| Inside function bodies; functions added, removed or re-signed; `use`s; constants only bodies use | Patched in |
-| Anything else in the game's crate: types, fields, components, modules, code only `load` or `restored` reach | Restarted in place from a snapshot, in about a patch's time, if the app names its function (`App::hot`); in the editor too |
+| Regular function bodies, functions added, removed or re-signed, `use`s and constants only bodies use | Patched in |
+| Types, fields, components, modules, startup code, saved callbacks, trait dispatch or possible changes to closure, future or `impl Trait` layouts | Restarted in place from a snapshot if the app names its function (`App::hot`), in the editor too |
 | Code only `main` reaches, or anything outside the game's crate | Rebuilt and restarted from a snapshot, as after a crash or a hang |
-| Code reached only through the game's own trait objects or function pointers | Shows after `gg rebuild` |
 | Code only a layer's `attach` or `try_attach` reaches | Shows after `gg rebuild --fresh`, which starts the game afresh: `attach` builds the world, and restarts skip it |
+
+A restart from a snapshot keeps the world's edits. Layer fields and undo histories start over.
 
 For an edit across several files, run `gg hold` before the first save and `gg release` after the
 last. `gg run` then builds once for them all, and a half-done edit never restarts the game.
@@ -50,6 +51,9 @@ The game plays a copy of the world as edited.
 
 ## Calling `gg`
 
+- Give each agent its own name. Set `GG_AGENT` for its shell or use `gg --agent terrain wait`
+  and the same name on its other calls. Plain CLI calls share `gg`. An MCP session gets its own
+  name unless given one. Reuse its name in the shell to share undo, retries and `wait` results.
 - While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the installed `gg`.
   `cargo gg` would wait on the build's lock while `gg run` rebuilds the game or checks its tests,
   so keep `cargo gg` for what starts things.

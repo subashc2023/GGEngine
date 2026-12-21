@@ -57,9 +57,8 @@ jobs:
         include:
           # Hosted runners have no GPU. On Linux x86-64 the GPU tests and the headless runs below
           # run on lavapipe, Mesa's CPU Vulkan driver, from Debian trixie: Mesa 25.0, the first
-          # with Vulkan 1.4, and the validation layer 1.4.309. Elsewhere they're skipped: on ARM64
-          # too, as lavapipe takes most of a job's minutes, and the ARM64 jobs' tests check the
-          # simulations' hashes without it.
+          # with Vulkan 1.4, and the validation layer 1.4.309. Linux ARM64 runs a few of the
+          # same GPU tests after its gates. The full set takes most of a job's minutes.
           # `lint`: fmt, the clippies and the layering rules here alone, as they're alike on every
           # platform but in code built for one; Windows x86-64 runs the plain clippy for its own,
           # and macOS ARM64 runs a scoped clippy on the three crates with macOS code.
@@ -91,9 +90,7 @@ jobs:
         if: matrix.container
         run: |
           pkgs="ca-certificates curl g++ gcc git libasound2-dev libc6-dev libudev-dev pkgconf"
-          if [ -z "${GG_SKIP_GPU_TESTS:-}" ]; then
-            pkgs="$pkgs libvulkan1 mesa-vulkan-drivers vulkan-validationlayers"
-          fi
+          pkgs="$pkgs libvulkan1 mesa-vulkan-drivers vulkan-validationlayers"
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends $pkgs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,6 +146,17 @@ jobs:
       # gg-renderer's GPU tests, and runs gg-engine's clock-paced `net::` tests alone after.
       - run: cargo run --locked -p gg -- gates --tests --locked
         if: ${{ !matrix.part }}
+      # The same committed files must match the same stamps on every OS, including Windows.
+      - name: Check the showcase's art against its stamps
+        if: ${{ !matrix.part }}
+        run: cargo run --locked -p gg -- --project games/showcase art status --check
+      # Keep the rest of the ARM64 job CPU-only. Exercise readback, allocation failure and
+      # shading against Cycles under synchronization validation on this architecture too.
+      - name: Test rendering on Linux ARM64
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        env:
+          GG_SKIP_GPU_TESTS: ""
+        run: cargo test --locked -p gg-renderer --test gpu -- picks_answer world_oom the_rasters_lights_match_cycles
       # The container runs as root, so nobody exercises chmod 0o000.
       - name: Test permission-denial recovery as nobody
         if: matrix.lint == 'all'
@@ -412,64 +420,16 @@ jobs:
           if cargo gg ship probe; then exit 1; fi
           perl -pi -e 's/com\.example\./com.ggengine./' games/probe/project.ron
           cargo gg ship probe
-      # Hot reload end to end, as an agent uses it: `gg run` serves a game `gg new` made, headless
-      # on lavapipe; an edit inside a function body patches in, a field added to its layer restarts
-      # it in place, and the world keeps an edit made before both. Then the same restart embedded,
-      # as the editor runs its game, gg's stdin open until the end. dx builds the patches on Linux.
+      # The same test runs locally on macOS with gg's patch builder and on Windows with dx.
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: matrix.part == 'hot-reload'
         with:
           # The release of the root Cargo.toml's `subsecond`, which `gg run` checks dx against.
           tool: dioxus-cli@0.7.2
-      - name: Patch a running game, and restart it in place
+      # The temporary game shares the job's cache for dx's build of the engine.
+      - name: Check live edits by two agents, player movement and embedded restarts
         if: matrix.part == 'hot-reload'
-        # For the process substitution, which the container's sh, dash, can't make.
-        shell: bash
-        run: |
-          trap '[ -n "${run:-}" ] && kill "$run" 2>/dev/null || true' EXIT
-          cargo build -p gg --locked
-          cargo gg new probe
-          gg="$PWD/target/debug/gg"
-          main=games/probe/src/main.rs
-          log="$RUNNER_TEMP/run.jsonl"
-          "$gg" run probe -- --headless --real-time > >(tee "$log") &
-          run=$!
-          # dx's first build, every crate's with its flags, takes most of the job.
-          for _ in $(seq 1800); do
-            grep -q '"event":"serving"' "$log" && break
-            kill -0 "$run"
-            sleep 1
-          done
-          grep -q '"event":"serving"' "$log"
-          "$gg" set Player Player.speed 7
-          perl -pi -e 's/player\.speed \* Tick::SECONDS;/player.speed * Tick::SECONDS * 1.5;/' "$main"
-          # A substitution that no longer matches the template edits nothing: fail here, not at the wait.
-          grep -q 'Tick::SECONDS \* 1.5' "$main"
-          "$gg" wait | tee "$RUNNER_TEMP/patched.json"
-          grep -q '"event":"patched"' "$RUNNER_TEMP/patched.json"
-          perl -0pi -e 's/struct Game \{/struct Game {\n    _probe: u32,/; s/(uis: UiFolder::default\(\),)/$1\n            _probe: 0,/' "$main"
-          grep -q '_probe: 0,' "$main"
-          "$gg" wait | tee "$RUNNER_TEMP/restarted.json"
-          grep -q '"event":"restarted"' "$RUNNER_TEMP/restarted.json"
-          test "$("$gg" get Player Player.speed)" = 7.0
-          "$gg" quit
-          wait "$run"
-          embedded="$RUNNER_TEMP/embedded.jsonl"
-          "$gg" run probe --embedded < <(sleep 3600) > >(tee "$embedded") &
-          run=$!
-          for _ in $(seq 600); do
-            grep -q '"event":"serving"' "$embedded" && break
-            kill -0 "$run"
-            sleep 1
-          done
-          grep -q '"event":"serving"' "$embedded"
-          "$gg" set Player Player.speed 9
-          perl -0pi -e 's/    _probe: u32,/    _probe: u32,\n    _embedded: u32,/; s/(            _probe: 0,)/$1\n            _embedded: 0,/' "$main"
-          "$gg" wait | tee "$RUNNER_TEMP/embedded.json"
-          grep -q '"event":"restarted"' "$RUNNER_TEMP/embedded.json"
-          test "$("$gg" get Player Player.speed)" = 9.0
-          "$gg" quit
-          wait "$run"
+        run: CARGO_TARGET_DIR="$PWD/target" cargo test --locked -p gg --test hotpatch -- --ignored --nocapture
       # `gg new`'s games build against the engine as it is and run headless: nothing else compiles
       # its templates. First a game of its own, outside the workspace, against this checkout by its
       # path, made and checked with the gg built here, as an installed one does. It shares the

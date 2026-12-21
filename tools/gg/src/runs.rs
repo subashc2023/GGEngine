@@ -181,41 +181,87 @@ impl Asked {
     }
 }
 
-/// The file in which `wait` keeps when it last answered the run whose file is `told`.
-///
-/// The file holds `at`, the latest outcome `wait` listed, and `gg`, the run's process ID, so a file
-/// left over never reaches a later run.
-///
-/// What was answered can't live in a `wait`, because each `gg wait` is a process of its own, and
-/// `gg mcp`'s may outlive none of the game's runs. A `wait` can't add to the run's own file,
-/// because the run rewrites that file from its memory. This file sits beside the run's file, like
-/// the requests do, and belongs to the run too: it goes as the run ends.
-fn answered_path(told: &Path) -> PathBuf {
-    told.with_extension("answered")
+/// The last 256 named agents keep their place. An older one sees the latest events again.
+const MOST_AGENTS: usize = 256;
+
+/// Each `gg wait` is a new process. The run owns this file beside its own, which it rewrites
+/// from memory. Plain `gg` keeps its original fields. Named agents have their own in `agents`.
+fn answers(told: &Path, gg: u64) -> io::Result<Value> {
+    let text = fs::read_to_string(told.with_extension("answered"));
+    match text {
+        Ok(text) => {
+            if let Ok(read) = serde_json::from_str::<Value>(&text)
+                && read["gg"].as_u64() == Some(gg)
+            {
+                return Ok(read);
+            }
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        Err(_) => {}
+    }
+    Ok(json!({"gg": gg}))
 }
 
-/// What `wait` last answered of run `gg`, from the file at `told`.
-///
-/// Returns the `at` of the latest outcome `wait` listed, 0 if none. Also returns where its read of
-/// the game's log ended, as `logs` takes it (`run` and `from`), if it read one.
-fn answered(told: &Path, gg: u64) -> (u64, Option<Value>) {
-    let read = fs::read_to_string(answered_path(told));
-    let read = read
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .filter(|read| read["gg"].as_u64() == Some(gg));
-    let at = read.as_ref().and_then(|read| read["at"].as_u64());
-    let logs = read.and_then(|read| read.get("logs").filter(|logs| logs.is_object()).cloned());
-    (at.unwrap_or(0), logs)
+/// The latest outcome this agent saw and where it read the game's log to, if any.
+fn answered(told: &Path, gg: u64, client: &str) -> (u64, Option<Value>) {
+    let read = answers(told, gg).unwrap_or_default();
+    let cursor = if client == "gg" {
+        &read
+    } else {
+        let mut agents = read["agents"].as_array().into_iter().flatten();
+        let Some(cursor) = agents.find(|agent| agent["client"] == client) else {
+            return (0, None);
+        };
+        cursor
+    };
+    let logs = cursor.get("logs").filter(|logs| logs.is_object()).cloned();
+    (cursor["at"].as_u64().unwrap_or(0), logs)
 }
 
-/// Records that `wait` listed run `gg`'s outcomes up to `until`, and read the game's log up to
-/// `logs`. A write that fails lists them again next time.
-fn answer(told: &Path, gg: u64, until: u64, logs: Option<&Value>) {
-    write(
-        &answered_path(told),
-        &json!({"gg": gg, "at": until, "logs": logs}),
-    );
+/// Lock only while merging answers, never while waiting on the game. A failed write lists the
+/// events again. A slower call by the same agent mustn't move its place back.
+fn answer(told: &Path, gg: u64, client: &str, until: u64, logs: Option<&Value>) {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(told.with_extension("answered.lock"));
+    let Ok(lock) = lock else { return };
+    if lock.lock().is_err() {
+        return;
+    }
+    let Ok(mut saved) = answers(told, gg) else {
+        return;
+    };
+    let cursor = if client == "gg" {
+        &mut saved
+    } else {
+        if !saved["agents"].is_array() {
+            saved["agents"] = json!([]);
+        }
+        let agents = saved["agents"].as_array_mut().expect("array above");
+        let cursor = match agents.iter().position(|agent| agent["client"] == client) {
+            Some(at) => agents.remove(at),
+            None => json!({"client": client}),
+        };
+        agents.insert(0, cursor);
+        agents.truncate(MOST_AGENTS);
+        &mut agents[0]
+    };
+    let previous = cursor["at"].as_u64().unwrap_or(0);
+    cursor["at"] = json!(until.max(previous));
+    if let Some(logs) = logs {
+        let last = &cursor["logs"];
+        let newer = if last["run"] == logs["run"] {
+            last["from"].as_u64() < logs["from"].as_u64()
+        } else {
+            until >= previous
+        };
+        if newer {
+            cursor["logs"] = logs.clone();
+        }
+    }
+    write(&told.with_extension("answered"), &saved);
 }
 
 /// Milliseconds since the Unix epoch, the file's unit.
@@ -383,7 +429,8 @@ impl Drop for Told {
         ops::remove_if_present(&rebuild_path(&self.path, false));
         ops::remove_if_present(&rebuild_path(&self.path, true));
         ops::remove_if_present(&hold_path(&self.path));
-        ops::remove_if_present(&answered_path(&self.path));
+        ops::remove_if_present(&self.path.with_extension("answered"));
+        ops::remove_if_present(&self.path.with_extension("answered.lock"));
     }
 }
 
@@ -611,7 +658,7 @@ pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
         if let Some(waited) = waited(&told, asked) {
             let at = path(&target, told["package"].as_str().unwrap_or_default());
             let gg = told["gg"].as_u64().unwrap_or(0);
-            let (until, logs) = answered(&at, gg);
+            let (until, logs) = answered(&at, gg, &pick.client);
             let waited = match crashed_since(&told, until) {
                 Some(crash) => Err(crash),
                 None => waited,
@@ -918,7 +965,7 @@ fn looked(
     told["files_looked"] = json!(looked);
     let gg = told["gg"].as_u64().unwrap_or(0);
     let at = path(target, told["package"].as_str().unwrap_or_default());
-    let (until, logs) = answered(&at, gg);
+    let (until, logs) = answered(&at, gg, &pick.client);
     let params = match &logs {
         Some(logs) => json!({"level": "info", "from": logs["from"], "run": logs["run"]}),
         None => json!({"level": "info", "last": FILE_EVENTS_READ}),
@@ -927,7 +974,7 @@ fn looked(
     told["files"] = Value::Array(about_files(&events));
     let shown = listed(&mut told, until);
     let logs = read.as_ref().or(logs.as_ref());
-    answer(&at, gg, shown.until.unwrap_or(until), logs);
+    answer(&at, gg, &pick.client, shown.until.unwrap_or(until), logs);
     let mut tally = shown.warnings;
     // Peers' warnings are told apart by pid. The picked peer is the host unless `--pid` says.
     let pids = told["pids"].as_array().filter(|pids| pids.len() > 1);
@@ -1316,7 +1363,7 @@ fn answer_failed(pick: &Pick, at: &Path, gg: u64, told: &Value, until: u64, logs
         Some(json!({"run": read.run, "from": read.next}))
     });
     let until = latest.unwrap_or(until).max(until);
-    answer(at, gg, until, read.as_ref().or(logs.as_ref()));
+    answer(at, gg, &pick.client, until, read.as_ref().or(logs.as_ref()));
 }
 
 #[cfg(test)]
@@ -1459,7 +1506,11 @@ mod tests {
         until_told(&dir, &manifest, "running");
         let read = runs_in(&dir, Some(&manifest));
         let other = runs_in(&dir, Some(&dir.join("other.ron")));
+        answer(&at, 7, "art", 1200, None);
+        assert_eq!(answered(&at, 7, "art"), (1200, None));
         drop(told);
+        assert!(!at.with_extension("answered").exists());
+        assert!(!at.with_extension("answered.lock").exists());
         let gone = at.exists();
         let stale = json!({"gg": 8, "state": "running", "updated": 1});
         fs::write(path(&dir, "foxball"), stale.to_string()).expect("written");
@@ -1543,9 +1594,9 @@ mod tests {
         let mut told = json!({"gg": 7, "reloads": [rebuilt, patched(250)]});
         let wait = |told: &Value| {
             let mut told = told.clone();
-            let (until, logs) = answered(&at, 7);
+            let (until, logs) = answered(&at, 7, "gg");
             let shown = listed(&mut told, until);
-            answer(&at, 7, shown.until.unwrap_or(until), logs.as_ref());
+            answer(&at, 7, "gg", shown.until.unwrap_or(until), logs.as_ref());
             let events = told["reloads"].as_array().expect("reloads").iter();
             let events = events.map(|outcome| outcome["event"].as_str().unwrap().to_owned());
             (
@@ -1562,13 +1613,49 @@ mod tests {
         let (second, ..) = wait(&told);
         assert_eq!(second, ["patch_failed"], "the second alone");
         // Another run's answer isn't this run's.
-        assert_eq!(answered(&at, 8), (0, None));
-        assert_eq!(answered(&at, 7), (300, None));
+        assert_eq!(answered(&at, 8, "gg"), (0, None));
+        assert_eq!(answered(&at, 7, "gg"), (300, None));
         // Where the game's log was read to, for the next wait to list file events since.
         let logs = json!({"run": 5, "from": 42});
-        answer(&at, 7, 300, Some(&logs));
-        assert_eq!(answered(&at, 7), (300, Some(logs)));
-        assert_eq!(answered(&at, 8), (0, None));
+        answer(&at, 7, "gg", 300, Some(&logs));
+        assert_eq!(answered(&at, 7, "gg"), (300, Some(logs)));
+        assert_eq!(answered(&at, 8, "gg"), (0, None));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Each agent sees all the outcomes and file events since its own answer, even when two
+    /// finish together or a slower call by the same agent finishes last.
+    #[test]
+    fn waits_keep_each_agents_place_in_reloads_and_logs() {
+        let dir = std::env::temp_dir().join(format!("gg-agents-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a directory");
+        let at = path(&dir, "shards");
+        let logs = |from| json!({"run": 3, "from": from});
+        let old = json!({"gg": 7, "at": 10, "logs": logs(1)});
+        fs::write(at.with_extension("answered"), old.to_string()).expect("plain gg");
+        assert_eq!(answered(&at, 7, "art"), (0, None));
+        let agents = [("art", 30), ("Art", 45), ("game", 50)];
+        let together = std::sync::Barrier::new(agents.len());
+        thread::scope(|scope| {
+            let at = &at;
+            let together = &together;
+            for (client, until) in agents {
+                scope.spawn(move || {
+                    together.wait();
+                    answer(at, 7, client, until, Some(&logs(until)));
+                });
+            }
+        });
+        answer(&at, 7, "game", 20, Some(&logs(15)));
+        for (client, until) in agents {
+            assert_eq!(answered(&at, 7, client), (until, Some(logs(until))));
+            assert_eq!(answered(&at, 8, client), (0, None));
+        }
+        assert_eq!(answered(&at, 7, "gg"), (10, Some(logs(1))));
+        // A restarted game gives its log new numbers even if no patch was listed.
+        let next = json!({"run": 4, "from": 1});
+        answer(&at, 7, "game", 50, Some(&next));
+        assert_eq!(answered(&at, 7, "game"), (50, Some(next)));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2190,8 +2277,11 @@ mod tests {
         fs::create_dir_all(&dir).expect("a directory");
         let at = path(&dir, "crashes");
         let nowhere = Path::new(env!("CARGO_MANIFEST_DIR")).join("project.ron");
-        answer_failed(&pick(Some(nowhere)), &at, 7, &told, 0, None);
-        let (until, _) = answered(&at, 7);
+        let mut client = pick(Some(nowhere));
+        client.client = "art".to_owned();
+        answer_failed(&client, &at, 7, &told, 0, None);
+        let (until, _) = answered(&at, 7, "art");
+        assert_eq!(answered(&at, 7, "gg"), (0, None));
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(until, 20);
         // A hang tells where its stacks went, and a run that waits says why.

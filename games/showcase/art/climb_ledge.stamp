@@ -6,9 +6,9 @@
   },
   "outputs": {
     "art/.climb_ledge/ledge.glb": "fb935d85192a30fbf4a9cfdafb9138e0447abd91b9a92d85d5d5e7d5151058ee",
-    "textures/climb_ledge_baked.normal.png": "4d7747e04b93be6baf571fcbc435e555e02203e0d50e5c2db6867336a2ea7f9c",
-    "textures/climb_ledge_baked.png": "bfa15ccdc5b3bd332bc21f2eaa6f1a2f7786873473b23da00b4fe8afe0c0a988",
+    "textures/climb_ledge_baked.normal.png": "ffa05583f3ef44cb5bc424800254267d6b8cad58015258b5706a8394d069ffe6",
+    "textures/climb_ledge_baked.png": "2e5f752a354ce04f13270e8050323e47a4664d7912db8a2729432f296c4cf4eb",
     "textures/climb_ledge_baked.sheet": "025e7b68abeeebd923ef7b4144cbe19ffee8ced45926bc1fddf7dccaaea1cea3",
-    "textures/climb_ledge_baked.surface.png": "ea0657d34e68b96f798b23ee3c2ce99c946ab05298bacd92af5808fc05ce2959"
+    "textures/climb_ledge_baked.surface.png": "077a8c0e9a3e8d4a97b7aef18b5decb2da2bd0583670881318fd809bb3cec970"
   }
 }

@@ -6,6 +6,7 @@
 //! reads them, and [`parse`] makes the command's arguments into them.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     io::{BufRead as _, BufReader, Read as _, Write as _},
     path::{Path, PathBuf},
@@ -15,7 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use gg_api::{Failure, Look, Project};
@@ -62,10 +63,10 @@ pub enum Art {
     Bake(Baking),
     /// Lints models.
     Lint(Vec<PathBuf>),
-    /// The states of recipes `names`, or of every one, of the project whose manifest is
-    /// `manifest`.
+    /// The states of the named recipes, or all of them. With `check`, each must be fresh.
     Status {
         names: Vec<String>,
+        check: bool,
         manifest: Option<PathBuf>,
     },
     /// Builds recipes `names`, or every one not fresh, of the project whose manifest is
@@ -129,8 +130,8 @@ const USAGE: &str = "art up [N] [--tag NAME] | art ls | art down [PORT...] | art
                      [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep] | art look \
                      [NAME] | art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions \
                      N] [--gutter PX] [--columns N] [--no-shadow] | art lint MODEL... | art \
-                     status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S] | art craft \
-                     APP tools|commands [FILTER]|call TOOL [JSON]|run STEPS.json [--images DIR] \
+                     status [RECIPE...] [--check] | art build [RECIPE...] [--force] [--timeout S] \
+                     | art craft APP tools|commands [FILTER]|call TOOL [JSON]|run STEPS.json [--images DIR] \
                      [--timeout S] | art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] \
                      [--colors N] [--outline #RRGGBB] [--normals N] [--inexact]";
 
@@ -148,7 +149,7 @@ enum Given {
 }
 
 /// Each action's options: the action, the flag, and the `art` tool's argument it gives.
-const OPTIONS: [(&str, &str, &str, Given); 22] = [
+const OPTIONS: [(&str, &str, &str, Given); 23] = [
     ("up", "--tag", "tag", Given::Text),
     ("run", "--code", "code", Given::Text),
     ("run", "--args", "args", Given::Json),
@@ -162,6 +163,7 @@ const OPTIONS: [(&str, &str, &str, Given); 22] = [
     ("bake", "--gutter", "gutter", Given::Number),
     ("bake", "--columns", "columns", Given::Number),
     ("bake", "--no-shadow", "shadow", Given::Switch(false)),
+    ("status", "--check", "check", Given::Switch(true)),
     ("build", "--force", "force", Given::Switch(true)),
     ("build", "--timeout", "timeout_s", Given::Number),
     ("craft", "--timeout", "timeout_s", Given::Number),
@@ -296,6 +298,7 @@ pub fn properties() -> Value {
         "columns": {"type": "integer", "minimum": 0},
         "shadow": {"type": "boolean", "description": "Draw a shadow sheet (true)"},
         "recipes": {"type": "array", "items": {"type": "string"}, "description": "Recipes' names"},
+        "check": {"type": "boolean", "description": "Fail status if any recipe isn't fresh"},
         "force": {"type": "boolean"},
         "app": {"type": "string", "enum": ["photocraft", "vectorcraft", "anicraft"]},
         "steps": {"type": "array", "items": {"type": "object"}, "description": "Craft steps: {tool, args}"},
@@ -413,9 +416,11 @@ pub fn from_arguments(
         "lint" => Art::Lint(paths(take(&mut arguments, "models"), "models")?),
         "status" => {
             let names = names(take(&mut arguments, "recipes"))?;
+            let check = optional_bool(take(&mut arguments, "check"), "check", false)?;
             no_extra(&arguments)?;
             Art::Status {
                 names,
+                check,
                 manifest: Some(project_of(manifest)?),
             }
         }
@@ -699,7 +704,11 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             });
             Ok(Value::Array(linted.collect::<Result<_, Failure>>()?))
         }
-        Art::Status { names, manifest } => {
+        Art::Status {
+            names,
+            check,
+            manifest,
+        } => {
             let place = place_of(manifest.as_deref())?;
             let names = if names.is_empty() {
                 place.names()?
@@ -709,13 +718,26 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
                 }
                 names.clone()
             };
-            let states = names.iter().map(|name| {
-                let mut shown = serde_json::to_value(recipe::status(&place, name)?)
-                    .expect("a state serializes");
+            let mut states = Vec::with_capacity(names.len());
+            let mut issues = Vec::new();
+            for name in &names {
+                let state = recipe::status(&place, name)?;
+                let mut shown = serde_json::to_value(&state).expect("a state serializes");
+                if *check && state != recipe::State::Fresh {
+                    let label = shown["state"].as_str().expect("a state's tag");
+                    issues.push(format!("{name} ({label})"));
+                }
                 shown["recipe"] = json!(name);
-                Ok(shown)
-            });
-            Ok(Value::Array(states.collect::<Result<_, Failure>>()?))
+                states.push(shown);
+            }
+            if !issues.is_empty() {
+                let message = format!(
+                    "Run `gg art status` to see which files need attention for {}.",
+                    issues.join(", ")
+                );
+                return Err(Failure::new(codes::ART_STALE, message));
+            }
+            Ok(Value::Array(states))
         }
         Art::Build {
             names,
@@ -1048,7 +1070,6 @@ fn build_one(
 ) -> Result<Value, Failure> {
     let start = Instant::now();
     recipe::check_name(name)?;
-    let recipe = Recipe::read(&place.recipe(name)?)?;
     match recipe::status(place, name)? {
         recipe::State::Fresh if !force => return Ok(json!({"recipe": name, "state": "fresh"})),
         recipe::State::Edited { outputs } if !force => {
@@ -1060,7 +1081,7 @@ fn build_one(
         }
         _ => {}
     }
-    let inputs = Stamp::hashes(place, &place.inputs(name, &recipe))?;
+    let (recipe, inputs) = place.build_inputs(name)?;
     let (mut outputs, mut warnings) = (Vec::new(), Vec::new());
     if let Some(blender) = &recipe.blender {
         let writes: Vec<PathBuf> = blender
@@ -1276,18 +1297,17 @@ impl Drop for WatcherDone {
 /// Dropping the returned [`ArtWatch`] stops and joins the watcher thread, detaching after
 /// [`WATCH_STOP_TIMEOUT`] if a build is mid-flight.
 pub fn watch(dir: PathBuf) -> ArtWatch {
+    // Take the first scan before returning, so a save as the thread starts is seen.
+    let recipes = Place::of(&dir).map(RecipeWatch::new);
     let stop = Arc::new(AtomicBool::new(false));
     let done = Arc::new((Mutex::new(false), Condvar::new()));
     let stopping = Arc::clone(&stop);
     let exiting = Arc::clone(&done);
     let thread = thread::spawn(move || {
         let _done = WatcherDone(Arc::clone(&exiting));
-        let Ok(place) = Place::of(&dir) else {
+        let Ok(mut recipes) = recipes else {
             return;
         };
-        let mut seen = watched(&place);
-        let mut pending: Vec<String> = Vec::new();
-        let mut since = Instant::now();
         while !stopping.load(Ordering::Acquire) {
             let (lock, cvar) = &*exiting;
             let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1297,31 +1317,12 @@ pub fn watch(dir: PathBuf) -> ArtWatch {
                 })
                 .unwrap_or_else(PoisonError::into_inner);
             drop(guard);
-            if stopping.load(Ordering::Acquire) {
-                return;
-            }
-            let now = watched(&place);
-            if now != seen {
-                for (name, files) in &now {
-                    let was = seen.iter().find(|(seen, _)| seen == name);
-                    if was.is_none_or(|(_, was)| was != files) && !pending.contains(name) {
-                        pending.push(name.clone());
-                    }
-                }
-                (seen, since) = (now, Instant::now());
-                continue;
-            }
-            if pending.is_empty() || since.elapsed() < Duration::from_millis(300) {
-                continue;
-            }
-            for name in std::mem::take(&mut pending) {
-                if stopping.load(Ordering::Acquire) {
-                    return;
-                }
-                let names = [name.clone()];
+            while !stopping.load(Ordering::Acquire)
+                && let Some(name) = recipes.ready(Instant::now())
+            {
                 match build_all_until(
-                    &place,
-                    &names,
+                    &recipes.place,
+                    std::slice::from_ref(&name),
                     false,
                     Duration::from_secs(RUN_TIMEOUT_S),
                     Some(&stopping),
@@ -1342,10 +1343,6 @@ pub fn watch(dir: PathBuf) -> ArtWatch {
                     }
                 }
             }
-            if stopping.load(Ordering::Acquire) {
-                return;
-            }
-            seen = watched(&place);
         }
     });
     ArtWatch {
@@ -1355,16 +1352,48 @@ pub fn watch(dir: PathBuf) -> ArtWatch {
     }
 }
 
-/// Each recipe of `place`, and when each file it reads was last written and its length.
-type Watched = Vec<(String, Vec<(String, Option<(SystemTime, u64)>)>)>;
+type Watched = BTreeMap<String, Vec<(String, crate::run::Stamp)>>;
 
-fn watched(place: &Place) -> Watched {
-    let stamp = |path: &Path| {
-        let meta = std::fs::metadata(path).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
-    };
-    let names = place.names().unwrap_or_default();
-    names
+struct RecipeWatch {
+    place: Place,
+    seen: Watched,
+    pending: BTreeMap<String, Instant>,
+}
+
+impl RecipeWatch {
+    fn new(place: Place) -> Self {
+        Self {
+            seen: watched(&place).unwrap_or_default(),
+            place,
+            pending: BTreeMap::new(),
+        }
+    }
+
+    /// Take one quiet recipe per scan. While it builds, its own inputs can change again,
+    /// and its outputs can be another recipe's inputs.
+    fn ready(&mut self, now: Instant) -> Option<String> {
+        let files = watched(&self.place)?;
+        if files != self.seen {
+            self.pending.retain(|name, _| files.contains_key(name));
+            for (name, inputs) in &files {
+                if self.seen.get(name) != Some(inputs) {
+                    self.pending.insert(name.clone(), now);
+                }
+            }
+            self.seen = files;
+        }
+        self.pending
+            .extract_if(.., |_, since| {
+                now.duration_since(*since) >= Duration::from_millis(300)
+            })
+            .next()
+            .map(|(name, _)| name)
+    }
+}
+
+fn watched(place: &Place) -> Option<Watched> {
+    let names = place.names().ok()?;
+    let seen = names
         .into_iter()
         .map(|name| {
             let files = match place.recipe(&name).and_then(|path| Recipe::read(&path)) {
@@ -1372,12 +1401,15 @@ fn watched(place: &Place) -> Watched {
                 Err(_) => vec![format!("{}/{name}.{}", recipe::FOLDER, recipe::EXTENSION)],
             };
             let stamps = files.into_iter().map(|file| {
-                let at = stamp(&place.project.join(&file));
+                let at = std::fs::metadata(place.project.join(&file))
+                    .ok()
+                    .and_then(crate::run::stamped);
                 (file, at)
             });
             (name, stamps.collect())
         })
-        .collect()
+        .collect();
+    Some(seen)
 }
 
 /// The manifest of the project, which recipes need.
@@ -1833,6 +1865,7 @@ mod tests {
         ] {
             let err = art(&Art::Status {
                 names: vec![bad.to_owned()],
+                check: false,
                 manifest: Some(manifest.clone()),
             })
             .expect_err(bad);
@@ -1843,6 +1876,110 @@ mod tests {
             assert_eq!(err.code, gg_art::codes::RECIPE_BAD.as_str(), "{bad:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn project(name: &str) -> Place {
+        let dir = std::env::temp_dir().join(format!("gg-art-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets/models")).expect("assets");
+        let project = r#"(
+            game: "fixture", assets: "assets",
+            scenes: ["assets/scenes"], start: "assets/scenes/main.ron",
+        )"#;
+        std::fs::write(dir.join(Project::FILE), project).expect("manifest");
+        Place::of(&dir).expect("project")
+    }
+
+    const MODEL: &str = r#"(blender: Some((script: "rock.py", writes: ["models/rock.glb"])))"#;
+    const SHEET: &str =
+        r#"(bake: Some((models: ["models/rock.glb"], sheet: "rock", look: "iso")))"#;
+
+    #[test]
+    fn status_checks_the_named_recipes_and_build_protects_edits() {
+        let place = project("check");
+        let dir = place.project.to_str().expect("project path");
+        let check = parsed(&["status", "--check", "--project", dir]).expect("check");
+        let status = parsed(&["status", "--project", dir]).expect("status");
+        std::fs::create_dir_all(place.folder()).expect("art");
+        std::fs::write(place.folder().join("model.art"), MODEL).expect("model recipe");
+        std::fs::write(place.folder().join("rock.py"), "pass").expect("script");
+        let model = place.asset("models/rock.glb");
+        std::fs::write(&model, "baked").expect("output");
+        let stamp = Stamp {
+            inputs: Stamp::hashes(&place, &["art/model.art".into(), "art/rock.py".into()])
+                .expect("inputs"),
+            outputs: Stamp::hashes(&place, &["assets/models/rock.glb".into()]).expect("output"),
+        };
+        stamp.write(&place, "model").expect("stamp");
+        assert_eq!(
+            art(&check),
+            Ok(json!([{"recipe": "model", "state": "fresh"}]))
+        );
+
+        std::fs::write(place.folder().join("sheet.art"), SHEET).expect("sheet recipe");
+        let tool = from_arguments(
+            json!({"action": "status", "check": true, "recipes": ["model"]})
+                .as_object()
+                .expect("arguments")
+                .clone(),
+            Some(&place.project.join(Project::FILE)),
+            Duration::ZERO,
+        )
+        .expect("tool");
+        assert!(art(&tool).is_ok(), "only the model was requested");
+        std::fs::write(place.folder().join("rock.py"), "# changed").expect("edit");
+        let failure = art(&check).expect_err("two recipes to build");
+        assert_eq!(failure.code, codes::ART_STALE.as_str());
+        assert!(failure.message.contains("model (stale)"));
+        assert!(failure.message.contains("sheet (unbuilt)"));
+        assert_eq!(
+            art(&status).expect("states")[0]["changed"],
+            json!(["art/rock.py"])
+        );
+        std::fs::write(&model, "painted").expect("hand edit");
+        let failure = art(&tool).expect_err("edited output");
+        assert_eq!(failure.code, codes::ART_STALE.as_str());
+        assert!(failure.message.contains("model (edited)"));
+        let failure = build_all(&place, &[], false, Duration::ZERO).expect_err("refused");
+        assert_eq!(failure.code, codes::ART_EDITED.as_str());
+        assert_eq!(std::fs::read_to_string(&model).expect("kept"), "painted");
+        let _ = std::fs::remove_dir_all(&place.project);
+    }
+
+    #[test]
+    fn a_bake_queues_saves_during_its_run_and_changes_to_its_dependents() {
+        let place = project("queue");
+        let mut recipes = RecipeWatch::new(place.clone());
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        std::fs::create_dir_all(place.folder()).expect("first art in the project");
+        std::fs::write(place.folder().join("model.art"), MODEL).expect("model recipe");
+        std::fs::write(place.folder().join("sheet.art"), SHEET).expect("sheet recipe");
+        let script = place.folder().join("rock.py");
+        let model = place.asset("models/rock.glb");
+        std::fs::write(&script, "pass").expect("script");
+        assert_eq!(recipes.ready(at(0)), None);
+        assert_eq!(recipes.ready(at(300)).as_deref(), Some("model"));
+        assert_eq!(recipes.ready(at(300)).as_deref(), Some("sheet"));
+        assert_eq!(recipes.ready(at(600)), None);
+
+        std::fs::write(&script, "# change").expect("first save");
+        assert_eq!(recipes.ready(at(700)), None);
+        assert_eq!(recipes.ready(at(1000)).as_deref(), Some("model"));
+        // The script changes again while Blender is busy. Its output feeds the sheet.
+        std::fs::write(&script, "# changed again").expect("second save");
+        std::fs::write(&model, "a new model").expect("output");
+        let removed = place.folder().join("temporary.art");
+        std::fs::write(&removed, SHEET).expect("another recipe");
+        assert_eq!(recipes.ready(at(6000)), None);
+        std::fs::remove_file(removed).expect("removed before building");
+        std::fs::write(&model, "a newer model").expect("another save");
+        assert_eq!(recipes.ready(at(6200)), None);
+        assert_eq!(recipes.ready(at(6300)).as_deref(), Some("model"));
+        assert_eq!(recipes.ready(at(6499)), None);
+        assert_eq!(recipes.ready(at(6500)).as_deref(), Some("sheet"));
+        assert_eq!(recipes.ready(at(7000)), None);
+        let _ = std::fs::remove_dir_all(&place.project);
     }
 
     /// Dropping [`ArtWatch`] signals the watcher thread to stop and joins it promptly.
@@ -1990,6 +2127,7 @@ mod tests {
             json!({"action": "look", "name": 42}),
             json!({"action": "bake", "models": ["a.glb"], "sheet": "s", "look": "iso", "shadow": "false"}),
             json!({"action": "build", "force": "yes"}),
+            json!({"action": "status", "check": "yes"}),
             json!({"action": "craft", "app": "anicraft", "list": "commands", "filter": 7}),
             json!({"action": "craft", "app": "anicraft", "steps": "not-array"}),
             json!({"action": "craft", "app": "anicraft", "list": 42}),

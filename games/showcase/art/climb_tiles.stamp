@@ -25,9 +25,9 @@
     "art/.climb_tiles/stone_13.glb": "ede07540d991ec48c45febc2db88ff58ebe4c08f0a57ded79f65dac8531e27f1",
     "art/.climb_tiles/stone_14.glb": "3f050b55ac2d7142c2256fb04ee0872685425f6315c66f63f6b42923a1dcfaf5",
     "art/.climb_tiles/stone_15.glb": "26a15b29a2d761d790147c30ab0ec0ec4fca3e8b2961dccf28f69fbe639d5e32",
-    "textures/climb_tiles_baked.normal.png": "f9fd5e133973b807e375b70e51e368fb7ee0e28f806b0b2e31807fe78ffe8da1",
-    "textures/climb_tiles_baked.png": "a730fb98c22ae06522d2a84648323c2f7a149a2359ad704d1cca5d3527a41522",
+    "textures/climb_tiles_baked.normal.png": "7aa6fee561dac4e921bdfca7cd1989a9104a8f0f0b0fc2334210f384a0319ed5",
+    "textures/climb_tiles_baked.png": "08b414660e30cd67d535cc781406f43cd9df54f32fd77a95a28a7aa2efe09609",
     "textures/climb_tiles_baked.sheet": "3f9496bdfd5412d5a9feedd675d8381cd387456edbdc9cc10beb117890f124bd",
-    "textures/climb_tiles_baked.surface.png": "2631d560a678335802d4046abd7c170308c36960b1ce86a2362cf42775406074"
+    "textures/climb_tiles_baked.surface.png": "9cc11fb1640b38858c9561662a25209d7c4a4ad94cbb5257dd3b57b05d99d2a2"
   }
 }

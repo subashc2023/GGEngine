@@ -119,6 +119,8 @@ gg_diag::codes! {
     ART_COOK = "art.cook";
     /// A recipe's outputs changed since it built them, so it won't overwrite them.
     ART_EDITED = "art.edited";
+    /// At least one recipe checked by `gg art status --check` isn't fresh.
+    ART_STALE = "art.stale";
     /// A recipe's script didn't write a file it lists.
     ART_UNWRITTEN = "art.unwritten";
     /// A model a recipe wrote has lint errors.

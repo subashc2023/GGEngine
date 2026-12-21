@@ -1,11 +1,8 @@
-//! gg's own patches on macOS, end to end, as an agent uses them: `gg run` serves a game `gg new`
-//! made, headless; an edit inside a function body is patched in by gg's builder (hotpatch.rs), and
-//! the world keeps a value set before it.
+//! Hot reload through the CLI, including the game's response to the same input after each save.
 //!
-//! CI's hot-reload job checks the same on Linux, where dx builds the patches. This test is ignored
-//! by default: run it with `cargo test -p gg --test hotpatch -- --ignored --nocapture`.
+//! Run with `cargo test -p gg --test hotpatch -- --ignored --nocapture`. CI does so on Linux.
+//! Linux and Windows need dx. On macOS set `GG_DX_PATCHES=1` to test dx alongside gg's builder.
 
-#![cfg(target_os = "macos")]
 #![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 use std::fs;
@@ -15,14 +12,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 const GG: &str = env!("CARGO_BIN_EXE_gg");
 
-/// How long the first build may take: every crate of the engine, with dx's flags.
+/// How long the first build may take with dx's flags on a cold cache.
 const BUILD: Duration = Duration::from_secs(3600);
-
-/// The template's line that moves the player, and the same line edited inside its body.
-const MOVES: &str = "player.speed * Tick::SECONDS;";
-const EDITED: &str = "player.speed * Tick::SECONDS * 1.5;";
 
 /// `gg run`, ended when dropped, so its game ends too however the test ends.
 struct Running(Child);
@@ -34,22 +29,13 @@ impl Drop for Running {
     }
 }
 
-/// `gg` with `args` in `dir`, building in the game's own target directory and with gg's patches.
 fn gg(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(GG);
-    command
-        .args(args)
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("GG_DX_PATCHES");
+    command.args(args).current_dir(dir).env_remove("GG_AGENT");
     command
 }
 
-/// What `gg ARGS` prints, run in `dir`.
-///
-/// # Panics
-///
-/// - If gg fails, with what it printed.
+#[track_caller]
 fn printed(dir: &Path, args: &[&str]) -> String {
     let output = gg(dir, args).output().expect("gg runs");
     let (stdout, stderr) = (
@@ -60,82 +46,216 @@ fn printed(dir: &Path, args: &[&str]) -> String {
     stdout.trim().to_owned()
 }
 
-#[test]
-#[ignore = "builds a `gg new` game and every engine crate from scratch, for minutes, and needs \
-            macOS and a Vulkan driver"]
-fn a_body_edit_is_patched_in_and_the_world_keeps_a_value_set_before_it() {
-    let started = Instant::now();
-    // Outside the engine's workspace, so the game is a workspace of its own.
-    let root = std::env::temp_dir().join(format!("gg-hotpatch-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("a folder");
-    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let engine = engine.canonicalize().expect("the engine's checkout");
-    let engine = engine.to_str().expect("a UTF-8 path");
-    printed(&root, &["new", "probe", "--engine", engine]);
-    let game = root.join("probe");
-    let main = game.join("src/main.rs");
+#[track_caller]
+fn refused(dir: &Path, args: &[&str], code: &str) {
+    let output = gg(dir, args).output().expect("gg runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "gg {args:?} succeeded");
+    let mut errors = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    assert!(
+        errors.any(|v| v["error"]["code"] == code),
+        "gg {args:?}: {stderr}"
+    );
+}
 
-    // gg's events on stdout, a line each; cargo's and the game's output in a file.
-    let log = root.join("run.log");
-    let mut run = gg(&game, &["run", "--", "--headless", "--real-time"]);
-    let stderr = fs::File::create(&log).expect("a log");
-    run.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(stderr);
-    let mut run = Running(run.spawn().expect("`gg run` starts"));
-    let stdout = run.0.stdout.take().expect("piped");
-    let (events, received) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if events.send(line).is_err() {
-                break;
+impl Running {
+    fn start(game: &Path, args: &[&str]) -> Self {
+        // The editor keeps stdin open while its embedded game runs.
+        let mut command = gg(game, args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut run = Self(command.spawn().expect("`gg run` starts"));
+        let stdout = run.0.stdout.take().expect("piped");
+        let (events, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Keep draining stdout after startup so the supervisor can always write its events.
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                println!("{line}");
+                let _ = events.send(line);
             }
-        }
-    });
-    let until = |event: &str, within: Duration| {
-        let event = format!("\"event\":\"{event}\"");
-        let deadline = Instant::now() + within;
+        });
+        let deadline = Instant::now() + BUILD;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let line = received.recv_timeout(left).unwrap_or_else(|error| {
-                panic!("no {event} ({error}); the build's and game's output is in {log:?}")
-            });
-            for refused in ["build_failed", "patches_off", "crashed", "hung"] {
-                let refused = format!("\"event\":\"{refused}\"");
-                assert!(!line.contains(&refused), "{line}; output in {log:?}");
-            }
-            if line.contains(&event) {
-                return line;
+            let line = received.recv_timeout(left).expect("the game serves");
+            let event: Value = serde_json::from_str(&line).expect("a run event");
+            match event["event"].as_str() {
+                Some("serving") => return run,
+                Some("build_failed" | "patches_off" | "crashed" | "hung") => panic!("{event}"),
+                _ => {}
             }
         }
-    };
-    until("serving", BUILD);
-    let built = started.elapsed();
-
-    printed(&game, &["set", "Player", "Player.speed", "7"]);
-    let text = fs::read_to_string(&main).expect("the game's main.rs");
-    assert!(text.contains(MOVES), "the template moves the player so");
-    fs::write(&main, text.replace(MOVES, EDITED)).expect("edited");
-    let waited = printed(&game, &["wait"]);
-    let told: serde_json::Value = serde_json::from_str(&waited).expect("JSON");
-    let reloads = told["reloads"].as_array().expect("reloads");
-    let patched = reloads.iter().find(|reload| reload["event"] == "patched");
-    let patched = patched.unwrap_or_else(|| panic!("a patch: {waited}"));
-    assert_eq!(printed(&game, &["get", "Player", "Player.speed"]), "7.0");
-
-    printed(&game, &["quit"]);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while run.0.try_wait().expect("waited").is_none() {
-        assert!(Instant::now() < deadline, "`gg run` ends after `gg quit`");
-        std::thread::sleep(Duration::from_millis(100));
     }
-    println!(
-        "built and serving in {} s; patched in {} ms ({} ms building it); {} s in all",
-        built.as_secs(),
-        patched["saved_ms"],
-        patched["build_ms"],
-        started.elapsed().as_secs()
+
+    fn quit(mut self, game: &Path) {
+        printed(game, &["quit"]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.0.try_wait().expect("waited") {
+                assert!(status.success(), "`gg run` exited with {status}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "`gg run` ends after `gg quit`");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+#[track_caller]
+fn edit(game: &Path, changes: &[(&str, &str)]) {
+    let main = game.join("src/main.rs");
+    let mut text = fs::read_to_string(&main).expect("the game's main.rs");
+    for &(before, after) in changes {
+        assert_eq!(text.matches(before).count(), 1, "{before} in the template");
+        text = text.replace(before, after);
+    }
+    fs::write(main, text).expect("edited");
+}
+
+#[track_caller]
+fn wait(game: &Path, agent: &str, expected: &[&str]) -> Value {
+    let told = printed(game, &["--agent", agent, "wait"]);
+    let told: Value = serde_json::from_str(&told).expect("JSON");
+    let events: Vec<_> = told["reloads"]
+        .as_array()
+        .expect("reloads")
+        .iter()
+        .map(|reload| reload["event"].as_str().expect("event"))
+        .collect();
+    assert_eq!(events, expected, "{agent} saw {told}");
+    told
+}
+
+/// At speed 7, holding right for 16 of the 64 ticks per second moves 1.75 units per multiplier.
+#[track_caller]
+fn steer(game: &Path, from: f64, multiplier: f64) -> f64 {
+    let x = || {
+        printed(game, &["get", "Player", "Transform.translation.x"])
+            .parse::<f64>()
+            .expect("the player's x")
+    };
+    assert_eq!(printed(game, &["get", "Player", "Player.speed"]), "7.0");
+    assert_eq!(x(), from, "the world keeps its position");
+    let right = r#"[{"action":{"name":"Steer","value":[1,0]}}]"#;
+    printed(game, &["input", "--hold", "16", right]);
+    let to = from + 1.75 * multiplier;
+    assert_eq!(x(), to, "the edited code moved the player");
+    to
+}
+
+#[test]
+#[ignore = "builds a new game, needs Vulkan and on Linux and Windows dx"]
+fn patches_and_restarts_change_play_and_keep_the_world() {
+    let root = std::env::temp_dir().join(format!("gg-hotpatch-{}", std::process::id()));
+    fs::create_dir(&root).expect("a new folder");
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    printed(
+        &root,
+        &["new", "probe", "--engine", engine.to_str().unwrap()],
     );
+    let game = root.join("probe");
+
+    let run = Running::start(
+        &game,
+        &[
+            "run",
+            "--",
+            "--headless",
+            "--real-time",
+            "--size",
+            "320x180",
+        ],
+    );
+    printed(&game, &["pause"]);
+    printed(
+        &game,
+        &["--agent", "one", "set", "Player", "Player.speed", "7"],
+    );
+    printed(
+        &game,
+        &["--agent", "two", "set", "Player", "Player.speed", "9"],
+    );
+    refused(&game, &["--agent", "one", "undo"], "ops.overwrites");
+    printed(&game, &["--agent", "two", "undo"]);
+    let x = steer(&game, 0.0, 1.0);
+
+    edit(
+        &game,
+        &[(
+            "player.speed * Tick::SECONDS;",
+            "player.speed * Tick::SECONDS * 1.5;",
+        )],
+    );
+    let note = r#"{"level":"warn","code":"probe.warning","message":"Check movement"}"#;
+    printed(&game, &["call", "note", note]);
+    for (agent, expected) in [("one", true), ("two", true), ("one", false)] {
+        let told = wait(&game, agent, if expected { &["patched"] } else { &[] });
+        let mut warnings = told["warnings"].as_array().into_iter().flatten();
+        assert_eq!(
+            warnings.any(|w| w["code"] == "probe.warning"),
+            expected,
+            "{told}"
+        );
+    }
+    let x = steer(&game, x, 1.5);
+
+    // A failed patch leaves the last good code running. Both agents hear about it.
+    edit(
+        &game,
+        &[("Tick::SECONDS * 1.5;", "Tick::SECONDS * missing;")],
+    );
+    for agent in ["one", "two"] {
+        refused(&game, &["--agent", agent, "wait"], "gg.build_failed");
+    }
+    let x = steer(&game, x, 1.5);
+
+    // Once the ticker takes this pointer, patching only the function leaves it calling old code.
+    edit(
+        &game,
+        &[
+            (
+                "struct Play {",
+                "struct Play {\n    pace: Option<fn(f32) -> f32>,",
+            ),
+            (
+                "Some(Play { scripts })",
+                "Some(Play { scripts, pace: None })",
+            ),
+            (
+                "impl Ticker for Play",
+                "fn pace(v: f32) -> f32 { v * 2.0 }\nimpl Ticker for Play",
+            ),
+            (
+                "Tick::SECONDS * missing;",
+                "Tick::SECONDS * self.pace.get_or_insert(pace)(1.0);",
+            ),
+        ],
+    );
+    wait(&game, "one", &["restarted"]);
+    let x = steer(&game, x, 2.0);
+    edit(&game, &[("v * 2.0", "v * 3.0")]);
+    wait(&game, "one", &["restarted"]);
+    steer(&game, x, 3.0);
+    run.quit(&game);
+
+    let embedded = Running::start(&game, &["run", "--embedded"]);
+    printed(&game, &["set", "Player", "Player.speed", "9"]);
+    edit(
+        &game,
+        &[
+            ("struct Game {", "struct Game {\n    _embedded: u32,"),
+            (
+                "uis: UiFolder::default(),",
+                "uis: UiFolder::default(),\n            _embedded: 0,",
+            ),
+        ],
+    );
+    wait(&game, "one", &["restarted"]);
+    assert_eq!(printed(&game, &["get", "Player", "Player.speed"]), "9.0");
+    embedded.quit(&game);
     let _ = fs::remove_dir_all(&root);
 }

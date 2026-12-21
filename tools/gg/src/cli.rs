@@ -104,7 +104,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 58] = [
+const VALUED: [&str; 59] = [
     "--parent",
     "--name",
     "--children",
@@ -118,6 +118,7 @@ const VALUED: [&str; 58] = [
     "--grant",
     "--peers",
     "--author",
+    "--agent",
     "--pid",
     "--app",
     "--timeout",
@@ -243,6 +244,11 @@ impl Parsed {
     }
 
     fn pick(&mut self) -> Result<Pick, Failure> {
+        self.pick_as("gg")
+    }
+
+    fn pick_as(&mut self, default: &str) -> Result<Pick, Failure> {
+        let client = agent(self.value("--agent"), std::env::var("GG_AGENT"), default)?;
         Ok(Pick {
             pid: self
                 .value("--pid")
@@ -251,7 +257,7 @@ impl Parsed {
                 .map_err(|_| bad("`--pid` takes a process's ID, a whole number".to_owned()))?,
             app: self.value("--app"),
             timeout: self.seconds("--timeout", 30)?,
-            client: "gg".to_owned(),
+            client,
             grant: (self.value("--grant")).map(|grant| {
                 grant
                     .split(',')
@@ -1298,14 +1304,40 @@ fn ui_args(parsed: &mut Parsed) -> Result<Command, Failure> {
     }
 }
 
+/// A name travels in each edit and can appear in the MCP client's instructions.
+pub(crate) const MOST_AGENT: usize = 64;
+
+pub(crate) fn agent_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '.')
+}
+
+fn agent(
+    flag: Option<String>,
+    env: Result<String, std::env::VarError>,
+    default: &str,
+) -> Result<String, Failure> {
+    let name = match (flag, env) {
+        (Some(name), _) | (None, Ok(name)) => name,
+        (None, Err(std::env::VarError::NotPresent)) => return Ok(default.to_owned()),
+        (None, Err(_)) => return Err(bad("GG_AGENT isn't valid Unicode".to_owned())),
+    };
+    if name.is_empty() || name.len() > MOST_AGENT || !name.chars().all(agent_char) {
+        return Err(bad(format!(
+            "`--agent` or GG_AGENT needs a name of 1 to {MOST_AGENT} bytes of letters, digits, `-`, `_` or `.`"
+        )));
+    }
+    if matches!(name.as_str(), "editor" | "inspector") {
+        return Err(bad(format!(
+            "`{name}` is reserved for the game's own tools"
+        )));
+    }
+    Ok(name)
+}
+
 fn mcp_args(parsed: &mut Parsed) -> Result<Command, Failure> {
     parsed.positional(0, 0, "mcp")?;
-    // The MCP client's name replaces `mcp` once the client says it.
-    let pick = parsed.pick()?;
-    Ok(Command::Mcp(Pick {
-        client: "mcp".to_owned(),
-        ..pick
-    }))
+    // An unnamed MCP session takes a name once, when it initializes.
+    parsed.pick_as("").map(Command::Mcp)
 }
 
 fn call_args(parsed: &mut Parsed) -> Result<Command, Failure> {
@@ -1326,6 +1358,41 @@ mod tests {
     fn parsed(args: &[&str]) -> Result<Command, Failure> {
         let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
         parse(&args)
+    }
+
+    #[test]
+    fn an_agent_flag_takes_precedence_over_the_environment_and_then_the_default() {
+        let absent = || Err(std::env::VarError::NotPresent);
+        assert_eq!(agent(None, absent(), "gg").unwrap(), "gg");
+        assert_eq!(agent(None, absent(), "").unwrap(), "");
+        let env = || Ok("team".to_owned());
+        for default in ["gg", ""] {
+            assert_eq!(agent(None, env(), default).unwrap(), "team");
+            assert_eq!(agent(Some("me".to_owned()), env(), default).unwrap(), "me");
+            assert!(agent(None, Ok(String::new()), default).is_err());
+        }
+    }
+
+    #[test]
+    fn an_agent_names_the_client_even_when_undoing_another_authors_edit() {
+        let Ok(Command::Call { pick, params, .. }) =
+            parsed(&["--agent", "art", "undo", "--author", "game"])
+        else {
+            panic!("an undo");
+        };
+        assert_eq!(pick.client, "art");
+        assert_eq!(params["author"], "game");
+        let Ok(Command::Wait(pick, _)) = parsed(&["wait", "--agent=art"]) else {
+            panic!("a wait");
+        };
+        assert_eq!(pick.client, "art");
+        let Ok(Command::Mcp(pick)) = parsed(&["mcp", "--agent", "art"]) else {
+            panic!("an MCP server");
+        };
+        assert_eq!(pick.client, "art");
+        for name in ["", " ", "../game", "editor", "inspector", &"é".repeat(33)] {
+            assert!(parsed(&["--agent", name, "undo"]).is_err(), "{name:?}");
+        }
     }
 
     #[test]

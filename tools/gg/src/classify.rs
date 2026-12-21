@@ -50,8 +50,8 @@ pub(crate) enum Edit {
 ///
 /// An edit inside code that runs as the game starts (`main`, a `Layer`'s `load`, `restored` and
 /// `ticks`) needs a rebuild, because a patch would come after that code ran. A `Ticker`'s methods
-/// run as the game runs, like any other trait impl's. [`reach`](crate::reach) finds
-/// code only that startup code reaches, across modules, and code only `attach` reaches.
+/// run as the game runs. [`reach`](crate::reach) also checks for startup calls across modules,
+/// saved callbacks, hidden layouts and code only `attach` reaches.
 ///
 /// A patch carries a changed `use` where only function bodies use the names it brings in. Names
 /// match as words, like [`uses`] matches constants. A `pub use`, a glob's `use` or an anonymous
@@ -1009,12 +1009,12 @@ const DECLARE_NOTHING: [&str; 36] = [
     "ensure",
 ];
 
-/// Whether the macro `mac`, in statement position in a function body, may declare items.
+/// Whether the macro `mac` in a function body may declare items.
 ///
 /// `thread_local!` and `bitflags!` do. Any macro may, except those [`DECLARE_NOTHING`] names. Code
 /// may hold values of such an item, or its state, and a patch would leave those as the build made
 /// them.
-fn may_declare(mac: &Macro) -> bool {
+pub(crate) fn may_declare(mac: &Macro) -> bool {
     let last = mac.path.segments.last();
     !last.is_some_and(|last| DECLARE_NOTHING.iter().any(|name| last.ident == name))
 }

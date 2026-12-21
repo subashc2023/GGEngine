@@ -23,6 +23,9 @@ Options for talking to a game:
                        each); a lockstep session's peers are reached through the host, player 0,
                        whose edits and patches apply to both
   --app <NAME>         The game whose app is NAME, when several run
+  --agent <NAME>       Use this name for edits, waits and retries. Defaults to GG_AGENT, else
+                       `gg` in a shell or a name per MCP session. Names take 1 to 64 bytes of
+                       letters, digits, `-`, `_` or `.`. `editor` and `inspector` are reserved.
   --timeout <SECONDS>  How long to wait for its answer (30)
   --grant <LIST>       Keep the connection to these capabilities, not all: as `read,view`, which
                        the API's `hello` takes. `rebuild`, `hold` and `release` need `patch`;
@@ -159,7 +162,7 @@ what they embed (`include_str!`), and what build scripts watch. So an edit to a 
 to a module built only for its tests, rebuilds nothing. Nor does one to a module's doc comments or
 `#[cfg(test)]` items alone, since the build or a patch, nor a module's file saved before a `mod`
 line declares it. Then:
-- an edit inside function bodies of PACKAGE's modules is a patch, applied between ticks: `patched`
+- an ordinary function body edit in PACKAGE's modules patches between ticks: `patched`
   with `build_ms`, `apply_ms` and `saved_ms` (from the save), or `patch_failed` with rustc's
   errors, the game running on. On macOS gg builds patches itself, from what the build recorded,
   reading the executable's symbols once a build; elsewhere, or with `GG_DX_PATCHES=1`, `dx tools
@@ -176,7 +179,9 @@ line declares it. Then:
   change outside function bodies, as a new type, `const`, field, module or trait impl's method; a
   change to a type, even one declared in a body; one to a macro in a body that may declare items,
   any but those known not to, as `println!` and tracing's; one to code run as the game started (a
-  layer's `load`, `restored` and `ticks`, the app's function, and the functions only they reach);
+  layer's `load`, `restored` and `ticks`, the app's function, and the functions they reach);
+  a change to code a saved function pointer or the game's own trait object may call;
+  a change that may affect a closure, future or `impl Trait` result's layout;
   an edit to a `const` a type, a `const fn` or that code uses, or to a `use` of a name used outside
   function bodies or by that code. The game snapshots its world, ends its layers, applies the patch, builds
   itself again with it and restores the snapshot, keeping its process, window and connections:
@@ -203,15 +208,14 @@ line declares it. Then:
   keep the world, so it shows once `gg rebuild --fresh` starts the game afresh.
   `gg scene open <SCENE> --discard` reloads the open scene's entities from its file, a fresh world
   without a new run; entities the game's code made stay.
-`run` follows calls by name across PACKAGE's modules, as a function taken as a value counts:
-`Game::new` and `Self::new` name the method, `x.fire()` any method `fire`. A trait impl's method,
-but for a layer's, and a function nothing names count as run as the game runs, where patches reach.
-A game waiting for a rebuild gets one at any change; a restarted one gets the edits since its build
-patched in at once. A layer's own methods (`update`, `tick`, `event`, `dev_ui`, `commands`...)
-patch, as the engine calls each through the patch table. `gg rebuild` asks for a rebuild, as for an
-edit patched in to code the game reaches only through `dyn` objects or function pointers of its own
-that it keeps. A patch never answered (`patch_unanswered`) is sent again with every edit since the
-build. The game logs failures as warnings too: `gg.patch_failed`, `gg.rebuild_failed`. Once the
+`run` follows calls by name across PACKAGE's modules. `Game::new` and `Self::new` name the
+method, `x.fire()` any method `fire`. A possible call at startup counts even when the same
+name occurs in a tick. A layer's and ticker's ordinary methods patch because the engine calls
+them through the patch table. A function taken as a value may outlive a patch, so changing it
+restarts the game even if it also has direct callers.
+A game waiting for a rebuild gets one at any change. A restarted one gets the edits since its
+build patched in at once. An unanswered patch (`patch_unanswered`) is sent again with every edit
+since the build. The game logs failures as warnings too: `gg.patch_failed`, `gg.rebuild_failed`. Once the
 sources match the running build again after a failed rebuild, `recovered` says so, and the failure
 leaves the run's state.
 
@@ -365,6 +369,8 @@ a game built with another CARGO_TARGET_DIR is under that directory, which gg the
                 usage: "wait [--timeout <SECONDS>]",
                 summary: "Wait until the game under `gg run` runs every edit saved before",
                 details: "\
+Each agent (`--agent` or GG_AGENT) sees reloads, files and warnings since its own last answer.
+The run remembers plain `gg` and the last 256 named agents. An older one sees recent events again.
 Waits at most `--timeout` (300 s) for code edits to be patched in or rebuilt, and for the game to
 look at its scene, script, UI, prefab and other asset files since, then prints what `run` is
 doing. `reloads` lists every outcome the run had since the last `wait` or `rebuild` answered,
@@ -452,12 +458,8 @@ hold only waits. Fails as `gg wait` does, and with `gg.no_rebuild` as `gg hold` 
                 usage: "rebuild [--fresh] [--discard] [--timeout <SECONDS>]",
                 summary: "Rebuild the game under `gg run` and start it again from a snapshot",
                 details: "\
-For an edit patched in that the game won't run again, as in a function it reaches only through `dyn`
-objects or function pointers of its own that it keeps. A layer's own methods (`update`, `event`,
-`dev_ui`...) and its ticker's (`tick`, `commands`...) patch: the engine calls each through the
-patch table. `run` restarts the game in place by itself for code only a layer's `load`, `restored`
-or `ticks` reach, and rebuilds for code only `main` reaches. `run` takes the request at
-once. Once no patch or build is under way, it rebuilds with every edit saved (`rebuilding`,
+Use this to run startup code again in a new process. `run` takes the request at once.
+Once no patch or build is under way, it rebuilds with every edit saved (`rebuilding`,
 why `` `gg rebuild` asked ``) and restarts the game, as an edit no patch carries does. Then
 `rebuild` waits at most `--timeout` (300 s) for the game to run the new build, and prints what
 `gg wait` does.
@@ -1121,18 +1123,21 @@ the edit, as `apply`'s does. VALUE that starts as JSON does (`[`, `{`, `\"`, a d
             Help {
                 name: "undo",
                 usage: "undo [--author <NAME>] [--force]",
-                summary: "Undo gg's last edit, or author NAME's, printing it, or `null` if there's none",
+                summary: "Undo your last edit, or author NAME's, printing it, or `null` if there's none",
                 details: "\
-An author is an MCP client's name, `gg`, a scene file's path, as `scenes/grid.ron`, or `inspector`,
-the game's own Inspector. An undo that would change what another author set since is refused and
+Use `--agent NAME` or GG_AGENT to keep your edits together across commands. Without either,
+the shell uses `gg` and each `gg mcp` session has its own name. `--author` chooses whose edit to
+undo. `gg edits` lists authors, including scene files by path and the game's Inspector as
+`inspector`. An undo that would change what another author set since is refused and
 kept (`ops.overwrites`), naming them: undo theirs first, or `--force` it over theirs. What the
-game's ticks changed refuses nothing.
+game's ticks changed refuses nothing. A restart from a snapshot keeps the world's edits and
+starts every author's undo history afresh.
 ",
             },
             Help {
                 name: "redo",
                 usage: "redo [--author <NAME>] [--force]",
-                summary: "Redo the last edit gg, or NAME, undid",
+                summary: "Redo the last edit you or NAME undid",
                 details: "Refused and forced like `undo`.\n",
             },
             Help {
@@ -1210,10 +1215,11 @@ answering `{\"run\": PID}`, its process.
             Help {
                 name: "retry",
                 usage: "retry",
-                summary: "Send the last unanswered call that changed it again, done once",
+                summary: "Resend your last unanswered change, done once",
                 details: "\
-A command that changes the game goes with a key. If no answer comes (`api.timeout`, `api.closed`),
-the game may have taken it, and gg keeps it for that game: `retry` sends it again with that key,
+Use the same agent (`--agent` or GG_AGENT) as the unanswered call. A command that changes the game
+goes with a key. If no answer comes (`api.timeout`, `api.closed`), the game may have taken it,
+and gg keeps it for that game and agent. `retry` sends it again with that key,
 and the game answers as it did rather than doing it again. The game's end forgets it. Fails with
 `gg.no_retry` if none is kept; `api.forgotten`, doing nothing, if the game no longer keeps its
 answer, having answered 64 keyed calls since; and `gg.no_keys` for a game of an older engine, which
@@ -1238,7 +1244,7 @@ ignores keys.
                 art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions N]
                     [--gutter PX] [--columns N] [--no-shadow]
                 art lint MODEL...
-                art status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S]
+                art status [RECIPE...] [--check] | art build [RECIPE...] [--force] [--timeout S]
                 art craft APP tools | commands [FILTER] | call TOOL [JSON] | run STEPS.json
                     [--images DIR] [--timeout S]
                 art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] [--colors N]
@@ -1269,7 +1275,8 @@ ignores keys.
               warnings, with the triangles it draws and its bounds
   status      Each recipe, `art/NAME.art` beside the project's manifest, and its state: fresh,
               unbuilt, stale (the files that changed), missing or edited (outputs changed since
-              it built them). Reads only the files and their stamps, `art/NAME.stamp`
+              it built them). Reads only the files and their stamps, `art/NAME.stamp`.
+              --check fails with `art.stale` if any selected recipe isn't fresh
   build       Build those recipes, or every one that isn't fresh: run its script in a worker
               (an idle one, else one started for the build), lint the models it writes, bake its
               sheets, run its Craft steps, make its pixel art, then stamp it. --force builds
@@ -1309,7 +1316,9 @@ A tool for each command that talks to a game but `quit`, `call`, `logs --follow`
 and `snapshot`'s PATHs; and `help`, which answers a tool's command's help, as tools' descriptions
 are kept short. Its `capture` answers the PNG's path, and with `inline` the PNG; `scene`'s
 and `save-prefab`'s paths are from the game's asset root. Each call reaches the game the options
-choose, kept to what `--grant` grants, as the agent: its MCP client's name authors its edits.
+choose, kept to what `--grant` grants. Each session has its own name, from the client's name
+and a random suffix. `initialize` gives it in the instructions. Use `--agent NAME` or GG_AGENT
+to share edits, waits and retries with another session or the shell.
 `art` runs Python as the user, so `--grant` refuses it (`api.ungranted`). Calls run side by side,
 so a long `wait` holds up no other; one the client cancels goes unanswered.
 `wait` and `rebuild` wait 50 s unless given `timeout_s`, under the minute clients give a call.

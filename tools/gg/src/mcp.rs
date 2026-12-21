@@ -2,7 +2,7 @@
 //!
 //! Each tool is an API method, or `gg`'s `sessions`. Each tool answers JSON text, and a capture
 //! also answers its PNG if inlined. Each call connects afresh, so a restarted `gg run` is reached.
-//! Edits are authored as the client that `initialize` names, else as `mcp`.
+//! Each session has its own edit history unless given a shared name.
 //!
 //! Each tool call runs on a thread of its own, so a long `wait` holds up no other call. A call the
 //! client cancels (`notifications/cancelled`) runs on, unanswered.
@@ -130,6 +130,8 @@ pub(crate) fn serve(mut pick: Pick) -> Result<(), Failure> {
             }
             match served(&line) {
                 Served::Call(id, params) => {
+                    // A client that skipped `initialize` still gets its own author.
+                    identify(&mut pick, "mcp");
                     let key = id.to_string();
                     lock().insert(key.clone());
                     let pick = pick.clone();
@@ -228,7 +230,21 @@ fn answer(pick: &mut Pick, line: &str) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-/// Takes the client's `clientInfo` name as the edits' author.
+/// Names this MCP session once. The client names a product that many agents may share.
+fn identify(pick: &mut Pick, client: &str) {
+    if pick.client.is_empty() {
+        let suffix = game::new_key();
+        let room = crate::cli::MOST_AGENT - 1 - suffix.len();
+        let mut prefix: String = client
+            .chars()
+            .take(room)
+            .map(|c| if crate::cli::agent_char(c) { c } else { '-' })
+            .collect();
+        prefix.truncate(prefix.floor_char_boundary(room));
+        pick.client = format!("{prefix}-{suffix}");
+    }
+}
+
 fn initialize(pick: &mut Pick, params: &Value) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = asked
@@ -237,15 +253,18 @@ fn initialize(pick: &mut Pick, params: &Value) -> Value {
     let name = params
         .pointer("/clientInfo/name")
         .and_then(Value::as_str)
-        .filter(|name| !name.is_empty());
-    if let Some(name) = name {
-        pick.client = name.to_owned();
-    }
+        .filter(|name| !name.is_empty())
+        .unwrap_or("mcp");
+    identify(pick, name);
+    let instructions = format!(
+        "{INSTRUCTIONS}\n- Your name for edits, waits and retries is `{}`.",
+        pick.client
+    );
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": "gg", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions,
     })
 }
 
@@ -304,7 +323,7 @@ const TOOLS: &[Tool] = &[
         description: "Call after saving an edit to the game's code, scenes, scripts, UIs or \
                       prefabs, before checking what it does. Waits until the game under `gg run` \
                       runs it, patched in or rebuilt and restarted from a snapshot, and answers \
-                      each outcome since the last `wait` (`reloads`), the files the game reloaded \
+                      each outcome since your last `wait` (`reloads`), the files the game reloaded \
                       and the `warnings` it logged: read them. Fails with `gg.build_failed` and \
                       rustc's errors, or `gg.crashed` or `gg.hung`; on `gg.timeout`, call it \
                       again.",
@@ -317,18 +336,16 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "retry",
-        description: "Sends the last call that changed the game and went unanswered \
-                      (`api.timeout`, `api.closed`) again, so the game answers as it did rather \
-                      than doing it twice.",
+        description: "Resends your last unanswered change (`api.timeout`, `api.closed`) so the \
+                      game answers as it did without doing it twice.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "rebuild",
         description: "Rebuilds the game under `gg run`, starts it again from a snapshot and \
-                      answers as `wait` does. Call it when `wait` says an edit was patched in but \
-                      the game won't run it again, as code reached only through the game's own \
-                      `dyn` objects or function pointers. `fresh` starts the game afresh, its \
+                      answers as `wait` does. Call it to rerun startup code. \
+                      `fresh` starts the game afresh, its \
                       layers' `attach` building the world again, for an edit in `attach`.",
         properties: || {
             json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
@@ -1176,8 +1193,8 @@ fn force() -> Value {
 fn author() -> Value {
     json!({
         "type": "string",
-        "description": "Whose edits: an MCP client's name, `gg`, or a scene file's path; yours \
-                        without one",
+        "description": "A name from `edits`. Omit it to undo or redo your own edits, or to \
+                        list everyone's.",
     })
 }
 
@@ -2507,8 +2524,43 @@ mod tests {
     }
 
     #[test]
+    fn sessions_of_one_client_have_their_own_names_unless_given_one() {
+        let params = json!({"clientInfo": {"name": "Agent Code"}});
+        let session = || {
+            let mut pick = Pick {
+                client: String::new(),
+                ..pick()
+            };
+            initialize(&mut pick, &params);
+            let name = pick.client.clone();
+            assert!(name.starts_with("Agent-Code-"), "{name}");
+            initialize(&mut pick, &params);
+            assert_eq!(pick.client, name);
+            name
+        };
+        assert_ne!(session(), session());
+        let mut named = Pick {
+            client: "art".to_owned(),
+            ..pick()
+        };
+        initialize(&mut named, &params);
+        assert_eq!(named.client, "art");
+        let mut long = Pick {
+            client: String::new(),
+            ..pick()
+        };
+        let given = json!({"clientInfo": {"name": "é".repeat(256)}});
+        let reply = initialize(&mut long, &given);
+        assert!(long.client.len() <= crate::cli::MOST_AGENT);
+        assert!(reply["instructions"].as_str().unwrap().len() < 2048);
+    }
+
+    #[test]
     fn a_client_initializes_and_lists_the_tools() {
-        let mut pick = pick();
+        let mut pick = Pick {
+            client: String::new(),
+            ..pick()
+        };
         let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "protocolVersion":"2025-06-18","capabilities":{},
             "clientInfo":{"name":"claude-code","version":"2.0"}}}"#
@@ -2516,9 +2568,10 @@ mod tests {
         let answer = answer(&mut pick, &initialize).expect("answered");
         assert_eq!(answer["id"], 1);
         assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(pick.client, "claude-code");
+        assert!(pick.client.starts_with("claude-code-"));
         let instructions = answer["result"]["instructions"].as_str();
         assert!(instructions.is_some_and(|text| text.contains("<file>.meta")));
+        assert!(instructions.is_some_and(|text| text.contains(&pick.client)));
         // Clients cut long instructions short.
         assert!(INSTRUCTIONS.len() < 2_048, "{}", INSTRUCTIONS.len());
         let newer = r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#;

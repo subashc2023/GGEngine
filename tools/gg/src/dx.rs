@@ -246,6 +246,10 @@ impl Dx {
     /// One that can't be removed warns `gg.args_left`.
     fn forget(&self) {
         for dir in fs::read_dir(&self.cache).into_iter().flatten().flatten() {
+            // gg's linker also leaves link_args.txt at the cache root between builds.
+            if dir.file_type().is_ok_and(|kind| !kind.is_dir()) {
+                continue;
+            }
             let path = dir.path().join("rustc_wrapper_args.txt");
             match fs::remove_file(&path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {

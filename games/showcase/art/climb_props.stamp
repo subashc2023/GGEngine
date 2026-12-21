@@ -8,9 +8,9 @@
     "art/.climb_props/climber.glb": "a6b337ad22cc574ecbe383376f2e71308ddfab9662578d96a287abe868b060c3",
     "art/.climb_props/goal.glb": "0c8205253601efa27aa70286da54b9b1d702070e415d016451c7f03e06ed6f04",
     "textures/climb_bg.png": "399d68c43ca1de1e8ed738c29834be42c1dc5fb1e337b929a99b8f51b0e84e90",
-    "textures/climb_props_baked.normal.png": "a02f391a39f530dcf2452160f54504a54862ed98b5289fd73c1173fedf4d0be4",
-    "textures/climb_props_baked.png": "63fc19ac1e17b6ec704da3d13c86b644de981a5eb24f6938265dda96d4206fdb",
+    "textures/climb_props_baked.normal.png": "db606520dfb87461c5971d998c578c9b3c0d66286d1be9f963de3c645543814d",
+    "textures/climb_props_baked.png": "4540fc8b91ca3942564103201d98e0ab57bb247ed8a224e549ac27d55b3b74c6",
     "textures/climb_props_baked.sheet": "bca583a9b5a423dedfe39a44f10262dd059a3e428975667dd038603e9163abfc",
-    "textures/climb_props_baked.surface.png": "fb40deb4ca992ad46f53531a42ee15729b1289f654c39eef8de8c2623b73dfd3"
+    "textures/climb_props_baked.surface.png": "f909dabef8e3a0a4c13637423adef68a79ece02348d4b8fd26269a92185c9d1c"
   }
 }

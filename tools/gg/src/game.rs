@@ -346,7 +346,10 @@ pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawVa
             Err(match kept.keep(&path) {
                 Ok(()) => Failure::new(
                     failure.code,
-                    format!("{}; `gg retry` does so", failure.message),
+                    format!(
+                        "{}; `gg --agent {} retry` does so",
+                        failure.message, pick.client
+                    ),
                 ),
                 Err(_) => failure,
             })
@@ -374,8 +377,8 @@ fn unanswered(failure: &Failure) -> bool {
         .any(|&code| code == *failure.code)
 }
 
-/// A key no other call has: 64 bits from `RandomState`, as hex.
-fn new_key() -> String {
+/// A fresh key for a call or an MCP session, 64 bits from `RandomState` as hex.
+pub(crate) fn new_key() -> String {
     format!("{:016x}", RandomState::new().hash_one(std::process::id()))
 }
 
@@ -388,10 +391,21 @@ struct Unanswered {
 }
 
 impl Unanswered {
-    /// `gg-retry-<pid>.json` in `pick`'s target directory, for the game in process `pid`.
+    /// The last unanswered change by this agent to the game in process `pid`.
+    ///
+    /// Keep the original filename for plain `gg retry`. A digest keeps names distinct even on
+    /// file systems where capitals and lowercase share a path.
     fn path(pick: &Pick, pid: u32) -> Result<PathBuf, Failure> {
         let target = build::target_dir(pick.project.as_deref().and_then(Path::parent))?;
-        Ok(target.join(format!("gg-retry-{pid}.json")))
+        let agent = if pick.client == "gg" {
+            String::new()
+        } else {
+            format!(
+                "-{}",
+                gg_sha256::hex(&gg_sha256::digest(pick.client.as_bytes())[..16])
+            )
+        };
+        Ok(target.join(format!("gg-retry-{pid}{agent}.json")))
     }
 
     /// Keeps the call at `path`, and removes the calls beside it kept for games that ended.
@@ -429,7 +443,17 @@ impl Unanswered {
             let name = name
                 .to_str()
                 .and_then(|name| name.strip_prefix("gg-retry-"));
-            let pid = name.and_then(|name| name.strip_suffix(".json"));
+            let pid = name
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|stem| match stem.split_once('-') {
+                    None => Some(stem),
+                    Some((pid, agent))
+                        if agent.len() == 32 && agent.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                    {
+                        Some(pid)
+                    }
+                    _ => None,
+                });
             let ended = pid
                 .and_then(|pid| pid.parse().ok())
                 .is_some_and(|pid| !live.contains(&pid));
@@ -454,7 +478,7 @@ impl Unanswered {
     }
 }
 
-/// Sends again the picked game's last call that changed it and went unanswered.
+/// Sends again this agent's last call that changed the picked game and went unanswered.
 ///
 /// The call goes with its key, so the game answers as it did instead of doing the call again
 /// ([`gg_api::Request::key`]). The call is forgotten once answered. A game that ended takes the
@@ -481,7 +505,10 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
         Unanswered::prune(target, &path);
     }
     let Some(kept) = Unanswered::read(&path) else {
-        let message = format!("no call that changes {app}, process {pid}, went unanswered");
+        let message = format!(
+            "no call by `{}` that changes {app}, process {pid}, went unanswered",
+            pick.client
+        );
         return Err(Failure::new(codes::GG_NO_RETRY, message));
     };
     let answered = client.call_again(&kept.method, kept.params, &kept.key);
@@ -985,16 +1012,24 @@ mod tests {
         assert_ne!(new_key(), new_key());
         fs::write(&path, "{\"method\": \"step\"}").expect("written");
         assert!(Unanswered::read(&path).is_none());
-        let pick = Pick {
+        let mut pick = Pick {
             pid: None,
             app: None,
             timeout: Duration::from_secs(1),
-            client: "test".to_owned(),
+            client: "gg".to_owned(),
             grant: None,
             project: None,
         };
         let [one, other] = [1, 2].map(|pid| Unanswered::path(&pick, pid).expect("a path"));
         assert_ne!(one, other);
+        assert!(one.ends_with("gg-retry-1.json"));
+        let [art, upper, again] = ["art", "Art", "art"].map(|name| {
+            pick.client = name.to_owned();
+            Unanswered::path(&pick, 1).expect("a path")
+        });
+        assert_ne!(one, art);
+        assert_ne!(art, upper);
+        assert_eq!(art, again);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1008,8 +1043,10 @@ mod tests {
         // A session file this gg can't read, like another version's, counts too.
         fs::write(sessions.join("sandbox-6.json"), "{}").expect("written");
         let kept = |pid: u32| target.join(format!("gg-retry-{pid}.json"));
+        let named = |pid: u32| target.join(format!("gg-retry-{pid}-{:032x}.json", 1));
         for pid in [6, 7, 8] {
             fs::write(kept(pid), "{}").expect("written");
+            fs::write(named(pid), "{}").expect("written");
         }
         let call = Unanswered {
             method: "step".to_owned(),
@@ -1018,8 +1055,10 @@ mod tests {
         };
         call.keep(&kept(9)).expect("kept");
         let left = [6, 7, 8, 9].map(|pid| kept(pid).exists());
+        let named = [6, 7, 8].map(|pid| named(pid).exists());
         let _ = fs::remove_dir_all(&target);
         assert_eq!(left, [true, true, false, true]);
+        assert_eq!(named, [true, true, false]);
     }
 
     fn write_session(dir: &Path, pid: u32, project: Option<PathBuf>) {

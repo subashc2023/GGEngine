@@ -190,6 +190,10 @@ impl Recipe {
     /// - `recipe.bad`: its text isn't a recipe's, or [`check`](Self::check) fails. The message
     ///   starts with the path.
     pub fn read(path: &Path) -> Result<Self, Failure> {
+        Self::read_source(path).map(|(recipe, _)| recipe)
+    }
+
+    fn read_source(path: &Path) -> Result<(Self, String), Failure> {
         let text = fs::read_to_string(path).map_err(|error| {
             let message = format!("can't read the recipe {}: {error}", path.display());
             Failure::new(codes::RECIPE_READ, message)
@@ -202,7 +206,7 @@ impl Recipe {
             bad(format!("{}:{}: {}", at.line, at.col, error.code))
         })?;
         recipe.check().map_err(|failure| bad(failure.message))?;
-        Ok(recipe)
+        Ok((recipe, text))
     }
 
     /// Checks its stages.
@@ -423,9 +427,10 @@ impl Place {
         Ok(names)
     }
 
-    /// The files recipe `name`, read as `recipe`, reads: itself, its script and steps and what
-    /// they use, the models it bakes that its script doesn't write, and its look's file if the
-    /// project has one. Each is a path from the project's folder, with `/`.
+    /// The recipe's inputs, with the recipe itself first.
+    ///
+    /// The rest are its script and steps and what they use, the models it bakes that its script
+    /// doesn't write, and its look's file if the project has one. Paths use `/` from the project.
     pub fn inputs(&self, name: &str, recipe: &Recipe) -> Vec<String> {
         let mut inputs = vec![format!("{FOLDER}/{name}.{EXTENSION}")];
         let written: &[String] = recipe
@@ -452,6 +457,21 @@ impl Place {
             }
         }
         inputs
+    }
+
+    /// Reads a recipe and hashes its inputs for the build's stamp.
+    ///
+    /// # Errors
+    ///
+    /// - As [`Recipe::read`] and [`Stamp::hashes`] fail.
+    pub fn build_inputs(&self, name: &str) -> Result<(Recipe, BTreeMap<String, String>), Failure> {
+        let (recipe, source) = Recipe::read_source(&self.recipe(name)?)?;
+        let files = self.inputs(name, &recipe);
+        let (file, rest) = files.split_first().expect("the recipe is its first input");
+        let mut hashes = Stamp::hashes(self, rest)?;
+        // A save after parsing must leave the build stale, even if only a bake option changed.
+        hashes.insert(file.clone(), gg_sha256::sha256(source.as_bytes()));
+        Ok((recipe, hashes))
     }
 
     /// `path` from the project's folder, with `/`, or as it is outside it.
@@ -719,16 +739,26 @@ mod tests {
         assert_eq!(status(&place, "rock"), Ok(State::Unbuilt));
         assert_eq!(place.names(), Ok(vec!["rock".to_owned()]));
 
-        let recipe = Recipe::read(&place.recipe("rock").expect("valid")).expect("reads");
+        let (recipe, hashes) = place.build_inputs("rock").expect("ready to build");
         let inputs = place.inputs("rock", &recipe);
         assert_eq!(inputs, ["art/rock.art", "art/rock.py", "models/stump.glb"]);
+        // An option changes while the bake is running, with the same files on both sides.
+        let file = place.recipe("rock").expect("valid");
+        fs::write(&file, ROCK.replace("gutter: 2", "gutter: 3")).expect("save");
         fs::write(place.asset("models/rock.glb"), "rock").expect("an output");
         let stamp = Stamp {
-            inputs: Stamp::hashes(&place, &inputs).expect("hashed"),
+            inputs: hashes,
             outputs: Stamp::hashes(&place, &["models/rock.glb".to_owned()]).expect("hashed"),
         };
         stamp.write(&place, "rock").expect("written");
         assert_eq!(Stamp::read(&place, "rock").as_ref(), Some(&stamp));
+        assert_eq!(
+            status(&place, "rock"),
+            Ok(State::Stale {
+                changed: vec!["art/rock.art".to_owned()]
+            })
+        );
+        fs::write(file, ROCK).expect("undo");
         assert_eq!(status(&place, "rock"), Ok(State::Fresh));
 
         fs::write(place.folder().join("rock.py"), "pass # changed").expect("an edit");
