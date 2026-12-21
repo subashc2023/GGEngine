@@ -268,6 +268,8 @@ Each phase's milestones, and what each deferred, are in git history.
   small game sources and embedded inputs even when saves preserve timestamps.
 - **Collaborative restarts** (2026-12-21). Rebuilds wait for every peer's final snapshot.
   Local restarts keep compatible undo and redo entries and protect other authors' edits.
+- **Live editing and checks** (2026-12-21). Edits keep entity IDs across worlds and refused batches
+  leave the world intact. Checks verify the binary and its log. Pixels and presses verify their view.
 
 ## Open
 

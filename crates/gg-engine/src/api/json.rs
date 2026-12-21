@@ -29,9 +29,8 @@ pub(crate) trait Names {
     fn id(&self, entity: Entity) -> Option<EntityId>;
     /// The name of `texture`, its ID or else its path, if it has one.
     fn name(&self, texture: Texture) -> Option<&str>;
-    /// The entity of ID `id`.
-    ///
-    /// Fails with `ecs.no_entity` if it isn't alive.
+    /// Edits keep `id` until the operation applies. Other reads need a living entity now
+    /// and fail with `ecs.no_entity` if there isn't one.
     fn entity(&self, id: EntityId) -> Result<Value>;
     /// The texture called `name`, by name or file path.
     ///
@@ -214,6 +213,7 @@ pub(crate) fn write(out: &mut String, value: &Value, names: &dyn Names) {
             Some(id) => string(out, &id.to_string()),
             None => out.push_str("null"),
         },
+        Value::EntityId(id) => string(out, &id.to_string()),
         &Value::Texture(texture) => match names.name(texture) {
             Some(name) => string(out, name),
             None => out.push_str("null"),

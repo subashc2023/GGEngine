@@ -1153,7 +1153,7 @@ impl Uis {
     ///   one;
     /// - `ui.wrong_kind`: a node that takes no focus;
     /// - `ui.no_input`: a UI that takes no input or didn't draw in the last frame;
-    /// - `ui.covered`: another node's options are open, which take every click;
+    /// - `ui.covered`: the click would reach a different control or a panel blocks it;
     /// - `ui.hidden`: a node that doesn't show, or shows nothing within what clips it and the view;
     /// - `ui.disabled`: a disabled node.
     pub(crate) fn aim(
@@ -1242,6 +1242,17 @@ impl Uis {
         if found.states.contains(&"disabled") {
             let message = format!("node `{node}` of UI `{name}` is disabled");
             return fail(codes::UI_DISABLED, message);
+        }
+        match state.ui.click_target(middle) {
+            Some(target) if target == node => {}
+            target => {
+                let why = target.map_or_else(
+                    || "a panel or scroll bar blocks the click".to_owned(),
+                    |target| format!("the click would reach `{target}`"),
+                );
+                let message = format!("can't press `{node}` in UI `{name}` because {why}");
+                return fail(codes::UI_COVERED, message);
+            }
         }
         let scale = f64::from(view.size[1]) / f64::from(CANVAS_HEIGHT);
         let at = [f64::from(middle.x) * scale, f64::from(middle.y) * scale];

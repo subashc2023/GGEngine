@@ -2314,12 +2314,13 @@ mod tests {
             ("actions", "actions", none(), &[], &[]),
             ("step", "step", fields!(gg_api::Step), &[], &[]),
             ("scene", "scene", fields!(gg_api::Scene), &[], &[]),
-            // The game names the PNG's path; `pixel` reads a pixel. gg reads the PNG to inline it.
+            // The game names the PNG's path. Only `pixel` supplies `at` and `probe`.
+            // gg reads the PNG to inline it.
             (
                 "capture",
                 "capture",
                 fields!(gg_api::Capture),
-                &["path", "at"],
+                &["path", "at", "probe"],
                 &["inline"],
             ),
             ("frames", "frames", fields!(gg_api::Frames), &[], &[]),

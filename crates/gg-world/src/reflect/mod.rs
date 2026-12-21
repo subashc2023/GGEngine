@@ -29,7 +29,7 @@ pub use gg_macros::Reflect;
 
 use crate::codes;
 pub use crate::ecs::Digest;
-use crate::{Entity, Font, Model, Prefab};
+use crate::{Entity, EntityId, Font, Model, Prefab};
 use gg_renderer::Texture;
 #[cfg(feature = "dev")]
 pub(crate) use path::resolve_listing_every;
@@ -64,6 +64,9 @@ pub enum Value {
     /// The entity's handle in this process. Scenes, recordings, the tool API and replication map
     /// it to its persistent ID where values cross into them.
     Entity(Entity),
+    /// A reference in an authoring operation. Each world resolves it to its own [`Entity`]
+    /// before reflection sets the field.
+    EntityId(EntityId),
     /// Only the renderer hands out texture handles, so no value makes an index that shaders
     /// sample unchecked. Where values cross out of the process (scenes, recordings, snapshots, the
     /// tool API), the world's assets map it to an asset ID, or else a path.
@@ -1690,7 +1693,7 @@ pub fn kind(value: &Value) -> &'static str {
         Value::Vec4(_) => "Vec4",
         Value::DVec3(_) => "DVec3",
         Value::Quat(_) => "Quat",
-        Value::Entity(_) => "Entity",
+        Value::Entity(_) | Value::EntityId(_) => "Entity",
         Value::Texture(_) => "Texture",
         Value::Model(_) => "Model",
         Value::Font(_) => "Font",

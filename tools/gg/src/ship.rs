@@ -302,7 +302,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         .map(|(flags, _)| ("LUAU_CXXFLAGS", flags.as_str()))
         .into_iter()
         .collect();
-    let built = build::build_with(&ship.package, &args, &envs, dir)?;
+    let built = build::build_with(&package.binary, &args, &envs, dir)?;
     let ggpk = built.exe.with_extension("ggpk");
     let cooker = cooker(engine, &package.root, &package.target);
     cook(project_dir, &ggpk, &cooker, dir)?;
@@ -319,7 +319,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     };
     let written = built
         .exe
-        .with_file_name(format!("{}-licenses.txt", package.bin));
+        .with_file_name(format!("{}-licenses.txt", package.binary.name));
     let licenses = licenses(&package.root, &package.manifest, &written)?;
     let bundled = bundle.is_some();
     let notices = notices(

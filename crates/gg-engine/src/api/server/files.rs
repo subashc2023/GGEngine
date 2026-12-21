@@ -386,7 +386,7 @@ fn decoded(files: &Files, root: &Path, path: &Path) -> Result<crate::DecodedSoun
 
 /// The PNG's RGBA bytes of the pixel `at` falls in (`[x, y]` from the view's top left). `None`
 /// outside the view.
-fn pixel_at(shot: &Shot, at: [f64; 2]) -> Option<[u8; 4]> {
+pub(super) fn pixel_at(shot: &Shot, at: [f64; 2]) -> Option<[u8; 4]> {
     let [width, height] = shot.size;
     let [x, y] = at.map(f64::floor);
     // This keeps the index valid. Negative and non-finite positions were refused with the request.

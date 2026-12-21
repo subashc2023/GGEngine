@@ -280,10 +280,15 @@ impl Context {
         if self.frame.picks.len() == MAX_PICKS {
             return None;
         }
-        let pick = Pick(self.frame.tickets);
-        self.frame.tickets += 1;
+        let pick = self.pick_ticket();
         self.frame.picks.push((pick, at));
         Some(pick)
+    }
+
+    fn pick_ticket(&mut self) -> Pick {
+        let pick = Pick(self.frame.tickets);
+        self.frame.tickets += 1;
+        pick
     }
 
     /// Answers from the frame last taken back from the render thread.
@@ -1060,8 +1065,8 @@ impl Context {
     /// - the frame carries the viewport's revision, and whether it's seen from the viewport's
     ///   viewpoint. The viewport's viewpoint's exposure adapts apart from the game's own.
     ///
-    /// A bare frame leaves the viewport out. It leaves all picks, asked this frame or held by the
-    /// renderer, to the next frame that isn't bare, so no pick reads a view a client isn't shown.
+    /// A bare frame leaves the viewport out. Only its capture can pick. Other picks wait for
+    /// the next frame that isn't bare.
     pub(crate) fn extract(&mut self, frame: &mut Extracted, viewport: Viewport) {
         frame.clear_color = self.view.clear_color;
         // A world without an environment isn't tonemapped, nor antialiased except as a layer sets.
@@ -1295,6 +1300,10 @@ impl Context {
         frame.uploads.take_scene(&mut self.drawing.scene);
         (frame.uploads).take_kept_sprites(&mut self.drawing.scratch.kept_sprites);
         frame.picks.clear();
+        #[cfg(feature = "dev")]
+        if let Some(probe) = &mut frame.dev.probe {
+            probe.tag = self.pick_ticket().0;
+        }
         #[cfg(feature = "dev")]
         if self.dev.viewport.bare {
             return;

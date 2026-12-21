@@ -212,13 +212,11 @@ fn linker() -> Result<PathBuf, String> {
     let exe = {
         static GG: OnceLock<PathBuf> = OnceLock::new();
         GG.get_or_init(|| {
-            build::build(
-                "gg",
-                &["--locked"],
-                Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
-            )
-            .expect("gg builds")
-            .exe
+            let dir = Some(Path::new(env!("CARGO_MANIFEST_DIR")));
+            let package = build::package_locked("gg", dir).expect("gg package");
+            build::build(&package.binary, &["--locked"], dir)
+                .expect("gg builds")
+                .exe
         })
         .clone()
     };
@@ -709,8 +707,7 @@ fn jump_table(
 
 /// What a patchable base executable builds from on macOS.
 pub(crate) struct Base<'a> {
-    pub(crate) package: &'a str,
-    pub(crate) bin: &'a str,
+    pub(crate) binary: &'a build::Binary,
     pub(crate) root: &'a Path,
     pub(crate) target: &'a Path,
     pub(crate) cache: &'a Path,
@@ -735,17 +732,15 @@ pub(crate) fn base_build(
     ops::remove_if_present(&rustc_file);
     ops::remove_if_present(&base_link_file);
 
-    let crate_name = base.bin.replace('-', "_");
-    drop_stale_bin_outputs(base.target, base.bin, &crate_name);
+    let bin = base.binary.name.as_str();
+    let crate_name = bin.replace('-', "_");
+    drop_stale_bin_outputs(base.target, bin, &crate_name);
 
     let mut command = build::cargo(Some(base.root));
     command
+        .arg("rustc")
+        .args(base.binary.selection())
         .args([
-            "rustc",
-            "--package",
-            base.package,
-            "--bin",
-            base.bin,
             "--message-format=json",
             "--",
             "-Csave-temps=true",
@@ -776,7 +771,7 @@ pub(crate) fn base_build(
             let _ = BufReader::new(stderr).read_to_string(&mut text);
             text
         });
-        let (mut exe, mut errors, mut compiled) = (None, Vec::new(), 0u32);
+        let (mut exe, mut errors, mut compiled) = (Vec::new(), Vec::new(), 0u32);
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(message) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -791,8 +786,8 @@ pub(crate) fn base_build(
                             "crate": krate,
                         }));
                     }
-                    if let Some(path) = message["executable"].as_str() {
-                        exe = Some(PathBuf::from(path));
+                    if let Some(path) = base.binary.artifact(&message) {
+                        exe.push(path);
                     }
                 }
                 Some("compiler-message") => {
@@ -830,24 +825,15 @@ pub(crate) fn base_build(
         }
         return Err(Failed::Rustc(status, errors));
     }
-    let exe = exe.ok_or_else(|| format!("package `{}` produced no executable", base.package))?;
+    let exe = base.binary.executable(exe)?;
     let captured: Value = captured_rustc
-        .map_err(|error| {
-            format!(
-                "cargo never recorded `{}`'s rustc command: {error}",
-                base.bin
-            )
-        })
+        .map_err(|error| format!("cargo never recorded `{}`'s rustc command: {error}", bin))
         .and_then(|text| {
             serde_json::from_str(&text)
                 .map_err(|error| format!("recorded rustc command isn't valid JSON: {error}"))
         })?;
-    let link_text = captured_link.map_err(|error| {
-        format!(
-            "cargo never recorded `{}`'s link arguments: {error}",
-            base.bin
-        )
-    })?;
+    let link_text = captured_link
+        .map_err(|error| format!("cargo never recorded `{}`'s link arguments: {error}", bin))?;
     let link_args: Vec<String> = link_text.split('\n').map(str::to_owned).collect();
     let envs: Vec<(String, String)> = (captured["rustc_envs"].as_array().into_iter().flatten())
         .filter_map(|pair| Some((pair[0].as_str()?.to_owned(), pair[1].as_str()?.to_owned())))

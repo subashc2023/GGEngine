@@ -1816,7 +1816,7 @@ impl Lockstep {
                         return Err(Error::new(codes::NET_BAD_COMMAND, HOSTS_ALONE));
                     }
                     cx.load_followed(&text);
-                    Edit::from_value(&text.value(cx.world()))
+                    Edit::from_value(&text.edit_value(cx.world()))
                 });
                 match read {
                     Ok(edit) => merged.inputs.push((ticket, Outside::Edit(edit))),

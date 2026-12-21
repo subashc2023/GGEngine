@@ -18,7 +18,7 @@ mod places;
 mod widgets;
 
 pub(crate) use focus::{focus, keep, rebuilt};
-pub(crate) use places::pointer_over;
+pub(crate) use places::{click_target, pointer_over};
 
 /// How long a way is held before it repeats, in seconds.
 const REPEATS_AFTER: f32 = 0.35;

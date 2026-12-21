@@ -22,6 +22,10 @@ pub struct Capture {
     /// Negative or non-finite numbers are refused with `api.bad_params`.
     #[serde(default)]
     pub at: Option<[f64; 2]>,
+    /// For a pixel alone (`at` without `path`, `rect` or `most_side`), answer a
+    /// [sample](crate::pixel::Sample) with the view this frame drew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<crate::pixel::Probe>,
     /// Whether to capture the view as the game shows it on its own.
     ///
     /// That is through its own viewpoint, without the viewport's outline, grid or colliders, in a
@@ -32,7 +36,7 @@ pub struct Capture {
     /// What to show in place of the view's light ([`ViewMode`]), over the viewport's.
     ///
     /// It shows in a frame not published to a view's memory. Without it, the capture shows the
-    /// viewport's, unless `own`. Captures in a row while paused show one world.
+    /// viewport's, unless `own`. Pausing stops ticks but still allows edits.
     #[serde(default)]
     pub view_mode: Option<ViewMode>,
     /// The part of the view the PNG keeps, `[x, y, width, height]` in pixels from its top left,

@@ -50,6 +50,17 @@ impl Through {
         if matches!(edit, Edit::Script { .. } | Edit::Scene { .. } | Edit::Renew) {
             return None;
         }
+        // The copy and the edited world can assign the same slot to different entities.
+        // Bind before either world changes, including for an amend that joins an older entry.
+        if !play
+            && let Edit::Apply { operations, .. }
+            | Edit::Append { operations, .. }
+            | Edit::Amend { operations, .. } = edit
+        {
+            for operation in operations {
+                operation.identify(cx.world());
+            }
+        }
         let author = edit.author();
         let (done, held) = log_of(cx, author).map_or((0, 0), |log| {
             let done = log.first() + log.edits().len();

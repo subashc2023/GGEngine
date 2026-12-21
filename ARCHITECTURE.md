@@ -957,7 +957,9 @@ lines.
 - **Operations.** Every authoring change, by a person or an agent, is an operation with an inverse.
   - The operations are create, duplicate, delete, add, remove, set, reparent, and unlink, link or
     revert an instance ([ops.rs](crates/gg-world/src/ecs/ops.rs)).
-  - An operation names entities by ID.
+  - An operation names entities by ID, including references inside values. Each world resolves
+    the IDs when it applies the operation. Inverses keep that world's handles.
+  - A refused batch preserves row order, sibling order, pending script hooks and the next ID.
   - An operation checks everything before anything changes.
   - An operation keeps what it takes out, typed. So an undo brings back even what's opaque.
   - Each author has its own log, so several authors can edit at once. An author is one of:

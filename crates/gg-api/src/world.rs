@@ -583,7 +583,7 @@ pub struct Press {
 ///   stepper whose arrows aren't at its middle.
 /// - `ticks`: the ticks run as it answered, as [`Status::ticks`](crate::Status::ticks).
 ///
-/// An empty `events` means no UI took the click, as when another UI's node covers the node.
+/// A click may give no events, for example when a focused drop-down opens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pressed {
     pub ui: String,
@@ -634,7 +634,8 @@ pub enum UiEventKind {
 ///
 /// Written `{"set":{"id":...,"component":...,"path":...,"value":...}}`: a key naming it, holding an
 /// object of what it takes. It names entities by ID or name ([Entities](crate#entities)), and
-/// carries values as [Values](crate#values) say.
+/// carries values as [Values](crate#values) say. An entity ID inside a value can name a target
+/// created earlier in the same edit. Each world resolves the ID as it applies that operation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {

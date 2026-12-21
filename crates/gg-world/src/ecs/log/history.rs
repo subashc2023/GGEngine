@@ -118,7 +118,11 @@ impl SavedEntry {
         let operations = self
             .operations
             .iter()
-            .map(|op| decode(op))
+            .map(|op| {
+                let mut op = decode(op)?;
+                op.identify(world);
+                Some(op)
+            })
             .collect::<Option<Vec<_>>>()?;
         let mut inverses = Vec::new();
         let mut of = Vec::new();

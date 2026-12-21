@@ -93,7 +93,7 @@ pub const METHOD_TABLE: [Method; 45] = [
         &["scene"],
         "opens, saves or empties the open scene",
     ),
-    Method::changing("capture", &["view"], "writes the view as a PNG"),
+    Method::changing("capture", &["view"], "writes a PNG or reads a pixel"),
     Method::changing("frames", &["view", "files"], "captures frames in a row"),
     Method::changing("view", &["view"], "publishes each frame's view"),
     Method::changing("input", &["input"], "hands the layers input"),
@@ -186,7 +186,7 @@ pub fn method(name: &str) -> Option<&'static Method> {
 ///
 /// A field added to an answer or the session file needs no bump: readers ignore fields they don't
 /// know, and take a missing field's default.
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
 
 /// A running game's session file: where it serves the API.
 ///

@@ -591,6 +591,49 @@ fn types_are_narrowed_to_those_named_and_what_they_hold() {
     assert_eq!(refused.as_deref(), Some("reflect.unknown_type"));
 }
 
+#[test]
+fn an_edit_can_refer_to_an_earlier_create_even_on_replay() {
+    use crate::reflect::text::{self, Text};
+
+    #[derive(Clone, crate::Reflect)]
+    enum Destination {
+        Follow(Option<crate::Entity>),
+    }
+
+    #[derive(Clone, crate::Component)]
+    struct Route {
+        destinations: Vec<Destination>,
+    }
+
+    let mut cx = Context::seeded(1);
+    cx.world_mut().register::<Route>().expect("registered");
+    let target = EntityId::new(1).expect("nonzero");
+    let requests = json!([
+        {"create": {"id": target.to_string(), "components": {}}},
+        {"create": {"components": {"Route": {"destinations": [{"Follow": target.to_string()}]}}}}
+    ]);
+    let edit = Edit::Apply {
+        author: "gg".into(),
+        operations: operations(
+            cx.world(),
+            serde_json::from_value(requests).expect("requests"),
+        )
+        .expect("operations"),
+    };
+    let mut line = String::new();
+    text::write(&mut line, &edit.to_value(), cx.world());
+    let read = Text::parse(&line, 1).expect("recorded edit");
+    let replay = Edit::from_value(&read.edit_value(cx.world())).expect("read edit");
+    assert_eq!(edit, replay);
+    cx.apply_edit(replay).expect("applied");
+    let world = cx.world();
+    let route = world.query::<&Route>().next().expect("route");
+    let [Destination::Follow(Some(entity))] = route.destinations[..] else {
+        panic!("one target");
+    };
+    assert_eq!(world.id(entity), Some(target));
+}
+
 /// The tool API's errors list every name an agent picks from, each by its first 64 bytes, past the
 /// 2 KiB of names an error a script gets lists: a world's types where a request names one that
 /// isn't there, a type's fields where a path or a value does, and an enum's variants. So do
@@ -646,7 +689,7 @@ fn the_tool_api_s_errors_list_every_name() {
     ];
     for (edit, code) in edits {
         let edit: gg_api::Operation = serde_json::from_value(edit).expect("an operation");
-        let refused = operations(&world, &world, vec![edit]).expect_err(code);
+        let refused = operations(&world, vec![edit]).expect_err(code);
         lists_every(refused, code);
     }
     lists_every(field(&world, id, "Nope", "").expect_err(unknown), unknown);
@@ -4588,7 +4631,10 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
         style wide { width: 400; height: 80 }
         column {
             gap: 20
-            button play { style: wide }
+            stack {
+                button behind { style: wide }
+                button play { style: wide }
+            }
             button quit { style: wide; disabled: {locked} }
             button gone { style: wide; show: {more} }
             toggle sound "SOUND" { style: wide }
@@ -4622,6 +4668,7 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
             json!({"node": "play", "ui": "pause"}),
             json!({"node": "gone", "ui": "menu"}),
             json!({"node": "quit", "ui": "menu"}),
+            json!({"node": "behind", "ui": "menu"}),
         ];
         let refused = refused.map(|params| client.call("press", params).expect_err("refused").code);
         let press =
@@ -4654,6 +4701,7 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
         "ui.no_input",
         "ui.hidden",
         "ui.disabled",
+        "ui.covered",
     ];
     assert_eq!(refused, codes);
     assert_eq!((play.ui.as_str(), play.node.as_str()), ("menu", "play"));
@@ -5397,6 +5445,7 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
     let rough = ViewMode::Shading(gg_renderer::Channel::Roughness);
     for (id, own, view_mode) in [(1, true, None), (2, false, None), (3, false, Some(rough))] {
         api.asked.push(Capturing {
+            probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
@@ -5408,6 +5457,7 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
         });
     }
     api.picks.push(Picking {
+        sample: None,
         at: [0.0, 0.0],
         within: None,
         ticket: None,
@@ -5490,6 +5540,7 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
         .expect("a time that long ago");
     for (id, since) in [(1, long_ago), (2, Instant::now())] {
         api.asked.push(Capturing {
+            probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
@@ -5552,6 +5603,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
         .expect("a time that long ago");
     for (id, since) in [(1, long_ago), (2, Instant::now())] {
         api.asked.push(Capturing {
+            probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
@@ -5596,6 +5648,7 @@ fn bounce_light_settling_holds_regular_captures_but_not_loading_or_path_traced()
 
     // Path-traced captures ignore bounce_light_settling completely once all path samples arrive.
     api.asked.push(Capturing {
+        probe: None,
         reply: reply(3, &to),
         path: Some(dir.0.join("3.png")),
         at: None,
@@ -5644,6 +5697,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
         .expect("a time that long ago");
     for (id, since) in [(1, long_ago), (2, Instant::now())] {
         api.asked.push(Capturing {
+            probe: None,
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
@@ -5698,6 +5752,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
         }
     );
     api.asked.push(Capturing {
+        probe: None,
         reply: reply(3, &to),
         path: Some(dir.0.join("3.png")),
         at: None,
@@ -5790,6 +5845,7 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     ];
     for (id, (path, at, rect, most_side)) in asks.into_iter().enumerate() {
         api.asked.push(Capturing {
+            probe: None,
             reply: reply(id as u64, &to),
             path,
             at: Some(at),
@@ -5836,6 +5892,80 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     assert_eq!(d["pixel"], json!([13, 14, 15, 16]));
     assert_eq!(d["path"], json!(written));
     assert!(written.is_file(), "a path asked for is written");
+}
+
+/// The viewport sees a different entity through a different projection. A capture's pick may
+/// arrive after the viewport takes over again.
+#[test]
+fn a_pixel_uses_the_entity_and_projection_of_its_captured_view() {
+    let (mut api, session) = started("Api Pixel Views");
+    let mut cx = Context::seeded(11);
+    let world = cx.world_mut();
+    let [hero, other] = ["Hero", "Other"].map(|name| {
+        let entity = world.spawn((Transform::IDENTITY, Name(name.to_owned())));
+        world.id(entity).expect("alive")
+    });
+    let view = Viewport {
+        origin: [10, 20],
+        size: [2, 1],
+    };
+    let mut frame = Extracted::default();
+    let mut stepper = Stepper::default();
+    stepper.pause();
+    api.set_viewport(
+        &mut cx,
+        gg_api::ViewportSettings {
+            viewpoint: Some(Some(at_z(3.0))),
+            ..gg_api::ViewportSettings::default()
+        },
+        "editor",
+    );
+    let client = |mut client: Client| {
+        [true, false].map(|own| {
+            gg_api::pixel::read(
+                |method, params| client.call(method, params),
+                [1.5, 0.0],
+                own,
+            )
+            .expect("a reading")
+        })
+    };
+    let mut answers = Vec::new();
+    let mut delayed = Vec::new();
+    let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
+        cx.take_answers(&answers);
+        api.frame_back(&mut frame, cx, stepper);
+        cx.extract(&mut frame, view);
+        answers.clear();
+        answers.append(&mut delayed);
+        if let Some(pick) = frame.dev.probe {
+            assert_eq!(pick.pixel, [1, 0]);
+            let id = if frame.dev.bare { hero } else { other };
+            delayed.push((pick.tag, id.get()));
+        }
+        if frame.dev.capture {
+            frame.dev.captured = Some(Ok(Shot {
+                size: view.size,
+                pixels: vec![255; 8],
+            }));
+        }
+    };
+    let [own, shown] = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        client,
+        back,
+    );
+    assert_eq!(own.entity.name.as_deref(), Some("Hero"));
+    assert_eq!(shown.entity.name.as_deref(), Some("Other"));
+    assert_eq!(own.distance, None);
+    assert_eq!(shown.distance, Some(f64::from(0.1_f32)));
+    let source = shown.source.expect("view and frames");
+    assert_eq!(source.view.viewpoint, at_z(3.0));
+    assert!(source.frames.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 /// A pick answers the entity drawn at its pixel, named, and its parent.
@@ -6408,6 +6538,7 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     let given = json!({ "table": table });
     assert_eq!(parse(&request("patch", given)), Ok(Call::Patch(jump, None)));
     let own = Call::Capture {
+        probe: None,
         path: None,
         at: None,
         own: true,
@@ -6417,6 +6548,7 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     };
     assert_eq!(parse(&request("capture", json!({"own": true}))), Ok(own));
     let shown = Call::Capture {
+        probe: None,
         path: None,
         at: None,
         own: false,
@@ -6427,6 +6559,7 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     let given = json!({"view_mode": {"image": "view depth"}});
     assert_eq!(parse(&request("capture", given)), Ok(shown));
     let probed = Call::Capture {
+        probe: None,
         path: None,
         at: Some([3.0, 4.5]),
         own: false,
@@ -6446,7 +6579,12 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         panic!("a rect parses");
     };
     assert_eq!((rect, most_side), (Some([1, 2, 30, 40]), Some(16)));
-    for given in [json!({"rect": [1, 2, 0, 40]}), json!({"most_side": 0})] {
+    for given in [
+        json!({"rect": [1, 2, 0, 40]}),
+        json!({"most_side": 0}),
+        json!({"probe": "pick"}),
+        json!({"probe": "view", "at": [0, 0], "most_side": 1}),
+    ] {
         let refused = parse(&request("capture", given.clone())).err();
         assert_eq!(
             refused.map(|failure| failure.code).as_deref(),

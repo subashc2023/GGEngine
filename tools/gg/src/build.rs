@@ -42,24 +42,73 @@ pub(crate) struct Built {
     pub(crate) source: Option<String>,
 }
 
-/// Builds `package` in `dir` with `args` (`--release`...), showing rustc's messages on stderr.
+/// The binary Cargo would run. Cargo names packages on the command line and uses IDs in messages.
+#[derive(Clone)]
+pub(crate) struct Binary {
+    pub(crate) package: String,
+    pub(crate) name: String,
+    id: String,
+}
+
+impl Binary {
+    pub(crate) fn selection(&self) -> [&str; 4] {
+        ["--package", &self.package, "--bin", &self.name]
+    }
+
+    /// The executable only if this artifact belongs to the selected game.
+    pub(crate) fn artifact(&self, message: &Value) -> Option<PathBuf> {
+        let target = &message["target"];
+        if message["package_id"] == self.id
+            && target["name"] == self.name
+            && target["kind"][0] == "bin"
+            && message["profile"]["test"] != true
+        {
+            return message["executable"].as_str().map(PathBuf::from);
+        }
+        None
+    }
+
+    /// An ambiguous result must never launch or ship a game.
+    pub(crate) fn executable(&self, mut paths: Vec<PathBuf>) -> Result<PathBuf, String> {
+        if paths.len() != 1 {
+            return Err(format!(
+                "cargo reported {} executables for --package {} --bin {}, expected one",
+                paths.len(),
+                self.package,
+                self.name
+            ));
+        }
+        Ok(paths.pop().expect("one executable"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(name: &str) -> Self {
+        Self {
+            package: name.into(),
+            name: name.into(),
+            id: name.into(),
+        }
+    }
+}
+
+/// Builds `binary` in `dir` with `args` (`--release`...), showing rustc's messages on stderr.
 ///
 /// # Errors
 ///
-/// - `gg.build`: cargo can't run, the build fails (with rustc's errors) or makes no executable.
-pub(crate) fn build(package: &str, args: &[&str], dir: Option<&Path>) -> Result<Built, Failure> {
-    build_with(package, args, &[], dir)
+/// - `gg.build`: cargo can't run, the build fails or there's no unique executable.
+pub(crate) fn build(binary: &Binary, args: &[&str], dir: Option<&Path>) -> Result<Built, Failure> {
+    build_with(binary, args, &[], dir)
 }
 
 /// [`build`], with `envs` set in cargo's environment.
 pub(crate) fn build_with(
-    package: &str,
+    binary: &Binary,
     args: &[&str],
     envs: &[(&str, &str)],
     dir: Option<&Path>,
 ) -> Result<Built, Failure> {
     let mut command = cargo(dir);
-    command.args(["build", "--package", package]).args(args);
+    command.arg("build").args(binary.selection()).args(args);
     command.envs(envs.iter().copied());
     let format = if io::stderr().is_terminal() {
         "--message-format=json-diagnostic-rendered-ansi"
@@ -73,26 +122,30 @@ pub(crate) fn build_with(
         .spawn()
         .map_err(|error| failed(format!("can't run cargo: {error}")))?;
     let messages = BufReader::new(child.stdout.take().expect("piped"));
-    let said = read_messages(messages.lines().map_while(Result::ok), |rendered| {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a closed stderr leaves nowhere to report to"
-        )]
-        let _ = io::stderr().lock().write_all(rendered.as_bytes());
-    });
+    let said = read_messages(
+        Some(binary),
+        messages.lines().map_while(Result::ok),
+        |rendered| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a closed stderr leaves nowhere to report to"
+            )]
+            let _ = io::stderr().lock().write_all(rendered.as_bytes());
+        },
+    );
     let status = child
         .wait()
         .map_err(|error| failed(format!("cargo didn't finish: {error}")))?;
     if !status.success() {
         let args = args.iter().map(|arg| format!(" {arg}")).collect::<String>();
-        let what = format!("cargo build --package {package}{args}");
+        let what = format!("cargo build {}{args}", binary.selection().join(" "));
         return Err(failed(if said.errors.is_empty() {
             format!("`{what}` failed, as cargo said above")
         } else {
             format!("`{what}` failed:\n\n{}", listed_errors(&said.errors))
         }));
     }
-    let exe = (said.exe).ok_or_else(|| failed(format!("package `{package}` has no executable")))?;
+    let exe = binary.executable(said.executables).map_err(failed)?;
     Ok(Built {
         exe,
         source: said.source,
@@ -138,23 +191,27 @@ pub(crate) fn listed_errors(errors: &[String]) -> String {
 
 /// What a build said.
 ///
-/// - The last executable.
+/// - Executables of the selected target.
 /// - `GG_SOURCE`, whether or not cargo ran the build script.
 /// - rustc's errors, plain, each once.
 #[derive(Debug, Default, PartialEq)]
 struct Said {
-    exe: Option<PathBuf>,
+    executables: Vec<PathBuf>,
     source: Option<String>,
     errors: Vec<String>,
 }
 
 /// rustc's errors in cargo's JSON `lines`, plain, each once.
 pub(crate) fn read_errors(lines: impl Iterator<Item = String>) -> Vec<String> {
-    read_messages(lines, |_| {}).errors
+    read_messages(None, lines, |_| {}).errors
 }
 
 /// Reads cargo's JSON `lines`, giving `show` each rustc message as rendered.
-fn read_messages(lines: impl Iterator<Item = String>, mut show: impl FnMut(&str)) -> Said {
+fn read_messages(
+    binary: Option<&Binary>,
+    lines: impl Iterator<Item = String>,
+    mut show: impl FnMut(&str),
+) -> Said {
     let mut said = Said::default();
     for line in lines {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -162,11 +219,13 @@ fn read_messages(lines: impl Iterator<Item = String>, mut show: impl FnMut(&str)
         };
         match message["reason"].as_str() {
             Some("compiler-artifact") => {
-                if let Some(path) = message["executable"].as_str() {
-                    said.exe = Some(PathBuf::from(path));
+                if let Some(path) = binary.and_then(|bin| bin.artifact(&message)) {
+                    said.executables.push(path);
                 }
             }
-            Some("build-script-executed") => {
+            Some("build-script-executed")
+                if binary.is_some_and(|bin| message["package_id"] == bin.id) =>
+            {
                 let source = (list(&message["env"]).iter())
                     .find(|pair| pair[0] == "GG_SOURCE")
                     .and_then(|pair| pair[1].as_str());
@@ -450,8 +509,7 @@ fn target_of(metadata: &Value) -> Result<PathBuf, Failure> {
 
 /// A package of the workspace, as `gg run`'s patches and `gg ship` need it.
 pub(crate) struct Package {
-    /// The binary `cargo run` would pick: `gg-sandbox` for the sandbox.
-    pub(crate) bin: String,
+    pub(crate) binary: Binary,
     pub(crate) manifest: PathBuf,
     /// The manifest's version: `0.1.0`.
     pub(crate) version: String,
@@ -580,7 +638,14 @@ fn package_in(metadata: &Value, name: &str) -> Result<Package, Failure> {
     let nodes: HashMap<&str, &Value> = (list(&metadata["resolve"]["nodes"]).iter())
         .filter_map(|node| Some((node["id"].as_str()?, node)))
         .collect();
-    let id = package["id"].as_str().unwrap_or_default();
+    let id = package["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| failed(format!("cargo gave no package ID for `{name}`")))?;
+    let binary = bin["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| failed(format!("cargo gave no binary name for `{name}`")))?;
     let (mut reached, mut reaching) = (HashSet::new(), vec![id]);
     while let Some(id) = reaching.pop() {
         if !reached.insert(id) {
@@ -631,7 +696,11 @@ fn package_in(metadata: &Value, name: &str) -> Result<Package, Failure> {
         .and_then(|engine| Some(dir(engine).parent()?.parent()?.to_owned()));
     let modules = path(&bin["src_path"]).parent().map(Path::to_owned);
     Ok(Package {
-        bin: bin["name"].as_str().unwrap_or_default().to_owned(),
+        binary: Binary {
+            package: name.to_owned(),
+            name: binary.to_owned(),
+            id: id.to_owned(),
+        },
         manifest: path(&package["manifest_path"]),
         version: package["version"].as_str().unwrap_or_default().to_owned(),
         licensed: package["license"].is_string() || package["license_file"].is_string(),
@@ -662,7 +731,8 @@ mod tests {
     #[test]
     fn a_builds_messages_give_its_executable_source_and_errors() {
         let error = |text: &str| json!({"reason": "compiler-message", "message": {"level": "error", "rendered": text}});
-        let script = |env: Value| json!({"reason": "build-script-executed", "env": env});
+        let binary = package_in(&workspace(), "game").expect("game").binary;
+        let script = |env: Value| json!({"reason": "build-script-executed", "package_id": "game", "env": env});
         let lines = [
             script(json!([])),
             script(json!([["OTHER", "x"], ["GG_SOURCE", "5c7cd8abeeed5f44"]])),
@@ -671,7 +741,10 @@ mod tests {
             error("\u{1b}[31merror[E0308]\u{1b}[0m: mismatched types\n"),
             error("\u{1b}[31merror[E0308]\u{1b}[0m: mismatched types\n"),
             error("error: aborting due to 1 previous error\n"),
-            json!({"reason": "compiler-artifact", "executable": "target/debug/gg-shards"}),
+            json!({"reason": "compiler-artifact", "package_id": "game",
+                "target": {"kind": ["bin"], "name": "gg-game"}, "executable": "target/debug/gg-game"}),
+            json!({"reason": "build-script-executed", "package_id": "engine",
+                "env": [["GG_SOURCE", "wrong"]]}),
             json!({"reason": "build-finished", "success": false}),
         ];
         let mut shown = Vec::new();
@@ -679,16 +752,54 @@ mod tests {
             .iter()
             .map(Value::to_string)
             .chain(["not JSON".to_owned()]);
-        let built = read_messages(lines, |rendered| shown.push(rendered.to_owned()));
+        let built = read_messages(Some(&binary), lines, |rendered| {
+            shown.push(rendered.to_owned())
+        });
         assert_eq!(
             built,
             Said {
-                exe: Some(PathBuf::from("target/debug/gg-shards")),
+                executables: vec![PathBuf::from("target/debug/gg-game")],
                 source: Some("5c7cd8abeeed5f44".to_owned()),
                 errors: vec!["error[E0308]: mismatched types".to_owned()],
             }
         );
         assert_eq!(shown.len(), 4);
+    }
+
+    /// Neither a sibling built last nor another package's identically named target can win.
+    #[test]
+    fn only_one_artifact_of_the_selected_binary_counts() {
+        let mut metadata = workspace();
+        metadata["packages"][4]["default_run"] = json!("first");
+        metadata["packages"][4]["name"] = json!("game-package");
+        let binary = package_in(&metadata, "game-package").expect("pair").binary;
+        assert_eq!(
+            binary.selection(),
+            ["--package", "game-package", "--bin", "first"]
+        );
+        let artifact = |id: &str, name: &str, kind: &str| {
+            json!({
+                "reason": "compiler-artifact", "package_id": id, "target": {"name": name, "kind": [kind]},
+                "executable": format!("{id}/{name}")
+            })
+        };
+        let selected = artifact("pair", "first", "bin");
+        let mut test = selected.clone();
+        test["profile"] = json!({"test": true});
+        let lines = [
+            selected.clone(),
+            artifact("pair", "second", "bin"),
+            artifact("other", "first", "bin"),
+            artifact("pair", "first", "example"),
+            test,
+        ];
+        let pick = |lines: &[Value]| {
+            let said = read_messages(Some(&binary), lines.iter().map(Value::to_string), |_| {});
+            binary.executable(said.executables)
+        };
+        assert_eq!(pick(&lines), Ok(PathBuf::from("pair/first")));
+        assert!(pick(&lines[1..]).is_err());
+        assert!(pick(&[selected.clone(), selected]).is_err());
     }
 
     /// A failure gives the first errors, long ones cut, and counts the rest.
@@ -906,7 +1017,7 @@ mod tests {
     #[test]
     fn a_package_is_its_binary_its_modules_and_the_workspace_packages_it_builds_with() {
         let game = package_in(&workspace(), "game").expect("the game");
-        assert_eq!(game.bin, "gg-game");
+        assert_eq!(game.binary.name, "gg-game");
         assert_eq!(game.manifest, Path::new("/w/game/Cargo.toml"));
         assert_eq!(game.version, "0.1.0");
         assert!(!game.licensed, "the fixture names no license");
@@ -952,7 +1063,10 @@ mod tests {
         let mut picked = workspace();
         picked["packages"][4]["default_run"] = json!("second");
         let pair = package_in(&picked, "pair").expect("the pair");
-        assert_eq!((pair.bin.as_str(), pair.subsecond), ("second", None));
+        assert_eq!(
+            (pair.binary.name.as_str(), pair.subsecond),
+            ("second", None)
+        );
         assert!(pair.library);
         let none = package_in(&workspace(), "nothing")
             .err()

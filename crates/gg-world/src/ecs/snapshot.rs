@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use super::query_cache::{DenseCursor, TableBits};
 use super::table::{Table, copy_stale_tables, copy_tables};
-use super::{Deferred, World, hash_cache, next_serial};
+use super::{Deferred, Resources, World, hash_cache, next_serial};
 use crate::jobs;
 
 /// How many change ticks drawing a copy may move on ([`World::copy_to_draw`]). A frame's drawing
@@ -22,6 +22,41 @@ impl Clone for World {
     /// The snapshot is another world, with its own serial.
     fn clone(&self) -> Self {
         let _zone = gg_core::zone!();
+        self.copy_entities(next_serial(), self.resources.clone())
+    }
+
+    /// Makes the world a copy of `source` in its own memory.
+    ///
+    /// This is a restore, or a snapshot into a kept one. Afterwards the world is another world.
+    fn clone_from(&mut self, source: &Self) {
+        let _zone = gg_core::zone!();
+        self.copy_from(source, None, false);
+        self.serial = next_serial();
+    }
+}
+
+impl World {
+    /// Stages the entities and script hooks a structural edit may change. Its inverses belong
+    /// to this world. No simulation runs on the staged copy.
+    pub(super) fn stage_edit(&self) -> Self {
+        let _zone = gg_core::zone!();
+        self.copy_entities(self.serial, self.resources.for_edit())
+    }
+
+    /// Publishes a successful edit, keeping queued work and the simulation's resources in place.
+    pub(super) fn publish_edit(&mut self, mut staged: Self) {
+        debug_assert_eq!(self.serial, staged.serial);
+        self.resources.publish_edit(staged.resources);
+        staged.resources = std::mem::take(&mut self.resources);
+        staged.deferred = std::mem::take(&mut self.deferred);
+        staged.lists = std::mem::take(&mut self.lists);
+        if self.tables_shape == staged.tables_shape {
+            staged.query_cache = std::mem::take(&mut self.query_cache);
+        }
+        *self = staged;
+    }
+
+    fn copy_entities(&self, serial: u64, resources: Resources) -> Self {
         let World {
             meta,
             free,
@@ -58,7 +93,7 @@ impl Clone for World {
             scratch: _,
             lists: _,
             deferred: _,
-            resources,
+            resources: _,
             assets,
             templates,
         } = self;
@@ -93,7 +128,7 @@ impl Clone for World {
             id_room: *id_room,
             kept: kept.clone(),
             stream: *stream,
-            serial: next_serial(),
+            serial,
             version: *version,
             change_tick: change_tick.clone(),
             lives: *lives,
@@ -125,23 +160,12 @@ impl Clone for World {
             lists: Vec::new(),
             // Queued edits aren't the world's yet: each tick applies its own.
             deferred: Deferred::default(),
-            resources: resources.clone(),
+            resources,
             assets: assets.clone(),
             templates: Arc::clone(templates),
         }
     }
 
-    /// Makes the world a copy of `source` in its own memory.
-    ///
-    /// This is a restore, or a snapshot into a kept one. Afterwards the world is another world.
-    fn clone_from(&mut self, source: &Self) {
-        let _zone = gg_core::zone!();
-        self.copy_from(source, None, false);
-        self.serial = next_serial();
-    }
-}
-
-impl World {
     /// Makes the world a copy of `source` in its own memory, keeping its serial.
     ///
     /// With `since`, the world was a copy of `source` as of that change tick, and only what

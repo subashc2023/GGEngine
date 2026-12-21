@@ -238,7 +238,7 @@ pub(crate) struct Patches {
 enum Builder {
     Dx(Dx),
     Cargo {
-        package: String,
+        binary: build::Binary,
         release: bool,
         dir: Option<PathBuf>,
     },
@@ -249,12 +249,12 @@ impl Builder {
         match self {
             Builder::Dx(dx) => dx.build(),
             Builder::Cargo {
-                package,
+                binary,
                 release,
                 dir,
             } => {
                 let args: &[&str] = if *release { &["--release"] } else { &[] };
-                build::build(package, args, dir.as_deref()).map(|built| Fat::unpatchable(built.exe))
+                build::build(binary, args, dir.as_deref()).map(|built| Fat::unpatchable(built.exe))
             }
         }
     }
@@ -382,11 +382,11 @@ impl Patches {
             }
         };
         let builder = match unpatchable {
-            None => Builder::Dx(Dx::new(&run.package, &package)),
+            None => Builder::Dx(Dx::new(&package)),
             Some((code, why)) => {
                 off(&code, &why);
                 Builder::Cargo {
-                    package: run.package.clone(),
+                    binary: package.binary.clone(),
                     release: run.release,
                     dir: run.dir().map(Path::to_owned),
                 }
@@ -396,7 +396,7 @@ impl Patches {
         let patches = matches!(builder, Builder::Dx(_));
         let paths = sources.paths(None);
         event(&json!({"event": "watching", "paths": paths, "patches": patches}));
-        let previous = Inputs::previous(&sources, &package.bin, run.release);
+        let previous = Inputs::previous(&sources, &package.binary.name, run.release);
         let mut baseline = Baseline::new(&sources, previous.as_ref());
         let fat = builder.build().map_err(|failure| {
             let message = match &builder {
@@ -1117,8 +1117,8 @@ impl Patches {
             // The sources as the build starts, except the lock file. The build itself writes the
             // lock file as a manifest's dependencies change.
             let mut baseline = Baseline::new(&sources, read.as_ref());
-            if let Builder::Cargo { package, .. } = &builder {
-                invalidate_game(&exe, package)?;
+            if let Builder::Cargo { binary, .. } = &builder {
+                invalidate_game(&exe, &binary.package)?;
             }
             let fat = builder.build()?;
             baseline.built(&sources, &fat);
@@ -1696,7 +1696,7 @@ impl Watcher {
     pub(crate) fn new(run: &Run) -> Result<Self, Failure> {
         let package = build::package(&run.package, run.dir())?;
         let mut sources = Sources::new(&package);
-        let previous = Inputs::previous(&sources, &package.bin, run.release);
+        let previous = Inputs::previous(&sources, &package.binary.name, run.release);
         // The failure may be a missing include. Creating that file should retry the build.
         for path in sources.scan_modules().keys() {
             if let Ok(text) = fs::read_to_string(path) {
@@ -4036,7 +4036,7 @@ fn run() { step(1); }"#;
         let seen = Arc::new(baseline.stamps());
         Patches {
             builder: Builder::Cargo {
-                package: "game".to_owned(),
+                binary: build::Binary::fixture("game"),
                 release: false,
                 dir: Some(root.join("nowhere")),
             },
@@ -4086,7 +4086,7 @@ fn run() { step(1); }"#;
         let root = std::env::temp_dir().join(format!("gg-long-run-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let package = Package {
-            bin: "game".into(),
+            binary: build::Binary::fixture("game"),
             manifest: root.join("Cargo.toml"),
             version: "0.1.0".into(),
             licensed: false,
@@ -4121,7 +4121,7 @@ fn run() { step(1); }"#;
         ] {
             fs::write(&main, "fn main() {}\nfn tick() {}\n").expect("written");
             let mut patches = cargo_patches(&root, Sources::new(&package));
-            patches.builder = Builder::Dx(Dx::new("game", &package));
+            patches.builder = Builder::Dx(Dx::new(&package));
             patches.restart_into(vec![root.join("a.snapshot"), root.join("b.snapshot")]);
             // One slot left can't fit both peers.
             patches.libs = (1..MAX_LIBS)

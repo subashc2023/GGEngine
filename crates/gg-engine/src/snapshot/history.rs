@@ -227,6 +227,7 @@ impl SavedWorld {
 fn portable(world: &World, value: &Value) -> bool {
     match value {
         Value::Entity(entity) => *entity == Entity::DEAD || world.contains(*entity),
+        Value::EntityId(id) => world.entity(*id).is_some(),
         Value::Texture(texture) => world.assets().name(*texture).is_some(),
         Value::Option(Some(value)) => portable(world, value),
         Value::List(values) => values.iter().all(|value| portable(world, value)),

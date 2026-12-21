@@ -1,8 +1,9 @@
 //! The running games: finding them by session file, calling them, reading their logs.
 
+use std::collections::HashSet;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -856,17 +857,21 @@ fn write_events(read: &LogEvents, out: &mut impl Write, err: &mut impl Write) ->
 
 /// Reads one newline-terminated line up to `limit` bytes without loading whole files into memory.
 ///
-/// Returns `None` at EOF or on an I/O error, `Some(true)` for a complete line within `limit`, and
+/// Returns `None` at EOF, `Some(true)` for a complete line within `limit`, and
 /// `Some(false)` for a trailing line without `\n` or a line past `limit` (draining to its `\n`).
-fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>, limit: usize) -> Option<bool> {
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<Option<bool>> {
     let mut any = false;
     let mut oversized = false;
     loop {
         let buf = match reader.fill_buf() {
-            Ok([]) => return any.then_some(false),
+            Ok([]) => return Ok(any.then_some(false)),
             Ok(buf) => buf,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         };
         any = true;
         let newline = buf.iter().position(|&byte| byte == b'\n');
@@ -881,7 +886,7 @@ fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>, limit: usize)
         }
         reader.consume(take);
         if newline.is_some() {
-            return Some(!oversized);
+            return Ok(Some(!oversized));
         }
     }
 }
@@ -889,24 +894,29 @@ fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>, limit: usize)
 /// Streams complete JSON object lines from `log`, calling `visit` for each line matching `keep`.
 ///
 /// Skips a trailing line without `\n` (still being written), lines past [`MAX_LOG_LINE`] bytes,
-/// invalid UTF-8, and lines that aren't JSON objects.
+/// invalid UTF-8, and lines that aren't JSON objects. Returns false on an I/O error, a partial
+/// or oversized line, invalid UTF-8, or invalid JSON among the lines kept.
 pub(crate) fn each_event(
     log: &Path,
     keep: impl Fn(&str) -> bool,
     mut visit: impl FnMut(Map<String, Value>),
-) {
+) -> bool {
     let Ok(file) = fs::File::open(log) else {
-        return;
+        return false;
     };
+    let mut intact = true;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     loop {
         line.clear();
-        let Some(complete) = read_bounded_line(&mut reader, &mut line, MAX_LOG_LINE) else {
-            break;
-        };
-        if !complete {
-            continue;
+        match read_bounded_line(&mut reader, &mut line, MAX_LOG_LINE) {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => {
+                intact = false;
+                continue;
+            }
+            Ok(None) => return intact,
+            Err(_) => return false,
         }
         if line.ends_with(b"\n") {
             line.pop();
@@ -915,6 +925,7 @@ pub(crate) fn each_event(
             line.pop();
         }
         let Ok(text) = std::str::from_utf8(&line) else {
+            intact = false;
             continue;
         };
         if !keep(text) {
@@ -922,6 +933,8 @@ pub(crate) fn each_event(
         }
         if let Ok(event) = serde_json::from_str::<Map<String, Value>>(text) {
             visit(event);
+        } else {
+            intact = false;
         }
     }
 }
@@ -943,16 +956,56 @@ pub(crate) fn trimmed(mut event: Map<String, Value>) -> Value {
     Value::Object(event)
 }
 
+/// GGEngine creates a new log for each run. Remember old names before starting a check,
+/// including those of a previous process whose ID the OS may reuse.
+pub(crate) fn logs_in(dir: &Path) -> io::Result<HashSet<PathBuf>> {
+    let files = match fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error),
+    };
+    files.map(|entry| entry.map(|entry| entry.path())).collect()
+}
+
+/// Only the log of this check, even if other games ran alongside it.
+pub(crate) fn new_log(
+    dir: &Path,
+    before: io::Result<HashSet<PathBuf>>,
+    pid: u32,
+) -> Result<PathBuf, String> {
+    let failed = |error: io::Error| format!("can't list {}: {error}", dir.display());
+    let before = before.map_err(failed)?;
+    let after = logs_in(dir).map_err(failed)?;
+    let ending = format!("-{pid}.jsonl");
+    let mut matches = after.difference(&before).filter(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(&ending))
+    });
+    match (matches.next(), matches.next()) {
+        (Some(path), None) => Ok(path.clone()),
+        (None, _) => Err(format!("no new log for process {pid} in {}", dir.display())),
+        _ => Err(format!(
+            "several new logs for process {pid} in {}",
+            dir.display()
+        )),
+    }
+}
+
 /// The latest log in `dir` of process `pid`. The latest, because the OS may reuse an ID.
 pub(crate) fn log_of(dir: &Path, pid: u32) -> Option<PathBuf> {
     let ending = format!("-{pid}.jsonl");
-    let logs = fs::read_dir(dir).into_iter().flatten().flatten();
-    let mut logs: Vec<PathBuf> = logs
-        .map(|entry| entry.path())
-        .filter(|path| path.to_str().is_some_and(|path| path.ends_with(&ending)))
-        .collect();
-    logs.sort();
-    logs.pop()
+    // App names sort before timestamps. Compare just the trailing UTC time across games.
+    logs_in(dir)
+        .ok()?
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.strip_suffix(&ending)?;
+            let (_, time) = name.rsplit_once('-')?;
+            Some((time.to_owned(), path))
+        })
+        .max()
+        .map(|(_, path)| path)
 }
 
 #[cfg(test)]
@@ -1536,6 +1589,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn checks_never_read_an_old_log_or_pick_between_several_new_ones() {
+        let dir = std::env::temp_dir().join(format!("gg-check-logs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let before = logs_in(&dir).expect("no logs yet");
+        assert!(before.is_empty());
+        fs::create_dir_all(&dir).expect("directory");
+        fs::write(dir.join("zzz-20260101T010000Z-7.jsonl"), "").unwrap();
+        let old = logs_in(&dir).unwrap();
+        fs::write(dir.join("other-20260101T020000Z-17.jsonl"), "").unwrap();
+        assert!(new_log(&dir, Ok(old.clone()), 7).is_err());
+        let new = dir.join("aaa-20260101T020000Z-7.jsonl");
+        fs::write(&new, "").unwrap();
+        assert_eq!(new_log(&dir, Ok(old), 7), Ok(new.clone()));
+        assert_eq!(log_of(&dir, 7), Some(new));
+        assert!(new_log(&dir, Ok(before), 7).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// `each_event` streams JSONL lines, skips trailing incomplete lines and non-matching lines,
     /// and `read_bounded_line` skips lines past its cap without losing subsequent lines.
     #[test]
@@ -1564,11 +1636,17 @@ mod tests {
         let data = format!("{}\n{{\"ok\":true}}\n", "x".repeat(64));
         let mut reader = BufReader::new(data.as_bytes());
         let mut buf = Vec::new();
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 32), Some(false));
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 32).unwrap(),
+            Some(false)
+        );
         buf.clear();
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 32), Some(true));
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 32).unwrap(),
+            Some(true)
+        );
         assert_eq!(buf, b"{\"ok\":true}\n");
         buf.clear();
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 32), None);
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 32).unwrap(), None);
     }
 }

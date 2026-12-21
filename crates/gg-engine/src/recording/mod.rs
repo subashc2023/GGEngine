@@ -814,7 +814,7 @@ impl Replay {
         // once the textures it names are loaded, as in the run.
         for (edit, line) in &ticked.edits {
             self.cx.load_followed(edit);
-            let edit = Edit::from_value(&edit.value(self.cx.world())).map_err(|error| {
+            let edit = Edit::from_value(&edit.edit_value(self.cx.world())).map_err(|error| {
                 let message = format!("line {line}: an edit that isn't one: {error}");
                 Error::new(codes::REPLAY_BAD_COMMAND, message)
             })?;

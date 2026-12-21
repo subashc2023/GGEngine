@@ -710,6 +710,26 @@ impl Renderer {
         self.render_any(data, Some(ui), windows)
     }
 
+    /// Like [`Self::render_with_ui`], reading `pick` from this frame only.
+    ///
+    /// The pick goes first even if `data.read_picks` leaves ordinary picks for the next frame.
+    /// A frame with nothing to render into discards it. Otherwise [`Self::picked`] answers it
+    /// like any [`PixelPick`].
+    #[cfg(feature = "egui")]
+    pub fn render_with_ui_and_pick(
+        &mut self,
+        mut data: RenderData<'_>,
+        ui: EguiFrame<'_>,
+        windows: &mut [(u64, EguiFrame<'_>)],
+        pick: PixelPick,
+    ) -> Result<bool> {
+        self.picks.probe = Some((pick, data.read_picks));
+        data.read_picks = true;
+        let rendered = self.render_with_ui(data, ui, windows);
+        self.picks.probe = None;
+        rendered
+    }
+
     /// The body of [`Renderer::render`], and of `render_with_ui`, which gives a UI.
     fn render_any(
         &mut self,

@@ -709,6 +709,13 @@ impl Clone for Changed {
     }
 }
 
+/// The three change marks a write of one row replaces.
+pub(super) struct WriteMarks {
+    row: u64,
+    run: u64,
+    latest: u64,
+}
+
 impl Changed {
     /// Whether a row changed after `tick`, or may have.
     ///
@@ -1001,6 +1008,24 @@ impl Table {
     /// When component `id`'s rows last changed.
     pub fn changed(&self, id: ComponentId) -> Option<&Changed> {
         Some(&self.changed[self.position(id)?])
+    }
+
+    pub(super) fn write_marks(&self, id: ComponentId, row: usize) -> Option<WriteMarks> {
+        let marks = self.changed(id)?;
+        Some(WriteMarks {
+            row: marks.row_mark(row),
+            run: marks.run_mark(row / RUN),
+            latest: marks.latest.load(Relaxed),
+        })
+    }
+
+    /// Restores a refused field edit's marks. No row moved during the edit.
+    pub(super) fn restore_marks(&mut self, id: ComponentId, row: usize, before: WriteMarks) {
+        let position = self.position(id).expect("the same component");
+        let marks = &mut self.changed[position];
+        marks.rows[row] = before.row;
+        *marks.runs[row / RUN].get_mut() = before.run;
+        *marks.latest.get_mut() = before.latest;
     }
 
     /// When each row's entity joined: spawned in, or moved in by gaining or losing a component.

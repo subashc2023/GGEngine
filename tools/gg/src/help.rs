@@ -258,6 +258,11 @@ then prints its exit status, its warnings and errors, and its frame times. A run
 than `--timeout` (600 s) is ended. First it warns on stderr (`gg.settings`) where PACKAGE's
 settings differ from the engine's: its clippy.toml lacks a method the engine's bans, or its
 rust-toolchain.toml pins another Rust release.
+
+The game uses the engine's default log filter, ignoring RUST_LOG so it can't hide errors. A check
+passes only on a clean exit with no errors and one complete new log with frame times. The reply
+names the binary (`bin`), process (`pid`) and `log`. A missing or incomplete log sets `log_issue`.
+Compare `requested_frames` with `frames` in `perf` if the game ended early.
 ",
             },
             Help {
@@ -347,8 +352,8 @@ In the engine's workspace, the game is a member in `games/NAME`, which `new` add
 it's a workspace of its own in `NAME`, built against the engine `--engine` names: a checkout's
 directory, or `<GIT URL>#<REVISION>`. It gets copies of the engine's `.cargo/config.toml` (less
 its `cargo gg` alias), `clippy.toml`, `rust-toolchain.toml`, `about.toml`, `.gitattributes`,
-`.gitignore`, `Cargo.lock`, and the skills and subagents in `.claude`, and an AGENTS.md and
-CLAUDE.md pointing agents at the engine's docs.
+`.gitignore` and `Cargo.lock`. AGENTS.md and CLAUDE.md point to the engine's docs. Claude Code, Pi,
+Codex and Antigravity share the skills and subagents in `.agents` and use the installed `gg mcp`.
 NAME can't be a package in the engine's lock, as `--package NAME` would name both.
 ",
         }],
@@ -729,9 +734,9 @@ frame makes them. A frame showing a part of shading makes none after the view's 
                 details: "\
 To find what's wrong at a pixel: its material's values, its normal, and which light reaches it.
 Captures pixel X, Y, from the view's top left, not negative, as each part of shading, writing no PNG,
-with a pick and a read of the viewport, from one world, pausing the game for them if it plays. The
-view is as the viewport shows it, or with `--own`, as the game shows it on its own. Prints one JSON
-object:
+pausing a playing game. Each capture uses the viewport, or with `--own`, the game's own view.
+If the world or view changes between captures, the reading fails with `api.view_changed`.
+Prints one JSON object:
 - `base_color`, `emissive`, `specular_color` (what it reflects head-on): linear RGB, from 0;
 - `normal` (with its normal map), `vertex_normal` (without): [x, y, z] in the world, -1 to 1;
 - `metallic`, `roughness` (from 0.045), `occlusion` (the share of the light from all around that
@@ -741,7 +746,9 @@ object:
 - `depth`: the view's reversed depth, 1 at the near plane and smaller farther, 0 where nothing drew;
 - `distance`: `near / depth` in world units, in front of the viewpoint, not from it; `null` where
   nothing drew and without a perspective;
-- `entity`: what `pick` answers; and `size`, `at` and `ticks`;
+- `entity`: the pick from the frame that drew `shown`; and `size`, `at` and `ticks`;
+- `source`: the run, `own`, effective viewpoint, viewport and world revisions, and frame numbers
+  for `shown`, each part of shading in gg-api's `pixel::SHADING` order, then `depth`;
 - `quantized`: values are read from 8-bit bytes, good to about 1/255, `distance` to about 3%.
 Every value is `null` for a pixel outside the view. On an unlit material, each part of shading but
 `base_color` is 0, and normals [-1, -1, -1].
@@ -854,11 +861,10 @@ game's layers. Each has its `ui`, its `kind`, its `node` and, where it has one, 
 - `pressed`; `focused`, the focus moved there; `changed`, with the `value` a widget took;
 - `stepped`, for a widget whose value is code's, with `by`, -1 or 1;
 - `next`, with `by`, `alt` and `back`, which have no node.
-No `events` means that no UI took the click, as when a panel covers the node, or that nothing came
-of it, as when a drop-down that had the focus opens.
+A click can give no `events`, for example when a focused drop-down opens.
 
 Refused, clicking nothing: `ui.disabled`, `ui.hidden` (it or a node above hidden, or scrolled or
-clipped out of sight), `ui.covered` (a drop-down's options are open, and take the click),
+clipped out of sight), `ui.covered` (another control, scroll bar or panel in that UI blocks the click),
 `ui.wrong_kind` (no button or widget), `ui.no_input` (its UI takes no input, is hidden or didn't
 draw), `ui.no_node`, `ui.ambiguous_node` (give `--ui`), `ui.no_ui`.
 ",

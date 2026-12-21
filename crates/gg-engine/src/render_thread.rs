@@ -119,6 +119,8 @@ pub(crate) struct Extracted {
 pub(crate) struct ExtractedDev {
     /// Whether the frame reads the game's view back, for the tool API's captures.
     pub(crate) capture: bool,
+    /// An ID to read with the capture, in view pixels. Extraction gives it a fresh ticket.
+    pub(crate) probe: Option<PixelPick>,
     /// The view it read back, if asked and rendered.
     pub(crate) captured: Option<Result<Shot>>,
     /// How many paths each pixel had taken, if the frame showed paths traced
@@ -133,7 +135,7 @@ pub(crate) struct ExtractedDev {
     pub(crate) viewport_revision: u64,
     /// Whether the frame is drawn without the viewport, for a capture of the game's own view.
     ///
-    /// A bare frame reads no picks, leaving them for the next frame that isn't bare.
+    /// A bare frame leaves ordinary picks for the next frame that isn't bare.
     pub(crate) bare: bool,
     /// The view mode, if the viewport or a capture asks for one.
     pub(crate) view_mode: Option<crate::api::ViewMode>,
@@ -392,7 +394,10 @@ impl Render for Renderer {
                 pixels_per_point: frame.ui.pixels_per_point,
             };
             let mut windows: Vec<_> = frame.ui.windows.iter_mut().map(Drawn::egui_frame).collect();
-            self.render_with_ui(data, ui, &mut windows)
+            match frame.dev.probe {
+                Some(pick) => self.render_with_ui_and_pick(data, ui, &mut windows, pick),
+                None => self.render_with_ui(data, ui, &mut windows),
+            }
         };
         #[cfg(not(feature = "dev"))]
         let presented = Renderer::render(self, data);

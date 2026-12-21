@@ -13,6 +13,8 @@ gg_diag::codes! {
     API_TIMEOUT = "api.timeout";
     /// A game's answer isn't one the protocol has, or answers another request.
     API_PROTOCOL = "api.protocol";
+    /// A pixel's captures came from different views or worlds.
+    API_VIEW_CHANGED = "api.view_changed";
     /// A game refused a method its engine doesn't know.
     API_UNKNOWN_METHOD = "api.unknown_method";
     /// A game refused a request's params: a field or variant its engine doesn't know, or a value.

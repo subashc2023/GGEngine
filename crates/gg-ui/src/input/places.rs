@@ -25,6 +25,17 @@ pub(crate) fn pointer_over(ui: &UiState, at: Vec2) -> bool {
             .any(|(i, node)| works(node.kind) && node.shows && draws_at(tree, i, tree.rects[i], at))
 }
 
+/// An open drop-down takes every click. Otherwise a scroll bar gets first chance.
+pub(crate) fn click_target(ui: &UiState, at: Vec2) -> Option<u32> {
+    if let Some(open) = ui.open {
+        return Some(open.node);
+    }
+    if bar_at(&ui.tree, at).is_some() {
+        return None;
+    }
+    control_at(&ui.tree, at)
+}
+
 /// The button or widget under `at` that the pointer reaches, disabled or not.
 pub(super) fn control_at(tree: &Tree, at: Vec2) -> Option<u32> {
     reached(tree, at, |i| {

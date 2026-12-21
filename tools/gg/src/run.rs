@@ -259,7 +259,10 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     };
     let exe = match &patches {
         Some(patches) => patches.exe().to_owned(),
-        None => build::build(&run.package, release(run.release), run.dir())?.exe,
+        None => {
+            let package = build::package(&run.package, run.dir())?;
+            build::build(&package.binary, release(run.release), run.dir())?.exe
+        }
     };
     // The wait for dx's lock isn't the build's time.
     let queued = patches
@@ -2243,8 +2246,8 @@ fn failed(exe: &Path, error: std::io::Error) -> Failure {
 /// line of JSON.
 ///
 /// The line holds the exit status, warnings, errors and `engine.perf`'s frame times. Returns
-/// whether the game passed: exited cleanly, in time, with no error. [`warn_settings`] warns first,
-/// without failing.
+/// whether the game passed: exited cleanly, in time, with no error and a complete log.
+/// [`warn_settings`] warns first, without failing.
 ///
 /// # Errors
 ///
@@ -2253,14 +2256,13 @@ fn failed(exe: &Path, error: std::io::Error) -> Failure {
 /// - `gg.run` if the game can't start or be waited for
 pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
     check_game(&check.package, check.project.as_ref())?;
-    warn_settings(&check.package, check.project.as_ref())?;
-    let exe = build::build(
-        &check.package,
-        release(check.release),
-        check.project.as_ref().map(Scope::dir),
-    )?
-    .exe;
+    let dir = check.project.as_ref().map(Scope::dir);
+    let package = build::package(&check.package, dir)?;
+    warn_settings(&package, dir)?;
+    let exe = build::build(&package.binary, release(check.release), dir)?.exe;
     let frames = check.frames.to_string();
+    let logs = exe.parent().unwrap_or(Path::new(".")).join("logs");
+    let before = game::logs_in(&logs);
     // Its console repeats its JSON log, read below. Its stdin closes as gg ends, ending it.
     let mut child = Command::new(&exe)
         .args([
@@ -2271,6 +2273,8 @@ pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
             "--supervised",
         ])
         .args(&check.args)
+        // A filter could hide an error but still pass the frame times.
+        .env_remove("RUST_LOG")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2278,45 +2282,82 @@ pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
         .map_err(|error| failed(&exe, error))?;
     let pid = child.id();
     let status = wait(&mut child, check.timeout).map_err(|error| failed(&exe, error))?;
-    let dir = exe.parent().unwrap_or(Path::new("."));
-    let log = game::log_of(&dir.join("logs"), pid);
-    let (mut warnings, mut errors, mut perf) = (Vec::new(), Vec::new(), Value::Null);
-    if let Some(log) = log.as_deref() {
-        game::each_event(
-            log,
-            |line| {
-                line.contains("ERROR")
-                    || line.contains("WARN")
-                    || line.contains(gg_api::events::ENGINE_PERF)
-                    || line.contains("\\u")
-            },
-            |event| match event.get("level").and_then(Value::as_str) {
-                Some("ERROR") => errors.push(game::trimmed(event)),
-                Some("WARN") => warnings.push(game::trimmed(event)),
-                _ if event.get("code").and_then(Value::as_str)
-                    == Some(gg_api::events::ENGINE_PERF) =>
-                {
-                    perf = game::trimmed(event);
-                }
-                _ => {}
-            },
-        );
-    }
     let code = status.and_then(|status| status.code());
-    let passed = code == Some(0) && errors.is_empty();
+    let report = CheckLog::read(game::new_log(&logs, before, pid));
+    let passed = report.passed(code);
     let checked = json!({
         "package": check.package,
+        "bin": package.binary.name,
         "exe": exe,
+        "pid": pid,
+        "requested_frames": check.frames,
         "passed": passed,
         "status": code,
         "timed_out": status.is_none(),
-        "log": log,
-        "perf": perf,
-        "warnings": warnings,
-        "errors": errors,
+        "log": report.path,
+        "log_issue": report.issue,
+        "perf": report.perf,
+        "warnings": report.warnings,
+        "errors": report.errors,
     });
     event(&checked);
     Ok(passed)
+}
+
+/// A check keeps diagnostics even if the log is incomplete.
+#[derive(Default)]
+struct CheckLog {
+    path: Option<PathBuf>,
+    issue: Option<String>,
+    perf: Value,
+    warnings: Vec<Value>,
+    errors: Vec<Value>,
+}
+
+impl CheckLog {
+    fn read(log: Result<PathBuf, String>) -> Self {
+        let mut report = Self::default();
+        let path = match log {
+            Ok(path) => path,
+            Err(issue) => {
+                report.issue = Some(issue);
+                return report;
+            }
+        };
+        let intact = game::each_event(
+            &path,
+            |_| true,
+            |event| {
+                let code = event.get("code").and_then(Value::as_str);
+                if code == Some(gg_core::codes::LOG_FULL.as_str()) {
+                    report.issue = Some("the log reached its size limit".to_owned());
+                }
+                match event.get("level").and_then(Value::as_str) {
+                    Some("ERROR") => report.errors.push(game::trimmed(event)),
+                    Some("WARN") => report.warnings.push(game::trimmed(event)),
+                    Some("INFO") if code == Some(events::ENGINE_PERF) => {
+                        if !report.perf.is_null() {
+                            report.issue = Some("several engine.perf events".to_owned());
+                        }
+                        report.perf = game::trimmed(event);
+                    }
+                    Some("INFO" | "DEBUG" | "TRACE") => {}
+                    _ => report.issue = Some("invalid log event level".to_owned()),
+                }
+            },
+        );
+        report.path = Some(path);
+        if !intact {
+            report.issue = Some("unreadable, invalid or incomplete log".to_owned());
+        } else if report.issue.is_none() && !report.perf["frames"].is_u64() {
+            report.issue = Some("missing engine.perf frame count".to_owned());
+        }
+        report
+    }
+
+    fn passed(&self, code: Option<i32>) -> bool {
+        code == Some(0) && self.issue.is_none() && self.errors.is_empty()
+    }
 }
 
 /// Warns `gg.settings`, on stderr, of each setting of `package` that isn't the engine's.
@@ -2328,12 +2369,9 @@ pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
 ///
 /// # Errors
 ///
-/// Fails like [`build::package`], and with:
 /// - `gg.run` if gg can't tell its working directory
-fn warn_settings(package: &str, project: Option<&Scope>) -> Result<(), Failure> {
-    let dir = project.map(Scope::dir);
-    let package = build::package(package, dir)?;
-    let Some(engine) = package.engine else {
+fn warn_settings(package: &build::Package, dir: Option<&Path>) -> Result<(), Failure> {
+    let Some(engine) = &package.engine else {
         return Ok(());
     };
     let crate_dir = (package.manifest.parent()).expect("cargo names a manifest by its file's path");
@@ -2348,7 +2386,7 @@ fn warn_settings(package: &str, project: Option<&Scope>) -> Result<(), Failure> 
             )
         })?,
     };
-    for drift in settings::drifts(&clippy_from, &cargo_dir, &engine) {
+    for drift in settings::drifts(&clippy_from, &cargo_dir, engine) {
         crate::warn(codes::GG_SETTINGS, &drift.message, &drift.path);
     }
     Ok(())
@@ -2719,6 +2757,41 @@ mod tests {
         });
         let _ = io::copy(&mut output, &mut io::sink());
         assert!(now.elapsed() < Duration::from_secs(30), "it ran on");
+    }
+
+    #[test]
+    fn a_check_needs_its_complete_log_even_when_the_game_exits_cleanly() {
+        let path =
+            std::env::temp_dir().join(format!("gg-check-report-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&path);
+        assert!(!CheckLog::read(Err("missing".into())).passed(Some(0)));
+        assert!(!CheckLog::read(Ok(path.clone())).passed(Some(0)));
+        let perf = "{\"level\":\"INFO\",\"code\":\"engine.perf\",\"frames\":1}\n";
+        let read = |text: &str| {
+            fs::write(&path, text).expect("log");
+            CheckLog::read(Ok(path.clone()))
+        };
+        let clean = read(&format!("{{\"level\":\"WARN\"}}\n{perf}"));
+        assert!(clean.passed(Some(0)));
+        assert!(!clean.passed(None));
+        assert!(!clean.passed(Some(1)));
+        assert_eq!(clean.warnings.len(), 1);
+        let error = read(&format!("{{\"level\":\"ERROR\"}}\n{perf}"));
+        assert!(!error.passed(Some(0)));
+        assert_eq!(error.errors.len(), 1);
+        assert!(!read("").passed(Some(0)));
+        for broken in [
+            "not JSON\n",
+            "{}",
+            "{}\n",
+            "{\"level\":\"WARN\",\"code\":\"log.full\"}\n",
+            perf,
+        ] {
+            let report = read(&format!("{perf}{broken}"));
+            assert!(!report.passed(Some(0)), "{broken}");
+            assert!(report.issue.is_some());
+        }
+        let _ = fs::remove_file(path);
     }
 
     #[test]

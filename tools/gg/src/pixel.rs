@@ -50,10 +50,9 @@ mod tests {
 
     use super::*;
 
-    /// A reading captures the view, shading's parts and the depth, then picks and reads the
-    /// viewport, all in one paused world. Its pixel can't be negative or not finite.
+    /// The first capture reads the entity. Each capture uses the game's own viewpoint.
     #[test]
-    fn a_reading_captures_picks_and_reads_the_viewport_in_one_paused_world() {
+    fn a_reading_captures_and_picks_in_one_paused_world() {
         let mut got = Vec::new();
         let call = |method: &str, params: Value| {
             got.push(match params.get("view_mode") {
@@ -65,26 +64,37 @@ mod tests {
                     "ticks": 0, "paused": true, "stopped": false, "frames": 0,
                     "entities": 0, "view": null, "scene": null, "unsaved": false,
                 }),
-                "pick" => json!({"id": null, "name": null}),
-                "viewport" => json!({
-                    "viewpoint": null, "outline": null, "grid": null, "colliders": null,
-                    "by": {}, "revision": 0, "run": 1, "seen": null,
-                }),
-                _ => {
+                "capture" => {
                     assert_eq!(params["at"], json!([3.0, 1.0]));
                     assert_eq!(params["own"], json!(true));
-                    json!({"path": null, "width": 4, "height": 2, "pixel": [255, 0, 0, 255],
-                           "ticks": 0})
+                    let first = params.get("view_mode").is_none();
+                    assert_eq!(params["probe"], if first { "pick" } else { "view" });
+                    json!({
+                        "path": null, "width": 4, "height": 2, "pixel": [255, 0, 0, 255],
+                        "ticks": 0, "frame": got.len(),
+                        "view": {
+                            "run": 1, "viewport_revision": 2, "world_revision": 3, "own": true,
+                            "viewpoint": {
+                                "position": [0, 0, 0], "rotation": [0, 0, 0, 1],
+                                "projection": {"Perspective": {"near": 0.25, "fov": 1.0}}
+                            }
+                        },
+                        "entity": first.then(|| json!({"id": "0000000000000001", "name": "Player"}))
+                    })
                 }
+                _ => panic!("unexpected call to {method}"),
             };
             Ok(RawValue::from_string(answer.to_string()).expect("JSON"))
         };
         let reading = read(call, [3.0, 1.0], true).expect("a reading");
         let mut want = vec!["status".to_owned(), "capture".to_owned()];
         want.extend(SHADING.iter().map(|name| format!("capture \"{name}\"")));
-        want.extend([r#"capture {"image":"view depth"}"#, "pick", "viewport"].map(str::to_owned));
+        want.push(r#"capture {"image":"view depth"}"#.to_owned());
         assert_eq!(got, want);
-        assert_eq!(reading["distance"], Value::Null);
+        assert_eq!(reading["distance"], json!(0.25));
+        assert_eq!(reading["entity"]["name"], "Player");
+        assert_eq!(reading["source"]["frames"][0], 2);
+        assert_eq!(reading["source"]["frames"][SHADING.len() + 1], got.len());
         assert_eq!(reading["metallic"], json!(1.0));
         assert_eq!(checked([3.0, 0.5]).ok(), Some([3.0, 0.5]));
         for at in [

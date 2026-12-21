@@ -198,6 +198,7 @@ mod tests {
     /// orthographic view's answer.
     pub(crate) fn pixel(at: [f64; 2]) -> gg_api::pixel::Pixel {
         gg_api::pixel::Pixel {
+            source: None,
             at,
             size: [800, 600],
             ticks: 9,

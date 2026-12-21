@@ -232,15 +232,20 @@ impl<T: Resource> AnyResource for T {
     }
 }
 
+impl Clone for Slot {
+    fn clone(&self) -> Self {
+        Self {
+            type_id: self.type_id,
+            resource: self.resource.as_ref().map(|resource| (**resource).cloned()),
+            changed: self.changed,
+        }
+    }
+}
+
 impl Clone for Resources {
     fn clone(&self) -> Self {
-        let slots = self.slots.iter().map(|slot| Slot {
-            type_id: slot.type_id,
-            resource: slot.resource.as_ref().map(|resource| (**resource).cloned()),
-            changed: slot.changed,
-        });
         Self {
-            slots: slots.collect(),
+            slots: self.slots.clone(),
             saved: self.saved.clone(),
             measured: self.measured.clone(),
         }
@@ -265,6 +270,29 @@ impl Clone for Resources {
 }
 
 impl Resources {
+    /// Only the resources operations can change before the log commits an edit.
+    pub(super) fn for_edit(&self) -> Self {
+        let edited = [
+            TypeId::of::<super::Started>(),
+            TypeId::of::<super::Gone>(),
+            TypeId::of::<super::authored::Authored>(),
+        ];
+        let slots = self.slots.iter().filter(|s| edited.contains(&s.type_id));
+        Self {
+            slots: slots.cloned().collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn publish_edit(&mut self, staged: Self) {
+        for slot in staged.slots {
+            match self.slots.iter_mut().find(|s| s.type_id == slot.type_id) {
+                Some(live) => *live = slot,
+                None => self.slots.push(slot),
+            }
+        }
+    }
+
     fn slot<T: Resource>(&self) -> Option<&Slot> {
         self.slots
             .iter()

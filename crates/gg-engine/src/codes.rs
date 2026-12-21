@@ -326,7 +326,7 @@ gg_diag::codes! {
     UI_AMBIGUOUS_NODE = "ui.ambiguous_node";
     /// The OS's clipboard can't be opened, read or written.
     UI_CLIPBOARD = "ui.clipboard";
-    /// A UI's node is covered by an open dropdown.
+    /// A control, scroll bar or panel blocks a named click.
     UI_COVERED = "ui.covered";
     /// A UI's node is disabled, so it can't be pressed.
     UI_DISABLED = "ui.disabled";

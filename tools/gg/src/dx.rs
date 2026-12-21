@@ -33,8 +33,7 @@ const PROGRESS: Duration = Duration::from_secs(5);
 /// Each package has a session cache, and patches build from that cache.
 #[derive(Clone)]
 pub(crate) struct Dx {
-    package: String,
-    bin: String,
+    binary: build::Binary,
     root: PathBuf,
     target: PathBuf,
     cache: PathBuf,
@@ -122,14 +121,17 @@ pub(crate) fn own_patches() -> bool {
 }
 
 impl Dx {
-    /// dx's build of package `name`.
-    pub(crate) fn new(name: &str, package: &Package) -> Self {
+    /// dx's build of `package`.
+    pub(crate) fn new(package: &Package) -> Self {
         Self {
-            package: name.to_owned(),
-            bin: package.bin.clone(),
+            binary: package.binary.clone(),
             root: package.root.clone(),
             target: package.target.clone(),
-            cache: package.target.join("gg").join("dx").join(name),
+            cache: package
+                .target
+                .join("gg")
+                .join("dx")
+                .join(&package.binary.package),
             lock: package.target.join("gg").join("dx.lock"),
             gcc_ld: Arc::default(),
         }
@@ -196,7 +198,7 @@ impl Dx {
             Ok(_) => "isn't an executable".to_owned(),
             Err(error) => format!("can't be read: {error}"),
         };
-        let (package, bin, exe) = (&self.package, &self.bin, fat.exe.display());
+        let (package, bin, exe) = (&self.binary.package, &self.binary.name, fat.exe.display());
         let what = format!(
             "`dx {} -p {package} --bin {bin}` said it built {exe}, which {why}, as when dx's own \
              link of it fails",
@@ -216,8 +218,7 @@ impl Dx {
         let started = SystemTime::now();
         let mut progress = Progress::new(Instant::now());
         let base = hotpatch::Base {
-            package: &self.package,
-            bin: &self.bin,
+            binary: &self.binary,
             root: &self.root,
             target: &self.target,
             cache: &self.cache,
@@ -229,7 +230,7 @@ impl Dx {
         });
         self.forget();
         let (exe, client) = built.map_err(|failed| {
-            let (package, bin) = (&self.package, &self.bin);
+            let (package, bin) = (&self.binary.package, &self.binary.name);
             let what = format!("cargo's patchable build of -p {package} --bin {bin}");
             let message = match failed {
                 Failed::Rustc(status, errors) if errors.is_empty() => {
@@ -364,7 +365,7 @@ impl Dx {
             reason = "writing the record next fails the same way, and then nothing is kept"
         )]
         let _ = fs::create_dir_all(&records);
-        fs::write(records.join(&self.package), &hash).ok()?;
+        fs::write(records.join(&self.binary.package), &hash).ok()?;
         let kept: HashSet<String> = (fs::read_dir(&records).ok()?.flatten())
             .filter_map(|record| fs::read_to_string(record.path()).ok())
             .map(|hash| hash.trim().to_owned())
@@ -454,7 +455,7 @@ impl Dx {
         aslr_reference: u64,
         restart: Option<&Restart>,
     ) -> Result<Value, PatchError> {
-        let (package, bin) = (&self.package, &self.bin);
+        let (package, bin) = (&self.binary.package, &self.binary.name);
         let symbols = fat.symbols().as_ref().map_err(|error| {
             PatchError::Rebuild(format!("can't build a patch of {package}: {error}"))
         })?;
@@ -478,7 +479,7 @@ impl Dx {
         let mut command = Command::new("dx");
         command
             .args(args)
-            .args(["-p", &self.package, "--bin", &self.bin])
+            .args(["-p", &self.binary.package, "--bin", &self.binary.name])
             .arg("--session-cache-dir")
             .arg(&self.cache)
             .arg("--json-output")
@@ -510,7 +511,7 @@ impl Dx {
     }
 
     fn failed(&self, args: &[&str], status: ExitStatus, errors: Vec<String>) -> Failure {
-        let (args, package, bin) = (args.join(" "), &self.package, &self.bin);
+        let (args, package, bin) = (args.join(" "), &self.binary.package, &self.binary.name);
         let what = format!("dx {args} -p {package} --bin {bin}");
         let message = if errors.is_empty() {
             format!("`{what}` failed ({status}), saying no more; run by hand, it says why")
@@ -1125,11 +1126,9 @@ mod tests {
         for file in ["rustc_wrapper_args.txt", "link_args.json"] {
             fs::write(windows.join(file), "{}").expect("written");
         }
-        let (package, bin) = ("game".to_owned(), "game".to_owned());
         let (root, cache) = (cache.clone(), cache);
         Dx {
-            package,
-            bin,
+            binary: build::Binary::fixture("game"),
             root,
             target: cache.clone(),
             cache: cache.clone(),
@@ -1151,8 +1150,7 @@ mod tests {
         let target = std::env::temp_dir().join(format!("gg-dx-lock-{}", std::process::id()));
         let _ = fs::remove_dir_all(&target);
         let dx = |name: &str| Dx {
-            package: name.to_owned(),
-            bin: name.to_owned(),
+            binary: build::Binary::fixture(name),
             root: target.clone(),
             target: target.clone(),
             cache: target.join("gg").join("dx").join(name),
@@ -1209,8 +1207,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("a directory");
         fs::create_dir_all(&records).expect("a directory");
         let rts = Dx {
-            package: "rts".to_owned(),
-            bin: "rts".to_owned(),
+            binary: build::Binary::fixture("rts"),
             root: target.clone(),
             target: target.clone(),
             cache: target.join("gg").join("dx").join("rts"),

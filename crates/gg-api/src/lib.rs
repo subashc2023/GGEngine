@@ -98,7 +98,7 @@
 //! | `stop` | brings back the world as edited | - | [`Status`] | `play` |
 //! | `step` | runs ticks, then pauses | [`Step`] | [`Status`] | `play` |
 //! | `scene` | opens, saves or empties the open scene | [`Scene`] | [`Status`] | `scene` |
-//! | `capture` | writes the view as a PNG | [`Capture`] | [`Captured`] | `view` |
+//! | `capture` | writes a PNG or reads a pixel | [`Capture`] | [`Captured`] or [`pixel::Sample`] | `view` |
 //! | `frames` | captures frames in a row | [`Frames`] | [`Framed`] | `view`, `files` |
 //! | `view` | publishes each frame's view | [`View`] | `{}` | `view` |
 //! | `input` | hands the layers input | [`Input`] | [`Handed`] | `input` |
@@ -199,6 +199,8 @@
 //! - `capture`: writes the view as a PNG once a frame renders it, or its `rect`, scaled down to
 //!   `most_side`. Fails with `api.bad_params` for an image name that `viewport` refuses, a `rect`
 //!   of no area or a `most_side` of 0. Fails with `api.no_view` for a `rect` with none of the view.
+//!   With [`Capture::probe`], answers a [`pixel::Sample`] instead. A pick fails with
+//!   `api.view_changed` if the world changes while its ID comes back.
 //! - `spectrogram`: decodes a sound's file whole and writes its spectrogram as a PNG, off the main
 //!   thread, and answers what it measured ([`SoundFacts`]). With `against`, the PNG shows where the
 //!   two sounds differ, and the answer says by how much ([`Compared`]). `sound`, `against` and any
@@ -274,6 +276,7 @@
 //!   - `ui.ambiguous_node`: nodes of the name in several UIs, without `ui`;
 //!   - `ui.wrong_kind`: a node that's no button or widget;
 //!   - `ui.disabled`: a disabled node;
+//!   - `ui.covered`: another control, a scroll bar or a panel in that UI blocks the click;
 //!   - `ui.hidden`: a node that doesn't show. The node or a node above it is hidden, or its lists,
 //!     its clipping containers or the view's edges hide it;
 //!   - `ui.no_input`: a node of a UI that takes no input, or that the last frame didn't draw;

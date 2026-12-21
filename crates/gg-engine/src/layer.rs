@@ -327,7 +327,7 @@ impl<C: Reflect> Commands for Vec<C> {
 /// The pick's answer in [`Context::picked`] carries the ticket back. A later pick's ticket is
 /// greater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Pick(u64);
+pub struct Pick(pub(crate) u64);
 
 /// What's still on its way to the GPU: [`Context::loading`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

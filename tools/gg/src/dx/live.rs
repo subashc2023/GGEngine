@@ -75,7 +75,7 @@ edition = "2024"
     if !own_patches() {
         check(package.subsecond.as_deref().unwrap()).unwrap();
     }
-    let dx = Dx::new("gg-native-probe", &package);
+    let dx = Dx::new(&package);
     let fat = dx.build().expect("patchable build");
     let mut child = Command::new(&fat.exe)
         .stdin(Stdio::piped())

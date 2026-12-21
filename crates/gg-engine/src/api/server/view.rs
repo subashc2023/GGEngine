@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use gg_api::pixel::{Probe, Sample};
 use gg_api::{Button, Failure, Hit, ImageList, InputEvent, Picked, ScreenPoint, ViewportState};
 use gg_core::Result;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
@@ -17,7 +18,7 @@ use tracing::warn;
 
 use super::actions;
 use super::connection::Reply;
-use super::files::{Png, Writing};
+use super::files::{Png, Writing, pixel_at};
 use super::parse::{WorldToScreenTarget, bad_params};
 use super::world::Subject;
 use super::{Api, failure};
@@ -49,11 +50,36 @@ pub(super) const TRACE_WAIT: Duration = Duration::from_secs(25);
 /// why in the log.
 const CAPTURE_STUCK: Duration = Duration::from_secs(15);
 
+/// The last frame handed off for a pixel reading.
+#[derive(Default)]
+pub(super) struct Samples {
+    frame: u64,
+    revision: u64,
+    // Keep the hash here. A connection granted only `view` may not ask for the world's hash.
+    world: Option<(u64, crate::ecs::WorldHash, u64)>,
+}
+
+impl Samples {
+    /// Only probes pay for a hash. A paused world can still change through edits.
+    fn revision(&mut self, cx: &Context) -> u64 {
+        let world = cx.world();
+        let assets = cx.asset_root().map_or(0, |_| cx.asset_changes());
+        let state = (world.serial(), world.hash(), assets);
+        if self.world != Some(state) {
+            self.revision += 1;
+            self.world = Some(state);
+        }
+        self.revision
+    }
+}
+
 /// A `pick` awaiting its answer.
 ///
 /// `within` is [`gg_api::Pick::within`]. `ticket` comes once the asking frame gives it. With
 /// `named`, the answer gives the entity's name, for a connection granted `read` of `Name`.
 pub(super) struct Picking {
+    /// The pixel and view awaiting this frame's ID, without holding the rest of the image.
+    pub(super) sample: Option<Box<Sample>>,
     pub(super) at: [f64; 2],
     pub(super) within: Option<EntityId>,
     pub(super) ticket: Option<crate::Pick>,
@@ -68,6 +94,8 @@ pub(super) struct Picking {
 /// [`CAPTURE_WAIT`] counts from `since`. With `at` and no path, the capture answers the pixel and
 /// writes no PNG.
 pub(super) struct Capturing {
+    /// The sample requested, and whether its pick may name the entity.
+    pub(super) probe: Option<(Probe, bool)>,
     pub(super) reply: Reply,
     pub(super) path: Option<PathBuf>,
     pub(super) at: Option<[f64; 2]>,
@@ -297,6 +325,7 @@ impl Api {
                 });
                 for Capturing {
                     reply,
+                    probe,
                     path,
                     at,
                     view_mode,
@@ -305,6 +334,52 @@ impl Api {
                     ..
                 } in taken
                 {
+                    let unfinished =
+                        streaming || (settling && view_mode != Some(ViewMode::PathTraced));
+                    if let Some((probe, named)) = probe {
+                        let at = at.expect("a probe asks for a pixel");
+                        let viewpoint = api_viewpoint(&frame.viewpoint);
+                        if !viewpoint.is_finite() {
+                            reply.send(Err(Failure::new(
+                                codes::API_NO_VIEW,
+                                "the viewpoint has a non-finite number",
+                            )));
+                            continue;
+                        }
+                        let sample = Sample {
+                            captured: gg_api::Captured {
+                                width: shot.size[0],
+                                height: shot.size[1],
+                                pixel: pixel_at(&shot, at),
+                                ticks: self.riding_ticks,
+                                streaming: unfinished,
+                                path: None,
+                            },
+                            view: gg_api::pixel::View {
+                                run: self.viewport.run,
+                                viewpoint,
+                                own: frame.dev.bare,
+                                viewport_revision: frame.dev.viewport_revision,
+                                world_revision: self.samples.revision,
+                            },
+                            frame: self.samples.frame,
+                            entity: None,
+                        };
+                        if probe == Probe::Pick {
+                            let pick = frame.dev.probe.expect("the sample asked for a pick");
+                            self.picks.push(Picking {
+                                sample: Some(Box::new(sample)),
+                                named,
+                                at,
+                                within: None,
+                                ticket: Some(crate::Pick(pick.tag)),
+                                reply,
+                            });
+                        } else {
+                            reply.result(&sample);
+                        }
+                        continue;
+                    }
                     let named = path.is_none() && at.is_none();
                     let path = match path {
                         Some(path) => Some(path),
@@ -315,8 +390,6 @@ impl Api {
                             Some(self.captures.join(name))
                         }
                     };
-                    let unfinished =
-                        streaming || (settling && view_mode != Some(ViewMode::PathTraced));
                     let png = Png {
                         shot: shot.clone(),
                         path,
@@ -355,6 +428,7 @@ impl Api {
         let world = cx.world();
         let back = (self.picks).extract_if(.., |picking| answered(picking.ticket).is_some());
         for Picking {
+            sample,
             within,
             ticket,
             named,
@@ -383,18 +457,51 @@ impl Api {
                 name.map(str::to_owned)
             };
             let parent = entity.and_then(|entity| world.parent(entity).ok().flatten());
-            reply.result(&Picked {
+            let entity = Picked {
                 id: id.map(|id| id.to_string()),
                 name: name(entity),
                 parent: (parent.and_then(|parent| world.id(parent))).map(|id| id.to_string()),
                 parent_name: name(parent),
-            });
+            };
+            if let Some(mut sample) = sample {
+                if sample.captured.ticks != ticks
+                    || sample.view.world_revision != self.samples.revision(cx)
+                {
+                    let message = "the world changed while reading the pixel's entity. Retry with a steady view";
+                    reply.send(Err(Failure::new(gg_api::codes::API_VIEW_CHANGED, message)));
+                    continue;
+                }
+                sample.entity = Some(entity);
+                reply.result(&sample);
+            } else {
+                reply.result(&entity);
+            }
         }
         let (bare, view_mode) = (self.bare, &self.view_mode);
+        // Each frame reads at most one capture's ID. A skipped frame tries again with a new ticket.
+        let picks = |c: &Capturing| matches!(c.probe, Some((Probe::Pick, _)));
+        let mut picking = self.riding.iter().any(picks);
         let kind = (self.asked).extract_if(.., |capturing| {
-            capturing.own == bare && capturing.view_mode == *view_mode
+            if capturing.own != bare
+                || capturing.view_mode != *view_mode
+                || (self.film_viewpoint && capturing.probe.is_some())
+            {
+                return false;
+            }
+            !picks(capturing) || !mem::replace(&mut picking, true)
         });
         self.riding.extend(kind);
+        frame.dev.probe = None;
+        if self.riding.iter().any(|c| c.probe.is_some()) {
+            self.samples.frame = self.shared.frames.load(Ordering::Relaxed);
+            self.samples.revision(cx);
+            if let Some(at) = self.riding.iter().find(|c| picks(c)).and_then(|c| c.at) {
+                frame.dev.probe = Some(gg_renderer::PixelPick {
+                    pixel: at.map(|axis| axis as u32),
+                    tag: 0,
+                });
+            }
+        }
         if !self.riding.is_empty() {
             self.riding_ticks = ticks;
         }

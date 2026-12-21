@@ -12,8 +12,8 @@ pub const MAX_PICKS: usize = MAX_READS;
 
 /// A question of what the game's view shows at a pixel.
 ///
-/// A frame reads up to [`MAX_PICKS`] as it renders the view. It reads first those left by frames
-/// that had nothing to render into or read none, then its own. Later frames read the rest.
+/// A frame reads up to [`MAX_PICKS`] as it renders the view. A capture's pick goes first.
+/// Ordinary picks follow in asking order. Later frames read the rest.
 ///
 /// [`Renderer::picked`] answers each pick with the ID of the draw on top there ([`Draws`]), or 0
 /// where none drew. The answer comes as the frame two after the reading one begins. A pick outside
@@ -34,6 +34,8 @@ pub struct PixelPick {
 /// Each step keeps its memory, so frames that pick no more than those before allocate nothing.
 #[derive(Default)]
 pub(crate) struct Picks {
+    /// A capture's pick for this frame only, and whether to read waiting picks too.
+    pub(crate) probe: Option<(PixelPick, bool)>,
     /// Asked and not yet read, in order.
     waiting: Vec<PixelPick>,
     /// The pixels the frame being rendered reads.
@@ -86,32 +88,45 @@ impl Picks {
 
     /// Whether any pick waits for a frame to read it.
     pub(crate) fn wait(&self) -> bool {
-        !self.waiting.is_empty()
+        self.probe.is_some() || !self.waiting.is_empty()
     }
 
     /// Takes the waiting picks that frame `frame` reads, and returns their pixels in reading order.
     ///
-    /// The frame reads them from the view's IDs, `size` pixels, if it renders the view. It reads up
-    /// to [`MAX_READS`], in asking order; the rest wait for later frames. Picks outside the view as
-    /// the frame renders it are answered 0. If the frame renders no view, all are answered 0.
+    /// The frame reads them from the view's IDs, `size` pixels, as [`PixelPick`] describes.
+    /// Picks outside the view answer 0. If the frame renders no view, all answer 0.
     pub(crate) fn take(&mut self, frame: u64, size: Option<[u32; 2]>) -> &[[u32; 2]] {
         self.pixels.clear();
+        if let Some((pick, read_waiting)) = self.probe.take() {
+            self.take_one(pick, frame, size);
+            if !read_waiting {
+                return &self.pixels;
+            }
+        }
         let mut kept = 0;
         for i in 0..self.waiting.len() {
             let pick = self.waiting[i];
-            let [x, y] = pick.pixel;
-            if !size.is_some_and(|[width, height]| x < width && y < height) {
-                self.answered.push((pick.tag, 0));
-            } else if self.pixels.len() < MAX_READS {
-                self.pixels.push(pick.pixel);
-                self.pending.push((frame, pick.tag));
-            } else {
+            if !self.take_one(pick, frame, size) {
                 self.waiting[kept] = pick;
                 kept += 1;
             }
         }
         self.waiting.truncate(kept);
         &self.pixels
+    }
+
+    /// False only if `pick` must wait for room in a later frame.
+    fn take_one(&mut self, pick: PixelPick, frame: u64, size: Option<[u32; 2]>) -> bool {
+        let [x, y] = pick.pixel;
+        if !size.is_some_and(|[width, height]| x < width && y < height) {
+            self.answered.push((pick.tag, 0));
+        } else if self.pixels.len() < MAX_READS {
+            self.pixels.push(pick.pixel);
+            self.pending.push((frame, pick.tag));
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Answered during the last render: each tag, with the ID read.
@@ -123,6 +138,28 @@ impl Picks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_capture_picks_only_its_pixel_even_when_ordinary_picks_wait() {
+        let mut picks = Picks::default();
+        let size = Some([4, 3]);
+        picks.ask(&[PixelPick {
+            tag: 1,
+            pixel: [0, 1],
+        }]);
+        picks.probe = Some((
+            PixelPick {
+                tag: 2,
+                pixel: [2, 0],
+            },
+            false,
+        ));
+        assert_eq!(picks.take(1, size), [[2, 0]]);
+        assert_eq!(picks.take(2, size), [[0, 1]]);
+        picks.answer((1, &[[5, 0]]));
+        picks.answer((2, &[[9, 0]]));
+        assert_eq!(picks.answered(), [(2, 5), (1, 9)]);
+    }
 
     /// Picks across frames, each frame answering what the one two before read.
     ///

@@ -425,6 +425,81 @@ fn playing(dir: &Scratch) -> (Context, Stack, EntityId) {
     (cx, stack, ids[0])
 }
 
+#[test]
+fn a_kept_reference_names_the_same_entity_after_undo_stop_and_reopen() {
+    use crate::CameraFollow;
+
+    let dir = Scratch::new("scene-reference");
+    let (mut cx, mut stack, camera) = playing(&dir);
+    // In the edited world the same slots will hold A and B.
+    let only_play = cx.world_mut().spawn(Transform::IDENTITY);
+    let [a, b] = apply(&mut cx, &mut stack, "gg", vec![create(), create()])[..] else {
+        panic!("two targets");
+    };
+    let target = cx.world().entity(a).expect("A");
+    assert_eq!(held(&cx).id(target), Some(b));
+    let follow = |target| CameraFollow {
+        target: Some(target),
+        ..CameraFollow::default()
+    };
+    let looking_at = |world: &World| {
+        let camera = world.entity(camera).expect("camera");
+        let target = world.get::<CameraFollow>(camera)?.target?;
+        world.id(target)
+    };
+    let add = Operation::Add {
+        entity: camera,
+        component: "CameraFollow".into(),
+        value: follow(target).to_value(),
+    };
+    apply(&mut cx, &mut stack, "gg", vec![add]);
+    assert_eq!(looking_at(held(&cx)), Some(a));
+    for (edit, expected) in [
+        (
+            Edit::Undo {
+                author: "gg".into(),
+                force: false,
+            },
+            None,
+        ),
+        (
+            Edit::Redo {
+                author: "gg".into(),
+                force: false,
+            },
+            Some(a),
+        ),
+    ] {
+        client(&mut cx, &mut stack, edit);
+        assert!(stack.take_not_kept().is_none());
+        assert_eq!(looking_at(cx.world()), expected);
+        assert_eq!(looking_at(held(&cx)), expected);
+    }
+    let amend = |target| Edit::Amend {
+        author: "gg".into(),
+        gesture: 1,
+        operations: vec![Operation::Set {
+            entity: camera,
+            component: "CameraFollow".into(),
+            path: "target".into(),
+            value: follow(target).target.to_value(),
+        }],
+    };
+    client(&mut cx, &mut stack, amend(only_play));
+    let refused = stack.take_not_kept().expect("missing in the edited world");
+    assert_eq!(refused.code(), "play.not_kept");
+    assert!(
+        refused
+            .to_string()
+            .contains(&cx.world().id(only_play).expect("alive").to_string())
+    );
+    assert_eq!(looking_at(held(&cx)), Some(a));
+    open_scene::save(&mut cx, None, false).expect("saved");
+    assert_eq!(stack.stop(&mut cx), Some(0));
+    assert_eq!(looking_at(cx.world()), Some(a));
+    assert_eq!(looking_at(started(&dir.0).world()), Some(a));
+}
+
 /// An edit of only the copy (the API's `play`) stays out of the world as edited.
 ///
 /// So does undoing or redoing it, unwarned, even where the world as edited's last edit has the

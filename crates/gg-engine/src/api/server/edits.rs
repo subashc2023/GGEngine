@@ -159,38 +159,45 @@ pub(super) fn save_prefab(
 ///
 /// The values are read like [`operations`] reads them in `world`.
 pub(super) fn assets_named(world: &World, given: &[gg_api::Operation]) -> Vec<Asset<String>> {
-    let gathering = Gathering {
+    let missing = RefCell::default();
+    let names = EditNames {
         world,
-        missing: RefCell::default(),
+        missing: Some(&missing),
     };
     #[expect(
         clippy::let_underscore_must_use,
         reason = "only the assets the read finds missing matter, not its result"
     )]
-    let _ = operations(world, &gathering, given.to_vec());
-    gathering.missing.into_inner()
+    let _ = read_operations(world, &names, given.to_vec());
+    missing.into_inner()
 }
 
-/// Reads values like `world`, and keeps the names of unloaded textures, models, fonts and prefabs.
-///
-/// It reads on as if each unloaded asset were the white texture or the first model, font or
-/// prefab.
-struct Gathering<'w> {
+/// References stay IDs until the operation applies. An earlier operation may create the target.
+/// The first read collects unloaded assets. The second needs their handles.
+struct EditNames<'w> {
     world: &'w World,
-    missing: RefCell<Vec<Asset<String>>>,
+    missing: Option<&'w RefCell<Vec<Asset<String>>>>,
 }
 
-impl Gathering<'_> {
-    /// Keeps unloaded `asset`, once.
-    fn missed(&self, asset: Asset<&str>) {
-        let mut missing = self.missing.borrow_mut();
+impl EditNames<'_> {
+    fn asset(
+        &self,
+        asset: Asset<&str>,
+        value: Result<reflect::Value>,
+        placeholder: reflect::Value,
+    ) -> Result<reflect::Value> {
+        let Some(missing) = self.missing.filter(|_| value.is_err()) else {
+            return value;
+        };
+        let mut missing = missing.borrow_mut();
         if !missing.iter().any(|missed| missed.as_deref() == asset) {
             missing.push(asset.owned());
         }
+        Ok(placeholder)
     }
 }
 
-impl json::Names for Gathering<'_> {
+impl json::Names for EditNames<'_> {
     fn types(&self) -> &reflect::Types {
         self.world.types()
     }
@@ -204,15 +211,15 @@ impl json::Names for Gathering<'_> {
     }
 
     fn entity(&self, id: EntityId) -> Result<reflect::Value> {
-        json::Names::entity(self.world, id)
+        Ok(reflect::Value::EntityId(id))
     }
 
     fn texture(&self, name: &str) -> Result<reflect::Value> {
-        if let Some(texture) = self.world.assets().texture(name) {
-            return Ok(reflect::Value::Texture(texture));
-        }
-        self.missed(Asset::Texture(name));
-        Ok(reflect::Value::Texture(Texture::WHITE))
+        self.asset(
+            Asset::Texture(name),
+            json::Names::texture(self.world, name),
+            reflect::Value::Texture(Texture::WHITE),
+        )
     }
 
     fn model_name(&self, model: Model) -> Option<&str> {
@@ -220,11 +227,11 @@ impl json::Names for Gathering<'_> {
     }
 
     fn model(&self, name: &str) -> Result<reflect::Value> {
-        if let Some(model) = self.world.assets().model(name) {
-            return Ok(reflect::Value::Model(model));
-        }
-        self.missed(Asset::Model(name));
-        Ok(reflect::Value::Model(Model::new(0)))
+        self.asset(
+            Asset::Model(name),
+            json::Names::model(self.world, name),
+            reflect::Value::Model(Model::new(0)),
+        )
     }
 
     fn font_name(&self, font: Font) -> Option<&str> {
@@ -232,11 +239,11 @@ impl json::Names for Gathering<'_> {
     }
 
     fn font(&self, name: &str) -> Result<reflect::Value> {
-        if let Some(font) = self.world.assets().font(name) {
-            return Ok(reflect::Value::Font(font));
-        }
-        self.missed(Asset::Font(name));
-        Ok(reflect::Value::Font(Font::new(0)))
+        self.asset(
+            Asset::Font(name),
+            json::Names::font(self.world, name),
+            reflect::Value::Font(Font::new(0)),
+        )
     }
 
     fn prefab_name(&self, prefab: Prefab) -> Option<&str> {
@@ -244,16 +251,16 @@ impl json::Names for Gathering<'_> {
     }
 
     fn prefab(&self, name: &str) -> Result<reflect::Value> {
-        if let Some(prefab) = self.world.assets().prefab(name) {
-            return Ok(reflect::Value::Prefab(prefab));
-        }
-        self.missed(Asset::Prefab(name));
-        Ok(reflect::Value::Prefab(Prefab::new(0)))
+        self.asset(
+            Asset::Prefab(name),
+            json::Names::prefab(self.world, name),
+            reflect::Value::Prefab(Prefab::new(0)),
+        )
     }
 }
 
 /// `given`'s operations, with values read by `world`'s component and field types
-/// ([`json::read`] with `names`).
+/// ([`json::read`] with the edit's names).
 ///
 /// Fails, naming the operation, with:
 ///
@@ -263,6 +270,17 @@ impl json::Names for Gathering<'_> {
 ///   missing field, listing every one there is ([`World::field_type`]);
 /// - what `json::read` fails with, for a value.
 pub(super) fn operations(
+    world: &World,
+    given: Vec<gg_api::Operation>,
+) -> Result<Vec<Operation>, Failure> {
+    let names = EditNames {
+        world,
+        missing: None,
+    };
+    read_operations(world, &names, given)
+}
+
+fn read_operations(
     world: &World,
     names: &dyn json::Names,
     given: Vec<gg_api::Operation>,

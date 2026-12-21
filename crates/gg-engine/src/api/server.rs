@@ -13,14 +13,13 @@
 //! frame's ticks, and a `viewport` reaches the frame. Some requests are answered later:
 //!
 //! - `step`: once its ticks have run.
-//! - `capture`: once a frame that rendered brings its view back; a thread writes the PNG.
+//! - `capture`: once a frame brings its view back and its PNG is written or its pick answered.
 //! - `pick`: once the frame that read it brings its answer back.
 //! - `snapshot`: once a thread has written the copy of the world the main thread took.
 //!
-//! A capture of the game's own view rides with a bare frame. A bare frame is drawn without the
-//! viewport, is not published to a view's memory, and leaves the picks to the next non-bare frame.
-//! So no pick reads a view a client isn't shown. A windowed game shows bare frames in its window
-//! for a frame or two.
+//! A capture of the game's own view rides with a bare frame, drawn without the viewport.
+//! Only its capture can pick from it. Ordinary picks wait for a frame that isn't bare.
+//! A windowed game still shows bare frames in its window for a frame or two.
 
 mod actions;
 mod connection;
@@ -238,6 +237,7 @@ pub(crate) struct Api {
     /// All are of that frame's kind. The frame shows the world after `riding_ticks` ticks.
     riding: Vec<Capturing>,
     riding_ticks: u64,
+    samples: view::Samples,
     /// Whether `api.capture_waiting` warned of the captures waiting now.
     capture_warned: bool,
     /// `frames` in order of arrival. The first captures, and the rest wait.
@@ -469,6 +469,7 @@ impl Api {
             asked: Vec::new(),
             riding: Vec::new(),
             riding_ticks: 0,
+            samples: view::Samples::default(),
             capture_warned: false,
             films: Vec::new(),
             film_frame: false,
@@ -557,8 +558,8 @@ impl Api {
     /// frame may not render. Else the frame is of the film with frames to capture, else of the
     /// oldest capture asked. A frame of the game's own view is bare. A film's frame draws from the
     /// film's viewpoint, if it gives them ([`Filming::viewpoint`]). The next frame that isn't a
-    /// film's gets the viewport back. A bare frame reads no picks. Any other frame asks the waiting
-    /// picks, at most [`MOST_PICKS`], and the rest wait.
+    /// film's gets the viewport back. A bare frame reads only its capture's pick. Other frames
+    /// ask at most [`MOST_PICKS`] waiting picks, and the rest wait.
     ///
     /// Returns whether a request asked the run to end.
     pub(crate) fn serve(
@@ -581,7 +582,11 @@ impl Api {
         (self.bare, self.view_mode) = kind.unwrap_or_default();
         cx.dev.viewport.bare = self.bare;
         cx.dev.viewport.captured = self.view_mode.clone();
-        let filming = film.filter(|film| !self.bare && self.view_mode == film.view_mode);
+        let filming = film.filter(|film| {
+            !self.bare
+                && self.view_mode == film.view_mode
+                && (film.viewpoints.is_empty() || !self.riding.iter().any(|c| c.probe.is_some()))
+        });
         let filmed = filming.and_then(Filming::viewpoint);
         if let Some(viewpoint) = filmed {
             cx.dev.viewport.viewpoint = Some(viewpoint);
@@ -1049,12 +1054,14 @@ impl Api {
             Call::Capture {
                 path,
                 at,
+                probe,
                 own,
                 view_mode,
                 rect,
                 most_side,
             } => self.asked.push(Capturing {
                 reply,
+                probe: probe.map(|probe| (probe, names)),
                 path,
                 at,
                 own,
@@ -1170,6 +1177,7 @@ impl Api {
                 let within = within.map(|within| within.resolve(cx.world()));
                 match within.transpose() {
                     Ok(within) => self.picks.push(Picking {
+                        sample: None,
                         at,
                         within,
                         ticket: None,
@@ -1737,7 +1745,7 @@ impl Api {
                 let named = assets_named(cx.world(), &given);
                 cx.load_named(named, false);
                 let count = given.len();
-                match operations(cx.world(), cx.world(), given) {
+                match operations(cx.world(), given) {
                     Ok(operations) => {
                         // Keep only a short description, never a client's value, while an edit
                         // waits for its tick or in the log a crash leaves behind.

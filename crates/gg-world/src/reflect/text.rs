@@ -127,6 +127,7 @@ fn put(out: &mut String, value: &Value, world: &World, fold: bool) {
             Some(id) => write!(out, "Entity(\"{id}\")").expect("a string takes any text"),
             None => out.push_str("Dead"),
         },
+        Value::EntityId(id) => write!(out, "Entity(\"{id}\")").expect("a string takes any text"),
         &Value::Texture(texture) => match world.assets().name(texture) {
             Some(name) => {
                 out.push_str("Texture(");
@@ -380,10 +381,19 @@ impl Text {
     /// The value in `world`. An entity is the one with its ID, or else a handle naming none. A
     /// texture is the one it names, or else `Opaque`, which nothing sets.
     pub fn value(&self, world: &World) -> Value {
+        self.read(world, false)
+    }
+
+    /// An edit resolves each ID in the world as it reaches that operation.
+    pub fn edit_value(&self, world: &World) -> Value {
+        self.read(world, true)
+    }
+
+    fn read(&self, world: &World, edit: bool) -> Value {
         let fields = |given: &[(String, Text)]| {
             let given = given.iter();
             given
-                .map(|(name, text)| (Ident::Owned(name.clone()), text.value(world)))
+                .map(|(name, text)| (Ident::Owned(name.clone()), text.read(world, edit)))
                 .collect()
         };
         match self {
@@ -398,6 +408,7 @@ impl Text {
             &Self::Vec4(x, y, z, w) => Value::Vec4(Vec4::new(x, y, z, w)),
             &Self::DVec3(x, y, z) => Value::DVec3(DVec3::new(x, y, z)),
             &Self::Quat(x, y, z, w) => Value::Quat(Quat::from_xyzw(x, y, z, w)),
+            Self::Entity(Id(id)) if edit => Value::EntityId(*id),
             Self::Entity(Id(id)) => Value::Entity(world.entity(*id).unwrap_or(Entity::DEAD)),
             Self::Dead => Value::Entity(Entity::DEAD),
             Self::Texture(name) => {
@@ -409,8 +420,10 @@ impl Text {
                 (world.assets().prefab(name)).map_or(Value::Opaque, Value::Prefab)
             }
             Self::None => Value::Option(None),
-            Self::Some(text) => Value::Option(Some(Box::new(text.value(world)))),
-            Self::List(items) => Value::List(items.iter().map(|item| item.value(world)).collect()),
+            Self::Some(text) => Value::Option(Some(Box::new(text.read(world, edit)))),
+            Self::List(items) => {
+                Value::List(items.iter().map(|item| item.read(world, edit)).collect())
+            }
             Self::Struct(given) => Value::Struct(fields(given)),
             Self::Variant(name, given) => Value::Variant(Ident::Owned(name.clone()), fields(given)),
             Self::Opaque => Value::Opaque,

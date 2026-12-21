@@ -37,12 +37,13 @@ use crate::{Model, ModelNode, ModelRoot, Prefab, PrefabRoot};
 /// An authoring change to a world by a person or an agent; a [`Log`](super::Log) applies and
 /// undoes it.
 ///
-/// It names entities by ID. It carries reflection's values, whose entities are handles, like the
-/// value [`World::set_field`] takes.
+/// It names entities by ID. Its values accept local handles or [`Value::EntityId`].
+/// The log keeps live references by ID so another world can apply the same edit.
+/// Inverses keep local handles so undo can restore vacated slots.
 ///
 /// Applying one checks everything first, so a refusal changes nothing. Refusals:
 ///
-/// - `ecs.no_entity`: an entity it changes, or a parent it gives, isn't alive.
+/// - `ecs.no_entity`: an entity it changes or names by ID isn't alive.
 /// - Create, add, remove: `reflect.unknown_type` for an unregistered component type;
 ///   `reflect.read_only` for [`Parent`] (a create's parent and a reparent give it).
 /// - Create: `reflect.duplicate_component` for a component given twice; `ecs.id_taken` for an ID
@@ -159,6 +160,47 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// Names live references by ID before the operation leaves `world`.
+    ///
+    /// Returns whether a destination needs to resolve any IDs. A stale handle means no
+    /// entity, even if the destination happens to have a living entity in that slot.
+    #[doc(hidden)]
+    pub fn identify(&mut self, world: &World) -> bool {
+        let mut named = false;
+        self.references(|value| {
+            if let Value::Entity(handle) = *value {
+                *value = world
+                    .id(handle)
+                    .map_or(Value::Entity(Entity::DEAD), Value::EntityId);
+            }
+            named |= matches!(value, Value::EntityId(_));
+        });
+        named
+    }
+
+    fn references(&mut self, mut visit: impl FnMut(&mut Value)) {
+        fn walk(value: &mut Value, visit: &mut impl FnMut(&mut Value)) {
+            match value {
+                Value::Entity(_) | Value::EntityId(_) => visit(value),
+                Value::Option(Some(held)) => walk(held, visit),
+                Value::List(items) => items.iter_mut().for_each(|item| walk(item, visit)),
+                Value::Struct(fields) | Value::Variant(_, fields) => {
+                    fields.iter_mut().for_each(|(_, field)| walk(field, visit));
+                }
+                _ => {}
+            }
+        }
+        match self {
+            Self::Create { components, .. } => {
+                for (_, value) in components {
+                    walk(value, &mut visit);
+                }
+            }
+            Self::Add { value, .. } | Self::Set { value, .. } => walk(value, &mut visit),
+            _ => {}
+        }
+    }
+
     /// The entity it changes or creates, for a duplicate the copy.
     ///
     /// `None` for a create or duplicate without IDs, until applied.
@@ -1184,8 +1226,28 @@ impl World {
         Ok(())
     }
 
-    fn applied(&mut self, operation: &Operation) -> Result<Undo> {
-        self.applied_inner(operation, true)
+    fn applied(&mut self, operation: &mut Operation) -> Result<Undo> {
+        if !operation.identify(self) {
+            return self.applied_inner(operation, true);
+        }
+        // Resolve at this operation, after earlier creates and deletes in the same edit.
+        let mut local = operation.clone();
+        let mut missing = None;
+        local.references(|value| {
+            if let Value::EntityId(id) = *value
+                && missing.is_none()
+            {
+                match self.living(id) {
+                    Ok(entity) => *value = Value::Entity(entity),
+                    Err(error) => missing = Some(error),
+                }
+            }
+        });
+        if let Some(error) = missing {
+            let message = format!("can't {operation}: {error}");
+            return Err(error.with_message(message));
+        }
+        self.applied_inner(&local, true)
     }
 
     fn applied_inner(&mut self, operation: &Operation, fit_models: bool) -> Result<Undo> {

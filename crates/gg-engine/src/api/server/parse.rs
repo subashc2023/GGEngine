@@ -43,6 +43,7 @@ pub(super) enum Call {
         path: Option<PathBuf>,
         /// A view pixel to answer the bytes of. Finite, not negative.
         at: Option<[f64; 2]>,
+        probe: Option<gg_api::pixel::Probe>,
         own: bool,
         view_mode: Option<gg_api::ViewMode>,
         /// The part kept (nonzero area), and the most pixels of the longer side (from 1).
@@ -514,6 +515,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             let Capture {
                 path,
                 at,
+                probe,
                 own,
                 view_mode,
                 rect,
@@ -527,6 +529,14 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             if at.is_some_and(|at| at.iter().any(|axis| !axis.is_finite() || *axis < 0.0)) {
                 let what = "takes an `at` of finite numbers that aren't negative";
                 return Err(bad_params(method, what));
+            }
+            if probe.is_some()
+                && (at.is_none() || path.is_some() || rect.is_some() || most_side.is_some())
+            {
+                return Err(bad_params(
+                    method,
+                    "takes a `probe` only with `at` and without `path`, `rect` or `most_side`",
+                ));
             }
             if let Some(view_mode) = &view_mode {
                 checked_view_mode(method, view_mode)?;
@@ -542,6 +552,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             Call::Capture {
                 path,
                 at,
+                probe,
                 own,
                 view_mode,
                 rect,

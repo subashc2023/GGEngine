@@ -435,6 +435,15 @@ impl UiInstance {
         input::pointer_over(&self.0, at)
     }
 
+    /// The named button or widget a click at `at` would reach, disabled or not.
+    ///
+    /// A covering panel or a scroll bar can block a control even where [`Self::pointer_over`]
+    /// is true. An open drop-down takes every click.
+    pub fn click_target(&self, at: Vec2) -> Option<&str> {
+        let node = input::click_target(&self.0, at)?;
+        self.0.name_of(node).map(AsRef::as_ref)
+    }
+
     /// Whether the UI takes `input` from what's below it.
     ///
     /// - Clicks and the wheel, over what [`pointer_over`](Self::pointer_over) says, and the release

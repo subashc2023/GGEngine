@@ -1,5 +1,6 @@
 //! The log of the edits applied to a world: what undo and redo step through.
 
+mod batch;
 #[cfg(feature = "dev")]
 mod history;
 #[cfg(feature = "dev")]
@@ -19,6 +20,7 @@ use super::ops::{self, Inverse, Operation};
 use crate::WorldInternal;
 use crate::codes;
 use crate::reflect::Value;
+use batch::Batch;
 
 /// The most entries done a log keeps.
 ///
@@ -220,46 +222,32 @@ impl Log {
     ///
     /// Fails like the first refused operation, naming it if there are others. A refused clearing
     /// set fails like the delete.
-    pub fn apply_all(&mut self, world: &mut World, operations: Vec<Operation>) -> Result<()> {
+    pub fn apply_all(&mut self, world: &mut World, mut operations: Vec<Operation>) -> Result<()> {
         if operations.is_empty() {
             return Ok(());
         }
         let count = operations.len();
-        let mut inverses = Vec::with_capacity(count);
+        let mut batch = Batch::new(world, &operations);
         let mut of = Vec::with_capacity(count);
-        let mut applied: Vec<Operation> = Vec::with_capacity(count);
         let mut fields = Vec::new();
         // Each set a delete cleared with, the delete's index, and the ID of what it named.
         let mut cleared = Vec::new();
-        for (i, mut operation) in operations.into_iter().enumerate() {
-            for (mut set, named) in world.clears(&operation) {
-                match world.apply(&mut set) {
-                    Ok(inverse) => {
-                        fields.extend(ops::field_of(&set));
-                        fields.extend(inverse.excluded());
-                        inverses.push(inverse);
-                        of.push(i);
-                        cleared.push((i, set, named));
-                    }
-                    Err(error) => {
-                        roll_back(world, inverses);
-                        return Err(refused(error, count, i, &operation, true));
-                    }
-                }
+        for (i, operation) in operations.iter_mut().enumerate() {
+            for (mut set, named) in batch.world().clears(operation) {
+                let inverse = batch
+                    .apply(&mut set)
+                    .map_err(|error| refused(error, count, i, operation, true))?;
+                fields.extend(ops::field_of(&set));
+                fields.extend(inverse.excluded());
+                of.push(i);
+                cleared.push((i, set, named));
             }
-            match world.apply(&mut operation) {
-                Ok(inverse) => {
-                    fields.extend(ops::field_of(&operation));
-                    fields.extend(inverse.excluded());
-                    inverses.push(inverse);
-                    of.push(i);
-                    applied.push(operation);
-                }
-                Err(error) => {
-                    roll_back(world, inverses);
-                    return Err(refused(error, count, i, &operation, false));
-                }
-            }
+            let inverse = batch
+                .apply(operation)
+                .map_err(|error| refused(error, count, i, operation, false))?;
+            fields.extend(ops::field_of(operation));
+            fields.extend(inverse.excluded());
+            of.push(i);
         }
         for (i, set, named) in cleared {
             let Operation::Set {
@@ -271,6 +259,7 @@ impl Log {
             else {
                 unreachable!("a clear is a set");
             };
+            let world = batch.world();
             let (Some(holder), Some(remade)) = (world.entity(entity), world.entity(named)) else {
                 continue;
             };
@@ -284,20 +273,14 @@ impl Log {
                 path,
                 value: Value::Option(Some(Box::new(Value::Entity(remade)))),
             };
-            match world.apply(&mut set) {
-                Ok(inverse) => {
-                    fields.extend(ops::field_of(&set));
-                    fields.extend(inverse.excluded());
-                    inverses.push(inverse);
-                    of.push(i);
-                }
-                Err(error) => {
-                    roll_back(world, inverses);
-                    return Err(refused(error, count, i, &applied[i], true));
-                }
-            }
+            let inverse = batch
+                .apply(&mut set)
+                .map_err(|error| refused(error, count, i, &operations[i], true))?;
+            fields.extend(ops::field_of(&set));
+            fields.extend(inverse.excluded());
+            of.push(i);
         }
-        let operations = applied;
+        let inverses = batch.commit();
         for operation in &operations {
             debug!(
                 code = codes::OPS_APPLIED.as_str(),
@@ -467,16 +450,14 @@ impl Log {
             self.open = gesture;
             return Ok(());
         }
-        let mut laters = Vec::with_capacity(operations.len());
-        for i in 0..operations.len() {
-            match world.apply(&mut operations[i]) {
-                Ok(later) => laters.push(later),
-                Err(error) => {
-                    roll_back(world, laters);
-                    return Err(refused(error, operations.len(), i, &operations[i], false));
-                }
-            }
+        let mut batch = Batch::new(world, &operations);
+        let count = operations.len();
+        for (i, operation) in operations.iter_mut().enumerate() {
+            batch
+                .apply(operation)
+                .map_err(|error| refused(error, count, i, operation, false))?;
         }
+        let laters = batch.commit();
         // What undoes an entity's first set in the gesture undoes its later sets too. The
         // exception is the exclusive fields the later sets made false: the entry takes those on.
         // The mark a field had before the first set likewise serves the later sets.
@@ -1340,9 +1321,13 @@ pub(super) mod tests {
         log.amend_all(&mut x.world, vec![scale_x(r, 2.0), scale_x(s, 2.0)])
             .expect("set");
         let joined = sorted(&x.world);
+        let tick = x.world.take_change_tick();
+        let writes = x.world.component_writes.clone();
         let refused = log.amend_all(&mut x.world, vec![scale_x(s, 3.0), scale_x(gone, 3.0)]);
         refused.expect_err("an entity that's gone");
         assert!(same_snapshots(&sorted(&x.world), &joined));
+        assert_eq!(x.world.component_writes, writes);
+        assert!(!x.world.any_changed_since(tick));
         assert_eq!(log.edits().len(), 1);
         assert_eq!(
             log.undoable(),
@@ -1450,6 +1435,93 @@ pub(super) mod tests {
         check_links(&x.world);
     }
 
+    #[test]
+    fn a_refused_batch_preserves_order_hooks_and_future_ids() {
+        let x = fixture();
+        let delete = Operation::Delete { entity: x.id(x.b) };
+        let mut world = x.world;
+        let script = world.declare("Spin", "", Vec::new()).expect("declared");
+        let gone = world.spawn(());
+        for entity in [x.b, x.c, gone] {
+            world.add_default(entity, "Spin").expect("added");
+            assert!(world.start(entity, script));
+        }
+        // One removal is already pending. Its free slot is the next create's.
+        world.despawn(gone).expect("alive");
+        let mut control = world.clone();
+        let before = control.hash();
+        assert_eq!(world.hash(), before);
+        let version = world.version();
+        let tick = world.take_change_tick();
+        let mut log = Log::default();
+        let bad = Operation::Create {
+            entity: None,
+            parent: None,
+            components: vec![("Transform".into(), Value::Bool(true))],
+        };
+        log.apply(&mut world, bad).expect_err("not a transform");
+        assert_eq!(world.hash(), before, "the refused create drew no ID");
+        for edit in [
+            vec![delete.clone(), delete.clone()],
+            vec![EMPTY, EMPTY, delete.clone(), delete.clone()],
+        ] {
+            let error = log
+                .apply_all(&mut world, edit)
+                .expect_err("already deleted");
+            assert_eq!(error.code(), codes::ECS_NO_ENTITY);
+            assert_eq!(world.version(), version);
+            assert_eq!(world.author_steps(), 0);
+            assert!(!world.lived_since(tick));
+            assert!(!world.any_changed_since(tick));
+            assert_eq!(world.hash(), before);
+            assert_eq!(world.hash_afresh(None), before);
+            assert_eq!(world.slots(), control.slots());
+            assert_eq!(world.table_row(x.b), control.table_row(x.b));
+            let children = world.children(x.a).expect("alive");
+            assert!(children.eq([x.b, x.c, x.d]));
+            assert!(log.undoable().is_none());
+            check_links(&world);
+            check_ids(&world);
+        }
+
+        let mut other = Log::default();
+        for (w, edits) in [(&mut world, &mut log), (&mut control, &mut other)] {
+            edits.apply(w, EMPTY).expect("created");
+            w.begin_tick();
+            assert!(!w.start(x.b, script), "still started");
+            let mut pending = crate::ecs::Gone::default();
+            w.take_gone(script, &mut pending);
+            assert!(pending.iter().map(|(e, ..)| e).eq([gone]));
+        }
+        assert_eq!(log.undoable(), other.undoable(), "same drawn ID");
+        let id = log.undoable().expect("create")[0].entity().expect("ID");
+        assert_eq!(world.entity(id), control.entity(id), "same handle");
+        assert_eq!(world.hash(), control.hash());
+    }
+
+    #[test]
+    fn a_structural_batch_publishes_hooks_once_and_preserves_queued_work() {
+        let x = fixture();
+        let delete = Operation::Delete { entity: x.id(x.b) };
+        let mut world = x.world;
+        let script = world.declare("Spin", "", Vec::new()).expect("declared");
+        world.add_default(x.b, "Spin").expect("added");
+        assert!(world.start(x.b, script));
+        let serial = world.serial();
+        world.deferred().despawn(x.g);
+        let mut log = Log::default();
+        log.apply_all(&mut world, vec![delete, EMPTY])
+            .expect("applied");
+        assert_eq!(world.serial(), serial);
+        let mut pending = crate::ecs::Gone::default();
+        world.take_gone(script, &mut pending);
+        assert!(pending.iter().map(|(e, ..)| e).eq([x.b]));
+        world.apply_deferred();
+        assert!(!world.contains(x.g));
+        assert!(log.undo(&mut world).expect("undone"));
+        assert!(world.start(x.b, script), "the removal cleared its start");
+    }
+
     /// A rotation that isn't a unit. A set refuses it, but code may store it: 2D physics leaves a
     /// body's rotation so when long spun.
     const DRIFTED: Quat = Quat::from_xyzw(0.0, 0.0, 0.6, 0.9);
@@ -1491,12 +1563,17 @@ pub(super) mod tests {
         let all = x.world.get_mut::<Everything>(x.f).expect("everything");
         all.count = 200;
         let before = x.world.hash();
+        let tick = x.world.take_change_tick();
+        let writes = x.world.component_writes.clone();
         let edit = vec![rotate(r, Quat::IDENTITY), count(f, 5), count(f, 101)];
         let refused = log.apply_all(&mut x.world, edit);
         let error = refused.expect_err("above its max");
         assert_eq!(error.code(), "reflect.out_of_range", "{error}");
         assert!(error.to_string().starts_with("operation 3, "), "{error}");
         assert_eq!(x.world.hash(), before);
+        assert_eq!(x.world.component_writes, writes);
+        assert!(!x.world.any_changed_since(tick));
+        assert!(!x.world.entity_changed_since(x.r, tick));
         assert!(rotated(&x.world, x.r, DRIFTED));
         let all = x.world.get::<Everything>(x.f).expect("everything");
         assert_eq!(all.count, 200);
