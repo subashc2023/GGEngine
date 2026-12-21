@@ -298,10 +298,12 @@ float3 passed_through(uint map, float2 uv, float depth, float size) {
 // How much of the light casting the frame's shadows reaches `world`, 0 to 1 a channel; `normal` is
 // before the normal map. The nearest cascade holding the offset point and the filter's texels
 // shadows it, and lets through what glass does there (`passed_through`). Past them all, or the
-// shadows' reach, it's lit, and more and more so toward the reach. The shadows are read through
-// `frame`, each field where it's used, as `lit` says why: passed whole, their 240 bytes spilled
-// from an M3's registers in the light loop.
-float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
+// shadows' reach, it's lit, and more and more so toward the reach. `known`: the share of that the
+// maps tell, the rest taken as lit: 1, falling to 0 toward the reach, and 0 past it or them all.
+// The shadows are read through `frame`, each field where it's used, as `lit` says why: passed
+// whole, their 240 bytes spilled from an M3's registers in the light loop.
+float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light, out float known) {
+    known = 0.0;
     float depth = dot(frame.shadows.view_depth.xyz, world) + frame.shadows.view_depth.w;
     if (depth >= frame.shadows.reach) {
         return float3(1.0);
@@ -341,9 +343,15 @@ float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
         }
         float fade_from = frame.shadows.fade_from;
         float fade = saturate((depth - fade_from) / (frame.shadows.reach - fade_from));
+        known = 1.0 - fade;
         return lerp(lit, float3(1.0), fade);
     }
     return float3(1.0);
+}
+
+float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
+    float known;
+    return shadowed(frame, world, normal, to_light, known);
 }
 
 // What a point's lights shade.
@@ -1052,18 +1060,27 @@ float3 sky_light(Frame* frame, float* tables, Surface surface, float dielectric,
 
 // How much of the frame's shadow-casting light reaches `surface`, by `shadowed`; 1 without one, or
 // where it lights the surface's back. Found once, before the lights' loops, so its filter's
-// unrolled cascades are inlined once, not in each loop.
-float3 shadow_of(Frame* frame, Light* lights, Surface surface) {
+// unrolled cascades are inlined once, not in each loop. `to_light` is the unit way to the light, and
+// `known` is `shadowed`'s, 1 where no light needs it.
+float3 shadow_of(Frame* frame, Light* lights, Surface surface, out float3 to_light,
+                 out float known) {
+    to_light = float3(0.0);
+    known = 1.0;
     uint shadowing = frame.shadows.light;
     if (shadowing >= frame.light_count) {
         return float3(1.0);
     }
-    float3 to_light;
     arriving(lights, shadowing, surface.world, to_light);
     if (dot(surface.normal, to_light) <= 0.0) {
         return float3(1.0);
     }
-    return shadowed(frame, surface.world, surface.vertex_normal, to_light);
+    return shadowed(frame, surface.world, surface.vertex_normal, to_light, known);
+}
+
+float3 shadow_of(Frame* frame, Light* lights, Surface surface) {
+    float3 to_light;
+    float known;
+    return shadow_of(frame, lights, surface, to_light, known);
 }
 
 // The ambient light's share reaching `pixel`: the less of the view's ambient occlusion and the

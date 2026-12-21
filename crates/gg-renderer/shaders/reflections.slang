@@ -13,7 +13,8 @@
 //   padded to whole texels of their last level, so each level's texel `c` covers pixels `c * 2^n`
 //   to `(c + 1) * 2^n`, where shading samples it.
 // - `blur_main`: the coarser levels of both, which shading samples to blur a reflection.
-// - `keep_main`: the drawn, resolved view's colors, for the next frame's rays.
+// - `keep_main`: the drawn, resolved view's colors and how far ahead they are, for the next
+//   frame's rays.
 //
 // The trace is AMD's FidelityFX SSSR's, under the MIT license; functions follow its
 // `FFX_SSSR_HierarchicalRaymarch` and `FFX_SSSR_ValidateHit`:
@@ -65,8 +66,8 @@ struct Trace {
     float depth_add;
     // In pixels.
     uint2 size;
-    // The colors the frame before kept, a bindless texture; the storage slots of the first level of
-    // the reflections and of their surfaces.
+    // The colors the frame before kept, how far ahead of it they were in alpha, a bindless texture;
+    // the storage slots of the first level of the reflections and of their surfaces.
     uint colors;
     uint target;
     uint surfaces;
@@ -125,7 +126,8 @@ struct ReflectionPush {
     float2* pyramid;
     // What `trace_main` reads.
     Trace* trace;
-    // Bindless textures, the view's two depths; the nearer is what's opaque.
+    // Bindless textures, the view's two depths; the nearer is what's opaque. `keep_main`'s first is
+    // the view's whole depth, once drawn.
     uint2 depths;
     // What's written, in texels.
     uint2 size;
@@ -141,7 +143,8 @@ struct ReflectionPush {
     uint2 surfaces;
     // The depth of the nearest back faces, a bindless texture.
     uint back;
-    // The first level's: `Trace`'s, to move a front `thickness` farther.
+    // The first level's: `Trace`'s, to move a front `thickness` farther. `keep_main` takes the first
+    // two, the drawn view's.
     float depth_mul;
     float depth_add;
     float thickness;
@@ -176,6 +179,9 @@ static const float DISTANCE_FADE = 0.25;
 static const float SAME_SURFACE = 1.0e-4;
 // How many pixels past a closed mesh's outline a ray that came in there takes its colors.
 static const uint INSET = 2;
+// How much nearer than a point, as a share of its depth, the kept colors may be and still show it:
+// as taa.slang takes its history's.
+static const float KEPT_SLACK = 0.05;
 
 // The back depth at `pixel` that bounds what shows there, of front depth `front`: the nearest back
 // faces', where they're behind it, a closed mesh's far side; else 0, none. A back face nearer than
@@ -420,6 +426,19 @@ bool march(Trace trace, float3 origin, float3 way, out float t) {
     return true;
 }
 
+// Whether something nearer hid what was `depth` ahead of the kept colors' view at `uv`: whether
+// the 4 texels round it all show what's nearer, as taa.slang's history is told. Antialiasing drew
+// the kept depths up to half a pixel off, so they may miss a point by as much as they span. What's
+// farther isn't told: a mesh thinner than a pixel is in one frame's depth and not the next's.
+bool was_hidden(Trace trace, float2 uv, float depth) {
+    float4 shown = textures[trace.colors].GatherAlpha(samplers[LINEAR_CLAMP], uv);
+    float nearest = min(min(shown.x, shown.y), min(shown.z, shown.w));
+    float farthest = max(max(shown.x, shown.y), max(shown.z, shown.w));
+    // As far as the alpha holds.
+    depth = min(depth, BRIGHTEST);
+    return farthest < depth - KEPT_SLACK * depth - (farthest - nearest);
+}
+
 // Whether every component of `v` is a finite number, told by its bits, as `finite` tells NaN.
 bool all_finite(float3 v) {
     return all((asuint(v) & 0x7F800000) != 0x7F800000);
@@ -594,8 +613,8 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                     saturate((trace.distance - traveled) / (trace.distance * DISTANCE_FADE));
                 // What the frame before kept where the hit showed then, at this frame's exposure;
                 // faded smoothly toward that view's edges too, and nothing where it was out of
-                // view. Subtract per-pixel world motion at the hit so moving reflectors track
-                // without lag.
+                // view or hidden. Subtract per-pixel world motion at the hit so moving reflectors
+                // track without lag.
                 float3 world_moved = float3(0.0);
                 if (trace.motions[0] != 0 || trace.motions[1] != 0) {
                     float da = depths[push.depths.x].Load(int3(hit, 0));
@@ -611,7 +630,9 @@ void trace_main(uint3 thread: SV_DispatchThreadID, uint3 local: SV_GroupThreadID
                 float3 seen_prev = seen - mul((float3x3)trace.view_from_world, world_moved);
                 float4 then = mul(trace.previous_clip_from_view, float4(seen_prev, 1.0));
                 float2 kept = then.xy / then.w * 0.5 + 0.5;
-                if (then.w > 0.0 && all(kept >= 0.0) && all(kept <= 1.0)) {
+                // A perspective's W is how far ahead.
+                if (then.w > 0.0 && all(kept >= 0.0) && all(kept <= 1.0)
+                    && !was_hidden(trace, kept, then.w)) {
                     float2 prev_border = smoothstep(float2(0.0), margin, kept)
                         * (1.0 - smoothstep(1.0 - margin, float2(1.0), kept));
                     float2 edge = min(border, prev_border);
@@ -765,7 +786,8 @@ void blur_main(uint3 thread: SV_DispatchThreadID) {
 }
 
 // The view's colors, as the frame drew and resolved them, kept for the next frame's rays: each
-// texel as is, or sampled at its center where TAA resolved them at another size.
+// texel as is, or sampled at its center where TAA resolved them at another size. In alpha, how far
+// ahead what's drawn there is, by which `was_hidden` tells whose colors they are.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void keep_main(uint3 thread: SV_DispatchThreadID) {
@@ -781,5 +803,7 @@ void keep_main(uint3 thread: SV_DispatchThreadID) {
         float2 uv = (float2(at) + 0.5) / float2(push.size);
         color = source.SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0).rgb;
     }
-    storage[push.target][uint3(at, 0)] = float4(finite(color), 1.0);
+    float depth = depths[push.depths.x].Load(int3(int2(at), 0));
+    float ahead = min(push.depth_mul / (push.depth_add + depth), BRIGHTEST);
+    storage[push.target][uint3(at, 0)] = float4(finite(color), ahead);
 }

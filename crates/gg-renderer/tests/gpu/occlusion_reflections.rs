@@ -2369,6 +2369,82 @@ pub(crate) fn reflections_forget_kept_colors_at_a_cut() {
     shut_down(renderer);
 }
 
+/// Reflections leave out what the frame before showed in front of what they find.
+///
+/// A mirror floor's rays pass under a red box to a green wall, which the box hides from the camera.
+/// The frame after the box goes, the rays find the wall where the kept colors still show the box: the
+/// floor shows none of the box's red then, and the wall from the next frame on.
+pub(crate) fn reflections_drop_the_colors_of_what_has_gone() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer(SIZE, SIZE);
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.001; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let cube = unit_box(&mut stores.meshes);
+    let unlit = |color: Vec3| Material {
+        base_color: color.extend(1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let [mirror, green, red] = [
+        Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        },
+        unlit(Vec3::Y),
+        unlit(Vec3::X),
+    ]
+    .map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(cube, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut without = Draws::default();
+    let floor = boxed(Vec3::new(-4.0, -0.5, -4.0), Vec3::new(4.0, 0.0, 4.0));
+    let wall = boxed(Vec3::new(-4.0, 0.0, -3.5), Vec3::new(4.0, 3.0, -3.0));
+    without.push_draw(floor, &mirror, 0);
+    without.push_draw(wall, &green, 0);
+    let mut with = Draws::default();
+    with.push_draw(floor, &mirror, 0);
+    with.push_draw(wall, &green, 0);
+    let at = boxed(Vec3::new(-0.3, 0.55, -1.25), Vec3::new(0.3, 1.05, -0.75));
+    with.push_draw(at, &red, 0);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.2, 3.0),
+        rotation: Quat::from_rotation_x(-0.15),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE; 2]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &with);
+    let [x, y] = pixel_of(viewpoint, [SIZE; 2], Vec3::new(0.0, 0.0, -1.0));
+    let mut shown = |draws: &Draws| {
+        let data = RenderData {
+            reflections: Some(Reflections::default()),
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(&mut renderer, data);
+        light_read(&renderer)[(y * SIZE + x) as usize]
+    };
+    let [_, first, second] = [&with, &without, &without].map(&mut shown);
+    shut_down(renderer);
+    assert!(
+        first.x < 0.05,
+        "the floor should show none of the box that hid the wall, not {first}"
+    );
+    assert!(
+        second.x < 0.05 && second.y > 0.8,
+        "the floor should reflect the green wall the frame after, not {second}"
+    );
+}
+
 /// Reflections trace in a sky-less room lit by bounce light.
 ///
 /// With no sky and `bounce_light` enabled, a smooth metallic floor traces screen-space reflections
@@ -3269,6 +3345,291 @@ pub(crate) fn rt_reflections_fill_disocclusion_behind_foreground_occluder() {
     assert!(
         rt_open[1] > rt_open[0] + 80 && rt_open[1] > rt_open[2] + 80,
         "unobstructed floor reflection should remain bright green, got {rt_open:?}"
+    );
+}
+
+/// Places a [`unit_box`] from corner `low` to corner `high`.
+fn boxed(low: Vec3, high: Vec3) -> Mat4 {
+    Mat4::from_scale_rotation_translation(high - low, Quat::IDENTITY, (low + high) / 2.0)
+}
+
+/// Draws a room's floor, back wall, front wall, side walls and roof, in that order.
+///
+/// It's 6 across and 3 high, from `z = -3` to `z = far`, inside boxes 0.5 thick that overlap at its
+/// edges.
+fn push_room(draws: &mut Draws, floor: &MeshDraw, wall: &MeshDraw, far: f32) {
+    let (low, high) = (Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 3.0, far));
+    let (outer_low, outer_high) = (low - 0.5, high + 0.5);
+    draws.push_draw(boxed(outer_low, outer_high.with_y(low.y)), floor, 0);
+    for (from, to) in [
+        (outer_low, outer_high.with_z(low.z)),
+        (outer_low.with_z(high.z), outer_high),
+        (outer_low, outer_high.with_x(low.x)),
+        (outer_low.with_x(high.x), outer_high),
+        (outer_low.with_y(high.y), outer_high),
+    ] {
+        draws.push_draw(boxed(from, to), wall, 0);
+    }
+}
+
+/// What a ray hits past its reach doesn't count as open sky.
+///
+/// A mirror floor meets a wall under a bright sky, with ambient occlusion on. The floor's rays reach
+/// 0.1, short of the wall, so tracing them changes nothing from the screen's rays alone: the wall
+/// still hides part of the sky. Open sky would lift the occlusion.
+pub(crate) fn rt_reflections_past_their_reach_stay_occluded() {
+    const SIZE: u32 = 128;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [1.0; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let cube = unit_box(&mut stores.meshes);
+    let [mirror, black] = [
+        Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        },
+        Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            unlit: true,
+            ..Material::default()
+        },
+    ]
+    .map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(cube, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut draws = Draws::default();
+    push_room(&mut draws, &mirror, &black, 3.0);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.6, 0.0),
+        rotation: Quat::from_rotation_x(-0.2),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE; 2]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let [x, y] = pixel_of(viewpoint, [SIZE; 2], Vec3::new(0.0, 0.0, -2.7));
+    let [screen, traced] = [false, true].map(|ray_traced| {
+        // Several frames, for walked hierarchies to finish uploading.
+        for _ in 0..8 {
+            let data = RenderData {
+                ambient_occlusion: Some(AmbientOcclusion {
+                    radius: 1.5,
+                    strength: 1.5,
+                }),
+                reflections: Some(Reflections {
+                    ray_traced,
+                    distance: 0.1,
+                    ..Reflections::default()
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        luminance(light_read(&renderer)[(y * SIZE + x) as usize])
+    });
+    shut_down(renderer);
+    assert!(
+        screen < 0.8,
+        "the wall should hide some of the sky from the floor by it, which shows {screen}"
+    );
+    assert!(
+        (traced - screen).abs() < 0.02,
+        "rays that reach nothing should change nothing: {traced} traced, {screen} without"
+    );
+}
+
+/// A ray's hit past the shadows' maps takes the sun by a ray of its own.
+///
+/// The camera faces a mirror at one end of a corridor, whose other end, 40 behind the camera, is
+/// past every cascade. The sun shines on that end only once the roof is off: roofed, the mirror
+/// shows it dark.
+pub(crate) fn rt_reflections_shadow_what_the_shadow_maps_dont_hold() {
+    const SIZE: u32 = 96;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores {
+        lights: vec![RenderLight {
+            color: Vec3::splat(10.0),
+            ..sun(Vec3::new(0.0, -1.0, 0.8), Some(20.0))
+        }],
+        ..Stores::default()
+    };
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.001; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let cube = unit_box(&mut stores.meshes);
+    let [mirror, gray] = [
+        Material {
+            base_color: Vec4::ONE,
+            workflow: metallic(1.0, 0.05),
+            ..Material::default()
+        },
+        Material {
+            base_color: Vec4::new(0.4, 0.4, 0.4, 1.0),
+            workflow: metallic(0.0, 0.95),
+            ..Material::default()
+        },
+    ]
+    .map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(cube, material, &stores.materials, &mut stores.shaders)
+    });
+    let mirror_at = boxed(Vec3::new(-1.0, 0.5, -2.9), Vec3::new(1.0, 2.5, -2.5));
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.5, 0.0),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE; 2]);
+    let [x, y] = pixel_of(viewpoint, [SIZE; 2], Vec3::new(0.0, 1.5, -2.5));
+    let [roofed, open] = [true, false].map(|roofed| {
+        let mut room = Draws::default();
+        push_room(&mut room, &gray, &gray, 40.0);
+        let mut draws = Draws::default();
+        if roofed {
+            draws = room;
+        } else {
+            // The far end and the floor alone.
+            let (low, high) = (Vec3::new(-3.5, -0.5, -3.5), Vec3::new(3.5, 3.5, 40.5));
+            draws.push_draw(boxed(low, high.with_y(0.0)), &gray, 0);
+            draws.push_draw(boxed(low.with_z(40.0), high), &gray, 0);
+        }
+        draws.push_draw(mirror_at, &mirror, 0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..8 {
+            let data = RenderData {
+                reflections: Some(Reflections {
+                    ray_traced: true,
+                    ..Reflections::default()
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        luminance(light_read(&renderer)[(y * SIZE + x) as usize])
+    });
+    shut_down(renderer);
+    assert!(
+        open > 0.4,
+        "the sun should reach the far end in the open, which the mirror shows as {open}"
+    );
+    assert!(
+        roofed < 0.01,
+        "the roof should keep the sun off the far end, which the mirror shows as {roofed}"
+    );
+}
+
+/// A reflected ray that meets many panes shows no sky through them where a roof is.
+///
+/// A mirror floor lies under panes that each hide a fifth of what's behind them, a green roof over
+/// them and a red sky over that. Through 5 panes it shows the roof as dim as they leave it. Past the
+/// most a ray passes through, it may lose the roof, but still finds no sky.
+pub(crate) fn rt_reflections_through_many_panes_find_no_sky() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [20.0, 0.0, 0.0]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let cube = unit_box(&mut stores.meshes);
+    let square = model_square(&mut stores.meshes);
+    let [mirror, green, pane] = [
+        (
+            cube,
+            Material {
+                base_color: Vec4::ONE,
+                workflow: metallic(1.0, 0.05),
+                ..Material::default()
+            },
+        ),
+        (
+            cube,
+            Material {
+                base_color: Vec4::new(0.0, 1.0, 0.0, 1.0),
+                unlit: true,
+                ..Material::default()
+            },
+        ),
+        (
+            square,
+            Material {
+                base_color: Vec4::new(0.0, 0.0, 0.0, 0.2),
+                unlit: true,
+                double_sided: true,
+                alpha: AlphaMode::Blend,
+                ..Material::default()
+            },
+        ),
+    ]
+    .map(|(mesh, material)| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders)
+    });
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 1.5, 0.0),
+        rotation: Quat::from_rotation_x(-1.4),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE; 2]);
+    let [x, y] = pixel_of(viewpoint, [SIZE; 2], Vec3::new(0.0, 0.0, -0.4));
+    let [few, many] = [5, 12].map(|panes| {
+        let mut draws = Draws::default();
+        push_room(&mut draws, &mirror, &green, 3.0);
+        for i in 0..panes {
+            let at = Vec3::new(0.0, 1.8 + 0.08 * i as f32, 0.0);
+            draws.push_draw(facing_up(5.5, at), &pane, 0);
+        }
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..8 {
+            let data = RenderData {
+                reflections: Some(Reflections {
+                    ray_traced: true,
+                    ..Reflections::default()
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        light_read(&renderer)[(y * SIZE + x) as usize]
+    });
+    shut_down(renderer);
+    // A fifth less a pane: 0.8^5.
+    assert!(
+        few.x < 0.01 && (few.y - 0.328).abs() < 0.02,
+        "the mirror should show the roof through 5 panes, not {few}"
+    );
+    assert!(
+        many.x < 0.01 && many.y < 0.2,
+        "the mirror should show no sky through 12 panes, not {many}"
     );
 }
 
