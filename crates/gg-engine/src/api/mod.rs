@@ -23,9 +23,11 @@ use crate::main_loop::Stepper;
 use crate::render_thread::{Render, RenderThread};
 
 #[cfg(feature = "dev")]
+pub use gg_api::FieldUse;
+#[cfg(feature = "dev")]
 pub(crate) use handed::Handed;
 #[cfg(feature = "dev")]
-pub(crate) use server::{Api, instanced};
+pub(crate) use server::{Api, Trial, instanced};
 #[cfg(feature = "dev")]
 pub use server::{api_viewpoint, engine_viewpoint};
 

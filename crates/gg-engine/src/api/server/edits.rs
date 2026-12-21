@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use gg_api::{Applied, Failure, Patched, SavedPrefab};
 use gg_core::{Error, Result};
+use gg_diag::About;
 use serde_json::Value;
 
 use super::connection::Reply;
@@ -152,6 +153,84 @@ pub(super) fn save_prefab(
         return Err(Error::new(codes::API_NO_SCENE, message));
     }
     cx.save_prefab(id, path.as_deref())
+}
+
+/// Checks the set's destinations before loading assets or touching an undo log.
+///
+/// Local offers apply on this thread before another tick, reload or request. Networked games
+/// would have to check at the tick that commits the edit.
+pub(super) fn check_expected(
+    cx: &Context,
+    stack: &Stack,
+    asked: &mut gg_api::Apply,
+) -> Result<(), Failure> {
+    let Some(expect) = &asked.expect else {
+        return Ok(());
+    };
+    if stack.is_peer() {
+        let message = "a guarded edit needs a local game without peers";
+        return Err(Failure::new(codes::NET_NO_EDIT, message));
+    }
+    let [
+        gg_api::Operation::Set {
+            id,
+            component,
+            path,
+            ..
+        },
+    ] = &mut asked.operations[..]
+    else {
+        unreachable!("only a single set takes a guard")
+    };
+    let target = Subject::of(id)
+        .resolve(cx.world())
+        .map_err(|error| failure(&error))?;
+    let stale = |message| {
+        let about = About::default()
+            .entity(target.get())
+            .component(component.as_str())
+            .field(path.as_str());
+        Failure::new(codes::API_STALE_VALUE, message).with_about(about)
+    };
+    let check = |world: &World, which: &str, expected: &Value| -> Result<(), Failure> {
+        let actual = super::world::field(world, target, component, path).map_err(|mut error| {
+            error.message = format!("checking `expect` in {which}: {}", error.message);
+            error
+        })?;
+        let ty = world
+            .field_type(component, path)
+            .map_err(|error| failure(&error))?;
+        let value = json::read(expected, &ty, world)
+            .map_err(|error| failure(&reflect::within(error, &reflect::join(component, path))))?;
+        // Compare what `get` can observe, including dead references and non-finite numbers.
+        let mut wanted = String::new();
+        json::write(&mut wanted, &value, world);
+        if actual != wanted {
+            let field = reflect::join(component, path);
+            let detail = if actual.len() + wanted.len() <= 256 {
+                format!("is {actual}, expected {wanted}")
+            } else {
+                "differs from the expected value".to_owned()
+            };
+            let message = format!("`{field}` of {target} in {which} {detail}. Read it again.");
+            return Err(stale(message));
+        }
+        Ok(())
+    };
+    check(cx.world(), "the current world", &expect.value)?;
+    if let Some(edited) = &cx.dev.edited {
+        if !asked.play {
+            if edited.world.scene_changes() != cx.world().scene_changes() {
+                return Err(stale("the playing copy has changed scene".to_owned()));
+            }
+            let value = expect.authored.as_ref().unwrap_or(&expect.value);
+            check(&edited.world, "the world as edited", value)?;
+        }
+    } else if asked.play || expect.authored.is_some() {
+        return Err(stale("this edit requires a playing copy".to_owned()));
+    }
+    *id = target.to_string();
+    Ok(())
 }
 
 /// The unloaded textures, models, fonts and prefabs that `given`'s values name, to load before the

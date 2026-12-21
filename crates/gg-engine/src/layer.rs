@@ -893,10 +893,14 @@ pub(crate) struct Dev {
     /// Only a run that serves the tool API has it. [`start_assets`](Context::start_assets) starts
     /// it.
     pub(crate) hot_reload: Option<HotReload>,
+    /// File reloads and accepted local edits since startup. Either interrupts sampling.
+    pub(crate) revisions: u64,
     /// The script files the layers loaded, which development builds watch.
     pub(crate) scripts: crate::luau::Files,
     /// The actions the layers share, to check those scripts read.
     pub(crate) actions: crate::luau::Known,
+    /// How the game uses its fields, by component name and path.
+    pub(crate) field_uses: HashMap<(&'static str, &'static str), gg_api::FieldUse>,
     /// The folders of UIs, sounds and prefabs the layers added, which development builds watch
     /// for files added.
     ui_folders: Vec<folders::UiWatch>,
@@ -946,8 +950,10 @@ impl Dev {
             asset_cache: None,
             asset_watch: None,
             hot_reload: None,
+            revisions: 0,
             scripts: crate::luau::Files::default(),
             actions: crate::luau::Known::default(),
+            field_uses: HashMap::new(),
             ui_folders: Vec::new(),
             sound_folders: Vec::new(),
             prefab_folders: Vec::new(),

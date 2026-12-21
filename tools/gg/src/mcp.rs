@@ -411,11 +411,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "step",
-        description: "Runs ticks of the simulation, 64 a second, pausing it, and answers once \
-                      they've run; refused while the game is stopped: `play` first.",
+        description: "Runs up to the requested ticks at 64 per second and stays paused. \
+                      Use observe to measure peaks and transitions in paused local play.",
         properties: || {
             json!({
                 "ticks": {"type": "integer", "minimum": 1, "maximum": 10000, "default": 1},
+                "observe": observe(),
             })
         },
         required: &[],
@@ -705,10 +706,11 @@ const TOOLS: &[Tool] = &[
                       Release each key and button you press, and bring sticks and triggers back \
                       to rest, or give `hold`: the game holds them until then. `wait` events run \
                       ticks between events, and `action` events set the game's actions by name. \
-                      Paused, no tick sees the events until a `step`.",
+                      Use observe with hold and presses alone to sample a paused local game.",
         properties: || {
             json!({
                 "events": input(),
+                "observe": observe(),
                 "hold": {
                     "type": "integer",
                     "minimum": 1,
@@ -799,13 +801,15 @@ const TOOLS: &[Tool] = &[
         name: "get",
         description: "A component's value, or its field at a path, such as `translation.x` or \
                       `rect[1]`.",
-        properties: || {
-            json!({
-                "id": entity(),
-                "component": {"type": "string"},
-                "path": {"type": "string", "default": ""},
-            })
-        },
+        properties: field,
+        required: &["id", "component"],
+    },
+    Tool {
+        name: "explain",
+        description: "Compare a field's live value, authored value and default. Find its scene \
+                      line and the game's declared units, action, consumer and test when known. \
+                      Use the returned ID and values to guard a set.",
+        properties: field,
         required: &["id", "component"],
     },
     Tool {
@@ -986,7 +990,7 @@ const TOOLS: &[Tool] = &[
                                 \"in_place\"?}}, {\"unlink\": {\"id\"}}, {\"revert\": {\"id\", \
                                 \"component\", \"path\"?}}. Values are JSON as `entity` shows \
                                 them; a struct missing fields takes their defaults",
-            }, "play": play()})
+            }, "play": play(), "expect": expected()})
         },
         required: &["operations"],
     },
@@ -1017,6 +1021,7 @@ const TOOLS: &[Tool] = &[
                 "component": {"type": "string"},
                 "path": {"type": "string", "default": ""},
                 "value": {"description": "As `entity` shows values"},
+                "expect": expected(),
                 "play": play(),
             })
         },
@@ -1171,6 +1176,42 @@ fn children() -> Value {
 
 fn id() -> Value {
     json!({"type": "string", "description": "An entity's ID, 16 hex digits"})
+}
+
+fn field() -> Value {
+    json!({
+        "id": entity(),
+        "component": {"type": "string"},
+        "path": {"type": "string", "default": ""},
+    })
+}
+
+fn observe() -> Value {
+    json!({
+        "type": "object",
+        "description": "Returns initial and last values, numeric maxima and boolean edges with \
+                        absolute and elapsed ticks. A rising edge ends the run early.",
+        "properties": {
+            "entity": entity(),
+            "fields": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
+                       "items": {"type": "string", "description": "Numeric or boolean Component.path"}},
+            "until": {"type": "object", "required": ["rising_edge"],
+                      "properties": {"rising_edge": {"type": "string", "description": "One of fields"}}}
+        },
+        "required": ["entity", "fields"]
+    })
+}
+
+fn expected() -> Value {
+    json!({
+        "type": "object",
+        "description": "Guard a single local set. Fails with api.stale_value if either target differs.",
+        "properties": {
+            "value": {"description": "Expected live value, as get returns it"},
+            "authored": {"description": "For a kept edit, expected authored value if different"}
+        },
+        "required": ["value"]
+    })
 }
 
 fn play() -> Value {
@@ -1530,6 +1571,9 @@ fn validate_api_args(name: &str, arguments: &Map<String, Value>) -> Result<(), F
     match name {
         "step" => {
             let step = parse!(gg_api::Step);
+            if let Some(observe) = step.observe {
+                observe.validate().map_err(|why| args_err(why.to_owned()))?;
+            }
             if !(1..=10_000).contains(&step.ticks) {
                 return Err(args_err(format!(
                     "`ticks` is 1 to 10000, not {}",
@@ -1551,6 +1595,12 @@ fn validate_api_args(name: &str, arguments: &Map<String, Value>) -> Result<(), F
         }
         "input" => {
             let input = parse!(gg_api::Input);
+            if let Some(observe) = input.observe {
+                observe.validate().map_err(|why| args_err(why.to_owned()))?;
+                if input.hold.is_none() {
+                    return Err(args_err("observing input needs a hold".to_owned()));
+                }
+            }
             if let Some(hold) = input.hold
                 && !(1..=10_000).contains(&hold)
             {
@@ -1565,7 +1615,7 @@ fn validate_api_args(name: &str, arguments: &Map<String, Value>) -> Result<(), F
                 return Err(args_err(format!("`ticks` is 1 to 10000, not {ticks}")));
             }
         }
-        "get" => {
+        "get" | "explain" => {
             let _ = parse!(gg_api::Field);
         }
         "apply" => {
@@ -1743,8 +1793,8 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         _ if crate::NO_PARAMETERS.contains(&name) || name == "snapshot" => call(name, Value::Null),
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
         "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "get"
-        | "apply" | "save_prefab" | "undo" | "redo" | "assets" | "debug" | "overlays" | "types"
-        | "fit_sound" | "system" => {
+        | "explain" | "apply" | "save_prefab" | "undo" | "redo" | "assets" | "debug"
+        | "overlays" | "types" | "fit_sound" | "system" => {
             validate_api_args(name, &arguments)?;
             call(name, Value::Object(arguments))
         }
@@ -1792,6 +1842,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             call(name, Value::Object(arguments))
         }
         "set" => {
+            let expect = arguments.remove("expect");
             let play = match arguments.remove("play") {
                 None | Some(Value::Null) => false,
                 Some(Value::Bool(play)) => play,
@@ -1823,6 +1874,12 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 ));
             }
             let mut params = json!({"operations": [{"set": arguments}]});
+            if let Some(expect) = expect {
+                serde_json::from_value::<gg_api::Expected>(expect.clone()).map_err(|error| {
+                    Failure::new(codes::GG_ARGS, format!("invalid `expect`: {error}"))
+                })?;
+                params["expect"] = expect;
+            }
             // `play` is left out unless true, because an older game's API refuses it.
             if play {
                 params["play"] = json!(true);
@@ -2368,6 +2425,7 @@ mod tests {
             ("entities", "entities", fields!(gg_api::Entities), &[], &[]),
             ("entity", "entity", fields!(gg_api::Entity), &[], &[]),
             ("get", "get", fields!(gg_api::Field), &[], &[]),
+            ("explain", "explain", fields!(gg_api::Field), &[], &[]),
             ("types", "types", fields!(gg_api::Describe), &[], &[]),
             ("assets", "assets", fields!(gg_api::Assets), &[], &[]),
             // The game names the file. Only the supervisor can hold the frame for a quit.
@@ -2388,7 +2446,7 @@ mod tests {
                 &[],
             ),
             // `set` is an `apply` of one `set` operation, and `play` is the apply's.
-            ("set", "apply", set_fields(), &[], &["play"]),
+            ("set", "apply", set_fields(), &[], &["play", "expect"]),
             ("undo", "undo", fields!(gg_api::Undo), &[], &[]),
             ("redo", "redo", fields!(gg_api::Undo), &[], &[]),
             ("edits", "edits", fields!(gg_api::Edits), &[], &[]),
@@ -2480,7 +2538,7 @@ mod tests {
 
     #[test]
     fn fields_are_listed_as_serde_refuses_an_unknown_one() {
-        assert_eq!(fields!(gg_api::Step), ["ticks"]);
+        assert_eq!(fields!(gg_api::Step), ["ticks", "observe"]);
         assert_eq!(fields!(gg_api::Entity), ["id", "children"]);
         assert_eq!(set_fields(), ["id", "component", "path", "value"]);
     }
@@ -2951,6 +3009,15 @@ mod tests {
             ("apply", json!({"operations": [], "play": "yes"})),
             // Pass-through tools: reject unknown keys, wrong types, and out-of-range bounds.
             ("step", json!({"ticks": 0})),
+            ("step", json!({"observe":{"entity":"Hero","fields":[]}})),
+            (
+                "input",
+                json!({"events":[],"observe":{"entity":"Hero","fields":["Motor.speed"]}}),
+            ),
+            (
+                "set",
+                json!({"id":"Hero","component":"Motor.speed","value":1,"expect":null}),
+            ),
             ("step", json!({"ticks": "fast"})),
             ("step", json!({"extra": 1})),
             ("scene", json!({"action": "bogus"})),

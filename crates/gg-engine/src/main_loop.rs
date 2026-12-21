@@ -1066,6 +1066,12 @@ impl Stepper {
         self.steps
     }
 
+    /// A sampled step owns the whole queue. An early stop discards the rest of its allowance.
+    #[cfg(feature = "dev")]
+    pub(crate) fn finish_steps(&mut self) {
+        self.steps = 0;
+    }
+
     /// Has frames run no tick once [`ran`](Self::ran) reaches `until`, until it's changed. `None`
     /// lifts it.
     #[cfg(feature = "dev")]

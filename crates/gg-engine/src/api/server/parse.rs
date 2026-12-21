@@ -36,6 +36,12 @@ pub(super) enum Call {
     Play,
     Stop,
     Step(u64),
+    /// A sampled `step`, or an `input` holding its presses for at most `ticks`.
+    Observe {
+        events: Option<Vec<InputEvent>>,
+        ticks: u64,
+        observe: gg_api::Observe,
+    },
     /// An action on the open scene, its path (a checked `.ron`) and whether to discard unsaved
     /// edits.
     Scene(Scene),
@@ -136,6 +142,11 @@ pub(super) enum Call {
         component: String,
         path: String,
     },
+    Explain {
+        id: Subject,
+        component: String,
+        path: String,
+    },
     Types(gg_api::Describe),
     Hash,
     Cells,
@@ -154,9 +165,8 @@ pub(super) enum Call {
     /// A patch, and where to snapshot the world to restart in place with it, if the patch
     /// restarts.
     Patch(JumpTable, Option<PathBuf>),
-    /// An edit's operations, its gesture if it sets one field, and whether it changes only the
-    /// playing copy (`play`).
-    Apply(Vec<gg_api::Operation>, Option<u64>, bool),
+    /// An edit with its field paths split and any guard checked to cover one set.
+    Apply(Apply),
     /// The entity to save as a prefab and link, and the prefab's path (a checked `.prefab`).
     SavePrefab {
         id: Subject,
@@ -334,6 +344,7 @@ pub(super) fn held_name(release: &InputEvent) -> String {
 ///   path, isn't absolute.
 /// - `api.bad_params`: an `apply` with a `gesture` and `play`, or with a `gesture` whose
 ///   operations aren't sets of one component's one field with no two on one entity.
+/// - `api.bad_params`: an `apply` with `expect` outside a single set or `expect.authored` with `play`.
 /// - `api.bad_params`: an `overlays` request [`crate::debug_overlays::state::check`] refuses.
 /// - `api.bad_params`: a `capture` path that isn't absolute, an `at` not finite or negative, a
 ///   `view_mode` [`checked_view_mode`] refuses, a `rect` of no area, or a `most_side` of 0.
@@ -407,17 +418,22 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             Call::Patch(table, restart)
         }
         "apply" => {
-            let Apply {
-                mut operations,
-                gesture,
-                play,
-            } = take(method, params)?;
-            if play && gesture.is_some() {
+            let mut apply: Apply = take(method, params)?;
+            let operations = &mut apply.operations;
+            if let Some(expected) = &apply.expect {
+                if !matches!(&operations[..], [gg_api::Operation::Set { .. }]) {
+                    return Err(bad_params(method, "takes exactly one `set` with `expect`"));
+                }
+                if apply.play && expected.authored.is_some() {
+                    return Err(bad_params(method, "takes no `expect.authored` with `play`"));
+                }
+            }
+            if apply.play && apply.gesture.is_some() {
                 let what = "takes no gesture with `play`: a gesture's sets join the client's \
                             last edit, which may be one of the world as edited";
                 return Err(bad_params(method, what));
             }
-            for operation in &mut operations {
+            for operation in operations.iter_mut() {
                 if let gg_api::Operation::Set {
                     component, path, ..
                 }
@@ -444,12 +460,12 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 }
                 _ => false,
             });
-            if gesture.is_some() && !(one_field && !operations.is_empty()) {
+            if apply.gesture.is_some() && !(one_field && !operations.is_empty()) {
                 let what = "takes sets of one component's one field, no two of one entity, as a \
                             gesture's";
                 return Err(bad_params(method, what));
             }
-            Call::Apply(operations, gesture, play)
+            Call::Apply(apply)
         }
         "save_prefab" => {
             let SavePrefab { id, path } = take(method, params)?;
@@ -504,12 +520,24 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
         }
         "quit" => none(method, params).map(|()| Call::Quit)?,
         "step" => {
-            let Step { ticks } = take(method, params)?;
+            let Step { ticks, observe } = take(method, params)?;
             if !(1..=MOST_STEPS).contains(&ticks) {
                 let what = format!("runs from 1 to {MOST_STEPS} ticks, not {ticks}");
                 return Err(bad_params(method, what));
             }
-            Call::Step(ticks)
+            match observe {
+                Some(observe) => {
+                    observe
+                        .validate()
+                        .map_err(|what| bad_params(method, what))?;
+                    Call::Observe {
+                        events: None,
+                        ticks,
+                        observe,
+                    }
+                }
+                None => Call::Step(ticks),
+            }
         }
         "capture" => {
             let Capture {
@@ -743,7 +771,11 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             Call::View(memory)
         }
         "input" => {
-            let Input { events, hold } = take(method, params)?;
+            let Input {
+                events,
+                hold,
+                observe,
+            } = take(method, params)?;
             let refused = events.iter().find_map(|given| match *given {
                 InputEvent::Key { ref key, .. } if Key::from_name(key).is_none() => Some(format!(
                     "names keys by their W3C `code`, as `KeyW`, and `{key}` is none"
@@ -785,6 +817,22 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             if ticks.is_none_or(|ticks| ticks > MOST_STEPS) {
                 let what = format!("waits and holds {MOST_STEPS} ticks at most together");
                 return Err(bad_params(method, what));
+            }
+            if let Some(observe) = observe {
+                observe
+                    .validate()
+                    .map_err(|what| bad_params(method, what))?;
+                let Some(ticks) = hold.filter(|_| runs.len() == 1 && !first.is_empty()) else {
+                    return Err(bad_params(
+                        method,
+                        "needs presses, a hold and no waits with `observe`",
+                    ));
+                };
+                return Ok(Call::Observe {
+                    events: Some(first),
+                    ticks,
+                    observe,
+                });
             }
             let hold = (!runs.is_empty()).then_some(Hold {
                 runs,
@@ -870,17 +918,26 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             }
             Call::Assets { kind, skip, take }
         }
-        "get" => {
+        "get" | "explain" => {
             let Field {
                 id,
                 mut component,
                 mut path,
             } = take(method, params)?;
             split_field(&mut component, &mut path);
-            Call::Get {
-                id: Subject::of(&id),
-                component,
-                path,
+            let id = Subject::of(&id);
+            if method == "explain" {
+                Call::Explain {
+                    id,
+                    component,
+                    path,
+                }
+            } else {
+                Call::Get {
+                    id,
+                    component,
+                    path,
+                }
             }
         }
         "hello" | "prove" => {

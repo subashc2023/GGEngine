@@ -5,6 +5,8 @@
 
 use std::any::TypeId;
 use std::slice;
+#[cfg(feature = "dev")]
+use std::sync::Arc;
 
 use gg_core::math::{EulerRot, Quat};
 use gg_core::{Error, Result};
@@ -20,6 +22,79 @@ use super::{
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Shape, Step, Type, Types, Value};
 use crate::{ModelNode, ModelRoot, PrefabRoot};
+
+/// A path to a bool or number that a tool can read each tick without allocating.
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub struct ScalarField {
+    owner: FieldOwner,
+    component: ComponentId,
+    steps: Vec<Step>,
+}
+
+// A tick can register an unrelated component when it spawns its first entity of that kind.
+// Only a change to the component we resolved should invalidate its field indices.
+#[cfg(feature = "dev")]
+enum FieldOwner {
+    Rust(TypeId),
+    Script(Arc<Declared>),
+}
+
+#[cfg(feature = "dev")]
+impl ScalarField {
+    /// Resolves a path once, as [`World::get_field`] does.
+    pub fn resolve(world: &World, component: &str, path: &str) -> Result<Self> {
+        let id = world
+            .component_named(component)
+            .ok_or_else(|| world.unknown(component, usize::MAX))?;
+        let to = reflect::resolve_listing_every(world.types(), &world.components.ty(id), path)?;
+        // Crossing a variant reads its fields into an owned Value, which can allocate.
+        if !matches!(to.ty, Type::Bool | Type::Int { .. } | Type::F32 | Type::F64)
+            || to
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::Variant(..)))
+        {
+            return Err(Error::new(
+                codes::REFLECT_WRONG_KIND,
+                format!("`{component}.{path}` must reach a bool or number outside an enum variant"),
+            ));
+        }
+        let owner = match world.components.declared(id) {
+            Some(declared) => FieldOwner::Script(Arc::clone(declared)),
+            None => FieldOwner::Rust(world.types().rust_type(world.components.type_index(id)).0),
+        };
+        Ok(Self {
+            owner,
+            component: id,
+            steps: to.steps,
+        })
+    }
+
+    /// Reads the current row, even after a table move. A type change invalidates the path.
+    pub fn read(&self, world: &World, entity: Entity) -> Result<Value> {
+        let same = match &self.owner {
+            FieldOwner::Rust(id) => world.components.get(*id) == Some(self.component),
+            FieldOwner::Script(held) => {
+                world.components.name_of(self.component).is_some()
+                    && world
+                        .components
+                        .declared(self.component)
+                        .is_some_and(|now| Arc::ptr_eq(held, now))
+            }
+        };
+        if !same {
+            return Err(Error::new(
+                codes::REFLECT_BAD_PATH,
+                "the component type changed since the path was resolved",
+            ));
+        }
+        let (table, row) = world.row_of(entity, self.component)?;
+        let table = &world.tables[table];
+        let column = table.column_at(table.position(self.component).expect(HAS));
+        read_column(column, row, &self.steps, false, false)
+    }
+}
 
 impl World {
     /// Registers component type `T` with reflection, if it hasn't registered.
@@ -383,6 +458,16 @@ impl World {
         let types = self.components.types();
         let to = reflect::resolve_listing_every(types, &self.components.ty(id), path)?;
         Ok(to.ty)
+    }
+
+    /// The value at `path` in the component an `add` without a value would make.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn default_field(&self, component: &str, path: &str) -> Result<Value> {
+        let value = self.default_of(component)?;
+        let ty = self.components.ty(self.named(component)?);
+        let to = reflect::resolve(self.types(), &ty, path)?;
+        read_value(value, &to.steps)
     }
 
     /// [`get_field`](Self::get_field), whose errors on the type and the path list every name

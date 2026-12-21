@@ -1233,10 +1233,19 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
     };
     let get = |component: &str| json!({"id": "00000000000000ff", "component": component});
     let delete = json!({"operations": [{"delete": {"id": "00000000000000ff"}}]});
+    let mut guarded = set("Sprite");
+    guarded["expect"] = json!({"value": {}});
     let asked = [
         ("status", Value::Null, None),
         ("get", get("Transform"), None),
         ("get", get("Sprite"), Some("read:Sprite")),
+        ("explain", get("Transform.translation.x"), None),
+        ("explain", get("Sprite.color"), Some("read:Sprite")),
+        (
+            "explain",
+            json!({"id": "Hero", "component": "Transform"}),
+            Some("read:Name"),
+        ),
         ("entities", Value::Null, Some("read")),
         ("capture", Value::Null, None),
         ("capture", json!({ "path": path }), Some("files")),
@@ -1248,6 +1257,7 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
         ),
         ("viewport", Value::Null, None),
         ("apply", set("Sprite"), None),
+        ("apply", guarded, Some("read:Sprite")),
         ("apply", set("Transform"), Some("write:Transform")),
         ("apply", delete, Some("write")),
         (
@@ -2027,6 +2037,70 @@ fn a_receipt_identifies_each_accepted_edit_once() {
     assert_eq!(edits[1].author, "other");
 }
 
+/// A refused guard changes neither world. A trial can be kept if both values still match.
+#[test]
+fn a_guarded_set_checks_both_worlds_before_editing_either() {
+    let (mut api, session) = started("Api Guarded Set");
+    let second = session.clone();
+    let mut cx = Context::seeded(1);
+    let hero = cx.world_mut().spawn(Transform::IDENTITY);
+    let id = cx.world().id(hero).expect("alive").to_string();
+    let mut stack = Stack::default();
+    stack.play(&mut cx, 0);
+    cx.world_mut()
+        .insert(hero, Name("Hero".to_owned()))
+        .expect("named only in play");
+    let mut stepper = Stepper::default();
+    stepper.pause();
+    let client = move |mut client: Client| {
+        let mut other = Client::connect(&second, "other", DEADLINE).expect("connected");
+        let field = json!({"id": id, "component": "Transform.translation.x"});
+        let set = |x: i32, expect: Value, play: bool| {
+            let mut set = field.clone();
+            set["value"] = json!(x);
+            json!({"operations": [{"set": set}], "expect": expect, "play": play})
+        };
+        let stale = set(12, json!({"value": 0}), false);
+        let request = set(14, json!({"value": 0}), false);
+        other.call("apply", request).expect("other set");
+        let refused = client.call("apply", stale).expect_err("changed");
+        assert_eq!(refused.code, "api.stale_value");
+        assert_eq!(
+            refused.about.unwrap().field.as_deref(),
+            Some("translation.x")
+        );
+        let trial = set(12, json!({"value": 14}), true);
+        client.call("apply", trial).expect("trial");
+        let stale = set(20, json!({"value": 12}), false);
+        let refused = client.call("apply", stale).expect_err("authored differs");
+        assert_eq!(refused.code, "api.stale_value");
+        assert!(refused.message.contains("world as edited"));
+        let mut keep = set(12, json!({"value": 12, "authored": 14}), false);
+        keep["operations"][0]["set"]["id"] = json!("Hero");
+        let kept = client.call_as::<Applied>("apply", keep).expect("kept");
+        assert!(kept.not_kept.is_none());
+        assert_eq!(kept.edit, Some(3), "refusals consumed no edit number");
+        client.call("stop", Value::Null).expect("stopped");
+        let x = |c: &mut Client| c.call_as::<f64>("get", field.clone()).expect("x");
+        assert_eq!(x(&mut client), 12.0);
+        client.call("undo", Value::Null).expect("undone");
+        assert_eq!(x(&mut client), 14.0);
+        let next = client
+            .call_as::<Option<gg_api::Edit>>("undo", ())
+            .expect("undo");
+        assert!(next.is_none(), "no trial or refusal in the authored log");
+    };
+    serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
+}
+
 /// One gesture's sets of one field undo as one edit, of one or several entities.
 ///
 /// A gesture holds sets of one field, never two sets of one entity.
@@ -2779,6 +2853,79 @@ fn stop_brings_back_the_world_as_edited_that_play_copied() {
     let x = cx.world().get::<Transform>(hero).map(|at| at.translation.x);
     assert_eq!(x, Some(1.0), "the copy's edit undone");
     assert!(cx.dev.edited.is_none());
+}
+
+/// `explain` follows the live ID across a rename and distinguishes both worlds from the file.
+#[test]
+fn a_client_explains_a_field_in_play_and_in_the_scene() {
+    let (mut api, session) = started("Api Explain");
+    let dir = Scratch::new("api-explain");
+    scenes::project(&dir.0, 0);
+    let text = r#"(entities: {
+        "0000000000000001": (Name: ("Hero"), PlatformerMotor: (jump_speed: 99)),
+        "0000000000000002": (Name: ("Other"), PlatformerMotor: (/* jump_speed: 33 */
+            jump_speed: 11), Sprite: ()),
+    })"#;
+    scenes::save(&dir.0.join("scenes/main.ron"), text, 0);
+    let mut cx = scenes::started(&dir.0);
+    let usage = gg_api::FieldUse {
+        action: "Jump".into(),
+        units: "world units/s".into(),
+        consumer: "motor".into(),
+        test: "jump".into(),
+    };
+    cx.describe_field("PlatformerMotor", "jump_speed", usage.clone())
+        .expect("known field");
+    let mut stack = Stack::default();
+    let [hero, other] = ["0000000000000001", "0000000000000002"].map(|id| {
+        let id = id.parse().expect("an ID");
+        cx.world().entity(id).expect("in the scene")
+    });
+    let set = |cx: &mut Context, speed| {
+        let motor = cx.world_mut().get_mut::<crate::PlatformerMotor>(other);
+        motor.expect("a motor").jump_speed = speed;
+    };
+    set(&mut cx, 12.0);
+    stack.play(&mut cx, 0);
+    cx.world_mut().get_mut::<Name>(hero).expect("named").0 = "Other".into();
+    cx.world_mut().get_mut::<Name>(other).expect("named").0 = "Hero".into();
+    set(&mut cx, 14.0);
+    let mut stepper = Stepper::default();
+    stepper.pause();
+    let client = |mut client: Client| {
+        let mut explain = |component: &str| {
+            let params = json!({"id": "Hero", "component": component});
+            client
+                .call_as::<gg_api::Explanation>("explain", params)
+                .expect("a field")
+        };
+        (
+            explain("PlatformerMotor.jump_speed"),
+            explain("Sprite.texture"),
+        )
+    };
+    let (speed, texture) = serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert_eq!(speed.id, "0000000000000002");
+    assert!(speed.copy);
+    assert_eq!(speed.live, json!(14.0));
+    assert_eq!(speed.authored, Some(json!(12.0)));
+    assert_eq!(speed.default, Some(json!(13.5)));
+    assert_eq!(speed.declared, Some(usage));
+    let source = speed.scene.expect("explicit in the open scene");
+    assert_eq!(source.path, "scenes/main.ron");
+    assert_eq!(source.line, 4);
+    assert_eq!(source.value, json!(11.0));
+    assert_eq!(texture.authored, Some(Value::Null));
+    assert_eq!(texture.default, Some(Value::Null));
+    assert_eq!(texture.scene, None);
 }
 
 /// A client saves the open scene, saves it elsewhere, opens one in its place and empties it.
@@ -6419,6 +6566,17 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     assert_eq!(parse(&request("step", Value::Null)), Ok(Call::Step(1)));
     assert_eq!(parse(&request("play", Value::Null)), Ok(Call::Play));
     assert_eq!(parse(&request("stop", json!({}))), Ok(Call::Stop));
+    let set = json!({"set": {"id": "Hero", "component": "Name.0", "value": "Player"}});
+    for invalid in [
+        json!({"operations": [set], "expect": null}),
+        json!({"operations": [set], "expect": {}}),
+        json!({"operations": [set, set], "expect": {"value": "Hero"}}),
+        json!({"operations": [{"delete": {"id":"Hero"}}], "expect": {"value": "Hero"}}),
+        json!({"operations": [set], "play": true, "expect": {"value": "Hero", "authored": null}}),
+    ] {
+        let refused = parse(&request("apply", invalid.clone())).expect_err("invalid guard");
+        assert_eq!(refused.code, "api.bad_params", "{invalid}");
+    }
     let entities = Call::Entities {
         with: Some("Sprite".to_owned()),
         skip: 0,
@@ -8012,4 +8170,127 @@ fn held_input_resolves_in_wall_clock_time_when_world_is_frozen() {
     assert!(!cx.input().key_down(Key::KeyW));
     stepper.pause();
     assert!(api.is_idle(&stepper), "idle again once holds finish");
+}
+
+/// A single batch can contain the peak and landing. No remaining tick sees the held press.
+#[test]
+fn a_sampled_hold_ends_inside_a_batch_and_releases_only_its_press() {
+    use crate::{Layer, Ticker, Ticks, World};
+
+    #[derive(Clone, crate::Component)]
+    struct Jump {
+        height: u64,
+        grounded: bool,
+    }
+    #[derive(Clone, Copy)]
+    struct Play(crate::Entity);
+    impl Layer for Play {
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::new(*self))
+        }
+    }
+    impl Ticker for Play {
+        fn tick(&mut self, world: &mut World, tick: Tick) {
+            let jump = world.get_mut::<Jump>(self.0).expect("alive");
+            jump.height = if tick.number == 1 { 4 } else { 0 };
+            jump.grounded = tick.number >= 2;
+        }
+    }
+
+    let request = Request {
+        id: 1,
+        key: None,
+        again: false,
+        method: "input".into(),
+        params: json!({
+            "events": [{"key": {"key": "Space", "pressed": true}}],
+            "hold": 8,
+            "observe": {
+                "entity": "Hero",
+                "fields": ["Jump.height", "Jump.grounded"],
+                "until": {"rising_edge": "Jump.grounded"}
+            }
+        }),
+    };
+    let input = || parse(&request).expect("sampled input");
+    let required = needs("input", &input());
+    for missing in ["input", "play", "read:Jump", "read:Name"] {
+        let grant = Grant::parse(
+            ["input", "play", "read:Jump", "read:Name"]
+                .into_iter()
+                .filter(|s| *s != missing),
+        )
+        .expect("grant");
+        assert_eq!(
+            granted(&grant, "input", &required).unwrap_err().code,
+            "api.ungranted",
+            "{missing}"
+        );
+    }
+
+    let (mut api, _) = started("Api Observed");
+    let (to, answers) = mpsc::channel();
+    for worker in [false, true] {
+        let mut cx = Context::seeded(1);
+        let hero = cx.world_mut().spawn((
+            Name("Hero".into()),
+            Jump {
+                height: 0,
+                grounded: true,
+            },
+        ));
+        let mut stack = Stack::default();
+        stack.push_layer(Play(hero));
+        stack.attach(&mut cx).expect("attached");
+        if worker {
+            stack.tick_away(true).expect("thread");
+        }
+        let mut stepper = Stepper::default();
+        stepper.pause();
+        let other = InputEvent::Key {
+            key: "KeyD".into(),
+            pressed: true,
+            repeat: false,
+        };
+        hand(&mut cx, &mut stack, &[other], &mut Vec::new(), None).expect("pressed");
+        api.answer_control(
+            &mut cx,
+            &mut stack,
+            &mut stepper,
+            input(),
+            Arc::new(Grant::all()),
+            reply(1, &to),
+        );
+        assert!(cx.raw_input().key_down(Key::Space));
+        stepper.step_batch(Duration::ZERO, |first, most| {
+            stack.run_ticks(&mut cx, first, most, false, Instant::now(), 0.0)
+        });
+        stack.collect(&mut cx, &mut stepper);
+        api.serve(&mut cx, &mut stack, &mut stepper);
+        let answer: Value = serde_json::from_str(&answers.try_recv().expect("finished").0).unwrap();
+        assert_eq!(answer["result"]["reason"], "rising_edge", "{answer}");
+        assert_eq!(
+            answer["result"]["fields"]["Jump.height"]["max"],
+            json!({"value":4, "tick":2, "elapsed":2})
+        );
+        assert_eq!((stepper.ticks, stepper.steps()), (3, 0));
+        assert!(stepper.paused() && cx.raw_input().key_down(Key::KeyD));
+        assert!(!cx.raw_input().key_down(Key::Space));
+
+        api.answer_control(
+            &mut cx,
+            &mut stack,
+            &mut stepper,
+            input(),
+            Arc::new(Grant::all()),
+            reply(2, &to),
+        );
+        cx.dev.revisions += 1;
+        api.serve(&mut cx, &mut stack, &mut stepper);
+        let answer: Value =
+            serde_json::from_str(&answers.try_recv().expect("interrupted").0).unwrap();
+        assert_eq!(answer["error"]["code"], "api.observation_changed");
+        assert_eq!(stepper.steps(), 0);
+        assert!(!cx.raw_input().key_down(Key::Space));
+    }
 }

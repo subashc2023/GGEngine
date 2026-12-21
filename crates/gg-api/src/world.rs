@@ -185,8 +185,9 @@ pub struct SavedPrefab {
     pub ticks: u64,
 }
 
-/// What `get` takes: an entity's ID or name, a component type, and a field's path, such as
-/// `translation.x` or `rect[1]`, empty for the whole component.
+/// The field `get` and `explain` read by entity ID or name, component type and path.
+///
+/// A path is `translation.x` or `rect[1]`, for example, or empty for the whole component.
 ///
 /// A path may instead follow the type and `.`, as `Transform.translation`, like `entities` takes
 /// fields. A path in `path` too goes after that one. `Operation::Set` and `Operation::Revert` take
@@ -198,6 +199,61 @@ pub struct Field {
     pub component: String,
     #[serde(default)]
     pub path: String,
+}
+
+/// What `explain` knows about a [field](Field) at one tick.
+///
+/// - `live` is what `get` reads. While a `copy` plays, `stop` returns to `authored`, the value
+///   on the same ID in the world as edited. A scene save works from that world.
+/// - `authored` is absent if that world has no such entity, component or readable field.
+///   An option set to `None` is present as JSON `null`.
+/// - `default` is the value at this path in a default component, when one exists.
+/// - `scene` locates a value given explicitly in the edited world's open scene.
+///   Equality between the three readings doesn't establish what wrote a value.
+/// - `declared` is the game's description of the field's use, independent of the readings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Explanation {
+    pub id: String,
+    pub component: String,
+    pub path: String,
+    pub ticks: u64,
+    pub copy: bool,
+    pub live: Value,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub authored: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<SceneField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<FieldUse>,
+}
+
+/// A named scalar field written directly in a scene, as the game last applied its text.
+///
+/// `path` is relative to the asset root. `line` counts from 1. A newer file on disk can differ.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneField {
+    pub path: String,
+    pub line: usize,
+    pub value: Value,
+}
+
+/// What a game says a field controls, where its code uses it and which test exercises it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldUse {
+    pub action: String,
+    pub units: String,
+    pub consumer: String,
+    pub test: String,
 }
 
 /// What `types` takes: which types to describe, and whether with their docs.
@@ -733,10 +789,11 @@ pub enum Operation {
 /// out of the world as edited: `stop` drops it, and a scene save leaves it out.
 ///
 /// - Undoing or redoing it steps only the copy too.
-/// - Where no copy plays, as in a game that isn't a project's, it's any edit.
+/// - Where no copy plays, as in a game that isn't a project's, it's any edit unless guarded by
+///   `expect`.
 /// - It's refused while the game is stopped (`api.stopped`), as no copy plays.
 /// - It's refused with a gesture (`api.bad_params`).
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Apply {
     pub operations: Vec<Operation>,
@@ -744,6 +801,37 @@ pub struct Apply {
     pub gesture: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub play: bool,
+    /// Guard a single `set` with the value the author read.
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expect: Option<Expected>,
+}
+
+/// Values a single `set` must find before it changes either world.
+///
+/// Give the ID from `explain` to keep the same target across a rename. A name selects the entity
+/// bearing it when the edit applies. Both worlds check that entity's ID.
+///
+/// - `value` checks the current world. A kept edit also checks the same value in the world as
+///   edited unless `authored` gives its value separately. For example, `{"value":12,"authored":11}`
+///   guards keeping a change tried in play.
+/// - `play` checks only the copy and requires one. `authored` requires both worlds and a kept edit.
+/// - Values are read by the field's type and compared as `get` writes them, including `null`.
+///   A mismatch refuses the edit with `api.stale_value`. A missing target fails like `get`.
+/// - Checking needs `read` of the component. Networked games refuse it with `net.no_edit`.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expected {
+    pub value: Value,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub authored: Option<Value>,
 }
 
 /// What `apply` answers: the ticks run as the edit applied, and the IDs its creates and duplicates

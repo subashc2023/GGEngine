@@ -42,6 +42,8 @@ gg_diag::codes! {
     API_NO_TEXTURE = "api.no_texture";
     /// A capture or pixel asks for what the view doesn't show: no view, no area, or none of it.
     API_NO_VIEW = "api.no_view";
+    /// A sampled step or input lost its subject, world or uninterrupted run of ticks.
+    API_OBSERVATION_CHANGED = "api.observation_changed";
     /// A patch of the game's code can't be loaded or applied.
     API_PATCH = "api.patch";
     /// A capture of paths traced fails, as its view took too long to trace them all.
@@ -56,6 +58,8 @@ gg_diag::codes! {
     API_SESSION = "api.session";
     /// `fit_sound` can't write the sound file it fitted.
     API_SOUND_FILE = "api.sound_file";
+    /// A guarded edit found a different value or world.
+    API_STALE_VALUE = "api.stale_value";
     /// The tool API's server can't start: no listener, no session file or no thread.
     API_START = "api.start";
     /// A call that needs ticks comes while the game is stopped.
@@ -412,7 +416,7 @@ gg_diag::codes! {
     NET_MOD_DEADLINE = "net.mod_deadline";
     /// A mod of the run is off, so the run can't join a session.
     NET_MOD_OFF = "net.mod_off";
-    /// A client's world takes no edit.
+    /// A networked game refuses an edit.
     NET_NO_EDIT = "net.no_edit";
     /// The run names no relay for the sessions it starts.
     NET_NO_RELAY = "net.no_relay";

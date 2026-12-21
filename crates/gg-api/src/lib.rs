@@ -35,7 +35,8 @@
 //!
 //! Where a request takes an entity, its value is an ID or a name.
 //!
-//! These take an entity: `entity`, `get`, `save_prefab`, `entities`' `parent`, `pick`'s `within`,
+//! These take an entity: `entity`, `get`, `explain`, `observe` on `step` and `input`,
+//! `save_prefab`, `entities`' `parent`, `pick`'s `within`,
 //! `cast`'s `exclude`, `world_to_screen`'s `entity`, [`InputEvent::Aim`], and the `id` and `parent`
 //! of [`Operation`]s.
 //!
@@ -96,12 +97,12 @@
 //! | `resume` | resumes the simulation | - | [`Status`] | `play` |
 //! | `play` | plays a copy of the world as edited | - | [`Status`] | `play` |
 //! | `stop` | brings back the world as edited | - | [`Status`] | `play` |
-//! | `step` | runs ticks, then pauses | [`Step`] | [`Status`] | `play` |
+//! | `step` | runs ticks, then pauses | [`Step`] | [`Status`] or [`Observed`] | `play` |
 //! | `scene` | opens, saves or empties the open scene | [`Scene`] | [`Status`] | `scene` |
 //! | `capture` | writes a PNG or reads a pixel | [`Capture`] | [`Captured`] or [`pixel::Sample`] | `view` |
 //! | `frames` | captures frames in a row | [`Frames`] | [`Framed`] | `view`, `files` |
 //! | `view` | publishes each frame's view | [`View`] | `{}` | `view` |
-//! | `input` | hands the layers input | [`Input`] | [`Handed`] | `input` |
+//! | `input` | hands the layers input | [`Input`] | [`Handed`], [`Status`] or [`Observed`] | `input` |
 //! | `press` | clicks a UI's node | [`Press`] | [`Pressed`] | `input` |
 //! | `actions` | lists the layers' controls | - | [`ActionList`] | `input` |
 //! | `viewport` | sets the view settings clients share | [`ViewportSettings`] | [`ViewportState`] | `view` |
@@ -116,6 +117,7 @@
 //! | `entities` | lists entities | [`Entities`] | [`EntityList`] | `read` |
 //! | `entity` | answers an entity whole | [`Entity`] | see notes | `read` |
 //! | `get` | reads a component's field | [`Field`] | a value | `read` |
+//! | `explain` | compares a field with its sources | [`Field`] | [`Explanation`] | `read` |
 //! | `types` | describes the component types | [`Describe`] | [`Types`] | `read` |
 //! | `hash` | hashes the world | - | [`struct@Hash`] | `read` |
 //! | `cells` | answers the world's cells | - | [`CellList`] | `read` |
@@ -161,6 +163,11 @@
 //!   recorded run or a lockstep peer, because those play from start to end.
 //! - `step`: runs ticks, pausing the simulation, and answers after them. Fails with `api.stopped`
 //!   while stopped.
+//! - `observe` on `step` or a held `input` measures fields in paused local play. Start outside a
+//!   menu with no steps or holds pending. A rising edge ends the batch at that tick. The game
+//!   releases the controls the request pressed, including on interruption. A change of world,
+//!   reload, lost entity or competing command can interrupt sampling (`api.observation_changed`).
+//!   The ticks already run stand.
 //! - `scene`: opens, saves or empties the open scene. The open scene is the scene file the game
 //!   started in or opened since ([`Status::scene`]).
 //!
@@ -400,7 +407,8 @@
 //! - `apply`: applies an edit as the frame starts, between ticks. An edit is [`Operation`]s that
 //!   undo and redo together. All or none: it fails with the code of the first operation refused,
 //!   such as `ecs.no_entity`, which names it. An edit the playing copy took but the world as edited
-//!   refused answers [`Applied::not_kept`].
+//!   refused answers [`Applied::not_kept`]. Guard a local set with [`Apply::expect`] to refuse
+//!   a stale edit before changing either world.
 //! - `save_prefab`: saves an entity and its descendants as a new prefab, and links the entity to
 //!   it as the client's edit.
 //!
@@ -489,9 +497,11 @@
 //! capability. The grant is checked before a kept answer ([`Request::key`]) is looked up. Besides
 //! the table's `needs`:
 //!
-//! - `get` needs `read` of its component's type. `apply` needs `write` of the type each `set`,
+//! - `get` and `explain` need `read` of the component. So does each field of an [`Observe`]
+//!   and a set guarded by [`Expected`]. `apply` needs `write` of the type each `set`,
 //!   `add`, `remove` and `revert` names, and `write` of the whole world for any other operation;
-//! - naming an entity by `Name` instead of its 16-hex-digit ID (in `get`, `apply`, `pick`'s
+//! - naming an entity by `Name` instead of its 16-hex-digit ID (in `get`, `explain`, `observe`,
+//!   `apply`, `pick`'s
 //!   `within`, `cast`'s `exclude`, or `save_prefab`) needs `read` of `Name` too;
 //! - `pick` and `cast` name their entity only with `read` of `Name` too. `world_to_screen` of an
 //!   entity needs `read` too. An `input` with an aim or an [`ActionKind::Point`] action needs

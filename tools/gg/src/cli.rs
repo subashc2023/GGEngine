@@ -104,7 +104,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 59] = [
+const VALUED: [&str; 63] = [
     "--parent",
     "--name",
     "--children",
@@ -135,6 +135,10 @@ const VALUED: [&str; 59] = [
     "--within",
     "--exclude",
     "--hold",
+    "--observe",
+    "--until-rising",
+    "--expect",
+    "--expect-authored",
     "--fields",
     "--ui",
     "--theme",
@@ -217,6 +221,32 @@ impl Parsed {
 
     fn values(&mut self, name: &str) -> Vec<String> {
         std::iter::from_fn(|| self.take(name)).flatten().collect()
+    }
+
+    fn fields(&mut self) -> Vec<String> {
+        self.values("--fields")
+            .iter()
+            .flat_map(|fields| fields.split(','))
+            .map(|field| field.trim().to_owned())
+            .filter(|field| !field.is_empty())
+            .collect()
+    }
+
+    fn observe(&mut self, params: &mut Value) -> Result<(), Failure> {
+        if let Some(entity) = self.value("--observe") {
+            let observe = gg_api::Observe {
+                entity,
+                fields: self.fields(),
+                until: self
+                    .value("--until-rising")
+                    .map(|rising_edge| gg_api::Until { rising_edge }),
+            };
+            observe
+                .validate()
+                .map_err(|why| bad(format!("--observe {why}")))?;
+            params["observe"] = json!(observe);
+        }
+        Ok(())
     }
 
     fn number<T: FromStr>(&mut self, name: &str, default: T) -> Result<T, Failure> {
@@ -397,7 +427,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, Failure> {
         }
         "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
         | "world-to-screen" | "pixel" => view_args(name, &mut parsed)?,
-        "sessions" | "logs" | "system" | "entities" | "assets" | "entity" | "get"
+        "sessions" | "logs" | "system" | "entities" | "assets" | "entity" | "get" | "explain"
         | "spectrogram" | "fit-sound" | "refine-sound" => read_args(name, &mut parsed)?,
         "apply" | "save-prefab" | "set" | "undo" | "redo" | "edits" => {
             edit_args(name, &mut parsed)?
@@ -551,7 +581,15 @@ fn edit_noted(answer: &str) -> String {
 
 /// An `apply` of `params`, noted whether the world as edited keeps it ([`edit_noted`]), unless it
 /// changes only the playing copy.
-fn edit(parsed: &mut Parsed, params: Value) -> Result<Command, Failure> {
+fn edit(parsed: &mut Parsed, mut params: Value) -> Result<Command, Failure> {
+    if let Some(raw) = parsed.value("--expect") {
+        let value = value_of(raw)?;
+        let authored = parsed
+            .value("--expect-authored")
+            .map(value_of)
+            .transpose()?;
+        params["expect"] = json!(gg_api::Expected { value, authored });
+    }
     let shown = match params.get("play") {
         None => Shown::Kept,
         Some(_) => Shown::Whole,
@@ -708,7 +746,9 @@ fn control_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 })?,
                 None => 1,
             };
-            call(parsed, "step", json!({"ticks": ticks}))?
+            let mut params = json!({"ticks": ticks});
+            parsed.observe(&mut params)?;
+            call(parsed, "step", params)?
         }
         "scene" => {
             let usage = "scene open <PATH> [--discard] | scene save [PATH] | scene new [--discard]";
@@ -753,6 +793,10 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                     .parse::<u64>()
                     .map_err(|_| bad(format!("`--hold` takes a number of ticks, not `{hold}`")))?;
                 params["hold"] = json!(ticks);
+            }
+            parsed.observe(&mut params)?;
+            if params.get("observe").is_some() && params.get("hold").is_none() {
+                return Err(bad("input --observe needs --hold".to_owned()));
             }
             call(parsed, "input", params)?
         }
@@ -1045,11 +1089,7 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             let with = given.into_iter().next().or_else(|| parsed.value("--with"));
             let skip: usize = parsed.number("--skip", 0)?;
             let take: usize = parsed.number("--take", 100)?;
-            let given = parsed.values("--fields");
-            let fields = (given.iter().flat_map(|fields| fields.split(',')))
-                .map(|field| field.trim().to_owned())
-                .filter(|field| !field.is_empty())
-                .collect();
+            let fields = parsed.fields();
             let roots = parsed.switch("--roots");
             let parent = parsed.value("--parent");
             if roots && parent.is_some() {
@@ -1166,8 +1206,9 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 Shown::Entity(children),
             )?
         }
-        "get" => {
-            let mut given = parsed.positional(2, 3, "get <ENTITY> <COMPONENT>[.<PATH>]")?;
+        "get" | "explain" => {
+            let mut given =
+                parsed.positional(2, 3, &format!("{name} <ENTITY> <COMPONENT>[.<PATH>]"))?;
             let path = if given.len() == 3 {
                 given.remove(2)
             } else {
@@ -1176,7 +1217,7 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             let (id, component) = (given.remove(0), given.remove(0));
             call(
                 parsed,
-                "get",
+                name,
                 json!({"id": id, "component": component, "path": path}),
             )?
         }
@@ -1506,6 +1547,45 @@ mod tests {
         assert_eq!(granted(&["mcp", "--grant", "read, view"]), read_view);
         assert_eq!(granted(&["status", "--grant=read,view"]), read_view);
         assert_eq!(granted(&["status"]), None);
+    }
+
+    #[test]
+    fn sampled_input_and_a_guarded_set_keep_their_targets() {
+        let Ok(Command::Call { params, .. }) = parsed(&[
+            "input",
+            "--hold",
+            "96",
+            r#"[{"action":{"name":"Jump"}}]"#,
+            "--observe",
+            "Hero",
+            "--fields",
+            "Transform.translation.y, Motor.grounded",
+            "--until-rising",
+            "Motor.grounded",
+        ]) else {
+            panic!("an input");
+        };
+        assert_eq!(params["hold"], 96);
+        assert_eq!(
+            params["observe"],
+            json!({
+                "entity":"Hero", "fields":["Transform.translation.y","Motor.grounded"],
+                "until":{"rising_edge":"Motor.grounded"}
+            })
+        );
+        let Ok(Command::Call { params, .. }) = parsed(&[
+            "set",
+            "Hero",
+            "Motor.target",
+            "null",
+            "--expect",
+            "null",
+            "--expect-authored",
+            "other",
+        ]) else {
+            panic!("a set");
+        };
+        assert_eq!(params["expect"], json!({"value":null,"authored":"other"}));
     }
 
     #[test]
@@ -2257,6 +2337,17 @@ mod tests {
             &["status", "--frames", "2"],
             &["status", "extra"],
             &["step", "many"],
+            &["step", "--observe", "Hero"],
+            &["step", "--until-rising", "Motor.grounded"],
+            &[
+                "input",
+                "[]",
+                "--observe",
+                "Hero",
+                "--fields",
+                "Motor.grounded",
+            ],
+            &["set", "Hero", "Motor.speed", "2", "--expect-authored", "1"],
             &["entities", "--take"],
             &["entities", "--roots", "--parent", "Hero"],
             &["entities", "--children", "some"],
@@ -2358,7 +2449,7 @@ mod tests {
     /// added to gg-api gets a command, or a reason here.
     #[test]
     fn each_method_is_a_commands_or_says_why_not() {
-        let commands: [&[&str]; 29] = [
+        let commands: [&[&str]; 30] = [
             &["step"],
             &["scene", "save"],
             &["capture"],
@@ -2376,6 +2467,7 @@ mod tests {
             &["entities"],
             &["entity", "Player"],
             &["get", "Player", "Transform"],
+            &["explain", "Player", "Transform.translation.x"],
             &["types"],
             &["assets"],
             &["snapshot"],

@@ -149,6 +149,19 @@ impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut()
             .register_all::<(Player, Goal, Coin, Mover, Spikes, Checkpoint)>()?;
+        #[cfg(feature = "dev")]
+        cx.describe_field(
+            "PlatformerMotor",
+            "jump_speed",
+            gg_engine::api::FieldUse {
+                action: format!("{:?}", Act::Jump),
+                units: "world units/s".into(),
+                consumer:
+                    "Play::tick calls step_physics. The motor sets the controller's upward speed."
+                        .into(),
+                test: "the_player_runs_jumps_twice_and_the_camera_follows".into(),
+            },
+        )?;
         self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
         Ok(())
     }

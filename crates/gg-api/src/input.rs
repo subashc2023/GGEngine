@@ -1,6 +1,127 @@
 //! Input injection and layer action/control description types.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Number;
+
+/// Fields to sample before and after each tick of a paused local `step` or held `input`.
+///
+/// The initial reading precedes the first input event. The answer is [`Observed`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observe {
+    /// An ID or a unique name, resolved once.
+    pub entity: String,
+    /// One to eight distinct `Component.path`s of at most 256 bytes each.
+    ///
+    /// Each must reach a finite number or a bool without crossing an enum variant.
+    pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Until>,
+}
+
+impl Observe {
+    /// Checks the request's bounds and names before looking at the world.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=8).contains(&self.fields.len()) {
+            return Err("needs 1 to 8 fields");
+        }
+        for (index, field) in self.fields.iter().enumerate() {
+            if field.len() > 256
+                || !field
+                    .split_once('.')
+                    .is_some_and(|(component, path)| !component.is_empty() && !path.is_empty())
+            {
+                return Err("each field must be a Component.path of at most 256 bytes");
+            }
+            if self.fields[..index].contains(field) {
+                return Err("each field must appear only once");
+            }
+        }
+        if let Some(until) = &self.until
+            && !self.fields.contains(&until.rising_edge)
+        {
+            return Err("until.rising_edge must name one of the fields");
+        }
+        Ok(())
+    }
+}
+
+/// When to stop sampling early.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Until {
+    /// Stop after the first tick that changes this bool in [`Observe::fields`] from false to true.
+    pub rising_edge: String,
+}
+
+/// What a sampled `step` or `input` saw, including the last tick it ran.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observed {
+    pub id: String,
+    /// The initial tick count, as [`crate::Status::ticks`] gives it.
+    pub start: u64,
+    /// The final tick count.
+    pub ticks: u64,
+    /// How many ticks ran.
+    pub elapsed: u64,
+    pub reason: ObservationEnd,
+    /// Each reading by its requested `Component.path`.
+    pub fields: BTreeMap<String, ObservedField>,
+}
+
+/// Why a sampled command stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationEnd {
+    /// The requested ticks ran without meeting a condition.
+    Limit,
+    /// The condition held, even if it first held on the last allowed tick.
+    RisingEdge,
+}
+
+/// The initial and final values and what happened in between.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ObservedField {
+    Number {
+        initial: Number,
+        last: Number,
+        max: Maximum,
+    },
+    Bool {
+        initial: bool,
+        last: bool,
+        rising: Edges,
+        falling: Edges,
+    },
+}
+
+/// The first occurrence of the greatest value, including the initial reading.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Maximum {
+    pub value: Number,
+    #[serde(flatten)]
+    pub when: SampleTick,
+}
+
+/// Changes in one direction, false to true for rising and true to false for falling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edges {
+    pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<SampleTick>,
+}
+
+/// When a field had a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleTick {
+    /// The tick count in the run.
+    pub tick: u64,
+    /// Ticks since the initial reading, zero for that reading.
+    pub elapsed: u64,
+}
 
 /// What `input` without a wait or `hold` answers: what the API's inputs hold down once its events
 /// are handed.
@@ -42,6 +163,10 @@ pub struct Input {
     /// - Without it, keys stay down until an event releases them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<u64>,
+    /// With a hold and no waits, sample each tick and answer [`Observed`] in place of the status.
+    /// Takes presses and actions that press a binding. The controls must be at rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe: Option<Observe>,
 }
 
 /// An event `input` hands the game's layers, as its window would: `{"key":{"key":"KeyW",

@@ -57,6 +57,9 @@ use gg_core::{Error, Result};
 
 pub use budget::{Budget, MOST_LOADED};
 pub use by_name::Entities;
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub use by_name::ScalarField;
 pub use copies::PrefabCopies;
 pub use declared::{Declared, Kind, Slot};
 pub use deferred::Deferred;

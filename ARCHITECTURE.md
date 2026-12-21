@@ -583,6 +583,13 @@ port the OS picks. Clients can:
   - Paused frames draw the world as the last tick left it. So a capture shows what a query reads.
   - Recorded runs and lockstep peers refuse `stop` (`api.no_stop`). `stop` replaces the world and
     takes ticks back, which neither a replay nor the other peer could follow.
+- **Testing a field change.** Local tools can compare a trial with the world as edited.
+  - `explain` reads both worlds by entity ID. The scene location comes from the last applied text.
+    A game can declare where it uses a field through `Context::describe_field`.
+  - A paused step or hold can lend a sampler to the tick thread with the world. The sampler
+    reads resolved scalar fields after each tick and can end a batch early.
+  - A guarded set checks both targets between ticks before applying the edit. A play-only trial
+    checks just the playing copy. The [protocol](crates/gg-api/src/world.rs) defines the guards.
 - **The view** is shared through memory the client makes: a triple buffer neither end waits on.
   - The view isn't shared through the game's window. Only Windows and X11 let a process embed
     another's window, and the embedding process can't draw over it.

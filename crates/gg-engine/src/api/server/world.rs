@@ -603,7 +603,7 @@ pub(super) fn field(
 /// The living entity of ID `id` in `world`.
 ///
 /// Fails with `ecs.no_entity` if none has it.
-fn found(world: &World, id: EntityId) -> Result<Entity, Failure> {
+pub(super) fn found(world: &World, id: EntityId) -> Result<Entity, Failure> {
     world.entity(id).ok_or_else(|| {
         let message = format!("no living entity has ID {id}");
         Failure::new(gg_world::codes::ECS_NO_ENTITY, message)

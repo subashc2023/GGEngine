@@ -2002,15 +2002,15 @@ mod tests {
                 .iter()
                 .map(|s| sample(s.tick, &s.transforms))
                 .collect();
-            client.arrived = Some(Instant::now().checked_sub(ago).expect("an instant"));
+            client.time = Clock::driven();
+            client.arrived = Some(client.time.now());
+            client.time.advance(ago);
             client
         };
-        // 11 ticks on: halfway from the state after tick 10 to the one after 12. Plus the time
-        // since the latest came, under 3 ms.
+        // Tick 11 is halfway between the states after ticks 10 and 12.
         let mut between = client(Duration::ZERO);
         let drawn = between.interpolate(Tick::DT);
-        assert!((1.0..1.1).contains(&x_of(drawn, a)), "{drawn:?}");
-        assert_eq!(x_of(drawn, b), 7.0);
+        assert_eq!((x_of(drawn, a), x_of(drawn, b)), (1.0, 7.0));
         // The latest came 10 ticks ago: the time is past it.
         let mut held = client(Tick::DT * 10);
         let drawn = held.interpolate(Tick::DT);

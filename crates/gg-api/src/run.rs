@@ -202,6 +202,9 @@ pub enum SceneAction {
 pub struct Step {
     #[serde(default = "crate::wire::one")]
     pub ticks: u64,
+    /// While paused locally, sample each tick and answer [`crate::Observed`] in place of the status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe: Option<crate::Observe>,
 }
 
 /// What `snapshot` takes: a `path`, and whether to `quit`.

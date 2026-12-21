@@ -341,6 +341,12 @@ impl Batch {
             if hop.aborted() {
                 return;
             }
+            #[cfg(feature = "dev")]
+            if let Some(trial) = &mut self.ticking.trial
+                && trial.sample(self.away.world(), self.first + self.ran)
+            {
+                return;
+            }
             // Slower than real time: the ticks left would only fall further behind.
             let took = started.elapsed().mul_f64(self.scale);
             if took > Tick::DT * self.ran as u32 {

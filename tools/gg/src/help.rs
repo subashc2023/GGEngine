@@ -544,9 +544,26 @@ queued for it, as their `attach` does. Recorded runs and lockstep peers refuse i
             },
             Help {
                 name: "step",
-                usage: "step [N]",
-                summary: "Run N ticks (1) and stay paused; refused while it's stopped",
-                details: "",
+                usage: "step [N] [--observe <ENTITY> --fields <FIELDS> [--until-rising <FIELD>]]",
+                summary: "Run N ticks (1), optionally measuring peaks and transitions, and stay paused",
+                details: "\
+Runs 1 to 10,000 ticks. Answers the status. While stopped, use `play` first.
+
+To observe a local game, pause it first. Supply one ID or name and 1 to 8 comma-separated
+Component.path fields. Each path takes up to 256 bytes and must reach a finite number or bool
+outside an enum variant. The engine reads them before starting
+and after every tick. `--until-rising` ends the step when a listed bool goes from false to true.
+  gg step 20 --observe Player --fields Transform.translation.y,CharacterController2D.grounded
+
+The answer gives the ID, start and final tick counts (`start`, `ticks`), `elapsed` ticks and
+`reason` (`limit` or `rising_edge`). Each entry in `fields` gives `initial` and `last`. Numbers
+give the first `max` including the initial value. Bools give `rising` and `falling` counts and
+their first occurrence. Each extremum or edge gives the absolute `tick` and `elapsed` ticks.
+
+Sampling needs read access to each component and to Name for a named entity. Start with no
+steps or holds in flight. A reload, lost subject or competing change can interrupt the request
+(`api.observation_changed`). Ticks already run still count.
+",
             },
             Help {
                 name: "scene",
@@ -756,7 +773,7 @@ Every value is `null` for a pixel outside the view. On an unlit material, each p
             },
             Help {
                 name: "input",
-                usage: "input [--hold <TICKS>] <EVENTS>",
+                usage: "input [--hold <TICKS>] <EVENTS> [--observe <ENTITY> --fields <FIELDS> [--until-rising <FIELD>]]",
                 summary: "Hand its layers input events, as its window would",
                 details: "\
 EVENTS is a JSON array of the API's input events, handed over in order as a frame starts:
@@ -797,6 +814,12 @@ last event, then prints the status, as `step` does. Events that leave nothing do
 click's, just run the N ticks. The next tick sees the release. Frames run no tick past it
 meanwhile. Paused, it steps the N ticks. The waits and N run 10,000 ticks at most together;
 past 30 s (1,920 ticks), give `--timeout`. Both are refused while the game is stopped.
+
+With `--observe`, give a hold and presses alone. Start paused with those controls at rest.
+The game samples as in `gg help step` and releases the presses at the limit or the first rise.
+  gg input --hold 96 '[{\"action\":{\"name\":\"Jump\"}}]' --observe Player \\
+    --fields Transform.translation.y,CharacterController2D.grounded \\
+    --until-rising CharacterController2D.grounded
 
 A click at (400, 300), then a tick:
   gg input --hold 1 '[{\"cursor\":[400,300]}, {\"button\":{\"button\":\"left\",\"pressed\":true}},
@@ -921,6 +944,21 @@ ENTITY is an ID or a name, as `entity` takes it. PATH follows its component's ty
 `entities --fields` takes it, or comes as an argument of its own:
   gg get Player Transform.translation.x
   gg get Player Transform translation.x
+",
+            },
+            Help {
+                name: "explain",
+                usage: "explain <ENTITY> <COMPONENT>.<PATH>",
+                summary: "Compare a field in play, as edited and in the scene file",
+                details: "\
+Takes the same ID or name and path as `get`. Returns the resolved ID, tick count, `live` value
+and, when available, the `authored` value and component `default`. When `copy` is true, stopping
+drops play-only changes. Use `authored` to see what a scene save would keep for a scene entity.
+
+`scene` gives an explicit scalar field's path, line and value in the last applied scene text.
+Nested and inherited fields can lack a location. `declared` gives the action, units, consumer
+and test when the game describes the field. Use the ID with `set --expect` to guard an edit.
+  gg explain Player PlatformerMotor.jump_speed
 ",
             },
             Help {
@@ -1088,9 +1126,10 @@ checkout, by name: `gg ui check crates/gg-engine/assets/front_end/*.ui`.
             },
             Help {
                 name: "apply",
-                usage: "apply [--play] <OPERATIONS>",
+                usage: "apply [--play] [--expect <VALUE> [--expect-authored <VALUE>]] <OPERATIONS>",
                 summary: "Apply operations as one edit, all or none, which `undo` takes back",
                 details: "\
+For a single set, `--expect` guards the edit as in `gg help set`.
 OPERATIONS is a JSON array of the API's operations, applied between ticks, in order. Each `id` and
 `parent` is an entity's ID or the name of the one entity with it. A value V is shaped as `entity`
 shows it, a field left out taking its default; `types` describes each type's fields.
@@ -1136,7 +1175,7 @@ it only where code loads it (`Context::add_prefab`) or a scene names it, as a sc
             },
             Help {
                 name: "set",
-                usage: "set [--play] <ENTITY> <COMPONENT>[.<PATH>] <VALUE>",
+                usage: "set [--play] <ENTITY> <COMPONENT>[.<PATH>] <VALUE> [--expect <VALUE> [--expect-authored <VALUE>]]",
                 summary: "Set a component's field, or the whole component, as one edit",
                 details: "\
 As with `apply`, keep the answer's `pid` and `edit` to check against `wait` after a crash or hang.
@@ -1150,6 +1189,15 @@ the edit, as `apply`'s does. VALUE that starts as JSON does (`[`, `{`, `\"`, a d
   gg set Player Player.speed 9
   gg set Player Transform translation '[0, 2, 0]'
   gg set --play Fight Fight.player_hp 0
+
+`--expect` checks the value you read before applying a local edit. Give the ID from `explain`
+to keep the target through a rename. Checking requires read access. A stale value refuses the
+edit in both worlds (`api.stale_value`). Read again before deciding whether to retry.
+
+A kept edit checks both values when a copy plays. If they differ, supply the authored one
+separately. A guarded `--play` requires a copy and checks only its value.
+  gg set --play Player PlatformerMotor.jump_speed 12 --expect 11
+  gg set Player PlatformerMotor.jump_speed 12 --expect 12 --expect-authored 11
 ",
             },
             Help {

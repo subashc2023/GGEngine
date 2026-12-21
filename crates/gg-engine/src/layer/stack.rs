@@ -101,6 +101,8 @@ pub(crate) struct Ticking {
     /// Runs each tick again, if sync-tested, until one goes another way.
     sync_test: Option<SyncTest>,
     unstepped: Unstepped,
+    #[cfg(feature = "dev")]
+    pub(super) trial: Option<Box<crate::api::Trial>>,
 }
 
 impl Ticking {
@@ -122,6 +124,7 @@ impl Ticking {
             net,
             sync_test,
             unstepped,
+            ..
         } = self;
         debug_assert!(net.is_none(), "a session's ticks run on the main thread");
         // A session's peer leaves for the mods turned off, and no session ticks here.
@@ -781,6 +784,12 @@ impl Stack {
         self.ticking.net.is_some()
     }
 
+    /// A paused tool's sampler travels with the world so it sees every tick of a batch.
+    #[cfg(feature = "dev")]
+    pub(crate) fn trial(&mut self) -> &mut Option<Box<crate::api::Trial>> {
+        &mut self.ticking.trial
+    }
+
     /// Like [`edit`](Self::edit), but in a lockstep session it offers the edit and returns the
     /// ticket.
     ///
@@ -802,6 +811,9 @@ impl Stack {
                 let through = super::through::Through::before(cx, &mut edit, play);
                 let apply = |cx: &mut Context, edit| self.edit(cx, edit);
                 let done = scene_files::client_edit(cx, edit, apply);
+                if done.is_ok() {
+                    cx.dev.revisions += 1;
+                }
                 self.not_kept = through.and_then(|through| through.pass(cx, &done));
                 Offered::Now(done)
             }
@@ -852,6 +864,7 @@ impl Stack {
     /// [`offer`](Self::offer). It logs what it did.
     #[cfg(feature = "dev")]
     pub(crate) fn offer_save(&mut self, cx: &mut Context, author: String, text: String) {
+        cx.dev.revisions += 1;
         match &mut self.ticking.net {
             Some(Session::Peer(net)) => {
                 // What the save names loads now, so the host's names for those go out first. A
@@ -885,6 +898,7 @@ impl Stack {
     /// [`offer`](Self::offer). It logs what it did ([`Hosts::reload`](crate::luau::Hosts::reload)).
     #[cfg(feature = "dev")]
     pub(crate) fn offer_script(&mut self, cx: &mut Context, path: String, text: String) {
+        cx.dev.revisions += 1;
         let edit = Edit::Script { path, text };
         match &mut self.ticking.net {
             Some(Session::Peer(net)) => net.offer_unanswered(edit),
@@ -1574,6 +1588,12 @@ impl Stack {
                 return Some((ran, true));
             }
             ran += 1;
+            #[cfg(feature = "dev")]
+            if let Some(trial) = &mut self.ticking.trial
+                && trial.sample(cx.world(), first + ran)
+            {
+                break;
+            }
             // Slower than real time: the ticks left would only fall further behind.
             if started.elapsed().mul_f64(scale) > Tick::DT * ran as u32 {
                 break;

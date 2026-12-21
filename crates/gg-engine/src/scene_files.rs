@@ -1055,6 +1055,12 @@ mod open_scene {
         as_edited(cx).2.author.as_deref()
     }
 
+    /// The open scene's text as last applied to the world as edited.
+    pub(crate) fn open_file(cx: &Context) -> Option<&SceneFile> {
+        let (_, files, open) = as_edited(cx);
+        file_of(files, open)
+    }
+
     /// The edited world, its scene files and open scene.
     ///
     /// They're held aside while a copy plays ([`Stack::play`]). Otherwise they're the context's
@@ -2398,7 +2404,8 @@ mod open_scene {
 
 #[cfg(feature = "dev")]
 pub(crate) use open_scene::{
-    check_open, check_unsaved, new, no_project, open, resolve, save, title, unsaved, unsaved_cells,
+    check_open, check_unsaved, new, no_project, open, open_file, resolve, save, title, unsaved,
+    unsaved_cells,
 };
 
 #[cfg(all(test, feature = "dev"))]

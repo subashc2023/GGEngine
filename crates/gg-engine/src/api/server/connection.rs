@@ -719,8 +719,9 @@ pub(super) fn method_needs(method: &str) -> Vec<Capability> {
 /// They are its method's ([`method_needs`]), with `read` or `write` narrowed to the types it names,
 /// and more for what its params ask (gg-api's Grants):
 ///
-/// - `get`: `read` of its component's type;
-/// - `apply`: `write` of the type each operation on a component names, else of the whole world;
+/// - `get` and `explain`: `read` of the component's type;
+/// - `apply`: `write` of the type each operation on a component names, else of the whole world.
+///   With `expect`, also `read` of the component.
 /// - `read:Name` where an entity is named by its `Name` instead of its ID;
 /// - `files` for a `capture` or `snapshot` given a path;
 /// - `play` for `input` with waits or a hold and `press` with `ticks`;
@@ -737,14 +738,16 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
     };
     let read_name = || Read(Some("Name".to_owned()));
     match call {
-        Call::Get { id, component, .. } => {
+        Call::Get { id, component, .. } | Call::Explain { id, component, .. } => {
             let mut reads = vec![Read(Some(component.clone()))];
             if matches!(id, Subject::Name(_)) && component != "Name" {
                 reads.push(read_name());
             }
             narrowed(&mut needs, &Read(None), reads);
         }
-        Call::Apply(operations, ..) => {
+        Call::Apply(gg_api::Apply {
+            operations, expect, ..
+        }) => {
             if !operations.is_empty() {
                 let writes = (operations.iter()).map(|operation| match operation {
                     gg_api::Operation::Add { component, .. }
@@ -754,6 +757,11 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
                     _ => Write(None),
                 });
                 narrowed(&mut needs, &Write(None), writes.collect());
+            }
+            if expect.is_some()
+                && let [gg_api::Operation::Set { component, .. }] = &operations[..]
+            {
+                needs.push(Read(Some(component.clone())));
             }
             let is_name = |text: &str| matches!(Subject::of(text), Subject::Name(_));
             let names_entity = operations.iter().any(|operation| match operation {
@@ -786,6 +794,20 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
         }
         Call::Press { ticks: Some(_), .. } => {
             needs.push(Play);
+        }
+        Call::Observe {
+            events, observe, ..
+        } => {
+            if events.is_some() {
+                needs.push(Play);
+            }
+            if matches!(Subject::of(&observe.entity), Subject::Name(_)) {
+                needs.push(read_name());
+            }
+            for field in &observe.fields {
+                let component = field.split('.').next().expect("a first part");
+                needs.push(Read(Some(component.to_owned())));
+            }
         }
         Call::Snapshot {
             path,

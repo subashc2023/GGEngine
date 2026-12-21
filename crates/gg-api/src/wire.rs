@@ -78,7 +78,7 @@ impl Method {
 ///
 /// The table, [`METHODS`], [`changes`], a game's grant checks and parser, and gg's MCP tools are
 /// checked against it or built from it.
-pub const METHOD_TABLE: [Method; 45] = [
+pub const METHOD_TABLE: [Method; 46] = [
     Method::reading("hello", &[], "opens a connection"),
     Method::reading("prove", &[], "proves the client holds the token"),
     Method::reading("ping", &[], "answers at once, frames or not"),
@@ -127,6 +127,7 @@ pub const METHOD_TABLE: [Method; 45] = [
     Method::reading("entities", &["read"], "lists entities"),
     Method::reading("entity", &["read"], "answers an entity whole"),
     Method::reading("get", &["read"], "reads a component's field"),
+    Method::reading("explain", &["read"], "compares a field with its sources"),
     Method::reading("types", &["read"], "describes the component types"),
     Method::reading("hash", &["read"], "hashes the world"),
     Method::reading("cells", &["read"], "answers the world's cells"),
@@ -186,7 +187,7 @@ pub fn method(name: &str) -> Option<&'static Method> {
 ///
 /// A field added to an answer or the session file needs no bump: readers ignore fields they don't
 /// know, and take a missing field's default.
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 
 /// A running game's session file: where it serves the API.
 ///

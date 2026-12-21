@@ -52,6 +52,19 @@ The game plays a copy of the world as edited.
 - `--play` on `gg set` or `gg apply` changes only the copy. Use it for a test's setup, such as a
   health of 0 to see an end screen.
 
+### Testing a change in local play
+
+1. Use `gg explain ENTITY Component.field` to find its ID, live and authored values, default
+   and scene line where available. Keep the ID to target that entity through a rename.
+2. In a disposable run, pause and measure a baseline. Use `gg input --hold N --observe ENTITY
+   --fields FIELDS EVENTS` or `gg step N --observe ENTITY --fields FIELDS`. See `gg help input`
+   for a jump that stops at landing. Check `reason` before treating the last tick as a landing.
+3. Start the same play again with `gg stop` and `gg play`. Try `gg set --play ID Component.field
+   NEW --expect OLD` and repeat the measurement from the same starting tick.
+4. To keep the trial, use `gg set ID Component.field NEW --expect NEW --expect-authored OLD`.
+   On `api.stale_value`, read again. Check for `not_kept` before saving. Verify the saved value
+   with `explain` after reopening the scene.
+
 ## Calling `gg`
 
 - Give each agent its own name. Set `GG_AGENT` for its shell or use `gg --agent terrain wait`

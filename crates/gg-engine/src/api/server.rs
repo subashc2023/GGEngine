@@ -24,11 +24,15 @@
 mod actions;
 mod connection;
 mod edits;
+mod explain;
 mod files;
+mod observe;
 mod parse;
+mod trial;
 mod view;
 mod world;
 
+pub(crate) use trial::Trial;
 pub use view::{api_viewpoint, engine_viewpoint};
 pub(crate) use world::instanced;
 
@@ -660,6 +664,7 @@ impl Api {
         paused: bool,
     ) -> bool {
         self.restart_due(cx, stack, stepper);
+        self.finish_trial(cx, stack, stepper, paused.then_some("frames paused"));
         // A restart in place due answers the holds instead, with `api.restarted`
         // ([`take_restart`](Self::take_restart)). What the holds would hand would go to a world
         // the restart tears down.
@@ -747,6 +752,14 @@ impl Api {
                     continue;
                 }
             };
+            if stack.trial().is_some() && trial::interrupts(&call) {
+                self.finish_trial(
+                    cx,
+                    stack,
+                    stepper,
+                    Some("another command interrupted sampling"),
+                );
+            }
             match call {
                 // Nothing past a quit or a snapshot that quits applies. What a quit leaves would go
                 // with the run, and a restarted run continues from a snapshot that quits.
@@ -757,6 +770,7 @@ impl Api {
                     reply.send(Err(Failure::new(codes::API_QUITTING, message)));
                 }
                 Call::Step(_)
+                | Call::Observe { .. }
                 | Call::Input(_, Some(_))
                 | Call::Press { ticks: Some(_), .. }
                 | Call::Capture { .. }
@@ -777,6 +791,7 @@ impl Api {
                 | Call::Stop
                 | Call::Scene(_)
                 | Call::Step(_)
+                | Call::Observe { .. }
                 | Call::Input(_, Some(_))
                 | Call::Press { .. }
                 | Call::Quit => quit = self.answer_control(cx, stack, stepper, call, grant, reply),
@@ -803,6 +818,7 @@ impl Api {
                 Call::Entities { .. }
                 | Call::Entity(..)
                 | Call::Get { .. }
+                | Call::Explain { .. }
                 | Call::Types(_)
                 | Call::Hash
                 | Call::Assets { .. }
@@ -817,6 +833,7 @@ impl Api {
                 }
                 Call::Patch(..) | Call::Apply(..) | Call::SavePrefab { .. } | Call::Undo { .. } => {
                     self.answer_edit(cx, stack, stepper, call, &client, reply);
+                    self.finish_trial(cx, stack, stepper, None);
                 }
             }
         }
@@ -845,7 +862,10 @@ impl Api {
     ) -> bool {
         let mut quit = false;
         match call {
-            Call::Step(_) | Call::Input(_, Some(_)) | Call::Press { ticks: Some(_), .. }
+            Call::Step(_)
+            | Call::Observe { .. }
+            | Call::Input(_, Some(_))
+            | Call::Press { ticks: Some(_), .. }
                 if stepper.stopped() =>
             {
                 let message = "the game is stopped, and runs no ticks until `play`";
@@ -892,6 +912,17 @@ impl Api {
                 let until = stepper.ran().saturating_add(stepper.steps());
                 self.steps.push((reply, until));
             }
+            Call::Observe {
+                events,
+                ticks,
+                observe,
+            } => match self.start_trial(cx, stack, stepper, events, observe) {
+                Err(error) => reply.send(Err(error)),
+                Ok(trial) => {
+                    *stack.trial() = Some(Box::new(trial(reply)));
+                    stepper.step_by(ticks);
+                }
+            },
             Call::Input(events, Some(Hold { runs, lets_go })) => {
                 // A misnamed or ungranted action hands nothing, even though its bindings are read
                 // again as handed.
@@ -1243,6 +1274,14 @@ impl Api {
                 Ok(id) => field(world, id, &component, &path),
                 Err(error) => Err(failure(&error)),
             }),
+            Call::Explain {
+                id,
+                component,
+                path,
+            } => match explain::field(cx, stepper.ticks, &id, component, path) {
+                Ok(answer) => reply.result(&answer),
+                Err(error) => reply.send(Err(error)),
+            },
             Call::Types(asked) => match json::describe(world, &asked) {
                 Ok(types) => reply.result(&types),
                 Err(error) => reply.send(Err(failure(&error))),
@@ -1735,12 +1774,22 @@ impl Api {
                     self.answer_done(reply, &Offer::Patch, stepper.ticks, done);
                 }
             },
-            Call::Apply(_, _, true) if stepper.stopped() => {
+            Call::Apply(asked) if asked.play && stepper.stopped() => {
                 let message = "the game is stopped, and its world is the world as edited: no copy \
                                plays for an edit to change alone until the `play` method";
                 reply.send(Err(Failure::new(codes::API_STOPPED, message)));
             }
-            Call::Apply(given, gesture, play) => {
+            Call::Apply(mut asked) => {
+                if let Err(error) = edits::check_expected(cx, stack, &mut asked) {
+                    reply.send(Err(error));
+                    return;
+                }
+                let gg_api::Apply {
+                    operations: given,
+                    gesture,
+                    play,
+                    ..
+                } = asked;
                 // Assets the edit's values name are loaded first, like a scene's are.
                 let named = assets_named(cx.world(), &given);
                 cx.load_named(named, false);
@@ -1830,6 +1879,7 @@ impl Api {
     /// - Runs no ticks from then on.
     /// - Fails the waiting `step`s with `api.stopped`.
     pub(super) fn stop(&mut self, cx: &mut Context, stack: &mut Stack, stepper: &mut Stepper) {
+        self.finish_trial(cx, stack, stepper, Some("the game stopped"));
         if let Some(ticks) = stack.stop(cx) {
             stepper.jump_to(ticks);
         }

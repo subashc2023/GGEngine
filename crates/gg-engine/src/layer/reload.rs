@@ -55,6 +55,10 @@ impl Context {
         // Read this before taking, so everything that look sent back is taken.
         let seen = hot_reload.seen();
         while let Some(reloaded) = self.dev.hot_reload.as_ref().and_then(HotReload::take) {
+            // A scene watcher can echo a save or an open. Count it only when its text differs.
+            if !matches!(reloaded, Reloaded::Scene { .. }) {
+                self.dev.revisions += 1;
+            }
             match reloaded {
                 Reloaded::Shader(compiled) => {
                     let source = compiled.source();

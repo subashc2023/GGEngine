@@ -94,9 +94,12 @@ fn rusage() -> Resident {
     if read != 0 {
         return Resident::default();
     }
+    let now = info.ri_phys_footprint;
+    // During allocation the reported peak can lag the footprint in the same sample.
+    let peak = info.ri_lifetime_max_phys_footprint.max(now);
     Resident {
-        now: Some(info.ri_phys_footprint),
-        peak: Some(info.ri_lifetime_max_phys_footprint),
+        now: Some(now),
+        peak: Some(peak),
     }
 }
 

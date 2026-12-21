@@ -35,6 +35,8 @@
 mod read;
 #[cfg(feature = "dev")]
 pub use read::cells_folders;
+#[cfg(feature = "dev")]
+mod scalar;
 mod template;
 #[cfg(test)]
 pub(super) mod tests;

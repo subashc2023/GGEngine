@@ -595,7 +595,7 @@ fn not_finite(out: &mut String, nan: bool, positive: bool) {
 }
 
 /// `value` as [`write()`] writes it.
-fn json(value: &Value, names: &dyn Names) -> JsonValue {
+pub(super) fn json(value: &Value, names: &dyn Names) -> JsonValue {
     let mut out = String::new();
     write(&mut out, value, names);
     serde_json::from_str(&out).expect("written as JSON")

@@ -1126,7 +1126,7 @@ fn check_hierarchy(
 }
 
 /// A deserializer of `text` that refuses `ron`'s extensions, because they change its grammar.
-fn deserializer(text: &str) -> Result<ron::Deserializer<'_>> {
+pub(super) fn deserializer(text: &str) -> Result<ron::Deserializer<'_>> {
     // Each level of a value takes `ron` at most 4 levels of its recursion.
     let options = Options::default().with_recursion_limit(4 * MAX_DEPTH as usize + 16);
     let deserializer =
@@ -2727,6 +2727,20 @@ struct FieldKey<'a, 'w> {
     hint: usize,
 }
 
+/// A current name wins over any alias. Canonical files give fields in order.
+pub(super) fn field_index(fields: &[Field], name: &str, hint: usize) -> Option<usize> {
+    fields
+        .get(hint)
+        .is_some_and(|field| field.name == name)
+        .then_some(hint)
+        .or_else(|| fields.iter().position(|field| field.name == name))
+        .or_else(|| {
+            fields
+                .iter()
+                .position(|field| field.aliases.contains(&name))
+        })
+}
+
 impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
     type Value = (usize, u32);
 
@@ -2734,17 +2748,7 @@ impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
         let item = self.load.enter()?;
         let (types, fields, hint) = (self.load.types, self.fields, self.hint);
         let found = deserializer.deserialize_identifier(Text(|name: &str| {
-            let named = fields
-                .get(hint)
-                .is_some_and(|field| field.name == name)
-                .then_some(hint)
-                .or_else(|| fields.iter().position(|field| field.name == name));
-            let aliased = || {
-                fields
-                    .iter()
-                    .position(|field| field.aliases.contains(&name))
-            };
-            let Some(i) = named.or_else(aliased) else {
+            let Some(i) = field_index(fields, name, hint) else {
                 let names = reflect::list(saved(types, fields).map(|(_, field)| &field.name));
                 return Err(Error::new(
                     codes::REFLECT_NO_FIELD,
